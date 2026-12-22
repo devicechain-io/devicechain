@@ -182,7 +182,7 @@ func coverage(t *testing.T, api *Api, ctx context.Context, ids ...uint) *Control
 	return c
 }
 
-func claimTokens(claims []ControlClaim) []string {
+func claimTokens(claims []*ControlClaim) []string {
 	out := make([]string, 0, len(claims))
 	for _, c := range claims {
 		out = append(out, c.Token)
@@ -374,9 +374,9 @@ func TestControlDeviceCoverageAdmit(t *testing.T) {
 	a, err = unresolved.Admit(direct(control.ClassOptimization, "service:agent"), "other-key", got.At)
 	require.NoError(t, err)
 	require.False(t, a.Undecided)
-	broken := d.Claims[0]
+	broken := *d.Claims[0]
 	broken.Points = datatypes.JSON(`{"not":"a list"}`)
-	_, err = (&ControlDeviceCoverage{Claims: []ControlClaim{broken}}).Admit(direct(control.ClassManual, "principal:x"), "setpoint", got.At)
+	_, err = (&ControlDeviceCoverage{Claims: []*ControlClaim{&broken}}).Admit(direct(control.ClassManual, "principal:x"), "setpoint", got.At)
 	require.Error(t, err)
 }
 

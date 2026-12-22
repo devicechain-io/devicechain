@@ -219,7 +219,7 @@ func (api *Api) controlCoverageInScope(ctx context.Context, coverage *ControlCov
 	var tokens []string
 	listed := map[string]bool{}
 	for _, d := range coverage.Devices {
-		for _, list := range [][]ControlClaim{d.Claims, d.Unresolved} {
+		for _, list := range [][]*ControlClaim{d.Claims, d.Unresolved} {
 			for _, c := range list {
 				if !listed[c.Token] {
 					listed[c.Token] = true
@@ -232,8 +232,8 @@ func (api *Api) controlCoverageInScope(ctx context.Context, coverage *ControlCov
 	if err != nil {
 		return err
 	}
-	keep := func(list []ControlClaim) []ControlClaim {
-		var kept []ControlClaim
+	keep := func(list []*ControlClaim) []*ControlClaim {
+		var kept []*ControlClaim
 		for _, c := range list {
 			if inScope[c.Token] {
 				kept = append(kept, c)
