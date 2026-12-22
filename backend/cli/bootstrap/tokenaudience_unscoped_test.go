@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
@@ -64,54 +66,64 @@ func TestV117TokenAudienceModesRefusesEnforceInTheDocument(t *testing.T) {
 // pod that starts after that reads it. So turning enforcement on must leave the document byte
 // for byte as it was, in every profile, and change the user-management Deployment alone.
 func TestEnforcingTheScopeRuleLeavesTheSharedDocumentAlone(t *testing.T) {
-	ch := chartForTest(t)
 	snapshot := loadV130ConfigSnapshot(t)
-	overlay := unscopedEnforceOverlay(t)
-	for i, p := range renderProfiles {
-		t.Run(p.name, func(t *testing.T) {
-			render := func(on bool) ([]byte, map[string]string) {
-				st := p.st(profileInstance(i))
-				if on {
-					merged := map[string]interface{}{}
-					mergeOverlay(merged, st.ValuesOverlay)
-					mergeOverlay(merged, overlay)
-					st.ValuesOverlay = merged
-				}
-				vals, doc, err := releaseValues(t.Context(), ch, st, nil)
-				require.NoError(t, err)
-				return doc, renderedObjects(t, ch, vals)
+	check := func(t *testing.T, i int, p renderProfile) {
+		ch := chartForTest(t)
+		overlay := unscopedEnforceOverlay(t)
+		render := func(on bool) ([]byte, map[string]string) {
+			st := p.st(profileInstance(i))
+			if on {
+				merged := map[string]interface{}{}
+				mergeOverlay(merged, st.ValuesOverlay)
+				mergeOverlay(merged, overlay)
+				st.ValuesOverlay = merged
 			}
-			before, off := render(false)
-			after, on := render(true)
-			require.Equal(t, string(before), string(after), "enforcement changed the document every pod mounts")
-			require.NoError(t, v117TokenAudienceModes(after), "a v1.17 pod would not start on this document")
-			hooks := 0
-			for name := range on {
-				if strings.HasPrefix(name, "hook ") {
-					hooks++
-				}
+			vals, doc, err := releaseValues(t.Context(), ch, st, nil)
+			require.NoError(t, err)
+			return doc, renderedObjects(t, ch, vals)
+		}
+		before, off := render(false)
+		after, on := render(true)
+		require.Equal(t, string(before), string(after), "enforcement changed the document every pod mounts")
+		require.NoError(t, v117TokenAudienceModes(after), "a v1.17 pod would not start on this document")
+		hooks := 0
+		for name := range on {
+			if strings.HasPrefix(name, "hook ") {
+				hooks++
 			}
-			require.NotZero(t, hooks, "the comparison left the hooks out")
-			var document map[string]any
-			require.NoError(t, json.Unmarshal(after, &document))
-			require.Empty(t, unknownV130ConfigPaths(document, snapshot.Tree, snapshot.Retired, ""))
+		}
+		require.NotZero(t, hooks, "the comparison left the hooks out")
+		var document map[string]any
+		require.NoError(t, json.Unmarshal(after, &document))
+		require.Empty(t, unknownV130ConfigPaths(document, snapshot.Tree, snapshot.Retired, ""))
 
-			require.Len(t, on, len(off))
-			changed := onlyIn(on, off)
-			require.Len(t, changed, 1, "enforcement must change one object")
-			for _, doc := range changed {
-				var dep appsv1.Deployment
-				require.NoError(t, yaml.Unmarshal([]byte(doc), &dep))
-				require.Equal(t, "Deployment", dep.Kind)
-				require.Equal(t, "user-management", dep.Labels["devicechain.io/functional-area"])
-				env := envOf(dep, unscopedEnv)
-				require.NotNil(t, env)
-				require.Equal(t, "enforce", env.Value)
-			}
-			// One container reads it, and only user-management's: unset anywhere else.
-			require.Equal(t, 1, strings.Count(strings.Join(slices.Collect(maps.Values(on)), "\n"), "name: "+unscopedEnv))
+		require.Len(t, on, len(off))
+		changed := onlyIn(on, off)
+		require.Len(t, changed, 1, "enforcement must change one object")
+		for _, doc := range changed {
+			var dep appsv1.Deployment
+			require.NoError(t, yaml.Unmarshal([]byte(doc), &dep))
+			require.Equal(t, "Deployment", dep.Kind)
+			require.Equal(t, "user-management", dep.Labels["devicechain.io/functional-area"])
+			env := envOf(dep, unscopedEnv)
+			require.NotNil(t, env)
+			require.Equal(t, "enforce", env.Value)
+		}
+		// One container reads it, and only user-management's: unset anywhere else.
+		require.Equal(t, 1, strings.Count(strings.Join(slices.Collect(maps.Values(on)), "\n"), "name: "+unscopedEnv))
+	}
+
+	// Wait here so the parent elapsed time includes the profile renders.
+	slots := make(chan struct{}, min(3, runtime.GOMAXPROCS(0)))
+	var profiles sync.WaitGroup
+	for i, p := range renderProfiles {
+		slots <- struct{}{}
+		profiles.Go(func() {
+			defer func() { <-slots }()
+			t.Run(p.name, func(t *testing.T) { check(t, i, p) })
 		})
 	}
+	profiles.Wait()
 }
 
 // renderedObjects is everything an install of these values creates: the release's manifest and

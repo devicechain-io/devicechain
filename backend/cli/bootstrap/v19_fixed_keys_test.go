@@ -92,7 +92,7 @@ func TestV19FixedKeysAreAbsentFromEveryDefaultRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	sawEventSources := false
-	check := func(t *testing.T, st *State, vals map[string]interface{}, instanceDoc []byte) {
+	check := func(t *testing.T, vals map[string]interface{}, instanceDoc []byte) {
 		t.Helper()
 		docs := v19Documents{instance: decodeConfigDoc(t, instanceDoc), areas: map[string]map[string]any{}}
 		for area, raw := range renderAreaConfigDocuments(t, ch, vals) {
@@ -116,11 +116,11 @@ func TestV19FixedKeysAreAbsentFromEveryDefaultRender(t *testing.T) {
 	for i, p := range renderProfiles {
 		t.Run(p.name, func(t *testing.T) {
 			st := p.st(profileInstance(i))
-			_, doc, err := releaseValues(t.Context(), ch, st, nil)
+			vals, doc, err := releaseValues(t.Context(), ch, st, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			check(t, st, profileValues(t, ch, p, profileInstance(i)), doc)
+			check(t, p.withOverrides(vals), doc)
 		})
 	}
 	if !sawEventSources {
