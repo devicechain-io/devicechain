@@ -117,6 +117,7 @@ type dispatchScan struct {
 	enforcing string
 	cut       bool // The first turn of the page was cut short once already.
 	questions failedTurns
+	verdicts  controljournal.DispatchVerdictCursor
 }
 
 // dispatchTenants preserves discovery order for both tenants and commands.
@@ -216,7 +217,7 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, scan *controlF
 // half of it is left. If the shard falls behind, dispatches defer (fail closed).
 //
 // An enforcing build first spends the half-tick budget on ENFORCE tenants, fairly across
-// tenants and nearest expiry first, so a SHADOW backlog cannot starve them. The ID scan then
+// tenants and by expiry within small turns, so a SHADOW backlog cannot starve them. The ID scan then
 // continues with what is left: SHADOW verdicts still gate readiness before activation.
 func (api *Api) syncDispatchEvidence(ctx context.Context, group int, scan *dispatchScan) {
 	ctx, cancel := context.WithTimeout(ctx, dispatchFloorInterval)
@@ -324,14 +325,19 @@ func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *disp
 	budget := cmp.Or(api.dispatchBudget, dispatchPriorityBudget)
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, scan.enforcing, dispatchFloorCapacity, active, verdictKeep(api.dispatchClock()))
+	scan.verdicts.Turn = dispatchFloorPage
+	due, err := api.ControlJournal.EnforcingDispatchLocators(ctx, group, scan.enforcing, dispatchFloorCapacity, active, verdictKeep(api.dispatchClock()), &scan.verdicts)
 	if err != nil {
 		return
+	}
+	if len(due) == 0 {
+		scan.enforcing = scan.verdicts.EmptyThrough
 	}
 	scan.questions.next()
 	order, pending := dispatchTenants(due)
 	pass := tenantPass{after: &scan.enforcing}
 	firstRound := len(order)
+	var paused map[string]bool
 	for i := 0; i < len(order) && ctx.Err() == nil; i++ {
 		tenant := order[i]
 		ids := pending[tenant]
@@ -347,6 +353,15 @@ func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *disp
 		spent := turn.Err() != nil
 		stop()
 		interrupted := ctx.Err() != nil
+		// A cut turn yields only its first position. Later pages can
+		// still use spare time but must not skip the unfinished suffix.
+		if !paused[tenant] && (!interrupted || i == 0) {
+			last := ids[len(ids)-1]
+			if spent {
+				last = ids[0]
+			}
+			scan.verdicts.Advance(tenant, last)
+		}
 		if i < firstRound {
 			over := 1
 			if interrupted {
@@ -361,6 +376,12 @@ func (api *Api) syncEnforcingVerdicts(ctx context.Context, group int, scan *disp
 		for question, ok := range asked {
 			scan.questions.record(question, !ok)
 			failed = failed || !ok
+		}
+		if spent || failed {
+			if paused == nil {
+				paused = make(map[string]bool)
+			}
+			paused[tenant] = true
 		}
 		// A slow store made progress. Give its remaining IDs another
 		// turn behind the pages already waiting.
