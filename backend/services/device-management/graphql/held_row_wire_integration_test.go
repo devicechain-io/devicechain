@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/test/msgtest"
 )
 
 // A write that would wait for a row another transaction holds, while it holds that row's parent,
@@ -21,7 +22,8 @@ import (
 // an open transaction that outlives the call. Once it is released, the same call succeeds.
 func TestAHeldRowIsAStaleWriteOnTheWireOnPostgres(t *testing.T) {
 	f := newControlHoldPG(t)
-	ctx := f.operator()
+	ctx := context.WithValue(f.operator(), ContextCachedApiKey,
+		model.NewCachedApi(f.api, &model.Caches{ProfileResolutionByType: msgtest.NewMemoryKV().NewCache()}))
 	for _, token := range []string{"held-p", "held-q"} {
 		_, err := f.api.CreateDeviceProfile(ctx, &model.DeviceProfileCreateRequest{Token: token})
 		require.NoError(t, err)
