@@ -219,10 +219,11 @@ var claimsPaths = []claimsPath{
 	{claimsSP + "host/commands.go", "Client.PublishRebirth", "putOnWire", "", nil},
 	{claimsSP + "host/commands.go", "Client.sendCommand", "publishCommand", "", nil},
 	{claimsSP + "host/host.go", "writeCommand", "Publish:commandQoS", "", nil},
-	// claimLive and claimWake call the legacy claimer, or reserve against CD when a handoff client
-	// is wired (dispatchAvailable refuses to dispatch without one while control is enforced). The
-	// first `send` below signs the Send envelope for BeginSend; it is not a wire send. The second
-	// runs only inside the SendOnce.Consume callback of a granted reservation.
+	// CD admits legacy claims only for SHADOW. Wake rotates its mark through
+	// the live confirmation in an enforcing build. Both paths consume once.
+	{claimsSP + "downlink/handoff.go", "shadowPermit.Consume", "send", "stillLocated", nil},
+	// A wired reservation client signs the Send envelope for BeginSend, then
+	// publishes only inside the SendOnce.Consume callback.
 	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", nil},
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", nil},
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
