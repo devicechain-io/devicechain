@@ -543,7 +543,7 @@ func TestOnlyAnOpenedOperationIsAuthenticated(t *testing.T) {
 		"statement":    {nil, func(o *OwnerOperation) { o.Continuity[len(o.Continuity)-1] ^= 1 }},
 		"subject": {func(o *OwnerOperation) {
 			o.Owner, o.Boot.Area, o.Action, o.Subject = CommandDelivery, CommandDelivery, ReceiptHandoffsClear, o.Boot.KeyID
-		}, func(o *OwnerOperation) { o.Subject = "another" }},
+		}, func(o *OwnerOperation) { o.Subject, o.Boot.KeyID = "another", "another" }},
 		"cleared boots": {func(o *OwnerOperation) {
 			o.Owner, o.Boot.Area, o.Action, o.ClearedBoots = CommandDelivery, CommandDelivery, ReceiptGrantsClear, []string{"a"}
 		}, func(o *OwnerOperation) { o.ClearedBoots[0] = "b" }},
@@ -569,6 +569,7 @@ func TestOnlyAnOpenedOperationIsAuthenticated(t *testing.T) {
 				same := opened
 				require.True(t, same.Authenticated(), "a copy is the same operation")
 				c.change(&opened)
+				require.True(t, opened.Valid(), "only the digest may refuse this change")
 				require.False(t, opened.Authenticated())
 				return f.now, nil
 			})
