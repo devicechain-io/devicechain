@@ -790,6 +790,12 @@ var rawSQLAllowList = []siteEntry{
 			"for its own plane (a catalogue role on the admin plane, the caller's own tenant role on the tenant " +
 			"plane), so the statements cannot reach another tenant's rows",
 	},
+	{
+		Path: "backend/services/event-management/processor/backfill/statement_timeout.go", Func: "setStatementTimeout", Count: 1,
+		Why: "ddl-catalog: a plain session SET statement_timeout that touches no table; the only formatted " +
+			"part is an integer of milliseconds. It stays a plain SET because set_config with a parameter " +
+			"needs a prepare round trip, which is what this helper avoids",
+	},
 }
 
 // rawJoinAllowList is the complete set of functions permitted to join a tenant-scoped
