@@ -122,11 +122,11 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 		r := op
 		r.Action, r.Subject = controljournal.ReceiptHandoffsClear, boot.BootID
 		bound := registered[boot.BootID].Bind(t, ctx, &r)
-		_, err := api.ApplyControlOperation(bound, r)
+		_, err := api.ApplyControlOperation(bound, registered[boot.BootID].Open(t, r))
 		return err
 	}
 	bound := oa.Bind(t, ctx, &op)
-	_, err := first.RegisteredShadowBoots(bound, op)
+	_, err := first.RegisteredShadowBoots(bound, oa.Open(t, op))
 	require.Error(t, err)
 	require.Error(t, handoff(second, b))
 	_, leave, err := second.EnterShadowSend(ctx)
@@ -136,15 +136,15 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 	defer other()
 	stage := op
 	stage.Action = controljournal.ReceiptStaged
-	_, err = first.ApplyControlOperation(bound, stage)
+	_, err = first.ApplyControlOperation(bound, oa.Open(t, stage))
 	require.NoError(t, err)
-	_, err = first.RegisteredShadowBoots(ctx, op)
+	_, err = first.RegisteredShadowBoots(ctx, oa.Open(t, op))
 	require.Error(t, err, "staged tenant without an authenticated placement")
-	unsigned := op
+	unsigned := oa.Open(t, op)
 	unsigned.Continuity = nil
 	_, err = first.RegisteredShadowBoots(bound, unsigned)
 	require.Error(t, err, "missing statement")
-	boots, err := first.RegisteredShadowBoots(bound, op)
+	boots, err := first.RegisteredShadowBoots(bound, oa.Open(t, op))
 	require.NoError(t, err)
 	require.ElementsMatch(t, []controljournal.ShadowBoot{a, b}, boots)
 	require.NoError(t, handoff(first, a))
@@ -154,28 +154,28 @@ func TestShadowStageAndBootCoverage(t *testing.T) {
 	grants := op
 	grants.Action = controljournal.ReceiptGrantsClear
 	grants.ClearedBoots = []string{a.BootID}
-	_, err = first.ApplyControlOperation(bound, grants)
+	_, err = first.ApplyControlOperation(bound, oa.Open(t, grants))
 	require.ErrorContains(t, err, b.BootID)
 	grants.ClearedBoots = append(grants.ClearedBoots, b.BootID)
-	_, err = first.ApplyControlOperation(bound, grants)
+	_, err = first.ApplyControlOperation(bound, oa.Open(t, grants))
 	require.NoError(t, err)
 	restart := NewApi(first.RDB)
 	restart.commandBoundary = first.commandBoundary
 	newBoot, on := registerQualifiedBoot(t, restart, "b", "v2-build-2")
 	registered[newBoot.BootID] = on
 	require.NotEqual(t, b.BootID, newBoot.BootID)
-	_, err = first.ApplyControlOperation(bound, grants)
+	_, err = first.ApplyControlOperation(bound, oa.Open(t, grants))
 	require.ErrorContains(t, err, newBoot.BootID, "the store must recheck the enumerated set")
 	require.ErrorContains(t, handoff(restart, b), b.BootID)
 	require.NoError(t, handoff(restart, newBoot))
 	grants.ClearedBoots[1] = newBoot.BootID
-	_, err = first.ApplyControlOperation(bound, grants)
+	_, err = first.ApplyControlOperation(bound, oa.Open(t, grants))
 	require.ErrorContains(t, err, b.BootID, "a crashed predecessor still blocks")
 	require.NoError(t, second.StopShadowSends(ctx))
 	boots, err = first.shadowBoots(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []controljournal.ShadowBoot{a, newBoot}, boots, "a boot removes only its own row")
-	_, err = first.ApplyControlOperation(bound, grants)
+	_, err = first.ApplyControlOperation(bound, oa.Open(t, grants))
 	require.NoError(t, err)
 }
 
@@ -188,15 +188,15 @@ func TestShadowUnprovableSendRetainsBoot(t *testing.T) {
 	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 	op.Action = controljournal.ReceiptStaged
 	ctx = process.Bind(t, ctx, &op)
-	_, err = api.ApplyControlOperation(ctx, op)
+	_, err = api.ApplyControlOperation(ctx, process.Open(t, op))
 	require.NoError(t, err)
 	op.Boot.PodName, op.Boot.PodUID, op.Boot.KeyID = b.PodName, b.PodUID, b.BootID
 	op.Action, op.Subject = controljournal.ReceiptHandoffsClear, b.BootID
-	_, err = api.ApplyControlOperation(ctx, op)
+	_, err = api.ApplyControlOperation(ctx, process.Open(t, op))
 	require.ErrorContains(t, err, b.BootID)
 	require.ErrorContains(t, err, "Restarting pod publisher stops the sender but keeps this record")
 	leave()
-	_, err = api.ApplyControlOperation(ctx, op)
+	_, err = api.ApplyControlOperation(ctx, process.Open(t, op))
 	require.ErrorContains(t, err, "Restarting pod publisher stops the sender but keeps this record")
 	require.Error(t, api.StopShadowSends(ctx))
 	boots, err := api.shadowBoots(ctx)

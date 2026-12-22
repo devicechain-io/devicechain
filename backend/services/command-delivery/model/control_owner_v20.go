@@ -183,11 +183,12 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 }
 
 // ApplyControlOperation applies a request that OwnerProcess.Answer has opened, and returns
-// the database time of the state it left or read. UM's signature covers the tenant's
-// lifecycle and incarnation and the authority for the phase, with both ACKs for RELEASED.
+// the database time of the state it left or read. It refuses a request built by hand or
+// changed since it was opened. UM's signature covers the tenant's lifecycle and incarnation
+// and the authority for the phase, with both ACKs for RELEASED.
 // No endpoint calls this yet, and it refuses while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !api.checksControl() || !op.Valid() || op.Owner != controljournal.CommandDelivery || !op.CheckContinuity(ctx) {
+	if !api.checksControl() || !op.Authenticated() || op.Owner != controljournal.CommandDelivery || !op.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared,

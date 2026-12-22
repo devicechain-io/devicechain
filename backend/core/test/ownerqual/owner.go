@@ -9,6 +9,7 @@ package ownerqual
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"testing"
 	"time"
 
@@ -71,6 +72,22 @@ func (o *Owner) Bind(t testing.TB, ctx context.Context, op *j.OwnerOperation) co
 	return o.WithPlacement(ctx, op.Boot, o.Mirror, op.Continuity)
 }
 
+// Open signs a request and returns the operation this process opens from it, the only kind an
+// owner applies. A test that changes the result has changed an authenticated operation.
+func (o *Owner) Open(t testing.TB, op j.OwnerOperation) j.OwnerOperation {
+	t.Helper()
+	raw, err := op.Encode()
+	require.NoError(t, err)
+	stop := errors.New("opened")
+	var opened j.OwnerOperation
+	_, err = o.Answer(o.Sign(t, j.PurposeActivationBinding, raw), func(op j.OwnerOperation) (time.Time, error) {
+		opened = op
+		return time.Time{}, stop
+	})
+	require.ErrorIs(t, err, stop, "the process refused the request")
+	return opened
+}
+
 type API interface {
 	ApplyControlOperation(context.Context, j.OwnerOperation) (time.Time, error)
 	AnswerDelivery(context.Context, *j.OwnerProcess, []byte) ([]byte, error)
@@ -78,13 +95,20 @@ type API interface {
 	AnswerControlOperation(context.Context, *j.OwnerProcess, []byte) ([]byte, error)
 }
 
-// Apply signs a fresh statement even for retries on a replacement boot.
+// Apply signs a fresh statement and request even for retries on a replacement boot. No process
+// opens a malformed or expired request, so the API gets that one as it is and must refuse it.
 func Apply(t testing.TB, api API, ctx context.Context, op j.OwnerOperation) (time.Time, error) {
 	t.Helper()
 	if op.Valid() {
 		o := New(t, op.Boot)
 		o.Table.Generation = uint64(op.PlacementEpoch)
+		if op.Subject == op.Boot.KeyID {
+			op.Subject = o.Boot.KeyID // the process answers for the key it just made
+		}
 		ctx = o.Bind(t, ctx, &op)
+		if time.Now().Before(op.Deadline) {
+			op = o.Open(t, op)
+		}
 	}
 	return api.ApplyControlOperation(ctx, op)
 }
@@ -145,16 +169,19 @@ func CheckDiscovery(t testing.TB, api API, ctx context.Context, mirror *j.Placem
 	require.Error(t, probe(challenge))
 	o.Table.Generation--
 	apply := o.Bind(t, ctx, &op)
-	_, err = api.ApplyControlOperation(ctx, op)
+	_, err = api.ApplyControlOperation(apply, op)
+	require.Error(t, err, "no process opened this operation")
+	_, err = api.ApplyControlOperation(ctx, o.Open(t, op))
 	require.Error(t, err, "the caller supplied no verified placement")
+	renewed := op
+	o.Bind(t, ctx, &renewed)
+	require.NotEqual(t, op.Continuity, renewed.Continuity)
+	_, err = api.ApplyControlOperation(apply, o.Open(t, renewed))
+	require.Error(t, err, "ambient placement cannot replace the operation's statement")
 	missing := op
 	missing.Continuity = nil
-	_, err = api.ApplyControlOperation(apply, missing)
-	require.Error(t, err, "ambient placement cannot replace the operation's statement")
 	bad := op
 	bad.ProofRound++
-	_, err = api.ApplyControlOperation(apply, bad)
-	require.Error(t, err, "statement for another proof")
 	stage := func(op j.OwnerOperation) error {
 		raw, err := op.Encode()
 		require.NoError(t, err)
@@ -162,13 +189,14 @@ func CheckDiscovery(t testing.TB, api API, ctx context.Context, mirror *j.Placem
 		return err
 	}
 	require.Error(t, stage(missing))
+	require.Error(t, stage(bad), "statement for another proof")
 	o.Table.Generation++
 	require.Error(t, stage(op))
 	o.Table.Generation--
 	require.NoError(t, stage(op))
 	op.Action = j.ReceiptWritersIdle
-	_, err = api.ApplyControlOperation(ctx, op)
-	require.Error(t, err, "unauthenticated readback")
+	_, err = api.ApplyControlOperation(ctx, o.Open(t, op))
+	require.Error(t, err, "readback without a verified placement")
 	require.NoError(t, stage(op))
 	require.NoError(t, probe(o.Challenge(t, o.Boot, statement)))
 	damageUndo()

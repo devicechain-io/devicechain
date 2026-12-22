@@ -121,6 +121,8 @@ func TestOwnerAnswersOneRequest(t *testing.T) {
 	calls := 0
 	apply := func(o OwnerOperation) (time.Time, error) {
 		calls++
+		require.True(t, o.Authenticated())
+		o.opened = f.op.opened
 		require.Equal(t, f.op, o)
 		return f.now.Add(time.Nanosecond), nil
 	}
@@ -518,5 +520,59 @@ func TestAbortRequiresItsOwnPurposeBeforeApply(t *testing.T) {
 		other := op
 		alter(&other)
 		require.False(t, other.Valid())
+	}
+}
+
+// Only an operation that Answer opened, with every field as signed, is authenticated. A change
+// that keeps the request valid and its continuity intact is the case the seal exists for.
+func TestOnlyAnOpenedOperationIsAuthenticated(t *testing.T) {
+	require.False(t, OwnerOperation{}.Authenticated())
+	f := newOperationFixture(t)
+	require.True(t, f.op.Valid())
+	require.False(t, f.op.Authenticated(), "never opened")
+
+	floor := int64(0)
+	cases := map[string]struct {
+		prepare, change func(*OwnerOperation)
+	}{
+		"action":       {nil, func(o *OwnerOperation) { o.Action = ReceiptWritersIdle }},
+		"deadline":     {nil, func(o *OwnerOperation) { o.Deadline = o.Deadline.Add(time.Second) }},
+		"round":        {nil, func(o *OwnerOperation) { o.ProofRound++ }},
+		"shared floor": {nil, func(o *OwnerOperation) { *o.ErasureEpoch++ }},
+		"boot":         {nil, func(o *OwnerOperation) { o.Boot.ContainerID += "x" }},
+		"statement":    {nil, func(o *OwnerOperation) { o.Continuity[len(o.Continuity)-1] ^= 1 }},
+		"subject": {func(o *OwnerOperation) {
+			o.Owner, o.Boot.Area, o.Action, o.Subject = CommandDelivery, CommandDelivery, ReceiptHandoffsClear, o.Boot.KeyID
+		}, func(o *OwnerOperation) { o.Subject = "another" }},
+		"cleared boots": {func(o *OwnerOperation) {
+			o.Owner, o.Boot.Area, o.Action, o.ClearedBoots = CommandDelivery, CommandDelivery, ReceiptGrantsClear, []string{"a"}
+		}, func(o *OwnerOperation) { o.ClearedBoots[0] = "b" }},
+		"device floor": {func(o *OwnerOperation) {
+			o.Owner, o.Boot.Area, o.Action, o.DeviceErasureEpoch = CommandDelivery, CommandDelivery, ReceiptAck, &floor
+		}, func(o *OwnerOperation) { *o.DeviceErasureEpoch++ }},
+		"release": {func(o *OwnerOperation) {
+			o.Action, o.Release = ReceiptReleased, f.release(t, nil)
+		}, func(o *OwnerOperation) {
+			o.Release = f.release(t, func(r *ActivationReceipt) { r.ObservedAt = r.ObservedAt.Add(time.Second) })
+		}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			o := f.op
+			o.ErasureEpoch, o.Continuity = new(int64), bytes.Clone(o.Continuity)
+			if c.prepare != nil {
+				c.prepare(&o)
+			}
+			f.enrol(t, o.Boot, f.issuer)
+			_, err := f.p.Answer(f.authorize(t, o), func(opened OwnerOperation) (time.Time, error) {
+				require.True(t, opened.Authenticated())
+				same := opened
+				require.True(t, same.Authenticated(), "a copy is the same operation")
+				c.change(&opened)
+				require.False(t, opened.Authenticated())
+				return f.now, nil
+			})
+			require.NoError(t, err)
+		})
 	}
 }
