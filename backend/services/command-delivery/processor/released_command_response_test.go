@@ -483,6 +483,35 @@ func TestAnAnswerToADispatchedCommandStillSettlesIt(t *testing.T) {
 	}
 }
 
+func TestLateResponseAfterTenantTokenReuse(t *testing.T) {
+	ctx := core.WithTenant(t.Context(), "acme")
+	dispatch := func(api *model.Api) string {
+		cmd, err := api.CreateCommand(ctx, &model.CommandCreateRequest{
+			Token: "cmd-1", DeviceToken: "pump-1", Name: "reboot",
+		})
+		require.NoError(t, err)
+		w := &recordingWriter{}
+		require.NoError(t, procWith(api, w).deliverCommand(ctx, cmd, pathSweep, routing{}))
+		return dispatchNonceOf(t, w.messages)
+	}
+	// A fresh store models reuse of all three tokens after erasure.
+	old := dispatch(realApi(t))
+	api := realApi(t)
+	current := dispatch(api)
+	require.NotEqual(t, old, current)
+	dead := &deadRecorder{}
+	consumer := responseConsumer(api, dead, answer("cmd-1", old))
+	readAndHandleOne(consumer, t.Context())
+	require.Equal(t, 1.0, counterValue(t, consumer.ResponsesStaleNonce))
+	require.Len(t, dead.msgs, 1)
+	cmd := loadByToken(t, api, ctx, "cmd-1")
+	require.Equal(t, model.CommandSent.String(), cmd.Status)
+	require.Equal(t, current, cmd.DispatchNonce.String)
+	require.False(t, cmd.RespondedTime.Valid)
+	readAndHandleOne(responseConsumer(api, dead, answer("cmd-1", current)), t.Context())
+	require.True(t, loadByToken(t, api, ctx, "cmd-1").RespondedTime.Valid)
+}
+
 // loadByToken reads a command back through the public API.
 func loadByToken(t *testing.T, api *model.Api, ctx context.Context, token string) *model.Command {
 	t.Helper()
