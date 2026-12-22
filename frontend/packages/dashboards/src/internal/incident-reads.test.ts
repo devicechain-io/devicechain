@@ -48,10 +48,10 @@ const cases = [
       }
       type StateChangeEventSearchResults { results: [StateChangeEvent!]!, pagination: SearchResultsPagination! }
       type SearchResultsPagination { hasMore: Boolean }
-      type StateChangeEvent { deviceToken: String!, occurredTime: String, state: String! }
+      type StateChangeEvent { deviceToken: String!, occurredTime: String, state: String!, sessionId: String! }
     `,
     read: async () => (await import('./incident-reads')).readPresenceTransitions,
-    result: (page: number[]) => edges(page).map((edge) => ({ ...edge, deviceToken: 'pump' })),
+    result: (page: number[]) => edges(page).map((edge) => ({ ...edge, deviceToken: 'pump', sessionId: 's1' })),
     expected: edges,
   },
 ];
@@ -64,13 +64,13 @@ beforeEach(() => {
 // A small live feed: rows newest first, read by cursor (strictly older than the cursor's time) or by
 // offset, with a total for the whole window. `afterFirstPage` mutates the feed once, after the first
 // page of the first walk has been served.
-interface Row { id: number; time: number }
+interface Row { id: number; time: number; session?: string }
 function feed(name: string, initial: Row[], options: { cursor: boolean; afterFirstPage?: (rows: Row[]) => void; totalOffset?: number }) {
   const rows = [...initial];
   const sorted = () => rows.sort((x, y) => y.time - x.time);
   const shape = (row: Row) => name === 'alarms'
     ? { token: String(row.id), originatorType: 'device', originatorToken: 'pump', raisedTime: new Date(row.time).toISOString() }
-    : { deviceToken: 'pump', occurredTime: new Date(row.time).toISOString(), state: 'CONNECTED' };
+    : { deviceToken: 'pump', occurredTime: new Date(row.time).toISOString(), state: 'CONNECTED', sessionId: row.session ?? 's1' };
   const calls = { cursor: [] as string[], offset: [] as { pageNumber: number; pageSize: number; endTime: string }[] };
   let mutated = false;
   query.mockImplementation(async (_area, _doc, variables) => {
@@ -241,4 +241,14 @@ it.each(cases)('$name follows hasMore, not the cursor: an end cursor on the last
   const loaded = await (await read())('pump', window);
   expect(query).toHaveBeenCalledTimes(2); // the page, then the total read
   expect(loaded).toEqual({ rows: expected(ids.slice(0, 2)), truncated: false });
+});
+
+it('presence: two stored rows with one time and state but different sessions are one steady list', async () => {
+  const time = Date.parse(at(5));
+  const calls = feed('stateChangeEvents', [{ id: 1, time, session: 'a' }, { id: 2, time, session: 'b' }, { id: 3, time: Date.parse(at(4)) }], { cursor: true });
+  const loaded = await (await import('./incident-reads')).readPresenceTransitions('pump', window);
+  expect(loaded.truncated).toBe(false);
+  expect(calls.cursor).toHaveLength(1);
+  expect(calls.offset).toHaveLength(1);
+  expect(loaded.rows).toHaveLength(2);
 });

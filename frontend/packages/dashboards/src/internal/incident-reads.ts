@@ -25,7 +25,7 @@ export interface PresenceTransition {
 const PAGE_SIZE = 200;
 const MAX_PAGES = 5;
 
-type StateChangeRow = { deviceToken: string; occurredTime: string | null; state: string };
+type StateChangeRow = { deviceToken: string; occurredTime: string | null; state: string; sessionId: string };
 type StateChangeCriteria = RangeWindow & { deviceToken: string; pageNumber: number; pageSize: number; includeTotal: boolean };
 
 interface StateChangePage {
@@ -46,7 +46,7 @@ interface CursorPage<Row> {
 const STATE_CHANGE_EVENTS = `
   query DashboardPresenceTransitions($criteria: EventSearchCriteria!) {
     stateChangeEvents(criteria: $criteria) {
-      results { deviceToken occurredTime state }
+      results { deviceToken occurredTime state sessionId }
       pagination { hasMore }
     }
   }
@@ -55,7 +55,7 @@ const STATE_CHANGE_EVENTS = `
 const STATE_CHANGE_CURSOR = `
   query DashboardPresenceCursor($criteria: EventSearchCriteria!, $after: String!) {
     stateChangeEvents(criteria: $criteria, after: $after) {
-      results { deviceToken occurredTime state }
+      results { deviceToken occurredTime state sessionId }
       endCursor
       pagination { hasMore }
     }
@@ -135,7 +135,7 @@ async function completeWalk<Row>(walk: () => Promise<Walk<Row>>, total: () => Pr
 // Offset pages can repeat a row while skipping another, which a bare count would not notice: count each
 // transition once, as it is listed.
 function distinctTransitions(rows: StateChangeRow[]): number {
-  return new Set(rows.map(({ occurredTime, state }) => `${occurredTime}|${state}`)).size;
+  return new Set(rows.map(({ occurredTime, state, sessionId }) => `${occurredTime}|${state}|${sessionId}`)).size;
 }
 
 function readTotal(totalRecords: number | null | undefined): number {
