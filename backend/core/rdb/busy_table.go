@@ -56,9 +56,17 @@ func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(
 	db = db.WithContext(ctx)
 	start, wait := time.Now(), busyTableFirstWait
 	var last error
+	// The deadline can also land in the middle of a statement, whose own error does not
+	// say which table was busy.
+	expired := func(err error) error {
+		return errors.Join(fmt.Errorf("no moment to alter %s between its writers: %w", table, ctx.Err()), err, last)
+	}
 	for {
 		var holders struct{ Busy, Stuck bool }
 		if err := db.Raw(busyTableHolders, table).Scan(&holders).Error; err != nil {
+			if ctx.Err() != nil {
+				return expired(err)
+			}
 			return errors.Join(err, last)
 		}
 		pause := 5*time.Millisecond + rand.N(5*time.Millisecond)
@@ -82,6 +90,9 @@ func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(
 				}
 				return change(tx)
 			})
+			if err != nil && ctx.Err() != nil {
+				return expired(err)
+			}
 			if err == nil || !(IsLockNotAvailable(err) || IsDeadlock(err)) {
 				return err
 			}
@@ -89,7 +100,7 @@ func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(
 		}
 		select {
 		case <-ctx.Done():
-			return errors.Join(fmt.Errorf("no moment to alter %s between its writers: %w", table, ctx.Err()), last)
+			return expired(nil)
 		case <-time.After(pause):
 		}
 	}

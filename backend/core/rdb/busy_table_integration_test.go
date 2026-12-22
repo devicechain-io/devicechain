@@ -61,6 +61,13 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 	require.NoError(t, vacuum.Rollback().Error)
 	require.NoError(t, <-done)
 
+	// A deadline that lands inside a statement names the table too.
+	slow, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	err := AlterBusyTable(slow, pool, table, func(tx *gorm.DB) error { return tx.Exec("SELECT pg_sleep(5)").Error })
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, table)
+
 	old := hold("INSERT INTO " + table + " VALUES (3000, 1)")
 	require.Eventually(t, func() bool {
 		var stuck bool
