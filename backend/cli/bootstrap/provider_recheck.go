@@ -81,12 +81,12 @@ func refuseBody(cut bool, refusal error) error {
 	return contradicts(refusal)
 }
 
-// firstFailure keeps the first failure that is only inconclusive, so that a
-// check can go on looking for a contradiction behind it.
+// Prefer a failed node read over ordinary readiness delays, but keep
+// looking for a contradiction behind either.
 type firstFailure struct{ err error }
 
 func (f *firstFailure) note(err error) {
-	if f.err == nil {
+	if f.err == nil || nodeReadFailed(err) {
 		f.err = err
 	}
 }

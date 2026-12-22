@@ -91,6 +91,8 @@ COMMENT ON DATABASE inventory IS 'pending:devicechain-provider-fleet:v1:REPLACE_
 
 ## 安装前检查 {#preflight}
 
+为运行 `dcctl` 的 Kubernetes 身份授予集群范围内对核心 API 组中 `nodes` 资源的 `get` 权限。Operator 的 ClusterRole 不会将此权限授予安装者。请使用相同的凭据运行 `kubectl --context management auth can-i get nodes` 进行检查。安装、轮换、中止轮换和升级都需要此权限来验证特定平台的镜像。即使当前 Pod 仅报告索引摘要，替换它们的 Pod 也可能在其他节点上运行。
+
 安装[舰队管理器观察者](./fleet-manager.md#install)后，执行安装试运行。与集群运维人员一起配置[控制台 Gateway](./fleet-manager.md#provider-console)。使用限制访问的文件保存密钥托管口令和一次性注册密码。一次性密码使用 24 至 72 个随机 ASCII 字符。密钥托管文件的目标目录必须已经存在。
 
 ```sh

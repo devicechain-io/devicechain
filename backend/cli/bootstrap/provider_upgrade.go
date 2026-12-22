@@ -116,6 +116,9 @@ func (u *providerUpgrade) inspect(ctx context.Context) error {
 
 func (u *providerUpgrade) preflight(ctx context.Context) error {
 	r := u.r
+	if err := r.c.requireNodeAccess(ctx); err != nil {
+		return err
+	}
 	if err := r.fence.target(ctx); err != nil {
 		return err
 	}

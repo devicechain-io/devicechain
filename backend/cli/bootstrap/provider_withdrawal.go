@@ -47,15 +47,21 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	if uninstall && o.Operation == "uninstall" && s.Operation.Request == o.Request && (s.Operation.Phase != "withdrawing" || s.Operation.Withdrawal == nil) {
 		return nil
 	}
-	// An uninstall can close a publication interrupted between the route
-	// POST and its acknowledgement. It cannot take over the open request.
+	// Uninstall can close an interrupted install even when the installer
+	// lost node access after both acknowledgements. It cannot take over
+	// the open request.
 	w := s.Operation.Withdrawal
-	rescue := o.Operation == "uninstall" && !uninstall && w != nil && (s.Operation.Phase == "withdrawing" || w.UID[0] == "" || w.UID[1] == "")
+	rescue := o.Operation == "uninstall" && !uninstall && w != nil && (s.Operation.Kind == "install" || s.Operation.Phase == "withdrawing" || w.UID[0] == "" || w.UID[1] == "")
 	if !rescue && (s.Operation.Kind != "install" && !uninstall || s.Operation.Request != o.Request || uninstall != (o.Operation == "uninstall")) {
 		return s.conflict()
 	}
 	if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || s.Operation.Target == "" {
 		return errReceipt
+	}
+	if o.Operation != "uninstall" {
+		if err := c.requireNodeAccess(ctx); err != nil {
+			return err
+		}
 	}
 	f.uid, f.lifecycle = s.Cluster, l
 	if err := f.acquireSettled(ctx, o.Context); err != nil {

@@ -91,6 +91,8 @@ Mantén los Secrets del operador y de finalización fuera de las cargas de traba
 
 ## Comprobar antes de instalar {#preflight}
 
+Concede a la identidad de Kubernetes que ejecuta `dcctl` el permiso `get` sobre `nodes` del grupo de API principal en todo el clúster. El ClusterRole del operador no concede este permiso al instalador. Compruébalo con `kubectl --context management auth can-i get nodes` usando las mismas credenciales. La instalación, la rotación, su cancelación y la actualización necesitan este acceso para verificar las imágenes de cada plataforma, incluso si los pods actuales solo indican el digest del índice. Los pods de reemplazo pueden ejecutarse en otros nodos.
+
 Con el [observador del gestor de flota](./fleet-manager.md#install) instalado, ejecuta la simulación. Configura el [Gateway de la consola](./fleet-manager.md#provider-console) con el operador del clúster. Usa archivos de acceso restringido para la frase de paso del archivo de custodia y para la contraseña de registro de un solo uso. Usa entre 24 y 72 caracteres ASCII aleatorios para la contraseña de un solo uso. El archivo de custodia debe estar en un directorio existente.
 
 ```sh

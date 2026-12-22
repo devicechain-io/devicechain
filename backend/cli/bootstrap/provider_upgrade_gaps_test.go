@@ -112,6 +112,7 @@ func TestProviderSameReleaseUpgradeAcceptsStampedPlatformDigest(t *testing.T) {
 				default:
 					continue
 				}
+				p.Spec.NodeName = "arm64"
 				changed++
 				_, err = pods.Update(ctx, &p, metav1.UpdateOptions{})
 				require.NoError(t, err)
