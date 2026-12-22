@@ -22,25 +22,33 @@ Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
 sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
 de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos.
+usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
+limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
+externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
+API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
 y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
-elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
+elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
+con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
-Si falta una respuesta de creación, consulta la auditoría de la API y abre
-la solicitud con --confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones
-conservan el Secret anterior. Omite --confirm-origin al reanudar o usar --abort.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
+Si hay dudas sobre el origen de un Secret que se retirará en una rotación
+nueva, consulta la auditoría de la API y abre la solicitud con
+--confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones conservan el
+Secret anterior. Omite --confirm-origin al reanudar o usar --abort.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
 通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
 提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
 用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
 signing 在离线状态下生成新的密封密钥。
 两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
 结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
-重试时使用同一请求和相同输入。
+重试时使用同一请求和相同输入。若 Kubernetes 已创建路由或暂存 Secret，而 dcctl 未收到
+创建响应，重试前可能需要手动清理。如果涉及路由，请先从外部阻断流量。移除对象前，
+请通过 API 审计日志核实其 UID 和归属。
 在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
-CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
+CA 和端点固定文件，不提供候选值。它会删除已确认创建的暂存 Secret，并用当前凭据重新开放登录。
 该请求仍视为已使用。泄露后的轮换无法中止。
-若缺少创建响应，请查看 API 审计日志，并在发起请求时使用
+如果无法确认新一轮轮换将退役的 Secret 的来源，请查看 API 审计日志，并在发起请求时使用
 --confirm-origin 名称=dcctl 或 名称=foreign。两种回答都会保留旧 Secret。
 恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。`},
 	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
