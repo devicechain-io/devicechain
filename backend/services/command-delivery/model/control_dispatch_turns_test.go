@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -366,53 +365,6 @@ func TestFailedReadKeepsAPeersVerdict(t *testing.T) {
 	}
 }
 
-// The pass ends after about nine stalled reads. Only those are failures: the tenants it
-// never reached keep their rank, and the healthy one is served on every tick once reached.
-func TestOnlyATriedFloorFails(t *testing.T) {
-	api, ctx := commandActivationFixture(t)
-	db := api.RDB.DB(core.WithSystemContext(ctx))
-	const stalled = 20
-	for i := range stalled {
-		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)",
-			fmt.Sprintf("a-stalled-%02d", i)).Error)
-	}
-	scaleJournal(t, api)
-	var mu sync.Mutex
-	tried := make(map[string]bool)
-	api.ControlEvidence = floorScaleReader{api.ControlEvidence, func(ctx context.Context) (control.ClaimFloor, error) {
-		tenant, _ := core.TenantFromContext(ctx)
-		mu.Lock()
-		tried[tenant] = true
-		mu.Unlock()
-		if tenant == "acme" {
-			return control.ClaimFloor{Tenant: tenant, Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now()}, nil
-		}
-		<-ctx.Done()
-		return control.ClaimFloor{}, ctx.Err()
-	}}
-	var scan controlFloorScan
-	served := 0
-	for tick := 1; tick <= 8; tick++ {
-		// The one row that exists is the newest, so acme starts behind all the others.
-		require.NoError(t, db.Exec("UPDATE command_control_floors SET synced_at = observed_at, observed_at = ?", time.Now().UTC().Add(-time.Hour)).Error)
-		clear(tried)
-		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
-		for tenant := range scan.failed.at {
-			if scan.failed.failedNow(tenant) {
-				require.True(t, tried[tenant], "%s failed without an attempt", tenant)
-			}
-		}
-		require.NotContains(t, scan.failed.at, "acme")
-		if tried["acme"] {
-			served++
-		} else {
-			require.Zero(t, served, "tick %d went back to the stalled tenants only", tick)
-			require.LessOrEqual(t, tick, 4)
-		}
-	}
-	require.NotZero(t, served)
-}
-
 // One row that cannot be stored costs neither its page nor the tenants beside it.
 func TestARefusedFloorFailsAlone(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
@@ -439,8 +391,7 @@ func TestARefusedFloorFailsAlone(t *testing.T) {
 	var synced []string
 	require.NoError(t, db.Model(&commandControlFloor{}).Order("tenant_id").Pluck("tenant_id", &synced).Error)
 	require.Equal(t, []string{"acme", "coil"}, synced)
-	require.Len(t, scan.failed.at, 1)
-	require.Contains(t, scan.failed.at, "bad")
+	require.Equal(t, "coil", scan.enforcing)
 }
 
 // A turn that the end of the pass cut short says nothing about its tenant.
@@ -462,8 +413,8 @@ func TestATurnCutShortIsNoFailure(t *testing.T) {
 	require.Empty(t, scan.questions.at)
 }
 
-// A page whose transaction is lost blames no tenant, and leaves the next page its turn.
-func TestALostFloorPageBlamesNoTenant(t *testing.T) {
+// A page whose transaction is lost leaves the next page its turn.
+func TestALostFloorPageCostsNoOtherPage(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	require.NoError(t, db.Exec("DELETE FROM command_control_floors").Error)
@@ -486,7 +437,7 @@ func TestALostFloorPageBlamesNoTenant(t *testing.T) {
 	var scan controlFloorScan
 	require.Error(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
 	require.True(t, lost)
-	require.Empty(t, scan.failed.at)
+	require.Equal(t, "acme", scan.enforcing)
 	var synced []string
 	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = 'acme'").Pluck("tenant_id", &synced).Error)
 	require.Len(t, synced, 1, "acme is alone on the second page")

@@ -460,3 +460,5 @@ func (r *StateChangeEventSearchResultsResolver) Results() []*StateChangeEventRes
 func (r *StateChangeEventSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {
 	return &SearchResultsPaginationResolver{M: r.M.Pagination, S: r.S, C: r.C}
 }
+
+func (r *StateChangeEventSearchResultsResolver) EndCursor() *string { return r.M.EndCursor }

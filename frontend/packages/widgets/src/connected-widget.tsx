@@ -41,7 +41,7 @@ import {
   type WidgetRegistry,
 } from '@devicechain/widget-sdk';
 import { isForbiddenError } from '@devicechain/client';
-import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
 import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
@@ -82,6 +82,7 @@ import { narrowActions, narrowCandidates, narrowSelect } from './widget-host';
 import { MapDataSourceContext } from './map-runtime-context';
 import { DeviceInfoSource } from './device-info-source';
 import { WidgetDataSourceContext } from './widget-data-source';
+import { BoardCommandAttempts, BoardCommandAttemptsContext, CommandHostActionsContext, useCommandActionIdentity } from './command-attempt';
 import { CommandActualStateFeed } from './command-actual-state';
 import { Tooltip } from './controls/tooltip';
 
@@ -108,14 +109,27 @@ export interface ConnectedWidgetProps {
 }
 
 export function ConnectedWidget(props: ConnectedWidgetProps) {
-  const { widget } = props;
+  const { widget, actions } = props;
   const registry = props.registry ?? defaultWidgetRegistry();
+  const board = useContext(BoardCommandAttemptsContext);
+  const actionIdentity = useCommandActionIdentity(actions);
+  const { id, type } = widget;
+  // A standalone host owns one widget here. Keep its attempts above the content
+  // branches that can remount when the binding changes or the widget recovers.
+  const attempts = useMemo(
+    () => ({ actionIdentity, id, type, store: board ?? (actionIdentity.send ? new BoardCommandAttempts() : null) }),
+    [board, actionIdentity, id, type],
+  ).store;
   // A change to what the widget is configured with retries a widget that threw on the old one.
   const resetKey = JSON.stringify([widget.type, widget.options ?? null, widget.datasource ?? null]);
   return (
-    <WidgetContainment title={optString(widget.options, 'title')} resetKey={resetKey}>
-      <ConnectedWidgetBody {...props} registry={registry} />
-    </WidgetContainment>
+    <BoardCommandAttemptsContext.Provider value={attempts}>
+      <CommandHostActionsContext.Provider value={actions}>
+        <WidgetContainment title={optString(widget.options, 'title')} resetKey={resetKey}>
+          <ConnectedWidgetBody {...props} registry={registry} />
+        </WidgetContainment>
+      </CommandHostActionsContext.Provider>
+    </BoardCommandAttemptsContext.Provider>
   );
 }
 

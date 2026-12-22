@@ -8,8 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"slices"
 
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -58,7 +60,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 			d, area, key = dbs.Fleet, "fleet", "fleet-runtime"
 		}
 		switched, err = d.RotateRuntimePassword(ctx, ca, area, string(x.next[key]), scramSHA256Verifier, before)
-		if errors.Is(err, provider.ErrRuntimePasswordUnknown) || errors.Is(err, provider.ErrRuntimeSessionsHeld) {
+		if errors.Is(err, provider.ErrAdoptionKeyLogging) || errors.Is(err, provider.ErrRuntimePasswordUnknown) || errors.Is(err, provider.ErrRuntimeSessionsHeld) {
 			return err
 		}
 		if err != nil || !x.acceptsPassword(switched, apply) {
@@ -105,7 +107,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 		return errCustody
 	}
 	if report := p.installDatabases(active).VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
-		return errRotateDB
+		return adoptionRefusal(report, errRotateDB)
 	}
 	signing := o.Compromised || o.Credential == "signing"
 	old := ""
@@ -119,7 +121,10 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 	if err != nil || !signing && done || signing && !x.acceptsState(done, apply) {
 		return errRotateDB
 	}
-	if done && grants.EndBrowserSessions(ctx, false) != nil {
+	// The offline drain is proved before recording the switch. Once
+	// retired, publication may already have admitted new sessions, even
+	// if an interrupted attempt subsequently withdrew the routes.
+	if done && (apply || rot.Step != "retired") && grants.EndBrowserSessions(ctx, false) != nil {
 		return errRotateDB
 	}
 	x.landed = x.landed || done
@@ -128,7 +133,7 @@ func (x *rotationRun) database(ctx context.Context, apply bool) error {
 	if apply {
 		report := p.checkProviderAdoption(ctx, run.k, active, true, x.r.fence)
 		if len(report.Problems) != 0 || report.State != "adoption verified" {
-			return errRotateDB
+			return adoptionRefusal(report, errRotateDB)
 		}
 	}
 	return nil
@@ -165,4 +170,20 @@ func (x *rotationRun) acceptsState(changed, apply bool) bool {
 		return changed
 	}
 	return false
+}
+
+// errParameterLogging names the one adoption-proof refusal an operator can
+// act on directly. The proof never sends the key over such a login.
+var errParameterLogging = fmt.Errorf("%w. Keep the fleet runtime login out of parameter auditing and SQL-logging proxies, then retry", provider.ErrAdoptionKeyLogging)
+
+// adoptionRefusal surfaces the parameter-logging problem by itself, and
+// keeps every other adoption-proof problem behind the caller's refusal.
+func adoptionRefusal(report provider.DatabaseReport, refused error) error {
+	if !slices.Contains(report.Problems, provider.ProblemParameterLogging) {
+		return refused
+	}
+	if report.UnsafeLoggingSetting != "" {
+		return errors.Join(fmt.Errorf("unsafe PostgreSQL setting %s. %w", report.UnsafeLoggingSetting, errParameterLogging), refused)
+	}
+	return errors.Join(errParameterLogging, refused)
 }

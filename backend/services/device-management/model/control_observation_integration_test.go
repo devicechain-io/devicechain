@@ -106,7 +106,13 @@ func controlReaderTakesNoLockOnPostgres(t *testing.T, api *Api, ctx context.Cont
 	go func() {
 		c, err := read([]string{"d-arid", "d-humid"}, []uint{arid, humid})
 		if err == nil {
-			_, err = api.ControlClaimScopeStates(ctx, append(c.Devices[arid].Claims, c.Devices[humid].Claims...))
+			var claims []ControlClaim
+			for _, id := range []uint{arid, humid} {
+				for _, claim := range c.Devices[id].Claims {
+					claims = append(claims, *claim)
+				}
+			}
+			_, err = api.ControlClaimScopeStates(ctx, claims)
 		}
 		done <- err
 	}()

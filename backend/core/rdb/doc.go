@@ -39,6 +39,13 @@
 // Not for: a feed that must not skip or repeat rows while it is written to (use a keyset cursor)
 // Tags: pagination, page size, page metadata
 //
+// Pattern: continue a tenant-scoped page from a saved row position
+// Use: FindKeysetPage, KeysetPage
+// Replaces: using OFFSET or looking the boundary row up again when inserts, moves, or deletions can shift it between reads
+// Example: backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
+// Not for: random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
+// Tags: keyset pagination, cursor, lookahead, live window
+//
 // Pattern: lock a row you read earlier, and refuse if it was replaced meanwhile
 // Use: LockPinned
 // Replaces: re-selecting the row by its token under FOR UPDATE and then comparing locked.ID != id, which lands on a replacement row that reused the token
@@ -66,6 +73,13 @@
 // Example: backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 // Not for: a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 // Tags: deadlock, 40P01, 40001, 55P03, unique violation, retry
+//
+// Pattern: add a trigger or constraint to tables that live pods keep writing
+// Use: AlterBusyTable
+// Replaces: one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
+// Example: backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
+// Not for: changes to several tables that must commit together, and row locks
+// Tags: LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 //
 // Pattern: verify a serving pool against the migration ledger and runtime grants
 // Use: VerifyMigrationChain, VerifyRuntimePrivileges

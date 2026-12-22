@@ -4,15 +4,71 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 
-import { inheritTheme, popupStyle, rootFor } from './popup';
+import { inheritTheme, ModalPopups, popupStyle, rootFor } from './popup';
 
 const FOCUSABLE = [
   'a[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])',
   'textarea:not([disabled])', '[contenteditable="true"]', '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+// Whether the browser can put focus on el: nothing between it and the document is display:none,
+// and it is not itself visibility:hidden (visibility is inherited, so its computed value says).
+function rendered(el: HTMLElement): boolean {
+  const view = el.ownerDocument.defaultView;
+  if (!view) return true;
+  if (view.getComputedStyle(el).visibility === 'hidden') return false;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (view.getComputedStyle(node).display === 'none') return false;
+  }
+  return true;
+}
+
 function focusables(panel: HTMLElement): HTMLElement[] {
-  return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.closest('[hidden]'));
+  return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) =>
+    !el.closest('[hidden]') && !el.matches(':disabled') && (!el.hasAttribute('tabindex') || el.tabIndex >= 0) && rendered(el),
+  );
+}
+
+// Open modals, innermost last. Only the topmost owns the focus trap and the keys: a modal opened
+// from inside another is a descendant in React's tree, so its events also reach the outer one.
+const openModals: HTMLElement[] = [];
+
+// Put focus back on the element that had it when the modal opened. If that element is disabled
+// right now (a send in flight disables its button) focus goes there as soon as it is enabled,
+// unless the user has moved focus somewhere else in the meantime.
+function restoreFocus(target: HTMLElement) {
+  const usable = () => target.isConnected && !target.matches(':disabled') && rendered(target);
+  if (usable()) target.focus({ preventScroll: true });
+  // The opener may be disabled by the same update that closed the modal, after this ran: a
+  // browser then drops focus to the body. Look again once that update has landed.
+  queueMicrotask(() => {
+    if (!target.isConnected) return;
+    const doc = target.ownerDocument;
+    const root = target.getRootNode() as Document | ShadowRoot;
+    const focusIsFree = () => root.activeElement === target || !doc.activeElement || doc.activeElement === doc.body;
+    if (!focusIsFree() || (usable() && root.activeElement === target)) return;
+    const finish = () => {
+      observer.disconnect();
+      doc.removeEventListener('focusin', finish, true);
+    };
+    const check = () => {
+      if (!target.isConnected || !focusIsFree()) return finish();
+      if (usable()) {
+        finish();
+        target.focus({ preventScroll: true });
+        return;
+      }
+      // Watch the opener's ancestry as well as its own disabled attribute. A child
+      // list change can detach it or move it under a different fieldset or root.
+      observer.disconnect();
+      for (let node: Node | null = target; node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : null)) {
+        observer.observe(node, { childList: true, attributes: true, attributeFilter: ['disabled', 'style', 'hidden', 'class'] });
+      }
+    };
+    const observer = new MutationObserver(check);
+    doc.addEventListener('focusin', finish, true);
+    check();
+  });
 }
 
 // Modal is the library's modal dialog, built rather than borrowed from the browser's <dialog>:
@@ -38,6 +94,7 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
+  const [popups] = useState(() => new Set<HTMLElement>());
   const [host] = useState(() => {
     const node = anchor.ownerDocument.createElement('div');
     node.style.display = 'contents';
@@ -56,12 +113,15 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
     };
     place();
     const focusFirst = () => (focusables(panel)[0] ?? panel).focus({ preventScroll: true });
+    openModals.push(panel);
+    const topmost = () => openModals[openModals.length - 1] === panel;
     focusFirst();
     // Focus that lands outside the dialog (a script, a click the backdrop did not catch) is
     // brought back, so the board beneath cannot be operated while the dialog is open.
     const keepFocus = (event: FocusEvent) => {
-      const target = event.composedPath()[0];
-      if (target instanceof Node && !panel.contains(target)) focusFirst();
+      if (!topmost()) return;
+      const path = event.composedPath();
+      if (!path.includes(panel) && ![...popups].some((popup) => path.includes(popup))) focusFirst();
     };
     doc.addEventListener('focusin', keepFocus, true);
     doc.addEventListener('fullscreenchange', place);
@@ -69,11 +129,13 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
       doc.removeEventListener('focusin', keepFocus, true);
       doc.removeEventListener('fullscreenchange', place);
       host.remove();
-      if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+      openModals.splice(openModals.indexOf(panel), 1);
+      if (returnTo && returnTo !== doc.body) restoreFocus(returnTo);
     };
-  }, [anchor, host]);
+  }, [anchor, host, popups]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || openModals[openModals.length - 1] !== panelRef.current) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -82,18 +144,15 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
     }
     if (event.key !== 'Tab') return;
     const panel = panelRef.current!;
-    const items = focusables(panel);
-    const active = (panel.getRootNode() as Document | ShadowRoot).activeElement;
-    if (items.length === 0) {
-      event.preventDefault();
-      panel.focus({ preventScroll: true });
-    } else if (event.shiftKey && (active === items[0] || active === panel)) {
-      event.preventDefault();
-      items[items.length - 1].focus({ preventScroll: true });
-    } else if (!event.shiftKey && active === items[items.length - 1]) {
-      event.preventDefault();
-      items[0].focus({ preventScroll: true });
-    }
+    // The portal roots can have board controls between them in DOM order. Step through
+    // the dialog and its popups explicitly so native Tab never leaves this focus scope.
+    const items = [panel, ...popups].flatMap(focusables);
+    const index = items.findIndex((item) => item === event.target);
+    const next = event.shiftKey
+      ? (index > 0 ? items[index - 1] : items[items.length - 1])
+      : (items[index + 1] ?? items[0]);
+    event.preventDefault();
+    (next ?? panel).focus({ preventScroll: true });
   };
 
   return createPortal(
@@ -116,7 +175,7 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
         onKeyDown={onKeyDown}
         style={{ ...popupStyle, maxHeight: 'calc(100dvh - 32px)', overflow: 'auto', outline: 'none', ...style }}
       >
-        {children}
+        <ModalPopups.Provider value={popups}>{children}</ModalPopups.Provider>
       </div>
     </div>,
     host,

@@ -6,6 +6,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -106,10 +107,16 @@ func hardDeleteKeyedByToken[T any](ctx context.Context, api *Api, token string) 
 	return deleted, nil
 }
 
-// deleteProfileChildrenByKey preserves one attributable journal row per child.
+// errProfileRowsBusy refuses a device-profile delete whose dependent rows stayed held. Nothing
+// was deleted; the delete can be retried.
+var errProfileRowsBusy = rdb.NewStaleWriteError("device profile")
+
+// deleteProfileChildrenByKey preserves one attributable journal row per child. The caller holds
+// the profile, and a tenant purge takes the definitions before it, so a held child is never
+// waited for.
 func deleteProfileChildrenByKey[T any](tx *gorm.DB, profileID uint) error {
 	var rows []T
-	if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_profile_id = ?", profileID).Find(&rows).Error; err != nil {
+	if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("device_profile_id = ?", profileID).Order("id").Find(&rows).Error; err != nil {
 		return err
 	}
 	for i := range rows {
@@ -118,6 +125,13 @@ func deleteProfileChildrenByKey[T any](tx *gorm.DB, profileID uint) error {
 		}
 	}
 	return nil
+}
+
+// countReferencingOnTx is countReferencing on a transaction.
+func countReferencingOnTx(tx *gorm.DB, refModel interface{}, column string, id uint) (int64, error) {
+	var n int64
+	err := tx.Unscoped().Model(refModel).Where(column+" = ?", id).Count(&n).Error
+	return n, err
 }
 
 // countReferencing counts rows of refModel whose column equals id. The count is
@@ -151,7 +165,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	}
 	var trackingSources ownershipQueued
 	var deletedTenant string
-	err = api.runAttributeEntityTx(ctx, string(etype), "delete", func(tx *gorm.DB) error {
+	deleteTx := func(tx *gorm.DB) error {
 		trackingSources = ownershipQueued{}
 		// LOCK ORDER: creation holds the gateway before family/membership work.
 		// Device deletion must therefore take that row before shared cleanup too:
@@ -281,7 +295,14 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		}
 		trackingSources, err = queueOwnershipOnTx(tx, sources)
 		return err
-	})
+	}
+	run := func() error { return api.runAttributeEntityTx(ctx, string(etype), "delete", deleteTx) }
+	if etype == entity.TypeDevice {
+		// Retry below token resolution, keeping the original device ID.
+		err = retryUnitWrite(ctx, false, run)
+	} else {
+		err = run()
+	}
 	if errors.Is(err, errEntityGoneBeforeDelete) {
 		// A concurrent delete of the same entity committed first: this one deleted nothing.
 		return false, nil
@@ -369,45 +390,196 @@ func deleteParentType[T any](ctx context.Context, api *Api,
 // The metric/command/alarm definitions belong to the type's DeviceProfile now
 // (ADR-045 slice b), which is independent (possibly shared), so deleting a type no
 // longer touches them — the profile and its definitions survive.
+//
+// 🔴 THE COUNTS ARE TAKEN UNDER THE TYPE'S ROW LOCK, in the transaction that deletes it. A
+// provisioning profile names its type in a column with no foreign key, so a count is the only
+// thing that keeps a profile from outliving its type. A profile write holds the type FOR SHARE
+// (lockDeviceTypeForReference) from its check to its commit, which this FOR NO KEY UPDATE waits
+// out; each count is then a new READ COMMITTED statement and sees that profile. A profile write
+// that comes second finds the type gone. Counted before the lock, a profile committed between
+// the count and the delete would be left naming a type that no longer exists, and its
+// registrations would fail PROVISIONING_MISCONFIGURED.
+//
+// The lock is NO KEY UPDATE, not UPDATE: it does not conflict with the KEY SHARE a foreign-key
+// check takes, so a device or integration-scope insert (of this release or the previous one)
+// never waits on it, and no such transaction can hold that lock and wait on this one. Those rows
+// are kept by their foreign keys: the DELETE itself waits for them and is refused if one
+// committed.
+//
+// Only once no pod of the previous release is left: a v1.18 profile write takes no lock, and a
+// v1.18 delete counts before it locks, so either can still leave a profile naming a deleted
+// type while both releases run (ACTIVATION_CONTRACT.md gives the query that finds one).
 func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error) {
-	matches, err := api.DeviceTypesByToken(ctx, []string{token})
+	db := api.RDB.DB(ctx)
+	deleted := false
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var locked []DeviceType
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			return nil
+		}
+		dt := locked[0]
+		n, err := countReferencingOnTx(tx, &Device{}, "device_type_id", dt.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d device(s) reference device type %q", ErrEntityInUse, n, token)
+		}
+		// A provisioning profile stamps this type onto the devices it registers, so deleting the
+		// type would leave it unable to register anything (PROVISIONING_MISCONFIGURED). The column
+		// carries no foreign key, so this count, under the lock above, is the only guard.
+		n, err = countReferencingOnTx(tx, &ProvisioningProfile{}, "device_type_id", dt.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d provisioning profile(s) reference device type %q", ErrEntityInUse, n, token)
+		}
+		// An inbound integration is scoped to device types: it resolves only devices of those
+		// types, so deleting one would silently narrow what the integration can reach. The scope
+		// row's foreign key to the type carries no cascade, so it is also the backstop for a
+		// scoping that lands after this count.
+		n, err = countReferencingOnTx(tx, &IntegrationDeviceType{}, "device_type_id", dt.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("%w: %d integration(s) are scoped to device type %q", ErrEntityInUse, n, token)
+		}
+		result := tx.Unscoped().Where("id = ?", dt.ID).Delete(&DeviceType{})
+		if result.Error != nil {
+			return inUseOn(result.Error, fmt.Sprintf("device type %q is still referenced", token))
+		}
+		deleted = result.RowsAffected > 0
+		return nil
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return false, err
 	}
-	if len(matches) == 0 {
-		return false, nil
+	return deleted, nil
+}
+
+// lockDeviceTypeForReference holds a device type FOR SHARE until the transaction ends, for a
+// write that makes a row name the type in a column with no foreign key (a provisioning
+// profile's). It conflicts with DeleteDeviceType's FOR NO KEY UPDATE, so it orders the write
+// against a delete; it also holds off a type update for as long as the write runs, and it never
+// conflicts with a foreign-key check. A type deleted, or deleted and created again under its
+// token, since it was read is not found.
+func lockDeviceTypeForReference(tx *gorm.DB, id uint, token string) error {
+	return lockParentForReference[DeviceType](tx, id, "device type", token)
+}
+
+// lockDeviceProfileForReference is lockDeviceTypeForReference for a device profile, which a
+// command, metric or detection-rule definition names with no foreign key. It conflicts with
+// lockProfile's FOR NO KEY UPDATE, which DeleteDeviceProfile takes before it deletes the
+// profile's definitions.
+func lockDeviceProfileForReference(tx *gorm.DB, id uint, token string) error {
+	return lockParentForReference[DeviceProfile](tx, id, "device profile", token)
+}
+
+// ErrDeviceProfileBusy is a profile delete that could not take its profile within
+// profileDeleteLockWait because definition or type writes kept it held. Nothing was deleted;
+// the delete can be retried.
+var ErrDeviceProfileBusy = errors.New("the device profile is being written by other requests; nothing was deleted, retry the delete")
+
+// profileDeleteLockWait bounds how long a profile delete waits for its profile row, in total.
+const profileDeleteLockWait = "5s"
+
+// lockProfileForDelete is lockProfile with a bounded wait. Writers that name the profile hold it
+// FOR SHARE (lockDeviceProfileForReference), and PostgreSQL grants a new FOR SHARE on a row that
+// is already share-locked without queueing it behind a waiting FOR NO KEY UPDATE. A steady stream
+// of overlapping writers could therefore hold the delete off indefinitely. Past the bound the
+// delete gives up with ErrDeviceProfileBusy, having written nothing, instead of waiting without
+// end.
+//
+// The bound is statement_timeout, not lock_timeout: the lock statement waits on one holder at a
+// time, and lock_timeout restarts with each, so under overlapping writers every single wait stays
+// short while the statement never returns. Only statement_timeout is changed, transaction-locally,
+// and it is restored once the lock is held, so the rest of the delete keeps the connection's own
+// (an error rolls the transaction back, which ends the local setting too).
+func lockProfileForDelete(tx *gorm.DB, id uint, token string) (*DeviceProfile, error) {
+	if tx.Dialector.Name() != "postgres" {
+		return lockProfile(tx, id)
 	}
-	dt := matches[0]
-	n, err := api.countReferencing(ctx, &Device{}, "device_type_id", dt.ID)
+	var prior string
+	if err := tx.Raw(`SELECT current_setting('statement_timeout')`).Scan(&prior).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.Exec(`SELECT set_config('statement_timeout', ?, true)`, profileDeleteLockWait).Error; err != nil {
+		return nil, err
+	}
+	locked, err := lockProfile(tx, id)
 	if err != nil {
-		return false, err
+		// A caller's own cancellation is also a canceled statement, so it is not busy. Anything
+		// else that ends the wait while the caller is still there is reported busy: this bound, a
+		// lock_timeout the connection carries, or a server-side cancel (pg_cancel_backend), which
+		// PostgreSQL reports with the same SQLSTATE as the bound and deletes nothing either.
+		if (rdb.IsStatementCanceled(err) || rdb.IsLockNotAvailable(err)) && tx.Statement.Context.Err() == nil {
+			return nil, fmt.Errorf("device profile %q: %w", token, ErrDeviceProfileBusy)
+		}
+		return nil, err
 	}
-	if n > 0 {
-		return false, fmt.Errorf("%w: %d device(s) reference device type %q", ErrEntityInUse, n, token)
+	if err := tx.Exec(`SELECT set_config('statement_timeout', ?, true)`, prior).Error; err != nil {
+		return nil, err
 	}
-	// A provisioning profile stamps this type onto the devices it registers, so deleting the type
-	// would leave it unable to register anything (PROVISIONING_MISCONFIGURED). The column carries
-	// no foreign key, so this count is the only guard.
-	n, err = api.countReferencing(ctx, &ProvisioningProfile{}, "device_type_id", dt.ID)
-	if err != nil {
-		return false, err
+	return locked, nil
+}
+
+func lockParentForReference[T any](tx *gorm.DB, id uint, kind, token string) error {
+	var held []T
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
+		return err
 	}
-	if n > 0 {
-		return false, fmt.Errorf("%w: %d provisioning profile(s) reference device type %q", ErrEntityInUse, n, token)
+	if len(held) == 0 {
+		return fmt.Errorf("%s %q: %w", kind, token, gorm.ErrRecordNotFound)
 	}
-	// An inbound integration is scoped to device types: it resolves only devices of those
-	// types, so deleting one would silently narrow what the integration can reach. The scope
-	// row's foreign key to the type carries no cascade, so it is also the backstop for a
-	// scoping that lands after this count.
-	n, err = api.countReferencing(ctx, &IntegrationDeviceType{}, "device_type_id", dt.ID)
-	if err != nil {
-		return false, err
+	return nil
+}
+
+// Refusals of a write that found its own row held while it held the parent the row names
+// (lockHeldParentRow). Nothing was written; reread and retry.
+var (
+	errDeviceBusy            = rdb.NewStaleWriteError("device")
+	errCommandDefinitionBusy = rdb.NewStaleWriteError("command definition")
+	errMetricDefinitionBusy  = rdb.NewStaleWriteError("metric definition")
+	errDetectionRuleBusy     = rdb.NewStaleWriteError("detection rule")
+	errDeviceOfTypeBusy      = rdb.NewStaleWriteError("a device of this type")
+)
+
+// staleOnConflict reports a transaction PostgreSQL aborted for another one (a deadlock victim)
+// as the retryable refusal stale: nothing was written, and the same call can succeed once the
+// other writer is done. The orders above leave no such cycle between writers of this release,
+// but one with a pod of the previous release remains possible during a rolling upgrade.
+func staleOnConflict(err error, stale *rdb.StaleWriteError) error {
+	if !rdb.IsTransactionConflict(err) {
+		return err
 	}
-	if n > 0 {
-		return false, fmt.Errorf("%w: %d integration(s) are scoped to device type %q", ErrEntityInUse, n, token)
+	log.Warn().Err(err).Msg("A write was aborted for a concurrent one and is refused as stale.")
+	return stale
+}
+
+// lockHeldParentRow takes an existing row for a write that already holds a parent lock, and
+// refuses with busy instead of waiting. The order parent then child is not every writer's: a
+// tenant purge locks the devices and deletes the definitions first and their types and profiles
+// after, so a write that waited for the child while it held the parent could close a cycle with
+// it. Rolling back releases the parent, and the other writer goes on.
+func lockHeldParentRow[T any](tx *gorm.DB, id uint, strength string, busy *rdb.StaleWriteError) error {
+	var row T
+	err := tx.Clauses(clause.Locking{Strength: strength, Options: "NOWAIT"}).Select("id").First(&row, id).Error
+	if rdb.IsLockNotAvailable(err) {
+		return busy
 	}
-	deleted, err := api.hardDeleteByToken(ctx, &DeviceType{}, token)
-	return deleted, inUseOn(err, fmt.Sprintf("device type %q is still referenced", token))
+	return err
+}
+
+// readCommittedTx opens a PostgreSQL transaction at READ COMMITTED whatever the database
+// default, so a statement after a row lock sees what the lock waited for. Nested and
+// other-dialect transactions keep theirs.
+func readCommittedTx(db *gorm.DB) []*sql.TxOptions {
+	return attributeActivationTx(db, true)
 }
 
 // DeleteDeviceProfile deletes an unprotected device profile (ADR-045). Consumed
@@ -430,12 +602,17 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 	var evictions []membershipEviction
 	var changed bool
 	db := api.RDB.DB(ctx)
-	err = db.Transaction(func(tx *gorm.DB) error {
-		locked, err := lockProfile(tx, dp.ID)
+	err = unitTransaction(db, func(tx *gorm.DB) error {
+		locked, err := lockProfileForDelete(tx, dp.ID, token)
 		if err != nil {
 			return err
 		}
 		dp = locked
+		// The deletes below have no NOWAIT form, and a purge can hold any of their rows while it
+		// waits for this profile. The bound lasts to the end of the transaction.
+		if _, err := boundUnitWaits(tx); err != nil {
+			return err
+		}
 		if !api.skipReviewGuardForOldPodTest {
 			if err = applyMaturedPolicyChange(tx, dp.ID, reviewNow()); err != nil {
 				return err
@@ -495,7 +672,13 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 			return err
 		}
 		return tx.Unscoped().Delete(dp).Error
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+		// READ COMMITTED whatever the default: the definitions are deleted in statements after
+		// lockProfile, and must see one a writer holding the profile FOR SHARE committed while
+		// this waited (lockDeviceProfileForReference).
+	}, readCommittedTx(db)...)
+	if errors.Is(err, errDevicesBusy) {
+		return false, errProfileRowsBusy
+	}
 	if err != nil {
 		return false, mapAutomationReviewGuard(err)
 	}
@@ -554,7 +737,14 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 			// The gateway refusal and row lock precede shared cleanup in deleteEdgeEntity.
 			credentials = credentials[:0]
 			kickTenant = ""
-			if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("device_id = ?", id), &credentials); err != nil {
+			var pins []uint
+			if err := tx.Unscoped().Model(&DeviceCredential{}).Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+				Where("device_id = ?", id).Order("id").Pluck("id", &pins).Error; err != nil {
+				return nil, err
+			}
+			if err := boundedUnitWrite(tx, func() error {
+				return deleteCredentialsReturningOwners(tx.Unscoped().Where("device_id = ?", id), &credentials)
+			}); err != nil {
 				return nil, err
 			}
 			// The kick is recorded with the delete, in this transaction: the device row is about to
@@ -651,76 +841,98 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 
 // DeleteDeviceCredential deletes a single device credential by token (ADR-014), and after
 // the commit evicts it from the credential cache under the device and tenant the deleted
-// row names. The delete returns those columns itself, so nothing is read first.
+// row names. Lock every affected device before its credentials.
 func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool, error) {
 	var credentials []DeviceCredential
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		credentials = nil
-		// 🔴 LOCK ORDER OF A CREDENTIAL WRITE UNDER A TRUST ANCHOR: (a move: the target device row), the
-		// credential row, the anchor FOR SHARE, then the queue rows. The rows are read FOR UPDATE first
-		// so the owner and the anchor that are acted on are the ones in force at the delete (a concurrent
-		// move cannot change them underneath), whatever tenants a system caller's token matches.
-		var locked []DeviceCredential
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("token = ?", token).Order("id ASC").Find(&locked).Error; err != nil {
-			return err
-		}
-		anchors := map[uint]struct{}{}
-		for _, c := range locked {
-			if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
-				anchors[*c.TrustAnchorId] = struct{}{}
+	// The credentials the token names are resolved ONCE: a retry (a move committed while this
+	// waited on the old owner) acts on the new owner of THOSE rows, never on a credential created
+	// under the token since. The exact IDs are pinned, not an id bound: sequence order is not
+	// commit order, so a lower id can become visible after this read.
+	var pinnedIDs []uint
+	if err := api.RDB.DB(ctx).Unscoped().Model(&DeviceCredential{}).Where("token = ?", token).
+		Order("id").Pluck("id", &pinnedIDs).Error; err != nil {
+		return false, err
+	}
+	if err := retryWithdrawal(ctx, func() error {
+		return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			credentials = nil
+			if len(pinnedIDs) == 0 {
+				return nil
 			}
-		}
-		for _, id := range slices.Sorted(maps.Keys(anchors)) {
-			// FOR SHARE, as a registration takes it: a revocation either committed before this (its
-			// marker is visible below) or waits for this commit and then finds the credential gone, as
-			// it would have before the marker existed.
-			if err := identity.LockTrustAnchorShareByID(tx, id); err != nil {
+			locked, err := lockWithdrawalByID(tx, pinnedIDs)
+			if err != nil {
 				return err
 			}
-		}
-		for _, c := range locked {
-			if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
-				if err := api.widenOwedMarkersOnTx(tx, c.TenantId, *c.TrustAnchorId, c.ID); err != nil {
+			return boundedUnitWrite(tx, func() error {
+				anchors := map[uint]struct{}{}
+				for _, c := range locked {
+					if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
+						anchors[*c.TrustAnchorId] = struct{}{}
+					}
+				}
+				for _, id := range slices.Sorted(maps.Keys(anchors)) {
+					// FOR SHARE, as a registration takes it: a revocation either committed before this (its
+					// marker is visible below) or waits for this commit and then finds the credential gone, as
+					// it would have before the marker existed.
+					if err := identity.LockTrustAnchorShareByID(tx, id); err != nil {
+						return err
+					}
+				}
+				for _, c := range locked {
+					if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
+						if err := api.widenOwedMarkersOnTx(tx, c.TenantId, *c.TrustAnchorId, c.ID); err != nil {
+							return err
+						}
+						if err := invalidateDeletedX509Successors(tx, c, time.Now().UTC()); err != nil {
+							return err
+						}
+					}
+				}
+				ids := make([]uint, 0, len(locked))
+				for _, c := range locked {
+					ids = append(ids, c.ID)
+				}
+				if err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+					var gone []DeviceCredential
+					if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("id IN ?", batch), &gone); err != nil {
+						return err
+					}
+					credentials = append(credentials, gone...)
+					return nil
+				}); err != nil {
 					return err
 				}
-				if err := invalidateDeletedX509Successors(tx, c, time.Now().UTC()); err != nil {
-					return err
+				// The kick rows are written in ONE order across everything this call owes (tenant, device token,
+				// anchor), so two system deletes that share devices take them in the same order.
+				type owed struct {
+					tenant, device string
+					anchor         uint
 				}
-			}
-		}
-		if err := deleteCredentialsReturningOwners(tx.Unscoped().Where("token = ?", token), &credentials); err != nil {
-			return err
-		}
-		// The kick rows are written in ONE order across everything this call owes (tenant, device token,
-		// anchor), so two system deletes that share devices take them in the same order.
-		type owed struct {
-			tenant, device string
-			anchor         uint
-		}
-		var all []owed
-		for _, c := range locked {
-			if c.TrustAnchorId == nil || CredentialType(c.CredentialType) != CredentialX509Certificate {
-				continue
-			}
-			var tokens []string
-			if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", c.TenantId, c.DeviceId).
-				Pluck("token", &tokens).Error; err != nil {
-				return err
-			}
-			for _, t := range tokens {
-				all = append(all, owed{c.TenantId, t, *c.TrustAnchorId})
-			}
-		}
-		slices.SortFunc(all, func(a, b owed) int {
-			return cmp.Or(strings.Compare(a.tenant, b.tenant), strings.Compare(a.device, b.device), cmp.Compare(a.anchor, b.anchor))
+				var all []owed
+				for _, c := range locked {
+					if c.TrustAnchorId == nil || CredentialType(c.CredentialType) != CredentialX509Certificate {
+						continue
+					}
+					var tokens []string
+					if err := tx.Unscoped().Model(&Device{}).Where("tenant_id = ? AND id = ?", c.TenantId, c.DeviceId).
+						Pluck("token", &tokens).Error; err != nil {
+						return err
+					}
+					for _, t := range tokens {
+						all = append(all, owed{c.TenantId, t, *c.TrustAnchorId})
+					}
+				}
+				slices.SortFunc(all, func(a, b owed) int {
+					return cmp.Or(strings.Compare(a.tenant, b.tenant), strings.Compare(a.device, b.device), cmp.Compare(a.anchor, b.anchor))
+				})
+				for _, o := range slices.Compact(all) {
+					if err := api.queueOwedRevocationKicksOnTx(tx, o.tenant, o.anchor, []string{o.device}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
 		})
-		for _, o := range slices.Compact(all) {
-			if err := api.queueOwedRevocationKicksOnTx(tx, o.tenant, o.anchor, []string{o.device}); err != nil {
-				return err
-			}
-		}
-		return nil
 	}); err != nil {
 		return false, err
 	}
@@ -896,14 +1108,23 @@ func (api *Api) DeleteDetectionRule(ctx context.Context, token string) (bool, er
 // the backstop for anything that still slips past (a 23503 is answered as ErrEntityInUse too).
 func (api *Api) DeleteProvisioningProfile(ctx context.Context, token string) (bool, error) {
 	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockProfileByToken(tx, token)
+	var profileID uint
+	err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		deleted = false
+		var locked *ProvisioningProfile
+		var err error
+		if profileID == 0 {
+			locked, err = lockProfileByToken(tx, token)
+		} else {
+			locked, err = rdb.LockPinned[ProvisioningProfile](tx, profileID, "UPDATE")
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		profileID = locked.ID
 		// Unscoped, to count what the foreign key counts.
 		var n int64
 		if err := tx.Unscoped().Model(&DeviceCredential{}).
@@ -914,12 +1135,21 @@ func (api *Api) DeleteProvisioningProfile(ctx context.Context, token string) (bo
 			return fmt.Errorf("%w: %d credential(s) were issued by provisioning profile %q; revoke the profile's devices first, then reset their provisioning or delete them",
 				ErrEntityInUse, n, token)
 		}
-		result := tx.Unscoped().Delete(locked)
-		if result.Error != nil {
-			return result.Error
+		// The delete's ON DELETE SET NULL updates every device earmarked for the profile, in
+		// whatever order the cascade scans them. A unit writer locks devices in ascending id
+		// order, so lock the earmarked devices here first, in that order (ORDER BY id: rows are
+		// locked as the sorted scan returns them), at the unit lock strength, which the cascade's
+		// non-key update then already holds.
+		var earmarked []uint
+		if err := tx.Unscoped().Model(&Device{}).Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).
+			Where("expected_provisioning_profile_id = ?", locked.ID).Order("id").Pluck("id", &earmarked).Error; err != nil {
+			return err
 		}
-		deleted = result.RowsAffected > 0
-		return nil
+		return boundedUnitWrite(tx, func() error {
+			result := tx.Unscoped().Delete(locked)
+			deleted = result.RowsAffected > 0
+			return result.Error
+		})
 	})
 	if err != nil {
 		return false, inUseOn(err, fmt.Sprintf("provisioning profile %q still has credentials issued by it", token))

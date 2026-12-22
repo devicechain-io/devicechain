@@ -51,7 +51,7 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 					out.Paths = append(out.Paths, path.name)
 				}
 			}
-			return deviceRouteEvidence(tx, out)
+			return deviceRouteEvidence(tx, out, bindingOf(tenant, placement, incarnation))
 		})
 	if err != nil {
 		return out, readinessFailure("journal", err)
@@ -134,25 +134,48 @@ func matchesReadinessFloor(f control.ClaimFloor, tenant string, p rdb.EvidencePl
 // not a new boot. Report settings and counts, never a token, a credential
 // or document contents. Empty results do not establish prior wire drain,
 // including sessions, PSK bindings and issuers outside this store.
-func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) error {
+//
+// A route is reported excluded only by a CLOSED record bound to b, and for a counted route only
+// while nothing in this same read opens it: a write by a pod that ignores the record shows here.
+func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, b routeBinding) error {
 	tenant := out.Tenant
-	revisions := tx.Model(&DeviceConfigurationRevision{}).Select("device_id").Where("tenant_id = ?", tenant)
-	for _, check := range []struct {
-		route, setting string
-		query          *gorm.DB
-	}{
-		{"HTTP_PULL", "device types with commandChannel HTTP_PULL", tx.Model(&DeviceType{}).Where("command_channel = ?", CommandChannelHTTPPull)},
-		{"LWM2M", "LwM2M command definitions", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "lwm2m.%")},
-		{"SPARKPLUG", "Sparkplug command definitions", tx.Model(&CommandDefinition{}).Where("command_key LIKE ?", "sparkplug.%")},
-		{"DESIRED_CONFIGURATION", "devices with stored desired configuration", tx.Model(&Device{}).Where("id IN (?)", revisions)},
+	excluded := map[string]bool{}
+	if b.known && b.tenant == tenant {
+		var err error
+		if excluded, err = excludedDeviceRoutes(tx, b); err != nil {
+			return err
+		}
+	}
+	report := func(route, subject string) {
+		switch {
+		case subject != "":
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: route, Subject: subject})
+		case excluded[route]:
+			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: route, Excluded: true})
+		}
+	}
+	for _, route := range []struct{ route, setting string }{
+		{RouteHTTPPull, "device types with commandChannel HTTP_PULL"},
+		{RouteLwM2M, "LwM2M command definitions"},
+		{RouteSparkplug, "Sparkplug command definitions"},
 	} {
-		subject, err := controljournal.RouteSubject(check.setting, check.query.Where("tenant_id = ?", tenant))
+		subject, err := controljournal.RouteSubject(route.setting, routeOpeners(tx, route.route, tenant))
 		if err != nil {
 			return err
 		}
-		if subject != "" {
-			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: subject})
+		report(route.route, subject)
+	}
+	// Every delivery of a stored revision passes the fence, so a closed route needs no count.
+	if excluded[RouteDesiredConfiguration] {
+		report(RouteDesiredConfiguration, "")
+	} else {
+		revisions := tx.Model(&DeviceConfigurationRevision{}).Select("device_id").Where("tenant_id = ?", tenant)
+		subject, err := controljournal.RouteSubject("devices with stored desired configuration",
+			tx.Model(&Device{}).Where("id IN (?)", revisions).Where("tenant_id = ?", tenant))
+		if err != nil {
+			return err
 		}
+		report(RouteDesiredConfiguration, subject)
 	}
 	// A webhook lorawan_downlink connector may name an integration of any type, and the connectors
 	// live in another service's store. So every type present counts as a route.
@@ -164,24 +187,31 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence) err
 		Group("type").Order("type").Scan(&integrations).Error; err != nil {
 		return err
 	}
+	subject := ""
 	if len(integrations) > 0 {
 		names := make([]string, len(integrations))
 		for i, v := range integrations {
 			names[i] = fmt.Sprintf("%s: %d", v.Type, v.Count)
 		}
-		out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: "LORAWAN",
-			Subject: "inbound integrations a lorawan_downlink connector can send through: " + strings.Join(names, ", ")})
+		subject = "inbound integrations a lorawan_downlink connector can send through: " + strings.Join(names, ", ")
 	}
+	report(RouteLoRaWAN, subject)
 	// Neither OTA nor MQTT 5 requires a dedicated device type. A device
 	// can receive an assignment or connect without changing its profile.
+	// OTA cannot be closed here. A closed MQTT5 route needs no count: every
+	// downlink asks DownlinkMode, which passes the fence, before it is written.
 	devices, err := controljournal.RouteSubject("devices", tx.Model(&Device{}).Where("tenant_id = ?", tenant))
 	if err != nil {
 		return err
 	}
 	if devices != "" {
 		out.Routes = append(out.Routes,
-			controljournal.RouteEvidence{Route: "OTA", Subject: "OTA assignments and download grants possible for " + devices},
-			controljournal.RouteEvidence{Route: "MQTT5", Subject: "MQTT 5 sessions and queued downlinks not excluded for " + devices})
+			controljournal.RouteEvidence{Route: RouteOTA, Subject: "OTA assignments and download grants possible for " + devices})
 	}
+	mqtt5 := ""
+	if devices != "" && !excluded[RouteMQTT5] {
+		mqtt5 = "MQTT 5 sessions and queued downlinks not excluded for " + devices
+	}
+	report(RouteMQTT5, mqtt5)
 	return nil
 }

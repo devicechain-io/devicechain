@@ -97,6 +97,8 @@ func newInstallFixture(t *testing.T) installFixture {
 			"DROP EXTENSION IF EXISTS timescaledb CASCADE",
 			"CREATE ROLE " + owner + " LOGIN PASSWORD '" + d.OwnerPassword + "'",
 			"CREATE ROLE " + runtime + " LOGIN PASSWORD '" + d.RuntimePassword + "'",
+			"ALTER ROLE " + runtime + " SET log_parameter_max_length = 0",
+			"ALTER ROLE " + runtime + " SET log_parameter_max_length_on_error = 0",
 			"ALTER DATABASE " + owner + " OWNER TO " + owner,
 			"REVOKE ALL ON DATABASE " + owner + " FROM PUBLIC",
 			"GRANT CONNECT ON DATABASE " + owner + " TO " + runtime,
@@ -491,6 +493,35 @@ func TestFleetPGInstallActivation(t *testing.T) {
 		require.Equal(t, "adoption verified", r.State)
 		require.Empty(t, verify().Problems)
 	}
+	// Only the runtime login has unsafe settings. An owner-side check
+	// cannot protect the connection that actually sends the key.
+	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
+	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
+		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 64").Error)
+		report := verify()
+		require.Contains(t, report.Problems, ProblemParameterLogging)
+		require.Equal(t, setting, report.UnsafeLoggingSetting)
+		_, err := f.Fleet.RotateRuntimePassword(ctx, f.CA, "fleet", "unused-candidate-password", nil, nil)
+		require.ErrorIs(t, err, ErrAdoptionKeyLogging)
+		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 0").Error)
+		require.Empty(t, verify().Problems)
+	}
+	// Role defaults protect new logins only. A session opened before the
+	// change still has plan logging enabled until it is recycled.
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET session_preload_libraries = 'auto_explain'").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET auto_explain.log_min_duration = 0").Error)
+	report := verify()
+	require.Contains(t, report.Problems, ProblemParameterLogging)
+	require.Equal(t, "auto_explain.log_min_duration", report.UnsafeLoggingSetting)
+	pooled := f.login(t, true)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET auto_explain.log_min_duration = -1").Error)
+	var safe bool
+	require.NoError(t, pooled.QueryRow(ctx, "SELECT "+parametersPrivate).Scan(&safe))
+	require.False(t, safe)
+	require.NoError(t, pooled.Close(ctx))
+	require.Empty(t, verify().Problems)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" RESET session_preload_libraries").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" RESET auto_explain.log_min_duration").Error)
 	late := f.login(t, true)
 	require.Contains(t, f.VerifyAdoptionOffline(ctx, "a", installKey, alwaysOffline).Problems, "another fleet runtime session exists")
 	require.NoError(t, late.Close(ctx))

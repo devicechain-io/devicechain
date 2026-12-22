@@ -205,6 +205,7 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 		ProvisionSecretDigest: secretDigest,
 		ProvisionSecretIssued: !x509Profile,
 		Strategy:              request.Strategy,
+		DeviceTypeId:          deviceTypes[0].ID,
 		DeviceType:            deviceTypes[0],
 		CredentialType:        credentialType,
 		Enabled:               request.Enabled,
@@ -239,8 +240,18 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 				return limit.Exceeded("certificate provisioning profiles", int(n)+1, MaxX509ProfilesPerTenant)
 			}
 		}
-		return tx.Create(created).Error
-	})
+		// Never the association: a copy read before this transaction would insert a type deleted
+		// meanwhile again.
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
+			return err
+		}
+		// The type was read before this transaction and the column naming it has no foreign key:
+		// held until commit, so a delete either sees this profile or this create finds it gone and
+		// rolls back. It is taken last, after the anchor and the insert, so this write waits for
+		// nothing while it holds the type (a tenant purge deletes provisioning profiles, then
+		// anchors, then types).
+		return lockDeviceTypeForReference(tx, deviceTypes[0].ID, request.DeviceTypeToken)
+	}, readCommittedTx(api.RDB.DB(ctx))...)
 	if err != nil {
 		return nil, identity.ReferenceToNotFound(err, anchorToken)
 	}
@@ -303,7 +314,7 @@ func (api *Api) RotateProvisioningProfileSecret(ctx context.Context, token strin
 		locked.ProvisionSecretIssued = true
 		// Save writes the retired plaintext column NULL (LegacyProvisionSecret): a rotation
 		// must not leave an old-version pod's plaintext behind to be digested over it.
-		if err := tx.Save(locked).Error; err != nil {
+		if err := tx.Omit(clause.Associations).Save(locked).Error; err != nil {
 			return err
 		}
 		rotated = locked
@@ -461,6 +472,12 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 		if err := apply(locked); err != nil {
 			return err
 		}
+		if deviceType != nil {
+			// As for a create: the new type is held until commit (lockDeviceTypeForReference).
+			if err := lockDeviceTypeForReference(tx, deviceType.ID, retypeTo); err != nil {
+				return err
+			}
+		}
 		locked.ProvisionSecretDigest = digest
 		if adopted {
 			// An old-version pod set this secret, from an operator's own choice: it is no longer the
@@ -468,8 +485,8 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 			locked.ProvisionSecretIssued = false
 		}
 		updated = locked
-		return tx.Save(locked).Error
-	})
+		return tx.Omit(clause.Associations).Save(locked).Error
+	}, readCommittedTx(api.RDB.DB(ctx))...)
 	if err != nil {
 		return nil, err
 	}

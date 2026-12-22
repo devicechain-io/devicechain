@@ -5,11 +5,13 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 // RecordPlan builds the plan for record and keeps proof that it was issued. A hash of public
@@ -61,8 +63,67 @@ type issuedPlan struct {
 	ConsumedAt                                                 *time.Time
 }
 
+// ErrAdoptionKeyLogging also protects the verifier used for password rotation.
+var ErrAdoptionKeyLogging = errors.New("runtime login may log bind parameters. Set log_parameter_max_length and log_parameter_max_length_on_error to 0, set debug_print_parse, debug_print_rewritten and debug_print_plan to off, and set auto_explain.log_min_duration to -1 when loaded")
+
+// A custom plan can include parameter values even when parameter logging
+// is off. Auditing extensions and proxies need operational controls.
+const unsafePlanLoggingSetting = `CASE
+	WHEN current_setting('debug_print_parse') <> 'off' THEN 'debug_print_parse'
+	WHEN current_setting('debug_print_rewritten') <> 'off' THEN 'debug_print_rewritten'
+	WHEN current_setting('debug_print_plan') <> 'off' THEN 'debug_print_plan'
+	WHEN COALESCE(current_setting('auto_explain.log_min_duration', true), '-1') <> '-1' THEN 'auto_explain.log_min_duration'
+	ELSE '' END`
+
+const plansDisabled = `(` + unsafePlanLoggingSetting + `) = ''`
+
+// Every path that binds an adoption key or a password verifier turns off
+// these user-settable settings in the same transaction, and verifies the
+// effective values afterward.
+func suppressAdoptionDebugLogging(exec func(string) error) error {
+	for _, q := range []string{
+		"SET LOCAL debug_print_parse = off",
+		"SET LOCAL debug_print_rewritten = off",
+		"SET LOCAL debug_print_plan = off",
+	} {
+		if err := exec(q); err != nil {
+			return ErrAdoptionKeyLogging
+		}
+	}
+	return nil
+}
+
+// Suppress core error parameters locally. The runtime role cannot change
+// successful-statement logging, so check it before binding in the same tx.
 func (s *PostgresStore) bindAdoptionProject(tx *gorm.DB, project string) error {
-	return tx.Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", s.adoptionKeys[project]).Error
+	if err := suppressAdoptionDebugLogging(func(q string) error { return tx.Exec(q).Error }); err != nil {
+		return err
+	}
+	if err := tx.Exec("SET LOCAL log_parameter_max_length_on_error = 0").Error; err != nil {
+		return ErrAdoptionKeyLogging
+	}
+	var safe bool
+	if err := tx.Raw(`SELECT ` + plansDisabled + ` AND current_setting('log_parameter_max_length_on_error') = '0' AND
+		(current_setting('log_parameter_max_length')::integer = 0 OR (
+		current_setting('log_statement') IN ('none', 'ddl') AND
+		current_setting('log_min_duration_statement') = '-1' AND
+		current_setting('log_min_duration_sample') = '-1' AND
+		current_setting('log_transaction_sample_rate')::numeric = 0))`).Row().Scan(&safe); err != nil || !safe {
+		return ErrAdoptionKeyLogging
+	}
+	return s.setAdoptionKey(tx, project)
+}
+
+var errBindAdoptionScope = errors.New("cannot bind adoption scope")
+
+// Only bindAdoptionProject calls this, after checking the same transaction.
+// Keep the sensitive argument out of GORM logging and discard server errors.
+func (s *PostgresStore) setAdoptionKey(tx *gorm.DB, project string) error {
+	if err := tx.Session(&gorm.Session{Logger: logger.Discard}).
+		Exec("SELECT pg_catalog.set_config('devicechain.adoption_key', ?, true)", s.adoptionKeys[project]).Error; err != nil {
+		return errBindAdoptionScope
+	}
+	return nil
 }
 
 // The digest pins the actor's issuer and subject, both UIDs, name,

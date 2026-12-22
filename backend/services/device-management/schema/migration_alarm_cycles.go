@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -50,11 +51,16 @@ type alarmCycleMilestone struct {
 	AcknowledgedBy *string   `gorm:"size:256"`
 }
 
+// alarmCycleLockBudget bounds each search for a moment to alter alarms. Two of them
+// fit in the 150 seconds that the startup probe allows a pod, and a pod that restarts
+// goes on where this stopped.
+const alarmCycleLockBudget = 45 * time.Second
+
 // NewAlarmCyclesSchema commits capture before indexing. The trigger is
 // the commit marker: even a restart after a failed concurrent build must
 // not take the cutover locks again. Migrations are serialized by the area.
 func NewAlarmCyclesSchema() *gormigrate.Migration {
-	return &gormigrate.Migration{ID: "20270414000001", Migrate: func(db *gorm.DB) error {
+	return &gormigrate.Migration{ID: "20270415000001", Migrate: func(db *gorm.DB) error {
 		var captured bool
 		if err := db.Raw(`SELECT EXISTS (SELECT FROM pg_trigger
 			WHERE tgrelid = '"device-management".alarms'::regclass AND tgname = 'record_alarm_cycle')`).Scan(&captured).Error; err != nil {
@@ -92,25 +98,20 @@ func NewAlarmCyclesSchema() *gormigrate.Migration {
 	}}
 }
 
-// Replace this boundary with rdb.AlterBusyTable when available.
-// Prepare the new tables before taking a lock on live alarms. Lock alarms
-// first even for the FK on the owner, to agree with concurrent writers.
+// withAlarmDDL runs prepare and ddl while alarms is locked against writers. The capture
+// step otherwise touches only tables that it creates itself. The FK step also locks the
+// owners table, which live triggers write, but only after they have locked alarms, so
+// none of them can hold it here. Maintenance can, and takes no lock on alarms after it.
 func withAlarmDDL(db *gorm.DB, prepare func(*gorm.DB) error, ddl string) error {
-	return retryOwnerMigration(db.Statement.Context, func() error {
-		return db.Transaction(func(tx *gorm.DB) error {
-			if prepare != nil {
-				if err := prepare(tx); err != nil {
-					return err
-				}
-			}
-			if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {
+	ctx, cancel := context.WithTimeout(db.Statement.Context, alarmCycleLockBudget)
+	defer cancel()
+	return rdb.AlterBusyTable(ctx, db, `"device-management".alarms`, func(tx *gorm.DB) error {
+		if prepare != nil {
+			if err := prepare(tx); err != nil {
 				return err
 			}
-			if err := tx.Exec(`LOCK TABLE "device-management".alarms IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
-				return err
-			}
-			return tx.Exec(ddl).Error
-		})
+		}
+		return tx.Exec(ddl).Error
 	})
 }
 

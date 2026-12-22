@@ -133,20 +133,28 @@ describe('device Overview', () => {
     expect(await screen.findByText('Offline')).toBeTruthy();
     expect(screen.getByText(/since/)).toBeTruthy();
     expect(screen.getByText('Last report')).toBeTruthy();
+    // Let each mount's trend request be made before it is unmounted: one issued after the
+    // clear below would be counted against the third mount.
+    await screen.findByRole('img', { name: 'motorTemp trend over the last 6 hours' });
     cleanup();
     answers.DeviceStatesByDeviceToken = { deviceStatesByDeviceToken: [{ ...status, presenceSource: 'ASSERTED' }] };
     open();
     expect(await screen.findByText('Disconnected')).toBeTruthy();
+    await screen.findByRole('img', { name: 'motorTemp trend over the last 6 hours' });
     cleanup();
-    request.mockClear();
+    // A trend request from a previous mount can still reach the transport.
+    const unreportedToken = 'unreported-pump';
+    answers.DeviceByToken = { devicesByToken: [{ ...device, token: unreportedToken }] };
     answers.DeviceStatesByDeviceToken = { deviceStatesByDeviceToken: [] };
     answers.LatestMeasurements = { latestMeasurements: [] };
-    open();
+    open(`/devices/${unreportedToken}?keep=yes`);
     expect(await screen.findByText('Unknown status')).toBeTruthy();
     expect(screen.getByText('No report recorded')).toBeTruthy();
     expect(await screen.findByText('No readings recorded.')).toBeTruthy();
     expect(screen.queryByText('Offline')).toBeNull();
-    expect(request.mock.calls.filter(([op]) => op === 'DeviceReadingTrends')).toHaveLength(0);
+    expect(request.mock.calls.filter(([op, vars]) =>
+      op === 'DeviceReadingTrends' && vars.criteria.deviceToken === unreportedToken,
+    )).toHaveLength(0);
   });
 
   it('shows named active alarms and refreshes them after acknowledging', async () => {

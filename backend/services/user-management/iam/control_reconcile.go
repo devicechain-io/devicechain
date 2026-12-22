@@ -209,9 +209,14 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// Before COMMIT a build that can abort lets the drift through: its only
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
+	var held bool
 	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
+		}
+		var err error
+		if held, err = row.deliveryFenced(tx); err != nil {
+			return err
 		}
 		// Prove the route before any owner call: the first one can durably stage at an owner.
 		if ok, err := row.continuous(tx, place); err != nil || !ok {
@@ -220,6 +225,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if held {
+		// This pass can only collect holds. Even a complete pair does
+		// not authorize ordinary delivery or a phase transition.
+		return errors.Join(errActivationFenced, c.resumeHolds(ctx, row, generation))
 	}
 	pre := row.beforeCommit()
 	revision := row.Revision
@@ -238,6 +248,17 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.resumeAbort(ctx, row, generation, census, set)
 	}
 	census := c.census(ctx, row.TenantId, revision)
+	if row.committedEnforce() {
+		if reason := deliveryLoss(census, row.TenantId); reason != "" {
+			err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, _ time.Time) error {
+				return c.recordDeliveryLoss(tx, row, reason)
+			})
+			if err != nil {
+				return err
+			}
+			return errActivationFenced
+		}
+	}
 	// A takeover, SHADOW return and post-COMMIT release all need current
 	// writers, even with a key and every receipt already on disk. An abort
 	// already decided is not held to this: it qualifies only the area still
@@ -267,12 +288,6 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.advance(ctx, row, generation, census, true)
 	}
 	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
-		return errActivationFenced
-	}
-	// After COMMIT the ordinary SHADOW readiness checks no longer
-	// apply. Still require every exclusion before ACK or release, including
-	// a takeover with a partially acknowledged or released round.
-	if !pre && row.Target == control.ModeEnforce && len(census.RouteBlockers(row.TenantId)) != 0 {
 		return errActivationFenced
 	}
 	// Pin both observations in one durable CENSUS before asking even the
@@ -360,6 +375,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 				}
 				release = &decision
 			}
+			// A concurrent return may have fenced this epoch since the
+			// previous owner answered. Never dispatch the next operation.
+			if held, err := row.deliveryFenced(db); err != nil || held {
+				return errors.Join(errActivationFenced, err)
+			}
 			receipt, err = c.owners(ctx, census, proof, need, release)
 			if err != nil {
 				if need.Kind == cj.ReceiptHandoffsClear {
@@ -397,7 +417,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 }
 
 func (c *Coordinator) advance(ctx context.Context, row journalRequest, generation int64, census cr.Census, restart bool) error {
-	var lifts []liftAnswer
+	var lifts []deliveryAnswer
 	if row.Phase == releaseActivation && row.Target == control.ModeShadow {
 		var err error
 		lifts, err = c.liftDelivery(ctx, row, generation, census)

@@ -61,6 +61,13 @@ func claimsStoreThrough(t *testing.T, end int) (*Store, *gorm.DB, journalKey) {
 	return s, db, key
 }
 
+func TestClaimsV20PostCommitDeliveryRecovery(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	checkPostCommitRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+}
+
 func TestClaimsV20RequestReplayAndConflict(t *testing.T) {
 	_, db, key := claimsStore(t, false)
 	require.NoError(t, db.Exec(insertRequestV20, key.tenant, key.incarnation, 1, key.id, fixtureHash).Error)
@@ -256,6 +263,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		{"20270408000001", "CREATE TABLE iam_control_shadow_receipts", "ALTER TABLE iam_control_shadow_receipts ALTER COLUMN request_hash DROP NOT NULL"},
 		{"20270410000011", "CREATE TRIGGER guard_control_policy_epoch", "ALTER TABLE iam_control_admission_policy_revisions DISABLE TRIGGER guard_control_policy_epoch"},
 		{"20270410000021", "ALTER TABLE iam_control_activation_receipts", "DROP INDEX ux_control_epoch_decision"},
+		{"20270414000103", "CREATE TABLE iam_control_delivery_recovery", "ALTER TABLE iam_control_delivery_recovery ALTER COLUMN reason DROP NOT NULL"},
 	} {
 		id, prefix := tc.id, tc.prefix
 		i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
@@ -317,6 +325,8 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	for _, token := range []string{key.tenant, "peer"} {
 		row, err := s.TenantByToken(ctx, token)
 		require.NoError(t, err)
+		require.NoError(t, db.Create(&deliveryRecovery{TenantId: token, Incarnation: row.ID, Epoch: 1, RequestID: key.id,
+			Target: control.ModeEnforce, Revision: 2, ProofRound: 1, CensusHash: fixtureHash, Reason: "EXCLUSION_LOST"}).Error)
 		require.NoError(t, db.Create(&shadowReceipt{TenantId: token, Incarnation: row.ID, RequestID: "noop", RequestHash: fixtureHash, Revision: 1}).Error)
 		require.NoError(t, db.Create(&pendingReturn{TenantId: token, Incarnation: row.ID, AfterEpoch: 1, RequestID: "return", RequestHash: fixtureHash, Actor: "operator", Reason: "purge"}).Error)
 		require.NoError(t, db.Exec(insertRequestV20, token, row.ID, 1, key.id, fixtureHash).Error)
@@ -329,7 +339,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	var versions int64
 	require.NoError(t, db.Table("iam_control_policy_epoch_version").Where("tenant_id IS NULL").Count(&versions).Error)
 	require.EqualValues(t, 1, versions)
-	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns", "iam_control_shadow_receipts"} {
+	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns", "iam_control_shadow_receipts", "iam_control_delivery_recovery"} {
 		var survivors []string
 		require.NoError(t, db.Table(table).Pluck("tenant_id", &survivors).Error)
 		require.Equal(t, []string{"peer"}, survivors)
@@ -344,4 +354,65 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	_, err = replayJournalRequest(db, key, fixtureHash)
 	require.ErrorIs(t, err, errActivationFenced)
 	require.Equal(t, "23503", rdb.SQLState(db.Exec(insertReceiptV20, key.tenant, key.incarnation, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("stale")).Error))
+}
+
+func TestClaimsV20DeliveryHoldRecovery(t *testing.T) {
+	s, db, key := claimsStore(t, false)
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	checkDeliveryHoldRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+}
+
+// Put the database five minutes ahead of this process: to user-management that
+// is a pod with a slow clock. The owners share the database's time.
+func slowPodStore(t *testing.T) (*Store, *gorm.DB, journalKey) {
+	t.Helper()
+	s, db, key := claimsStore(t, false)
+	_, err := s.EnsurePlacement(t.Context(), 4)
+	require.NoError(t, err)
+	const slow = 5 * time.Minute
+	// The connection string pins search_path, so set it on the one session.
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, db.Exec(`CREATE SCHEMA skew;
+		CREATE FUNCTION skew.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+		$fn$SELECT pg_catalog.clock_timestamp() + interval '5 minutes'$fn$;
+		SET search_path = skew, "user-management", public, pg_catalog`).Error)
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(slow), now, slow/2, "the database is not ahead, so this proves nothing")
+	return s, db, key
+}
+
+func TestClaimsV20DeliveryDeadlineOnASlowPod(t *testing.T) {
+	t.Run("hold", func(t *testing.T) {
+		s, db, key := slowPodStore(t)
+		checkDeliveryHoldRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+	})
+	t.Run("lift", func(t *testing.T) {
+		ctx := t.Context()
+		s, db, key := slowPodStore(t)
+		c := testCoordinator(s)
+		f := installAbortOwners(c, db)
+		in := requested(key.tenant)
+		_, err := c.Request(ctx, in)
+		require.NoError(t, err)
+		for range 6 {
+			require.NoError(t, c.Resume(ctx))
+		}
+		in.Target, in.RequestID = control.ModeShadow, "back"
+		in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
+		_, err = c.Request(ctx, in)
+		require.NoError(t, err)
+		for range 5 {
+			require.NoError(t, c.Resume(ctx))
+		}
+		require.Empty(t, f.lifts)
+		require.NoError(t, c.Resume(ctx), "both lifts must be in time")
+		require.Len(t, f.lifts, 2)
+		status, err := c.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		require.Equal(t, completeActivation, status.Phase)
+	})
 }

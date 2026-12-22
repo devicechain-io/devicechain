@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
 	apps "k8s.io/api/apps/v1"
@@ -117,6 +118,14 @@ func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
 	require.NoError(t, r.fence.inspect(ctx, r.p, r.o.Request, "install", r.img.operator.Tag))
 	live, err := r.fence.lifecycle.inventory(ctx, 1, "preparing", true)
 	require.NoError(t, err)
+	// Preparation records each Secret's create reply, as Created. The
+	// receipt it leaves proves every one (TestProviderLostSecretReplies).
+	live.Created = map[string]types.UID{}
+	for key, uid := range live.Objects {
+		if strings.HasPrefix(key, "Secret/") {
+			live.Created[key] = uid
+		}
+	}
 	require.NoError(t, r.fence.lifecycle.save(ctx, live))
 	require.NoError(t, r.fence.lifecycle.reservation(ctx, true))
 	f.writes = nil
@@ -699,4 +708,26 @@ func TestProviderBrokerClaimOwnership(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// Install and upgrade share this check. It names the setting to change and
+// repeats nothing else the database reported.
+func TestProviderPreparedNamesUnsafeAdoptionLogging(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	r := newRolloutFixture(t, h).r
+	r.phase = providerPrivatePhase
+	var err error
+	r.trust, err = r.o.consoleTrust(r.p)
+	require.NoError(t, err)
+	r.adoption = func(context.Context, map[string][]byte, string) provider.DatabaseReport {
+		return provider.DatabaseReport{
+			State:                "enabled, proof pending",
+			Problems:             []string{provider.ProblemParameterLogging, providerDryRunCanary},
+			UnsafeLoggingSetting: "log_parameter_max_length",
+		}
+	}
+	err = r.prepared(t.Context(), false)
+	require.ErrorContains(t, err, "unsafe PostgreSQL setting log_parameter_max_length.")
+	require.NotContains(t, err.Error(), providerDryRunCanary)
 }

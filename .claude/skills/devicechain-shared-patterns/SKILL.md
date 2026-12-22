@@ -33,10 +33,13 @@ How to choose:
 
 | Need | Use | Package |
 | --- | --- | --- |
+| add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable` | `backend/core/rdb` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
+| continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
+| hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
@@ -81,6 +84,14 @@ How to choose:
 - **Example:** backend/services/user-management/identity/control_activation.go ActivationSigner.Sign and ActivationSigner.Verify
 - **Not for:** JWTs, tenant-facing signing, deciding whether an authenticated statement authorizes a phase, or authenticating the public-key source
 - **Tags:** control activation, journal, signature, purpose, exact bytes
+
+### hold off a tenant purge until a transaction that read the incarnation commits
+
+- **Use:** `controljournal.LockCaptureFence` (`backend/core/controljournal`)
+- **Replaces:** checking the purge fence without a lock, or waiting behind a running purge
+- **Example:** backend/services/device-management/model/control_floor.go acknowledgeControlFloor
+- **Not for:** refusing writes to a purged tenant; the write path already checks its fence
+- **Tags:** tenant purge, fence, incarnation, lock, NOWAIT
 
 ### restore a prepared activation under the owner lock
 
@@ -177,6 +188,14 @@ How to choose:
 - **Not for:** a feed that must not skip or repeat rows while it is written to (use a keyset cursor)
 - **Tags:** pagination, page size, page metadata
 
+### continue a tenant-scoped page from a saved row position
+
+- **Use:** `rdb.FindKeysetPage`, `rdb.KeysetPage` (`backend/core/rdb`)
+- **Replaces:** using OFFSET or looking the boundary row up again when inserts, moves, or deletions can shift it between reads
+- **Example:** backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
+- **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
+- **Tags:** keyset pagination, cursor, lookahead, live window
+
 ### lock a row you read earlier, and refuse if it was replaced meanwhile
 
 - **Use:** `rdb.LockPinned` (`backend/core/rdb`)
@@ -208,6 +227,14 @@ How to choose:
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### add a trigger or constraint to tables that live pods keep writing
+
+- **Use:** `rdb.AlterBusyTable` (`backend/core/rdb`)
+- **Replaces:** one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
+- **Example:** backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
+- **Not for:** changes to several tables that must commit together, and row locks
+- **Tags:** LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 
 ### verify a serving pool against the migration ledger and runtime grants
 

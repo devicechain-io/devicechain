@@ -68,8 +68,28 @@ ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".secrets_id_seq OWNED BY "device-management".secrets.id;
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
+ALTER TABLE "device-management".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_releases ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_activation_undo ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_admission_journal ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_admission_policies ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_budget_scopes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_claim_events ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_claim_heads ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_claims ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_delivery_holds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_hold_intents ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_route_exclusions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "device-management".control_writer_admission ENABLE ALWAYS TRIGGER dc_no_truncate_writer_floor;
+ALTER TABLE "device-management".control_writer_admission ENABLE ALWAYS TRIGGER dc_preserve_writer_floor;
+ALTER TABLE "device-management".control_writer_generations ENABLE ALWAYS TRIGGER dc_change_writer_registration;
+ALTER TABLE "device-management".control_writer_generations ENABLE ALWAYS TRIGGER dc_truncate_writer_registrations;
+ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".device_configuration_revisions ENABLE ALWAYS TRIGGER dc_enforce_configuration_control;
 ALTER TABLE "device-management".device_replacements ENABLE ALWAYS TRIGGER block_unprepared_replacement;
+ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write;
@@ -80,23 +100,11 @@ ALTER TABLE ONLY "device-management".agent_effect_outboxes
 ALTER TABLE ONLY "device-management".agent_proposals
  ADD CONSTRAINT agent_proposals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".agent_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".agent_proposals_id_seq'::regclass);
-ALTER TABLE ONLY "device-management".alarm_cycle_milestones
- ADD CONSTRAINT alarm_cycle_milestones_pkey PRIMARY KEY (tenant_id, cycle_id, kind);
-ALTER TABLE ONLY "device-management".alarm_cycle_milestones
- ADD CONSTRAINT fk_alarm_cycle_milestones_cycle FOREIGN KEY (tenant_id, cycle_id) REFERENCES "device-management".alarm_cycles(tenant_id, cycle_id) ON DELETE CASCADE;
-ALTER TABLE ONLY "device-management".alarm_cycle_owners
- ADD CONSTRAINT alarm_cycle_owners_pkey PRIMARY KEY (tenant_id, alarm_id);
-ALTER TABLE ONLY "device-management".alarm_cycle_owners
- ADD CONSTRAINT fk_alarm_cycle_owner_alarm FOREIGN KEY (tenant_id, live_alarm_id) REFERENCES "device-management".alarms(tenant_id, id);
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions
  ADD CONSTRAINT alarm_cycle_suppressions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions
  ADD CONSTRAINT fk_alarm_cycle_suppressions_alarm FOREIGN KEY (alarm_id) REFERENCES "device-management".alarms(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions ALTER COLUMN id SET DEFAULT nextval('"device-management".alarm_cycle_suppressions_id_seq'::regclass);
-ALTER TABLE ONLY "device-management".alarm_cycles
- ADD CONSTRAINT alarm_cycles_pkey PRIMARY KEY (tenant_id, cycle_id);
-ALTER TABLE ONLY "device-management".alarm_cycles
- ADD CONSTRAINT fk_alarm_cycles_alarm FOREIGN KEY (tenant_id, alarm_id) REFERENCES "device-management".alarm_cycle_owners(tenant_id, alarm_id);
 ALTER TABLE ONLY "device-management".alarm_dispositions
  ADD CONSTRAINT alarm_dispositions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".alarm_dispositions
@@ -183,6 +191,14 @@ ALTER TABLE ONLY "device-management".control_delivery_holds
  ADD CONSTRAINT control_delivery_holds_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_hold_intents
  ADD CONSTRAINT control_hold_intents_pkey PRIMARY KEY (tenant_id, request_id);
+ALTER TABLE ONLY "device-management".control_route_exclusions
+ ADD CONSTRAINT control_route_exclusions_pkey PRIMARY KEY (tenant_id, route);
+ALTER TABLE ONLY "device-management".control_writer_admission
+ ADD CONSTRAINT control_writer_admission_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY "device-management".control_writer_generations
+ ADD CONSTRAINT control_writer_generations_pkey PRIMARY KEY (role_name);
+ALTER TABLE ONLY "device-management".control_writer_generations
+ ADD CONSTRAINT control_writer_generations_principal_key UNIQUE (principal);
 ALTER TABLE ONLY "device-management".customer_types
  ADD CONSTRAINT customer_types_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customer_types ALTER COLUMN id SET DEFAULT nextval('"device-management".customer_types_id_seq'::regclass);
@@ -657,6 +673,48 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "device-management".dc_admit_control_writer() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ minimum bigint;
+BEGIN
+ LOCK TABLE "device-management".control_writer_admission IN ACCESS SHARE MODE;
+ IF current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
+ SELECT minimum_protocol INTO minimum
+ FROM "device-management".control_writer_admission WHERE singleton FOR SHARE;
+ ELSE
+ SELECT minimum_protocol INTO minimum
+ FROM "device-management".control_writer_admission WHERE singleton;
+ END IF;
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'this snapshot does not see the control writer floor' USING ERRCODE = '40001';
+ END IF;
+ IF NOT EXISTS (
+ SELECT FROM "device-management".control_writer_generations w
+ JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
+ WHERE r.rolname = session_user AND r.rolcanlogin AND w.protocol >= minimum
+ ) THEN
+ RAISE EXCEPTION 'writer below control protocol floor' USING ERRCODE = 'DCA01';
+ END IF;
+ RETURN NULL;
+END
+$$;
+CREATE FUNCTION "device-management".dc_change_writer_registration() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP = 'TRUNCATE' THEN
+ RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
+ END IF;
+ LOCK TABLE "device-management".control_writer_admission IN ACCESS EXCLUSIVE MODE;
+ UPDATE "device-management".control_writer_admission SET generation = generation + 1 WHERE singleton;
+ IF NOT FOUND THEN
+ RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ RETURN NULL;
+END
+$$;
 CREATE FUNCTION "device-management".dc_count_fleet_execution_v2() RETURNS trigger
  LANGUAGE plpgsql
  AS $_$
@@ -851,6 +909,41 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE FUNCTION "device-management".dc_preserve_writer_floor() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ guards bigint;
+ guarded text;
+BEGIN
+ IF TG_OP <> 'UPDATE' OR NEW.minimum_protocol < OLD.minimum_protocol THEN
+ RAISE EXCEPTION 'cannot remove or lower control writer floor' USING ERRCODE = 'DCA02';
+ END IF;
+ NEW.generation := OLD.generation + 1;
+ NEW.raised_at := OLD.raised_at;
+ IF NEW.minimum_protocol > OLD.minimum_protocol THEN
+ IF NOT EXISTS (SELECT FROM pg_catalog.pg_locks
+ WHERE pid = pg_catalog.pg_backend_pid() AND granted AND locktype = 'relation' AND mode = 'AccessExclusiveLock'
+ AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+ AND relation = '"device-management".control_writer_admission'::pg_catalog.regclass) THEN
+ RAISE EXCEPTION 'a raise must hold ACCESS EXCLUSIVE on the control writer floor' USING ERRCODE = 'DCA03',
+ HINT = 'In one transaction, set a short lock_timeout, LOCK TABLE the floor IN ACCESS EXCLUSIVE MODE, then raise it.';
+ END IF;
+ SELECT count(*), string_agg(tgrelid::pg_catalog.regclass::text, ', ' ORDER BY tgrelid) INTO guards, guarded
+ FROM pg_catalog.pg_trigger
+ WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A';
+ IF guards <> 16 THEN
+ RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
+ END IF;
+ NEW.raised_at := clock_timestamp();
+ IF OLD.minimum_protocol = 0 THEN
+ EXECUTE 'LOCK TABLE ' || guarded || ' IN SHARE MODE NOWAIT';
+ CREATE SEQUENCE "device-management".control_writer_floor_raised;
+ END IF;
+ END IF;
+ RETURN NEW;
+END
+$$;
 CREATE FUNCTION "device-management".dc_require_attr_protocol() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1009,15 +1102,6 @@ BEGIN
  RETURN NEW;
 END;
 $$;
-CREATE FUNCTION "device-management".detach_alarm_cycles() RETURNS trigger
- LANGUAGE plpgsql
- AS $$
-BEGIN
- UPDATE "device-management".alarm_cycle_owners SET live_alarm_id = NULL
- WHERE tenant_id = OLD.tenant_id AND alarm_id = OLD.id;
- RETURN OLD;
-END
-$$;
 CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1095,15 +1179,6 @@ BEGIN
  RETURN NULL;
 END;
 $$;
-CREATE FUNCTION "device-management".forget_alarm_cycle() RETURNS trigger
- LANGUAGE plpgsql
- AS $$
-BEGIN
- UPDATE "device-management".alarm_cycle_owners SET current_cycle_id = NULL
- WHERE tenant_id = OLD.tenant_id AND alarm_id = OLD.alarm_id AND current_cycle_id = OLD.cycle_id;
- RETURN NULL;
-END
-$$;
 CREATE FUNCTION "device-management".inherit_prior_unit() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1152,91 +1227,6 @@ BEGIN
  RETURN NULL;
 END;
 $$;
-CREATE FUNCTION "device-management".record_alarm_cycle() RETURNS trigger
- LANGUAGE plpgsql
- AS $$
-DECLARE
- next_id uuid;
- ack boolean := NEW.acknowledged AND (TG_OP = 'INSERT' OR NOT OLD.acknowledged);
- cleared boolean := NEW.state = 'CLEARED' AND OLD.state = 'ACTIVE';
-BEGIN
- IF TG_OP = 'INSERT' OR (OLD.state = 'CLEARED' AND NEW.state = 'ACTIVE') THEN
- IF NEW.state = 'ACTIVE' THEN
- next_id := gen_random_uuid();
- END IF;
- -- Exactly one branch supplies the new pointer. On a legacy re-raise
- -- seed OLD with the new pointer even if OLD has no surviving cycle.
- WITH created AS (
- INSERT INTO "device-management".alarm_cycle_owners (tenant_id, alarm_id, live_alarm_id, current_cycle_id)
- SELECT NEW.tenant_id, NEW.id, NEW.id, next_id WHERE TG_OP = 'INSERT'
- RETURNING current_cycle_id
- ), advanced AS (
- UPDATE "device-management".alarm_cycle_owners SET current_cycle_id = next_id
- WHERE TG_OP = 'UPDATE' AND tenant_id = NEW.tenant_id AND alarm_id = NEW.id
- RETURNING current_cycle_id
- ), legacy AS MATERIALIZED (
- SELECT "device-management".seed_alarm_cycle(OLD, next_id)
- WHERE TG_OP = 'UPDATE' AND NOT EXISTS (SELECT FROM advanced)
- )
- INSERT INTO "device-management".alarm_cycles
- (tenant_id, cycle_id, alarm_id, alarm_token, originator_type, originator_id,
- alarm_key, metric_key, severity, raised_at, scope_anchors, position_derived)
- SELECT NEW.tenant_id, current_cycle_id, NEW.id, NEW.token, NEW.originator_type, NEW.originator_id,
- NEW.alarm_key, NEW.metric_key, NEW.severity, NEW.raised_time, NEW.scope_anchors, NEW.position_derived
- FROM (SELECT current_cycle_id FROM created
- UNION ALL SELECT current_cycle_id FROM advanced
- UNION ALL SELECT next_id FROM legacy) starts
- WHERE current_cycle_id IS NOT NULL;
- IF NOT ack OR next_id IS NULL THEN
- RETURN NULL;
- END IF;
- ELSIF NOT ack AND NOT cleared THEN
- -- Severity alone still has to preserve the original legacy snapshot.
- PERFORM "device-management".seed_alarm_cycle(OLD, NULL)
- WHERE NOT EXISTS (SELECT FROM "device-management".alarm_cycle_owners
- WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE);
- RETURN NULL;
- END IF;
- -- Read the owner once. A NULL pointer or a parent lost to expiry
- -- suppresses the facts. Only an absent owner seeds OLD. That parent is
- -- ours and invisible to this statement's snapshot, so use its returned ID.
- WITH owner AS MATERIALIZED (
- SELECT current_cycle_id FROM "device-management".alarm_cycle_owners
- WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE
- ), parent AS MATERIALIZED (
- SELECT CASE WHEN EXISTS (SELECT FROM owner) THEN
- (SELECT cycle_id FROM "device-management".alarm_cycles
- WHERE tenant_id = NEW.tenant_id AND cycle_id = (SELECT current_cycle_id FROM owner)
- FOR KEY SHARE)
- ELSE "device-management".seed_alarm_cycle(OLD, NULL) END AS cycle_id
- )
- INSERT INTO "device-management".alarm_cycle_milestones
- (tenant_id, cycle_id, kind, occurred_at, acknowledged_by)
- SELECT NEW.tenant_id, cycle_id, kind, occurred_at, acknowledged_by
- FROM parent CROSS JOIN (VALUES
- ('ACK', NEW.acknowledged_time, NEW.acknowledged_by, ack),
- ('CLEAR', NEW.cleared_time, NULL, cleared)
- ) AS facts(kind, occurred_at, acknowledged_by, happened)
- WHERE cycle_id IS NOT NULL AND happened;
- RETURN NULL;
-END
-$$;
-CREATE FUNCTION "device-management".reject_alarm_history_update() RETURNS trigger
- LANGUAGE plpgsql
- AS $$
-BEGIN
- IF TG_TABLE_NAME = 'alarm_cycles' THEN
- IF OLD.position_derived IS NOT TRUE AND NEW.position_derived IS NOT FALSE
- AND OLD.position_derived IS DISTINCT FROM NEW.position_derived THEN
- OLD.position_derived := NEW.position_derived;
- IF NEW IS NOT DISTINCT FROM OLD THEN
- RETURN NEW;
- END IF;
- END IF;
- END IF;
- RAISE EXCEPTION 'alarm history cannot be rewritten' USING ERRCODE = '55000';
-END
-$$;
 CREATE FUNCTION "device-management".release_prior_unit() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1258,52 +1248,6 @@ BEGIN
  END IF;
  RETURN NULL;
 END;
-$$;
-CREATE FUNCTION "device-management".seed_alarm_cycle(a "device-management".alarms, next_id uuid) RETURNS uuid
- LANGUAGE plpgsql
- AS $$
-DECLARE
- surviving uuid;
-BEGIN
- IF a.deleted_at IS NULL AND (a.state = 'ACTIVE' OR
- (a.state = 'CLEARED' AND a.cleared_time <> a.raised_time)) THEN
- surviving := gen_random_uuid();
- END IF;
- INSERT INTO "device-management".alarm_cycle_owners (tenant_id, alarm_id, live_alarm_id, current_cycle_id)
- VALUES (a.tenant_id, a.id, a.id, coalesce(next_id, surviving))
- ON CONFLICT DO NOTHING;
- IF NOT FOUND OR surviving IS NULL THEN
- RETURN NULL;
- END IF;
- INSERT INTO "device-management".alarm_cycles
- (tenant_id, cycle_id, alarm_id, alarm_token, originator_type, originator_id,
- alarm_key, metric_key, severity, raised_at, scope_anchors, position_derived)
- VALUES (a.tenant_id, surviving, a.id, a.token, a.originator_type, a.originator_id,
- a.alarm_key, a.metric_key, a.severity, a.raised_time, a.scope_anchors, a.position_derived);
- IF a.acknowledged_time IS NOT NULL THEN
- INSERT INTO "device-management".alarm_cycle_milestones
- (tenant_id, cycle_id, kind, occurred_at, acknowledged_by)
- VALUES (a.tenant_id, surviving, 'ACK', a.acknowledged_time, a.acknowledged_by);
- END IF;
- IF a.state = 'CLEARED' THEN
- INSERT INTO "device-management".alarm_cycle_milestones
- (tenant_id, cycle_id, kind, occurred_at)
- VALUES (a.tenant_id, surviving, 'CLEAR', a.cleared_time);
- END IF;
- RETURN surviving;
-END
-$$;
-CREATE FUNCTION "device-management".withhold_alarm_cycle() RETURNS trigger
- LANGUAGE plpgsql
- AS $$
-BEGIN
- UPDATE "device-management".alarm_cycles SET position_derived = NEW.position_derived
- WHERE tenant_id = NEW.tenant_id AND cycle_id = (
- SELECT current_cycle_id FROM "device-management".alarm_cycle_owners
- WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE)
- AND position_derived IS NOT TRUE AND position_derived IS DISTINCT FROM NEW.position_derived;
- RETURN NULL;
-END
 $$;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
@@ -1445,11 +1389,7 @@ CREATE INDEX "idx_device-management_secrets_tenant_id" ON "device-management".se
 CREATE INDEX "idx_device-management_semantic_contexts_deleted_at" ON "device-management".semantic_contexts USING btree (deleted_at);
 CREATE INDEX "idx_device-management_semantic_contexts_tenant_id" ON "device-management".semantic_contexts USING btree (tenant_id);
 CREATE INDEX control_admission_journal_inserted_at_idx ON "device-management".control_admission_journal USING btree (inserted_at);
-CREATE INDEX idx_alarm_cycle_detached ON "device-management".alarm_cycle_owners USING btree (tenant_id, alarm_id) WHERE (live_alarm_id IS NULL);
-CREATE INDEX idx_alarm_cycle_expiry ON "device-management".alarm_cycle_milestones USING btree (tenant_id, occurred_at, cycle_id) WHERE ((kind)::text = 'CLEAR'::text);
-CREATE INDEX idx_alarm_cycle_live ON "device-management".alarm_cycle_owners USING btree (tenant_id, live_alarm_id);
 CREATE INDEX idx_alarm_cycle_suppressions_alarm ON "device-management".alarm_cycle_suppressions USING btree (alarm_id);
-CREATE INDEX idx_alarm_cycles_alarm ON "device-management".alarm_cycles USING btree (tenant_id, alarm_id, cycle_id);
 CREATE INDEX idx_alarm_dispositions_alarm ON "device-management".alarm_dispositions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_tenant_alarm_token ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_token);
 CREATE INDEX idx_alarm_dispositions_tenant_raised ON "device-management".alarm_dispositions USING btree (tenant_id, raised_time);
@@ -2019,21 +1959,6 @@ CREATE TABLE "device-management".agent_proposals (
  note character varying(512),
  executed_at timestamp with time zone
 );
-CREATE TABLE "device-management".alarm_cycle_milestones (
- tenant_id character varying(128) NOT NULL,
- cycle_id uuid NOT NULL,
- kind character varying(5) NOT NULL,
- occurred_at timestamp with time zone NOT NULL,
- acknowledged_by character varying(256),
- CONSTRAINT chk_alarm_cycle_kind CHECK (((kind)::text = ANY ((ARRAY['ACK'::character varying, 'CLEAR'::character varying])::text[])))
-);
-CREATE TABLE "device-management".alarm_cycle_owners (
- current_cycle_id uuid,
- tenant_id character varying(128) NOT NULL,
- alarm_id bigint NOT NULL,
- live_alarm_id bigint,
- CONSTRAINT chk_alarm_cycle_owner CHECK ((live_alarm_id = alarm_id))
-);
 CREATE TABLE "device-management".alarm_cycle_suppressions (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -2044,20 +1969,6 @@ CREATE TABLE "device-management".alarm_cycle_suppressions (
  window_token character varying(128) NOT NULL,
  window_name character varying(128),
  scope_anchors text[]
-);
-CREATE TABLE "device-management".alarm_cycles (
- tenant_id character varying(128) NOT NULL,
- cycle_id uuid NOT NULL,
- alarm_id bigint NOT NULL,
- alarm_token character varying(128) NOT NULL,
- originator_type character varying(32) NOT NULL,
- originator_id bigint NOT NULL,
- alarm_key character varying(128) NOT NULL,
- metric_key character varying(128) NOT NULL,
- severity character varying(16) NOT NULL,
- raised_at timestamp with time zone NOT NULL,
- scope_anchors text[],
- position_derived boolean
 );
 CREATE TABLE "device-management".alarm_dispositions (
  id bigint NOT NULL,
@@ -2550,6 +2461,53 @@ CREATE TABLE "device-management".control_hold_intents (
  CONSTRAINT control_hold_intents_started_at_check CHECK (isfinite(started_at)),
  CONSTRAINT control_hold_intents_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
+CREATE TABLE "device-management".control_route_exclusions (
+ tenant_id character varying(128) NOT NULL,
+ route character varying(64) NOT NULL,
+ state character varying(16) NOT NULL,
+ generation bigint NOT NULL,
+ placement_group bigint NOT NULL,
+ placement_epoch bigint NOT NULL,
+ erasure_epoch bigint NOT NULL,
+ closing_at timestamp with time zone NOT NULL,
+ closed_at timestamp with time zone,
+ reopened_at timestamp with time zone,
+ evidence_digest bytea,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ CONSTRAINT control_route_exclusion_closed CHECK (((((state)::text = 'CLOSING'::text) AND (closed_at IS NULL) AND (evidence_digest IS NULL) AND (reopened_at IS NULL)) OR (((state)::text = 'CLOSED'::text) AND (closed_at IS NOT NULL) AND (evidence_digest IS NOT NULL) AND (reopened_at IS NULL) AND (closed_at >= closing_at) AND (octet_length(evidence_digest) = 32)) OR (((state)::text = 'OPEN'::text) AND (reopened_at IS NOT NULL) AND (reopened_at >= closing_at)))),
+ CONSTRAINT control_route_exclusions_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
+ CONSTRAINT control_route_exclusions_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT control_route_exclusions_generation_check CHECK ((generation > 0)),
+ CONSTRAINT control_route_exclusions_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT control_route_exclusions_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT control_route_exclusions_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT control_route_exclusions_route_check CHECK (((route)::text = ANY ((ARRAY['HTTP_PULL'::character varying, 'LORAWAN'::character varying, 'LWM2M'::character varying, 'SPARKPLUG'::character varying, 'OTA'::character varying, 'MQTT5'::character varying, 'DESIRED_CONFIGURATION'::character varying])::text[]))),
+ CONSTRAINT control_route_exclusions_state_check CHECK (((state)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSING'::character varying, 'CLOSED'::character varying])::text[]))),
+ CONSTRAINT control_route_exclusions_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
+CREATE TABLE "device-management".control_writer_admission (
+ singleton boolean NOT NULL,
+ minimum_protocol bigint NOT NULL,
+ generation bigint NOT NULL,
+ raised_at timestamp with time zone,
+ tenant_id character varying(128),
+ CONSTRAINT control_writer_admission_check CHECK ((((minimum_protocol = 0) = (raised_at IS NULL)) AND ((raised_at IS NULL) OR isfinite(raised_at)))),
+ CONSTRAINT control_writer_admission_generation_check CHECK ((generation >= 0)),
+ CONSTRAINT control_writer_admission_minimum_protocol_check CHECK ((minimum_protocol >= 0)),
+ CONSTRAINT control_writer_admission_singleton_check CHECK (singleton),
+ CONSTRAINT control_writer_admission_tenant_id_check CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "device-management".control_writer_generations (
+ role_name name NOT NULL,
+ principal oid NOT NULL,
+ protocol bigint NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT control_writer_generations_principal_check CHECK ((principal <> (0)::oid)),
+ CONSTRAINT control_writer_generations_protocol_check CHECK ((protocol > 0)),
+ CONSTRAINT control_writer_generations_role_name_check CHECK ((role_name <> ''::name)),
+ CONSTRAINT control_writer_generations_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "device-management".customer_types (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -2748,7 +2706,8 @@ CREATE TABLE "device-management".device_credentials (
  trust_anchor_id bigint,
  certificate_pem text,
  certificate_renewal_pending boolean DEFAULT false NOT NULL,
- prior_unit boolean DEFAULT false NOT NULL
+ prior_unit boolean DEFAULT false NOT NULL,
+ replacement_generation bigint
 );
 CREATE TABLE "device-management".device_esim (
  tenant_id character varying(128) NOT NULL,
@@ -3677,6 +3636,23 @@ CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-m
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER block_unprepared_replacement BEFORE INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".block_unprepared_replacement();
 CREATE TRIGGER clear_esim_after_replacement AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".clear_esim_after_replacement();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_aborts FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_identities FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_releases FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_stages FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_activation_undo FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_admission_journal FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_admission_policies FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_budget_scopes FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_claim_events FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_claim_heads FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_claims FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_delivery_holds FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_hold_intents FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".control_route_exclusions FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".device_configuration_revisions FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "device-management".entity_attributes FOR EACH STATEMENT WHEN ((to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "device-management".dc_admit_control_writer();
+CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "device-management".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE TRIGGER dc_enforce_configuration_control BEFORE INSERT OR UPDATE ON "device-management".device_configuration_revisions FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_configuration_control();
@@ -3689,20 +3665,16 @@ CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_
 CREATE TRIGGER dc_fleet_line_redaction_scrub BEFORE UPDATE ON "device-management".fleet_operation_lines FOR EACH ROW WHEN (((new.redacted_at IS NOT NULL) AND (new.claim_verdict IS NOT NULL))) EXECUTE FUNCTION "device-management".dc_fleet_line_redaction_scrub();
 CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
-CREATE TRIGGER detach_alarm_cycles BEFORE DELETE ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".detach_alarm_cycles();
+CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "device-management".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
+CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "device-management".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
+CREATE TRIGGER dc_truncate_writer_registrations BEFORE TRUNCATE ON "device-management".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
-CREATE TRIGGER forget_alarm_cycle AFTER DELETE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".forget_alarm_cycle();
-CREATE TRIGGER immutable_alarm_cycle BEFORE UPDATE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
-CREATE TRIGGER immutable_alarm_cycle_milestone BEFORE UPDATE ON "device-management".alarm_cycle_milestones FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();
 CREATE TRIGGER mark_prior_unit_credentials AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".mark_prior_unit_credentials();
 CREATE TRIGGER move_prior_unit_credential BEFORE UPDATE OF device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.device_id IS DISTINCT FROM new.device_id)) EXECUTE FUNCTION "device-management".move_prior_unit_credential();
-CREATE TRIGGER record_alarm_cycle AFTER INSERT ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".record_alarm_cycle();
-CREATE TRIGGER record_alarm_transition AFTER UPDATE OF state, acknowledged, severity ON "device-management".alarms FOR EACH ROW WHEN ((((old.state)::text IS DISTINCT FROM (new.state)::text) OR (new.acknowledged AND (NOT old.acknowledged)) OR ((old.severity)::text IS DISTINCT FROM (new.severity)::text))) EXECUTE FUNCTION "device-management".record_alarm_cycle();
 CREATE TRIGGER release_deleted_prior_unit AFTER DELETE ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE TRIGGER release_prior_unit AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL) AND ((NOT new.enabled) OR (new.deleted_at IS NOT NULL) OR (new.device_id IS DISTINCT FROM old.device_id)))) EXECUTE FUNCTION "device-management".release_prior_unit();
-CREATE TRIGGER withhold_alarm_cycle AFTER UPDATE ON "device-management".alarms FOR EACH ROW WHEN (((new.position_derived IS NOT FALSE) AND (old.position_derived IS DISTINCT FROM new.position_derived))) EXECUTE FUNCTION "device-management".withhold_alarm_cycle();
 CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents USING btree (tenant_id) WHERE (NOT reopened);
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
@@ -3715,7 +3687,6 @@ CREATE UNIQUE INDEX uix_alarm_cycle_suppressions_cycle ON "device-management".al
 CREATE UNIQUE INDEX uix_alarm_dispositions_cycle ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_id, raised_time);
 CREATE UNIQUE INDEX uix_alarm_originator_key ON "device-management".alarms USING btree (tenant_id, originator_type, originator_id, alarm_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_alarm_suppression_windows_tenant_token ON "device-management".alarm_suppression_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
-CREATE UNIQUE INDEX uix_alarms_cycle_owner ON "device-management".alarms USING btree (tenant_id, id);
 CREATE UNIQUE INDEX uix_alarms_tenant_token ON "device-management".alarms USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_area_types_tenant_token ON "device-management".area_types USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_areas_tenant_token ON "device-management".areas USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

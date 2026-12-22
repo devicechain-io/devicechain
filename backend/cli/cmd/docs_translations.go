@@ -22,25 +22,40 @@ Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
 sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
 de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos.
+usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
+limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
+externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
+API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
 y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
-elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
-La solicitud queda usada. Una rotación comprometida no se puede abortar.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
+elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
+con las credenciales actuales.
+La solicitud queda usada. Una rotación comprometida no se puede abortar.
+Si hay dudas sobre el origen de un Secret que se retirará en una rotación
+nueva, consulta la auditoría de la API y abre la solicitud con
+--confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones conservan el
+Secret anterior. Omite --confirm-origin al reanudar o usar --abort.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
 通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
 提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
 用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
 signing 在离线状态下生成新的密封密钥。
 两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
 结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
-重试时使用同一请求和相同输入。
+重试时使用同一请求和相同输入。若 Kubernetes 已创建路由或暂存 Secret，而 dcctl 未收到
+创建响应，重试前可能需要手动清理。如果涉及路由，请先从外部阻断流量。移除对象前，
+请通过 API 审计日志核实其 UID 和归属。
 在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
-CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
-该请求仍视为已使用。泄露后的轮换无法中止。`},
+CA 和端点固定文件，不提供候选值。它会删除已确认创建的暂存 Secret，并用当前凭据重新开放登录。
+该请求仍视为已使用。泄露后的轮换无法中止。
+如果无法确认新一轮轮换将退役的 Secret 的来源，请查看 API 审计日志，并在发起请求时使用
+--confirm-origin 名称=dcctl 或 名称=foreign。两种回答都会保留旧 Secret。
+恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。`},
 	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
 	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
 	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},
 	{"Preview. Undo an unfinished rotation that has not switched a credential", "Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial", "预览。撤销尚未切换任何凭据的未完成轮换"},
+	{"Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove", "Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar", "预览。名称=dcctl 或 名称=foreign：本次新轮换将退役、但 dcctl 无法证明由其创建的 Secret 在审计日志中的创建者"},
 	{"Preview. Replace signing trust and invalidate all sessions and built-in grants", "Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas", "预览。替换签名信任并使所有会话和内置账号授权失效"},
 	{english: providerUpgradeShort,
 		spanish: "Vista previa. Actualizar una consola de proveedor administrada con dcctl",

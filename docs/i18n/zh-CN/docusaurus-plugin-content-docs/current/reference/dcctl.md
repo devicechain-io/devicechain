@@ -3101,10 +3101,15 @@ dcctl fleet-manager provider revoke-session [flags]
 signing 在离线状态下生成新的密封密钥。
 两条路由和两个工作负载都会停止。使用 --compromised 替换签名信任、
 结束所有会话并使内置账号的授权失效。恢复授权前请先复核。
-重试时使用同一请求和相同输入。
+重试时使用同一请求和相同输入。若 Kubernetes 已创建路由或暂存 Secret，而 dcctl 未收到
+创建响应，重试前可能需要手动清理。如果涉及路由，请先从外部阻断流量。移除对象前，
+请通过 API 审计日志核实其 UID 和归属。
 在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
-CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
+CA 和端点固定文件，不提供候选值。它会删除已确认创建的暂存 Secret，并用当前凭据重新开放登录。
 该请求仍视为已使用。泄露后的轮换无法中止。
+如果无法确认新一轮轮换将退役的 Secret 的来源，请查看 API 审计日志，并在发起请求时使用
+--confirm-origin 名称=dcctl 或 名称=foreign。两种回答都会保留旧 Secret。
+恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。
 
 ```
 dcctl fleet-manager provider rotate [flags]
@@ -3113,20 +3118,21 @@ dcctl fleet-manager provider rotate [flags]
 ### Options
 
 ```
-      --abort[=true|false]         预览。撤销尚未切换任何凭据的未完成轮换
-      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
-      --candidate-file string      预览。包含新密码或接管密钥 JSON 的私有文件
-      --candidate-secret string    预览。包含 plan、request 和 candidate 的不可变 Secret
-      --compromised[=true|false]   预览。替换签名信任并使所有会话和内置账号授权失效
-      --console-ca string          Preview. Path to the independent console CA bundle
-      --credential string          预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）
-      --escrow string              Preview. Fleet root-key escrow file
-      --external-ca string         Preview. Path to the external issuer CA bundle
-      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
-  -h, --help[=true|false]          help for rotate
-      --passphrase-file string     Preview. Escrow passphrase file
-      --plan string                Preview. Path to the public provider JSON plan
-      --request string             Preview. Unique operation ID, reused only for a retry
+      --abort[=true|false]              预览。撤销尚未切换任何凭据的未完成轮换
+      --builtin-ca string               Preview. Path to the built-in issuer CA bundle
+      --candidate-file string           预览。包含新密码或接管密钥 JSON 的私有文件
+      --candidate-secret string         预览。包含 plan、request 和 candidate 的不可变 Secret
+      --compromised[=true|false]        预览。替换签名信任并使所有会话和内置账号授权失效
+      --confirm-origin stringToString   预览。名称=dcctl 或 名称=foreign：本次新轮换将退役、但 dcctl 无法证明由其创建的 Secret 在审计日志中的创建者 (default [])
+      --console-ca string               Preview. Path to the independent console CA bundle
+      --credential string               预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）
+      --escrow string                   Preview. Fleet root-key escrow file
+      --external-ca string              Preview. Path to the external issuer CA bundle
+      --external-pins string            Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]               help for rotate
+      --passphrase-file string          Preview. Escrow passphrase file
+      --plan string                     Preview. Path to the public provider JSON plan
+      --request string                  Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands

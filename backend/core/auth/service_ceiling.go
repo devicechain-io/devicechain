@@ -57,12 +57,14 @@ const UnknownCallerLabel = "other"
 // device-management and command-delivery under it, and a user-management one release older
 // than that event-management must already admit the grant, or every pull minted against it
 // during the roll is refused and both figures stay unavailable.
+//
+// Stage OTAEligibilityRead one release before device-management starts minting it.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
 	"command-delivery":        {DeviceRead, TenantRead, StateRead, LocationInstalledRead},
 	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify, ShareLinkRead},
-	"device-management":       {DeviceRead, TenantRead},
+	"device-management":       {DeviceRead, TenantRead, OTAEligibilityRead},
 	"device-state":            {DeviceRead, TenantRead},
 	"dispatch-reconciler":     {CommandReconcile},
 	"event-management":        {DeviceRead, TenantRead, UsageRead},

@@ -203,7 +203,7 @@ func (s providerSecrets) ensure(ctx context.Context, name string, fixed map[stri
 	}
 	if l != nil && !s.inspect {
 		if created {
-			if err = l.observed(ctx, "Secret/"+name, obj.UID, string(obj.Data["fingerprint"])); err != nil {
+			if err = l.created(ctx, "Secret/"+name, obj.UID, string(obj.Data["fingerprint"])); err != nil {
 				return nil, err
 			}
 		} else if obj.UID == "" || l.state.Objects["Secret/"+name] != obj.UID {

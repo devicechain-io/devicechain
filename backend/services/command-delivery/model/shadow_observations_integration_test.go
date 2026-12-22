@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build integration
+//go:build integration && claimsfixture
 
 package model
 
@@ -22,18 +22,27 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	ctx := core.WithSystemContext(t.Context())
 	api := newPostgresApiOn(t, "dcshadowobservation")
 	db := api.RDB.Database.WithContext(ctx)
-	require.NoError(t, db.Exec("TRUNCATE command_shadow_boots, command_shadow_observations").Error)
+	require.NoError(t, db.Exec("TRUNCATE command_shadow_publishers, command_shadow_boots, command_shadow_observations").Error)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		require.NoError(t, tx.Exec("PREPARE old_boot AS SELECT * FROM command_shadow_boots; EXECUTE old_boot").Error)
 		require.NoError(t, NewShadowObservationsSchema().Migrate(tx))
+		require.NoError(t, NewShadowPublishersSchema().Migrate(tx))
 		require.NoError(t, tx.Exec("EXECUTE old_boot; DEALLOCATE old_boot").Error)
+		require.NoError(t, tx.SavePoint("pin_drift").Error)
+		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_publishers DROP CONSTRAINT shadow_publisher_instance").Error)
+		require.ErrorContains(t, NewShadowPublishersSchema().Migrate(tx), "unexpected command shadow publisher storage")
+		require.NoError(t, tx.RollbackTo("pin_drift").Error)
 		require.NoError(t, tx.SavePoint("before_drift").Error)
 		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_observations DROP CONSTRAINT shadow_observation_instance").Error)
 		require.Error(t, NewShadowObservationsSchema().Migrate(tx))
 		return tx.RollbackTo("before_drift").Error
 	}))
 	b := registerTestBoot(t, api, "cd", "v2")
+	seedPublisher(t, db, b)
+	require.ErrorContains(t, db.Exec("UPDATE command_shadow_publishers SET node_uid='replaced'").Error, "immutable publisher")
+	require.ErrorContains(t, db.Exec("DELETE FROM command_shadow_publishers").Error, "immutable publisher")
 	peer := registerTestBoot(t, NewApi(api.RDB), "other", "v2")
+	require.ErrorContains(t, db.Exec("INSERT INTO command_shadow_publishers SELECT ?,pod_uid,node_uid,container_id,container_started_at,process_started_at,'unsafe' FROM command_shadow_publishers", peer.BootID).Error, "shadow_publisher_instance")
 	s := shadowReview{db: db, fixtureClock: func() time.Time { panic("must use the database clock") }}
 	// Check exclusion deterministically. A race alone can pass without the
 	// lock if the second goroutine runs after the first commit.
@@ -43,6 +52,8 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 		require.True(t, rdb.IsLockNotAvailable(probe.Error), "another connection read the row for share")
 		return rollback
 	}), rollback)
+	_, err := s.begin(ctx, peer.BootID)
+	require.ErrorContains(t, err, "binding")
 	firstReview(t, s, b.BootID)
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
@@ -95,6 +106,9 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	}
 	r := reviewRecord(t, db, b.BootID, 0)
 	require.Equal(t, "OBSERVED", r.State)
+	var pins int64
+	require.NoError(t, db.Model(&shadowPublisher{}).Count(&pins).Error)
+	require.Zero(t, pins)
 	require.NotNil(t, r.ObservedAt)
 	require.False(t, r.BeganAt.Before(r.FirstAt.Add(shadowLookWait)), "the second look began too early")
 	require.Contains(t, r.FirstLook, "dc-nats-2")
@@ -114,11 +128,12 @@ func TestClaimsV20CDClearanceMeetsTheUndo(t *testing.T) {
 	ctx := core.WithSystemContext(t.Context())
 	api := newPostgresApiOn(t, "dcshadowobservation")
 	db := api.RDB.Database.WithContext(ctx)
-	require.NoError(t, db.Exec("TRUNCATE command_shadow_boots, command_shadow_observations").Error)
+	require.NoError(t, db.Exec("TRUNCATE command_shadow_publishers, command_shadow_boots, command_shadow_observations").Error)
 	s := shadowReview{db: db}
 
 	for _, cleared := range []bool{false, true} {
 		b := registerTestBoot(t, NewApi(api.RDB), "cd", "v2")
+		seedPublisher(t, db, b)
 		var row shadowBoot
 		require.NoError(t, db.Where("boot_id = ?", b.BootID).Take(&row).Error)
 		undone := make(chan error, 1)
@@ -157,4 +172,105 @@ func TestClaimsV20CDClearanceMeetsTheUndo(t *testing.T) {
 		require.NoError(t, again.Rollback().Error)
 		require.Equal(t, want, reviewRecord(t, db, b.BootID, 0).State)
 	}
+}
+
+// The first install adds a foreign key to a table that pods without it keep writing. An open
+// insert from one of them holds it off, a tenant purge that began before the install is not
+// disturbed, and a writer that never ends leaves nothing behind for the retry to trip over.
+func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
+	ctx := core.WithSystemContext(t.Context())
+	api := newPostgresApiOn(t, "dcpublisherinstall")
+	db := api.RDB.Database.WithContext(ctx)
+	session := func() *gorm.DB { return db.Session(&gorm.Session{NewDB: true, Context: ctx}) }
+	begin := func() (*gorm.DB, int) {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { tx.Rollback() })
+		var pid int
+		require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+		return tx, pid
+	}
+	blockedBy := func(pid int, why string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var n int64
+			return session().Raw("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", pid).Scan(&n).Error == nil && n == 1
+		}, 10*time.Second, 5*time.Millisecond, why)
+	}
+	// The columns that a pod from before the publisher table names, and no others.
+	oldInsert := func(tx *gorm.DB, id string) error {
+		return tx.Exec(`INSERT INTO "command-delivery".command_shadow_boots
+			(boot_id, pod_name, pod_uid, node_name, release, process_key_id, started_at) VALUES (?,'cd','cd-uid','node','before',?,now())`, id, id).Error
+	}
+	installed := func() (ok bool) {
+		require.NoError(t, session().Raw(`SELECT to_regclass('"command-delivery".command_shadow_publishers') IS NOT NULL`).Scan(&ok).Error)
+		return ok
+	}
+	uninstall := func() {
+		require.NoError(t, session().Exec(`DROP TABLE IF EXISTS "command-delivery".command_shadow_publishers`).Error)
+		require.NoError(t, session().Exec(`TRUNCATE "command-delivery".command_shadow_boots, "command-delivery".command_shadow_observations`).Error)
+	}
+	uninstall()
+
+	// A writer that outlasts every attempt. The refusal must leave no table.
+	stuck, _ := begin()
+	require.NoError(t, oldInsert(stuck, "stuck"))
+	err := NewShadowPublishersSchema().Migrate(session())
+	require.True(t, rdb.IsLockNotAvailable(err), "got %v", err)
+	require.False(t, installed(), "a refused install left its table")
+	require.NoError(t, stuck.Rollback().Error)
+
+	// An old purge is halfway through its deletes, and an old insert is open.
+	for _, tenant := range []string{"leaving", "staying"} {
+		pgCommand(t, api, core.WithTenant(t.Context(), tenant), "install-"+tenant, "device", CommandQueued, time.Time{}, time.Time{}, "")
+	}
+	plan, err := tenantpurge.Classify(ctx, session())
+	require.NoError(t, err)
+	row, rowPID := begin()
+	require.NoError(t, row.Exec(`SELECT id FROM "command-delivery".commands WHERE tenant_id = 'leaving' FOR UPDATE`).Error)
+	purged := make(chan error, 1)
+	go func() {
+		_, err := tenantpurge.Sweep(ctx, session(), plan, "leaving", time.Now().UTC(), nil)
+		purged <- err
+	}()
+	blockedBy(rowPID, "the purge did not reach the tenant's commands")
+	old, oldPID := begin()
+	require.NoError(t, oldInsert(old, "before"))
+	done := make(chan error, 1)
+	go func() { done <- NewShadowPublishersSchema().Migrate(session()) }()
+	blockedBy(oldPID, "the install did not wait for the open insert")
+	require.NoError(t, old.Commit().Error)
+	require.NoError(t, <-done)
+	require.True(t, installed())
+	select {
+	case err := <-purged:
+		t.Fatalf("the purge ended before its row was released: %v", err)
+	default:
+	}
+	require.NoError(t, row.Rollback().Error)
+	require.NoError(t, <-purged)
+	var tenants []string
+	require.NoError(t, session().Raw(`SELECT DISTINCT tenant_id FROM "command-delivery".commands`).Scan(&tenants).Error)
+	require.Equal(t, []string{"staying"}, tenants)
+
+	// The old registration survived and still blocks. No pin was made up for it.
+	require.ErrorContains(t, api.shadowClear(ctx, nil), "before")
+	_, err = shadowReview{db: session()}.begin(ctx, "before")
+	require.ErrorContains(t, err, "binding")
+	// The same pod can still remove its own row.
+	require.NoError(t, session().Exec(`DELETE FROM "command-delivery".command_shadow_boots WHERE boot_id = 'before'`).Error)
+
+	// The other order: an old pod inserts while the install holds the table.
+	uninstall()
+	install, installPID := begin()
+	require.NoError(t, NewShadowPublishersSchema().Migrate(install))
+	go func() { done <- oldInsert(session(), "during") }()
+	blockedBy(installPID, "the insert did not wait for the install")
+	require.NoError(t, install.Commit().Error)
+	require.NoError(t, <-done)
+	plan, err = tenantpurge.Classify(ctx, session())
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, session(), plan, "staying", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	require.ErrorContains(t, api.shadowClear(ctx, nil), "during", "a purge removed an instance registration")
 }

@@ -73,6 +73,7 @@ type providerRollout struct {
 	probe    func(context.Context, providerEndpoint) error
 	external func(context.Context, gatewayProof, int) error
 	verify   func(context.Context, bool) error
+	adoption func(ctx context.Context, inputs map[string][]byte, key string) provider.DatabaseReport
 }
 
 func providerRoutes(issuer, console *url.URL) [2]routeTarget {
@@ -90,6 +91,9 @@ func newProviderRollout(o ProviderInstallOptions, p providerPlan, c providerInst
 		fence:  &providerInstallFence{k: c.typed, uid: p.ClusterUID},
 		routes: providerRoutes(issuer, console)}
 	r.probe, r.external, r.verify = r.probeEndpoint, r.outside, r.prepared
+	r.adoption = func(ctx context.Context, inputs map[string][]byte, key string) provider.DatabaseReport {
+		return p.installDatabases(inputs).VerifyAdoption(ctx, p.Project, key)
+	}
 	if err := r.render(ch); err != nil {
 		return nil, err
 	}
@@ -249,10 +253,10 @@ func (r *providerRollout) prepared(ctx context.Context, final bool) error {
 			return providerGone(ctx, r.c.typed, r.p.Namespace) == nil && r.checkRelease(ctx) == nil
 		})
 	} else {
-		report = r.p.installDatabases(run.inputs).VerifyAdoption(ctx, r.p.Project, keys[r.p.Project])
+		report = r.adoption(ctx, run.inputs, keys[r.p.Project])
 	}
 	if report.State != "adoption verified" || len(report.Problems) != 0 {
-		return errors.New("prepared markers and provider adoption isolation not verified")
+		return adoptionRefusal(report, errors.New("prepared markers and provider adoption isolation not verified"))
 	}
 	// An install in a restored lineage rechecks its databases on every pass, resume included.
 	if !final && !r.uninstalling() && !(r.phase == providerObserverPhase && r.retained()) && !r.fence.lifecycle.state.restoredInstall() {
@@ -452,10 +456,10 @@ func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(conte
 		if err = r.publish(ctx, inventory); err != nil {
 			return err
 		}
-		// A route can disappear between marking Helm deployed and
+		// A route can disappear between the publication proof and
 		// collecting the final inventory. Close its peer on failure.
 		defer func() {
-			if err != nil {
+			if err != nil && r.fence.lifecycle.state.Operation.Phase != completedPhase {
 				err = errors.Join(err, r.withdraw(ctx))
 			}
 		}()
@@ -464,7 +468,13 @@ func (r *providerRollout) proveAndPublish(ctx context.Context, retire func(conte
 	if err != nil {
 		return err
 	}
-	return r.fence.lifecycle.complete(ctx, live)
+	if err = r.fence.lifecycle.complete(ctx, live); err != nil {
+		return err
+	}
+	if live.Operation.Kind == "rotate" {
+		return r.markDeployed(ctx)
+	}
+	return nil
 }
 
 func (r *providerRollout) stage(ctx context.Context) error {
@@ -675,6 +685,9 @@ func (r *providerRollout) publish(ctx context.Context, inventory privateInventor
 	}
 	if err = r.unchanged(ctx, inventory, 2); err != nil {
 		return err
+	}
+	if r.fence.lifecycle.state.Operation.Kind == "rotate" {
+		return nil // keep v1.18 fenced until the completion CAS
 	}
 	return r.markDeployed(ctx)
 }

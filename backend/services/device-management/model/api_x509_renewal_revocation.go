@@ -49,10 +49,7 @@ func renewalPredecessors(tx *gorm.DB, tenant string, anchorID uint) *gorm.DB {
 		Where("tenant_id = ? AND trust_anchor_id = ?", tenant, anchorID)
 }
 
-// disableX509Successors withdraws the whole forward renewal chain. Used successors
-// are included because first use does not change the key or cure a key compromise.
-// An operator can explicitly re-pin after investigating.
-func (api *Api) disableX509Successors(tx *gorm.DB, tenant string, anchorID uint, predecessors *gorm.DB) error {
+func x509Successors(tx *gorm.DB, tenant string, anchorID uint, predecessors *gorm.DB) *gorm.DB {
 	successors := tx.Raw(`WITH RECURSIVE successors(id) AS (
 		SELECT r.id FROM device_certificate_renewals r
 		WHERE r.tenant_id = ? AND r.trust_anchor_id = ? AND r.predecessor_credential_id IN (?)
@@ -60,14 +57,21 @@ func (api *Api) disableX509Successors(tx *gorm.DB, tenant string, anchorID uint,
 		SELECT r.id FROM device_certificate_renewals r JOIN successors s ON r.predecessor_credential_id = s.id
 		WHERE r.tenant_id = ? AND r.trust_anchor_id = ?
 	) SELECT id FROM successors`, tenant, anchorID, predecessors, tenant, anchorID)
-	var pins []DeviceCredential
-	// Credential edits can take a pin before taking an anchor share lock.
-	// Yield on contention so neither of the two writers can deadlock.
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
-		Where("tenant_id = ? AND trust_anchor_id = ? AND id IN (?)", tenant, anchorID, successors).
-		Order("id").Find(&pins).Error; err != nil {
+	return tx.Where("tenant_id = ? AND trust_anchor_id = ? AND id IN (?)", tenant, anchorID, successors)
+}
+
+// disableX509Successors withdraws the whole forward renewal chain. Used successors
+// are included because first use does not change the key or cure a key compromise.
+// An operator can explicitly re-pin after investigating.
+func (api *Api) disableX509Successors(tx *gorm.DB, tenant string, anchorID uint, predecessors *gorm.DB) error {
+	pins, err := lockWithdrawal(tx, x509Successors(tx, tenant, anchorID, predecessors))
+	if err != nil {
 		return err
 	}
+	return api.disableLockedSuccessors(tx, tenant, anchorID, pins)
+}
+
+func (api *Api) disableLockedSuccessors(tx *gorm.DB, tenant string, anchorID uint, pins []DeviceCredential) error {
 	if len(pins) == 0 {
 		return nil
 	}

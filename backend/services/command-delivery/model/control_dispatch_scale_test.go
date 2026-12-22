@@ -224,7 +224,7 @@ func TestEnforcingFloorPassHasOneBudget(t *testing.T) {
 	var floor commandControlFloor
 	require.NoError(t, db.Where("tenant_id = ?", "A-shadow").Take(&floor).Error)
 	require.True(t, readinessFloorCurrent(floor, time.Now()))
-	require.NotEmpty(t, scan.failed.at, "the next priority pass can put blocked tenants behind healthy peers")
+	require.NotEmpty(t, scan.enforcing, "the next priority pass must begin behind the blocked tenants")
 }
 
 type floorScaleReader struct {
@@ -236,21 +236,21 @@ func (r floorScaleReader) ReadControlFloor(ctx context.Context) (control.ClaimFl
 	return r.read(ctx)
 }
 
-func TestEnforcingFloorsRankAcrossPages(t *testing.T) {
+// A pass resumes behind the last turn and wraps, a page at a time.
+func TestEnforcingFloorsResumeAcrossPages(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	scaleJournal(t, api)
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	now := time.Now().UTC()
 	api.dispatchNow = func() time.Time { return now }
 	api.ControlEvidence = heldClockReader{clock: &now}
-	// The first page sorts before acme. Its first tenant failed last tick.
-	// Acme has a recent sync but the oldest observation; a fresh floor from
+	// Acme has a recent sync but an old observation; a fresh floor from
 	// a former placement cannot hide it.
 	for i := range dispatchFloorPage {
 		tenant := fmt.Sprintf("A-%02d", i)
 		require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, revision, activation_epoch) VALUES (?, 'ENFORCE', 3, 17)", tenant).Error)
 	}
-	require.NoError(t, db.Exec("UPDATE command_control_floors SET observed_at = ?, synced_at = ?", now.Add(-time.Minute), now).Error)
+	require.NoError(t, db.Exec("UPDATE command_control_floors SET coverage_epoch = 0, observed_at = ?, synced_at = ?", now.Add(-time.Minute), now).Error)
 	require.NoError(t, api.RDB.DB(ctx).Create(&commandControlFloor{TenantId: "acme", PlacementEpoch: 1,
 		Presence: control.FloorPresent, Generation: 7, ObservedAt: now, SyncedAt: &now}).Error)
 	var pages [][]string
@@ -263,12 +263,12 @@ func TestEnforcingFloorsRankAcrossPages(t *testing.T) {
 			pages = append(pages, page)
 		}
 	}))
-	scan := controlFloorScan{failed: failedTurns{tick: 1, at: map[string]int{"A-00": 1}}}
+	scan := controlFloorScan{enforcing: "A-62"}
 	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
 	require.Len(t, pages, 2)
-	require.Contains(t, pages[0], "acme")
-	require.Equal(t, []string{"A-00"}, pages[1])
-	require.Empty(t, scan.failed.at)
+	require.Equal(t, []string{"A-63", "acme", "A-00"}, pages[0][:3])
+	require.Equal(t, []string{"A-62"}, pages[1])
+	require.Equal(t, "A-62", scan.enforcing)
 }
 
 func TestEnforcingVerdictTurnIsBoundedAndNotRepeated(t *testing.T) {

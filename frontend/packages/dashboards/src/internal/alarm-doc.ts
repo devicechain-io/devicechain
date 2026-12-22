@@ -51,6 +51,14 @@ export interface AlarmsQueryVariables {
   criteria: AlarmSearchCriteriaInput;
 }
 
+export interface AlarmCursorQueryResult {
+  alarms: { results: AlarmRow[]; endCursor: string | null; pagination: { hasMore: boolean | null } };
+}
+
+interface AlarmCursorQueryVariables extends AlarmsQueryVariables {
+  after: string;
+}
+
 // The same read without the display fields, for a service that predates them (a rolling upgrade
 // can leave a viewer talking to an older device-management). See readAlarmPage.
 export const ALARMS_QUERY_BASE = `
@@ -108,6 +116,59 @@ export const ALARMS_QUERY = `
     }
   }
 ` as unknown as TypedDocument<AlarmsQueryResult, AlarmsQueryVariables>;
+
+// Cursor reads keep the alarm row selections of the page-number reads above.
+export const ALARMS_CURSOR_QUERY_BASE = `
+  query DashboardAlarmCyclesBase($criteria: AlarmSearchCriteria!, $after: String!) {
+    alarms(criteria: $criteria, after: $after) {
+      results {
+        token
+        originatorType
+        originatorToken
+        alarmKey
+        metricKey
+        state
+        acknowledged
+        severity
+        raisedTime
+        clearedTime
+        acknowledgedTime
+        acknowledgedBy
+        lastValue
+      }
+      endCursor
+      pagination { hasMore }
+    }
+  }
+` as unknown as TypedDocument<AlarmCursorQueryResult, AlarmCursorQueryVariables>;
+
+export const ALARMS_CURSOR_QUERY = `
+  query DashboardAlarmCycles($criteria: AlarmSearchCriteria!, $after: String!) {
+    alarms(criteria: $criteria, after: $after) {
+      results {
+        token
+        originatorType
+        originatorToken
+        alarmKey
+        metricKey
+        state
+        acknowledged
+        severity
+        raisedTime
+        clearedTime
+        acknowledgedTime
+        acknowledgedBy
+        lastValue
+        alarmName
+        lastValueMetricKey
+        unit
+        originatorName
+      }
+      endCursor
+      pagination { hasMore }
+    }
+  }
+` as unknown as TypedDocument<AlarmCursorQueryResult, AlarmCursorQueryVariables>;
 
 // ── Device types of a set of originators (one batched read) ─────────────
 // The alarm row carries only its originator's token. A widget that groups alarms by device type

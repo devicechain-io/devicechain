@@ -296,11 +296,25 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
 		r.check(false, "runtime proof unavailable")
 		return
 	}
+	if err := suppressAdoptionDebugLogging(func(q string) error {
+		_, err := tx.Exec(ctx, q)
+		return err
+	}); err != nil {
+		r.check(false, ProblemParameterLogging)
+		return
+	}
 	var active, empty bool
 	err = tx.QueryRow(ctx, `SELECT row_security_active('fleet.provider_adoption_plans') AND row_security_active('fleet.provider_adoptions'),
  coalesce(current_setting('devicechain.adoption_key',true),'')='' AND NOT EXISTS(SELECT FROM fleet.provider_adoption_plans)`).Scan(&active, &empty)
 	r.check(err == nil && active, "runtime row security inactive")
 	r.check(err == nil && empty, "unscoped adoption read failed")
+	// Check the exact runtime transaction before sending any key bytes.
+	var setting string
+	if tx.QueryRow(ctx, `SELECT `+unsafeParameterLoggingSetting).Scan(&setting) != nil || setting != "" {
+		r.UnsafeLoggingSetting = setting
+		r.check(false, ProblemParameterLogging)
+		return
+	}
 	if _, err = tx.Exec(ctx, "SELECT set_config('devicechain.adoption_key',$1,true)", a.key); err != nil {
 		r.check(false, "cannot bind adoption scope")
 		return

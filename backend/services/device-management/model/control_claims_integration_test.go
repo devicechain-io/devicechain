@@ -22,16 +22,20 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
-	mgr := newPostgresRdbManager(t)
+	// This replay drops the journal and its triggers. Keep the shared owner fixture intact.
+	mgr := postgresRdbManagerWithMigrations(t, "dcdmjournalreplay", schema.Migrations)
 	ctx := core.WithSystemContext(context.Background())
 	db := mgr.DB(ctx)
 	migration := schema.NewControlJournalSchema()
@@ -260,11 +264,13 @@ func TestControlClaimTablesOnPostgres(t *testing.T) {
 	}
 	require.Equal(t, wantIndexes, indexes())
 
-	// No trigger, no foreign key, no CHECK: nothing here can refuse or cascade.
+	// Only the verified statement guard on each claim table is allowed.
+	// There are still no row triggers, foreign keys or CHECK constraints.
+	require.NoError(t, schema.CheckControlWriterAdmission(sys))
 	var triggers, constraints int64
 	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'device-management' AND c.relname LIKE 'control\_claim%'`).Scan(&triggers).Error)
-	require.Zero(t, triggers)
+	require.EqualValues(t, 3, triggers)
 	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'device-management' AND c.relname LIKE 'control\_claim%' AND k.contype NOT IN ('p', 'u', 'n')`).Scan(&constraints).Error)
 	require.Zero(t, constraints)
@@ -578,6 +584,187 @@ func TestControlHoldLapsesOnTheDatabaseClockOnPostgres(t *testing.T) {
 func TestControlFloorOutboxCoalescesAndRepairsHeldCoverageOnPostgres(t *testing.T) {
 	api, ctx, _ := controlPG(t)
 	checkControlFloorOutbox(t, api, ctx, pgGroupHold("arid", 1))
+}
+
+func TestControlFloorAcknowledgesLogicalGenerationOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+	ctx = signedFloorContext(t, ctx, enableLogicalFloors(t))
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	require.Zero(t, placement.Generation)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Create(&ControlClaimHead{Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2}).Error)
+	floor, err := api.ReadControlFloor(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, floor.Placement)
+
+	// Other tenants share this database. Exercise the relay's exact store
+	// and lock without using this tenant's statement for their pending rows.
+	store, err := api.commandEvidence.store(placement.Group, api.RDB.Database)
+	require.NoError(t, err)
+	ack := func() error { return api.acknowledgeControlFloor(ctx, store, placement, floor) }
+	require.NoError(t, db.Transaction(func(locked *gorm.DB) error {
+		require.NoError(t, locked.Clauses(clause.Locking{Strength: "UPDATE"}).First(&ControlClaimHead{}).Error)
+		return ack()
+	}))
+	var head ControlClaimHead
+	require.NoError(t, db.First(&head).Error)
+	require.Zero(t, head.PublishedGeneration)
+	require.Zero(t, head.PublishedCoverageEpoch)
+	require.NoError(t, ack())
+	require.NoError(t, db.First(&head).Error)
+	require.Equal(t, floor.Generation, head.PublishedGeneration)
+	require.Equal(t, floor.CoverageEpoch, head.PublishedCoverageEpoch)
+}
+
+// The floor is read from the store of the captured placement, not from wherever the tenant
+// is routed by the time of the read.
+func TestControlFloorReadsTheCapturedStoreOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+	require.NoError(t, api.RDB.DB(ctx).Create(&ControlClaimHead{Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2}).Error)
+	captured := api.RDB.EvidencePlacementOf(ctx)
+	moved := partition.NewTable(1)
+	moved.Groups[0], moved.Generation = 1, 1
+	router := partition.NewRouter("i")
+	require.NoError(t, router.Update(moved))
+	require.NoError(t, api.RDB.EnableSharding(router, map[int]*gorm.DB{1: sqlitetest.OpenMemory(t, nil)}))
+	require.Equal(t, 1, api.RDB.EvidencePlacementOf(ctx).Group)
+
+	floor, err := api.readControlFloor(ctx, captured)
+	require.ErrorContains(t, err, "placement or version is unavailable", "the moved route refuses the floor afterwards")
+	require.Equal(t, control.FloorPresent, floor.Presence)
+	require.EqualValues(t, 3, floor.Generation)
+	require.Equal(t, captured.Group, floor.Group)
+}
+
+// floorAckPG publishes one floor at a logical generation and returns its acknowledgement.
+type floorAckPG struct {
+	api    *Api
+	ctx    context.Context
+	db     *gorm.DB
+	store  *gorm.DB
+	tenant string
+	floor  control.ClaimFloor
+	table  *partition.Table
+	// replaced withdraws the owner's key, as another boot does.
+	replaced *bool
+	ack      func() error
+}
+
+func newFloorAckPG(t *testing.T, erasure time.Time) floorAckPG {
+	t.Helper()
+	api, ctx, tenant := controlPG(t)
+	t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+	f := floorAckPG{api: api, tenant: tenant, table: enableLogicalFloors(t), replaced: new(bool)}
+	var epoch int64
+	if !erasure.IsZero() {
+		epoch = erasure.UnixMicro()
+		plantFloorPurge(t, api, tenant, erasure, &erasure)
+	}
+	f.ctx = signedFloorContextFor(t, ctx, f.table, epoch, f.replaced)
+	f.db = api.RDB.DB(f.ctx)
+	require.NoError(t, f.db.Create(&ControlClaimHead{Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2}).Error)
+	placement := api.RDB.EvidencePlacementOf(f.ctx)
+	var err error
+	f.floor, err = api.ReadControlFloor(f.ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 7, f.floor.Placement)
+	require.Equal(t, epoch, f.floor.Incarnation)
+	f.store, err = api.commandEvidence.store(placement.Group, api.RDB.Database)
+	require.NoError(t, err)
+	f.ack = func() error { return api.acknowledgeControlFloor(f.ctx, f.store, placement, f.floor) }
+	return f
+}
+
+func plantFloorPurge(t *testing.T, api *Api, tenant string, at time.Time, completed *time.Time) {
+	t.Helper()
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: at, PlantedAt: at, CompletedAt: completed}).Error)
+	t.Cleanup(func() { _ = db.Where("token = ?", tenant).Delete(&rdb.PurgedTenant{}).Error })
+}
+
+func (f floorAckPG) published(t *testing.T) (generation, coverage int64) {
+	t.Helper()
+	var head ControlClaimHead
+	require.NoError(t, f.db.First(&head).Error)
+	return head.PublishedGeneration, head.PublishedCoverageEpoch
+}
+
+func (f floorAckPG) requirePending(t *testing.T) {
+	t.Helper()
+	generation, coverage := f.published(t)
+	require.Zero(t, generation)
+	require.Zero(t, coverage)
+}
+
+func TestControlFloorAcknowledgesASuccessorTenantOnPostgres(t *testing.T) {
+	f := newFloorAckPG(t, time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond))
+	require.NoError(t, f.ack())
+	generation, coverage := f.published(t)
+	require.EqualValues(t, 3, generation)
+	require.EqualValues(t, 2, coverage)
+}
+
+// A purged tenant's successor can reach the same generation and coverage.
+func TestControlFloorAcknowledgementRefusesARecreatedHeadOnPostgres(t *testing.T) {
+	f := newFloorAckPG(t, time.Time{})
+	require.NoError(t, f.db.Where("generation = 3").Delete(&ControlClaimHead{}).Error)
+	now, err := fleetDBNow(f.db)
+	require.NoError(t, err)
+	plantFloorPurge(t, f.api, f.tenant, now, &now)
+	require.NoError(t, f.db.Create(&ControlClaimHead{Generation: 3, RequiredProtocol: 1, CoverageEpoch: 2}).Error)
+	require.ErrorIs(t, f.ack(), rdb.ErrTenantPurged)
+	f.requirePending(t)
+}
+
+// A purge and an acknowledgement exclude each other, and neither waits for long: the
+// acknowledgement gives way, and a purge that comes second waits for its commit.
+func TestControlFloorAcknowledgementExcludesPurgePlantingOnPostgres(t *testing.T) {
+	const plant = `INSERT INTO "device-management".purged_tenants (token, epoch, planted_at) VALUES (?, now(), now())`
+	f := newFloorAckPG(t, time.Time{})
+	purge := f.api.RDB.DB(core.WithSystemContext(context.Background())).Begin()
+	require.NoError(t, purge.Error)
+	defer purge.Rollback()
+	require.NoError(t, purge.Exec(plant, f.tenant).Error)
+	require.ErrorContains(t, f.ack(), "55P03")
+	f.requirePending(t)
+	require.NoError(t, purge.Rollback().Error)
+
+	updates := onFloorUpdate(t, f.store, func() {
+		late := f.api.RDB.DB(core.WithSystemContext(context.Background())).Begin()
+		defer late.Rollback()
+		assert.NoError(t, late.Exec("SET LOCAL lock_timeout = '50ms'").Error)
+		assert.ErrorContains(t, late.Exec(plant, f.tenant).Error, "55P03", "a purge planted its fence under the acknowledgement")
+	})
+	require.NoError(t, f.ack())
+	require.Equal(t, 1, *updates)
+	generation, _ := f.published(t)
+	require.EqualValues(t, 3, generation)
+}
+
+func TestControlFloorAcknowledgementRefusesAReplacedBootOnPostgres(t *testing.T) {
+	t.Run("before", func(t *testing.T) {
+		f := newFloorAckPG(t, time.Time{})
+		*f.replaced = true
+		require.ErrorIs(t, f.ack(), controljournal.ErrOwnerProof)
+		f.requirePending(t)
+	})
+	for _, change := range []string{"boot", "mirror"} {
+		t.Run("under the update/"+change, func(t *testing.T) {
+			f := newFloorAckPG(t, time.Time{})
+			updates := onFloorUpdate(t, f.store, func() {
+				if change == "boot" {
+					*f.replaced = true
+				} else {
+					f.table.Generation++
+				}
+			})
+			require.ErrorIs(t, f.ack(), controljournal.ErrOwnerProof)
+			require.Equal(t, 1, *updates)
+			f.requirePending(t)
+		})
+	}
 }
 
 // Claim changes run beside everything else that takes the membership family: attribute writes

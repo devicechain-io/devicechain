@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -66,7 +65,7 @@ type OwnerResult struct {
 	Endorsement []byte
 }
 
-func DecodeEnrolment[T OwnerHello | OwnerAnswer](data []byte, out *T) error {
+func DecodeEnrolment[T OwnerHello | PublisherHello | OwnerAnswer](data []byte, out *T) error {
 	return decodeOwner(data, out)
 }
 
@@ -137,7 +136,7 @@ func (p *OwnerProcess) Stop(ctx context.Context) error {
 	return p.task.Stop(ctx)
 }
 
-func (p *OwnerProcess) renew(ctx context.Context) error {
+func ownerChannel(ctx context.Context, run func(context.Context, *http.Client, string, string) error) error {
 	ca, err := os.ReadFile(OwnerMount + "/ca.crt")
 	roots := x509.NewCertPool()
 	if err != nil || !roots.AppendCertsFromPEM(ca) {
@@ -152,7 +151,11 @@ func (p *OwnerProcess) renew(ctx context.Context) error {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err = p.exchange(ctx, client, "https://user-management:"+OwnerPort, string(token))
+	return run(ctx, client, "https://user-management:"+OwnerPort, string(token))
+}
+
+func (p *OwnerProcess) renew(ctx context.Context) error {
+	err := ownerChannel(ctx, p.exchange)
 	if errors.Is(err, ErrOwnerIssuer) {
 		// The normal state until the first activation creates a signing key. An
 		// endorsement held from before still expires on its own.
@@ -161,7 +164,7 @@ func (p *OwnerProcess) renew(ctx context.Context) error {
 	return err
 }
 
-func postOwner[T OwnerChallenge | OwnerResult](ctx context.Context, client *http.Client, url, token string, body []byte, result *T) error {
+func postOwner[T OwnerChallenge | OwnerResult | PublisherChallenge](ctx context.Context, client *http.Client, url, token string, body []byte, result *T) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil || req.URL.Scheme != "https" {
 		return errExchange
@@ -254,32 +257,4 @@ func (p *OwnerProcess) endorsed(now time.Time) (OwnerBoot, ed25519.PublicKey, []
 		return OwnerBoot{}, nil, nil, ErrOwnerProof
 	}
 	return p.boot, p.issuer, bytes.Clone(p.evidence), nil
-}
-
-// NewOwnerForTest lets cross-module tests exercise the real answer handlers
-// without a projected volume. Never install a fixture issuer on a live process.
-func NewOwnerForTest(t testing.TB, boot OwnerBoot, issuer ed25519.PrivateKey) (*OwnerProcess, OwnerBoot) {
-	t.Helper()
-	if !testing.Testing() {
-		panic("owner fixture outside tests")
-	}
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &OwnerProcess{key: key, instance: boot.Instance, hello: OwnerHello{Area: boot.Area, PodName: boot.PodName, PodUID: boot.PodUID, PublicKey: pub}}
-	boot.KeyID = p.KeyID()
-	now := time.Now()
-	statement, err := EndorseOwner(boot, pub, now, now.Add(OwnerLifetime))
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := SignActivationEvidence(PurposeKeyEndorsement, issuer, statement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.install(boot, OwnerResult{Issuer: issuer.Public().(ed25519.PublicKey), Endorsement: evidence}); err != nil {
-		t.Fatal(err)
-	}
-	return p, boot
 }

@@ -90,19 +90,57 @@ const SystemActorDeviceSync = "system:device-sync"
 // Check the current owner at the last common boundary and keep its shared
 // stage fence through publication. Unknown or staged policies, a refused route and a standing
 // delivery hold all defer delivery; the caller decides whether that is logged or returned.
+//
+// A build that closes routes holds DESIRED_CONFIGURATION's shared fence through publication
+// too, so a closure returns only once every delivery that passed it has been handed over.
+//
+// 🔴 THE FENCE MUST OUTLIVE THE PUBLISH. The broker writer ignores its caller's cancellation and
+// keeps only a deadline, so a publish can start after the request that asked for it was
+// cancelled. database/sql rolls a transaction back the moment its context is cancelled, and
+// that releases the fence: a closure could then return, and settle, while the document is still
+// on its way. So the transaction runs on a context no caller can cancel, and the publish gets a
+// deadline that ends desiredHandoffMargin before the transaction's.
 func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
-	if !attributeClaimsEnabled {
+	if !attributeClaimsEnabled && !routeExclusionEnabled {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	}
-	db := api.RDB.DB(ctx)
+	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
+	defer cancel()
+	db := api.RDB.DB(txCtx)
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := api.requireShadowRoute(tx); err != nil {
+		if err := fenceDeviceRoute(tx, RouteDesiredConfiguration); err != nil {
 			return err
 		}
-		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
+		if attributeClaimsEnabled {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
+			}
+		}
+		api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
 		return nil
-	}, attributeActivationTx(db, true)...)
+	}, fencedTxOptions(db, attributeClaimsEnabled)...)
+}
+
+// A fenced delivery's publish gets at most desiredHandoffWindow (the broker writer's own
+// ceiling), less if its caller's deadline is sooner; its transaction ends desiredHandoffMargin
+// after that, so it is still open when the publish gives up.
+const (
+	desiredHandoffWindow = 5 * time.Second
+	desiredHandoffMargin = 2 * time.Second
+)
+
+// desiredHandoffContexts carries ctx's values, not its cancellation, into the fenced
+// transaction and the publish inside it, each with its own deadline.
+func desiredHandoffContexts(ctx context.Context) (txCtx, publishCtx context.Context, cancel context.CancelFunc) {
+	deadline := time.Now().Add(desiredHandoffWindow)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	base := context.WithoutCancel(ctx)
+	publishCtx, cancelPublish := context.WithDeadline(base, deadline)
+	txCtx, cancelTx := context.WithDeadline(base, deadline.Add(desiredHandoffMargin))
+	return txCtx, publishCtx, func() { cancelPublish(); cancelTx() }
 }
 
 // publishMintedConfiguration delivers a freshly minted revision after its transaction has

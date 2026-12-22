@@ -153,6 +153,8 @@ type SearchResultsPagination {
 	pageEnd: Int
 	"""Number of records matching the criteria across all pages."""
 	totalRecords: Int
+	"""Whether another page follows this one. Set by cursor reads; null in page-number mode."""
+	hasMore: Boolean
 }
 
 # The input analogue of the pageNumber/pageSize pair the search-criteria inputs carry
@@ -2558,7 +2560,7 @@ originatorToken restrict to one entity.
 input AlarmSearchCriteria {
     """True selects current cycles raised under suppression; false selects cycles without a stamp. Omit for either."""
     raisedDuringSuppression: Boolean
-    """Page to return, starting at 1. Values below 1 are read as 1."""
+    """Page to return when after is omitted, starting at 1. Values below 1 are read as 1."""
     pageNumber: Int!
     """Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
     pageSize: Int!
@@ -2646,6 +2648,12 @@ type AlarmSearchResults {
     results: [Alarm!]!
     """Where this page sits in the full result set."""
     pagination: SearchResultsPagination!
+    """
+    In cursor mode, the cursor of the last row on this page (null on an empty page and in
+    page-number mode). Pass it as after to read the next page; pagination.hasMore, not this
+    field, says whether there is one.
+    """
+    endCursor: String
 }
 
 """
@@ -7963,6 +7971,15 @@ type Query {
         """The second published group version."""
         b: IntentSeamTargetInput!
     ): GroupTargetsIntersection!
+    """Preview. Automation service only. Recompute a hypothetical wave without reserving or writing anything."""
+    previewIntentExecution(
+        """Published terms and complete reviewed membership."""
+        input: IntentExecutionInput!
+        """If supplied, compare with a fresh digest of the complete cohort and refuse any difference."""
+        expectedDigest: String
+        """Member offset from a previous answer. Requires expectedDigest when nonzero."""
+        offset: Int
+    ): IntentExecutionPreview!
     """
     For platform services only, as configurationKeyStateDigest. What planBulkChange
     would answer for these devices and this change, computed by the same planner. Nothing is
@@ -8308,6 +8325,17 @@ type Query {
     alarms(
         """The facets the listed alarms must match, and the page to return."""
         criteria: AlarmSearchCriteria!
+        """
+        Omit to use pageNumber. Pass an empty string for the first cursor page, then pass
+        the previous page's endCursor. Cursor paging ignores pageNumber and requires the same
+        tenant, customer scope, filters and originator incarnation. Results continue strictly
+        after the saved (raised time, ID) in descending order. This is a live read, not a
+        snapshot: an alarm re-raised between requests may be missed or repeated, so a caller that
+        needs a complete list selects totalRecords and compares it with the rows it collected. Positions
+        are relative to the cursor page. hasMore is false on an empty page and says whether
+        to continue. Selecting totalRecords counts all matching alarms.
+        """
+        after: String
     ): AlarmSearchResults!
     """
     Lists alarm disposition labels, newest labelled cycle first: every labelled cycle, including
@@ -10582,7 +10610,8 @@ type Mutation {
     ): BulkChange!
     """
     Aborts a READY, RUNNING or PAUSED operation: lines not yet applied are cancelled and applied lines keep
-    settling. Needs device:write only.
+    settling. Requires device:write. A build with ota.assign disabled refuses abort of a protocol-4 OTA
+    operation with NEWER_THAN_SERVER. A running operation can still be paused.
     """
     abortBulkChange(
         """The bulk change's token."""
@@ -11028,6 +11057,118 @@ type FleetStateSummary {
   truncatedBuckets: Boolean!
 }
 
+# Intent execution preview and shared target input
+
+"""Preview. One device identity pinned at review."""
+input IntentExecutionIdentityInput {
+  """Positive decimal device row ID, independent of token reuse."""
+  deviceId: String!
+  """Device token paired with this ID."""
+  token: String!
+}
+
+"""Preview. A hypothetical single-key SHARED config.set. This conveys no execution authority."""
+input IntentExecutionInput {
+  """Published intent ID in decimal."""
+  intentId: String!
+  """Published intent version."""
+  version: Int!
+  """Lifecycle epoch in decimal."""
+  epoch: String!
+  """Exact compiler build of the publication."""
+  compilerBuild: String!
+  """Pinned dynamic device group."""
+  target: IntentSeamTargetInput!
+  """Supervisory class. Only OPTIMIZATION is accepted."""
+  class: String!
+  """Declared SHARED configuration key."""
+  key: String!
+  """Declared attribute value type."""
+  valueType: String!
+  """Constant value in canonical stored spelling."""
+  value: String!
+  """Published membership ceiling, at most 10000."""
+  maxDevices: Int!
+  """Minimum interval in seconds."""
+  minIntervalSeconds: Int!
+  """Maximum lines in one reconciliation."""
+  maxLinesPerReconcile: Int!
+  """Published daily limit per device. No usage is reserved."""
+  maxActuationsPerDevicePerDay: Int!
+  """Seconds to respect a manual write, default 3600."""
+  manualDwellSeconds: Int
+  """Full reviewed cohort in strictly increasing device ID order."""
+  reviewed: [IntentExecutionIdentityInput!]!
+}
+
+"""Preview. The current desired head and dry-run result for one member."""
+type IntentExecutionMember {
+  """Device row ID in decimal."""
+  deviceId: String!
+  """Current device token."""
+  token: String!
+  """SHARED key generation in decimal, zero before a first write."""
+  generation: String!
+  """Latest desired configuration revision in decimal, zero if absent."""
+  revision: String!
+  """Raw claim arbitration before enforcement, or UNKNOWN."""
+  claim: String!
+  """ELIGIBLE for the candidate wave, IN_SYNC, WAVE_LIMIT, or a refusal code such as CONFIGURATION_TOO_LARGE."""
+  code: String!
+}
+
+"""Preview. A fresh observation. No grant, operation, reservation or device write is made."""
+type IntentExecutionPreview {
+  """True for a refused target, unreviewed identity or stale digest."""
+  rejected: Boolean!
+  """Stable refusal code, null on success."""
+  code: String
+  """Complete evidence on success. Null on refusal."""
+  snapshot: IntentExecutionSnapshot
+}
+
+"""Preview. A candidate wave before activation and later quota, pacing and interlock checks. Execution is unavailable."""
+type IntentExecutionSnapshot {
+  """Version of the execution evidence format."""
+  digestVersion: Int!
+  """Digest over the request, complete observed cohort, heads, decisions, limits and wave."""
+  digest: String!
+  """Number of members before paging."""
+  memberCount: Int!
+  """Current members in ID order, at most 500 per page."""
+  members: [IntentExecutionMember!]!
+  """Next member offset, or null at the end. Continue with this snapshot's digest."""
+  nextOffset: Int
+  """Eligible lines for the candidate wave in order, independent of paging."""
+  wave: [IntentExecutionMember!]!
+  """Maximum number of devices in this wave."""
+  maxDevicesPerWave: Int!
+  """Maximum starts in a rolling hour."""
+  maxWavesPerHour: Int!
+  """Maximum concurrent waves."""
+  maxOpenWaves: Int!
+  """Proposed maximum posts per second."""
+  maxPostsPerSecond: Int!
+  """Proposed failure threshold."""
+  failureThreshold: Int!
+  """Proposed ambiguity threshold."""
+  ambiguityThreshold: Int!
+  """Tenant claim generation in decimal."""
+  claimGeneration: String!
+  """Whether claims enforcement is available in this build."""
+  claimsEnforced: Boolean!
+  """Interlock evidence status. UNAVAILABLE blocks execution."""
+  interlock: String!
+}
+
+"""One published version of a dynamic device group."""
+input IntentSeamTargetInput {
+  """The group's token."""
+  groupToken: String!
+  """The published version."""
+  version: Int!
+}
+
 # Fleet operation readiness (deprecated)
 """Deprecated; use BulkChangeReadiness via bulkChangeReadiness. Whether this instance can run bulk changes."""
 type FleetOperationReadiness {
@@ -11458,6 +11599,8 @@ type BulkChangePlanRefusalCount {
 
 """What an operation would do, computed without writing anything."""
 type BulkChangePlan {
+  """Preview. Canonical OTA contract including the artifact identity, minimum trust and limits. Null without artifact:read or for other kinds."""
+  otaContract: String
   """Lines that would be applied."""
   admittedCount: Int!
   """Lines that were refused at plan time."""
@@ -11522,6 +11665,14 @@ input BulkChangeGroupsMembershipInput {
   action: String!
 }
 
+"""Preview. Assign one artifact to an ordered device list. Disabled in this release."""
+input BulkChangeOtaAssignInput {
+  """Preview. Token of an available artifact in this tenant."""
+  artifactToken: String!
+  """Preview. Maximum concurrent assignments in this operation, from 1 to 1000."""
+  maxInFlight: Int!
+}
+
 """A request to plan or create a bulk change."""
 input BulkChangeCreateRequest {
   """Identifier for the operation, unique within the tenant."""
@@ -11538,6 +11689,8 @@ input BulkChangeCreateRequest {
   devicesSetEnabled: BulkChangeDevicesSetEnabledInput
   """Preview. The intent for kind groups.membership. Disabled by default. Check bulkChangeReadiness before use."""
   groupsMembership: BulkChangeGroupsMembershipInput
+  """Preview. Sole intent for ota.assign. Disabled. A reservation committed before an abort can still create an assignment after the abort."""
+  otaAssign: BulkChangeOtaAssignInput
   """Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line."""
   deviceTokens: [String!]!
   """Preview. Frozen target for createBulkChange only. Supply an empty deviceTokens list when using a snapshot. Requires snapshot activation."""
@@ -11660,14 +11813,6 @@ type BulkChangeReversalPreview {
 
 # Intent observation seam (Preview). Read-only questions the automation service asks about
 # devices; each answers only a service token whose subject is that service.
-
-"""One published version of a dynamic device group."""
-input IntentSeamTargetInput {
-  """The group's token."""
-  groupToken: String!
-  """The published version."""
-  version: Int!
-}
 
 """How many members declare a configuration key with one value type."""
 type ConfigurationKeyDeclarationCount {

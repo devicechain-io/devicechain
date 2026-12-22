@@ -351,6 +351,8 @@ type Api struct {
 	// dispatchBudget replaces dispatchPriorityBudget for the enforcing verdict pass; zero means
 	// that constant. A test of the order of the turns sets it, so that no deadline plays a part.
 	dispatchBudget time.Duration
+	// floorLockWait replaces dispatchFloorLockWait; zero means the constant. Only tests set it.
+	floorLockWait time.Duration
 }
 
 // NewApi creates a new API instance.

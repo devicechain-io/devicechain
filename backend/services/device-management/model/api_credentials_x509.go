@@ -7,12 +7,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // createX509Credential creates an X509_CERTIFICATE credential on an already resolved device.
@@ -27,7 +30,7 @@ import (
 //
 // The text holds the device's certificate first, then any intermediates that link it to the
 // anchor. Only the leaf is stored (the device presents its intermediates at connect).
-func (api *Api) createX509Credential(ctx context.Context, device *Device, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
+func (api *Api) createX509Credential(ctx context.Context, device *Device, generation uint, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
 	if request.CredentialId != "" {
 		return nil, identity.InvalidAnchor("credentialId is computed from the certificate and must be omitted for %s", CredentialX509Certificate)
 	}
@@ -88,11 +91,12 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, reques
 		},
 		Device: device,
 	}
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	initial := *created
+	insert := func(tx *gorm.DB) error {
+		*created = initial
 		// The anchor is held FOR SHARE from here to the commit and re-checked: it was read, and
 		// the chain verified, before this transaction, and a disable or a delete since then must
-		// not be missed. LOCK ORDER: anchor, then device (a move in UpdateDeviceCredential takes
-		// the device alone).
+		// not be missed. Anchor first, then a nonblocking device lock.
 		locked, err := identity.LockTrustAnchorShareByToken(tx, anchorToken)
 		if err != nil {
 			return err
@@ -104,7 +108,11 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, reques
 			return err
 		}
 		// The device is locked so the count below is the count the insert lands on.
-		if err := lockDeviceRow(tx, device.ID); err != nil {
+		// Anchor first: yield to a device-first move or withdrawal.
+		if err := tx.Clauses(clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}).Select("id").First(&Device{}, device.ID).Error; err != nil {
+			return err
+		}
+		if err := admitLockedUnit(tx, device.ID, generation); err != nil {
 			return err
 		}
 		n, err := countX509Credentials(tx, device.ID)
@@ -115,20 +123,45 @@ func (api *Api) createX509Credential(ctx context.Context, device *Device, reques
 			return identity.InvalidAnchor("device %q already holds %d certificate credentials, the most it may hold; remove one first",
 				device.Token, n)
 		}
-		if err := tx.Create(created).Error; err != nil {
-			return err
-		}
-		// The unique pin insert can wait for a concurrent retirement to remove the
-		// old pin. Recheck after that wait while the new pin can still roll back.
-		if err := refuseRetiredCertificate(tx, device.TenantId, verified.Fingerprint); err != nil {
-			return err
-		}
-		// The path it was created through, for a later revocation to find its sessions by. A
-		// hint, in the credential's own transaction so a credential never exists without it.
-		return identity.WriteChainLinks(tx, created.ID, anchor.ID, verified.Chain)
-	})
+		return boundedUnitWrite(tx, func() error {
+			created.ReplacementGeneration = &generation
+			// Never the association: the device (and its type) were read before this transaction.
+			if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
+				return err
+			}
+			// The unique pin insert can wait for a concurrent retirement to remove the
+			// old pin. Recheck after that wait while the new pin can still roll back.
+			if err := refuseRetiredCertificate(tx, device.TenantId, verified.Fingerprint); err != nil {
+				return err
+			}
+			// The path it was created through, for a later revocation to find its sessions by. A
+			// hint, in the credential's own transaction so a credential never exists without it.
+			return identity.WriteChainLinks(tx, created.ID, anchor.ID, verified.Chain)
+		})
+	}
+	// Yield without holding the anchor. Concurrent creates can still fill
+	// the available slots, but retries cannot follow a swap or recreation.
+	err = unitTransaction(api.RDB.DB(ctx), insert)
+	if errors.Is(err, errDevicesBusy) {
+		return nil, &DeviceBusyError{Token: device.Token}
+	}
 	if err != nil {
 		return nil, identity.ReferenceToNotFound(err, anchorToken)
 	}
 	return created, nil
+}
+
+// DeviceBusyError is certificate creation's refusal when device-first writers held the
+// device through every one of its bounded NOWAIT attempts. Nothing was written. It is served
+// as the existing retryable stale-write refusal (code STALE_WRITE), never INVALID_VALUE: the
+// request is valid and the same request may succeed when repeated.
+type DeviceBusyError struct{ Token string }
+
+func (e *DeviceBusyError) Error() string {
+	return fmt.Sprintf("device %q is busy; retry certificate creation", e.Token)
+}
+
+// Extensions carries the stale-write code, so a GraphQL client branches on it, not on prose.
+func (e *DeviceBusyError) Extensions() map[string]any {
+	return rdb.NewStaleWriteError("device").Extensions()
 }

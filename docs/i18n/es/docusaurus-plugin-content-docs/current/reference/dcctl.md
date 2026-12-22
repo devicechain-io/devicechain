@@ -3107,11 +3107,20 @@ Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
 sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
 de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos.
+usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
+limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
+externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
+API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
 y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
-elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
+elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
+con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
+Si hay dudas sobre el origen de un Secret que se retirará en una rotación
+nueva, consulta la auditoría de la API y abre la solicitud con
+--confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones conservan el
+Secret anterior. Omite --confirm-origin al reanudar o usar --abort.
 
 ```
 dcctl fleet-manager provider rotate [flags]
@@ -3120,20 +3129,21 @@ dcctl fleet-manager provider rotate [flags]
 ### Options
 
 ```
-      --abort[=true|false]         Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial
-      --builtin-ca string          Preview. Path to the built-in issuer CA bundle
-      --candidate-file string      Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
-      --candidate-secret string    Vista previa. Secret inmutable con plan, request y candidate
-      --compromised[=true|false]   Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas
-      --console-ca string          Preview. Path to the independent console CA bundle
-      --credential string          Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)
-      --escrow string              Preview. Fleet root-key escrow file
-      --external-ca string         Preview. Path to the external issuer CA bundle
-      --external-pins string       Preview. Path to the external OIDC endpoint and callback pins
-  -h, --help[=true|false]          help for rotate
-      --passphrase-file string     Preview. Escrow passphrase file
-      --plan string                Preview. Path to the public provider JSON plan
-      --request string             Preview. Unique operation ID, reused only for a retry
+      --abort[=true|false]              Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial
+      --builtin-ca string               Preview. Path to the built-in issuer CA bundle
+      --candidate-file string           Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
+      --candidate-secret string         Vista previa. Secret inmutable con plan, request y candidate
+      --compromised[=true|false]        Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas
+      --confirm-origin stringToString   Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar (default [])
+      --console-ca string               Preview. Path to the independent console CA bundle
+      --credential string               Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)
+      --escrow string                   Preview. Fleet root-key escrow file
+      --external-ca string              Preview. Path to the external issuer CA bundle
+      --external-pins string            Preview. Path to the external OIDC endpoint and callback pins
+  -h, --help[=true|false]               help for rotate
+      --passphrase-file string          Preview. Escrow passphrase file
+      --plan string                     Preview. Path to the public provider JSON plan
+      --request string                  Preview. Unique operation ID, reused only for a retry
 ```
 
 ### Options inherited from parent commands
