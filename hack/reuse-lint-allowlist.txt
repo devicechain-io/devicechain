@@ -524,8 +524,6 @@ unbounded-in-list backend/services/device-management/model/api_geofences.go hydr
 unbounded-in-list backend/services/device-management/model/api_group_access.go accessGroupAnchors 1
 unbounded-in-list backend/services/device-management/model/api_group_targets.go staticGroupDevices 1
 unbounded-in-list backend/services/device-management/model/api_integrations.go Api.loadIntegrationScopes 1
-unbounded-in-list backend/services/device-management/model/api_provisioning_operator.go Api.RevokeProvisionedDevices 1
-unbounded-in-list backend/services/device-management/model/api_provisioning_operator.go Api.resetDeviceProvisioningOnce 2
 unbounded-in-list backend/services/device-management/model/api_provisioning_x509.go Api.X509ProfileAnchors 1
 unbounded-in-list backend/services/device-management/model/api_static_membership.go lockRelationshipGroupsForCreate 1
 unbounded-in-list backend/services/device-management/model/api_trust_anchors.go Api.UpdateDeviceTrustAnchor 1

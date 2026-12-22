@@ -136,7 +136,7 @@ func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error   
 // cannot choose the next unit's topic, even if it guesses the exact ID.
 func TestESIMReplacementGrantAtBroker(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}))
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()

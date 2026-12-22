@@ -7,14 +7,20 @@ package model
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -164,4 +170,516 @@ func TestReplacementOldWriterVetoPostgres(t *testing.T) {
  VALUES (?, ?, clock_timestamp(),'[]','next','ACCESS_TOKEN')`, d.TenantId, d.ID).Error
 	})
 	require.Equal(t, "23514", rdb.SQLState(attemptReplay))
+}
+
+// Use the same lock barriers as the deletion races. A named writer parks
+// on its own connection, without any timing assumption about prepare.
+func replacementFixture(t *testing.T, f *pgFixture) {
+	t.Helper()
+	f.ctx = core.WithTenant(t.Context(), f.tenant)
+	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
+	t.Cleanup(cancel)
+	f.ctx = ctx
+	f.api.Replacement = testBoundary{}
+	f.api.SessionKicker = nil
+}
+
+func capturedUnit(tx *gorm.DB) bool {
+	_, ok := tx.Statement.Dest.(*unitDevice)
+	return ok
+}
+
+func TestReplacementClaimAcrossClosurePostgres(t *testing.T) {
+	for _, reopen := range []bool{false, true} {
+		for _, release := range []bool{false, true} {
+			t.Run(fmt.Sprintf("reopen=%t/released=%t", reopen, release), func(t *testing.T) {
+				f := newPgFixture(t)
+				replacementFixture(t, f)
+				d := seedReplacementDevice(t, f.api, f.ctx, "possession")
+				if reopen {
+					_, err := f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: d.Token, ClaimSecret: "original"})
+					require.NoError(t, err)
+					ok, err := f.api.CancelDeviceClaim(f.ctx, d.Token)
+					require.NoError(t, err)
+					require.True(t, ok)
+				}
+				reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "init", capturedUnit)
+				defer resume()
+				done := make(chan error, 1)
+				go func() {
+					_, err := f.api.InitiateDeviceClaim(context.WithValue(f.ctx, deleteRaceRole{}, "init"), &DeviceClaimInitiateRequest{DeviceToken: d.Token, ClaimSecret: "late"})
+					done <- err
+				}()
+				deleteRacePID(t, f.ctx, reached)
+				op, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+				require.NoError(t, err)
+				if release {
+					_, err = f.api.ResumeReplacement(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
+					require.NoError(t, err)
+				}
+				resume()
+				err = <-done
+				var claims []DeviceClaim
+				require.NoError(t, f.mgr.DB(f.ctx).Where("device_id = ?", d.ID).Find(&claims).Error)
+				if reopen {
+					require.Len(t, claims, 1)
+					require.Equal(t, string(ClaimStatusCanceled), claims[0].Status, "stale reopen")
+				} else {
+					require.Empty(t, claims, "stale insert")
+				}
+				require.ErrorIs(t, err, unitswap.ErrBlocked)
+			})
+		}
+	}
+}
+
+func TestReplacementClaimWriterFirstPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	d := seedReplacementDevice(t, f.api, f.ctx, "first")
+	reached, resume := parkDeleteRace(t, f.api, f.ctx, "create", "first", func(tx *gorm.DB) bool {
+		return strings.HasSuffix(tx.Statement.Table, "device_claims")
+	})
+	defer resume()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.api.InitiateDeviceClaim(context.WithValue(f.ctx, deleteRaceRole{}, "first"), &DeviceClaimInitiateRequest{DeviceToken: d.Token, ClaimSecret: "first"})
+		done <- err
+	}()
+	pid := deleteRacePID(t, f.ctx, reached)
+	swap := make(chan error, 1)
+	go func() {
+		_, err := f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now())
+		swap <- err
+	}()
+	require.Eventually(t, func() bool { return deleteRaceWaiter(f.mgr.DB(f.ctx), pid, "%devices%FOR UPDATE%") != 0 }, 5*time.Second, 10*time.Millisecond)
+	resume()
+	require.NoError(t, <-done)
+	require.NoError(t, <-swap)
+	claim, err := f.api.DeviceClaimByDeviceToken(f.ctx, d.Token)
+	require.NoError(t, err)
+	require.Equal(t, string(ClaimStatusCanceled), claim.Status, "claim survived closure")
+	require.False(t, claim.ClaimSecretDigest.Valid)
+}
+
+func TestReplacementSettlementPostgres(t *testing.T) {
+	for _, winner := range []string{"swap", "reopen", "redemption"} {
+		t.Run(winner, func(t *testing.T) {
+			f := newPgFixture(t)
+			replacementFixture(t, f)
+			d := seedReplacementDevice(t, f.api, f.ctx, "owned")
+			ct := &CustomerType{}
+			ct.Token = "type"
+			db := f.mgr.DB(f.ctx)
+			require.NoError(t, db.Create(ct).Error)
+			_, err := f.api.CreateCustomer(f.ctx, &CustomerCreateRequest{Token: "customer", CustomerTypeToken: ct.Token})
+			require.NoError(t, err)
+			_, err = f.api.EnsureAssignmentType(f.ctx)
+			require.NoError(t, err)
+			_, err = f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: d.Token, ClaimSecret: "proof"})
+			require.NoError(t, err)
+			// The relationship type is resolved only after verification.
+			reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "redeem", func(tx *gorm.DB) bool {
+				return strings.HasSuffix(tx.Statement.Table, "entity_relationship_types")
+			})
+			defer resume()
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.api.ClaimDevice(context.WithValue(f.ctx, deleteRaceRole{}, "redeem"), &DeviceClaimRequest{DeviceToken: d.Token, ClaimSecret: "proof", CustomerToken: "customer"}, time.Now())
+				done <- err
+			}()
+			deleteRacePID(t, f.ctx, reached)
+			if winner == "redemption" {
+				resume()
+				require.NoError(t, <-done)
+			}
+			if winner == "reopen" {
+				_, err = f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: d.Token, ClaimSecret: "other"})
+			} else {
+				_, err = f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now())
+			}
+			require.NoError(t, err)
+			var before, after []PendingOwnershipFact
+			facts := func(out *[]PendingOwnershipFact) { require.NoError(t, db.Where("device_id = ?", d.ID).Find(out).Error) }
+			facts(&before)
+			var late error
+			if winner != "redemption" {
+				resume()
+				late = <-done
+			}
+			facts(&after)
+			var edges int64
+			require.NoError(t, db.Model(&EntityRelationship{}).Where("source_id = ? AND target_type = ?", d.ID, "customer").Count(&edges).Error)
+			claim, err := f.api.DeviceClaimByDeviceToken(f.ctx, d.Token)
+			require.NoError(t, err)
+			if winner == "redemption" {
+				require.EqualValues(t, 1, edges)
+				require.Len(t, after, 1)
+				require.Equal(t, string(ClaimStatusClaimed), claim.Status)
+			} else {
+				require.Zero(t, edges, "late redemption created ownership")
+				require.Equal(t, before, after, "late redemption queued ownership")
+				if winner == "swap" {
+					require.Empty(t, after)
+					require.ErrorIs(t, late, unitswap.ErrBlocked)
+				} else {
+					require.ErrorIs(t, late, ErrClaimNotOpen)
+				}
+			}
+		})
+	}
+}
+
+func TestReplacementResetAcrossPreparePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	d := seedReplacementDevice(t, f.api, f.ctx, "reset")
+	reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "reset", capturedUnit)
+	defer resume()
+	done := make(chan error, 1)
+	go func() {
+		ctx := operatorWithDeviceAuthority(context.WithValue(f.ctx, deleteRaceRole{}, "reset"), auth.DeviceWrite)
+		_, err := f.api.ResetDeviceCertificates(ctx, d.Token)
+		done <- err
+	}()
+	deleteRacePID(t, f.ctx, reached)
+	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	require.NoError(t, err)
+	resume()
+	err = <-done
+	require.Zero(t, f.count(&DeviceCertificateReset{}), "stale reset committed")
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+}
+
+func TestReplacementCertificateSettlementPostgres(t *testing.T) {
+	f := newPgCertFixture(t)
+	replacementFixture(t, f.pgFixture)
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{Enabled: dcgraphql.OptionalBoolOf(true), RetireOnFirstUse: dcgraphql.OptionalBoolOf(true)})
+	require.NoError(t, err)
+	leaf := newPki(t, f.ca, pkiOpts{cn: "enrollment", notAfter: time.Now().Add(time.Hour)})
+	result, err := f.registerLeaf(leaf)
+	require.NoError(t, err)
+	next := reissueLeaf(t, f.ca, leaf, "enrollment")
+	_, err = f.registerLeaf(next)
+	require.NoError(t, err)
+	pending, err := f.api.ResolveX509Connect(f.ctx, x509trust.Fingerprint(next.cert), time.Now())
+	require.NoError(t, err)
+	require.True(t, pending.RenewalPending)
+	verified, err := x509trust.VerifyClientChain(f.ca.cert, []*x509.Certificate{next.cert}, time.Now())
+	require.NoError(t, err)
+	d := pending.Device
+	db := f.mgr.DB(f.ctx)
+	require.NoError(t, markDeviceCertificateReset(db, d, time.Now()))
+	claim, err := f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: result.DeviceToken, ClaimSecret: "original"})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(claim).UpdateColumn("claim_secret", "old-pod").Error)
+	op, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	require.NoError(t, err)
+	check := func(committed bool) {
+		t.Helper()
+		var stored DeviceClaim
+		require.NoError(t, db.Take(&stored, claim.ID).Error)
+		state, err := f.api.claimSecretOf(f.ctx, &stored)
+		require.NoError(t, err)
+		require.Equal(t, !committed, state.legacy.Valid, "legacy proof")
+		require.Equal(t, !committed, state.storedDigest.Valid, "proof digest")
+		require.Equal(t, !committed, stored.Status == string(ClaimStatusOpen))
+		require.Equal(t, !committed, f.count(&DeviceCertificateReset{}) == 1, "reset authorization")
+		var pin DeviceCredential
+		require.NoError(t, db.Take(&pin, pending.CredentialId).Error)
+		require.False(t, pin.Enabled)
+		require.Equal(t, !committed, pin.CertificateRenewalPending, "disabled pending pin")
+		var history DeviceCertificateRenewal
+		require.NoError(t, db.Take(&history, pending.CredentialId).Error)
+		require.Equal(t, committed, history.SupersededAt.Valid)
+		require.False(t, history.FirstUsedAt.Valid)
+		var old DeviceCredential
+		require.NoError(t, db.Take(&old, history.PredecessorCredentialId).Error)
+		require.Equal(t, !committed, old.Enabled)
+	}
+	// Fail after cleanup, retirement and mint, just before journal insertion.
+	fail := errors.New("injected journal failure")
+	creates := db.Callback().Create()
+	const hook = "test:fail-replacement"
+	require.NoError(t, creates.Before("gorm:create").Register(hook, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*DeviceReplacement); ok {
+			tx.AddError(fail)
+		}
+	}))
+	swap := func() (*DeviceReplaceResult, error) {
+		return f.api.ResumeReplacement(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
+	}
+	_, err = swap()
+	require.NoError(t, creates.Remove(hook))
+	require.ErrorIs(t, err, fail)
+	check(false)
+	require.EqualValues(t, 2, f.count(&DeviceCredential{}))
+	swapped, err := swap()
+	require.NoError(t, err)
+	check(true)
+	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, pending, verified, time.Now(), nil, confirmX509TestAdmission), unitswap.ErrBlocked)
+	_, err = f.registerLeaf(next)
+	require.Error(t, err)
+	_, err = f.registerLeaf(leaf)
+	require.Error(t, err)
+	_, err = f.api.ResetDeviceCertificates(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), d.Token)
+	require.NoError(t, err)
+	fresh := newPki(t, f.ca, pkiOpts{cn: "enrollment", notAfter: time.Now().Add(time.Hour)})
+	adopted, err := f.registerLeaf(fresh)
+	require.NoError(t, err)
+	require.Equal(t, ProvisionAdopted, adopted.Outcome)
+	renewed := reissueLeaf(t, f.ca, fresh, "enrollment")
+	_, err = f.registerLeaf(renewed)
+	require.NoError(t, err)
+	found, err := f.api.ResolveX509Connect(f.ctx, x509trust.Fingerprint(renewed.cert), time.Now())
+	require.NoError(t, err)
+	verified, err = x509trust.VerifyClientChain(f.ca.cert, []*x509.Certificate{renewed.cert}, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, verified, time.Now(), nil, confirmX509TestAdmission))
+	var pin DeviceCredential
+	require.NoError(t, db.Take(&pin, found.CredentialId).Error)
+	require.Equal(t, &swapped.Replacement.ID, pin.ReplacementGeneration)
+	require.ErrorIs(t, refuseRetiredCertificate(db, d.TenantId, x509trust.Fingerprint(fresh.cert)), errProvisioningRetiredCertificate)
+}
+
+func TestReplacementEnableOrderPostgres(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			f := newPgFixture(t)
+			replacementFixture(t, f)
+			api, ctx := f.api, f.ctx
+			d, other := esimPostgresDevices(t, api, ctx)
+			first := seedCredential(t, api, ctx, d.Token, "first", "first-credential-"+f.tenant, true, nil)
+			late := seedCredential(t, api, ctx, d.Token, "late", "later-credential-"+f.tenant, false, nil)
+			swap := func(ctx context.Context) (*DeviceReplaceResult, error) {
+				return api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now())
+			}
+			b, err := swap(ctx)
+			require.NoError(t, err)
+			db := f.mgr.DB(ctx)
+			require.Equal(t, &b.Replacement.ID, b.NewCredential.ReplacementGeneration)
+			enable := func() error {
+				_, err := api.UpdateDeviceCredential(ctx, late.Token, &DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)})
+				return err
+			}
+			require.ErrorIs(t, enable(), unitswap.ErrBlocked)
+			_, err = api.UpdateDeviceCredential(ctx, late.Token, &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(other.Token)})
+			require.ErrorIs(t, err, unitswap.ErrBlocked)
+			require.NoError(t, db.Model(first).Update("enabled", true).Error) // legacy writer
+			type result struct {
+				r   *DeviceReplaceResult
+				err error
+			}
+			done := make(chan result, 1)
+			start := func() {
+				go func() {
+					r, err := swap(context.WithValue(ctx, deleteRaceRole{}, "swap"))
+					done <- result{r, err}
+				}()
+			}
+			if legacy {
+				// The legacy writer holds the second pin and will need the journal.
+				// The swap must not hold that journal yet.
+				tx := db.Begin()
+				require.NoError(t, tx.Error)
+				defer tx.Rollback()
+				_, err := rdb.LockPinned[DeviceCredential](tx, late.ID, "UPDATE")
+				require.NoError(t, err)
+				refused, resume := parkUnitRefusal(t, api, "device_credentials")
+				defer resume()
+				start()
+				awaitSignal(t, refused, "swap to yield on the legacy pin")
+				require.NoError(t, tx.Model(late).Update("enabled", true).Error)
+				require.NoError(t, tx.Commit().Error)
+				resume()
+			} else {
+				reached, resume := parkDeleteRace(t, api, ctx, "query", "swap", func(tx *gorm.DB) bool {
+					_, locked := tx.Statement.Clauses["FOR"]
+					return locked && strings.HasSuffix(tx.Statement.Table, "unit_replacements")
+				})
+				defer resume()
+				start()
+				pid := deleteRacePID(t, ctx, reached)
+				enabled := make(chan error, 1)
+				go func() { enabled <- enable() }()
+				require.Eventually(t, func() bool { return deleteRaceWaiter(db, pid, "%devices%FOR NO KEY UPDATE%") != 0 }, 5*time.Second, 10*time.Millisecond, "enable must wait on the device")
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return tx.Exec(`SELECT id FROM "device-management".device_credentials WHERE id = ? FOR UPDATE NOWAIT`, late.ID).Error
+				}), "enable took a credential lock before admission")
+				resume()
+				require.ErrorIs(t, <-enabled, unitswap.ErrBlocked)
+			}
+			c := <-done
+			require.NoError(t, c.err)
+			var live []DeviceCredential
+			require.NoError(t, db.Where("device_id = ? AND enabled", d.ID).Find(&live).Error)
+			require.Len(t, live, 1)
+			require.Equal(t, c.r.NewCredential.ID, live[0].ID)
+			require.Equal(t, &c.r.Replacement.ID, live[0].ReplacementGeneration)
+			require.Greater(t, c.r.Replacement.ID, b.Replacement.ID)
+		})
+	}
+}
+
+func TestReplacementRepointRecreationPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	a, b := esimPostgresDevices(t, f.api, f.ctx)
+	pin := seedCredential(t, f.api, f.ctx, a.Token, "move", "move-credential-"+f.tenant, true, nil)
+	reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "move", capturedUnit)
+	defer resume()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.api.UpdateDeviceCredential(context.WithValue(f.ctx, deleteRaceRole{}, "move"), pin.Token, &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(b.Token)})
+		done <- err
+	}()
+	deleteRacePID(t, f.ctx, reached)
+	ok, err := f.api.DeleteDevice(f.ctx, b.Token)
+	require.NoError(t, err)
+	require.True(t, ok)
+	recreated := recreateDeviceAfterTokenQuarantine(t, f.api, f.ctx, &DeviceCreateRequest{Token: b.Token, DeviceTypeToken: "modem"})
+	require.NotEqual(t, b.ID, recreated.ID)
+	resume()
+	require.ErrorIs(t, <-done, gorm.ErrRecordNotFound)
+	var stored DeviceCredential
+	require.NoError(t, f.mgr.DB(f.ctx).Take(&stored, pin.ID).Error)
+	require.Equal(t, a.ID, stored.DeviceId)
+}
+
+func TestReplacementCompatibilityPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	d := seedReplacementDevice(t, f.api, f.ctx, "rolling")
+	db := f.mgr.DB(f.ctx)
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	for range 2 {
+		require.NoError(t, schema.NewCredentialReplacementGenerationSchema().Migrate(sys))
+	}
+	old := db.Begin()
+	require.NoError(t, old.Error)
+	defer old.Rollback()
+	require.NoError(t, old.Exec(`INSERT INTO "device-management".device_credentials
+ (tenant_id,token,device_id,credential_type,credential_id) VALUES (?,'legacy',?,'ACCESS_TOKEN','legacy-id')`, f.tenant, d.ID).Error, "v1.18 insert")
+	// The old insert's FK holds KEY SHARE. Use a different device so
+	// the new writer can take FOR UPDATE on a separate connection.
+	fresh := seedReplacementDevice(t, f.api, f.ctx, "fresh")
+	stamped := seedCredential(t, f.api, f.ctx, fresh.Token, "stamped", "stamped-credential-"+f.tenant, true, nil)
+	require.NoError(t, old.Commit().Error)
+	var rows []DeviceCredential
+	require.NoError(t, db.Order("id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Nil(t, rows[0].ReplacementGeneration)
+	require.Equal(t, stamped.ID, rows[1].ID)
+	require.Equal(t, new(uint), rows[1].ReplacementGeneration)
+	result, err := f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: fresh.Token}, "operator", time.Now())
+	require.NoError(t, err)
+	rotated, err := f.api.UpdateDeviceCredential(f.ctx, result.NewCredential.Token, &DeviceCredentialUpdateRequest{CredentialId: dcgraphql.OptionalStringOf("rotated-credential-" + f.tenant)})
+	require.NoError(t, err)
+	require.Equal(t, &result.Replacement.ID, rotated.ReplacementGeneration)
+}
+
+func TestReplacementScopedGatePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	d, other := esimPostgresDevices(t, f.api, f.ctx)
+	// Model the owner table on one connection only. DM never migrates
+	// this table or reaches into another area's schema.
+	claims := &auth.Claims{Tenant: f.tenant, ScopeAnchors: []string{"customer:mine"}}
+	ctx := auth.WithClaims(f.ctx, claims)
+	require.NoError(t, f.mgr.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec(`CREATE TEMP TABLE unit_admission_gates (tenant_id varchar(128), device_id bigint, generation bigint, operation text, closed_at timestamptz, released_at timestamptz, expected bigint, PRIMARY KEY(tenant_id,device_id)) ON COMMIT DROP`).Error)
+		mine := unitswap.ResolvedUnit{Tenant: d.TenantId, DeviceID: d.ID, Anchors: []string{"customer:mine"}}
+		require.ErrorIs(t, unitswap.AdmitResolved(tx.WithContext(auth.WithClaims(t.Context(), claims)), mine), unitswap.ErrBlocked)
+		foreign := mine
+		foreign.Tenant = "foreign"
+		require.ErrorIs(t, unitswap.AdmitResolved(tx, foreign), unitswap.ErrBlocked)
+		theirs := unitswap.ResolvedUnit{Tenant: other.TenantId, DeviceID: other.ID, Anchors: []string{"customer:other"}}
+		require.ErrorIs(t, unitswap.AdmitResolved(tx, theirs), unitswap.ErrBlocked)
+		var n int64
+		count := func(want int64) {
+			require.NoError(t, tx.WithContext(f.ctx).Model(&unitswap.Gate{}).Count(&n).Error)
+			require.Equal(t, want, n)
+		}
+		count(0)
+		require.NoError(t, unitswap.AdmitResolved(tx, mine))
+		count(1)
+		require.ErrorIs(t, tx.Model(&unitswap.Gate{}).Count(&n).Error, auth.ErrScopeUnsupported)
+		return nil
+	}))
+}
+
+func TestReplacementCancelObservedVersionPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	d := seedReplacementDevice(t, f.api, f.ctx, "cancel")
+	initiate := func(secret string) {
+		t.Helper()
+		_, err := f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: d.Token, ClaimSecret: secret})
+		require.NoError(t, err)
+	}
+	initiate("old")
+	reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "cancel", func(tx *gorm.DB) bool {
+		return strings.HasSuffix(tx.Statement.Table, "device_claims")
+	})
+	defer resume()
+	type result struct {
+		changed bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		changed, err := f.api.CancelDeviceClaim(context.WithValue(f.ctx, deleteRaceRole{}, "cancel"), d.Token)
+		done <- result{changed, err}
+	}()
+	deleteRacePID(t, f.ctx, reached)
+	initiate("fresh")
+	resume()
+	stale := <-done
+	require.NoError(t, stale.err)
+	require.False(t, stale.changed, "cancel spent a later proof")
+	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	require.NoError(t, err)
+	changed, err := f.api.CancelDeviceClaim(f.ctx, d.Token)
+	require.NoError(t, err)
+	require.True(t, changed, "explicit withdrawal must work while prepared")
+}
+
+func TestReplacementKnownEnrollmentPostgres(t *testing.T) {
+	f := newPgCertFixture(t)
+	replacementFixture(t, f.pgFixture)
+	first := f.ca.leaf(t, "known")
+	res, err := f.registerLeaf(first)
+	require.NoError(t, err)
+	operator := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	_, err = f.api.ResetDeviceCertificates(operator, res.DeviceToken)
+	require.NoError(t, err)
+	// Hold A's JIT after resolving the existing device. Give B a fresh
+	// reset so a missing generation check would let A consume it.
+	reached, resume := parkDeleteRace(t, f.api, f.ctx, "query", "jit", capturedUnit)
+	defer resume()
+	profiles, err := f.api.X509ProfileAnchors(f.ctx)
+	require.NoError(t, err)
+	verified, err := x509trust.VerifyClientChain(f.ca.cert, []*x509.Certificate{first.cert}, time.Now())
+	require.NoError(t, err)
+	req := &ProvisionRequest{Profile: profiles[0].Profile, Certificate: &X509Registration{
+		Leaf: first.cert, NotAfter: verified.NotAfter, AnchorId: f.anchor.ID, AnchorFingerprint: f.anchor.FingerprintSha256, Verified: verified}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.api.ProvisionDevice(context.WithValue(f.ctx, deleteRaceRole{}, "jit"), req)
+		done <- err
+	}()
+	deleteRacePID(t, f.ctx, reached)
+	b, err := f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: res.DeviceToken}, "operator", time.Now())
+	require.NoError(t, err)
+	_, err = f.api.ResetDeviceCertificates(operator, res.DeviceToken)
+	require.NoError(t, err)
+	resume()
+	require.ErrorIs(t, <-done, unitswap.ErrBlocked)
+	require.EqualValues(t, 1, f.count(&DeviceCertificateReset{}))
+	fresh := f.ca.leaf(t, "known")
+	_, err = f.registerLeaf(fresh)
+	require.NoError(t, err)
+	found, err := f.api.ResolveX509Connect(f.ctx, x509trust.Fingerprint(fresh.cert), time.Now())
+	require.NoError(t, err)
+	require.Equal(t, b.Replacement.ID, found.unitGeneration)
 }

@@ -65,8 +65,9 @@ func lockTenantCreates(tx *gorm.DB, tenant, kind string) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", tenant+":"+kind).Error
 }
 
-// lockDeviceRow locks a device FOR UPDATE to the commit: the per-device limit on certificate
-// credentials is counted and written under it.
+// lockDeviceRow locks a device FOR UPDATE to the commit. Its remaining callers serialize a
+// device's alias replacement and its alarm contributions under it; certificate credential
+// creation and moves take the unit lock (unitLockStrength) instead.
 func lockDeviceRow(tx *gorm.DB, id uint) error {
 	var d Device
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", id).First(&d).Error

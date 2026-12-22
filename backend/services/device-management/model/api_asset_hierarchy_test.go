@@ -36,7 +36,7 @@ func hierarchyTestApi(t *testing.T) (*Api, context.Context) {
 	require.NoError(t, rdb.RegisterTokenGrammar(db), "register token grammar")
 	require.NoError(t, db.AutoMigrate(&EntityGroupFacetRef{},
 		&AssetType{}, &Asset{}, &DeviceType{}, &Device{}, &DeviceESIM{},
-		&CustomerType{}, &Customer{}, &IssuedCustomerToken{}, &DeviceClaim{},
+		&CustomerType{}, &Customer{}, &IssuedCustomerToken{}, &DeviceClaim{}, &DeviceReplacement{}, &UnitReplacement{},
 		&EntityRelationshipType{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{},
 	), "migrate")
 
