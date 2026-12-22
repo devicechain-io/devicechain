@@ -394,7 +394,7 @@ func TestOnlyATriedFloorFails(t *testing.T) {
 	served := 0
 	for tick := 1; tick <= 8; tick++ {
 		// The one row that exists is the newest, so acme starts behind all the others.
-		require.NoError(t, db.Exec("UPDATE command_control_floors SET synced_at = observed_at, observed_at = ?", time.Now().UTC().Add(-time.Hour)).Error)
+		require.NoError(t, db.Exec("UPDATE command_control_floors SET coverage_epoch = 0, synced_at = observed_at, observed_at = ?", time.Now().UTC().Add(-time.Hour)).Error)
 		clear(tried)
 		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
 		for tenant := range scan.failed.at {

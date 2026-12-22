@@ -177,13 +177,13 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 		"failed init container": func(p *pod) {
 			p.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "event-management")}}
 			s := containerState{Name: "init", ImageID: runtimeID(c, "event-management", 0)}
-			s.State.Terminated = &struct{ ExitCode int32 }{ExitCode: 1}
+			s.State.Terminated = &terminatedState{ExitCode: 1}
 			p.Status.InitContainerStatuses = []containerState{s}
 		},
 		"unknown init container": func(p *pod) {
 			p.Spec.InitContainers = []container{{Name: "init", Image: "docker.io/library/busybox:1"}}
 			s := containerState{Name: "init", ImageID: "docker.io/library/busybox@" + testDigest("busybox")}
-			s.State.Terminated = &struct{ ExitCode int32 }{}
+			s.State.Terminated = &terminatedState{}
 			p.Status.InitContainerStatuses = []containerState{s}
 		},
 		"an ephemeral debug container": func(p *pod) {
@@ -208,7 +208,7 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 	withExtras := releasePod(c, "em", "event-management")
 	withExtras.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "event-management")}}
 	done := containerState{Name: "init", ImageID: runtimeID(c, "event-management", 0)}
-	done.State.Terminated = &struct{ ExitCode int32 }{}
+	done.State.Terminated = &terminatedState{}
 	withExtras.Status.InitContainerStatuses = []containerState{done}
 	withExtras.Spec.EphemeralContainers = []container{{Name: "debug", Image: pinned(c, "user-management")}}
 	withExtras.Status.EphemeralContainerStatuses = []containerState{running("debug", runtimeID(c, "user-management", 0))}
@@ -347,7 +347,7 @@ func TestTerminalPodNeedsEveryContainerTerminated(t *testing.T) {
 	gone := releasePod(c, "gone", "device-management")
 	gone.Status.Phase = "Failed"
 	stopped := containerState{Name: "device-management", ImageID: runtimeID(c, "device-management", 0)}
-	stopped.State.Terminated = &struct{ ExitCode int32 }{ExitCode: 137}
+	stopped.State.Terminated = &terminatedState{ExitCode: 137}
 	gone.Status.ContainerStatuses = []containerState{stopped}
 	require.True(t, terminalPod(gone))
 	for name, plant := range map[string]func(p *pod){

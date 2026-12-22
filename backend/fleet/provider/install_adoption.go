@@ -301,6 +301,12 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
  coalesce(current_setting('devicechain.adoption_key',true),'')='' AND NOT EXISTS(SELECT FROM fleet.provider_adoption_plans)`).Scan(&active, &empty)
 	r.check(err == nil && active, "runtime row security inactive")
 	r.check(err == nil && empty, "unscoped adoption read failed")
+	// Check the exact runtime transaction before sending any key bytes.
+	var safe bool
+	if tx.QueryRow(ctx, `SELECT `+parametersPrivate).Scan(&safe) != nil || !safe {
+		r.check(false, ProblemParameterLogging)
+		return
+	}
 	if _, err = tx.Exec(ctx, "SELECT set_config('devicechain.adoption_key',$1,true)", a.key); err != nil {
 		r.check(false, "cannot bind adoption scope")
 		return

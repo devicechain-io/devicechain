@@ -98,18 +98,32 @@ review_assert_approved() { # <receipt> <digest> <round> <first person> <second p
 
 review_channel_evidence() { # Reads into the evidence variables local to s8_promotion_review.
   local now
-  state="$(aq 'query($t:String!,$d:String!){intent(token:$t){lifecycle status{shadow plan{shadow}}} previewIntentActivation(token:$t,version:1,approvalDigest:$d){approval{state}}}' \
-    "$(jq -cn --arg t "$1" --arg d "$2" '{t:$t,d:$d}')" |
-    jq -er 'select(.intent.lifecycle != null and .previewIntentActivation.approval.state != null) |
-      "\(.previewIntentActivation.approval.state) \(.intent.lifecycle) \(.intent.status.shadow == true and .intent.status.plan.shadow == true)"')" || fail 'could not read the live review and plan'
+  state="$(aq 'query($t:String!){intent(token:$t){lifecycle status{shadow plan{shadow}}}}' \
+    "$(jq -cn --arg t "$1" '{t:$t}')" |
+    jq -er 'select(.intent.lifecycle != null) | "\(.intent.lifecycle) \(.intent.status.shadow == true and .intent.status.plan.shadow == true)"')" || fail 'could not read the live lifecycle and plan'
   bulk="$(bulk_ev "$base_ops" "$base_lines")" || fail 'could not read bulk operation and line evidence'
   [[ -n "$bulk" ]] || fail 'bulk operation and line evidence was empty'
   commands="$(commands_since "$base_cmds")" || fail 'could not read command evidence'
-  need_num 'commands since before quorum' "$commands"
+  need_num 'commands since before the first vote' "$commands"
   current_heads="$(heads)" || fail 'could not read desired heads'
   [[ -n "$current_heads" ]] || fail 'desired heads were incomplete'
+  effects="$(shadow_effects)" || fail 'could not read permits and effect outboxes'
   now="$(channel_snapshot)" || fail 'could not read actuation channels'
   delta="$(channel_delta "$channels" "$now")" || fail 'actuation readings changed sources or reset'
+}
+
+review_zero_effects() { # <label>: the one judge, over everything sampled since the baseline taken before the first vote
+  review_channel_evidence "$tok"
+  green "$1" j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta" "$effects0" "$effects"
+}
+
+review_plant_command() { # <tag>: a person sends one command to a member; the planted command moves only the command baseline afterwards
+  local st
+  enter_owner "$tenant_a"
+  st="$(cdq 'mutation($r:CommandCreateRequest!){createCommand(request:$r){command{token} rejection{code}}}' \
+    "$(jq -n --arg t "rig-cmd-$1-$rid" --arg d "$(dev_tok 1)" '{r:{token:$t,deviceToken:$d,name:"rig-probe"}}')" |
+    jq -r '.createCommand.command.token // ("rejected " + (.createCommand.rejection.code // "?"))')" || fail "control N26: could not create the planted $1 command"
+  [[ "$st" == "rig-cmd-$1-$rid" ]] || fail "control N26: the planted $1 command was not created: $st"
 }
 
 review_plant_duplicate() { # <digest> <plant|undo>. Change only the isolated review's first-round fixture.
@@ -137,7 +151,7 @@ s8_promotion_review() {
   # shellcheck disable=SC2034
   local review_python tenant_a FLEET_N=101 FLEET_SYNC=100 fleet_prefix='' fleet_group='' zone_key=''
   local first second first_pw second_pw first_id second_id first_token second_token
-  local base_ops base_lines base_cmds original_heads channels state bulk commands current_heads delta
+  local base_ops base_lines base_cmds original_heads channels state bulk commands current_heads delta effects0 effects host_t0
   review_python="$(command -v python3 || command -v python)" || fail 'S8 needs Python for the reviewer authenticators'
   resolve_dbs
   rid="${mode:0:1}$(date -u +%m%d%H%M%S)$RANDOM"
@@ -146,6 +160,7 @@ s8_promotion_review() {
   make_tenant "$tenant_a"
   make_owner "$tenant_a" "$(jq -c '. + ["intent:actuation-policy"]' <<<"$owner_authorities")"
   plant_fleet "$rid"
+  host_t0="$(date +%s)"
   publish_intent "$tok" "$fleet_group" "$FLEET_N"
   iid="$(intent_id "$tok")"
   need_num 'published intent id' "$iid"
@@ -164,8 +179,19 @@ s8_promotion_review() {
   sleep "$remaining"
   enter_owner "$tenant_a"
   wait_for 240 'a completed observation after 24 hours of SHADOW' review_preview "$tok"
+  green 'a clock other than the database saw the whole 24-hour observation' j_host_elapsed "$host_t0" "$(date +%s)" 86400
   receipt="$(review_open "$tok")" || fail 'could not open an exact, two-person review on the 24-hour report'
   digest="$(jq -er .digest <<<"$receipt")"
+  # Every effect baseline is taken HERE, before any vote, and is never rebased by the walk (a planted
+  # control moves only the one baseline it plants against).
+  read -r base_ops base_lines base_cmds <<<"$(actuation_bases)"
+  need_num 'bulk-operation baseline' "$base_ops"
+  need_num 'bulk-line baseline' "$base_lines"
+  need_num 'command baseline' "$base_cmds"
+  original_heads="$(heads)" || fail 'could not read the desired heads before the first vote'
+  [[ -n "$original_heads" ]] || fail 'desired heads before the first vote were incomplete'
+  effects0="$(shadow_effects)" || fail 'could not read permits and effect outboxes before the first vote'
+  channels="$(channel_snapshot)" || fail 'could not read the actuation channels before the first vote'
 
   # Give the two reviewers exactly the review authorities. The tenant's bootstrap member authors
   # this role under tenant-admin, then goes back to its original narrow membership.
@@ -189,6 +215,13 @@ s8_promotion_review() {
   first_token="$(review_enroll_voter "$first_id" "$first_pw")" || fail 'could not verify the first reviewer TOTP code'
   second_token="$(review_enroll_voter "$second_id" "$second_pw")" || fail 'could not verify the second reviewer TOTP code'
   voted="$(review_vote "$tok" "$digest" 1 "$first_token")" || fail 'the first qualified vote was refused'
+  review_zero_effects 'the first vote leaves SHADOW with zero device effects'
+  if [[ "$mode" == control ]]; then
+    review_plant_command vote
+    review_channel_evidence "$tok"
+    expect_red N26 cmdvote 'a command sent on the first vote' j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta" "$effects0" "$effects"
+    read -r _ _ base_cmds <<<"$(actuation_bases)"
+  fi
   green 'one vote does not reach quorum' j_same 'first vote' "$digest 1 REQUESTED $first" "$(review_receipt_summary "$voted")"
   review_refused INDEPENDENT_REVIEW_REQUIRED review_vote "$tok" "$digest" 1 "$first_token"
   green 'only the first vote was stored' j_same 'stored votes' "$digest 1 REQUESTED $first" "$(review_receipt_summary "$(review_receipt "$tok" "$digest")")"
@@ -201,20 +234,12 @@ s8_promotion_review() {
     green 'restored the authorized vote ledger' j_same 'stored votes' "$digest 1 REQUESTED $first" "$(review_receipt_summary "$(review_receipt "$tok" "$digest")")"
   fi
 
-  read -r base_ops base_lines base_cmds <<<"$(actuation_bases)"
-  need_num 'bulk-operation baseline' "$base_ops"
-  need_num 'bulk-line baseline' "$base_lines"
-  need_num 'command baseline' "$base_cmds"
-  original_heads="$(heads)" || fail 'could not read the desired heads before quorum'
-  [[ -n "$original_heads" ]] || fail 'desired heads before quorum were incomplete'
-  channels="$(channel_snapshot)" || fail 'could not read the actuation channels before quorum'
   receipt="$(review_vote "$tok" "$digest" 1 "$second_token")" || fail 'the second qualified vote was refused'
   review_assert_approved "$receipt" "$digest" 1 "$first" "$second"
   completions="$(unchanged_count "$iid")"
   need_num 'completed evaluations at quorum' "$completions"
   wait_for 240 'a completed reconciliation after quorum' unchanged_above "$iid" "$completions"
-  review_channel_evidence "$tok" "$digest"
-  green 'quorum leaves the reconciler in SHADOW with zero device effects' j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta"
+  review_zero_effects 'quorum leaves the reconciler in SHADOW with zero device effects'
 
   review_refused INTENT_REVIEW_CLOSED review_request "$tok" "$digest" true
   # Exercise the final-day boundary without waiting six more days. Only this test receipt's
@@ -236,8 +261,7 @@ s8_promotion_review() {
   green 'one fresh vote cannot renew the approval' j_same 'first renewal vote' "$digest 2 REQUESTED $first" "$(review_receipt_summary "$voted")"
   receipt="$(review_vote "$tok" "$digest" 2 "$second_token")" || fail 'the second renewal vote was refused'
   review_assert_approved "$receipt" "$digest" 2 "$first" "$second"
-  review_channel_evidence "$tok" "$digest"
-  green 'renewal leaves the intent in SHADOW with zero device effects' j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta"
+  review_zero_effects 'renewal leaves the intent in SHADOW with zero device effects'
 
   old_mint="$(secret_digest "$mint_secret" "$mint_key")"
   disable_area
@@ -266,28 +290,34 @@ s8_promotion_review() {
   second_id="$(review_make_voter "$second" "$second_pw" "$reviewer_role")" || fail 'could not create reviewer four'
   first_token="$(review_enroll_voter "$first_id" "$first_pw")" || fail 'could not verify the third reviewer TOTP code'
   second_token="$(review_enroll_voter "$second_id" "$second_pw")" || fail 'could not verify the fourth reviewer TOTP code'
-  # Rebase the pod-wide metric before the new votes, retaining the original durable evidence.
-  channels="$(channel_snapshot)" || fail 'could not read actuation channels before quorum on the new installation'
   review_vote "$tok" "$new_digest" 1 "$first_token" >/dev/null || fail 'the first vote on the new installation was refused'
   receipt="$(review_vote "$tok" "$new_digest" 1 "$second_token")" || fail 'quorum on the new installation was refused'
   review_assert_approved "$receipt" "$new_digest" 1 "$first" "$second"
 
-  review_channel_evidence "$tok" "$new_digest"
-  green 'the new receipt is still SHADOW with zero device effects' j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta"
+  review_zero_effects 'the new receipt is still SHADOW with zero device effects'
 
-  # Judge the same window after the planted write. The approved sample just read anchors the
-  # state check when a concurrent tick sees the planted drift and invalidates the receipt.
+  # N26 write: a person's real configuration write after quorum. Afterwards only the desired-head and
+  # channel readings are rebased (to isolate the next control); the command and bulk baselines are untouched.
   if [[ "$mode" == control ]]; then
-    local approved_state="$state"
     set_attr "$(dev_tok 1)" "$pin_key" LONG 41
-    review_channel_evidence "$tok" "$new_digest"
+    review_channel_evidence "$tok"
     [[ "$current_heads" != "$original_heads" ]] || fail 'N26 did not change a desired head'
-    expect_red N26 write 'a planted post-quorum configuration write' j_approved_shadow "$approved_state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta"
+    expect_red N26 write 'a planted post-quorum configuration write' j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta" "$effects0" "$effects"
+    original_heads="$current_heads"
+    channels="$(channel_snapshot)" || fail 'could not rebase the channels after the planted write'
+    review_plant_command revoke
   fi
   receipt="$(aq 'mutation($t:String!,$d:String!){revokeIntentApproval(token:$t,approvalDigest:$d){'"$review_fields"'}}' \
     "$(jq -cn --arg t "$tok" --arg d "$new_digest" '{t:$t,d:$d}')" | jq -ce '.revokeIntentApproval | select(.revokedAt != null)')" || fail 'could not revoke the live approval'
   green 'revocation returns the revoked receipt' j_same 'revocation' "$new_digest 1 REVOKED $first,$second" "$(review_receipt_summary "$receipt")"
   green 'the stored approval is revoked' j_same 'revoked receipt' "$new_digest 1 REVOKED $first,$second" "$(review_receipt_summary "$(review_receipt "$tok" "$new_digest")")"
+  # The final sample comes AFTER the revocation, against the baseline taken before the first vote.
+  if [[ "$mode" == control ]]; then
+    review_channel_evidence "$tok"
+    expect_red N26 cmdrevoke 'a command sent while the approval was revoked' j_approved_shadow "$state" "$bulk" "$commands" "$original_heads" "$current_heads" "$delta" "$effects0" "$effects"
+  else
+    review_zero_effects 'revocation leaves SHADOW with zero device effects'
+  fi
   # Approve checks revocation before current subject, even if the control's write moved the plan.
   review_refused INTENT_REVIEW_CLOSED review_vote "$tok" "$new_digest" 1 "$first_token"
   green 'retire the reviewed intent' j_same 'final lifecycle' RETIRED "$(lifecycle_op retireIntent "$tok")"
