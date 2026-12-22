@@ -96,17 +96,43 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	require.NoError(t, sys.Exec(fmt.Sprintf("COMMENT ON DATABASE %s IS 'devicechain-provider-identity:v1:https://login.example'", database)).Error)
 
 	checks := 0
-	err = providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, func(context.Context) error {
+	loseLease := func(context.Context) error {
 		checks++
 		if checks == 2 {
 			return context.Canceled
 		}
 		return nil
-	})
-	require.ErrorIs(t, err, context.Canceled)
+	}
+	require.ErrorIs(t, providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, loseLease), context.Canceled)
 	require.Equal(t, 2, checks)
 	require.Equal(t, before, countTables(), "identity DDL survived lease loss")
 	require.NoError(t, providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, func(context.Context) error { return nil }))
+	// The provider includes the instance chain. Recreate a provider
+	// missing the policy epoch migration, retaining the provider tail.
+	checkEpoch := func(installed bool) {
+		t.Helper()
+		var marker, version bool
+		require.NoError(t, sys.Raw(`SELECT EXISTS (SELECT FROM "user-management".user_management_migrations
+			WHERE id='20270410000011'), to_regclass('"user-management".iam_control_policy_epoch_version') IS NOT NULL`).
+			Row().Scan(&marker, &version))
+		require.Equal(t, installed, marker)
+		require.Equal(t, installed, version)
+	}
+	checkEpoch(true)
+	require.NoError(t, sys.Exec(`
+		DROP TRIGGER guard_control_policy_epoch ON "user-management".iam_control_admission_policy_revisions;
+		DROP TRIGGER mark_control_policy_epoch ON "user-management".iam_control_activation_requests;
+		DROP FUNCTION "user-management".guard_control_policy_epoch();
+		DROP FUNCTION "user-management".mark_control_policy_epoch();
+		DROP TABLE "user-management".iam_control_policy_epoch_version;
+		DELETE FROM "user-management".user_management_migrations WHERE id='20270410000011'`).Error)
+	checkEpoch(false)
+	checks = 0
+	require.ErrorIs(t, providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, loseLease), context.Canceled)
+	require.Equal(t, 2, checks)
+	checkEpoch(false)
+	require.NoError(t, providerdb.MigrateFenced(ctx, owner.ms, owner.issuer, func(context.Context) error { return nil }))
+	checkEpoch(true)
 	first, peer := realm(), &providerRuntime{}
 	// The seeding store needs a *sql.DB, so it gets its own pool whose every
 	// connection starts in the area's schema.

@@ -75,10 +75,10 @@
 // Tags: deadlock, 40P01, 40001, 55P03, unique violation, retry
 //
 // Pattern: add a trigger or constraint to tables that live pods keep writing
-// Use: AlterBusyTable
+// Use: AlterBusyTable, AlterBusyTables, WithMigrationLockBudget
 // Replaces: one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
 // Example: backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
-// Not for: changes to several tables that must commit together, and row locks
+// Not for: row locks or a caller-owned transaction. Reserve AlterBusyTables for an atomic change in writer order or an ACCESS EXCLUSIVE change that must drain readers
 // Tags: LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 //
 // Pattern: verify a serving pool against the migration ledger and runtime grants

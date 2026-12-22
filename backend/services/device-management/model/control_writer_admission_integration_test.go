@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
@@ -110,7 +111,8 @@ func TestClaimsV20DMWriterInstallUnderTraffic(t *testing.T) {
  SELECT now(),now(),?,'device',?*100000+i,'SERVER','climate','STRING','v'||CAST(? AS integer),now() FROM generate_series(1,?) i
  ON CONFLICT DO NOTHING`, device, writer, n, rows).Error
 	}
-	writeradmission.InstallUnderTraffic(t, db, func() error { return schema.NewControlWriterAdmissionSchema().Migrate(db) },
+	ctx := rdb.WithMigrationLockBudget(db.Statement.Context, 75*time.Second)
+	writeradmission.InstallUnderTraffic(t, db, func() error { return schema.NewControlWriterAdmissionSchema().Migrate(db.WithContext(ctx)) },
 		schema.CheckControlWriterAdmission, []string{"entity_attributes"}, []writeradmission.Traffic{
 			{Name: "bulk attributes", Writers: 4, Write: func(tx *gorm.DB, writer, n int) error {
 				for chunk := range chunks {
@@ -140,7 +142,7 @@ func TestClaimsV20DMWriterHistoricalReplay(t *testing.T) {
 		return postgresRdbManagerWithMigrations(t, instance, schema.Migrations).DB(core.WithSystemContext(t.Context()))
 	}
 	writeradmission.HistoricalReplay(t, open(), schema.Migrations, schema.NewControlIdentityV20Schema().ID,
-		schema.NewControlWriterAdmissionSchema().ID, "device_management_migrations", nil, func() { open() },
+		schema.NewControlWriterAdmissionSchema().ID, "device_management_migrations", func() { open() },
 		func(tx *gorm.DB) error {
 			return errors.Join(schema.CheckControlGuardV20(tx), schema.CheckControlRecovery(tx), schema.CheckControlRouteExclusions(tx))
 		})

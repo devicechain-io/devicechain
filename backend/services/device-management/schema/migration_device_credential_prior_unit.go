@@ -6,6 +6,7 @@ package schema
 import (
 	"errors"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -34,8 +35,16 @@ func NewDeviceCredentialPriorUnitSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270407000001",
 		Migrate: func(db *gorm.DB) error {
-			if err := db.Transaction(func(tx *gorm.DB) error {
-				for _, ddl := range append([]string{`SET LOCAL lock_timeout = '500ms'`}, priorUnitDDL...) {
+			// Replacement and renewal both take credentials first. Purge
+			// reaches renewals first, so a cycle can require a retry. Never
+			// publish just one end of the replacement or renewal protocol.
+			ctx := db.Statement.Context
+			if err := rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive, []string{
+				writerSchema + "device_credentials",
+				writerSchema + "device_certificate_renewals",
+				writerSchema + "device_replacements",
+			}, func(tx *gorm.DB) error {
+				for _, ddl := range priorUnitDDL {
 					if err := tx.Exec(ddl).Error; err != nil {
 						return err
 					}
@@ -45,11 +54,19 @@ func NewDeviceCredentialPriorUnitSchema() *gormigrate.Migration {
 				return err
 			}
 			// After the triggers have committed: a replacement from here on marks its own device.
-			return db.Transaction(func(tx *gorm.DB) error {
-				if err := tx.Exec(markReplacedCredentials).Error; err != nil {
-					return err
-				}
-				return tx.Exec(flagEnabledReplacedCredentials).Error
+			// A kill during backfill repeats both statements on the next start.
+			// Retry only a rolled-back transaction. Limit each lock wait, never
+			// the time spent updating rows while the statements make progress.
+			return retryOwnerMigration(ctx, func() error {
+				return db.Transaction(func(tx *gorm.DB) error {
+					if err := tx.Exec("SET LOCAL lock_timeout = '5s'").Error; err != nil {
+						return err
+					}
+					if err := tx.Exec(markReplacedCredentials).Error; err != nil {
+						return err
+					}
+					return tx.Exec(flagEnabledReplacedCredentials).Error
+				})
 			})
 		},
 		Rollback: func(*gorm.DB) error {

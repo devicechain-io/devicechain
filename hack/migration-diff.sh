@@ -610,6 +610,18 @@ stage_claims_journal() {
   # shellcheck source=hack/lib/claims-fixture.sh
   . "$ROOT/hack/lib/claims-fixture.sh"
 
+  echo "==> Checking guard installation under live writes on PostgreSQL $claims_major"
+  claims_witnesses migration-lock
+  run_claims_tests backend/tools/migrationdiff . integration '^TestMigrationLock' "${witness_names[@]}"
+  claims_witnesses migration-upgrade
+  run_claims_tests backend/tools/migrationdiff . integration '^TestUpgrade(UnderOldWriters|CredentialReaders|LostCommit|PriorUnit)' "${witness_names[@]}"
+  claims_witnesses alter-busy
+  run_claims_tests backend/core ./rdb integration '^Test(AlterBusyTable(AlarmCyclePurge|AttemptSharesOneWait|CallbackRollback|ChangeSpendsTheSharedWait)|AlterBusyTables(ReleasesBeforeRetry|ShareOnlyLockTime)|MigrationStartupOneDeadlinePostgres)$' "${witness_names[@]}"
+  claims_witnesses provider-runtime
+  run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
+  claims_witnesses replacement-preflight
+  run_claims_tests backend/services/device-management . integration '^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres$' "${witness_names[@]}"
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   claims_witnesses claims-journal
   run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' "${witness_names[@]}"
