@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
   refresh: vi.fn(),
   selectTenant: vi.fn(),
   logoutCalls: [] as string[],
-  logoutImpl: (async (_t: string) => null) as (t: string) => Promise<string | null>,
+  logoutImpl: (async (_tokens: readonly string[]) => null) as (tokens: readonly string[]) => Promise<string | null>,
   toasts: [] as Array<[string, string | undefined]>,
 }));
 
@@ -25,9 +25,9 @@ vi.mock('@/lib/api/user-management', () => ({
   selectTenant: h.selectTenant,
   refresh: h.refresh,
   getIdentityMemberships: vi.fn(),
-  logout: (t: string) => {
-    h.logoutCalls.push(t);
-    return h.logoutImpl(t);
+  logout: (tokens: readonly string[]) => {
+    h.logoutCalls.push(...tokens);
+    return h.logoutImpl(tokens);
   },
 }));
 vi.mock('@/components/ui/toast', () => ({
@@ -301,13 +301,13 @@ describe('AuthProvider.logout', () => {
   it('clears local state BEFORE it waits on the server', async () => {
     mount();
     let storedWhenCalled: Array<string | null> = ['unset'];
-    const releases: Array<() => void> = [];
+    let release!: () => void;
     h.logoutImpl = () => {
       storedWhenCalled = [
         window.localStorage.getItem('dc-auth'),
         window.localStorage.getItem('dc-identity'),
       ];
-      return new Promise<string | null>((r) => releases.push(() => r(null)));
+      return new Promise<string | null>((r) => { release = () => r(null); });
     };
     let done: Promise<void> = Promise.resolve();
     act(() => {
@@ -316,7 +316,7 @@ describe('AuthProvider.logout', () => {
     expect(storedWhenCalled).toEqual([null, null]);
     expect(h.logoutCalls.sort()).toEqual([IDENTITY, REFRESH].sort());
     await act(async () => {
-      releases.forEach((r) => r());
+      release();
       await done;
     });
     expect(auth.isAuthenticated).toBe(false);
@@ -339,6 +339,28 @@ describe('AuthProvider.logout', () => {
     expect(log).toHaveBeenCalled();
     expect(h.toasts).toHaveLength(1);
     expect(h.toasts[0][1]).toBe('error');
+  });
+
+  it('reports a hung server sign-out after five seconds', async () => {
+    const { logout } = await vi.importActual<typeof import('@/lib/api/user-management')>('@/lib/api/user-management');
+    h.logoutImpl = logout;
+    mount();
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    try {
+      let done!: Promise<void>;
+      act(() => { done = auth.logout(); });
+      expect(auth.isAuthenticated).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+      expect(h.toasts).toEqual([]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(h.toasts).toHaveLength(1);
+      expect(h.toasts[0][1]).toBe('error');
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('with nothing held it does not call the server', async () => {
@@ -368,8 +390,7 @@ describe('AuthProvider.logout', () => {
 
     it('sends the browser to the provider address the server answered, after clearing local state', async () => {
       const at = 'https://idp.example.com/logout?client_id=dc&post_logout_redirect_uri=https%3A%2F%2Fdc.example.com%2Flogin';
-      // One of the two calls reached the sign-in first and answered; the other found it gone.
-      h.logoutImpl = async (t) => (t === REFRESH ? at : null);
+      h.logoutImpl = async () => at;
       mount();
       await act(async () => {
         await auth.logout();
@@ -389,9 +410,8 @@ describe('AuthProvider.logout', () => {
 
     it('does not leave for the provider when the server did not confirm the sign-out', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
-      h.logoutImpl = async (t) => {
-        if (t === REFRESH) throw new Error('Failed to fetch');
-        return 'https://idp.example.com/logout';
+      h.logoutImpl = async () => {
+        throw new Error('Failed to fetch');
       };
       mount();
       await act(async () => {

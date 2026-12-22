@@ -426,6 +426,18 @@ export declare function parseMask(mask: string): MaskSegment[];
 export declare function renderableBasemap(b: Basemap | null | undefined): ResolvedBasemap | null;
 ```
 
+## `.:requestLogout`
+
+```ts
+export declare function requestLogout(document: TypedDocument<{
+    logout: {
+        providerSignOutUrl: string | null;
+    } | null;
+}, {
+    token: string;
+}>, tokens: readonly string[]): Promise<string | null>;
+```
+
 ## `.:resetSchemaNegotiation`
 
 ```ts

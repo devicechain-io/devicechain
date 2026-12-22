@@ -6,7 +6,7 @@
 // and the real App run.
 
 import { GraphQLRequestError } from '@devicechain/client';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -232,6 +232,29 @@ describe('the return to /dash/sso/complete', () => {
     expect(await screen.findByRole('button', { name: t('common:signOut') })).toBeTruthy();
     expect(window.sessionStorage.getItem(HANDOFF)).toBeNull();
     expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('returns to sign-in immediately and shows a warning when server sign-out times out', async () => {
+    window.sessionStorage.setItem(HANDOFF, JSON.stringify({ accessToken: 'a.b.c', refreshToken: 'r' }));
+    landOn('/dash/');
+    serve({});
+    renderStrict();
+    const signOut = await screen.findByRole('button', { name: t('common:signOut') });
+
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    try {
+      fireEvent.click(signOut);
+      expect(screen.getByLabelText(t('signIn:emailLabel'))).toBeTruthy();
+      expect(screen.queryByText(t('signIn:signOutFailed'))).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(screen.getByText(t('signIn:signOutFailed'))).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      log.mockRestore();
+    }
   });
 
   it('shows an error and a way back when the redeem fails, without retrying', async () => {
