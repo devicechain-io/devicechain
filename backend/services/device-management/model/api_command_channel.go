@@ -26,10 +26,19 @@ func (api *Api) requireShadowRoute(tx *gorm.DB) error {
 }
 
 // CheckMQTT5Session prevents a new Preview CONNECT from reopening the
-// route. It cannot retract an existing session or a queued downlink.
+// route: a tenant whose route is closing or closed is refused, as one that
+// left SHADOW is. It cannot retract an existing session, a queued downlink
+// or a grant already issued; the listener asks DownlinkMode again before it
+// opens a session on one.
 func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 	db := api.RDB.DB(ctx)
-	return db.Transaction(api.requireShadowRoute, attributeActivationTx(db, attributeClaimsEnabled)...)
+	return db.Transaction(func(tx *gorm.DB) error {
+		// The route lock comes before the owner lock.
+		if err := fenceDeviceRoute(tx, RouteMQTT5); err != nil {
+			return err
+		}
+		return api.requireShadowRoute(tx)
+	}, fencedTxOptions(db, attributeClaimsEnabled)...)
 }
 
 // DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
