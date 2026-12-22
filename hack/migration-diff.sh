@@ -613,6 +613,10 @@ stage_claims_journal() {
     "^(TestClaimsV20DM.*|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
     "${witness_names[@]}" "${fixture_witnesses[@]}"
 
+  echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
+  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' \
+    TestClaimsV20OTA{CloseAndStart,Replacement,PurgeAndReuse,StaleIssuer,Migration,Quiescence,Dormant,Admission}Postgres
+
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
   claims_witnesses claims-command-delivery
   claims_fixture_witnesses backend/services/command-delivery

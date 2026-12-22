@@ -112,6 +112,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
@@ -367,6 +368,12 @@ witness_test() {
       if [[ "$WORKER_PLANT" == ota-count ]]; then count=2; fi
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
+      done
+      ;;
+    *'^TestClaimsV20OTA'*)
+      for suffix in CloseAndStart Replacement PurgeAndReuse StaleIssuer Migration Quiescence Dormant Admission; do
+        if [[ "$WORKER_PLANT" == claims-ota && "$suffix" == Replacement ]]; then continue; fi
+        echo "--- PASS: TestClaimsV20OTA${suffix}Postgres (0.01s)"
       done
       ;;
     *'ClaimsV20CD'*)
