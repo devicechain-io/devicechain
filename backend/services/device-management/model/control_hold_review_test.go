@@ -166,8 +166,9 @@ type holdEffects struct {
 func (h *holdEffects) EvictMemberships(context.Context, string, []uint)              { h.evictions++ }
 func (h *holdEffects) EvictScopedGroupsExist(context.Context)                        { h.groups++ }
 func (h *holdEffects) PublishDeviceAttribute(context.Context, *DeviceAttributeEvent) { h.events++ }
-func (h *holdEffects) PublishDesiredConfiguration(context.Context, string, *DeviceConfigurationRevision) {
+func (h *holdEffects) PublishDesiredConfiguration(context.Context, string, *DeviceConfigurationRevision) DesiredPublishResult {
 	h.published++
+	return DesiredPublishResult{Outcome: DesiredSentAndFlushed}
 }
 
 func heldWriter(t *testing.T) (*postEnv, *holdFake, *EntityAttributeSetRequest) {

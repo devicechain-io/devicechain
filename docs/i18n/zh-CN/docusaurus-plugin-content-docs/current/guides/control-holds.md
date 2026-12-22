@@ -4,7 +4,7 @@ title: 控制保持
 
 # 控制保持
 
-控制保持是某个人对一台设备、或对动态设备组的某个已发布版本所做的有记录的声明：*此人出于此原因保持这些点位，直到此时刻*。自 v1.13 起，原有的控制保持记录操作受[版本策略](../deployment/versioning-policy.md#preview-interfaces)保障。待处理的控制保持和强制执行仍处于预览阶段。
+控制保持是某个人对一台设备、或对动态设备组的某个已发布版本所做的有记录的声明：*此人出于此原因保持这些点位，直到此时刻*。自 v1.13 起，原有的控制保持记录操作受[版本策略](../deployment/versioning-policy.md#preview-interfaces)保障。GraphQL 架构提供了待处理控制保持的预览字段。此版本会立即记录控制保持，不会创建待处理记录。
 
 :::warning 保持只做记录。在此版本中它不拒绝任何操作。
 
@@ -156,6 +156,6 @@ v1.13 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员�
 
 ## 检查租户就绪状态 {#control-readiness}
 
-使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪结果不会启用强制执行。强制执行目前处于关闭状态，因此控制保留会立即记录。架构包含预览版待处理控制保留字段，但目前尚不会创建待处理控制保留。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
+使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪检查的结果不会启用强制执行，此版本仍关闭强制执行。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
 
 受支持的安装方式下，写入者清单保持关闭。在 `--values` 文件中，无论将 `claimReadinessCensus.enabled` 设为 `true` 还是 `false`，`dcctl` 都会拒绝。请省略该键。没有清单时，就绪检查无法排除旧版写入者。SHADOW 模式下的控制保留不会阻止操作。

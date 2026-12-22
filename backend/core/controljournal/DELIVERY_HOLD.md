@@ -19,6 +19,12 @@ Set the current endorsed `Boot` and a fresh UTC microsecond `Deadline`
 within `OperationLifetime`. Leave `Return` and `Release` nil. Sign the
 encoded bytes under `PurposeActivationBinding`.
 
+Qualify only the owner that still owes an answer, with a fresh pod
+inventory and a capability probe of its own writers. Do not contact its
+peer and do not read the store: an unreachable peer, a recent readiness
+read or an unsettled send must not delay a hold. The owner checks its own
+guard, binding and placement in the transaction that applies the hold.
+
 Verify each response with `DeliveryOperation.VerifyAnswer` against the
 exact request and the independently established live boot. Persist both
 acknowledgements before continuing the original ACK and release. Reuse the

@@ -150,8 +150,9 @@ func (c *Coordinator) committedDelivery(tx *gorm.DB, r journalRequest) (receipts
 	return set, nil
 }
 
-// Re-read under the request lease on both sides of the owner RPC. Compare
-// every duplicated coordinate before using either acknowledgement slot.
+// Re-read under the request and recovery locks on both sides of the
+// owner RPC. Authenticate any saved attestations against the original
+// STAGED bindings before treating their slots as complete.
 func (c *Coordinator) lockedRecovery(tx *gorm.DB, r journalRequest, p ControlAdmissionPolicyRevision) (deliveryRecovery, receipts, error) {
 	var d deliveryRecovery
 	if !r.onPolicy(p) {
@@ -165,12 +166,29 @@ func (c *Coordinator) lockedRecovery(tx *gorm.DB, r journalRequest, p ControlAdm
 	if err != nil {
 		return d, nil, err
 	}
+	if r.Phase == completeActivation && (!set.complete(commitActivation, cr.Census{}) ||
+		!set.complete(ackActivation, cr.Census{}) || !set.complete(releaseActivation, cr.Census{})) {
+		return d, nil, errActivationFenced
+	}
 	if d.RequestID != r.RequestID || d.Target != r.Target || d.Revision != r.Revision ||
 		d.PlacementGroup != r.PlacementGroup || d.PlacementEpoch != r.PlacementEpoch || d.ProofRound != r.ProofRound ||
 		!bytes.Equal(d.CensusHash, set[storeProof(cj.UserManagement, cj.ReceiptCensus)].CensusHash) ||
 		d.DeviceFloor != *set[storeProof(cj.DeviceManagement, cj.ReceiptStaged)].ErasureEpoch ||
 		d.CommandFloor != *set[storeProof(cj.CommandDelivery, cj.ReceiptStaged)].ErasureEpoch {
 		return d, nil, errActivationFenced
+	}
+	for area, ack := range map[string][]byte{cj.DeviceManagement: d.DeviceHoldAck, cj.CommandDelivery: d.CommandHoldAck} {
+		if len(ack) == 0 {
+			continue
+		}
+		want, err := holdStatement(set, area)
+		if err != nil {
+			return d, nil, errActivationFenced
+		}
+		got, err := c.keys.Verify(tx, cj.PurposeStoredReceipt, ack)
+		if err != nil || !bytes.Equal(got, want) {
+			return d, nil, errActivationFenced
+		}
 	}
 	return d, set, nil
 }
@@ -193,12 +211,93 @@ func holdStatement(set receipts, area string) ([]byte, error) {
 	}{area, set[storeProof(area, cj.ReceiptStaged)].ActivationProof})
 }
 
+// Completed requests cannot be leased or reopened. Serialize each
+// database step on the tenant and governing release instead. Concurrent
+// workers can repeat an idempotent hold, but only the first can fill an
+// empty slot, and a promoted successor invalidates every late result.
+func (c *Coordinator) withHoldPlacement(ctx context.Context, row journalRequest, lease int64, fn func(*gorm.DB, ControlAdmissionPolicyRevision, time.Time, activationPlace) error) error {
+	if row.Phase != completeActivation {
+		return c.withLeasedPlacement(ctx, row, lease, fn)
+	}
+	return c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
+		r, err := governingActivation(tx, row.TenantId, row.Incarnation)
+		if err != nil {
+			return err
+		}
+		if !c.armed() || r.Phase != completeActivation || r.FinishedAt == nil || !r.onPolicy(p) ||
+			r.proof(nil).ActivationBinding != row.proof(nil).ActivationBinding || r.ProofRound != row.ProofRound ||
+			r.Actor != row.Actor || r.Reason != row.Reason || !place.Routed {
+			return errActivationFenced
+		}
+		if ok, err := r.continuous(tx, place); err != nil || !ok {
+			return errors.Join(errActivationFenced, err)
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		return fn(tx, p, now, place)
+	})
+}
+
+func qualifiedRecovery(v cr.Census, tenant string) bool {
+	return len(v.RecoveryBlockers()) == 0 && v.Evidence[cj.DeviceManagement].Tenant == tenant &&
+		v.Evidence[cj.CommandDelivery].Tenant == tenant
+}
+
+func (c *Coordinator) requireHolds(tx *gorm.DB, row journalRequest, p ControlAdmissionPolicyRevision) error {
+	d, _, err := c.lockedRecovery(tx, row, p)
+	if err != nil {
+		return err
+	}
+	if len(d.DeviceHoldAck) == 0 || len(d.CommandHoldAck) == 0 {
+		return errActivationFenced
+	}
+	return nil
+}
+
+func (c *Coordinator) resumeCompletedRecovery(ctx context.Context, row journalRequest) error {
+	if err := c.resumeHolds(ctx, row, 0); err != nil {
+		return err
+	}
+	v := c.census(ctx, row.TenantId, row.Revision)
+	if !qualifiedRecovery(v, row.TenantId) {
+		return errActivationFenced
+	}
+	return c.withHoldPlacement(ctx, row, 0, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time, place activationPlace) error {
+		if err := c.requireHolds(tx, row, p); err != nil {
+			return err
+		}
+		// A cancelled return restores the release but consumes its own
+		// epoch. Authenticate every restoration and promote after the last.
+		var later []journalRequest
+		if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch > ?", row.TenantId, row.Incarnation, row.Epoch).
+			Order("epoch").Find(&later).Error; err != nil {
+			return err
+		}
+		last := row
+		for _, undo := range later {
+			if undo.Phase != abortedActivation || undo.Target != control.ModeShadow || undo.FinishedAt == nil {
+				return errActivationFenced
+			}
+			if _, _, err := c.proofs(tx, undo); err != nil {
+				return err
+			}
+			if ok, err := undo.continuous(tx, place); err != nil || !ok {
+				return errors.Join(errActivationFenced, err)
+			}
+			last = undo
+		}
+		return last.startReturn(tx, now, p)
+	})
+}
+
 func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease int64) error {
 	var pending error
 	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
 		var d deliveryRecovery
 		var set receipts
-		err := c.withLeasedRequest(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time) error {
+		err := c.withHoldPlacement(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time, _ activationPlace) error {
 			var err error
 			d, set, err = c.lockedRecovery(tx, row, p)
 			return err
@@ -207,16 +306,12 @@ func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease
 			return err
 		}
 		ack, column := d.holdAck(area)
+		if len(ack) != 0 {
+			continue
+		}
 		statement, err := holdStatement(set, area)
 		if err != nil {
 			return err
-		}
-		if len(ack) != 0 {
-			got, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeStoredReceipt, ack)
-			if err != nil || !bytes.Equal(got, statement) {
-				return errActivationFenced
-			}
-			continue
 		}
 
 		// As for ABORT, reserve time for the peer even on timeout. A local
@@ -232,7 +327,7 @@ func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease
 		if err != nil {
 			return err
 		}
-		err = c.withLeasedRequest(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time) error {
+		err = c.withHoldPlacement(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time, _ activationPlace) error {
 			current, proofs, err := c.lockedRecovery(tx, row, p)
 			if err != nil {
 				return err
@@ -246,7 +341,7 @@ func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease
 			if err != nil {
 				return err
 			}
-			if row.LeaseUntil == nil || !row.LeaseUntil.After(now) {
+			if row.Phase != completeActivation && (row.LeaseUntil == nil || !row.LeaseUntil.After(now)) {
 				return errActivationFenced
 			}
 			if _, err := a.op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(tx), now); err != nil {
@@ -273,8 +368,12 @@ func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease
 }
 
 func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease int64, set receipts, area string, d deliveryRecovery) (deliveryAnswer, error) {
-	v := c.census(ctx, row.TenantId, row.Revision)
-	if !v.QualifiesHold(row.TenantId, area) {
+	// Ask only this owner's writers, and only what they support. Its peer may
+	// be unreachable, and a store read would be refused while a send is
+	// unsettled or right after another read. The owner checks its guard, its
+	// binding and its placement in the transaction that applies the hold.
+	v := c.capable(ctx, row.TenantId, area)
+	if !v.Capable(row.TenantId, area) {
 		return deliveryAnswer{}, errOwnersNeeded
 	}
 	proof := row.proof(d.CensusHash)
@@ -283,7 +382,19 @@ func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease
 		return deliveryAnswer{}, err
 	}
 	floors := cj.ErasureFloors{Device: d.DeviceFloor, Command: d.CommandFloor}
-	statement, err := c.continuity(ctx, row, lease, proof, &floors)
+	var payload []byte
+	err = c.withHoldPlacement(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time, place activationPlace) error {
+		if !row.onPolicy(p) {
+			return errActivationFenced
+		}
+		var err error
+		payload, err = c.continuityPayload(tx, place, proof, &floors, now)
+		return err
+	})
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	statement, err := c.keys.Sign(ctx, cj.PurposeContinuity, payload)
 	if err != nil {
 		return deliveryAnswer{}, err
 	}
@@ -293,8 +404,8 @@ func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease
 	if err != nil {
 		return deliveryAnswer{}, err
 	}
-	fresh := c.census(ctx, row.TenantId, row.Revision)
-	if !fresh.QualifiesHold(row.TenantId, area) || !fresh.SameInventory(v, area) {
+	fresh := c.capable(ctx, row.TenantId, area)
+	if !fresh.Capable(row.TenantId, area) || !fresh.SameInventory(v, area) {
 		return deliveryAnswer{}, errActivationFenced
 	}
 	live, err := c.resolveOwner(ctx, fresh, proof, area)
