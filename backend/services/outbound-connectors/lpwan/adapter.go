@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadencode"
@@ -119,11 +120,6 @@ type Devices interface {
 	TTSDeviceID(ctx context.Context, tenant, deviceToken string) (string, error)
 }
 
-// Claimer confirms a dispatch on the live path (cmddownlink.Claimer.ClaimDispatch).
-type Claimer interface {
-	ClaimDispatch(ctx context.Context, tenant, commandToken, dispatchNonce string) (string, bool, error)
-}
-
 // Metrics counts results; a nil Metrics counts nothing.
 type Metrics interface{ Count(result string) }
 
@@ -159,7 +155,7 @@ type Options struct {
 type Adapter struct {
 	reader    messaging.MessageReader
 	responses cmddownlink.ResponseWriter
-	claimer   Claimer
+	claimer   cmddownlink.DispatchConfirmer
 	links     Links
 	devices   Devices
 	sender    Enqueuer
@@ -183,7 +179,7 @@ type Adapter struct {
 
 // New builds the adapter. Every collaborator except metrics is required: a nil one is a startup
 // bug, not a mode.
-func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, claimer Claimer, links Links,
+func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, claimer cmddownlink.DispatchConfirmer, links Links,
 	devices Devices, sender Enqueuer, metrics Metrics, opts Options) *Adapter {
 	if reader == nil || responses == nil || claimer == nil || links == nil || devices == nil || sender == nil ||
 		opts.ReadPacer == nil {
@@ -467,9 +463,12 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 	// receipt. Finish rendering (including the correlation ID) and remove
 	// HTTP replays before acquiring the one grant for this request.
 	var request preparedEnqueue
+	var confirmed *cmddownlink.ConfirmedDispatch
+	var lost bool
 	if a.fenceCommands {
+		ref := cmddownlink.DispatchRef{Tenant: tenant, Token: j.token, PriorNonce: j.nonce}
 		preparer, ok := a.sender.(enqueuePreparer)
-		if !ok || j.nonce == "" {
+		if !ok || !ref.Valid() {
 			a.count(ResultClaimFailed)
 			return
 		}
@@ -482,11 +481,20 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 			a.count(ResultClaimFailed)
 			return
 		}
+		confirmed, err = cmddownlink.ConfirmOnce(ctx, a.claimer, ref)
+		lost = err == cmddownlink.ErrDispatchLost
+		if err == nil {
+			j.nonce = confirmed.Nonce()
+		}
+	} else {
+		var won bool
+		j.nonce, won, err = a.claimer.ClaimDispatch(ctx, tenant, j.token, j.nonce)
+		lost = err == nil && !won
 	}
-
-	nonce, won, err := a.claimer.ClaimDispatch(ctx, tenant, j.token, j.nonce)
-	if a.fenceCommands && err == nil && won && (nonce == "" || nonce == j.nonce) {
-		err = errors.New("lpwan: confirmation did not rotate the dispatch nonce")
+	if lost {
+		a.count(ResultClaimLost)
+		ack(msg)
+		return
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -496,12 +504,6 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		}
 		return
 	}
-	if !won {
-		a.count(ResultClaimLost)
-		ack(msg)
-		return
-	}
-	j.nonce = nonce
 
 	// Expiry again, now that the lookups and the claim have taken their time: a downlink queued after
 	// the platform gave up would actuate late. The row is claimed, so the answer quotes the claim's
@@ -525,7 +527,12 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		// CD has already recorded exposure in the confirmation transaction.
 		// Neither a successful HTTP response nor losing the pending row can
 		// discharge it. Never retry the request under this confirmation.
-		queueID, err = request.send(sendCtx, true, j.expires)
+		_, err = confirmed.Send(sendCtx, func(ctx context.Context) (handoff.Outcome, error) {
+			var sendErr error
+			queueID, sendErr = request.send(ctx, true, j.expires)
+			outcome, _, _ := enqueueObservation(queueID, sendErr)
+			return outcome, sendErr
+		})
 	} else {
 		queueID, err = a.sender.Enqueue(sendCtx, target, ident, params, j.expires)
 	}
