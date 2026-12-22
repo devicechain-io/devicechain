@@ -56,6 +56,7 @@ github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseARefusedAreaLoginI
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseADisabledLoginIsCountedForTheSessionsItStillHolds # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesARoleItDidNotCreate # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseFenceTakeoverLeavesNoSchemaOrConnect # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRestoredHistory # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDropRemovesBothAndIsIdempotent # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestTheProvisionerStatementConvergesTheRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestADropBlockedByASuperuserSessionIsRetryable # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
