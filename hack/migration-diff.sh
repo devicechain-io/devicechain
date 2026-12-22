@@ -503,7 +503,7 @@ stage_claims_journal() {
   for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
       PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
       OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts; do
+      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery; do
     if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
       exit 1
@@ -533,7 +533,18 @@ stage_claims_journal() {
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
       ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
       ClaimsV20DMConfigurationRevisionGuard ClaimsV20DMConfigurationGuardMigration ClaimsV20DMReadinessNamesTheGuard \
-      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres; do
+      ClaimsWriterAndCleanupOnPostgres AttributeJournalHoldBracketsFleetPostingOnPostgres \
+      ClaimsV20DMRouteExclusionPostgres ClaimsV20DMRouteClosureWaitsForWriterPostgres ClaimsV20DMRouteClosureWaitsForDeliveryPostgres \
+      ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres \
+      ClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres ClaimsV20DMRouteDeletedTypeStaysDeletedPostgres \
+      ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres \
+      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
+      ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres \
+      ClaimsV20DMReviewNeverOutlivesItsProfilePostgres ClaimsV20DMOrphanRepairPostgres ClaimsV20DMTypeRepointsDoNotDeadlockPostgres \
+      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres \
+      ClaimsV20DMRetypeFromADeletedSourceIsStalePostgres ClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres \
+      ClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres ClaimsV20DMRestoredProfileIsNotPassedOverPostgres ClaimsV20DMLateRestoredProfileVictimIsStalePostgres \
+      ClaimsV20DMRouteMQTT5Postgres ClaimsV20DMRouteMQTT5DormantPostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1

@@ -54,20 +54,26 @@ func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]
 	if !c.armed() || InSnapshot(ctx) {
 		return nil, errOwnersNeeded
 	}
+	// Qualify outside the snapshot. Recheck that exact release and the
+	// durable fence in the snapshot that supplies the route and floors.
+	qualified, err := c.Status(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if qualified == nil || !qualified.Active {
+		return nil, errActivationFenced
+	}
 	var payload []byte
-	err := c.store.ReadSnapshot(ctx, func(ctx context.Context) error {
-		status, err := c.Status(ctx, tenant)
+	err = c.store.ReadSnapshot(ctx, func(ctx context.Context) error {
+		var row journalRequest
+		status, err := c.storedStatus(ctx, journalKey{tenant: tenant}, &row)
 		if err != nil {
 			return err
 		}
-		if status == nil || !status.Active {
+		if status == nil || !status.Active || status.Incarnation != qualified.Incarnation || status.Epoch != qualified.Epoch {
 			return errActivationFenced
 		}
 		db := c.store.sys(ctx)
-		var row journalRequest
-		if err := db.Where("tenant_id = ? AND incarnation = ? AND phase = ?", tenant, status.Incarnation, completeActivation).Order("epoch DESC").Take(&row).Error; err != nil {
-			return err
-		}
 		set, hash, err := c.proofs(db, row)
 		if err != nil {
 			return err

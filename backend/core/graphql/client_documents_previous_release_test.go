@@ -105,6 +105,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusesDisplayFields",
 		Why:    "DashboardAlarms asks for alarmName, lastValueMetricKey, unit and originatorName. On an older pod's refusal of exactly those fields, readAlarmPage sends DashboardAlarmsBase (the same page without them) and remembers; the widgets then show the alarm key, the device token and a bare number.",
 	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
+		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
+		Symbol: "ALARM_CURSOR_REFUSAL",
+		Why:    "When a pod refuses after, endCursor or hasMore, readAlarmCycles restarts at the first offset page. The alarm reader separately handles older pods that lack the display fields.",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
+		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
+		Symbol: "ALARM_CURSOR_REFUSAL",
+		Why:    "The cursor read without display fields uses the same offset restart when an older pod refuses after, endCursor or hasMore.",
+	},
+	"frontend/packages/dashboards/src/internal/incident-reads.ts#DashboardPresenceCursor": {
+		Probe:  "frontend/packages/dashboards/src/internal/incident-reads.ts",
+		Symbol: "PRESENCE_CURSOR_REFUSAL",
+		Why:    "When a pod refuses after, endCursor or hasMore, readPresenceTransitions restarts at the first offset page.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmNames": {
 		Probe:  "frontend/apps/console/src/lib/api/alarms.ts",
 		Symbol: "ALARM_NAME_REFUSALS",

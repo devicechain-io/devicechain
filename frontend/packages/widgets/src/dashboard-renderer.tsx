@@ -78,6 +78,7 @@ import { BoardDevicePicker, OpenBoardContext, PushStateContext } from './board-n
 import type { StateNavigation } from './dashboard-state-view';
 import { BoardInventory } from './board-inventory';
 import { ConnectedWidget } from './connected-widget';
+import { BoardCommandAttempts, BoardCommandAttemptsContext, useCommandActionIdentity } from './command-attempt';
 import { TooltipScope } from './controls/tooltip';
 import {
   type WidgetCandidates,
@@ -109,6 +110,12 @@ export interface DashboardRendererProps {
   // for a strictly read-only mount; the same instance as `hub` when the runtime provides
   // both (DashboardHub / SyntheticDataSource implement WidgetActions).
   actions?: WidgetActions;
+  /**
+   * Stable identity of this board and authenticated command context. Change it when
+   * either changes, including sign-out, if reusing the renderer and action callbacks.
+   * Omit when the definition object and action seam already identify those lifetimes.
+   */
+  commandScope?: string;
   // Whether to backfill each widget from bucketedMeasurements (a real backend call).
   // Default true; set false for offline preview, where the data source (e.g.
   // SyntheticDataSource) supplies its own history and the backend must not be hit.
@@ -180,6 +187,8 @@ export function DashboardLayout({
   hub,
   registry: registryProp,
   actions,
+  commandScope,
+  commandBoard = definition,
   seedHistory = true,
   bindings,
   sizing,
@@ -198,6 +207,7 @@ export function DashboardLayout({
   breadcrumbs,
   pushState,
 }: DashboardRendererProps & {
+  commandBoard?: DashboardDefinition;
   breadcrumbs?: ReactNode;
   pushState?: { label: string; open: (id: string, token: string) => void };
 }) {
@@ -205,6 +215,13 @@ export function DashboardLayout({
   // that is cheap, and every channel keys its subscription on the selector's VALUE, so a
   // widget whose concrete selector did not change keeps its subscription.
   const widgets = useMemo(() => resolveWidgets(definition.widgets, bindings), [definition.widgets, bindings]);
+  const boardIdentity = commandScope ?? commandBoard;
+  const actionIdentity = useCommandActionIdentity(actions);
+  const commandAttempts = useMemo(
+    () => ({ boardIdentity, actionIdentity, store: new BoardCommandAttempts() }),
+    [boardIdentity, actionIdentity],
+  ).store;
+  useLayoutEffect(() => commandAttempts.retain(definition.widgets), [commandAttempts, definition.widgets]);
   const subjectNames = useMemo(() => new Map(definition.widgets.flatMap((widget) => {
     const ds = widget.datasource;
     if (ds?.kind !== 'slot' || !bindings || !Object.prototype.hasOwnProperty.call(bindings, ds.slot)) return [];
@@ -314,30 +331,32 @@ export function DashboardLayout({
                 ...({ '--dc-cell': lengths.cell } as CSSProperties),
               }}
             >
-              <PlacedWidgets
-                widgets={widgets}
-                breakpoint={breakpoint}
-                columns={columns}
-                grid={layout.grid}
-                lengths={lengths}
-                render={(widget) => {
-                  const token = widgetSubjectLabel(widget);
-                  return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
-                    <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
-                      <ConnectedWidget
-                        key={windowKey}
-                        widget={widget}
-                        hub={hub}
-                        registry={registry}
-                        actions={actions}
-                        initialSamples={histories[widget.id]?.samples}
-                        initialSamplesAsOf={histories[widget.id]?.asOf}
-                        onReconnect={() => reseed(widget.id)}
-                      />
-                    </WidgetSubjectProvider>
-                  </WidgetFrameStyleProvider>;
-                }}
-              />
+              <BoardCommandAttemptsContext.Provider value={commandAttempts}>
+                <PlacedWidgets
+                  widgets={widgets}
+                  breakpoint={breakpoint}
+                  columns={columns}
+                  grid={layout.grid}
+                  lengths={lengths}
+                  render={(widget) => {
+                    const token = widgetSubjectLabel(widget);
+                    return <WidgetFrameStyleProvider frame={resolveFrame(canvasFrame, widgetFrame(widget))}>
+                      <WidgetSubjectProvider label={subjectNames.get(widget.id) ?? token} token={token}>
+                        <ConnectedWidget
+                          key={windowKey}
+                          widget={widget}
+                          hub={hub}
+                          registry={registry}
+                          actions={actions}
+                          initialSamples={histories[widget.id]?.samples}
+                          initialSamplesAsOf={histories[widget.id]?.asOf}
+                          onReconnect={() => reseed(widget.id)}
+                        />
+                      </WidgetSubjectProvider>
+                    </WidgetFrameStyleProvider>;
+                  }}
+                />
+              </BoardCommandAttemptsContext.Provider>
             </div>
           </div>
         </div>

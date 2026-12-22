@@ -89,6 +89,7 @@ func TestClaimsV20OldPolicyWriteStopsAnOpenActivation(t *testing.T) {
 				// The stop the guard installs is the subject here, not the
 				// placement fence; the binary under test still records intervals.
 				require.NoError(t, schema.NewControlPlacementIntervals().Migrate(db))
+				require.NoError(t, schema.NewControlDeliveryRecovery().Migrate(db))
 				ctx := t.Context()
 				_, err := s.EnsurePlacement(ctx, partition.DefaultP)
 				require.NoError(t, err)

@@ -28,7 +28,8 @@ type EventSearchCriteria struct {
 	AnchorType  *string
 	AnchorToken *string
 
-	// After is a validated keyset continuation for the base Events read only.
+	// After is a keyset boundary for Events and StateChangeEvents. In the
+	// state-change read, an empty string starts at the newest row.
 	After *string
 }
 
@@ -61,6 +62,7 @@ type AlertEventSearchResults struct {
 type StateChangeEventSearchResults struct {
 	Results    []StateChangeEvent
 	Pagination rdb.SearchResultsPagination
+	EndCursor  *string
 }
 
 // IsAnchorType reports whether t is a recognized entity (anchor) type. The read
