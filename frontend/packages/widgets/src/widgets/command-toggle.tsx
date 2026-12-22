@@ -65,6 +65,7 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
     [commandName, parameterSchema, parameter],
   );
   const sender = useCommandSender(
+    widget,
     actions,
     data.deviceToken,
     commandName,
@@ -73,6 +74,7 @@ export function CommandToggle({ widget, data, actions }: WidgetProps<CommandStre
   const review = useCommandReview({
     enabled: optBoolean(widget.options, 'confirmBeforeSend'),
     widget, deviceToken: data.deviceToken, commandName, commandLabel, actions,
+    actionScope: sender.scope,
     canSend: binding.ok && sender.canSend && !sender.pending,
     parameters: binding.ok ? binding.sent : [],
     dispatch: ({ payload, value }: { payload: string; value: boolean }) => sender.send(payload, value),

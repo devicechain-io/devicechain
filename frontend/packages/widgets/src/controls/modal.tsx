@@ -44,25 +44,30 @@ function restoreFocus(target: HTMLElement) {
   queueMicrotask(() => {
     if (!target.isConnected) return;
     const doc = target.ownerDocument;
-    const view = doc.defaultView;
     const root = target.getRootNode() as Document | ShadowRoot;
-    if (usable() && root.activeElement === target) return;
-    const observer = new MutationObserver(() => {
-      if (!target.isConnected) return finish();
-      if (!usable()) return;
-      finish();
-      const active = root.activeElement;
-      if (!active || active === doc.body) target.focus({ preventScroll: true });
-    });
+    const focusIsFree = () => root.activeElement === target || !doc.activeElement || doc.activeElement === doc.body;
+    if (!focusIsFree() || (usable() && root.activeElement === target)) return;
     const finish = () => {
       observer.disconnect();
       doc.removeEventListener('focusin', finish, true);
-      view?.clearTimeout(timer);
     };
-    const timer = view?.setTimeout(finish, 10_000) ?? 0;
+    const check = () => {
+      if (!target.isConnected || !focusIsFree()) return finish();
+      if (usable()) {
+        finish();
+        target.focus({ preventScroll: true });
+        return;
+      }
+      // Watch the opener's ancestry as well as its own disabled attribute. A child
+      // list change can detach it or move it under a different fieldset or root.
+      observer.disconnect();
+      for (let node: Node | null = target; node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : null)) {
+        observer.observe(node, { childList: true, attributes: true, attributeFilter: ['disabled', 'style', 'hidden', 'class'] });
+      }
+    };
+    const observer = new MutationObserver(check);
     doc.addEventListener('focusin', finish, true);
-    observer.observe(target, { attributes: true, attributeFilter: ['disabled', 'style', 'hidden'] });
-    if (usable()) { finish(); if (!root.activeElement || root.activeElement === doc.body) target.focus({ preventScroll: true }); }
+    check();
   });
 }
 
@@ -125,7 +130,7 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
       doc.removeEventListener('fullscreenchange', place);
       host.remove();
       openModals.splice(openModals.indexOf(panel), 1);
-      if (returnTo) restoreFocus(returnTo);
+      if (returnTo && returnTo !== doc.body) restoreFocus(returnTo);
     };
   }, [anchor, host, popups]);
 

@@ -9,14 +9,12 @@ import { keySlider, moveSlider, releaseSlider } from '../tools/test-slider';
 import type { CommandDispatch, CommandRow, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import type { CommandStreamState } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { clearUnansweredCommands } from './command-attempt';
 import { CommandSlider } from './widgets/command-slider';
 import { CommandToggle } from './widgets/command-toggle';
 
 afterEach(cleanup);
-beforeEach(clearUnansweredCommands);
 
 const widget = (type: 'command-slider' | 'command-toggle', options: Record<string, unknown>, deviceToken = 'therm-1'): WidgetInstance => ({
   id: 'w',
@@ -577,6 +575,27 @@ describe('command-slider, stepper mode', () => {
     fireEvent.keyDown(spin(), { key: 'Enter' });
     expect(send).toHaveBeenCalledTimes(1);
     expect(JSON.parse(send.mock.calls[0][2]!).target).toBe(22);
+  });
+
+  it('sends a staged value once when Enter is followed immediately by clicking Send', async () => {
+    const send = makeSend();
+    send.mockRejectedValueOnce(new Error('reply lost'));
+    render(<CommandSlider widget={stepper()} data={state()} actions={actionsWith(send)} />);
+    press('up');
+    await act(async () => {
+      fireEvent.keyDown(spin(), { key: 'Enter' });
+      press('send');
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][2]!).target).toBe(16);
+
+    expect(screen.getByRole('alert').textContent).toMatch(/couldn.t send/i);
+    await act(async () => { press('send'); });
+    expect(send).toHaveBeenCalledTimes(1);
+    press('up');
+    await act(async () => { press('send'); });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][2]!).target).toBe(16);
   });
 
   it('is inert without the command permission', () => {

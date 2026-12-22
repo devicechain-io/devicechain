@@ -73,7 +73,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
   }, [schemaKey]);
 
   const deviceToken = data.deviceToken;
-  const sender = useCommandDispatch<undefined>(actions, deviceToken, commandName, schemaKey, strings.sendFailed);
+  const sender = useCommandDispatch<undefined>(widget, actions, deviceToken, commandName, schemaKey, strings.sendFailed);
   const { canWrite, hasSeam, pending, error: sendError } = sender;
   const sentToken = sender.accepted?.token ?? null;
   // A viewer the host KNOWS lacks command:write (a host supplied the seam and said no) is not
@@ -95,7 +95,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
 
   const review = useCommandReview<{ payload: string | undefined }>({
     enabled: optBoolean(widget.options, 'confirmBeforeSend'),
-    widget, deviceToken, commandName, commandLabel, actions, canSend, parameters: params,
+    widget, deviceToken, commandName, commandLabel, actions, actionScope: sender.scope, canSend, parameters: params,
     dispatch: ({ payload }) => sender.send(payload, undefined),
   });
   const send = () => {

@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,10 @@ import { Popup } from './popup';
 import { Select } from './select';
 import { TooltipScope } from './tooltip';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it('keeps focus on the modal panel when no child is tabbable', () => {
   const dismiss = vi.fn();
@@ -286,7 +289,11 @@ it('walks Tab through the dialog and its popup, in order and around', () => {
   tab(true); expect(document.activeElement).toBe(save);
 });
 
-it('returns focus to the opener once it is enabled again, if it was disabled when the modal closed', async () => {
+it.each([
+  { delay: 0, movedFocus: false },
+  { delay: 11_000, movedFocus: false },
+  { delay: 11_000, movedFocus: true },
+])('restores the opener after $delay ms only if focus stayed put (moved: $movedFocus)', async ({ delay, movedFocus }) => {
   function Board() {
     const [open, setOpen] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -298,14 +305,18 @@ it('returns focus to the opener once it is enabled again, if it was disabled whe
       </Modal>}
     </>;
   }
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   render(<Board />);
   const send = screen.getByRole('button', { name: 'Send' });
   send.focus();
   fireEvent.click(send);
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
   expect(send.matches(':disabled')).toBe(true);
-  await act(async () => {});
   send.blur(); // a browser drops focus from a control that has become disabled
-  fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
-  await waitFor(() => expect(document.activeElement).toBe(send));
+  await act(async () => {});
+  act(() => vi.advanceTimersByTime(delay));
+  const finish = screen.getByRole('button', { name: 'Finish' });
+  if (movedFocus) finish.focus();
+  await act(async () => { fireEvent.click(finish); });
+  expect(document.activeElement).toBe(movedFocus ? finish : send);
 });

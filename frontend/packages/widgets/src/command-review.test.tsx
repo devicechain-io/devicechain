@@ -5,16 +5,14 @@ import { keySlider, moveSlider, releaseSlider } from '../tools/test-slider';
 import type { MeasurementSample, WidgetActions, WidgetDataSource, WidgetInstance } from '@devicechain/dashboards';
 import type { CommandStreamState } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { clearUnansweredCommands } from './command-attempt';
 import { ConnectedWidget } from './connected-widget';
 import { CommandButton } from './widgets/command-button';
 import { CommandSlider } from './widgets/command-slider';
 import { CommandToggle } from './widgets/command-toggle';
 
 afterEach(cleanup);
-beforeEach(clearUnansweredCommands);
 
 // No native-dialog stand-in here on purpose: jsdom lacks showModal(), like some embedded
 // browsers, and the review must open, trap focus and dismiss without it.
@@ -225,9 +223,8 @@ describe.each(cases)('command $mode review', (entry) => {
   }
 
   if (entry.mode !== 'button') {
-    it('keeps the first token after rebinding away and back, and across a remount', async () => {
+    it('keeps the first token after rebinding away and back', async () => {
       const { control, initiate, sendCommand, value } = setup(entry, true);
-      sendCommand.mockRejectedValueOnce(new Error('answer lost'));
       sendCommand.mockRejectedValueOnce(new Error('answer lost'));
       sendCommand.mockResolvedValue({ status: 'sent', token: 'accepted' });
       const view = render(control());
@@ -239,16 +236,11 @@ describe.each(cases)('command $mode review', (entry) => {
       view.rerender(control('device-1'));
       initiate();
       await act(async () => { fireEvent.click(confirm()); });
-      // A remount (the renderer rebuilds a widget when the board's window changes) loses its state.
-      view.unmount();
-      render(control());
-      initiate();
-      await act(async () => { fireEvent.click(confirm()); });
 
       const submission = ['device-1', 'setTarget', JSON.stringify({ target: value })];
-      expect(sendCommand).toHaveBeenCalledTimes(3);
+      expect(sendCommand).toHaveBeenCalledTimes(2);
       const tokens = sendCommand.mock.calls.map((call) => call[3]?.token);
-      expect(sendCommand.mock.calls.map((call) => call.slice(0, 3))).toEqual([submission, submission, submission]);
+      expect(sendCommand.mock.calls.map((call) => call.slice(0, 3))).toEqual([submission, submission]);
       expect(new Set(tokens).size).toBe(1);
     });
   }
@@ -284,6 +276,46 @@ describe.each(cases)('command $mode review', (entry) => {
     fireEvent.click(confirm());
     expect(sendCommand).toHaveBeenCalledOnce();
   });
+
+  it('dismisses a pending confirmation when its send seam is replaced', () => {
+    const { actions, control, initiate, sendCommand } = setup(entry, true);
+    const view = render(control());
+    initiate();
+    const previousConfirm = confirm();
+    const replacement = vi.fn<NonNullable<WidgetActions['sendCommand']>>(
+      async () => ({ status: 'sent', token: 'replacement' }),
+    );
+    view.rerender(control('device-1', 'device-1', {}, { ...actions, sendCommand: replacement }));
+    if (previousConfirm.isConnected) fireEvent.click(previousConfirm);
+    expect(replacement).not.toHaveBeenCalled();
+    expect(sendCommand).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+it('drops a review when a shared send method gets a different host instance', () => {
+  const { actions, control, initiate } = setup(cases[0], true);
+  const first = vi.fn<NonNullable<WidgetActions['sendCommand']>>().mockResolvedValue({ status: 'sent', token: 'first' });
+  const second = vi.fn<NonNullable<WidgetActions['sendCommand']>>().mockResolvedValue({ status: 'sent', token: 'second' });
+  class Host implements WidgetActions {
+    can = actions.can;
+    acknowledgeAlarm = actions.acknowledgeAlarm;
+    clearAlarm = actions.clearAlarm;
+
+    constructor(private readonly send: NonNullable<WidgetActions['sendCommand']>) {}
+
+    sendCommand(...args: Parameters<NonNullable<WidgetActions['sendCommand']>>) {
+      return this.send(...args);
+    }
+  }
+  const view = render(control('device-1', 'device-1', {}, new Host(first)));
+  initiate();
+  const previousConfirm = confirm();
+  view.rerender(control('device-1', 'device-1', {}, new Host(second)));
+  if (previousConfirm.isConnected) fireEvent.click(previousConfirm);
+  expect(first).not.toHaveBeenCalled();
+  expect(second).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('drops a review when the command vocabulary snapshot changes', () => {

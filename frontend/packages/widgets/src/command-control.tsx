@@ -5,7 +5,7 @@
 // the permission gate, the refusal's reason), the "last sent" caption with its delivery status, and
 // the explained empty state. Neither control shows device state: the caption names what was SENT.
 
-import type { WidgetActions } from '@devicechain/dashboards';
+import type { WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import type { CSSProperties } from 'react';
 
 import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
@@ -54,20 +54,22 @@ export interface CommandSender {
   optimistic: Optimistic | null;
   // Returns whether a command was dispatched. At most one is in flight at a time.
   send: (payload: string, value: number | boolean) => boolean;
+  scope: object;
 }
 
 // useCommandSender owns one control's sending. `resetKey` identifies the configured command: when
 // it or the device changes, an in-flight send's result is dropped rather than landing under the
 // new subject.
 export function useCommandSender(
+  widget: WidgetInstance,
   actions: WidgetActions | undefined,
   deviceToken: string | null | undefined,
   commandName: string | undefined,
   resetKey: string,
 ): CommandSender {
   const strings = controlStrings();
-  const { canWrite, hasSeam, canSend, pending, error, accepted: optimistic, send } = useCommandDispatch<number | boolean>(
-    actions, deviceToken, commandName, resetKey, strings.sendFailed,
+  const { canWrite, hasSeam, canSend, pending, error, accepted: optimistic, send, scope } = useCommandDispatch<number | boolean>(
+    widget, actions, deviceToken, commandName, resetKey, strings.sendFailed,
   );
 
   // A view with no send seam at all (a read-only embed) is told so, rather than blamed on the
@@ -79,7 +81,7 @@ export function useCommandSender(
       : !deviceToken
         ? strings.noDevice
         : undefined;
-  return { strings, readOnlyReason, canSend, pending, error, optimistic, send };
+  return { strings, readOnlyReason, canSend, pending, error, optimistic, send, scope };
 }
 
 const note: CSSProperties = {

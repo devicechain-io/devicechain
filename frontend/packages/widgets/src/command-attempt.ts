@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { CommandDispatch, WidgetActions } from '@devicechain/dashboards';
-import { useLayoutEffect, useRef, useState } from 'react';
+import type { CommandDispatch, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 // The idempotency token of one command submission, held until the platform answers it.
 //
@@ -21,43 +21,82 @@ export function mintCommandToken(): string {
   return `cmd-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
 
-// Unanswered submissions outlive the widget that made them: a dashboard remount (a changed time
-// window, a re-resolved layout) or a rebind away and back must not lose the token, or the retry
-// would be a second command. The store is bounded in size and age and an answer clears its entry.
+// Keep an unanswered submission in its widget's store for up to 15 minutes from the
+// first call. Bound each store even if many different commands go unanswered.
 const MAX_UNANSWERED = 200;
 const MAX_UNANSWERED_AGE_MS = 15 * 60 * 1000;
-const unanswered = new Map<string, { token: string; at: number }>();
-
-// Forget every held submission (tests, and a sign-out).
-export function clearUnansweredCommands(): void {
-  unanswered.clear();
-}
 
 export class CommandAttempt {
+  private readonly unanswered = new Map<string, { token: string; at: number }>();
+
   constructor(private readonly mint: () => string = mintCommandToken, private readonly now: () => number = Date.now) {}
 
-  // The token for a submission of `payload` to `deviceToken`'s `commandName`: the held one when
-  // this is the same submission as an unanswered one, otherwise a new one, which is then held.
-  token(deviceToken: string, commandName: string, payload: string | undefined): string {
+  begin(deviceToken: string, commandName: string, payload: string | undefined) {
     const key = JSON.stringify([deviceToken, commandName, payload ?? null]);
     const now = this.now();
-    for (const [k, v] of unanswered) {
-      if (now - v.at > MAX_UNANSWERED_AGE_MS) unanswered.delete(k);
+    for (const [k, v] of this.unanswered) {
+      if (now - v.at >= MAX_UNANSWERED_AGE_MS) this.unanswered.delete(k);
     }
-    const held = unanswered.get(key);
-    if (held) return held.token;
-    const token = this.mint();
-    unanswered.set(key, { token, at: now });
-    while (unanswered.size > MAX_UNANSWERED) unanswered.delete(unanswered.keys().next().value as string);
-    return token;
+    const held = this.unanswered.get(key);
+    const call = { token: held?.token ?? this.mint(), at: held?.at ?? now };
+    this.unanswered.set(key, call);
+    while (this.unanswered.size > MAX_UNANSWERED) {
+      this.unanswered.delete(this.unanswered.keys().next().value!);
+    }
+
+    return {
+      token: call.token,
+      answered: () => {
+        // Only the most recent call for this submission can end it. An older reply
+        // can arrive while the remounted widget is still waiting for its own answer.
+        if (this.unanswered.get(key) === call) this.unanswered.delete(key);
+      },
+    };
+  }
+}
+
+type CommandWidget = Pick<WidgetInstance, 'id' | 'type'>;
+
+// The layout owns this above window and placement remounts. Widget IDs are local to
+// the layout, and a widget's removal or replacement retires its store.
+export class BoardCommandAttempts {
+  private readonly widgets = new Map<string, { type: CommandWidget['type']; attempt: CommandAttempt }>();
+
+  forWidget(id: string, type: CommandWidget['type']): CommandAttempt {
+    const existing = this.widgets.get(id);
+    if (existing?.type === type) return existing.attempt;
+    const attempt = new CommandAttempt();
+    this.widgets.set(id, { type, attempt });
+    return attempt;
   }
 
-  // The platform answered the submission that carried `token`: the next send is a new one.
-  answered(token: string): void {
-    for (const [k, v] of unanswered) {
-      if (v.token === token) unanswered.delete(k);
+  retain(widgets: readonly CommandWidget[]): void {
+    const current = new Map(widgets.map(({ id, type }) => [id, type]));
+    for (const [id, { type }] of this.widgets) {
+      if (current.get(id) !== type) this.widgets.delete(id);
     }
   }
+}
+
+export const BoardCommandAttemptsContext = createContext<BoardCommandAttempts | null>(null);
+// The connected widget decorates actions to enforce declared capabilities and report
+// failures. Use the original actions to identify the owner of the send.
+export const CommandHostActionsContext = createContext<WidgetActions | undefined>(undefined);
+
+const actionFields: ReadonlySet<PropertyKey> = new Set<keyof WidgetActions>([
+  'sendCommand', 'can', 'acknowledgeAlarm', 'clearAlarm',
+]);
+
+export function useCommandActionIdentity(actions: WidgetActions | undefined) {
+  const send = actions?.sendCommand;
+  const can = actions?.can;
+  // A plain set of callbacks can be copied on render. A class or a receiver with
+  // extra state may route the same method to a different host, so include its identity.
+  const receiver = actions && (
+    Object.getPrototypeOf(actions) !== Object.prototype ||
+    Reflect.ownKeys(actions).some((key) => !actionFields.has(key))
+  ) ? actions : undefined;
+  return useMemo(() => ({ send, can, receiver }), [send, can, receiver]);
 }
 
 // A click that is the second or later of one multi-click (event.detail > 1) is the same intent as
@@ -72,6 +111,7 @@ export function firstActivation(activate: () => void) {
 // All command widgets acquire the same synchronous guard before invoking the host's send seam.
 // A binding change releases the guard for the new subject and invalidates the old result.
 export function useCommandDispatch<T>(
+  { id, type }: CommandWidget,
   actions: WidgetActions | undefined,
   deviceToken: string | null | undefined,
   commandName: string | undefined,
@@ -83,7 +123,13 @@ export function useCommandDispatch<T>(
   const canSend = canWrite && hasSeam && !!deviceToken && !!commandName;
   const inFlight = useRef(false);
   const generation = useRef(0);
-  const [attempt] = useState(() => new CommandAttempt());
+  const board = useContext(BoardCommandAttemptsContext);
+  const host = useContext(CommandHostActionsContext);
+  const seam = useCommandActionIdentity(host ?? actions);
+  const scope = useMemo(
+    () => ({ board, seam, id, type, hasSeam, local: new CommandAttempt() }),
+    [board, seam, id, type, hasSeam],
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<{ token: string; value: T } | null>(null);
@@ -94,7 +140,7 @@ export function useCommandDispatch<T>(
     setError(null);
     setAccepted(null);
     return () => { generation.current += 1; };
-  }, [resetKey, deviceToken, attempt]);
+  }, [resetKey, deviceToken, scope]);
 
   const send = (payload: string | undefined, value: T): boolean => {
     if (!canSend || inFlight.current || !actions?.sendCommand || !deviceToken || !commandName) return false;
@@ -111,10 +157,11 @@ export function useCommandDispatch<T>(
     const failed = () => {
       if (gen === generation.current) setError(sendFailed);
     };
-    const token = attempt.token(deviceToken, commandName, payload);
+    const attempt = scope.board?.forWidget(scope.id, scope.type) ?? scope.local;
+    const call = attempt.begin(deviceToken, commandName, payload);
     let promise: Promise<CommandDispatch>;
     try {
-      promise = actions.sendCommand(deviceToken, commandName, payload, { token });
+      promise = actions.sendCommand(deviceToken, commandName, payload, { token: call.token });
     } catch {
       failed();
       settle();
@@ -122,7 +169,7 @@ export function useCommandDispatch<T>(
     }
     promise.then((dispatch) => {
       // A definite answer ends this submission. An error leaves the token available for retry.
-      attempt.answered(token);
+      call.answered();
       if (gen !== generation.current) return;
       if (dispatch.status === 'rejected') setError(dispatch.reason);
       else setAccepted({ token: dispatch.token, value });
@@ -130,5 +177,5 @@ export function useCommandDispatch<T>(
     return true;
   };
 
-  return { canWrite, hasSeam, canSend, pending, error, accepted, send, clearError: () => setError(null) };
+  return { canWrite, hasSeam, canSend, pending, error, accepted, send, scope, clearError: () => setError(null) };
 }
