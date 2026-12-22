@@ -186,10 +186,7 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	// After an upgrade the release carries that upgrade's scope and keeps
 	// the observer image it pinned.
 	if last := s.lastUpgrade(); last != nil {
-		r.upgradeRequest = last.Request
-		if last.Observer != r.img.operator {
-			r.img.observer = last.Observer
-		}
+		r.inheritUpgrade(last)
 	}
 	x.fresh = s.Operation.Request != o.Request
 	if len(o.Origins) != 0 && (!x.fresh || o.Abort) {

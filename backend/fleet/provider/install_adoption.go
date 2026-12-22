@@ -19,6 +19,9 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// ProblemAdoptionKey indicates that the supplied key does not match the project.
+const ProblemAdoptionKey = "project adoption key mismatch"
+
 // ActivateAdoption requires an exclusive offline rollout. The caller must
 // prevent deployments during the operation. offline must check the live
 // workload inventory, including draining pods, and fail closed on errors.
@@ -63,8 +66,9 @@ func (r *DatabaseReport) checkPolicies(ctx context.Context, q rowQuerier) []stri
    WHERE c.relnamespace='fleet'::regnamespace AND c.relname=$1 AND c.relkind='r'
    GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate, &owned)
 		r.check(err == nil && owned, table+" wrong owner")
-		r.check(err == nil && shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
+		r.isolation(err, shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(adoptionPredicate), " "), table+" missing or unexpected policy")
 		if !enabled {
+			r.IsolationBroken = r.IsolationBroken || err == nil
 			disabled = append(disabled, table)
 		}
 	}
@@ -103,11 +107,18 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 	case 2:
 		r.State = "disabled"
 	}
+	if !r.privateAdoptionParameters(ctx, tx) {
+		return
+	}
 	raw, e := hex.DecodeString(a.key)
 	hash := sha256.Sum256([]byte(a.key))
 	var bound bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM fleet.provider_adoption_keys WHERE project_id=$1 AND key_hash=$2)`, a.project, hash[:]).Scan(&bound)
-	r.check(err == nil && bound && a.project != "" && e == nil && len(raw) == 32, "project adoption key mismatch")
+	if err != nil {
+		r.check(false, "project adoption key lookup failed")
+	} else {
+		r.check(bound && a.project != "" && e == nil && len(raw) == 32, ProblemAdoptionKey)
+	}
 	if !a.activate {
 		r.check(len(disabled) == 0, "adoption RLS inactive")
 	} else {
@@ -296,25 +307,14 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
 		r.check(false, "runtime proof unavailable")
 		return
 	}
-	if err := suppressAdoptionDebugLogging(func(q string) error {
-		_, err := tx.Exec(ctx, q)
-		return err
-	}); err != nil {
-		r.check(false, ProblemParameterLogging)
+	if !r.privateAdoptionParameters(ctx, tx) {
 		return
 	}
 	var active, empty bool
 	err = tx.QueryRow(ctx, `SELECT row_security_active('fleet.provider_adoption_plans') AND row_security_active('fleet.provider_adoptions'),
  coalesce(current_setting('devicechain.adoption_key',true),'')='' AND NOT EXISTS(SELECT FROM fleet.provider_adoption_plans)`).Scan(&active, &empty)
-	r.check(err == nil && active, "runtime row security inactive")
-	r.check(err == nil && empty, "unscoped adoption read failed")
-	// Check the exact runtime transaction before sending any key bytes.
-	var setting string
-	if tx.QueryRow(ctx, `SELECT `+unsafeParameterLoggingSetting).Scan(&setting) != nil || setting != "" {
-		r.UnsafeLoggingSetting = setting
-		r.check(false, ProblemParameterLogging)
-		return
-	}
+	r.isolation(err, active, "runtime row security inactive")
+	r.isolation(err, empty, "unscoped adoption read failed")
 	if _, err = tx.Exec(ctx, "SELECT set_config('devicechain.adoption_key',$1,true)", a.key); err != nil {
 		r.check(false, "cannot bind adoption scope")
 		return
@@ -324,5 +324,23 @@ func (a adoptionCheck) prove(ctx context.Context, owner, runtime *pgx.Conn, r *D
 	err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE project_id=$1), count(*) FILTER (WHERE project_id<>$1),
  count(*) FILTER (WHERE digest='dcctl:probe:a')=1 FROM fleet.provider_adoption_plans`, a.project).Scan(&visible, &foreign, &positive)
 	r.check(err == nil && visible == own && (!a.activate || positive), "own adoption plans not visible")
-	r.check(err == nil && foreign == 0, "foreign adoption plans visible")
+	r.isolation(err, foreign == 0, "foreign adoption plans visible")
+}
+
+// Check the transaction that will bind the owner verifier or the runtime key.
+func (r *DatabaseReport) privateAdoptionParameters(ctx context.Context, tx pgx.Tx) bool {
+	if err := suppressAdoptionDebugLogging(func(q string) error {
+		_, err := tx.Exec(ctx, q)
+		return err
+	}); err != nil {
+		r.check(false, ProblemParameterLogging)
+		return false
+	}
+	var setting string
+	if tx.QueryRow(ctx, `SELECT `+unsafeParameterLoggingSetting).Scan(&setting) != nil || setting != "" {
+		r.UnsafeLoggingSetting = setting
+		r.check(false, ProblemParameterLogging)
+		return false
+	}
+	return true
 }

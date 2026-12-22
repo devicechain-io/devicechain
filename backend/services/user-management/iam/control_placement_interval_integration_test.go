@@ -181,7 +181,8 @@ func TestClaimsV20IntervalClosesWhenThePurgeRemovesThePin(t *testing.T) {
 	require.NoError(t, db.Exec("ALTER TABLE iam_tenant_vpartition_overrides DISABLE TRIGGER guard_control_placement_override").Error)
 	require.NoError(t, legacyMove(db, "INSERT INTO iam_tenant_vpartition_overrides (tenant_token, vpartition, created_at, updated_at) VALUES (?, ?, now(), now())", row.TenantId, vp))
 	require.NoError(t, db.Exec("ALTER TABLE iam_tenant_vpartition_overrides ENABLE ALWAYS TRIGGER guard_control_placement_override").Error)
-	require.NoError(t, db.Exec("UPDATE iam_tenants SET purge_state = 'purging' WHERE token = ?", row.TenantId).Error)
+	require.NoError(t, db.Exec(`UPDATE iam_tenants SET purge_state = 'purging', purge_epoch = clock_timestamp()
+		WHERE token = ?`, row.TenantId).Error)
 	require.NoError(t, legacyMove(db, "DELETE FROM iam_tenant_vpartition_overrides WHERE tenant_token = ?", row.TenantId))
 	var interval controlPlacementInterval
 	require.NoError(t, db.Where("tenant_id = ?", row.TenantId).Take(&interval).Error)

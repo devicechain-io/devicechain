@@ -167,7 +167,7 @@ firma y del navegador. Se retira la ruta restante, se verifican las cargas y los
 datos de entrada y se publican ambas rutas. Comprueba el acceso al terminar.
 
 **Antes de actualizar o rotar**, configura `log_parameter_max_length = 0` y
-`log_parameter_max_length_on_error = 0` para el usuario de ejecución de Fleet
+`log_parameter_max_length_on_error = 0` para las cuentas de propietario y de ejecución de Fleet
 y para cualquier usuario de ejecución cuya contraseña vayas a rotar. Configura
 `debug_print_parse`, `debug_print_rewritten` y `debug_print_plan` en `off`.
 Configura `auto_explain.log_min_duration = -1` si el módulo está cargado.
@@ -215,10 +215,11 @@ Indica las CA actuales y, para el acceso externo, `--external-ca` y
   del servidor (un minuto por defecto) más un margen, para que no pueda completarse
   un inicio de sesión empezado con la contraseña anterior, y comprueba que no queda
   ninguna. El administrador conserva las claves de propietario.
-- Un cambio de contraseña fallido aún puede escribir el verificador SCRAM de la
-  contraseña en el registro de PostgreSQL, en una línea `CONTEXT` de la sentencia,
-  o en una extensión de auditoría como pgaudit. Excluye al usuario de ejecución de
-  la auditoría de sentencias durante la rotación y trata esas entradas como una credencial.
+- Si PostgreSQL rechaza un cambio de contraseña, dcctl evita que el error incluya
+  el verificador SCRAM. Las extensiones de auditoría y los proxies que registran SQL
+  aún pueden guardarlo. También puede quedar registrado si se termina la sesión
+  durante el `ALTER ROLE` anidado. Excluye al usuario de ejecución de esos registros
+  y trata todo verificador registrado como una credencial.
 - `adoption` usa el formato de `adoption-keys.json`, con un único proyecto y una
   clave nueva de 32 bytes aleatorios en hexadecimal. Conserva el archivo exacto.
 - Para estas tres opciones usa un archivo privado Unix (0400 o 0600) o sustituye

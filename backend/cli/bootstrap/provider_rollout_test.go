@@ -45,6 +45,12 @@ type rolloutFixture struct {
 	final, https bool
 	afterProbe   func()
 	afterOpen    func()
+	// checks replaces the simulated database verification.
+	checks func(context.Context, bool) error
+	// serving replaces the simulated Gateway requests of a published console.
+	serving func(context.Context) error
+	// ctx is the context of the next run. The default is the test's.
+	ctx context.Context
 }
 
 func testCondition(name string) map[string]any {
@@ -343,7 +349,7 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 	r.record = publicationRecord{}
 	r.policyCA = ""
 	r.timeout = timeout
-	r.verify = func(_ context.Context, final bool) error {
+	r.verify = func(ctx context.Context, final bool) error {
 		if f.bad == "adoption" {
 			return errors.New("adoption verification refused")
 		}
@@ -352,6 +358,11 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 		}
 		if final && f.bad == "awaiting" {
 			return ErrAwaitingEnrollment
+		}
+		if f.checks != nil {
+			if err := f.checks(ctx, final); err != nil {
+				return err
+			}
 		}
 		f.final = final
 		return nil
@@ -368,6 +379,11 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 			}
 			if f.bad == "https" {
 				return errors.New("Gateway HTTPS failed")
+			}
+			if f.serving != nil {
+				if err := f.serving(ctx); err != nil {
+					return err
+				}
 			}
 			f.https = true
 		}
@@ -406,15 +422,19 @@ func (f *rolloutFixture) runFor(timeout time.Duration) error {
 		}
 		return nil
 	}
-	if err := r.inspect(f.t.Context()); err != nil {
+	ctx := f.ctx
+	if ctx == nil {
+		ctx = f.t.Context()
+	}
+	if err := r.inspect(ctx); err != nil {
 		return err
 	}
 	if r.phase == providerObserverPhase {
-		if err := r.exposure(f.t.Context(), 0); err != nil {
+		if err := r.exposure(ctx, 0); err != nil {
 			return err
 		}
 	}
-	return r.run(f.t.Context())
+	return r.run(ctx)
 }
 
 func (f *rolloutFixture) judge(want string) {
@@ -710,7 +730,7 @@ func TestProviderBrokerClaimOwnership(t *testing.T) {
 	}
 }
 
-// Install and upgrade share this check. It names the setting to change and
+// The install path names the setting to change and
 // repeats nothing else the database reported.
 func TestProviderPreparedNamesUnsafeAdoptionLogging(t *testing.T) {
 	h := newInstallHarness(t)
@@ -730,4 +750,19 @@ func TestProviderPreparedNamesUnsafeAdoptionLogging(t *testing.T) {
 	err = r.prepared(t.Context(), false)
 	require.ErrorContains(t, err, "unsafe PostgreSQL setting log_parameter_max_length.")
 	require.NotContains(t, err.Error(), providerDryRunCanary)
+}
+
+func TestProviderAdoptionRefusalStates(t *testing.T) {
+	for _, state := range []string{"disabled", "partially enabled", "enabled, proof pending"} {
+		report := provider.DatabaseReport{State: state, Problems: []string{providerDryRunCanary}}
+		want := state
+		if state == "enabled, proof pending" {
+			report.Problems = append(report.Problems, provider.ProblemAdoptionKey)
+			want = "project adoption key mismatch"
+		}
+		err := adoptionRefusal(report, errCustody)
+		require.ErrorIs(t, err, errCustody)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), providerDryRunCanary)
+	}
 }
