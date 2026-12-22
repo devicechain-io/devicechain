@@ -68,7 +68,7 @@ type ControlCoverage struct {
 	Devices       map[uint]*ControlDeviceCoverage
 	dynamicGroups bool
 	groupScopes   []string
-	groupClaims   []ControlClaim
+	groupClaims   []*ControlClaim
 }
 
 // ControlDeviceCoverage is what covers one device.
@@ -76,11 +76,12 @@ type ControlDeviceCoverage struct {
 	MembershipVersion *int64
 	// Claims are the live claims whose SCOPE covers the device: placed on the device itself, or
 	// on a group version the device is a materialized member of. Their points are not matched
-	// yet; Admit matches them against an effect's key.
-	Claims []ControlClaim
+	// yet; Admit matches them against an effect's key. Rows are shared within
+	// the observation and must be treated as immutable.
+	Claims []*ControlClaim
 	// Unresolved are the live claims whose scope could not be resolved, so they may or may not
 	// cover the device.
-	Unresolved []ControlClaim
+	Unresolved []*ControlClaim
 }
 
 // ScopeState is UNRESOLVED when any live claim that might cover the device could not be
@@ -109,16 +110,24 @@ type ControlAdmission struct {
 // Admit judges one effect on one key against the coverage, on the observation's clock. A claim
 // whose stored points cannot be read is an error: the answer is unavailable, not "not covered".
 func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time.Time) (ControlAdmission, error) {
-	covering := make([]control.Claim, 0, len(d.Claims))
+	return d.admit(context.Background(), effect, key, at, make([]control.Claim, 0, len(d.Claims)), (*ControlClaim).Covers)
+}
+
+func (d *ControlDeviceCoverage) admit(ctx context.Context, effect control.Effect, key string, at time.Time,
+	scratch []control.Claim, coversKey func(*ControlClaim, string) (bool, error)) (ControlAdmission, error) {
+	covering := scratch[:0]
 	validUntil := at.Add(controlObservationReadTimeout)
-	for i := range d.Claims {
-		covers, err := d.Claims[i].Covers(key)
+	for _, claim := range d.Claims {
+		if err := ctx.Err(); err != nil {
+			return ControlAdmission{}, err
+		}
+		covers, err := coversKey(claim, key)
 		if err != nil {
 			return ControlAdmission{}, err
 		}
 		if covers {
-			covering = append(covering, d.Claims[i].Claim())
-			if until := d.Claims[i].LeaseUntil; until.After(at) && until.Before(validUntil) {
+			covering = append(covering, claim.Claim())
+			if until := claim.LeaseUntil; until.After(at) && until.Before(validUntil) {
 				validUntil = until
 			}
 		}
@@ -127,8 +136,11 @@ func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time
 	if out.Verdict.Outcome == control.OutcomeWouldRefuse {
 		return out, nil
 	}
-	for i := range d.Unresolved {
-		covers, err := d.Unresolved[i].Covers(key)
+	for _, claim := range d.Unresolved {
+		if err := ctx.Err(); err != nil {
+			return ControlAdmission{}, err
+		}
+		covers, err := coversKey(claim, key)
 		if err != nil || covers {
 			out.Undecided = true
 			break
@@ -322,9 +334,16 @@ func commandMembershipVersions(tx *gorm.DB, coverage *ControlCoverage, deviceIDs
 }
 
 func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *ControlClaimHead) (*ControlCoverage, error) {
+	ctx := tx.Statement.Context
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := &ControlCoverage{At: now, Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
+	devicesByRef := make(map[string]*ControlDeviceCoverage, len(deviceIDs))
 	for _, id := range deviceIDs {
-		out.Devices[id] = &ControlDeviceCoverage{}
+		device := &ControlDeviceCoverage{}
+		out.Devices[id] = device
+		devicesByRef[controlDeviceScopeRef(id)] = device
 	}
 	if head == nil {
 		return out, nil
@@ -338,8 +357,8 @@ func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *
 		return out, nil
 	}
 	refs := make([]string, 0, len(out.Devices))
-	for id := range out.Devices {
-		refs = append(refs, controlDeviceScopeRef(id))
+	for ref := range devicesByRef {
+		refs = append(refs, ref)
 	}
 	// Device claims by reference; every claim of any other scope kind, because whether one
 	// covers a device is decided below (or cannot be).
@@ -350,7 +369,11 @@ func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *
 		return nil, err
 	}
 	var tokens []string
-	for _, c := range claims {
+	for i := range claims {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c := &claims[i]
 		if c.ScopeKind != string(ControlScopeGroupVersion) {
 			continue
 		}
@@ -375,6 +398,9 @@ func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *
 			return nil, err
 		}
 		for _, r := range rows {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if member[r.EntityId] == nil {
 				member[r.EntityId] = map[string]bool{}
 			}
@@ -387,13 +413,14 @@ func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *
 		materialized = resolved
 	}
 	for i := range claims {
-		c := claims[i]
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c := &claims[i]
 		switch ControlScopeKind(c.ScopeKind) {
 		case ControlScopeDevice:
-			for id, d := range out.Devices {
-				if controlDeviceScopeRef(id) == c.ScopeRef {
-					d.Claims = append(d.Claims, c)
-				}
+			if d := devicesByRef[c.ScopeRef]; d != nil {
+				d.Claims = append(d.Claims, c)
 			}
 		case ControlScopeGroupVersion:
 			// 🔴 A group version with no member rows is NOT thereby unresolved: a

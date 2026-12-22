@@ -20,6 +20,7 @@ var ErrCredentialRevoked = errors.New("presented certificate belongs to a disabl
 // belongs to and the trust anchor its chain must reach. Nothing in it is authenticated yet: the
 // caller still owes the chain verification against Anchor, and the checks on Device.
 type X509Connect struct {
+	unitGeneration uint
 	// Device carries only its id, tenant, token and when it was disabled, and
 	// ConnectCredentialExpiresAt set to the credential's expiry.
 	Device *Device
@@ -77,10 +78,20 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 		return nil, ErrCredentialNotPresented
 	}
 	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(append([]string{"StateGeneration"}, connectDeviceFields...))
+	// The pin and the journal generation share a snapshot. Preserve the
+	// narrow device join used by the connect path.
+	db := api.RDB.DB(ctx)
+	journal, err := journalTable(db, &DeviceReplacement{})
+	if err != nil {
+		return nil, err
+	}
+	generation := "COALESCE((SELECT MAX(swap.id) FROM " + (&gorm.Statement{DB: db}).Quote(journal) +
+		" AS swap WHERE swap.device_id=device_credentials.device_id AND swap.tenant_id=device_credentials.tenant_id),0) AS unit_generation"
+	var unitGeneration uint
 	found, result := api.credentialsWithDevice(ctx, func(db *gorm.DB) *gorm.DB {
 		return db.Where("device_credentials.credential_type = ? AND device_credentials.credential_id = ?",
 			string(CredentialX509Certificate), fingerprint)
-	}, x509ConnectColumns, device)
+	}, append(x509ConnectColumns, generation), &unitGeneration, device)
 	markMetadataUnread(found)
 	cred, err := oneLiveCredential(result, found, string(CredentialX509Certificate), fingerprint)
 	if err != nil {
@@ -115,7 +126,7 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if err != nil {
 		return nil, err
 	}
-	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
+	out := &X509Connect{unitGeneration: unitGeneration, Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
 		RenewalPending: cred.CertificateRenewalPending, RenewalIssued: cred.CertificateRenewalPending}
 	if !out.RenewalIssued && cred.Token == "pc-renew-"+fingerprint {
 		var issued int64

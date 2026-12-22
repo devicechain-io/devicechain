@@ -302,7 +302,7 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 	} else {
 		tables := []any{&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
 			&model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
-			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{},
 			&model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.DeviceCertificateRenewal{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceTrustAnchor{}, &model.DeviceRevocationIssuer{},
 			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateReset{}}
 		api = model.NewApi(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, tables...)})

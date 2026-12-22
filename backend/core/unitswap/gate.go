@@ -10,8 +10,10 @@ package unitswap
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -100,6 +102,50 @@ func Admit(tx *gorm.DB, device, expected uint) error {
 		return ErrBlocked
 	}
 	return nil
+}
+
+// ResolvedUnit must come from the owner's authoritative device resolution,
+// never from request fields. Anchors belong to this same device and tenant.
+type ResolvedUnit struct {
+	Tenant               string
+	DeviceID, Generation uint
+	Anchors              []string
+}
+
+// AdmitResolved is for an already authorized writer. Recheck the binding
+// before removing the customer scope from just the two internal gate
+// statements. WithContext retains the transaction, tenant and shard fence.
+// The caller keeps tx (and its audit identity) for all work rows.
+func AdmitResolved(tx *gorm.DB, unit ResolvedUnit) error {
+	ctx := tx.Statement.Context
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || unit.Tenant != tenant || core.IsSystemContext(ctx) ||
+		deviceidentity.ValidateID(uint64(unit.DeviceID)) != nil ||
+		(unit.Generation != 0 && deviceidentity.ValidateID(uint64(unit.Generation)) != nil) {
+		return ErrBlocked
+	}
+	claims, authenticated := auth.ClaimsFromContext(ctx)
+	if authenticated && claims.Tenant != tenant {
+		return ErrBlocked
+	}
+	if scope, scoped := auth.ScopeFromContext(ctx); scoped {
+		owned := false
+		for _, anchor := range scope.Anchors() {
+			if slices.Contains(unit.Anchors, anchor) {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			return ErrBlocked
+		}
+		// Keep the actor and grant identifiers for the gate audit. Never
+		// mutate the caller's claims or return the derived handle.
+		gateClaims := *claims
+		gateClaims.ScopeAnchors = nil
+		tx = tx.WithContext(auth.WithClaims(ctx, &gateClaims))
+	}
+	return Admit(tx, unit.DeviceID, unit.Generation)
 }
 
 // Owner runs against the local area's store. CloseWork is the area's

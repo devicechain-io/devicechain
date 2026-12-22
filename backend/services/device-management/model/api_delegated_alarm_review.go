@@ -107,7 +107,7 @@ func (api *Api) reviewDelegatedAlarmACK(ctx context.Context, customer, token, di
 		return nil, actiongate.ErrNotPending
 	}
 
-	err = ledger.Transaction(func(tx *gorm.DB) error {
+	err = unitTransaction(ledger, func(tx *gorm.DB) error {
 		if err := actiongate.SetExecutionTimeouts(tx, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
@@ -206,9 +206,8 @@ func lockDelegatedAlarmOwnership(tx *gorm.DB, customer string, targets []delegat
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	var devices []Device
-	if err := rdb.FindByKeys(tx.Select("id").Order("id").Clauses(clause.Locking{Strength: "SHARE"}),
-		&devices, "id", ids); err != nil {
+	devices, err := lockOwners(tx, ids, clause.Locking{Strength: "SHARE"})
+	if err != nil {
 		return err
 	}
 	if len(devices) != len(ids) {

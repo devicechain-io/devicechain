@@ -61,7 +61,7 @@ type ccFixture struct {
 // credentialCacheTables is everything the writes under test touch: the credential and its
 // device, and every table DeleteDevice's cascade and ReplaceDevice's journal write.
 func credentialCacheTables() []any {
-	return append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &DeviceAlias{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
+	return append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &DeviceClaim{}, &DeviceCertificateReset{}, &DeviceAlias{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
 		&EntityRelationship{}, &EntityAttribute{}, &AttributeGeneration{}, &Alarm{}, &EntityGroupMembership{}, &PendingEntityDeletion{}, &PendingAlarmEvent{})
 }
 

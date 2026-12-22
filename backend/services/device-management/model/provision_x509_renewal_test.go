@@ -724,7 +724,7 @@ func TestCompleteX509RenewalYieldsOnDeviceLockContention(t *testing.T) {
 		if tx.Statement.Schema == nil || tx.Statement.Schema.Table != "devices" {
 			return
 		}
-		require.Equal(t, clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}, tx.Statement.Clauses["FOR"].Expression)
+		require.Equal(t, clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}, tx.Statement.Clauses["FOR"].Expression)
 		tx.AddError(&pgconn.PgError{Code: "55P03"})
 	}))
 	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission), ErrX509RenewalBusy)
