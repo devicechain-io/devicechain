@@ -33,6 +33,7 @@ every ID already on `main`.
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
 | 20270413000051 | command-delivery | durable route exclusion records |
 | 20270413000100 | device-management | durable route exclusion records |
+| 20270415000001 | command-delivery | external grant history |
 | 20270415000001 | update-management | issuer boot registry, fences, idle receipts and work tickets (supersedes the 2D reservation above) |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
@@ -522,6 +523,29 @@ does not touch the broker's own claims (sweep, nudge, publish retry, batch
 members), HTTP pull and reclaim, MQTT 5 writes from a queue, or reserved
 handoff. HTTP_PULL and MQTT5 keep their own exclusion requirements below,
 and nothing in this record satisfies them.
+
+**External grant history.** Command-delivery owns the LORAWAN, LWM2M and
+SPARKPLUG exclusions. Device-management still describes configured openers
+for the administrator. Those counts cannot clear a route. All three require
+both command closures above, qualified senders and CLEAN history in the
+same readiness snapshot. The writer census still checks every replica.
+The broker's per-boot drain is independent.
+
+With enforcement compiled off there is no history read or write. With the
+fence enabled, a winning mark by token, confirmation or direct pull
+(including reclaim) records EXPOSED and advances the generation in the
+claim transaction. A terminal response, cancellation or expiry cannot
+recall the grant. If the local capture is unknown, any CLEAN evidence for
+that token in the store becomes UNKNOWN. Missing history is also UNKNOWN.
+
+`control_external_route_history` uses tenant token, placement group and
+epoch, and the completed local erasure epoch from the dispatch capture.
+A later signed activation must bind that floor to the user-management
+tenant row ID. Before anything may initialize CLEAN, user-management must
+guarantee monotonic purge epochs for each token. Only tenant creation with
+proof of qualified writers since the first generation may call
+`initializeCleanHistory`. No production caller exists. A migration or a
+move to a new placement cannot infer CLEAN from current commands.
 
 | Route | Delivery boundary |
 | --- | --- |
