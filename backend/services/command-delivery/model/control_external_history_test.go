@@ -19,7 +19,7 @@ func historyFixture(t *testing.T, fence bool) (*Api, context.Context, *gorm.DB, 
 	api := newTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&CommandRouteExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
+	require.NoError(t, db.AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
 	if fence {
 		require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	}
@@ -253,8 +253,7 @@ BEGIN SELECT RAISE(ABORT, 'planted history failure'); END`).Error)
 	require.Equal(t, CommandSent.String(), first.Status)
 	require.True(t, first.DispatchNonce.Valid)
 	checkExposure(t, db, 1)
-	// Without a backlog scan the wire discards a partial answer. The first
-	// attempt stays committed and exposed, and is offered again after the ack wait.
-	require.Error(t, err)
-	require.Empty(t, pulled)
+	require.NoError(t, err)
+	require.Len(t, pulled, 1)
+	require.Equal(t, first.DispatchNonce, pulled[0].Command.DispatchNonce)
 }

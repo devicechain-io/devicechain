@@ -152,6 +152,7 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	updates := map[string]any{"status": CommandSent.String(), "dispatch_nonce": sql.NullString{String: nonce, Valid: true}, "sent_time": sql.NullTime{Time: now, Valid: true}}
 	switch req.Site {
 	case h.SiteHTTPPull:
+		capture.reservedPull = true
 		filter, args := pullableWhere(now)
 		q = q.Where(filter, args...).Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts)
 		updates["delivery_attempts"] = gorm.Expr("COALESCE(delivery_attempts, 0) + 1")

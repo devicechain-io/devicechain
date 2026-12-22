@@ -323,6 +323,7 @@ type Api struct {
 	ControlJournal         *controljournal.Journal
 	interlocks             controljournal.InterlockSource
 	dispatchFloor          *dispatchFloor
+	afterPullSelection     func() // isolated race fixture
 	commandBoundary        func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action
 	// Only the isolated protocol fixtures exercise sites outside MQTT.
 	qualifyAdapterSites    bool

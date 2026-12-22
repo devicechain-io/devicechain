@@ -199,5 +199,12 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: subject})
 		}
 	}
+	if routeExclusionEnabled {
+		evidence, err := httpPullEvidence(tx, key)
+		if err != nil {
+			return err
+		}
+		out.Routes = append(out.Routes, evidence)
+	}
 	return adapterRouteEvidence(tx, out, key, excluded)
 }
