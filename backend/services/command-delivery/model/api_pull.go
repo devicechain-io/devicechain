@@ -320,6 +320,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	heldSQL, heldArgs := dispatchableNowWhere(now)
 	ctx, capture := api.beginDispatchCapture(ctx, now)
 	capture.resyncHold = true
+	capture.directPull = true
 	var claimed Command
 	claimed.ID = c.ID
 	claim := api.RDB.DB(ctx).Model(&claimed).

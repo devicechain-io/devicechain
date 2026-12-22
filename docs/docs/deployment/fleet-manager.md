@@ -154,7 +154,9 @@ error code on the sign-in page to check the client ID and redirect URI.
 
 ## Uninstall and reattach a provider {#provider-uninstall}
 
-Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim.
+After an upgrade, use only the new dcctl for the provider console.
+
+Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
@@ -167,7 +169,17 @@ dcctl withdraws both routes, checks Gateway closure, removes the provider worklo
 
 To reconnect the same realm, reuse the plan and files with a new request. Omit the enrollment password, also with `--dry-run`. Each request is used once: dcctl refuses any request that has already run, including an earlier uninstall or reattachment. dcctl authenticates the retained state and stages privately before checking the endpoints and publishing. Each reattachment uses a new browser key and a fresh session directory on the retained broker volume. Check available space first. Users sign in again.
 
-In this release, uninstall starts only from an installation that has not been upgraded or had a credential rotated. dcctl refuses any other before changing anything. Upgrade and rotation are likewise refused after a reattachment or an offline restore.
+After a dcctl upgrade, wait for publication to finish and use the installed release of dcctl. If interrupted, finish the upgrade with its original request. Uninstall and reattachment refuse any rotation history, including an aborted rotation. Upgrade and rotation remain unavailable after reattachment or an offline restore.
+
+Keep older dcctl automation stopped. Helm shows `pending-upgrade` from the first uninstall write through reattachment, including while only the observer runs. This blocks a v1.18 uninstall started during that interval. It cannot stop one that already passed its status check. Leave the revision in place.
+
+If an older publication fails the workload check after **only metadata** changed on the immutable issuer CA or broker ConfigMap, verify the UID and recover its publication-time `resourceVersion` from a backup or Kubernetes audit record. Set the `devicechain.io/published-resource-version` annotation on each affected ConfigMap to its own original value and retry. If the original versions are unknown, uninstall the provider and install it again. Uninstall can close the routes and delete the recorded objects by UID without those versions. Upgrade still requires the original digest.
+
+If a route was created just before a crash, uninstall checks its name, ownership and publication details before closing it. If dcctl cannot verify it, check the named route in the API audit log before deleting it. Finish the interrupted request before continuing.
+
+Repeating `provider install` on a published console rechecks it. If dcctl reads something that contradicts the publication, such as a pod or endpoint it did not verify, a wrong BackendTLSPolicy or another signer, it closes the routes it owns. Fix the cause and repeat the install. If a check cannot finish because of a lost connection, a timeout, an unreadable object or a database that does not answer, both routes stay open and dcctl reports the cause. The console is then unverified. Repeat the install until it passes, or uninstall the provider. dcctl checks the escrow, receipt, Secrets and databases before it takes the cluster lease. A failure found there leaves the routes as they are, even if adoption isolation is broken. Use `provider uninstall` to close them.
+
+Closing routes needs the API server and the cluster lease. If dcctl reports that it could not close them, or the uninstall checks fail too, block both hostnames at the load balancer, firewall or DNS in front of the Gateway. Compare the UIDs of HTTPRoute `devicechain-fleet-issuer` and TLSRoute `devicechain-fleet-console` with `fleet-provider-lifecycle` or the API audit log, and delete only the routes that match. Then fix the cause and repeat the same uninstall request.
 
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \

@@ -57,8 +57,10 @@ func (e *PrivilegeRefusals) Error() string {
 
 // PrivilegeReport is what a passing verification found.
 type PrivilegeReport struct {
-	// StampMatched is true when the migration job that last ran used this build's manifest, and
-	// so the role's row privileges had to equal it exactly.
+	// ExactStamp requires the literal schema comment written by this build's migration job.
+	ExactStamp bool
+	// StampMatched means no well-formed foreign stamp allows rolling overlap.
+	// Missing and unrelated comments also require exact row privileges.
 	StampMatched bool
 	// Extras are row-level privileges this build does not list, accepted only because a job of
 	// a different build granted them (always empty when StampMatched).
@@ -326,6 +328,7 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		refuse(8, "the login holds privileges no runtime role may hold in %q: %s", area, joinLimited(dangerous, 5))
 	}
 	if withDML {
+		report.ExactStamp = cat.Stamp == grantStamp(manifest)
 		report.StampMatched = !foreignGrantStamp(cat.Stamp, manifest)
 		d := diffPrivileges(expectedKeys(manifest, cat.Sequences), cat.Have)
 		var extraRow []string

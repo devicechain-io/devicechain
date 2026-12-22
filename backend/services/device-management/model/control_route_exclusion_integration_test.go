@@ -30,17 +30,19 @@ type routeTestPublisher struct {
 	pause  chan struct{}
 }
 
-func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, token string, _ *DeviceConfigurationRevision) {
+func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, token string, _ *DeviceConfigurationRevision) DesiredPublishResult {
 	if p.pause != nil {
 		close(p.inside)
 		<-p.pause
 	}
 	p.sent <- token
+	return DesiredPublishResult{Outcome: DesiredSentAndFlushed}
 }
 
 func routeExclusionPG(t *testing.T) (*Api, context.Context, string, *gorm.DB, *routeTestPublisher) {
 	t.Helper()
 	api, ctx, tenant := controlPG(t)
+	api.desiredPublishes = &desiredPublishBoot{}
 	enableRouteExclusion(t, true)
 	api.EnrollmentKeys = testEnrollmentKeys
 	api.DeviceSecretKey = testSecretKey
@@ -504,8 +506,9 @@ func TestClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres(t *testing.T) {
 	require.NoError(t, <-sent, "the delivery commits although its caller went away")
 	require.NoError(t, <-closed)
 	settled, err := api.SettleDeviceRoute(ctx, RouteDesiredConfiguration)
-	require.NoError(t, err)
-	require.Equal(t, RouteClosed, settled.State)
+	require.ErrorIs(t, err, errControlDeferred, "the cancelled handoff has no socket proof")
+	require.Equal(t, RouteClosing, settled.State)
+	require.False(t, deviceRoutes(t, api, ctx)[RouteDesiredConfiguration].Excluded)
 }
 
 // A device written with a type read before its transaction must not write that type back: a

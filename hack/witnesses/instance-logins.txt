@@ -42,3 +42,7 @@ TestProviderAbortProofPostgres/adoption
 TestProviderAbortProofPostgres/fleet-db
 TestProviderAbortProofPostgres/identity-db
 TestProviderAbortProofPostgres/signing
+TestProviderHandoffPostgres
+TestProviderHandoffPostgres/fleet
+TestProviderHandoffPostgres/user-management
+TestProviderPublicationPostgres

@@ -8,7 +8,43 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/secrets"
 )
+
+func (r *providerRollout) afterUpgrade() bool {
+	return r.fence.lifecycle.state.Handoff != ""
+}
+
+// Only the installed target is admissible. The runtime snapshots
+// check both exact ledgers and grant stamps. ProviderSigner's read pass
+// also proves realm custody, client and callback, without ending sessions.
+func (r *providerRollout) verifyUpgradedDatabases(ctx context.Context, run *providerRun, key, fp string) error {
+	defer run.close()
+	if r.source != nil || run.connect(ctx) != nil {
+		return errProviderDB
+	}
+	if _, err := r.releaseContracts(ctx, run); err != nil {
+		return fmt.Errorf("%w. Both databases need the installed release's migration ledger and literal grant stamp. For a restored backup, follow Fleet provider databases, Back up and restore the pair, and run offline provider restore to quarantine external grants", err)
+	}
+	store, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: key}, run.um.db)
+	if err != nil {
+		return errCustody
+	}
+	accounts, grants := run.operators(store, fp)
+	if done, err := grants.Completed(ctx); err != nil {
+		return errCustody
+	} else if !done {
+		return contradicts(errCustody) // read, and absent
+	}
+	kid, switched, err := accounts.ProviderSigner(ctx, r.o.Request, r.signer, false, false)
+	if err != nil || switched || kid == "" {
+		return errCustody
+	}
+	r.signer = kid
+	return nil
+}
 
 func (r *providerRollout) retained() bool {
 	return r.fence.lifecycle.state.Origin != ""

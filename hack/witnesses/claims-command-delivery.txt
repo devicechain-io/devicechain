@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 TestClaimsV20CDConsumeStartBudgetPostgres
+TestClaimsV20CDExternalHistoryPostgres
+TestClaimsV20CDExternalPurgePostgres
+TestClaimsV20CDExternalRollbackPostgres
 TestClaimsV20CDReadinessNamesTheGuard
 TestClaimsV20CDRouteClaimReadsAfterTheLockPostgres
 TestClaimsV20CDRouteClosureWaitsForClaimPostgres

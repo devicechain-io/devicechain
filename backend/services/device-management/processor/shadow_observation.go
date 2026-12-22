@@ -16,12 +16,18 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// ObserveShadowBoot uses only the callout's existing system connection.
+// WithPublisherObserver attaches the dedicated observer before Start. The
+// presence and renewal login must never be used to inspect topology.
+func (c *CalloutResponder) WithPublisherObserver(conn *nats.Conn) {
+	c.publisherObserver = conn
+}
+
+// ObserveShadowBoot uses only the census observer.
 // PING discovers addresses. It cannot supply the expected membership.
 func (c *CalloutResponder) ObserveShadowBoot(ctx context.Context, look cj.ShadowLook, pods map[string]string) (cj.ShadowBrokerObservation, error) {
-	conn := c.renewalBroker
+	conn := c.publisherObserver
 	if conn == nil || !conn.IsConnected() {
-		return cj.ShadowBrokerObservation{}, errors.New("restore device-management's system connection and retry")
+		return cj.ShadowBrokerObservation{}, errors.New("restore the publisher observer connection and retry")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

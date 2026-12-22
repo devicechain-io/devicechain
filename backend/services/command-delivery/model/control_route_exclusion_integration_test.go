@@ -31,13 +31,6 @@ func routeExclusionApi(t *testing.T, database string) (*Api, context.Context, *g
 	return api, ctx, sys
 }
 
-func enableRouteExclusion(t *testing.T, on bool) {
-	t.Helper()
-	old := routeExclusionEnabled
-	routeExclusionEnabled = on
-	t.Cleanup(func() { routeExclusionEnabled = old })
-}
-
 // waitForWaiterUnlessReturned waits until a session waits on a lock, and fails at once if the
 // operation that should be waiting has returned instead.
 func waitForWaiterUnlessReturned(t *testing.T, db *gorm.DB, returned <-chan error, what string) {

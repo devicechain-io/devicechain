@@ -165,6 +165,7 @@ READERS = [
         # CRDs in envtest.
         "backend/k8s/config/crd/bases/**",
         "deploy/helm/devicechain-fleet/crds/**",  # fleet_provider_apiserver_test.go installs the FleetManager CRD.
+        "deploy/helm/devicechain-fleet/README.md",  # provider_upgrade_handoff_test.go checks the logging checklist.
         # chartdownload_test.go reads the cases the CI shim is pinned to.
         "hack/testdata/chart-download-errors.json",
         # instance_coexistence_test.go installs the shared v1.15 Instance CRD.

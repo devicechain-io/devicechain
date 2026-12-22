@@ -14,9 +14,12 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // The callout's seeds are in a Secret of their own that only device-management mounts. These tests
@@ -180,7 +183,7 @@ func TestTheCalloutSecretIsWrittenOwnedAndReadBack(t *testing.T) {
 	st, creds := calloutState(t)
 	c := fake.NewSimpleClientset()
 
-	if err := writeCalloutSecret(ctx, c, st); err != nil {
+	if _, err := writeCalloutSecret(ctx, c, st); err != nil {
 		t.Fatal(err)
 	}
 	settleStringDataLikeAnAPIServer(t, c)
@@ -189,7 +192,7 @@ func TestTheCalloutSecretIsWrittenOwnedAndReadBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	if issuer != creds.IssuerSeed || xkey != creds.XKeySeed {
-		t.Errorf("read back %q/%q", issuer, xkey)
+		t.Error("callout seed mismatch after write")
 	}
 	s, _ := c.CoreV1().Secrets(InstanceNamespace(st.Instance)).Get(ctx, calloutSecretName(st.Instance), metav1.GetOptions{})
 	if own := readOwnership(s); !own.managed || own.owner.UID != testUID {
@@ -198,16 +201,85 @@ func TestTheCalloutSecretIsWrittenOwnedAndReadBack(t *testing.T) {
 
 	// A second run rewrites it in place, and a SECRET another generation of the instance left is refused,
 	// not adopted: it holds a dead instance's seeds.
-	if err := writeCalloutSecret(ctx, c, st); err != nil {
+	if _, err := writeCalloutSecret(ctx, c, st); err != nil {
 		t.Fatalf("an idempotent re-run could not rewrite its own Secret: %v", err)
 	}
 	other := aWritableState()
 	other.InstanceUID = "a-different-generation"
 	other.Values = st.Values
 	var foreign *ErrForeignSecret
-	if err := writeCalloutSecret(ctx, c, other); !errors.As(err, &foreign) {
+	if _, err := writeCalloutSecret(ctx, c, other); !errors.As(err, &foreign) {
 		t.Fatalf("a Secret from another generation of the instance was adopted: %v", err)
 	}
+}
+
+func TestPublisherObserverSecretSurvivesUntilDeviceManagementRolls(t *testing.T) {
+	ctx := t.Context()
+	shortRolloutPoll(t)
+	st, creds := calloutState(t)
+	withComposeBasics(st)
+	ns, name := InstanceNamespace(st.Instance), calloutSecretName(st.Instance)
+	c := uidAssigningClientset()
+	st.releaseCatalogue = "catalogue"
+	st.ValuesOverlay = map[string]any{"claimReadinessCensus": map[string]any{"enabled": true}}
+	require.NoError(t, writeBrokerPermissionsVarFile(t.TempDir(), st))
+	password, hash := st.observerPassword, st.observerHash
+	require.True(t, password != "" && hash != "")
+	_, err := writeCalloutSecret(ctx, c, st)
+	require.NoError(t, err)
+
+	check := func(retired bool) {
+		t.Helper()
+		obj, err := c.Tracker().Get(corev1.SchemeGroupVersion.WithResource("secrets"), ns, name)
+		require.NoError(t, err)
+		data := secretValues(obj.(*corev1.Secret))
+		require.True(t, data[calloutSecretKeyIssuer] == creds.IssuerSeed && data[calloutSecretKeyXKey] == creds.XKeySeed)
+		pw, hasPassword := data[calloutSecretKeyObserver]
+		digest, hasHash := data[calloutSecretKeyObserverHash]
+		if retired {
+			require.False(t, hasPassword || hasHash)
+		} else {
+			require.True(t, pw == password && digest == hash, "a restarting old pod must still resolve its observer credential")
+		}
+	}
+	st.ValuesOverlay = nil
+	require.NoError(t, writeBrokerPermissionsVarFile(t.TempDir(), st))
+	need, err := instanceConnectionNeed(st)
+	require.NoError(t, err)
+	_, err = ensureAreaDatabaseSecrets(ctx, c, st, need.Areas)
+	require.NoError(t, err)
+	run := func(retired bool, submitErr error) error {
+		vals, doc, err := releaseValues(ctx, shippedChart(t), st, nil)
+		require.NoError(t, err)
+		set, err := prepareInstanceConfigSecrets(st, doc)
+		require.NoError(t, err)
+		return applyRelease(ctx, c, st, nil, nil, set, vals, func(context.Context, map[string]any) error {
+			check(retired)
+			return submitErr
+		})
+	}
+	failed := errors.New("failed release")
+	require.ErrorIs(t, run(false, failed), failed)
+	check(false)
+
+	// Helm has succeeded, but an older ReplicaSet still has one pod.
+	reads := 0
+	c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		require.Equal(t, "device-management", a.(k8stesting.GetAction).GetName())
+		check(false)
+		reads++
+		status := rolloutDone
+		if reads == 1 {
+			status.Replicas++
+		}
+		return true, rolledDeployment(ns, "device-management", 2, status), nil
+	})
+	require.NoError(t, run(false, nil))
+	require.Equal(t, 2, reads)
+	check(true)
+	require.NoError(t, run(true, nil))
+	require.Equal(t, 2, reads, "a converged run must not wait again")
+	check(true)
 }
 
 func TestReadingTheCalloutSeedsFailsClosed(t *testing.T) {

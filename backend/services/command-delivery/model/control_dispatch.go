@@ -240,10 +240,11 @@ type dispatchCapture struct {
 	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
 	// even if the floor revision moved during the claim.
 	resyncHold bool
+	directPull bool // unmanaged claim or reclaim, never a reserved handoff
 }
 
 func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context.Context, dispatchCapture) {
-	if api.ControlJournal == nil && !api.checksControl() {
+	if api.ControlJournal == nil && !api.checksControl() && !routeExclusionEnabled {
 		return ctx, dispatchCapture{}
 	}
 	ctx, incarnation := rdb.ObserveTenantIncarnation(ctx)
@@ -350,7 +351,8 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	// build that can close a route takes the fence: otherwise the claim is today's.
 	route := legacyRouteOf(q.Statement.Context)
 	fenced := routeExclusionEnabled && route != "" && q.Dialector.Name() == "postgres"
-	if !api.checksControl() && !fenced {
+	external := routeExclusionEnabled && (route != "" || capture.directPull)
+	if !api.checksControl() && !external {
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error
 	}
@@ -414,6 +416,9 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		}
 		result := claim.Updates(updates)
 		won = result.RowsAffected == 1
+		if external && won && result.Error == nil {
+			return api.recordExternalGrant(tx, capture)
+		}
 		if active.Verified && !won && result.Error == nil {
 			// We locked a matching row. A guard refusal is retryable, unlike
 			// losing the nonce race before admission.

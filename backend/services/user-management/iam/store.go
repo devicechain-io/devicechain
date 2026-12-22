@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -587,6 +588,36 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 	return generation, err
 }
 
+// BeginLockedTenantPurge allocates a new epoch while the caller holds LockTenant
+// on the active tenant. Completed records survive token reuse. Readers in other
+// areas order fences by epoch, even when the clock repeats or moves backwards.
+func (s *Store) BeginLockedTenantPurge(ctx context.Context, t *Tenant) error {
+	db := s.sys(ctx)
+	// The first entry in the descending index scan is MAX(epoch). Selecting
+	// the column directly also preserves its time type on SQLite.
+	var latest TenantPurge
+	res := db.Select("epoch").Where("token = ?", t.Token).Order("epoch DESC").Limit(1).Find(&latest)
+	if res.Error != nil {
+		return res.Error
+	}
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return err
+	}
+	epoch := now.UTC().Truncate(time.Microsecond)
+	if res.RowsAffected != 0 && !epoch.After(latest.Epoch) {
+		epoch = latest.Epoch.UTC().Add(time.Microsecond)
+	}
+	if err := s.BeginTenantPurge(ctx, t, epoch); err != nil {
+		return err
+	}
+	if epoch.Sub(now) > 5*time.Minute {
+		log.Warn().Str("tenant", t.Token).Time("epoch", epoch).Time("databaseTime", now).
+			Msg("Purge epoch is ahead of the database clock. The token stays reserved until at least that epoch plus the token hold and mint margin.")
+	}
+	return nil
+}
+
 // BeginTenantPurge cuts a tenant's access and starts its ADR-077 purge: disabled, in
 // state `purging`, stamped with the epoch that dates the cut.
 //
@@ -616,7 +647,9 @@ func (s *Store) BeginTenantPurge(ctx context.Context, t *Tenant, epoch time.Time
 			return err
 		}
 		rec := TenantPurge{Token: t.Token, Epoch: epoch}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rec).Error
+		// A collision here would bind a new cut to an earlier deletion.
+		// Only the coordinator resuming an existing cut may reuse a record.
+		return tx.Create(&rec).Error
 	})
 }
 

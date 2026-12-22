@@ -117,6 +117,8 @@ type publicationRecord struct {
 	// Bind a pending publication at either edge of a rotation to its
 	// request, including a crash before the first or after the last CAS.
 	Rotation string `json:",omitempty"`
+	// Bind the pending guard before detach and through the attach CAS.
+	Handoff string `json:",omitempty"`
 }
 
 func (p publicationRecord) notes() string {
@@ -220,10 +222,10 @@ func (r *providerRollout) identify(rel *release.Release) (providerInstallPhase, 
 			continue
 		}
 		phase := providerInstallPhase(i)
-		if phase != providerObserverPhase && rel.Info.Description != r.revisionScope() {
+		if (phase != providerObserverPhase || r.uninstalling() || r.img.session > 0) && rel.Info.Description != r.revisionScope() {
 			return 0, errRevision
 		}
-		if rel.Info.Status != release.StatusDeployed && !((phase != providerObserverPhase || r.uninstalling() && rel.Info.Description == r.scope()) && rel.Info.Status == release.StatusPendingUpgrade) {
+		if rel.Info.Status != release.StatusDeployed && !((phase != providerObserverPhase || r.handingOff()) && rel.Info.Status == release.StatusPendingUpgrade) {
 			return 0, errRevision
 		}
 		actual, err := manifestObjects(rel.Manifest)
@@ -292,6 +294,8 @@ func (r *providerRollout) begin(ctx context.Context, phase providerInstallPhase)
 		record := publicationRecord{Operation: rand.Text(), Workload: r.workload}
 		if op := r.fence.lifecycle.state.Operation; op.Kind == "rotate" {
 			record.Rotation = op.Request
+		} else if r.handingOff() {
+			record.Handoff = op.Request
 		}
 		rel.Info.Notes = record.notes()
 	}
@@ -356,6 +360,30 @@ func (r *providerRollout) status(ctx context.Context, version int, status releas
 	return nil
 }
 
+func (r *providerRollout) handingOff() bool {
+	return r.uninstalling() || r.img.session > 0
+}
+
+// Fence v1.18 before the first receipt write. Keep the observer pending
+// even between commands, until a proven attach supersedes it.
+func (r *providerRollout) fenceHandoff(ctx context.Context) error {
+	if !r.handingOff() || r.last.Info.Status != release.StatusDeployed ||
+		!r.uninstalling() && r.fence.lifecycle.state.Operation.Phase == completedPhase {
+		return nil
+	}
+	if r.phase == providerPublishPhase {
+		r.record.Handoff = r.o.Request
+	}
+	if err := r.status(ctx, r.last.Version, release.StatusPendingUpgrade); err != nil {
+		return err
+	}
+	r.last.Info.Status = release.StatusPendingUpgrade
+	if r.phase == providerPublishPhase {
+		r.last.Info.Notes = r.record.notes()
+	}
+	return nil
+}
+
 func (r *providerRollout) finish(ctx context.Context) error {
 	if r.last.Info.Status == release.StatusDeployed {
 		return r.guard(ctx)
@@ -366,7 +394,7 @@ func (r *providerRollout) finish(ctx context.Context) error {
 	}
 	// v1.18 uninstall consults only the latest Helm status. Keep the
 	// private revision pending until its successor supersedes it.
-	if r.fence.lifecycle.state.Operation.Kind == "rotate" {
+	if r.fence.lifecycle.state.Operation.Kind == "rotate" || r.handingOff() {
 		return r.guard(ctx)
 	}
 	return r.markDeployed(ctx)
@@ -374,7 +402,7 @@ func (r *providerRollout) finish(ctx context.Context) error {
 
 func (r *providerRollout) markDeployed(ctx context.Context) error {
 	v := r.last.Version
-	r.record.Rotation = ""
+	r.record.Rotation, r.record.Handoff = "", ""
 	if err := r.status(ctx, v, release.StatusDeployed); err != nil {
 		return err
 	}

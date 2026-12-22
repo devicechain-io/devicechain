@@ -21,7 +21,7 @@ func (p ProviderOperator) Restore(ctx context.Context, request string, restoreFl
 	if request == "" || restoreFleet == nil {
 		return errRealm
 	}
-	return p.transaction(ctx, func(tx *gorm.DB, store *iam.Store) error {
+	return p.transaction(ctx, true, func(tx *gorm.DB, store *iam.Store) error {
 		r, err := p.realm(tx)
 		if err != nil {
 			return err

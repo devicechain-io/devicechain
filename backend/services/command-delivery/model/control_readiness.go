@@ -199,5 +199,5 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: subject})
 		}
 	}
-	return nil
+	return adapterRouteEvidence(tx, out, key, excluded)
 }

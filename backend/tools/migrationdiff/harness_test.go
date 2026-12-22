@@ -113,6 +113,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
+		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
 		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
 		{"missing CD owner fixture witness", "claims-cd-fixture", "missing PostgreSQL 16 pass for TestShadowObservationRestart"},
@@ -369,7 +370,10 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      if [[ "$WORKER_PLANT" == writer ]]; then omit=TestClaimsV20CDWriterRaceAndReplay; fi
+      case "$WORKER_PLANT" in
+        writer) omit=TestClaimsV20CDWriterRaceAndReplay ;;
+        history) omit=TestClaimsV20CDExternalPurgePostgres ;;
+      esac
       witness_passes claims-command-delivery "$omit"
       # The owner fixture tests exist only under the claimsfixture tag.
       if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then

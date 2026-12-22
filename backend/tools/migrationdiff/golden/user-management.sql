@@ -302,6 +302,18 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "user-management".guard_tenant_purge_epoch() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF NEW.purge_epoch IS NULL OR NEW.purge_epoch <= (
+ SELECT max(epoch) FROM "user-management".iam_tenant_purges WHERE token = NEW.token
+ ) THEN
+ RAISE EXCEPTION 'tenant purge epoch must advance' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END;
+$$;
 CREATE FUNCTION "user-management".mark_control_policy_epoch() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1124,6 +1136,7 @@ CREATE TABLE "user-management".user_management_migrations (
 CREATE TRIGGER guard_control_placement_assignment AFTER DELETE OR UPDATE ON "user-management".iam_vpartition_assignments FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_assignment();
 CREATE TRIGGER guard_control_placement_override AFTER INSERT OR DELETE OR UPDATE ON "user-management".iam_tenant_vpartition_overrides FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_override();
 CREATE TRIGGER guard_control_policy_epoch BEFORE INSERT ON "user-management".iam_control_admission_policy_revisions FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_policy_epoch();
+CREATE TRIGGER guard_tenant_purge_epoch BEFORE UPDATE ON "user-management".iam_tenants FOR EACH ROW WHEN ((((new.purge_state)::text = 'purging'::text) AND ((old.purge_state)::text IS DISTINCT FROM (new.purge_state)::text))) EXECUTE FUNCTION "user-management".guard_tenant_purge_epoch();
 CREATE TRIGGER mark_control_policy_epoch AFTER INSERT OR UPDATE ON "user-management".iam_control_activation_requests FOR EACH ROW EXECUTE FUNCTION "user-management".mark_control_policy_epoch();
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
 CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key ON "user-management".iam_control_activation_signing_keys FOR EACH ROW EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();

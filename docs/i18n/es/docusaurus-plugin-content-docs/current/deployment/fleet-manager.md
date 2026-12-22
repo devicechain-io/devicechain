@@ -155,7 +155,9 @@ de error de la página de inicio de sesión para revisar el ID del cliente y la 
 
 ## Desinstalar y volver a conectar un proveedor {#provider-uninstall}
 
-Usa el dcctl v2.0 correspondiente a la instalación publicada con dcctl. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker.
+Después de actualizar, usa solo la nueva versión de dcctl para la consola del proveedor.
+
+Usa el dcctl v2.0 correspondiente a la instalación publicada con dcctl. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
@@ -168,7 +170,17 @@ dcctl retira las dos rutas, verifica el cierre del Gateway, elimina las cargas d
 
 Para volver a conectar el mismo dominio, reutiliza el plan y los archivos con una solicitud nueva. Omite la contraseña de registro, también con `--dry-run`. Cada solicitud se usa una sola vez: dcctl rechaza cualquier solicitud que ya se haya ejecutado, incluidas desinstalaciones o reconexiones anteriores. dcctl autentica el estado conservado, prepara las cargas en privado y verifica los endpoints antes de publicar. Cada reconexión usa una clave de navegador nueva y otro directorio de sesiones en el mismo volumen del broker. Comprueba el espacio disponible. Los usuarios vuelven a iniciar sesión.
 
-En esta versión, la desinstalación solo parte de una instalación que no se haya actualizado ni haya rotado ninguna credencial. dcctl rechaza cualquier otra antes de cambiar nada. Del mismo modo, la actualización y la rotación se rechazan tras una reconexión o una restauración sin conexión.
+Tras actualizar con dcctl, espera a que se publique la consola y usa la versión instalada de dcctl. Si se interrumpe la actualización, complétala con su solicitud original. La desinstalación y la reconexión se rechazan si hubo alguna rotación, incluso una abortada. La actualización y la rotación siguen sin estar disponibles tras una reconexión o una restauración sin conexión.
+
+Mantén detenida la automatización con versiones anteriores de dcctl. Helm muestra `pending-upgrade` desde la primera escritura de la desinstalación hasta que termina la reconexión, incluso cuando solo funciona el observador. Esto bloquea una desinstalación iniciada con v1.18 durante ese intervalo. Si ya había pasado la comprobación de estado, puede continuar. Conserva la revisión.
+
+Si falla la verificación de una publicación anterior tras cambiar **solo los metadatos** del ConfigMap inmutable de la CA del emisor o del broker, verifica su UID y recupera el `resourceVersion` del momento de publicación de una copia de seguridad o del registro de auditoría de Kubernetes. Asigna a la anotación `devicechain.io/published-resource-version` de cada ConfigMap afectado su valor original y reintenta. Si desconoces las versiones originales, desinstala el proveedor y vuelve a instalarlo. La desinstalación puede cerrar las rutas y eliminar los objetos registrados por UID sin esas versiones. La actualización sigue exigiendo el resumen original.
+
+Si se creó una ruta justo antes de una interrupción, la desinstalación comprueba su nombre, propietario y datos de publicación antes de cerrarla. Si dcctl no puede verificarla, consulta el registro de auditoría de la API antes de eliminar la ruta indicada. Termina la solicitud interrumpida antes de continuar.
+
+Al repetir `provider install` con la consola publicada, dcctl vuelve a comprobarla. Si lee algo que contradice la publicación, como un pod o un endpoint que no verificó, una BackendTLSPolicy incorrecta u otro firmante, cierra las rutas que le pertenecen. Corrige la causa y repite la instalación. Si una comprobación no puede terminar por una conexión perdida, un tiempo de espera agotado, un objeto ilegible o una base de datos que no responde, las dos rutas siguen abiertas y dcctl informa de la causa. En ese caso, la consola queda sin verificar. Repite la instalación hasta que se complete o desinstala el proveedor. dcctl comprueba el archivo de custodia, el registro de estado, los Secrets y las bases de datos antes de tomar el bloqueo del clúster. Un fallo detectado en esa fase deja las rutas como están, aunque el aislamiento de la adopción no funcione. Usa `provider uninstall` para cerrarlas.
+
+Para cerrar las rutas, dcctl necesita el servidor de la API y el bloqueo del clúster. Si indica que no pudo cerrarlas, o si también fallan las comprobaciones de la desinstalación, bloquea los dos nombres de host en el balanceador de carga, el cortafuegos o el DNS situado delante del Gateway. Compara los UID de la HTTPRoute `devicechain-fleet-issuer` y la TLSRoute `devicechain-fleet-console` con `fleet-provider-lifecycle` o con el registro de auditoría de la API, y elimina solo las rutas que coincidan. Después, corrige la causa y repite la misma solicitud de desinstalación.
 
 ```sh
 dcctl fleet-manager provider install --kube-context management --namespace dc-fleet \
