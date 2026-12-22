@@ -238,16 +238,16 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 					}
 				}
 				queued = time.Now()
-				if err := locking.Exec(fmt.Sprintf("SET LOCAL lock_timeout = %d; ", limit.Milliseconds()) + lock).Error; err != nil {
-					if len(tables) > 1 && IsStatementCanceled(err) {
-						return errors.Join(errBusyTableLate, err)
-					}
-					return err
+				lockErr := locking.Exec(fmt.Sprintf("SET LOCAL lock_timeout = %d; ", limit.Milliseconds()) + lock).Error
+				if lockErr == nil && len(tables) > 1 {
+					// A timeout racing with the lock grant can cancel the reset instead.
+					lockErr = locking.Exec("SET LOCAL statement_timeout = DEFAULT").Error
 				}
-				if len(tables) > 1 {
-					if err := locking.Exec("SET LOCAL statement_timeout = DEFAULT").Error; err != nil {
-						return err
+				if lockErr != nil {
+					if len(tables) > 1 && IsStatementCanceled(lockErr) {
+						return errors.Join(errBusyTableLate, lockErr)
 					}
+					return lockErr
 				}
 				// A quiet primary table says nothing about the other end of
 				// an FK. The locks of change share this step's wait with the
