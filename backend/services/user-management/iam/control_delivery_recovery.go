@@ -175,6 +175,15 @@ func (c *Coordinator) lockedRecovery(tx *gorm.DB, r journalRequest, p ControlAdm
 	return d, set, nil
 }
 
+// holdAck returns one owner's stored acknowledgement and its column. Empty
+// means outstanding: SQLite stores a nil slice as an empty blob, not NULL.
+func (d deliveryRecovery) holdAck(area string) ([]byte, string) {
+	if area == cj.CommandDelivery {
+		return d.CommandHoldAck, "command_hold_ack"
+	}
+	return d.DeviceHoldAck, "device_hold_ack"
+}
+
 // Persist UM's attestation to the verified hold, separate from the activation
 // receipt vocabulary. Its identity survives expiry of the boot endorsement.
 func holdStatement(set receipts, area string) ([]byte, error) {
@@ -197,15 +206,12 @@ func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease
 		if err != nil {
 			return err
 		}
-		ack, column := d.DeviceHoldAck, "device_hold_ack"
-		if area == cj.CommandDelivery {
-			ack, column = d.CommandHoldAck, "command_hold_ack"
-		}
+		ack, column := d.holdAck(area)
 		statement, err := holdStatement(set, area)
 		if err != nil {
 			return err
 		}
-		if ack != nil {
+		if len(ack) != 0 {
 			got, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeStoredReceipt, ack)
 			if err != nil || !bytes.Equal(got, statement) {
 				return errActivationFenced
@@ -246,7 +252,11 @@ func (c *Coordinator) resumeHolds(ctx context.Context, row journalRequest, lease
 			if _, err := a.op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(tx), now); err != nil {
 				return err
 			}
-			result := tx.Model(&current).Where(column+" IS NULL").UpdateColumn(column, ack)
+			// lockedRecovery holds the row lock, so this read decides the slot.
+			if stored, _ := current.holdAck(area); len(stored) != 0 {
+				return errActivationFenced
+			}
+			result := tx.Model(&current).UpdateColumn(column, ack)
 			if result.Error != nil {
 				return result.Error
 			}
