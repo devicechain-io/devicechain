@@ -122,7 +122,7 @@ func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
 		// The deadline is still ahead on this pod, already past in the database.
 		op.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(time.Second)
 		require.ErrorIs(t, apply(controljournal.ReceiptStaged), errControlDeferred, "past its deadline")
-		op.Deadline = now.Add(2 * time.Hour)
+		op.Deadline = now.Add(10 * time.Minute)
 		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
 			require.NoError(t, db.Exec(fmt.Sprintf(guard, "DISABLE")).Error)
 			require.Error(t, apply(kind), "%s %s without the write guard", target, kind)

@@ -10613,7 +10613,8 @@ type Mutation {
     ): BulkChange!
     """
     Aborts a READY, RUNNING or PAUSED operation: lines not yet applied are cancelled and applied lines keep
-    settling. Needs device:write only.
+    settling. Requires device:write. A build with ota.assign disabled refuses abort of a protocol-4 OTA
+    operation with NEWER_THAN_SERVER. A running operation can still be paused.
     """
     abortBulkChange(
         """The bulk change's token."""
@@ -11489,6 +11490,8 @@ type BulkChangePlanRefusalCount {
 
 """What an operation would do, computed without writing anything."""
 type BulkChangePlan {
+  """Preview. Canonical OTA contract including the artifact identity, minimum trust and limits. Null without artifact:read or for other kinds."""
+  otaContract: String
   """Lines that would be applied."""
   admittedCount: Int!
   """Lines that were refused at plan time."""
@@ -11553,6 +11556,14 @@ input BulkChangeGroupsMembershipInput {
   action: String!
 }
 
+"""Preview. Assign one artifact to an ordered device list. Disabled in this release."""
+input BulkChangeOtaAssignInput {
+  """Preview. Token of an available artifact in this tenant."""
+  artifactToken: String!
+  """Preview. Maximum concurrent assignments in this operation, from 1 to 1000."""
+  maxInFlight: Int!
+}
+
 """A request to plan or create a bulk change."""
 input BulkChangeCreateRequest {
   """Identifier for the operation, unique within the tenant."""
@@ -11569,6 +11580,8 @@ input BulkChangeCreateRequest {
   devicesSetEnabled: BulkChangeDevicesSetEnabledInput
   """Preview. The intent for kind groups.membership. Disabled by default. Check bulkChangeReadiness before use."""
   groupsMembership: BulkChangeGroupsMembershipInput
+  """Preview. Sole intent for ota.assign. Disabled. A reservation committed before an abort can still create an assignment after the abort."""
+  otaAssign: BulkChangeOtaAssignInput
   """Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line."""
   deviceTokens: [String!]!
   """Preview. Frozen target for createBulkChange only. Supply an empty deviceTokens list when using a snapshot. Requires snapshot activation."""

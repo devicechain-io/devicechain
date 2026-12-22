@@ -252,6 +252,8 @@ func TestServiceTokenHandlerRefusesBoundServiceCallers(t *testing.T) {
 			{"Fleet-Manager", []string{string(auth.DeviceRead)}},
 			{auth.FleetManagerCaller, []string{string(auth.AuthorityAll)}},
 			{"command-delivery", []string{standing}},
+			{"device-management", []string{string(auth.OTAEligibilityRead)}},
+			{"command-delivery", []string{string(auth.DeviceRead), string(auth.OTAEligibilityRead)}},
 			{auth.DispatchReconcilerCaller, []string{string(auth.CommandReconcile)}},
 			{"Dispatch-Reconciler", []string{string(auth.CommandClaim)}},
 			{"lwm2m-ingest", []string{string(auth.CommandReconcile)}},
@@ -263,9 +265,10 @@ func TestServiceTokenHandlerRefusesBoundServiceCallers(t *testing.T) {
 			}
 		}
 		if issued != 0 {
-			t.Fatalf("mode %v: %d bound service tokens were issued", mode, issued)
+			t.Errorf("mode %v: %d bound service tokens were issued", mode, issued)
 		}
-		if code := do("command-delivery", string(auth.DeviceRead)); code != http.StatusOK || issued != 1 {
+		before := issued
+		if code := do("command-delivery", string(auth.DeviceRead)); code != http.StatusOK || issued != before+1 {
 			t.Fatalf("mode %v: the control failed: code %d (issued %d)", mode, code, issued)
 		}
 	}

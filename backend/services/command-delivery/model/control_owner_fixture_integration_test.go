@@ -96,7 +96,7 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 	require.NoError(t, db.Exec("INSERT INTO purged_tenants VALUES ('acme', ?, ?, ?)", purged, purged, now.Add(time.Second)).Error)
 	for _, target := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
 		op := commandOwnerFixture(target, now)
-		op.Deadline = now.Add(2 * time.Hour)
+		op.Deadline = now.Add(10 * time.Minute)
 		*op.ErasureEpoch = purged.UnixMicro()
 		if target == control.ModeEnforce {
 			o := ownerqual.New(t, op.Boot)
@@ -130,9 +130,9 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 		for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, controljournal.ReceiptGrantsClear,
 			controljournal.ReceiptAck, controljournal.ReceiptReleased} {
 			// One second is still to come for this pod and over for the database.
-			op.Deadline = now.Add(time.Second)
+			op.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(time.Second)
 			require.ErrorIs(t, apply(kind), errControlDeferred, "%s %s after its deadline", target, kind)
-			op.Deadline = now.Add(2 * time.Hour)
+			op.Deadline = now.Add(10 * time.Minute)
 			for range 2 {
 				require.NoError(t, apply(kind), "%s %s", target, kind)
 			}
