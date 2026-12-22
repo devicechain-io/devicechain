@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -25,8 +26,8 @@ type dispositionRecorder struct {
 	err     error
 }
 
-func (r *dispositionRecorder) MarkResponseLost(_ context.Context, token string) (bool, error) {
-	r.calls = append(r.calls, token)
+func (r *dispositionRecorder) MarkResponseLost(_ context.Context, lost model.LostResponse) (bool, error) {
+	r.calls = append(r.calls, lost.Token)
 	return r.settled, r.err
 }
 
@@ -83,6 +84,8 @@ func responseLetter(command string) deadletter.Envelope {
 		Source:     "command-delivery",
 		Summary:    "a device answered a command and the answer could not be recorded",
 		Reference:  command,
+		Subject:    "inst.tenant-a.command-responses.pump-1",
+		Payload:    answer(command, "nonce"),
 		OccurredAt: time.Now().UTC(),
 	}
 }
@@ -113,7 +116,9 @@ func TestWritebackPassesTheSubjectTenantDownstream(t *testing.T) {
 	api := &tenantCapturingWriter{onCall: func(ctx context.Context) { seen, found = core.TenantFromContext(ctx) }}
 	w := newTestWriteback(t, api)
 
-	w.Handle(letter(t, "tenant-b", responseLetter("cmd-1"), 1, &countingAck{}))
+	e := responseLetter("cmd-1")
+	e.Subject = "inst.tenant-b.command-responses.pump-1"
+	w.Handle(letter(t, "tenant-b", e, 1, &countingAck{}))
 
 	if !found || seen != "tenant-b" {
 		t.Fatalf("downstream context carried tenant %q (present=%v), want tenant-b", seen, found)
@@ -122,7 +127,7 @@ func TestWritebackPassesTheSubjectTenantDownstream(t *testing.T) {
 
 type tenantCapturingWriter struct{ onCall func(context.Context) }
 
-func (w *tenantCapturingWriter) MarkResponseLost(ctx context.Context, _ string) (bool, error) {
+func (w *tenantCapturingWriter) MarkResponseLost(ctx context.Context, _ model.LostResponse) (bool, error) {
 	w.onCall(ctx)
 	return true, nil
 }
@@ -236,7 +241,9 @@ func TestWritebackTreatsAPurgedTenantAsTerminal(t *testing.T) {
 	w := newTestWriteback(t, api)
 	ack := &countingAck{}
 
-	w.Handle(letter(t, "tenant-gone", responseLetter("cmd-5"), 1, ack))
+	e := responseLetter("cmd-5")
+	e.Subject = "inst.tenant-gone.command-responses.pump-1"
+	w.Handle(letter(t, "tenant-gone", e, 1, ack))
 
 	if ack.acks != 1 {
 		t.Fatalf("acks = %d, want 1; a purged tenant's letter must not consume the "+
