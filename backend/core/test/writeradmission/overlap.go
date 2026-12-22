@@ -97,7 +97,7 @@ func installResumes(t *testing.T, db *gorm.DB, migrate func(*gorm.DB) error, las
 	require.NoError(t, live.Rollback().Error)
 	require.NoError(t, migrate(db))
 	require.NoError(t, check(db))
-	awaitDrain(t, db)
+	require.NoError(t, tryRaise(t, db))
 }
 
 func overlap(t *testing.T, db *gorm.DB, guarded []string, o Overlap, migrate func() error) overlapResult {

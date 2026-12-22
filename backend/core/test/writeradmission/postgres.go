@@ -129,10 +129,10 @@ SELECT (SELECT count(*) FROM grants CROSS JOIN LATERAL aclexplode(acl) x
   WHERE r.oid <> g.relowner AND (has_table_privilege(m.oid, g.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
    OR has_any_column_privilege(m.oid, g.oid, 'INSERT,UPDATE'))))`
 
-// onlyOwnerWrites pins the assumption behind the floor-0 compatibility claim. The
-// guard runs as the writer and reads the floor, and only the schema owner may do that. Every area pod writes as that owner today, so
-// any other role able to write a guarded table would be a writer the floor-0 guard
-// refuses. Each control plants one such route in a rolled-back transaction.
+// onlyOwnerWrites pins who the writers are. Above floor 0 the guard runs as the writer
+// and reads the floor, and only the schema owner may do that. Every area pod writes as
+// that owner today, so any other role able to write a guarded table would be a writer
+// that a raise refuses whatever its protocol. Each control plants one such route in a rolled-back transaction.
 func onlyOwnerWrites(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	var n int
@@ -173,7 +173,10 @@ func Catalog(t *testing.T, db *gorm.DB, check, pass func(*gorm.DB) error) {
 		"ALTER TABLE control_activation_undo ENABLE TRIGGER dc_admit_control_writer",
 		"DROP TRIGGER dc_admit_control_writer ON control_activation_aborts",
 		"CREATE OR REPLACE TRIGGER dc_admit_control_writer BEFORE INSERT ON control_activation_stages FOR EACH STATEMENT EXECUTE FUNCTION dc_admit_control_writer(); ALTER TABLE control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer",
+		"CREATE OR REPLACE TRIGGER dc_admit_control_writer BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON control_activation_stages FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION dc_admit_control_writer(); ALTER TABLE control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer",
+		"CREATE OR REPLACE TRIGGER dc_admit_control_writer BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON control_activation_stages FOR EACH STATEMENT EXECUTE FUNCTION dc_admit_control_writer(); ALTER TABLE control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer",
 		"CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$BEGIN RETURN NULL; END$$",
+		"CREATE SEQUENCE control_writer_floor_raised",
 		"GRANT UPDATE ON control_writer_admission TO PUBLIC",
 		"GRANT INSERT(protocol) ON control_writer_generations TO PUBLIC",
 		"GRANT EXECUTE ON FUNCTION dc_admit_control_writer() TO PUBLIC",
@@ -217,9 +220,9 @@ func raiseNeedsTheLock(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	bare := strings.TrimPrefix(raise, lockFloor+"; ")
 	for stmt, want := range map[string]string{
-		bare: "DCA04",
-		"LOCK TABLE control_writer_admission IN EXCLUSIVE MODE; " + bare:                          "DCA04",
-		"SAVEPOINT s; " + lockFloor + "; ROLLBACK TO s; " + bare:                                  "DCA04",
+		bare: "DCA03",
+		"LOCK TABLE control_writer_admission IN EXCLUSIVE MODE; " + bare:                          "DCA03",
+		"SAVEPOINT s; " + lockFloor + "; ROLLBACK TO s; " + bare:                                  "DCA03",
 		"DROP TRIGGER dc_admit_control_writer ON control_admission_policies; " + raise:            "DCA02",
 		"ALTER TABLE control_admission_policies ENABLE TRIGGER dc_admit_control_writer; " + raise: "DCA02",
 	} {
@@ -231,40 +234,28 @@ func raiseNeedsTheLock(t *testing.T, db *gorm.DB) {
 	}
 }
 
-// raiseMeetsReadersAndPurge holds the floor table as a backup and as a tenant purge
-// do. A raise waits for either and gives up at its lock_timeout. A purge that reaches
-// the floor table while a raise is queued on it goes on, and then so does the raise.
+// raiseMeetsReadersAndPurge tries to raise the floor beside a backup and a tenant
+// purge. It waits for the backup's lock on the floor table and gives up at its
+// lock_timeout. The purge has a guarded table and needs the floor table next, so the
+// raise must fail at once and let it through.
 func raiseMeetsReadersAndPurge(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	begin := func() *gorm.DB {
+	for _, c := range []struct{ held, refusal, next string }{
+		{"LOCK TABLE control_writer_admission IN ACCESS SHARE MODE", "lock timeout", "SELECT 1"},
+		{
+			"DELETE FROM control_admission_policies WHERE tenant_id='nobody'", "could not obtain lock on relation",
+			"SET LOCAL lock_timeout='1s'; DELETE FROM control_writer_admission WHERE tenant_id='nobody'",
+		},
+	} {
 		tx := db.Begin()
 		require.NoError(t, tx.Error)
 		t.Cleanup(func() { tx.Rollback() })
-		return tx
+		require.NoError(t, tx.Exec(c.held).Error)
+		require.ErrorContains(t, tryRaise(t, db), c.refusal, c.held)
+		require.NoError(t, tx.Exec(c.next).Error)
+		require.NoError(t, tx.Commit().Error)
+		require.NoError(t, tryRaise(t, db))
 	}
-	backup := begin()
-	require.NoError(t, backup.Exec("LOCK TABLE control_writer_admission IN ACCESS SHARE MODE").Error)
-	require.True(t, rdb.IsLockNotAvailable(tryRaise(t, db)), "a raise passed a backup")
-	require.NoError(t, backup.Rollback().Error)
-
-	purge := begin()
-	var pid int
-	require.NoError(t, purge.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
-	require.NoError(t, purge.Exec("DELETE FROM control_admission_policies WHERE tenant_id='nobody'").Error)
-	raised := make(chan error, 1)
-	raiser := begin()
-	go func() {
-		err := raiser.Exec("SET LOCAL lock_timeout='10s'; " + raise).Error
-		raiser.Rollback()
-		raised <- err
-	}()
-	require.Eventually(t, func() bool {
-		var n int
-		return db.Raw("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", pid).Scan(&n).Error == nil && n == 1
-	}, 5*time.Second, 2*time.Millisecond, "the raise did not wait for the purge")
-	require.NoError(t, purge.Exec("SET LOCAL lock_timeout='5s'; DELETE FROM control_writer_admission WHERE tenant_id='nobody'").Error)
-	require.NoError(t, purge.Commit().Error)
-	require.NoError(t, <-raised)
 }
 
 // Race tests both orders. The first writer holds its table lock past its
@@ -283,7 +274,6 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	require.True(t, rdb.IsLockNotAvailable(busy.Exec(raise).Error), "raise passed an admitted writer")
 	require.NoError(t, busy.Rollback().Error)
 	require.NoError(t, first.Commit().Error)
-	awaitDrain(t, db)
 	raiseNeedsTheLock(t, db)
 	raiseMeetsReadersAndPurge(t, db)
 	const projection = "SELECT revision,synced_at FROM control_admission_policies WHERE tenant_id='peer' AND effective='SHADOW'"
@@ -454,46 +444,70 @@ func revokeWhileWaiting(t *testing.T, db *gorm.DB, tenant string) error {
 	return err
 }
 
-// SnapshotBeforeInstall opens strict snapshots before the interlock is installed
-// and writes a protected table after it: at floor 0 they are admitted as before.
-// A planted guard that requires the singleton row (the original STRICT read)
-// must fail the same write, and a floor row missing from a snapshot that sees its
-// table is refused.
-func SnapshotBeforeInstall(t *testing.T, db *gorm.DB, install func()) {
-	t.Helper()
-	checkMajor(t, db)
-	open := func(level sql.IsolationLevel) *gorm.DB {
+// SnapshotBeforeInstall opens strict snapshots before the interlock is installed. At
+// floor 0 a write from one is admitted as before, and it holds back a raise until it
+// ends. A snapshot that is idle meanwhile, or that another session imports later, does
+// not hold the raise back. Its write under the raised floor must be refused, although
+// it sees neither the floor nor its table. The control reads the floor through the
+// writer's snapshot, and lets that write in. fresh returns a database without the
+// interlock, and the step that installs it.
+func SnapshotBeforeInstall(t *testing.T, fresh func(*testing.T) (db *gorm.DB, install func())) {
+	open := func(t *testing.T, db *gorm.DB, level sql.IsolationLevel) *gorm.DB {
 		tx := db.Begin(&sql.TxOptions{Isolation: level})
 		require.NoError(t, tx.Error)
 		t.Cleanup(func() { tx.Rollback() })
 		require.NoError(t, tx.Exec("SELECT count(*) FROM control_admission_policies").Error)
 		return tx
 	}
-	control := open(sql.LevelRepeatableRead)
-	writers := []*gorm.DB{open(sql.LevelRepeatableRead), open(sql.LevelSerializable)}
+	db, install := fresh(t)
+	checkMajor(t, db)
+	writer := open(t, db, sql.LevelRepeatableRead)
+	idle := []*gorm.DB{open(t, db, sql.LevelRepeatableRead), open(t, db, sql.LevelSerializable)}
+	var snapshot string
+	require.NoError(t, idle[0].Raw("SELECT pg_export_snapshot()").Scan(&snapshot).Error)
 	install()
-	var guard string
-	require.NoError(t, db.Raw("SELECT prosrc FROM pg_proc WHERE proname='dc_admit_control_writer' AND pronamespace=current_schema()::regnamespace").Scan(&guard).Error)
-	strict := strings.Replace(guard, "INTO minimum", "INTO STRICT minimum", 1)
-	require.NotEqual(t, guard, strict)
-	replace := func(body string) {
-		require.NoError(t, db.Exec("CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $writer$"+body+"$writer$").Error)
-	}
-	replace(strict)
-	controlErr := control.Exec(legacyUpsert).Error
-	replace(guard)
-	require.Equal(t, "P0002", rdb.SQLState(controlErr), "control: a STRICT floor read refuses a pre-install snapshot")
-	for _, tx := range writers {
-		result := tx.Exec(legacyUpsert)
-		require.NoError(t, result.Error)
-		require.EqualValues(t, 1, result.RowsAffected)
+
+	result := writer.Exec(legacyUpsert)
+	require.NoError(t, result.Error)
+	require.EqualValues(t, 1, result.RowsAffected)
+	require.True(t, rdb.IsLockNotAvailable(tryRaise(t, db)), "a raise passed an open pre-install writer")
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, db.Exec(raise).Error)
+
+	imported := db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, imported.Error)
+	t.Cleanup(func() { imported.Rollback() })
+	require.NoError(t, imported.Exec("SET TRANSACTION SNAPSHOT '"+snapshot+"'").Error)
+	for i, tx := range append(idle, imported) {
+		var sees bool
+		require.NoError(t, tx.Raw("SELECT EXISTS (SELECT FROM pg_class WHERE relname='control_writer_admission')").Scan(&sees).Error)
+		require.False(t, sees, "the snapshot is not from before the installation")
+		require.Equal(t, "40001", rdb.SQLState(tx.Exec(`INSERT INTO control_admission_policies
+ (tenant_id,requested,effective,revision,synced_at) VALUES ('late','INHERIT','SHADOW',1,clock_timestamp())`).Error), "session %d", i)
 		require.NoError(t, tx.Rollback().Error)
 	}
-	// A floor row that a current snapshot cannot find is refused, not read as zero.
-	gone := db.Begin()
-	require.NoError(t, gone.Error)
-	defer gone.Rollback()
-	require.NoError(t, gone.Exec("ALTER TABLE control_writer_admission DISABLE TRIGGER dc_preserve_writer_floor").Error)
-	require.NoError(t, gone.Exec("DELETE FROM control_writer_admission").Error)
-	require.Equal(t, "DCA02", rdb.SQLState(gone.Exec(legacyUpsert).Error))
+
+	db, install = fresh(t)
+	old := open(t, db, sql.LevelRepeatableRead)
+	install()
+	require.NoError(t, db.Exec(`DO $do$ DECLARE body text; BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_proc WHERE proname='dc_admit_control_writer' AND pronamespace=current_schema()::regnamespace;
+  body := replace(body, 'IF current_setting(', format('IF NOT EXISTS (SELECT FROM %I.control_writer_admission WHERE minimum_protocol > 0) THEN RETURN NULL; END IF; IF current_setting(', current_schema()));
+  EXECUTE 'CREATE OR REPLACE FUNCTION dc_admit_control_writer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS ' || quote_literal(body);
+END $do$;
+CREATE OR REPLACE TRIGGER dc_admit_control_writer BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON control_admission_policies FOR EACH STATEMENT EXECUTE FUNCTION dc_admit_control_writer();
+ALTER TABLE control_admission_policies ENABLE ALWAYS TRIGGER dc_admit_control_writer`).Error)
+	require.NoError(t, db.Exec(raise).Error)
+	require.Equal(t, "DCA01", rdb.SQLState(db.Exec(legacyUpsert).Error), "control: the planted guard still refuses a current snapshot")
+	require.NoError(t, old.Exec(legacyUpsert).Error)
+	require.NoError(t, old.Commit().Error, "control: the unregistered writer commits under floor 3")
+}
+
+// tryRaise raises the floor in a transaction of its own and rolls it back.
+func tryRaise(t *testing.T, db *gorm.DB) error {
+	t.Helper()
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	return tx.Exec("SET LOCAL lock_timeout='500ms'; " + raise).Error
 }

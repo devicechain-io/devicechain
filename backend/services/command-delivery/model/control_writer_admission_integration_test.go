@@ -75,14 +75,10 @@ func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {
 }
 
 func TestClaimsV20CDWriterSnapshotBeforeInstall(t *testing.T) {
-	instance := fmt.Sprintf("dccdsnap%d", time.Now().UnixNano())
-	id := NewControlWriterAdmissionSchema().ID
-	n := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
-	require.Positive(t, n)
-	open := func(end int) *gorm.DB {
-		return reopenPostgresApi(t, instance, end).RDB.DB(core.WithSystemContext(t.Context()))
-	}
-	writeradmission.SnapshotBeforeInstall(t, open(n), func() { open(n + 1) })
+	writeradmission.SnapshotBeforeInstall(t, func(t *testing.T) (*gorm.DB, func()) {
+		db, instance, n := cdBeforeInterlock(t)
+		return db, func() { reopenPostgresApi(t, instance, n+1) }
+	})
 }
 
 // cdBeforeInterlock returns a new database one migration short of the interlock, and
@@ -93,13 +89,6 @@ func cdBeforeInterlock(t *testing.T) (db *gorm.DB, instance string, n int) {
 	n = slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 	require.Positive(t, n)
 	return reopenPostgresApi(t, instance, n).RDB.DB(core.WithSystemContext(t.Context())), instance, n
-}
-
-func TestClaimsV20CDWriterFirstRaiseDrains(t *testing.T) {
-	writeradmission.FirstRaiseDrains(t, func(t *testing.T) (*gorm.DB, func()) {
-		db, instance, n := cdBeforeInterlock(t)
-		return db, func() { reopenPostgresApi(t, instance, n+1) }
-	})
 }
 
 // A v1.18 batch enqueue inserts command_batches, then commands, in one transaction.

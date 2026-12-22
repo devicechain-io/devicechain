@@ -23,7 +23,6 @@ type writerAdmissionSnapshot struct {
 	Singleton                   bool
 	MinimumProtocol, Generation int64
 	RaisedAt                    *time.Time
-	InstalledXid                int64
 	TenantID                    *string `gorm:"size:128;check:tenant_id IS NULL"`
 }
 
@@ -36,7 +35,6 @@ func (writerAdmissionSnapshot) ddl() string {
  minimum_protocol bigint NOT NULL CHECK (minimum_protocol >= 0),
  generation bigint NOT NULL CHECK (generation >= 0),
  raised_at timestamptz,
- installed_xid bigint NOT NULL CHECK (installed_xid > 0),
  tenant_id varchar(128) CHECK (tenant_id IS NULL),
  CHECK ((minimum_protocol = 0) = (raised_at IS NULL) AND (raised_at IS NULL OR isfinite(raised_at)))
 )`
@@ -60,24 +58,25 @@ func (writerGenerationSnapshot) ddl() string {
 )`
 }
 
-// The guard writes nothing for the READ COMMITTED writers that every serving path
-// uses: a row lock here would be taken by each command and attribute statement of the
-// instance, dirty one page and build MultiXacts. ACCESS SHARE on the floor table,
-// held until the transaction ends, excludes the ACCESS EXCLUSIVE lock that a raise
-// and a registration change must hold (see writerFloorSource). It is its own command,
-// so a writer that waited for one reads the floor and the registrations with a
-// snapshot taken afterwards.
+// writerGuardWhen is the guard's trigger condition. It runs in every statement of every
+// writer of the instance, so at floor 0 it is the whole cost of the interlock: it looks
+// up a relation that only a raise creates, takes no lock, reads no table, writes
+// nothing and asks for no privilege.
 //
-// A REPEATABLE READ or SERIALIZABLE writer keeps its old snapshot across that wait and
-// would read the old floor. It therefore still locks the row FOR SHARE, which fails
-// serialization once a raise or a registration change has updated it.
-//
-// Such a snapshot taken before this migration committed sees neither the singleton
-// nor its table's pg_class row (an SQL catalog scan uses the same snapshot, while the
-// regclass lookup does not). Such a writer started before the interlock existed and is
-// admitted exactly as it was then. A floor row missing from a snapshot that does see
-// the table is refused. dc_preserve_writer_floor keeps the first raise waiting for
-// every transaction that could still take this path.
+// PostgreSQL evaluates it after the statement has locked its table, and against the
+// current catalog, never the caller's snapshot. The first raise creates the relation
+// while its own lock excludes writers from every guarded table (see writerFloorSource).
+// A writer is therefore either waited for or sees the relation, whatever its isolation
+// level, even with a snapshot from before this migration or imported from another
+// session.
+const writerGuardWhen = `(to_regclass('"device-management".control_writer_floor_raised'::text) IS NOT NULL)`
+
+// The guard itself runs only above floor 0. Its lock is its own command and comes
+// first. It excludes the ACCESS EXCLUSIVE lock that a later raise and a registration
+// change must hold. A READ COMMITTED writer then reads the floor and the registrations
+// with snapshots taken after the lock. A stricter one keeps its old snapshot, so it
+// locks the floor row, which fails serialization once a raise or a registration change
+// has updated it, and is refused in the same way if it cannot see the row at all.
 const writerAdmissionSource = `
 DECLARE
   minimum bigint;
@@ -91,13 +90,9 @@ BEGIN
       FROM "device-management".control_writer_admission WHERE singleton;
   END IF;
   IF NOT FOUND THEN
-    IF EXISTS (SELECT FROM pg_catalog.pg_class
-      WHERE oid = '"device-management".control_writer_admission'::pg_catalog.regclass) THEN
-      RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
-    END IF;
-    RETURN NULL;
+    RAISE EXCEPTION 'this snapshot does not see the control writer floor' USING ERRCODE = '40001';
   END IF;
-  IF minimum > 0 AND NOT EXISTS (
+  IF NOT EXISTS (
     SELECT FROM "device-management".control_writer_generations w
     JOIN pg_catalog.pg_roles r ON r.oid = w.principal AND r.rolname = w.role_name
     WHERE r.rolname = session_user AND r.rolcanlogin AND w.protocol >= minimum
@@ -112,80 +107,44 @@ END
 // a legacy purge can still issue its zero-match tenant DELETE.
 //
 // Every raise must hold ACCESS EXCLUSIVE on this table, taken before the UPDATE, or
-// it is refused (DCA04): that lock waits for every admitted writer and holds back the
-// next ones. Take it with a short lock_timeout and retry. A backup or a tenant purge
-// that has read the table holds it back until it ends, and writers queue behind the
-// raise for as long as it waits. A raise is also refused (DCA02) while a guard is
-// missing, as it is until the installation has reached every table.
+// it is refused (DCA03). A backup or a tenant purge that has used the table holds that
+// lock back until it ends, so take it with a short lock_timeout and retry. A raise is
+// also refused (DCA02) while a guard is missing, as it is until the installation has
+// reached every table.
 //
-// The first raise is refused (DCA03) while any transaction that may predate the
-// installation is open. A strict snapshot that does not see the installing
-// transaction has an xmin no newer than it, and keeps that xmin until it ends,
-// with or without an xid of its own. That also covers a writer the guard let
-// through at floor 0 for want of a visible singleton. Once every such
-// transaction has ended, no new one can appear: a snapshot can be imported only
-// from a transaction that is still open.
-//
-//   - pg_stat_activity shows backend_xid and backend_xmin to every role, unlike
-//     the query text, so another role's session cannot hide.
-//   - A prepared transaction advertises no xmin, so any in this database refuses.
-//     It is read after the sessions: a transaction prepared in between is still
-//     found in one of the two.
-//   - An xid in another database holds back every snapshot's xmin, so it can delay
-//     the raise. It cannot let one through.
-//   - xids are widened around the current one, so wraparound cannot reorder them.
-//     A stamp ahead of the current xid came from another cluster (a logical
-//     restore): it refuses until the next floor-0 change stamps this one.
+// The first raise creates the relation that the guards look for. Writers take no lock
+// here at floor 0, so it also locks every guarded table against them. It does not wait:
+// a table being written fails the raise with lock_not_available, and stalls and
+// deadlocks nobody. A caller that needs to wait locks the tables itself beforehand.
+// Only the schema owner can create the relation. It commits or rolls back with the raise.
 const writerFloorSource = `
 DECLARE
-  current_xid bigint;
-  session_pid integer;
+  guards bigint;
+  guarded text;
 BEGIN
   IF TG_OP <> 'UPDATE' OR NEW.minimum_protocol < OLD.minimum_protocol THEN
     RAISE EXCEPTION 'cannot remove or lower control writer floor' USING ERRCODE = 'DCA02';
   END IF;
   NEW.generation := OLD.generation + 1;
-  NEW.raised_at := CASE WHEN NEW.minimum_protocol > OLD.minimum_protocol
-    THEN clock_timestamp() ELSE OLD.raised_at END;
-  NEW.installed_xid := OLD.installed_xid;
+  NEW.raised_at := OLD.raised_at;
   IF NEW.minimum_protocol > OLD.minimum_protocol THEN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_locks
       WHERE pid = pg_catalog.pg_backend_pid() AND granted AND locktype = 'relation' AND mode = 'AccessExclusiveLock'
         AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
         AND relation = '"device-management".control_writer_admission'::pg_catalog.regclass) THEN
-      RAISE EXCEPTION 'a raise must hold ACCESS EXCLUSIVE on the control writer floor' USING ERRCODE = 'DCA04',
+      RAISE EXCEPTION 'a raise must hold ACCESS EXCLUSIVE on the control writer floor' USING ERRCODE = 'DCA03',
         HINT = 'In one transaction, set a short lock_timeout, LOCK TABLE the floor IN ACCESS EXCLUSIVE MODE, then raise it.';
     END IF;
-    IF (SELECT count(*) FROM pg_catalog.pg_trigger
-      WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A') <> 16 THEN
+    SELECT count(*), string_agg(tgrelid::pg_catalog.regclass::text, ', ' ORDER BY tgrelid) INTO guards, guarded
+      FROM pg_catalog.pg_trigger
+      WHERE tgfoid = '"device-management".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A';
+    IF guards <> 16 THEN
       RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
     END IF;
-  END IF;
-  IF OLD.minimum_protocol = 0 THEN
-    current_xid := pg_catalog.pg_current_xact_id()::text::bigint;
-    IF NEW.minimum_protocol = 0 THEN
-      IF OLD.installed_xid > current_xid THEN
-        NEW.installed_xid := current_xid;
-      END IF;
-      RETURN NEW;
-    END IF;
-    PERFORM pg_catalog.pg_stat_clear_snapshot();
-    SELECT a.pid INTO session_pid FROM pg_catalog.pg_stat_activity a
-      CROSS JOIN LATERAL (VALUES (a.backend_xid), (a.backend_xmin)) held(xid)
-      WHERE a.datid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
-        AND held.xid IS NOT NULL
-        AND current_xid - (((current_xid - held.xid::text::bigint + 2147483648) & 4294967295) - 2147483648)
-          <= OLD.installed_xid
-      LIMIT 1;
-    IF FOUND THEN
-      RAISE EXCEPTION 'a transaction may predate the control writer interlock' USING ERRCODE = 'DCA03',
-        DETAIL = pg_catalog.format('Session %s is still open.', session_pid),
-        HINT = 'Raise the floor again when it has ended.';
-    END IF;
-    IF EXISTS (SELECT FROM pg_catalog.pg_prepared_xacts WHERE database = current_database()) THEN
-      RAISE EXCEPTION 'a transaction may predate the control writer interlock' USING ERRCODE = 'DCA03',
-        DETAIL = 'A prepared transaction is still open in this database.',
-        HINT = 'Commit it or roll it back, then raise the floor again.';
+    NEW.raised_at := clock_timestamp();
+    IF OLD.minimum_protocol = 0 THEN
+      EXECUTE 'LOCK TABLE ' || guarded || ' IN SHARE MODE NOWAIT';
+      CREATE SEQUENCE "device-management".control_writer_floor_raised;
     END IF;
   END IF;
   RETURN NEW;
@@ -228,8 +187,8 @@ const writerSchema = `"device-management".`
 const writerInstallBudget = 90 * time.Second
 
 // NewControlWriterAdmissionSchema installs the interlock in steps, because live
-// v1.18 pods keep writing the guarded tables. The floor, its routines and its stamp
-// commit first and touch no existing table. Each table then gets its guard in a
+// v1.18 pods keep writing the guarded tables. The floor and its routines commit first
+// and touch no existing table. Each table then gets its guard in a
 // transaction of its own, so the installer never holds one guarded table while it
 // waits for another. A run that is cut short leaves guards that admit everyone at
 // floor 0, the floor trigger refuses a raise, and the next run adds only what is
@@ -237,11 +196,7 @@ const writerInstallBudget = 90 * time.Second
 // committed. Never reseed a missing singleton, replace a guard or overwrite
 // registrations.
 //
-// At a stable floor of 0 the new guard accepts the existing owner-mode writers.
-// It is not without effect there. It locks and reads a table that only the owner may
-// use. A registration change updates the floor row, so a strict snapshot older than
-// the change fails with 40001. Each route's own guard keeps its rules, READ COMMITTED
-// for shared attributes among them.
+// At floor 0 the guard's condition is false, so it admits every writer.
 //
 // Before anyone raises the floor, old and new pods need DISTINCT serving logins.
 // They share the owner login today, so registering it would admit both, and a
@@ -266,7 +221,7 @@ func NewControlWriterAdmissionSchema() *gormigrate.Migration {
 		}
 		for _, table := range missing {
 			if err := rdb.AlterBusyTable(ctx, db, writerSchema+table, func(tx *gorm.DB) error {
-				return attachWriterTrigger(tx, table, "dc_admit_control_writer", "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE", "STATEMENT", "dc_admit_control_writer")
+				return attachWriterTrigger(tx, table, "dc_admit_control_writer", "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE", "STATEMENT WHEN "+writerGuardWhen, "dc_admit_control_writer")
 			}); err != nil {
 				return err
 			}
@@ -290,7 +245,7 @@ func createWriterAdmission(tx *gorm.DB) error {
 	for _, q := range []string{
 		writerAdmissionSnapshot{}.ddl(), writerGenerationSnapshot{}.ddl(),
 		`REVOKE ALL ON "device-management".control_writer_admission, "device-management".control_writer_generations FROM PUBLIC`,
-		`INSERT INTO "device-management".control_writer_admission(singleton, minimum_protocol, generation, installed_xid) VALUES (true,0,0,pg_catalog.pg_current_xact_id()::text::bigint)`,
+		`INSERT INTO "device-management".control_writer_admission(singleton, minimum_protocol, generation) VALUES (true,0,0)`,
 	} {
 		if err := tx.Exec(q).Error; err != nil {
 			return err
@@ -322,16 +277,17 @@ func createWriterAdmission(tx *gorm.DB) error {
 }
 
 // CheckControlWriterAdmission pins the instance tables, privileges, routines
-// and every attachment. The floor value itself is mutable administrative data.
+// and every attachment, and the marker that must exist exactly while the floor is
+// raised. The floor value itself is mutable administrative data.
 func CheckControlWriterAdmission(tx *gorm.DB) error {
-	if err := checkControlTable(tx, "control_writer_admission", "1024613c7f2330f2e021ae37ffd3b94ef9c93eee31f5fd6fee09a871b93e1664"); err != nil {
+	if err := checkControlTable(tx, "control_writer_admission", "a5349eb2214f580c1a652c2131b8cb2647221a58c1b153a1a7398c5c638f9fa0"); err != nil {
 		return err
 	}
 	if err := checkControlTable(tx, "control_writer_generations", "c4cfa73110989bd5dbf7b739b610c26939651c99391790dfade47df3bcd958a8"); err != nil {
 		return err
 	}
 	var ok bool
-	if err := tx.Raw(writerCatalog, writerRelations, writerAdmissionSource, writerFloorSource, writerRegistrationSource).Scan(&ok).Error; err != nil {
+	if err := tx.Raw(writerCatalog, writerRelations, writerAdmissionSource, writerFloorSource, writerRegistrationSource, writerGuardWhen).Scan(&ok).Error; err != nil {
 		return err
 	}
 	if !ok {
@@ -390,8 +346,9 @@ const writerCatalog = `WITH area AS (
 ), actual AS (
  SELECT c.relname::text rel,t.tgname::text trg,t.tgtype mask,p.proname::text fn,
   (c.relnamespace=a.oid AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
-   AND NOT t.tgisinternal AND t.tgenabled='A' AND t.tgqual IS NULL AND t.tgattr::text=''
+   AND NOT t.tgisinternal AND t.tgenabled='A' AND t.tgattr::text=''
    AND t.tgnargs=0 AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL AND t.tgconstraint=0
+   AND pg_get_expr(t.tgqual,t.tgrelid) IS NOT DISTINCT FROM CASE t.tgname WHEN 'dc_admit_control_writer' THEN ?::text END
    AND p.pronamespace=a.oid AND p.pronargs=0) valid
  FROM area a, pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
  JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
@@ -399,6 +356,9 @@ const writerCatalog = `WITH area AS (
  OR (p.pronamespace=a.oid AND p.proname IN (SELECT fn FROM routines))
 )
 SELECT (SELECT count(*) FROM "device-management".control_writer_admission WHERE singleton)=1
+ AND (SELECT minimum_protocol > 0 FROM "device-management".control_writer_admission) =
+  EXISTS (SELECT FROM area a JOIN pg_catalog.pg_class c ON c.relnamespace=a.oid AND c.relowner=a.nspowner
+   WHERE c.relname='control_writer_floor_raised' AND c.relkind='S')
  AND NOT EXISTS (SELECT FROM expected FULL JOIN actual USING(rel,trg,mask,fn)
    WHERE expected.rel IS NULL OR actual.valid IS NOT TRUE)
  AND (SELECT count(*)=3 AND bool_and(

@@ -53,12 +53,15 @@ var rawSQLAllowList = []siteEntry{
 			"in a disposable database",
 	},
 	{
-		Path: "backend/core/test/writeradmission/postgres.go", Func: "SnapshotBeforeInstall", Count: 7,
-		Why: "strict snapshots opened before installation read and upsert the literal fixture tenant peer " +
-			"in a disposable database; the other statements swap the guard routine for a planted control " +
-			"and remove the instance floor row inside a rolled-back transaction",
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "SnapshotBeforeInstall", Count: 10,
+		Why: "strict snapshots opened before installation read and write literal fixture tenants in a " +
+			"disposable database; the other statements raise the instance floor or swap the guard routine " +
+			"for a planted control",
 	},
-
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "tryRaise", Count: 1,
+		Why: "the instance floor row only, whose tenant marker is always NULL, and rolled back",
+	},
 	{
 		Path: "backend/core/test/writeradmission/postgres.go", Func: "legacyRows", Count: 1,
 		Why: "reads whole fixture tables, named by the test, in a fresh owner database",
@@ -68,7 +71,7 @@ var rawSQLAllowList = []siteEntry{
 		Why: "fixed attempts on the instance floor, whose tenant marker is always NULL, each rolled back",
 	},
 	{
-		Path: "backend/core/test/writeradmission/postgres.go", Func: "raiseMeetsReadersAndPurge", Count: 4,
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "raiseMeetsReadersAndPurge", Count: 2,
 		Why: "locks the instance floor and deletes for a literal tenant that has no row, in a disposable database",
 	},
 	{
@@ -77,24 +80,6 @@ var rawSQLAllowList = []siteEntry{
 			"transaction; it reads and writes no row",
 	},
 
-	{
-		Path: "backend/core/test/writeradmission/drain.go", Func: "tryRaise", Count: 2,
-		Why: "the floor row carries an always-NULL tenant marker, and the attempt is rolled back. The " +
-			"statements before it create one role and grant it that row",
-	},
-	{
-		Path: "backend/core/test/writeradmission/drain.go", Func: "FirstRaiseDrains", Count: 9,
-		Why: "strict snapshots read and upsert the literal fixture tenant peer in a disposable database. The " +
-			"other statements change the instance floor or swap its routine for a planted control",
-	},
-	{
-		Path: "backend/core/test/writeradmission/drain.go", Func: "newerSessionsDoNotHoldTheRaise", Count: 1,
-		Why: "a rolled-back change of the instance floor, whose tenant marker is always NULL",
-	},
-	{
-		Path: "backend/core/test/writeradmission/drain.go", Func: "stampIsMaintained", Count: 4,
-		Why: "the instance floor row only, whose tenant marker is always NULL",
-	},
 	{
 		Path: "backend/core/test/writeradmission/overlap.go", Func: "InstallOverlaps", Count: 1,
 		Why: "the control locks fixed fixture tables in a disposable database and touches no row",

@@ -61,14 +61,10 @@ func TestClaimsV20DMWriterRaceAndReplay(t *testing.T) {
 }
 
 func TestClaimsV20DMWriterSnapshotBeforeInstall(t *testing.T) {
-	instance := fmt.Sprintf("dcdmsnap%d", time.Now().UnixNano())
-	id := schema.NewControlWriterAdmissionSchema().ID
-	n := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
-	require.Positive(t, n)
-	open := func(end int) *gorm.DB {
-		return postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:end]).DB(core.WithSystemContext(t.Context()))
-	}
-	writeradmission.SnapshotBeforeInstall(t, open(n), func() { open(n + 1) })
+	writeradmission.SnapshotBeforeInstall(t, func(t *testing.T) (*gorm.DB, func()) {
+		db, instance, n := dmBeforeInterlock(t)
+		return db, func() { postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:n+1]) }
+	})
 }
 
 // dmBeforeInterlock returns a new database one migration short of the interlock, and
@@ -79,13 +75,6 @@ func dmBeforeInterlock(t *testing.T) (db *gorm.DB, instance string, n int) {
 	n = slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 	require.Positive(t, n)
 	return postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:n]).DB(core.WithSystemContext(t.Context())), instance, n
-}
-
-func TestClaimsV20DMWriterFirstRaiseDrains(t *testing.T) {
-	writeradmission.FirstRaiseDrains(t, func(t *testing.T) (*gorm.DB, func()) {
-		db, instance, n := dmBeforeInterlock(t)
-		return db, func() { postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:n+1]) }
-	})
 }
 
 // A hold placement writes the tenant's claim head, then its claim. A purge deletes
