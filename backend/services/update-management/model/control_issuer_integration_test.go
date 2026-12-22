@@ -10,6 +10,8 @@ import (
 	"database/sql"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +54,62 @@ func (s issuerStore) report(t *testing.T, ctx context.Context, p cj.ActivationPr
 	}, b.BootID, g}
 }
 
+// pauseIssuerWrite parks the next write to table (a create, or an update of
+// an existing row) inside its transaction, holding every lock it took, until
+// the returned release runs. It reports the backend that holds them.
+func pauseIssuerWrite(t *testing.T, db *gorm.DB, table string, update bool) (<-chan int, func()) {
+	t.Helper()
+	pid := make(chan int, 1)
+	release := make(chan struct{})
+	var armed atomic.Bool
+	armed.Store(true)
+	var once sync.Once
+	hook := func(tx *gorm.DB) {
+		if tx.Statement.Table != table || !armed.CompareAndSwap(true, false) {
+			return
+		}
+		var backend int
+		if err := tx.Statement.ConnPool.QueryRowContext(tx.Statement.Context, "SELECT pg_backend_pid()").Scan(&backend); err != nil {
+			tx.AddError(err)
+			return
+		}
+		pid <- backend
+		<-release
+	}
+	if update {
+		require.NoError(t, db.Callback().Update().After("gorm:update").Register("pause-issuer", hook))
+	} else {
+		require.NoError(t, db.Callback().Create().After("gorm:create").Register("pause-issuer", hook))
+	}
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	return pid, free
+}
+
+// raceIssuer runs first until it is parked inside its write, then starts
+// second, gives it the chance to queue behind first's locks, releases first
+// and returns both outcomes. blocked says whether second was seen waiting on
+// an advisory lock. The caller asserts outcomes BEFORE blocked: a defect that
+// stops the wait must fail on the state it produces, not on the wait.
+func raceIssuer(t *testing.T, db *gorm.DB, table string, update bool, first, second func() error) (errFirst, errSecond error, blocked bool) {
+	t.Helper()
+	pid, release := pauseIssuerWrite(t, db, table, update)
+	a, b := make(chan error, 1), make(chan error, 1)
+	go func() { a <- first() }()
+	var holder int
+	select {
+	case holder = <-pid:
+	case err := <-a:
+		t.Fatalf("first operation did not pause: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first operation never reached its write")
+	}
+	go func() { b <- second() }()
+	blocked = waitForIssuerLock(t, db, holder)
+	release()
+	return <-a, <-b, blocked
+}
+
 func TestClaimsV20OTACloseAndStartPostgres(t *testing.T) {
 	for _, startFirst := range []bool{false, true} {
 		name, table := "close first", "control_issuer_fences"
@@ -61,84 +119,151 @@ func TestClaimsV20OTACloseAndStartPostgres(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, ctx, p := issuerPG(t)
 			db := s.db.DB(ctx)
-			pid := make(chan int, 1)
-			release := make(chan struct{})
-			defer func() {
-				select {
-				case <-release:
-				default:
-					close(release)
-				}
-			}()
-			require.NoError(t, db.Callback().Create().After("gorm:create").Register("pause-issuer", func(tx *gorm.DB) {
-				if tx.Statement.Table == table {
-					var backend int
-					if err := tx.Statement.ConnPool.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&backend); err != nil {
-						tx.AddError(err)
-						return
-					}
-					pid <- backend
-					<-release
-				}
-			}))
 			start := func() error { return s.register(t.Context(), issuerBoot{"peer", "boot2"}, "") }
 			fence := func() error { _, err := s.close(ctx, p, []issuerBoot{firstIssuer}); return err }
 			first, second := fence, start
 			if startFirst {
 				first, second = start, fence
 			}
-			a, b := make(chan error, 1), make(chan error, 1)
-			go func() { a <- first() }()
-			var holder int
-			select {
-			case holder = <-pid:
-			case err := <-a:
-				t.Fatalf("first operation did not pause: %v", err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("no insert")
-			}
-			go func() { b <- second() }()
-			waitForIssuerLock(t, db, holder)
-			close(release)
-			require.NoError(t, <-a)
+			errA, errB, blocked := raceIssuer(t, db, table, false, first, second)
+			require.NoError(t, errA)
 			if startFirst {
-				require.Error(t, <-b, "a stale census cannot close")
+				require.Error(t, errB, "a stale census cannot close")
+				var n int64
+				require.NoError(t, db.Model(&issuerFence{}).Where("tenant_id = ?", p.TenantId).Count(&n).Error)
+				require.Zero(t, n, "no fence may be recorded against a roster that moved")
 			} else {
-				require.NoError(t, <-b)
+				require.NoError(t, errB)
 				_, err := s.begin(ctx, issuerBoot{"peer", "boot2"}, issuerScope{TenantId: p.TenantId})
 				require.Error(t, err, "replacement must see the committed fence")
 			}
+			require.True(t, blocked, "the second operation must queue behind the first")
 		})
 	}
 }
 
-func TestClaimsV20OTAReplacementPostgres(t *testing.T) {
+// issuerQuiesced leaves one boot fenced and idle: generation g, its wait.
+func issuerQuiesced(t *testing.T) (issuerStore, context.Context, cj.ActivationProof, int64, issuerWait) {
+	t.Helper()
 	s, ctx, p := issuerPG(t)
 	g, err := s.close(ctx, p, []issuerBoot{firstIssuer})
 	require.NoError(t, err)
-	wait, err := s.idle(ctx, p, g, []issuerIdle{s.report(t, ctx, p, g, firstIssuer)})
+	w, err := s.idle(ctx, p, g, []issuerIdle{s.report(t, ctx, p, g, firstIssuer)})
 	require.NoError(t, err)
+	return s, ctx, p, g, w
+}
+
+// mature models the passage of the drain interval, with the receipts still
+// unexpired, so that a refusal afterwards cannot be put down to an immature
+// timer.
+func mature(t *testing.T, s issuerStore, ctx context.Context, p cj.ActivationProof, w *issuerWait) {
+	t.Helper()
+	db := s.db.DB(ctx)
+	require.NoError(t, db.Exec("UPDATE control_issuer_fences SET fenced_at=fenced_at-interval '20 minutes', quiesced_at=quiesced_at-interval '20 minutes' WHERE tenant_id=?", p.TenantId).Error)
+	require.NoError(t, db.Exec("UPDATE control_issuer_receipts SET observed_at=observed_at-interval '20 minutes' WHERE tenant_id=?", p.TenantId).Error)
+	w.quiesced, w.sampled, w.started = w.quiesced.Add(-20*time.Minute), w.sampled.Add(-20*time.Minute), w.started.Add(-20*time.Minute)
+}
+
+func issuerFenceAt(t *testing.T, s issuerStore, ctx context.Context, tenant string, g int64) issuerFence {
+	t.Helper()
+	var f issuerFence
+	require.NoError(t, s.db.DB(ctx).Where("tenant_id = ? AND generation = ?", tenant, g).First(&f).Error)
+	return f
+}
+
+func TestClaimsV20OTAReplacementPostgres(t *testing.T) {
+	t.Run("control: the matured wait commits", func(t *testing.T) {
+		s, ctx, p, g, wait := issuerQuiesced(t)
+		mature(t, s, ctx, p, &wait)
+		require.NoError(t, s.advance(ctx, p, g, cj.OwnerCommitted, wait))
+	})
+	s, ctx, p, g, wait := issuerQuiesced(t)
 	replacement := issuerBoot{"pod", "boot2"}
 	require.NoError(t, s.register(t.Context(), replacement, firstIssuer.BootID))
-	require.Error(t, s.advance(ctx, p, g, cj.OwnerCommitted, wait))
-	_, err = s.close(ctx, p, []issuerBoot{replacement})
+	mature(t, s, ctx, p, &wait)
+	require.Error(t, s.advance(ctx, p, g, cj.OwnerCommitted, wait), "a mature wait of the old generation cannot commit")
+	require.Nil(t, issuerFenceAt(t, s, ctx, p.TenantId, g).CommittedAt)
+	_, err := s.close(ctx, p, []issuerBoot{replacement})
 	require.Error(t, err, "membership change needs another round")
 	p.ProofRound++
 	next, err := s.close(ctx, p, []issuerBoot{replacement})
 	require.NoError(t, err)
 	require.Greater(t, next, g)
-	var f issuerFence
-	require.NoError(t, s.db.DB(ctx).Where("generation = ?", g).First(&f).Error)
+	f := issuerFenceAt(t, s, ctx, p.TenantId, g)
 	require.Equal(t, cj.OwnerQuiesced, f.State)
 	require.NotNil(t, f.QuiescedAt)
-	f = issuerFence{}
-	require.NoError(t, s.db.DB(ctx).Where("generation = ?", next).First(&f).Error)
+	f = issuerFenceAt(t, s, ctx, p.TenantId, next)
 	require.Equal(t, cj.OwnerFenced, f.State)
 	require.Nil(t, f.QuiescedAt)
 	_, err = s.idle(ctx, p, next, []issuerIdle{s.report(t, ctx, p, next, firstIssuer)})
 	require.Error(t, err)
 	_, err = s.idle(ctx, p, next, []issuerIdle{s.report(t, ctx, p, next, replacement)})
 	require.NoError(t, err)
+}
+
+// A replacement racing the close, idle and release steps, in both commit
+// orders. The registry lock decides the order; the state decides the outcome.
+func TestClaimsV20OTAReplacementRacePostgres(t *testing.T) {
+	replacement := issuerBoot{"pod", "boot2"}
+	replace := func(s issuerStore) func() error {
+		return func() error { return s.register(t.Context(), replacement, firstIssuer.BootID) }
+	}
+	t.Run("idle first", func(t *testing.T) {
+		s, ctx, p := issuerPG(t)
+		g, err := s.close(ctx, p, []issuerBoot{firstIssuer})
+		require.NoError(t, err)
+		report := s.report(t, ctx, p, g, firstIssuer)
+		var wait issuerWait
+		idle := func() error { var err error; wait, err = s.idle(ctx, p, g, []issuerIdle{report}); return err }
+		errA, errB, blocked := raceIssuer(t, s.db.DB(ctx), "control_issuer_receipts", false, idle, replace(s))
+		require.NoError(t, errA)
+		require.NoError(t, errB)
+		require.Equal(t, cj.OwnerQuiesced, issuerFenceAt(t, s, ctx, p.TenantId, g).State)
+		mature(t, s, ctx, p, &wait)
+		require.Error(t, s.advance(ctx, p, g, cj.OwnerCommitted, wait), "idle certified a roster the replacement then changed")
+		require.True(t, blocked)
+	})
+	t.Run("replacement first", func(t *testing.T) {
+		s, ctx, p := issuerPG(t)
+		g, err := s.close(ctx, p, []issuerBoot{firstIssuer})
+		require.NoError(t, err)
+		report := s.report(t, ctx, p, g, firstIssuer)
+		idle := func() error { _, err := s.idle(ctx, p, g, []issuerIdle{report}); return err }
+		errA, errB, blocked := raceIssuer(t, s.db.DB(ctx), "control_issuer_boots", false, replace(s), idle)
+		require.NoError(t, errA)
+		require.Error(t, errB, "idle of the replaced boot cannot be recorded")
+		require.Equal(t, cj.OwnerFenced, issuerFenceAt(t, s, ctx, p.TenantId, g).State)
+		var n int64
+		require.NoError(t, s.db.DB(ctx).Model(&issuerReceipt{}).Where("tenant_id = ?", p.TenantId).Count(&n).Error)
+		require.Zero(t, n, "no receipt of the replaced boot survives")
+		require.True(t, blocked)
+	})
+	committed := func(t *testing.T) (issuerStore, context.Context, cj.ActivationProof, int64) {
+		s, ctx, p, g, wait := issuerQuiesced(t)
+		mature(t, s, ctx, p, &wait)
+		require.NoError(t, s.advance(ctx, p, g, cj.OwnerCommitted, wait))
+		return s, ctx, p, g
+	}
+	t.Run("release first", func(t *testing.T) {
+		s, ctx, p, g := committed(t)
+		release := func() error { return s.advance(ctx, p, g, cj.OwnerReleased, issuerWait{}) }
+		errA, errB, blocked := raceIssuer(t, s.db.DB(ctx), "control_issuer_fences", true, release, replace(s))
+		require.NoError(t, errA)
+		require.NoError(t, errB)
+		require.Equal(t, cj.OwnerReleased, issuerFenceAt(t, s, ctx, p.TenantId, g).State)
+		require.True(t, blocked)
+	})
+	t.Run("replacement first", func(t *testing.T) {
+		s, ctx, p, g := committed(t)
+		release := func() error { return s.advance(ctx, p, g, cj.OwnerReleased, issuerWait{}) }
+		errA, errB, blocked := raceIssuer(t, s.db.DB(ctx), "control_issuer_boots", false, replace(s), release)
+		require.NoError(t, errA)
+		require.Error(t, errB, "a release cannot follow a roster change")
+		f := issuerFenceAt(t, s, ctx, p.TenantId, g)
+		require.Equal(t, cj.OwnerCommitted, f.State)
+		require.Nil(t, f.ReleasedAt)
+		require.True(t, blocked)
+	})
 }
 
 func TestClaimsV20OTAPurgeAndReusePostgres(t *testing.T) {
@@ -176,7 +301,13 @@ func TestClaimsV20OTAPurgeAndReusePostgres(t *testing.T) {
 	scope.ErasureEpoch = epoch.UnixMicro()
 	fresh, err := s.begin(ctx, firstIssuer, scope)
 	require.NoError(t, err)
-	require.Error(t, s.finish(ctx, work))
+	// Put the pre-purge ticket back, so that only the floor can refuse it.
+	require.NoError(t, s.db.DB(ctx).Create(&work).Error)
+	require.Error(t, s.finish(ctx, work), "a ticket of an erased incarnation is not settled by the reused tenant")
+	var kept int64
+	require.NoError(t, s.db.DB(ctx).Model(&issuerWork{}).Where("work_id = ?", work.WorkID).Count(&kept).Error)
+	require.Equal(t, int64(1), kept, "the stale finish must not consume the row")
+	require.NoError(t, s.db.DB(ctx).Where("work_id = ?", work.WorkID).Delete(&issuerWork{}).Error)
 	require.NoError(t, s.finish(ctx, fresh))
 	p.Incarnation++
 	floor := scope.ErasureEpoch
@@ -336,16 +467,27 @@ func TestClaimsV20OTAAdmissionPostgres(t *testing.T) {
 	require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
 	result := make(chan error, 1)
 	go func() { _, err := s.begin(ctx, firstIssuer, scope); result <- err }()
-	waitForIssuerLock(t, db, pid)
+	blocked := waitForIssuerLock(t, db, pid)
 	require.NoError(t, tx.Create(&issuerFence{TenantId: p.TenantId, State: cj.OwnerFenced, Generation: 1, Registry: 1, ProofRound: 1, BindingHash: make([]byte, 32), CensusHash: p.CensusHash, FencedAt: time.Now()}).Error)
 	require.NoError(t, tx.Commit().Error)
 	require.ErrorIs(t, <-result, errUpdateDeferred)
+	require.True(t, blocked, "admission must queue behind the closing lock")
 }
 
-func waitForIssuerLock(t *testing.T, db *gorm.DB, holder int) {
+// waitForIssuerLock reports whether some backend was seen waiting on an
+// advisory lock held by holder. It never fails the test: callers assert the
+// outcome of the race first.
+func waitForIssuerLock(t *testing.T, db *gorm.DB, holder int) bool {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	deadline := time.Now().Add(450 * time.Millisecond)
+	for {
 		var blocked bool
-		return db.Raw("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND wait_event='advisory')", holder).Scan(&blocked).Error == nil && blocked
-	}, 450*time.Millisecond, 5*time.Millisecond)
+		if db.Raw("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND wait_event='advisory')", holder).Scan(&blocked).Error == nil && blocked {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

@@ -33,6 +33,7 @@ every ID already on `main`.
 | 20270410000021 | user-management | ABORTED readbacks from the two v2.0 owners |
 | 20270413000051 | command-delivery | durable route exclusion records |
 | 20270413000100 | device-management | durable route exclusion records |
+| 20270415000001 | update-management | issuer boot registry, fences, idle receipts and work tickets (supersedes the 2D reservation above) |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -805,3 +806,17 @@ Also before enforcement is switched on:
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.
+
+## OTA issuer fence: storage in place, enablement blockers
+
+update-management ships the issuer fence storage (registry, fences, receipts, work tickets) with
+enforcement compiled off. Nothing serving calls it, and a startup test pins that startup writes no
+issuer row. These items must close before enforcement is switched on. None of them can occur while
+it is off.
+
+| Blocker | What goes wrong | Needed |
+| --- | --- | --- |
+| Purge and reuse erase proof of live work | A purge deletes the fence, receipts and tickets of a tenant. A holder that took a ticket before the purge can still mint, publish or stream after the tenant is reused, while the reused tenant reaches QUIESCED with zero tickets. After a backward clock step a later purge can carry a lower wall-clock epoch than an earlier one, and the completed-floor lookup then picks the older, higher epoch. | A non-reusable incarnation supplied by the owner protocol, and external work joined or revoked before a purge forgets it. |
+| Restart loses the monotonic witness | The drain wait needs the process-local monotonic clock as well as the database clock. A restart of the witness holder loses it, and a fresh observation starts a full wait. The monotonic part cannot be serialized (a stored `time.Time` falls back to wall time). The ten-second allowance also assumes bounded minting and redemption clocks. | Qualify takeover and restart with a real clock step, and bound the allowance. |
+| 6d2 and 6d3 (admission and tickets) | The existing tables carry basic admission and tickets. Direct writes, receipts and rollout effects are not yet guarded in their own write transactions. Publication after commit, sync publication and grant or mint delivery have no reservation. Downloads need admission before headers (HEAD and Range included) and cancellation and join until the stream ends. A work row has no durable placement epoch, no recoverable effect identity or outcome, and `finish` is not idempotent after a lost reply. | A guard in every effect transaction, a fresh reservation for each post-commit effect, and additional storage (or a proven external source) for recovery. |
+| 7d (owner protocol) | There is no authenticated boot enrolment or retirement, no complete shard and legacy coverage, no signed decision and readback evidence, and no active-fence record that lets an authorized ABORT or SHADOW return preserve history. The binding rejects a different operation, admission counts every historical fence row, a replacement after COMMITTED blocks RELEASE and readback while `close` refuses to refresh it, and the owner protocol has no OTA boot, floor or required phase receipt. | Durable enrolment and retirement, signed evidence, and an active-fence record. |
