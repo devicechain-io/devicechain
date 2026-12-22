@@ -288,7 +288,7 @@ func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease
 		return deliveryAnswer{}, err
 	}
 	op := cj.DeliveryOperation{Held: set[storeProof(area, cj.ReceiptStaged)].ActivationBinding,
-		Boot: target.Boot, Continuity: statement, Deadline: time.Now().UTC().Truncate(time.Microsecond).Add(cj.ContinuityLifetime)}
+		Boot: target.Boot, Continuity: statement}
 	a, err := c.sendDelivery(ctx, op)
 	if err != nil {
 		return deliveryAnswer{}, err
@@ -306,6 +306,6 @@ func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease
 	if err != nil {
 		return deliveryAnswer{}, err
 	}
-	_, err = op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(db), now)
+	_, err = a.op.VerifyAnswer(a.request, a.answer, c.keys.CollectorKeys(db), now)
 	return a, err
 }

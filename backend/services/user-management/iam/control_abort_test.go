@@ -113,7 +113,12 @@ func (f *fakeAbortOwners) Resolve(ctx context.Context, v cr.Census, p cj.Activat
 	}
 	f.process[area] = private
 
-	now := time.Now().UTC()
+	// Another replica endorsed this process, so not with this pod's clock.
+	now, err := rdb.WallNow(f.db, time.Now)
+	if err != nil {
+		return cr.AbortTarget{}, err
+	}
+	now = now.UTC()
 	b := cj.OwnerBoot{Instance: f.coordinator.store.db.Microservice.InstanceId, Namespace: "ns", ServiceAccount: area, AccountUID: "account", Area: area, PodUID: w.UID, PodName: w.Name, ContainerID: w.ContainerID,
 		StartedAt: now.Add(-time.Hour), Release: "qualified", ImageDigest: "digest", KeyID: cj.ActivationKeyID(public)}
 	statement, err := cj.EndorseOwner(b, public, now, now.Add(time.Minute))
@@ -230,6 +235,9 @@ func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
 		}
 		now, err := rdb.WallNow(db, time.Now)
 		r.ObservedAt = now.Add(f.skew).UTC().Truncate(time.Microsecond)
+		if r.ValidUntil != nil {
+			*r.ValidUntil = now.UTC().Truncate(time.Microsecond).Add(time.Minute)
+		}
 		return r, err
 	}
 	return f
@@ -919,7 +927,7 @@ func (k expiredReturnKeys) Sign(ctx context.Context, purpose cj.ActivationPurpos
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return nil, err
 		}
-		s.Deadline = time.Now().UTC().Add(-time.Second)
+		s.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second)
 		s.IssuedAt = s.Deadline.Add(-cj.ContinuityLifetime)
 		var err error
 		raw, err = s.Encode()

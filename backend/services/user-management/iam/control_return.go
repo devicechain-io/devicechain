@@ -6,6 +6,7 @@ package iam
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"time"
@@ -160,7 +161,6 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 		slot := storeProof(area, cj.ReceiptReleased)
 		back := current[slot].ActivationProof
 		op := cj.DeliveryOperation{Held: prior[slot].ActivationBinding, Return: &back, Boot: target.Boot,
-			Deadline:   time.Now().UTC().Truncate(time.Microsecond).Add(cj.ContinuityLifetime),
 			Continuity: census.Continuity, Release: current[storeProof(cj.UserManagement, cj.ReceiptRelease)].Evidence}
 		a, err := c.sendDelivery(ctx, op)
 		if err != nil {
@@ -182,7 +182,18 @@ func (c *Coordinator) liftDelivery(ctx context.Context, row journalRequest, leas
 	return answers, nil
 }
 
+// The request expires with the continuity it carries, which was dated by the
+// database. This pod's clock may be slow enough to send an expired request.
 func (c *Coordinator) sendDelivery(ctx context.Context, op cj.DeliveryOperation) (deliveryAnswer, error) {
+	signed, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeContinuity, op.Continuity)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	var statement cj.Continuity
+	if err := json.Unmarshal(signed, &statement); err != nil {
+		return deliveryAnswer{}, err
+	}
+	op.Deadline = statement.Deadline
 	raw, err := op.Encode()
 	if err != nil {
 		return deliveryAnswer{}, err

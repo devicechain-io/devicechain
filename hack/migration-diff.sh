@@ -568,7 +568,7 @@ stage_claims_journal() {
     TestClaimsV20{PolicyRevisionConstraintsAndOldWriter,UMCrashReplayAndTenantErasure,CoordinatorUsesTheDurableSigner} \
     TestClaimsV20{OldPolicyWriteStopsAnOpenActivation,PolicyEpochGuard,LegacyInstanceInsertWaitsForPrepare} \
     TestClaimsV20{LegacyPolicyIsolation,PolicyEpochBusyMigration,PolicyEpochMigrationPurgeOrder} \
-    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery,DeliveryHoldRecovery}
+    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery,DeliveryHoldRecovery,DeliveryDeadlineOnASlowPod}
   run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' \
     TestClaimsV20ActivationSigner{FirstKey,Registry,Journal,OldPod}Postgres
 
