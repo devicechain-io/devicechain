@@ -33,6 +33,7 @@ How to choose:
 
 | Need | Use | Package |
 | --- | --- | --- |
+| add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable` | `backend/core/rdb` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
@@ -226,6 +227,14 @@ How to choose:
 - **Example:** backend/services/device-state/processor/StateProcessor.go rdb.IsTransactionConflict(err)
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
+
+### add a trigger or constraint to tables that live pods keep writing
+
+- **Use:** `rdb.AlterBusyTable` (`backend/core/rdb`)
+- **Replaces:** one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
+- **Example:** backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
+- **Not for:** changes to several tables that must commit together, and row locks
+- **Tags:** LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 
 ### verify a serving pool against the migration ledger and runtime grants
 
