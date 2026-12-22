@@ -41,7 +41,25 @@ func commandRoute(route string) bool {
 
 // HTTP_PULL has the same lifecycle in its own table. The original table
 // and its catalog check admit exactly the first two command routes.
-type httpPullExclusion CommandRouteExclusion
+//
+// The columns repeat CommandRouteExclusion's (and must stay identical) rather
+// than alias the type: the tenant-table scan reads field names, and an alias
+// has none. The route code converts between the two.
+type httpPullExclusion struct {
+	TenantId       string `gorm:"primaryKey;size:128"`
+	Route          string `gorm:"primaryKey;size:64"`
+	State          string `gorm:"size:16;not null"`
+	Generation     int64  `gorm:"not null"`
+	PlacementGroup int64  `gorm:"not null"`
+	PlacementEpoch int64  `gorm:"not null"`
+	ErasureEpoch   int64  `gorm:"not null"`
+	ClosingAt      time.Time
+	ClosedAt       *time.Time
+	ReopenedAt     *time.Time
+	EvidenceDigest []byte
+	Actor          string `gorm:"size:256;not null"`
+	Reason         string `gorm:"size:1024;not null"`
+}
 
 func (httpPullExclusion) TableName() string { return "control_http_pull_exclusions" }
 func (httpPullExclusion) AuditExempt() bool { return true }
