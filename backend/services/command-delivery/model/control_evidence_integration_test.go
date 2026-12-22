@@ -1010,22 +1010,20 @@ func TestPostgresReplicaVerdictClaimsPartitionWork(t *testing.T) {
 	require.Equal(t, []uint{cmds[0].ID}, other, "a completed transaction releases the replica work claim")
 }
 
-// Two replicas run the priority pass over the same tenants at the same moment. The first
-// question of each waits for the other's, so the passes do overlap. A command that one
-// replica is asking about is never asked about by the other, and none is left out.
-func TestPostgresReplicasNeverAskTogether(t *testing.T) {
-	first := newPostgresApiOn(t, "dcdispatchverdictrace")
+func verdictReplicas(t *testing.T, instance string) ([]*Api, *gorm.DB) {
+	t.Helper()
+	first := newPostgresApiOn(t, instance)
 	peer := &rdb.RdbManager{Microservice: first.RDB.Microservice, InstanceConfig: first.RDB.InstanceConfig, Migrations: Migrations}
 	require.NoError(t, peer.ExecuteInitialize(t.Context()))
 	replicas := []*Api{first, NewApi(peer)}
 	db := first.RDB.DB(core.WithSystemContext(t.Context()))
 	require.NoError(t, db.Exec(`TRUNCATE control_admission_policies, control_activation_identities, control_activation_releases,
 		command_control_floors, command_control_verdicts`).Error)
-	const tenants, each = 4, 3
-	for i := range tenants {
-		// Enqueued before the tenant is enforced, so no admission is needed.
-		scaleCommands(t, first, fmt.Sprintf("race-%d", i), each, CommandQueued)
-	}
+	return replicas, db
+}
+
+func enforceVerdictReplicas(t *testing.T, db *gorm.DB, replicas []*Api) {
+	t.Helper()
 	require.NoError(t, db.Exec(`INSERT INTO control_activation_identities
 		SELECT DISTINCT tenant_id,1,0,0,0,17,3,'a','ENFORCE',sha256('binding'),'RELEASED',now(),now(),now() FROM commands;
 		INSERT INTO control_activation_releases
@@ -1033,6 +1031,102 @@ func TestPostgresReplicasNeverAskTogether(t *testing.T) {
 		INSERT INTO control_admission_policies SELECT DISTINCT tenant_id,'ENFORCE','ENFORCE',3,now(),17 FROM commands;
 		INSERT INTO command_control_floors SELECT DISTINCT tenant_id,0,0,'PRESENT',7,4,0,now(),now() FROM commands`).Error)
 
+	for _, api := range replicas {
+		scaleJournal(t, api)
+		api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+			return control.ActionDefer
+		}
+	}
+}
+
+func TestPostgresVerdictTailAfter512Stalls(t *testing.T) {
+	replicas, db := verdictReplicas(t, "dcdispatchverdicttail")
+	for i := range 512 {
+		scaleCommands(t, replicas[0], fmt.Sprintf("0-%04d", i), 1, CommandQueued)
+	}
+	healthy := scaleCommands(t, replicas[0], "acme", 1, CommandQueued)[0]
+	enforceVerdictReplicas(t, db, replicas)
+	checkVerdictTail(t, 512, healthy, replicas...)
+}
+
+// The next tenant can be outside the first 4096 commands and outside
+// the first 4096 tenants. Explain the actual discovery statement, with
+// the planner's normal settings, against the migrated indexes.
+func TestPostgresVerdictCursorBeforeLimit(t *testing.T) {
+	replicas, db := verdictReplicas(t, "dcdispatchverdictlimit")
+	// The enqueue guard holds a lock per tenant until commit. Keep each
+	// statement below the default PostgreSQL lock table capacity.
+	const stalled, batch = 4 * dispatchFloorCapacity, 1024
+	for start := 1; start <= stalled; start += batch {
+		require.NoError(t, db.Exec(`INSERT INTO commands
+		(tenant_id, created_at, token, device_token, name, status, origin_class, control_kind)
+		SELECT '0-' || lpad(n::text, 5, '0'), now(), 'cmd', 'lamp', 'dim', 'QUEUED', 'MANUAL', 'DIRECT'
+		FROM generate_series(?::int, ?::int) n`, start, start+batch-1).Error)
+	}
+	api := replicas[0]
+	healthy := scaleCommands(t, api, "acme", 1, CommandQueued)[0]
+	enforceVerdictReplicas(t, db, replicas)
+	page, text := explainVerdictDiscovery(t, api, db, "acme", "0-04096")
+	require.Equal(t, "0-04097", page[0].TenantId)
+	require.Regexp(t, "Index.* on control_admission_policies", text)
+	require.Regexp(t, "Index.* on commands ", text)
+
+	page, err := api.ControlJournal.EnforcingDispatchLocators(t.Context(), 0, fmt.Sprintf("0-%05d", stalled), dispatchFloorCapacity, allActive, verdictKeep(time.Now()))
+	require.NoError(t, err)
+	require.Len(t, page, dispatchFloorCapacity)
+	require.Equal(t, controljournal.DispatchCommandLocator{TenantId: "acme", ID: healthy.ID}, page[0])
+	require.Equal(t, "0-00001", page[1].TenantId, "wrap inside the same snapshot")
+}
+
+// One campaign can dwarf the entire discovery budget. Exercise the same
+// migrated schema and statement as the many-tenant case.
+func TestPostgresVerdictLargeCampaign(t *testing.T) {
+	replicas, db := verdictReplicas(t, "dcdispatchverdictcampaign")
+	const size = 100_000
+	require.NoError(t, db.Exec(`INSERT INTO commands
+		(tenant_id, created_at, token, device_token, name, status, origin_class, control_kind)
+		SELECT 'campaign', now(), 'cmd-' || n, 'lamp-' || n, 'dim', 'QUEUED', 'MANUAL', 'DIRECT'
+		FROM generate_series(1, ?::int) n`, size).Error)
+	api := replicas[0]
+	enforceVerdictReplicas(t, db, replicas)
+	_, text := explainVerdictDiscovery(t, api, db, "campaign", "")
+	require.Regexp(t, fmt.Sprintf("WindowAgg .*actual rows=%d ", dispatchFloorCapacity), text)
+}
+
+func explainVerdictDiscovery(t *testing.T, api *Api, db *gorm.DB, tenant, after string) ([]controljournal.DispatchCommandLocator, string) {
+	t.Helper()
+	require.NoError(t, db.Exec(`ANALYZE commands; ANALYZE control_admission_policies;
+		ANALYZE control_activation_identities; ANALYZE command_control_floors; ANALYZE command_control_verdicts`).Error)
+
+	evidence := api.ControlJournal.EvidenceDB(core.WithTenant(t.Context(), tenant))
+	var query string
+	const hook = "test:verdict_plan"
+	require.NoError(t, evidence.Callback().Row().Before("gorm:row").Register(hook, func(tx *gorm.DB) {
+		query = tx.Dialector.Explain(tx.Statement.SQL.String(), tx.Statement.Vars...)
+	}))
+	defer evidence.Callback().Row().Remove(hook)
+	page, err := api.ControlJournal.EnforcingDispatchLocators(t.Context(), 0, after, dispatchFloorCapacity, allActive, verdictKeep(time.Now()))
+	require.NoError(t, err)
+	require.Len(t, page, dispatchFloorCapacity)
+	var plan []string
+	require.NoError(t, db.Raw("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) "+query).Scan(&plan).Error)
+	text := strings.Join(plan, "\n")
+	t.Log(text)
+	return page, text
+}
+
+// Two replicas run the priority pass over the same tenants at the same moment. The first
+// question of each waits for the other's, so the passes do overlap. A command that one
+// replica is asking about is never asked about by the other, and none is left out.
+func TestPostgresReplicasNeverAskTogether(t *testing.T) {
+	replicas, db := verdictReplicas(t, "dcdispatchverdictrace")
+	first := replicas[0]
+	const tenants, each = 4, 3
+	for i := range tenants {
+		// Enqueued before the tenant is enforced, so no admission is needed.
+		scaleCommands(t, first, fmt.Sprintf("race-%d", i), each, CommandQueued)
+	}
+	enforceVerdictReplicas(t, db, replicas)
 	var mu sync.Mutex
 	asking := make(map[string]bool)
 	var together []string
@@ -1045,10 +1139,6 @@ func TestPostgresReplicasNeverAskTogether(t *testing.T) {
 		close(both)
 	}()
 	for _, api := range replicas {
-		scaleJournal(t, api)
-		api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
-			return control.ActionDefer
-		}
 		var once sync.Once
 		api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
 			tenant, _ := core.TenantFromContext(ctx)
@@ -1297,4 +1387,40 @@ func TestPostgresFrozenReplicaLosesItsClaims(t *testing.T) {
 	}, 15*time.Second, 50*time.Millisecond)
 	close(thaw)
 	require.Error(t, <-ended, "its transaction was ended under it")
+}
+
+func TestPostgresExpiryPassesLockedHead(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchlockedhead")
+	scaleJournal(t, api)
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec("TRUNCATE command_control_verdicts").Error)
+	require.NoError(t, db.Exec(`INSERT INTO command_control_verdicts
+		(tenant_id, placement_epoch, incarnation, command_id, token, created_at, status, device,
+		 point, generation, coverage_epoch, source_epoch, read_at, refresh_after, decision)
+		SELECT CASE WHEN n <= ? THEN 'locked' ELSE 'free-' || n END, 0, 0, n, 'cmd-' || n,
+		 now(), 'QUEUED', 'lamp', 'dim', 0, 0, 0, now(), now() - interval '1 hour' + n * interval '1 second', '{}'
+		FROM generate_series(1, ?::int) n`, dispatchFloorPage, 3*dispatchFloorPage).Error)
+	lock := db.Begin()
+	require.NoError(t, lock.Error)
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec("SELECT 1 FROM command_control_verdicts WHERE tenant_id = 'locked' FOR UPDATE").Error)
+	var free, held int64
+	for tick := range 10 {
+		// As in production, discovery uses the auxiliary connection first.
+		_, err := api.ControlJournal.DispatchCommandUpperID(t.Context(), 0)
+		require.NoError(t, err)
+		start := time.Now()
+		ctx, stop := context.WithTimeout(t.Context(), dispatchFloorWriteTime)
+		api.expireDispatchVerdicts(ctx, 0, start)
+		stop()
+		elapsed := time.Since(start)
+		require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id <> 'locked'").Count(&free).Error)
+		t.Logf("tick %d took %v, %d unlocked rows left", tick, elapsed, free)
+		if free == 0 {
+			break
+		}
+	}
+	require.Zero(t, free)
+	require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id = 'locked'").Count(&held).Error)
+	require.EqualValues(t, dispatchFloorPage, held)
 }

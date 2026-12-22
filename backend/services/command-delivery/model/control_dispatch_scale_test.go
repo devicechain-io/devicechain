@@ -103,6 +103,7 @@ func TestShadowBacklogCannotSpendEnforcingVerdictTick(t *testing.T) {
 	shadow.TenantId = "shadow"
 	require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), "shadow")).Create(&shadow).Error)
 	scaleJournal(t, api)
+	api.dispatchBudget = time.Minute // The fake clock below models the budget; a loaded machine must not end the pass early.
 	// Model one page consuming the half-tick budget, without sleeping.
 	now := time.Now()
 	api.dispatchNow = func() time.Time {
@@ -149,7 +150,7 @@ func TestVerdictPriorityWithinTenantTurns(t *testing.T) {
 		Status: peer.Status, Generation: 7, CoverageEpoch: 4, RefreshAfter: now.Add(time.Second),
 	}).Error)
 	scaleJournal(t, api)
-	page, err := api.ControlJournal.EnforcingDispatchLocators(context.Background(), 0, 3, []string{CommandHeld.String(), CommandSent.String()}, verdictKeep(now))
+	page, err := api.ControlJournal.EnforcingDispatchLocators(context.Background(), 0, "", 3, []string{CommandHeld.String(), CommandSent.String()}, verdictKeep(now))
 	require.NoError(t, err)
 	require.Equal(t, []controljournal.DispatchCommandLocator{
 		{TenantId: "acme", ID: big[len(big)-1].ID},
