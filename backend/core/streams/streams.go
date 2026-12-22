@@ -960,7 +960,7 @@ var All = []Stream{
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
 	// event-sources is an area too: with the fail-closed MQTT acknowledgement it forwards
 	// device reports from the MQTT gateway's message store into this stream.
-	{Suffix: DeviceReports, DeviceReconnect: BufferOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "a device sends its reports again, and its state is held in the database", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, Writers: []string{"event-sources"}, Readers: []Reader{{"device-management", ReadDurable}, {"update-management", ReadDurable}}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
+	{Suffix: DeviceReports, DeviceReconnect: RefuseOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "a device sends its reports again, and its state is held in the database", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, Writers: []string{"event-sources"}, Readers: []Reader{{"device-management", ReadDurable}, {"update-management", ReadDurable}}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
 		Why: "device reports per device - one message per state change"},
 
 	// ADR-030 amendment. The durable capture of raw device telemetry, and the

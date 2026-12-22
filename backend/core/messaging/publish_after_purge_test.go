@@ -28,6 +28,7 @@ func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 	for _, tc := range []struct{ area, suffix string }{
 		{"command-delivery", streams.DeviceCommands},
 		{"device-management", streams.DeviceDesired},
+		{"event-sources", streams.DeviceReports},
 		{"update-management", streams.DeviceDesired},
 	} {
 		t.Run(tc.area, func(t *testing.T) {
@@ -154,7 +155,7 @@ func TestCredentialEvictionSurvivesShortDisconnect(t *testing.T) {
 func TestDeviceOutcomesWaitForBrokerRestart(t *testing.T) {
 	b, m := publishingBroker(t, outagePolicy{})
 	writers := map[string]MessageWriter{}
-	for _, suffix := range []string{streams.DeviceDesired, streams.CommandResponses} {
+	for _, suffix := range []string{streams.DeviceDesired, streams.DeviceReports, streams.CommandResponses} {
 		w, err := m.NewWriter(suffix)
 		require.NoError(t, err)
 		if suffix == streams.CommandResponses {
@@ -282,12 +283,13 @@ func TestDeviceConnectionOwners(t *testing.T) {
 			owners = append(owners, s.Writers...)
 		}
 	}
-	require.ElementsMatch(t, []string{"command-delivery", "device-management", "update-management"}, owners)
+	require.ElementsMatch(t, []string{"command-delivery", "device-management", "update-management", "event-sources"}, owners)
 	m, _, _, _ := publisherBehindProxy(t, "event-sources", streams.CommandResponses)
 	_, err := m.NewWriter(streams.InboundEvents)
 	require.NoError(t, err)
 	require.Nil(t, m.device)
-	_, w, _, _ := publisherBehindProxy(t, "command-delivery", streams.DeviceCommands)
+	w, err := m.NewWriter(streams.DeviceReports)
+	require.NoError(t, err)
 	require.Negative(t, awaitDeviceConn(t, w).Opts.ReconnectBufSize)
 }
 
@@ -335,6 +337,24 @@ func TestDesiredCancelWaitsBehindAssignment(t *testing.T) {
 	for range 2 {
 		require.NoError(t, <-done)
 	}
+}
+
+func TestPurgeRemovesUnfetchedGatewayReport(t *testing.T) {
+	b := startGuardBroker(t)
+	m := failClosedManager(t, b.nc, b.js, guardInstance, true)
+	_, err := m.ReconcileMqttFailClosed(t.Context())
+	require.NoError(t, err)
+	c := fcDevice(t, b, "dev-1")
+	fcPublish(t, c, fmt.Sprintf("%s/%s/%s/dev-1", guardInstance, guardTenant, streams.DeviceReports), 1, "inventory")
+	d := fcDurable(t, guardInstance, MqttFailClosedReports)
+	info, err := b.js.ConsumerInfo(MqttMessageStore, d.Name)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.NumPending)
+	result, err := PurgeTenant(t.Context(), b.nc, guardInstance, guardTenant, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.PerStream[MqttMessageStore])
+	_, err = b.js.GetLastMsg(MqttMessageStore, mqttMsgsSubjectPrefix+DeviceScopedSubject(guardInstance, guardTenant, streams.DeviceReports, "dev-1"))
+	require.ErrorIs(t, err, nats.ErrMsgNotFound)
 }
 
 func TestDesiredQueuePreservesSendBudget(t *testing.T) {

@@ -82,7 +82,9 @@ func (s *storeIngest) start(ctx context.Context, nmgr *messaging.NatsManager) er
 			s.closeReaders()
 			return err
 		}
-		fwds = append(fwds, processor.NewStoreForwarder(Microservice, k.suffix, r, w))
+		f := processor.NewStoreForwarder(Microservice, k.suffix, r, w)
+		f.ReportDrops = StoreReportDrops
+		fwds = append(fwds, f)
 	}
 	if GatewayAnswers != nil {
 		StoreSource.UseGatewayFeedback(GatewayAnswers)

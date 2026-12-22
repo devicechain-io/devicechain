@@ -34,17 +34,21 @@ import (
 
 // startGatewayWithStore is startGateway that also returns the broker's store directory, so a
 // test can read the files the broker writes.
-func startGatewayWithStore(t *testing.T) (nc *nats.Conn, mqttPort int, storeDir string) {
+func startGatewayWithStore(t *testing.T, users ...*natsserver.User) (nc *nats.Conn, mqttPort int, storeDir string) {
 	t.Helper()
 	storeDir = dctest.JetStreamStoreDir(t)
-	srv, err := natsserver.NewServer(&natsserver.Options{
+	opts := &natsserver.Options{
 		Host:       "127.0.0.1",
 		Port:       -1,
 		JetStream:  true,
 		StoreDir:   storeDir,
 		ServerName: "capture-workqueue-test",
 		MQTT:       natsserver.MQTTOpts{Host: "127.0.0.1", Port: -1},
-	})
+	}
+	if len(users) > 0 {
+		opts.Users, opts.NoAuthUser = users, users[0].Username
+	}
+	srv, err := natsserver.NewServer(opts)
 	require.NoError(t, err)
 	go srv.Start()
 	require.True(t, srv.ReadyForConnections(15*time.Second), "embedded nats server not ready")

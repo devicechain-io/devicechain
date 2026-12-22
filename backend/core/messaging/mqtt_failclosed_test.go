@@ -173,6 +173,10 @@ func TestTheFailClosedReconcileDeclaresAStoreThatRefusesWhatItCannotKeep(t *test
 func TestEachKindOfDevicePublishIsHeldByItsOwnDurable(t *testing.T) {
 	b := startGuardBroker(t)
 	nmgr := failClosedManager(t, b.nc, b.js, guardInstance, true)
+	// The main connection is injected. The per-device writers dial their own.
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Hostname = "127.0.0.1"
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Port = uint32(b.natsPort)
+	t.Cleanup(func() { nmgr.closeDevicePublisher(nil) })
 	_, err := nmgr.ReconcileMqttFailClosed(context.Background())
 	require.NoError(t, err)
 	for _, suffix := range []string{streams.InboundEvents, SubjectCommandResponses, SubjectDeviceReports} {

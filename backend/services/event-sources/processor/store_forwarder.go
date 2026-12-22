@@ -5,13 +5,26 @@ package processor
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 
 	core "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
+
+// ReportSourceGone is the drop reason when a held report has lost its store copy.
+const ReportSourceGone = "source_gone"
+
+type storeReader interface {
+	messaging.MessageReader
+	WaitForReportLink(context.Context) error
+	ReportPresent(context.Context, messaging.Message) (bool, error)
+}
 
 // StoreForwarder forwards one kind of device publish that is not an event (command responses,
 // device reports) from the MQTT gateway's message store into the platform stream its direct
@@ -24,20 +37,24 @@ import (
 // mqtt_failclosed_view.go), and this puts the store copy there in their place: the same
 // payload on the same subject, published and acknowledged by the stream before the store copy
 // is acked, under a dedup id (messaging.MqttMessageStoreDedupID) so a redelivery of it is
-// stored once. Responses and reports are a few per command or per device, not telemetry, so it
-// publishes one message at a time on the reader's goroutine.
+// stored once within the dedup window. Responses and reports are a few per command or per device, not telemetry, so it
+// normally publishes on the reader's goroutine. One disconnected final delivery can outlive its turn.
 type StoreForwarder struct {
-	suffix    string
-	readPacer *core.ReadPacer
-	reader    messaging.MessageReader
-	writer    messaging.MessageWriter
+	suffix      string
+	readPacer   *core.ReadPacer
+	reader      storeReader
+	writer      messaging.MessageWriter
+	ReportDrops *prometheus.CounterVec
 
-	cancel  context.CancelFunc
-	drained chan struct{}
+	cancel    context.CancelFunc
+	drained   chan struct{}
+	finalDone chan struct{} // one outstanding final report, owned by the reader
+	backoffMu sync.Mutex
 	// failUntil is when the writer may be tried again after a failed publish: until then a
 	// message is left unacked at once rather than waiting out another publish timeout, so a
-	// fetched batch clears while the stream refuses. Read goroutine only.
-	failUntil time.Time
+	// fetched batch clears while the stream refuses.
+	failUntil     time.Time
+	progressEvery time.Duration
 }
 
 // storeForwarderBackoff is how long a failed publish holds the next ones back.
@@ -48,8 +65,8 @@ var storeForwarderBackoff = 2 * time.Second
 //
 // ms is the microservice a read loop that gives up is reported to (nil in tests, where the loop
 // stops and logs instead), as for the gateway source.
-func NewStoreForwarder(ms *core.Microservice, suffix string, reader messaging.MessageReader, writer messaging.MessageWriter) *StoreForwarder {
-	return &StoreForwarder{suffix: suffix, reader: reader, writer: writer,
+func NewStoreForwarder(ms *core.Microservice, suffix string, reader storeReader, writer messaging.MessageWriter) *StoreForwarder {
+	return &StoreForwarder{suffix: suffix, reader: reader, writer: writer, progressEvery: messaging.AckWait / 3,
 		readPacer: core.NewReadPacer(ms, "mqtt message store "+suffix)}
 }
 
@@ -62,8 +79,8 @@ func (f *StoreForwarder) Start() {
 	log.Info().Str("stream", f.suffix).Msg("Forwarding device publishes from the MQTT message store.")
 }
 
-// Stop stops the read loop and waits for it, up to ctx. A message it had not acked is left
-// for redelivery.
+// Stop cancels the reader and its outstanding recovery and waits up to ctx.
+// An unacknowledged final delivery has no successor.
 func (f *StoreForwarder) Stop(ctx context.Context) {
 	if f.cancel == nil {
 		return
@@ -73,12 +90,19 @@ func (f *StoreForwarder) Stop(ctx context.Context) {
 	case <-f.drained:
 	case <-ctx.Done():
 		log.Warn().Str("stream", f.suffix).
-			Msg("The MQTT message store forwarder did not stop before the shutdown deadline; what it holds is left for redelivery.")
+			Msg("The MQTT message store forwarder did not stop before the shutdown deadline. Unacknowledged final deliveries may be lost.")
 	}
 }
 
 func (f *StoreForwarder) readLoop(ctx context.Context, drained chan struct{}) {
 	defer close(drained)
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		if f.finalDone != nil {
+			<-f.finalDone
+		}
+	}()
 	messaging.RunConsumer(ctx, f.reader, f.readPacer, func(msg messaging.Message) bool {
 		f.forward(ctx, msg)
 		return true
@@ -102,8 +126,11 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 		ackDrop(msg, "no parseable device")
 		return
 	}
-	if time.Now().Before(f.failUntil) {
-		return // left unacked: redelivered after AckWait, once the stream takes writes again
+	f.backoffMu.Lock()
+	backingOff := time.Now().Before(f.failUntil)
+	f.backoffMu.Unlock()
+	if backingOff {
+		return // left unacked, subject to the delivery cap
 	}
 	out := messaging.Message{
 		Key:     []byte(device),
@@ -111,17 +138,185 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 		DedupID: msg.DedupID, // named by the reader over the store
 		Headers: messaging.StampDeviceAccepted(msg.Headers, msg.AppendTime),
 	}
-	if err := f.writer.WriteToDevice(core.WithTenant(ctx, tenant), device, out); err != nil {
-		f.failUntil = time.Now().Add(storeForwarderBackoff)
-		// LEFT UNACKED, as on the capture path: AckWait paces the retry, so a downstream
-		// outage shorter than MaxDeliver x AckWait is ridden out with nothing lost.
-		log.Warn().Err(err).Str("stream", f.suffix).Str("tenant", tenant).Uint64("storeSeq", msg.StreamSeq).
-			Int("attempt", msg.NumDelivered).
-			Msg("A message store copy was not forwarded; leaving it unacked for AckWait-paced redelivery.")
+	// Only reports wait for the device link. Fetch one at a time so no
+	// unattended batch burns through MaxDeliver. The response writer uses
+	// the usual main connection and keeps its original retry behavior.
+	tenantCtx := core.WithTenant(ctx, tenant)
+	report := f.suffix == messaging.SubjectDeviceReports
+	if report {
+		// A store report must return here even for a brief reconnect inside WriteToDevice.
+		out = out.WithOrigin(msg.Origin())
+	}
+	if ctx.Err() != nil {
 		return
 	}
-	if err := msg.Ack(); err != nil {
-		log.Warn().Err(err).Str("stream", f.suffix).Uint64("storeSeq", msg.StreamSeq).
-			Msg("Failed to ack a forwarded message store copy; it will redeliver and be deduped.")
+	publish := func(parent context.Context, held bool) error {
+		attempt := parent
+		cancel := func() {}
+		if report {
+			attempt, cancel = context.WithTimeout(parent, f.progressEvery)
+		}
+		err := f.writer.WriteToDevice(attempt, device, out)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if held {
+			if present, _ := f.reportPresent(parent, msg); !present {
+				return nil // already published, never retry on an uncertain ack subject
+			}
+		}
+		if err := msg.Ack(); err != nil {
+			log.Warn().Err(err).Str("stream", f.suffix).Uint64("storeSeq", msg.StreamSeq).
+				Msg("Failed to ack a forwarded message store copy.")
+		}
+		return nil
 	}
+	final := report && messaging.FinalDelivery(msg)
+	if final && f.finalDone != nil {
+		select {
+		case <-f.finalDone:
+			f.finalDone = nil
+		default:
+			f.forwardSecondFinal(tenantCtx, msg, publish)
+			return
+		}
+	}
+	// Retry only a proven pre-send refusal. In particular, a failed
+	// check AFTER a PubAck must never cause a second publish.
+	send := func(held bool) bool {
+		err := publish(tenantCtx, held)
+		if err == nil || ctx.Err() != nil {
+			return true
+		}
+		if report && errors.Is(err, messaging.ErrDevicePublishUnavailable) {
+			return false
+		}
+		// A lost PubAck can mean the report is already committed. Retrying
+		// inline after a long outage could append it again beyond the dedup
+		// window. Leave ambiguous sends to the ordinary counted redeliveries.
+		f.backoffMu.Lock()
+		f.failUntil = time.Now().Add(storeForwarderBackoff)
+		f.backoffMu.Unlock()
+		log.Warn().Err(err).Str("stream", f.suffix).Str("tenant", tenant).Uint64("storeSeq", msg.StreamSeq).
+			Int("attempt", msg.NumDelivered).
+			Msg("A message store copy was not forwarded; leaving it unacked.")
+		return true
+	}
+	if send(false) {
+		return
+	}
+	if !final {
+		f.resumeReport(ctx, msg, send, nil)
+		return
+	}
+
+	// No successor. Stop fetching while disconnected, but once the link
+	// returns let fresh reports pass even if this lookup stays unavailable.
+	ready, done := make(chan struct{}), make(chan struct{})
+	f.finalDone = done
+	go func() {
+		defer close(done)
+		f.resumeReport(ctx, msg, send, ready)
+	}()
+	select {
+	case <-ready:
+	case <-done:
+	}
+}
+
+// Only one final report can be held for recovery. Give a second one the
+// usual five-second publish budget, including any reconnect and source
+// checks. If this attempt fails the report is lost, as on the buffered
+// path when the buffer fails to deliver. There is no sixth delivery.
+func (f *StoreForwarder) forwardSecondFinal(ctx context.Context, msg messaging.Message, publish func(context.Context, bool) error) {
+	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := publish(attempt, false)
+	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
+		if err = f.reader.WaitForReportLink(attempt); err == nil {
+			var present bool
+			present, err = f.reportPresent(attempt, msg)
+			if present {
+				err = publish(attempt, true)
+			}
+		}
+	}
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	log.Warn().Err(err).Uint64("storeSeq", msg.StreamSeq).
+		Msg("Final report could not be confirmed while another report was held for recovery.")
+	// Pause before fetching so the next report gets its own attempt.
+	select {
+	case <-ctx.Done():
+	case <-time.After(storeForwarderBackoff):
+	}
+}
+
+func (f *StoreForwarder) resumeReport(ctx context.Context, msg messaging.Message, send func(bool) bool, ready chan struct{}) {
+	final := ready != nil
+	start := time.Now()
+	for ctx.Err() == nil {
+		wait, cancel := context.WithTimeout(ctx, f.progressEvery)
+		err := f.reader.WaitForReportLink(wait)
+		cancel()
+		if ctx.Err() != nil || errors.Is(err, nats.ErrConnectionClosed) {
+			return
+		}
+		if err == nil && ready != nil {
+			close(ready)
+			ready = nil
+		}
+		// The ACK subject does not identify the store incarnation.
+		// Neither +WPI nor a send is safe on an inconclusive lookup.
+		present, lookupErr := f.reportPresent(ctx, msg)
+		if final && messaging.PublishQueueExpired(start) {
+			log.Warn().Uint64("storeSeq", msg.StreamSeq).Msg("Final report reached the reconnect buffer outage limit")
+			return
+		}
+		if lookupErr != nil && final {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(min(f.progressEvery, time.Second)):
+				continue
+			}
+		}
+		if !present {
+			return
+		}
+		if err != nil {
+			if err := msg.InProgress(); err != nil {
+				log.Warn().Err(err).Uint64("storeSeq", msg.StreamSeq).Msg("Could not extend a held report's acknowledgement window")
+				if !final {
+					return
+				}
+			}
+			continue
+		}
+		if send(true) {
+			return
+		}
+	}
+}
+
+// The check-to-send gap remains bounded by the publish deadline, short
+// beside the purge hold. Never acknowledge on an inconclusive lookup.
+func (f *StoreForwarder) reportPresent(ctx context.Context, msg messaging.Message) (bool, error) {
+	check, cancel := context.WithTimeout(ctx, f.progressEvery)
+	defer cancel()
+	present, err := f.reader.ReportPresent(check, msg)
+	if err != nil {
+		log.Warn().Err(err).Uint64("storeSeq", msg.StreamSeq).Msg("Could not check a held report in the MQTT store")
+		return false, err
+	}
+	if !present {
+		if f.ReportDrops != nil {
+			f.ReportDrops.WithLabelValues(ReportSourceGone).Inc()
+		}
+		log.Info().Str("reason", ReportSourceGone).Uint64("storeSeq", msg.StreamSeq).
+			Msg("Dropping a held report no longer in the MQTT store without acknowledging a possibly reused sequence")
+	}
+	return present && ctx.Err() == nil, nil
 }

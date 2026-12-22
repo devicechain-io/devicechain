@@ -1603,7 +1603,15 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 			// publish, and counting it would put a zero-latency sample into the fastest
 			// bucket.
 			start := time.Now()
-			err = w.publishOne(pctx, nm, barrier)
+			if w.suffix == streams.DeviceReports && msgs[i].Origin().Stream == MqttMessageStore {
+				// The store still owns this message. Shutdown can interrupt
+				// the link wait and leave it for the next reader.
+				stop := context.AfterFunc(ctx, cancel)
+				err = w.publishOne(pctx, nm, barrier, true)
+				stop()
+			} else {
+				err = w.publishOne(pctx, nm, barrier, false)
+			}
 			w.nmgr.metrics.observePublish(w.nmgr.publishMetricSuffix(subject, w.suffix), publishModeSync, time.Since(start))
 			if err == nil {
 				// Subject, headers and data, as sent (wireSize: nats.Msg.Size, counted
@@ -1637,10 +1645,13 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 // publishOne sends nm and waits for its PubAck under pctx, re-sending it while the broker
 // answers that its id is still in process (duplicateInProcess). The re-sends are of the same
 // message and go before the next message of the call, so a call's order is kept.
-func (w *natsWriter) publishOne(pctx context.Context, nm *nats.Msg, barrier *PublishBarrier) error {
+func (w *natsWriter) publishOne(pctx context.Context, nm *nats.Msg, barrier *PublishBarrier, storeReport bool) error {
 	js := w.nmgr.js
 	if link := w.device; link != nil {
 		if !link.connectedOnce() {
+			if storeReport {
+				return ErrDevicePublishUnavailable // the forwarder owns the wait and source check
+			}
 			// Don't make a whole sweep wait a dial timeout per device.
 			if w.suffix == streams.DeviceCommands && link.dialFailed.Load() {
 				return ErrDevicePublishUnavailable
@@ -1662,7 +1673,7 @@ func (w *natsWriter) publishOne(pctx context.Context, nm *nats.Msg, barrier *Pub
 			// Avoid creating pending requests during a known outage. The
 			// buffer limit covers disconnects after this observation.
 			if !link.nc.IsConnected() {
-				if w.suffix == streams.DeviceCommands {
+				if storeReport || w.suffix == streams.DeviceCommands {
 					if delay != 0 {
 						return nats.ErrDisconnected // an earlier attempt reached the broker
 					}
@@ -1691,7 +1702,7 @@ func (w *natsWriter) publishOne(pctx context.Context, nm *nats.Msg, barrier *Pub
 				*barrier = PublishBarrier{}
 			}
 			if errors.Is(err, nats.ErrReconnectBufExceeded) {
-				if w.suffix == streams.DeviceCommands {
+				if storeReport || w.suffix == streams.DeviceCommands {
 					return ErrDevicePublishUnavailable
 				}
 				continue

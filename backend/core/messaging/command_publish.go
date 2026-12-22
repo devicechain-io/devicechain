@@ -49,13 +49,6 @@ type PublishBarrier struct {
 // without a known connection yields a barrier that can never clear.
 func DevicePublishBarrier(writer MessageWriter) PublishBarrier {
 	w, ok := writer.(*natsWriter)
-	if ok && w.device == nil && w.nmgr != nil && w.nmgr.nc != nil && streams.DeviceReconnectFor(w.suffix) == streams.BufferOnReconnect {
-		b := PublishBarrier{conn: w.nmgr.nc, reconnects: w.nmgr.nc.Stats().Reconnects}
-		if !b.conn.IsConnected() {
-			b.reconnects++
-		}
-		return b
-	}
 	if !ok || w.device == nil || !w.device.connectedOnce() || w.device.nc == nil {
 		return PublishBarrier{}
 	}

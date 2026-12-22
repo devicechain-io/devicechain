@@ -4,6 +4,7 @@
 package messaging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -87,6 +88,11 @@ func (nmgr *NatsManager) NewMqttMessageStoreReader(kind MqttFailClosedKind) (*Mq
 		nmgr.registerBackpressure(downstream)
 	}
 	r.configureFetch()
+	if kind == MqttFailClosedReports {
+		// The forwarder can hold a report across an entire device-link
+		// outage. Only the message in its hands gets progress acks.
+		r.fetchSize, r.ahead = 1, false
+	}
 	if nmgr.nc != nil {
 		r.reconnectsSeen = nmgr.nc.Stats().Reconnects
 	}
@@ -117,6 +123,39 @@ func (s *MqttStoreReader) Close() {
 
 // Durable is the name of the durable the reader is bound to.
 func (s *MqttStoreReader) Durable() string { return s.durable }
+
+// WaitForReportLink waits for the same dedicated connection the report writer uses.
+// The forwarder checks the source after this wait, even on the first dial.
+func (s *MqttStoreReader) WaitForReportLink(ctx context.Context) error {
+	link, err := s.nmgr.devicePublisher()
+	if err != nil {
+		return err
+	}
+	select {
+	case <-link.ready:
+		return waitForConnected(ctx, link.nc, publishWait)
+	case <-link.stop:
+		return nats.ErrConnectionClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ReportPresent checks the store leader. A recreated store can reuse a sequence,
+// so require the same subject and broker append time too.
+func (s *MqttStoreReader) ReportPresent(ctx context.Context, msg Message) (bool, error) {
+	if msg.StreamSeq == 0 || msg.AppendTime.IsZero() {
+		return false, errors.New("missing MQTT store sequence or append time")
+	}
+	raw, err := s.nmgr.js.GetMsg(MqttMessageStore, msg.StreamSeq, nats.Context(ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return raw.Sequence == msg.StreamSeq && raw.Subject == mqttMsgsSubjectPrefix+msg.Subject && raw.Time.Equal(msg.AppendTime), nil
+}
 
 // storeHandOut turns a delivered store message into what the reader hands out, or reports
 // that it is one to ack and drop (keep false): a QoS 2 copy, or a message that is not of this

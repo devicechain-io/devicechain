@@ -329,6 +329,8 @@ var (
 	// unconfirmed publishes. A missing acknowledgement leaves delivery uncertain.
 	PublishFailedCounter *prometheus.CounterVec
 
+	StoreReportDrops *prometheus.CounterVec
+
 	// BuildDroppedCounter counts decoded events whose inbound-events message could not be built, by
 	// source and cause (see the buildDrop* constants): the event is dropped, never published as sent.
 	// HTTP answers such a request 500, and the other transports settle the message, so each is an
@@ -492,6 +494,9 @@ func initializeMetrics() {
 		"External MQTT messages discarded at the local queue limit or whose inbound publish failed or was "+
 			"unconfirmed. An acknowledgement timeout can still be followed by delivery on reconnect.",
 		[]string{"source"})
+	StoreReportDrops = Microservice.NewCounterVec("mqtt_store_reports_dropped_total",
+		"Device reports dropped by the MQTT store forwarder, by reason.", []string{"reason"})
+	StoreReportDrops.WithLabelValues(processor.ReportSourceGone)
 	BuildDroppedCounter = Microservice.NewCounterVec(
 		"total_msg_build_dropped",
 		"Count of decoded events dropped because their inbound-events message could not be built, by cause: "+
