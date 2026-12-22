@@ -80,11 +80,23 @@ ALTER TABLE ONLY "device-management".agent_effect_outboxes
 ALTER TABLE ONLY "device-management".agent_proposals
  ADD CONSTRAINT agent_proposals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".agent_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".agent_proposals_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".alarm_cycle_milestones
+ ADD CONSTRAINT alarm_cycle_milestones_pkey PRIMARY KEY (tenant_id, cycle_id, kind);
+ALTER TABLE ONLY "device-management".alarm_cycle_milestones
+ ADD CONSTRAINT fk_alarm_cycle_milestones_cycle FOREIGN KEY (tenant_id, cycle_id) REFERENCES "device-management".alarm_cycles(tenant_id, cycle_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "device-management".alarm_cycle_owners
+ ADD CONSTRAINT alarm_cycle_owners_pkey PRIMARY KEY (tenant_id, alarm_id);
+ALTER TABLE ONLY "device-management".alarm_cycle_owners
+ ADD CONSTRAINT fk_alarm_cycle_owner_alarm FOREIGN KEY (tenant_id, live_alarm_id) REFERENCES "device-management".alarms(tenant_id, id);
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions
  ADD CONSTRAINT alarm_cycle_suppressions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions
  ADD CONSTRAINT fk_alarm_cycle_suppressions_alarm FOREIGN KEY (alarm_id) REFERENCES "device-management".alarms(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions ALTER COLUMN id SET DEFAULT nextval('"device-management".alarm_cycle_suppressions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".alarm_cycles
+ ADD CONSTRAINT alarm_cycles_pkey PRIMARY KEY (tenant_id, cycle_id);
+ALTER TABLE ONLY "device-management".alarm_cycles
+ ADD CONSTRAINT fk_alarm_cycles_alarm FOREIGN KEY (tenant_id, alarm_id) REFERENCES "device-management".alarm_cycle_owners(tenant_id, alarm_id);
 ALTER TABLE ONLY "device-management".alarm_dispositions
  ADD CONSTRAINT alarm_dispositions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".alarm_dispositions
@@ -997,6 +1009,15 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "device-management".detach_alarm_cycles() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".alarm_cycle_owners SET live_alarm_id = NULL
+ WHERE tenant_id = OLD.tenant_id AND alarm_id = OLD.id;
+ RETURN OLD;
+END
+$$;
 CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1074,6 +1095,15 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE FUNCTION "device-management".forget_alarm_cycle() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".alarm_cycle_owners SET current_cycle_id = NULL
+ WHERE tenant_id = OLD.tenant_id AND alarm_id = OLD.alarm_id AND current_cycle_id = OLD.cycle_id;
+ RETURN NULL;
+END
+$$;
 CREATE FUNCTION "device-management".inherit_prior_unit() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1122,6 +1152,91 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE FUNCTION "device-management".record_alarm_cycle() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ next_id uuid;
+ ack boolean := NEW.acknowledged AND (TG_OP = 'INSERT' OR NOT OLD.acknowledged);
+ cleared boolean := NEW.state = 'CLEARED' AND OLD.state = 'ACTIVE';
+BEGIN
+ IF TG_OP = 'INSERT' OR (OLD.state = 'CLEARED' AND NEW.state = 'ACTIVE') THEN
+ IF NEW.state = 'ACTIVE' THEN
+ next_id := gen_random_uuid();
+ END IF;
+ -- Exactly one branch supplies the new pointer. On a legacy re-raise
+ -- seed OLD with the new pointer even if OLD has no surviving cycle.
+ WITH created AS (
+ INSERT INTO "device-management".alarm_cycle_owners (tenant_id, alarm_id, live_alarm_id, current_cycle_id)
+ SELECT NEW.tenant_id, NEW.id, NEW.id, next_id WHERE TG_OP = 'INSERT'
+ RETURNING current_cycle_id
+ ), advanced AS (
+ UPDATE "device-management".alarm_cycle_owners SET current_cycle_id = next_id
+ WHERE TG_OP = 'UPDATE' AND tenant_id = NEW.tenant_id AND alarm_id = NEW.id
+ RETURNING current_cycle_id
+ ), legacy AS MATERIALIZED (
+ SELECT "device-management".seed_alarm_cycle(OLD, next_id)
+ WHERE TG_OP = 'UPDATE' AND NOT EXISTS (SELECT FROM advanced)
+ )
+ INSERT INTO "device-management".alarm_cycles
+ (tenant_id, cycle_id, alarm_id, alarm_token, originator_type, originator_id,
+ alarm_key, metric_key, severity, raised_at, scope_anchors, position_derived)
+ SELECT NEW.tenant_id, current_cycle_id, NEW.id, NEW.token, NEW.originator_type, NEW.originator_id,
+ NEW.alarm_key, NEW.metric_key, NEW.severity, NEW.raised_time, NEW.scope_anchors, NEW.position_derived
+ FROM (SELECT current_cycle_id FROM created
+ UNION ALL SELECT current_cycle_id FROM advanced
+ UNION ALL SELECT next_id FROM legacy) starts
+ WHERE current_cycle_id IS NOT NULL;
+ IF NOT ack OR next_id IS NULL THEN
+ RETURN NULL;
+ END IF;
+ ELSIF NOT ack AND NOT cleared THEN
+ -- Severity alone still has to preserve the original legacy snapshot.
+ PERFORM "device-management".seed_alarm_cycle(OLD, NULL)
+ WHERE NOT EXISTS (SELECT FROM "device-management".alarm_cycle_owners
+ WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE);
+ RETURN NULL;
+ END IF;
+ -- Read the owner once. A NULL pointer or a parent lost to expiry
+ -- suppresses the facts. Only an absent owner seeds OLD. That parent is
+ -- ours and invisible to this statement's snapshot, so use its returned ID.
+ WITH owner AS MATERIALIZED (
+ SELECT current_cycle_id FROM "device-management".alarm_cycle_owners
+ WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE
+ ), parent AS MATERIALIZED (
+ SELECT CASE WHEN EXISTS (SELECT FROM owner) THEN
+ (SELECT cycle_id FROM "device-management".alarm_cycles
+ WHERE tenant_id = NEW.tenant_id AND cycle_id = (SELECT current_cycle_id FROM owner)
+ FOR KEY SHARE)
+ ELSE "device-management".seed_alarm_cycle(OLD, NULL) END AS cycle_id
+ )
+ INSERT INTO "device-management".alarm_cycle_milestones
+ (tenant_id, cycle_id, kind, occurred_at, acknowledged_by)
+ SELECT NEW.tenant_id, cycle_id, kind, occurred_at, acknowledged_by
+ FROM parent CROSS JOIN (VALUES
+ ('ACK', NEW.acknowledged_time, NEW.acknowledged_by, ack),
+ ('CLEAR', NEW.cleared_time, NULL, cleared)
+ ) AS facts(kind, occurred_at, acknowledged_by, happened)
+ WHERE cycle_id IS NOT NULL AND happened;
+ RETURN NULL;
+END
+$$;
+CREATE FUNCTION "device-management".reject_alarm_history_update() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_TABLE_NAME = 'alarm_cycles' THEN
+ IF OLD.position_derived IS NOT TRUE AND NEW.position_derived IS NOT FALSE
+ AND OLD.position_derived IS DISTINCT FROM NEW.position_derived THEN
+ OLD.position_derived := NEW.position_derived;
+ IF NEW IS NOT DISTINCT FROM OLD THEN
+ RETURN NEW;
+ END IF;
+ END IF;
+ END IF;
+ RAISE EXCEPTION 'alarm history cannot be rewritten' USING ERRCODE = '55000';
+END
+$$;
 CREATE FUNCTION "device-management".release_prior_unit() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1143,6 +1258,52 @@ BEGIN
  END IF;
  RETURN NULL;
 END;
+$$;
+CREATE FUNCTION "device-management".seed_alarm_cycle(a "device-management".alarms, next_id uuid) RETURNS uuid
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ surviving uuid;
+BEGIN
+ IF a.deleted_at IS NULL AND (a.state = 'ACTIVE' OR
+ (a.state = 'CLEARED' AND a.cleared_time <> a.raised_time)) THEN
+ surviving := gen_random_uuid();
+ END IF;
+ INSERT INTO "device-management".alarm_cycle_owners (tenant_id, alarm_id, live_alarm_id, current_cycle_id)
+ VALUES (a.tenant_id, a.id, a.id, coalesce(next_id, surviving))
+ ON CONFLICT DO NOTHING;
+ IF NOT FOUND OR surviving IS NULL THEN
+ RETURN NULL;
+ END IF;
+ INSERT INTO "device-management".alarm_cycles
+ (tenant_id, cycle_id, alarm_id, alarm_token, originator_type, originator_id,
+ alarm_key, metric_key, severity, raised_at, scope_anchors, position_derived)
+ VALUES (a.tenant_id, surviving, a.id, a.token, a.originator_type, a.originator_id,
+ a.alarm_key, a.metric_key, a.severity, a.raised_time, a.scope_anchors, a.position_derived);
+ IF a.acknowledged_time IS NOT NULL THEN
+ INSERT INTO "device-management".alarm_cycle_milestones
+ (tenant_id, cycle_id, kind, occurred_at, acknowledged_by)
+ VALUES (a.tenant_id, surviving, 'ACK', a.acknowledged_time, a.acknowledged_by);
+ END IF;
+ IF a.state = 'CLEARED' THEN
+ INSERT INTO "device-management".alarm_cycle_milestones
+ (tenant_id, cycle_id, kind, occurred_at)
+ VALUES (a.tenant_id, surviving, 'CLEAR', a.cleared_time);
+ END IF;
+ RETURN surviving;
+END
+$$;
+CREATE FUNCTION "device-management".withhold_alarm_cycle() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".alarm_cycles SET position_derived = NEW.position_derived
+ WHERE tenant_id = NEW.tenant_id AND cycle_id = (
+ SELECT current_cycle_id FROM "device-management".alarm_cycle_owners
+ WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE)
+ AND position_derived IS NOT TRUE AND position_derived IS DISTINCT FROM NEW.position_derived;
+ RETURN NULL;
+END
 $$;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
@@ -1284,7 +1445,11 @@ CREATE INDEX "idx_device-management_secrets_tenant_id" ON "device-management".se
 CREATE INDEX "idx_device-management_semantic_contexts_deleted_at" ON "device-management".semantic_contexts USING btree (deleted_at);
 CREATE INDEX "idx_device-management_semantic_contexts_tenant_id" ON "device-management".semantic_contexts USING btree (tenant_id);
 CREATE INDEX control_admission_journal_inserted_at_idx ON "device-management".control_admission_journal USING btree (inserted_at);
+CREATE INDEX idx_alarm_cycle_detached ON "device-management".alarm_cycle_owners USING btree (tenant_id, alarm_id) WHERE (live_alarm_id IS NULL);
+CREATE INDEX idx_alarm_cycle_expiry ON "device-management".alarm_cycle_milestones USING btree (tenant_id, occurred_at, cycle_id) WHERE ((kind)::text = 'CLEAR'::text);
+CREATE INDEX idx_alarm_cycle_live ON "device-management".alarm_cycle_owners USING btree (tenant_id, live_alarm_id);
 CREATE INDEX idx_alarm_cycle_suppressions_alarm ON "device-management".alarm_cycle_suppressions USING btree (alarm_id);
+CREATE INDEX idx_alarm_cycles_alarm ON "device-management".alarm_cycles USING btree (tenant_id, alarm_id, cycle_id);
 CREATE INDEX idx_alarm_dispositions_alarm ON "device-management".alarm_dispositions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_tenant_alarm_token ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_token);
 CREATE INDEX idx_alarm_dispositions_tenant_raised ON "device-management".alarm_dispositions USING btree (tenant_id, raised_time);
@@ -1854,6 +2019,21 @@ CREATE TABLE "device-management".agent_proposals (
  note character varying(512),
  executed_at timestamp with time zone
 );
+CREATE TABLE "device-management".alarm_cycle_milestones (
+ tenant_id character varying(128) NOT NULL,
+ cycle_id uuid NOT NULL,
+ kind character varying(5) NOT NULL,
+ occurred_at timestamp with time zone NOT NULL,
+ acknowledged_by character varying(256),
+ CONSTRAINT chk_alarm_cycle_kind CHECK (((kind)::text = ANY ((ARRAY['ACK'::character varying, 'CLEAR'::character varying])::text[])))
+);
+CREATE TABLE "device-management".alarm_cycle_owners (
+ current_cycle_id uuid,
+ tenant_id character varying(128) NOT NULL,
+ alarm_id bigint NOT NULL,
+ live_alarm_id bigint,
+ CONSTRAINT chk_alarm_cycle_owner CHECK ((live_alarm_id = alarm_id))
+);
 CREATE TABLE "device-management".alarm_cycle_suppressions (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1864,6 +2044,20 @@ CREATE TABLE "device-management".alarm_cycle_suppressions (
  window_token character varying(128) NOT NULL,
  window_name character varying(128),
  scope_anchors text[]
+);
+CREATE TABLE "device-management".alarm_cycles (
+ tenant_id character varying(128) NOT NULL,
+ cycle_id uuid NOT NULL,
+ alarm_id bigint NOT NULL,
+ alarm_token character varying(128) NOT NULL,
+ originator_type character varying(32) NOT NULL,
+ originator_id bigint NOT NULL,
+ alarm_key character varying(128) NOT NULL,
+ metric_key character varying(128) NOT NULL,
+ severity character varying(16) NOT NULL,
+ raised_at timestamp with time zone NOT NULL,
+ scope_anchors text[],
+ position_derived boolean
 );
 CREATE TABLE "device-management".alarm_dispositions (
  id bigint NOT NULL,
@@ -3495,13 +3689,20 @@ CREATE TRIGGER dc_fleet_counts_update AFTER UPDATE ON "device-management".fleet_
 CREATE TRIGGER dc_fleet_line_redaction_scrub BEFORE UPDATE ON "device-management".fleet_operation_lines FOR EACH ROW WHEN (((new.redacted_at IS NOT NULL) AND (new.claim_verdict IS NOT NULL))) EXECUTE FUNCTION "device-management".dc_fleet_line_redaction_scrub();
 CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fleet_operation_counters FOR EACH ROW WHEN ((old.plan_generation > 0)) EXECUTE FUNCTION "device-management".dc_fleet_plan_generation();
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
+CREATE TRIGGER detach_alarm_cycles BEFORE DELETE ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".detach_alarm_cycles();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
+CREATE TRIGGER forget_alarm_cycle AFTER DELETE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".forget_alarm_cycle();
+CREATE TRIGGER immutable_alarm_cycle BEFORE UPDATE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
+CREATE TRIGGER immutable_alarm_cycle_milestone BEFORE UPDATE ON "device-management".alarm_cycle_milestones FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();
 CREATE TRIGGER mark_prior_unit_credentials AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".mark_prior_unit_credentials();
 CREATE TRIGGER move_prior_unit_credential BEFORE UPDATE OF device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.device_id IS DISTINCT FROM new.device_id)) EXECUTE FUNCTION "device-management".move_prior_unit_credential();
+CREATE TRIGGER record_alarm_cycle AFTER INSERT ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".record_alarm_cycle();
+CREATE TRIGGER record_alarm_transition AFTER UPDATE OF state, acknowledged, severity ON "device-management".alarms FOR EACH ROW WHEN ((((old.state)::text IS DISTINCT FROM (new.state)::text) OR (new.acknowledged AND (NOT old.acknowledged)) OR ((old.severity)::text IS DISTINCT FROM (new.severity)::text))) EXECUTE FUNCTION "device-management".record_alarm_cycle();
 CREATE TRIGGER release_deleted_prior_unit AFTER DELETE ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE TRIGGER release_prior_unit AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL) AND ((NOT new.enabled) OR (new.deleted_at IS NOT NULL) OR (new.device_id IS DISTINCT FROM old.device_id)))) EXECUTE FUNCTION "device-management".release_prior_unit();
+CREATE TRIGGER withhold_alarm_cycle AFTER UPDATE ON "device-management".alarms FOR EACH ROW WHEN (((new.position_derived IS NOT FALSE) AND (old.position_derived IS DISTINCT FROM new.position_derived))) EXECUTE FUNCTION "device-management".withhold_alarm_cycle();
 CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents USING btree (tenant_id) WHERE (NOT reopened);
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
@@ -3514,6 +3715,7 @@ CREATE UNIQUE INDEX uix_alarm_cycle_suppressions_cycle ON "device-management".al
 CREATE UNIQUE INDEX uix_alarm_dispositions_cycle ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_id, raised_time);
 CREATE UNIQUE INDEX uix_alarm_originator_key ON "device-management".alarms USING btree (tenant_id, originator_type, originator_id, alarm_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_alarm_suppression_windows_tenant_token ON "device-management".alarm_suppression_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_alarms_cycle_owner ON "device-management".alarms USING btree (tenant_id, id);
 CREATE UNIQUE INDEX uix_alarms_tenant_token ON "device-management".alarms USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_area_types_tenant_token ON "device-management".area_types USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_areas_tenant_token ON "device-management".areas USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

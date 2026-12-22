@@ -516,6 +516,20 @@ var rawSQLAllowList = []siteEntry{
 			"relname literal compared against pg_class, so it reads no tenant data. Both SQL texts are constants.",
 	},
 	{
+		Path: "backend/services/device-management/model/alarm_cycle_maintenance.go", Func: "Api.backfillAlarmCycles", Count: 1,
+		Why: "the bounded SKIP LOCKED selection binds the required context tenant and excludes owners by tenant " +
+			"and alarm ID. The seed function copies only the locked row's own tenant and stamps.",
+	},
+	{
+		Path: "backend/services/device-management/model/alarm_cycle_maintenance.go", Func: "Api.expireAlarmCycles", Count: 1,
+		Why: "the CLEAR selection and the parent delete both bind the same required context tenant. " +
+			"The join, milestone locks and cascading FK pair tenant_id with cycle_id.",
+	},
+	{
+		Path: "backend/services/device-management/model/alarm_cycle_maintenance.go", Func: "Api.removeDetachedCycles", Count: 2,
+		Why: "both detached-owner queries and deletes bind the fenced context tenant, joining cycles and milestones by tenant and ID.",
+	},
+	{
 		Path: "backend/services/device-management/model/position_classify.go", Func: "Api.ClassifyUnclassifiedAlarms", Count: 1,
 		Why: "the alarm position classifier's periodic pass, which spans tenants on purpose: it classifies every " +
 			"alarm whose position_derived is NULL (what a replica older than the column writes during a rolling " +
@@ -643,11 +657,10 @@ var rawSQLAllowList = []siteEntry{
 			"tenant and returns no row content; the tables are constants quoted by Table.quoted",
 	},
 	{
-		Path: "backend/core/attrprotocol/attrprotocol.go", Func: "lockTenantDevices", Count: 1,
-		Why: "the tenant purge's BeforeDelete hook: locks the purged tenant's device rows FOR UPDATE in id " +
-			"order before the sweep deletes them, so the purge and a device attribute writer take the device " +
-			"row first and cannot deadlock. The tenant is a bound parameter; it reads only ids, under the " +
-			"purge's system context",
+		Path: "backend/core/attrprotocol/attrprotocol.go", Func: "RegisterPurge", Count: 3,
+		Why: "the purge locks the bound tenant's devices in id order, alarms in token order, then cycle " +
+			"owners in alarm id order before deleting children. All three queries discard the ids and run " +
+			"under the purge's system context",
 	},
 
 	// --- control-plane ---

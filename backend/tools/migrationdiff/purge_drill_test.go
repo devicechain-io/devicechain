@@ -203,6 +203,22 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	// One current raise through the legacy writer, plus a previous cycle
+	// with the same ID in both tenants to exercise the composite cascade.
+	mustExec(t, db, `INSERT INTO "device-management".alarms
+		(tenant_id, token, originator_type, originator_id, alarm_key, metric_key, severity, state, raised_time)
+		VALUES (?, 'drill-alarm', 'device', ?, 'hot', 'temperature', 'MAJOR', 'ACTIVE', now())`, tenant, base+3)
+	// Also sweep a detached owner awaiting cleanup after its last cycle.
+	mustExec(t, db, `INSERT INTO "device-management".alarm_cycle_owners
+        (tenant_id, alarm_id, live_alarm_id) VALUES (?, ?, NULL)`, tenant, -base)
+	mustExec(t, db, `INSERT INTO "device-management".alarm_cycles
+		(tenant_id, cycle_id, alarm_id, alarm_token, originator_type, originator_id, alarm_key, metric_key, severity, raised_at)
+		SELECT tenant_id, '00000000-0000-4000-8000-000000000001', id, token, originator_type, originator_id,
+		       alarm_key, metric_key, severity, raised_time - interval '2 days'
+		FROM "device-management".alarms WHERE tenant_id = ? AND token = 'drill-alarm'`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".alarm_cycle_milestones
+		(tenant_id, cycle_id, kind, occurred_at)
+		VALUES (?, '00000000-0000-4000-8000-000000000001', 'CLEAR', now() - interval '1 day')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".device_esim (tenant_id, device_id, eid, source, observed_at)
 	             VALUES (?, ?, '89049032123451234512345678901235', 'DEVICE_REPORT', now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_proposals
@@ -497,6 +513,11 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	var decisionTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
+		switch entry.Table.String() {
+		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones":
+			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
+			require.Equal(t, "tenant_id", entry.Column)
+		}
 		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
 			countTenantColumn = entry.Column
 		}

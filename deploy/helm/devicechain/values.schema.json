@@ -1169,6 +1169,13 @@
                   }
                 }
               },
+              "alarmCycleRetentionDays": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 106751,
+                "default": 30,
+                "description": "device-management only. Retain alarm history for this many days after clearance. Open cycles do not expire. Omitted or 0 uses 30. Set only once all device-management pods support this key."
+              },
               "ingestRateLimit": {
                 "type": "object",
                 "description": "event-sources, lwm2m-ingest and sparkplug-ingest: the platform-default per-tenant ingest ceiling. A tenant's tier overrides it.",
