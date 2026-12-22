@@ -1422,7 +1422,6 @@ CREATE INDEX "idx_device-management_alarm_suppression_windows_deleted_at" ON "de
 CREATE INDEX "idx_device-management_alarm_suppression_windows_tenant_id" ON "device-management".alarm_suppression_windows USING btree (tenant_id);
 CREATE INDEX "idx_device-management_alarm_suppression_windows_token" ON "device-management".alarm_suppression_windows USING btree (token);
 CREATE INDEX "idx_device-management_alarms_deleted_at" ON "device-management".alarms USING btree (deleted_at);
-CREATE INDEX "idx_device-management_alarms_tenant_id" ON "device-management".alarms USING btree (tenant_id);
 CREATE INDEX "idx_device-management_alarms_token" ON "device-management".alarms USING btree (token);
 CREATE INDEX "idx_device-management_area_types_deleted_at" ON "device-management".area_types USING btree (deleted_at);
 CREATE INDEX "idx_device-management_area_types_tenant_id" ON "device-management".area_types USING btree (tenant_id);
@@ -1552,9 +1551,9 @@ CREATE INDEX "idx_device-management_semantic_contexts_tenant_id" ON "device-mana
 CREATE INDEX control_admission_journal_inserted_at_idx ON "device-management".control_admission_journal USING btree (inserted_at);
 CREATE INDEX idx_alarm_cycle_detached ON "device-management".alarm_cycle_owners USING btree (tenant_id, alarm_id) WHERE (live_alarm_id IS NULL);
 CREATE INDEX idx_alarm_cycle_expiry ON "device-management".alarm_cycle_milestones USING btree (tenant_id, occurred_at, cycle_id) WHERE ((kind)::text = 'CLEAR'::text);
-CREATE INDEX idx_alarm_cycle_live ON "device-management".alarm_cycle_owners USING btree (tenant_id, live_alarm_id);
+CREATE INDEX idx_alarm_cycle_live ON "device-management".alarm_cycle_owners USING btree (tenant_id, live_alarm_id) WHERE (live_alarm_id IS NOT NULL);
 CREATE INDEX idx_alarm_cycle_suppressions_alarm ON "device-management".alarm_cycle_suppressions USING btree (alarm_id);
-CREATE INDEX idx_alarm_cycles_alarm ON "device-management".alarm_cycles USING btree (tenant_id, alarm_id, cycle_id);
+CREATE INDEX idx_alarm_cycles_alarm ON "device-management".alarm_cycles USING btree (tenant_id, alarm_id, cycle_id) WHERE (alarm_id IS NOT NULL);
 CREATE INDEX idx_alarm_dispositions_alarm ON "device-management".alarm_dispositions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_tenant_alarm_token ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_token);
 CREATE INDEX idx_alarm_dispositions_tenant_raised ON "device-management".alarm_dispositions USING btree (tenant_id, raised_time);

@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -603,4 +604,144 @@ func TestAlarmCyclesForeignKeyYieldsToPurge(t *testing.T) {
 	require.NoError(t, db.WithContext(sys).Raw(`SELECT convalidated FROM pg_constraint
 		WHERE conname = 'fk_alarm_cycle_owner_alarm'`).Scan(&linked).Error)
 	require.True(t, linked)
+}
+
+// A fresh install starts with empty tables and no statistics, and a session keeps the plans it
+// made then. Each transition must still read a few index entries, not every row of the tenant.
+func TestAlarmCyclesTransitionReadsAreBoundedWithoutStatistics(t *testing.T) {
+	const alarms, sample, entryBound, pageBound = 5000, 50, 10, 60
+	api := NewApi(postgresRdbManagerWithMigrations(t, fmt.Sprintf("dccold%d", time.Now().UnixNano()), schema.Migrations))
+	sys := core.WithSystemContext(t.Context())
+	db := api.RDB.Database.WithContext(sys)
+	tables := []string{"alarms", "alarm_cycle_owners", "alarm_cycles", "alarm_cycle_milestones"}
+	for _, table := range tables {
+		require.NoError(t, db.Exec(`ALTER TABLE "device-management".`+table+` SET (autovacuum_enabled = false)`).Error)
+	}
+	raise := func(tx *gorm.DB, from, to int) {
+		t.Helper()
+		require.NoError(t, tx.Exec(`INSERT INTO "device-management".alarms
+			(id, tenant_id, token, originator_type, originator_id, alarm_key, metric_key, state, severity, raised_time, position_derived)
+			SELECT i, 'cold', i::text, 'device', i, 'hot', 'temp', 'ACTIVE', 'MAJOR', now(), false
+			FROM generate_series(?::bigint, ?::bigint) i`, from, to).Error)
+	}
+	steps := []struct{ name, sql string }{
+		{"severity", `UPDATE "device-management".alarms SET severity = CASE severity WHEN 'MAJOR' THEN 'MINOR' ELSE 'MAJOR' END WHERE id BETWEEN ? AND ?`},
+		{"acknowledge", `UPDATE "device-management".alarms SET acknowledged = true, acknowledged_time = now() WHERE id BETWEEN ? AND ?`},
+		{"clear", `UPDATE "device-management".alarms SET state = 'CLEARED', cleared_time = now() WHERE id BETWEEN ? AND ?`},
+		{"raise again", `UPDATE "device-management".alarms SET state = 'ACTIVE', raised_time = now(), cleared_time = NULL,
+			acknowledged = false, acknowledged_time = NULL WHERE id BETWEEN ? AND ?`},
+		{"withhold", `UPDATE "device-management".alarms SET position_derived = NULL WHERE id BETWEEN ? AND ?`},
+		{"delete", `DELETE FROM "device-management".alarms WHERE id BETWEEN ? AND ?`},
+		{"remove history", `WITH gone AS (DELETE FROM "device-management".alarm_cycles WHERE alarm_id BETWEEN ? AND ? RETURNING alarm_id)
+			SELECT DISTINCT alarm_id FROM gone`},
+		{"remove owner", `DELETE FROM "device-management".alarm_cycle_owners WHERE alarm_id BETWEEN ? AND ?`},
+	}
+	type read struct{ entries, pages int64 }
+	// A column skipped in the middle of an index shows in the pages read, not in the entries.
+	reads := func(tx *gorm.DB) (out map[string]read) {
+		t.Helper()
+		var rows []struct {
+			Name    string
+			Entries int64
+			Pages   int64
+		}
+		require.NoError(t, tx.Raw(`SELECT indexrelname AS name, pg_stat_get_xact_tuples_returned(indexrelid) AS entries,
+				pg_stat_get_xact_blocks_fetched(indexrelid) AS pages
+			FROM pg_stat_user_indexes WHERE schemaname = 'device-management' AND relname IN ?`, tables).Scan(&rows).Error)
+		require.Greater(t, len(rows), len(tables))
+		out = map[string]read{}
+		for _, row := range rows {
+			out[row.Name] = read{row.Entries, row.Pages}
+		}
+		return out
+	}
+	measure := func(tx *gorm.DB, session, name string, run func(*gorm.DB)) {
+		t.Helper()
+		require.NoError(t, tx.Transaction(func(tx *gorm.DB) error {
+			before := reads(tx)
+			run(tx)
+			var total read
+			for index, now := range reads(tx) {
+				entries, pages := now.entries-before[index].entries, now.pages-before[index].pages
+				if entries+pages > 0 {
+					total.entries += entries
+					total.pages += pages
+					t.Logf("%s, %s: %s, %.1f entries and %.1f pages per alarm", session, name, index, float64(entries)/sample, float64(pages)/sample)
+				}
+			}
+			require.Positive(t, total.entries, "nothing was counted")
+			assert.LessOrEqualf(t, total.entries, int64(entryBound*sample), "%s, %s: index entries read for %d alarms", session, name, sample)
+			assert.LessOrEqualf(t, total.pages, int64(pageBound*sample), "%s, %s: index pages read for %d alarms", session, name, sample)
+			return nil
+		}))
+	}
+	check := func(tx *gorm.DB, session string, first int) {
+		for _, step := range steps {
+			measure(tx, session, step.name, func(tx *gorm.DB) {
+				res := tx.Exec(step.sql, first, first+sample-1)
+				require.NoError(t, res.Error)
+				require.EqualValues(t, sample, res.RowsAffected)
+			})
+		}
+		measure(tx, session, "first raise", func(tx *gorm.DB) { raise(tx, alarms+first, alarms+first+sample-1) })
+	}
+	require.NoError(t, db.Connection(func(tx *gorm.DB) error {
+		// Enough rounds on almost empty tables for the session to settle on its plans.
+		for i := 10*alarms + 1; i <= 10*alarms+10; i++ {
+			raise(tx, i, i)
+			for _, step := range steps {
+				require.NoError(t, tx.Exec(step.sql, i, i).Error)
+			}
+		}
+		raise(tx, 1, alarms)
+		check(tx, "session older than the rows", 1)
+		// Plan again, now against the filled tables, as a new session would.
+		require.NoError(t, tx.Exec("DISCARD PLANS").Error)
+		check(tx, "new session", 1+2*sample)
+		return nil
+	}))
+	var analyzed int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_stat_user_tables WHERE schemaname = 'device-management'
+		AND relname IN ? AND coalesce(last_analyze, last_autoanalyze) IS NOT NULL`, tables).Scan(&analyzed).Error)
+	require.Zero(t, analyzed)
+}
+
+// Without statistics, two usable indexes can cost the same and the choice is luck. So the unique
+// keys must be the only indexes that PostgreSQL can use for these lookups: without them it has
+// to read the table, even when that is made expensive.
+func TestAlarmCyclesLookupsCanUseOnlyTheirUniqueKeys(t *testing.T) {
+	api := NewApi(postgresRdbManagerWithMigrations(t, fmt.Sprintf("dckeys%d", time.Now().UnixNano()), schema.Migrations))
+	db := api.RDB.Database.WithContext(core.WithSystemContext(t.Context()))
+	for _, lookup := range []struct {
+		table, where string
+		keys         []string
+	}{
+		{"alarm_cycle_owners", "alarm_id = 1", []string{"alarm_cycle_owners_pkey"}},
+		{"alarm_cycles", "cycle_id = '00000000-0000-0000-0000-000000000001'", []string{"alarm_cycles_pkey"}},
+		{"alarms", "id = 1", []string{"alarms_pkey", "uix_alarms_cycle_owner"}},
+	} {
+		t.Run(lookup.table, func(t *testing.T) {
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec("SET LOCAL enable_seqscan = off").Error)
+			plan := func() string {
+				t.Helper()
+				var lines []string
+				require.NoError(t, tx.Raw(`EXPLAIN SELECT 1 FROM "device-management".`+lookup.table+
+					` WHERE tenant_id = 'cold' AND `+lookup.where).Scan(&lines).Error)
+				return strings.Join(lines, "\n")
+			}
+			require.Contains(t, plan(), "Index")
+			for _, key := range lookup.keys {
+				drop := `DROP INDEX "device-management".` + key + ` CASCADE`
+				if strings.HasSuffix(key, "_pkey") {
+					drop = `ALTER TABLE "device-management".` + lookup.table + ` DROP CONSTRAINT ` + key + ` CASCADE`
+				}
+				require.NoError(t, tx.Exec(drop).Error)
+			}
+			require.Contains(t, plan(), "Seq Scan")
+			require.NotContains(t, plan(), "Index")
+		})
+	}
 }

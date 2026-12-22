@@ -143,8 +143,14 @@ func createAlarmCycleTables(tx *gorm.DB) error {
 	return nil
 }
 
+// The triggers look up an owner by (tenant_id, alarm_id) and a cycle by (tenant_id, cycle_id).
+// Until PostgreSQL has statistics for these tables, it cannot tell the primary key from another
+// index that holds one of those columns, and it may read every row of the tenant for one alarm.
+// A session keeps such a plan. So every other index on owners and cycles is partial, on a
+// condition that these two lookups do not imply, and PostgreSQL cannot use it for them. The
+// IS NOT NULL conditions exclude no useful row. A lookup by that column implies them.
 func indexAlarmCycles(conn *gorm.DB) error {
-	if err := buildProbeIndex(conn, "idx_alarm_cycle_live", `"device-management".alarm_cycle_owners`, "(tenant_id, live_alarm_id)"); err != nil {
+	if err := buildProbeIndex(conn, "idx_alarm_cycle_live", `"device-management".alarm_cycle_owners`, "(tenant_id, live_alarm_id) WHERE live_alarm_id IS NOT NULL"); err != nil {
 		return err
 	}
 	// buildProbeIndex creates non-unique indexes only. Repair a
@@ -164,8 +170,13 @@ func indexAlarmCycles(conn *gorm.DB) error {
                 ON "device-management".alarms (tenant_id, id)`).Error; err != nil {
 		return err
 	}
+	// The new index serves every query of the old one on tenant_id alone. The old one must go:
+	// the foreign key check of an owner could choose it and read every alarm of the tenant.
+	if err := dropProbeIndex(conn, `"idx_device-management_alarms_tenant_id"`); err != nil {
+		return err
+	}
 	for _, index := range []struct{ name, table, keys string }{
-		{"idx_alarm_cycles_alarm", "alarm_cycles", "(tenant_id, alarm_id, cycle_id)"},
+		{"idx_alarm_cycles_alarm", "alarm_cycles", "(tenant_id, alarm_id, cycle_id) WHERE alarm_id IS NOT NULL"},
 		{"idx_alarm_cycle_detached", "alarm_cycle_owners", "(tenant_id, alarm_id) WHERE live_alarm_id IS NULL"},
 		{"idx_alarm_cycle_expiry", "alarm_cycle_milestones", "(tenant_id, occurred_at, cycle_id) WHERE kind = 'CLEAR'"},
 	} {
