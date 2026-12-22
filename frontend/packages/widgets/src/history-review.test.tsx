@@ -47,9 +47,11 @@ const alarm = (patch: Partial<AlarmRow> = {}): AlarmRow => ({
   state: 'CLEARED', acknowledged: true, severity: 'MAJOR', raisedTime: iso(-1), acknowledgedTime: iso(4),
   clearedTime: iso(8), acknowledgedBy: null, lastValue: null, ...patch,
 });
-const alarms = (results: AlarmRow[] = [], totalRecords = results.length) => ({ alarms: { results, pagination: { totalRecords } } });
-const edge = (state: string, minute: number, deviceToken = 'pump') => ({ state, occurredTime: iso(minute), deviceToken });
-const transitions = (results: ReturnType<typeof edge>[] = [], hasMore = false) => ({ stateChangeEvents: { results, pagination: { hasMore } } });
+const alarms = (results: AlarmRow[] = [], endCursor: string | null = null, hasMore = endCursor !== null, total = results.length) =>
+  ({ alarms: { results, endCursor, pagination: { hasMore, totalRecords: total } } });
+const edge = (state: string, minute: number, deviceToken = 'pump') => ({ state, occurredTime: iso(minute), deviceToken, sessionId: 's1' });
+const transitions = (results: ReturnType<typeof edge>[] = [], endCursor: string | null = null, hasMore = endCursor !== null, total = results.length) =>
+  ({ stateChangeEvents: { results, endCursor, pagination: { hasMore, totalRecords: total } } });
 const g = vi.mocked(gql);
 const alarmRegion = () => within(screen.getByRole('region', { name: 'Alarm timeline' }));
 const presenceRegion = () => within(screen.getByRole('region', { name: 'Presence transitions' }));
@@ -68,10 +70,11 @@ it('reads the selected device and shared bounds, and draws only the current alar
     await screen.findByText('overheat');
     const bounds = { startTime: iso(0), endTime: iso(10), pageNumber: 1, pageSize: 200 };
     expect(g.mock.calls).toEqual(expect.arrayContaining([
-      ['device-management', expect.stringContaining('alarms(criteria:'), { criteria: { ...bounds, originatorType: 'device', originatorToken: 'pump' } }],
-      ['event-management', expect.stringContaining('stateChangeEvents(criteria:'), { criteria: { ...bounds, includeTotal: false, deviceToken: 'pump' } }],
+      ['device-management', expect.stringContaining('alarms(criteria:'), { after: '', criteria: { ...bounds, originatorType: 'device', originatorToken: 'pump' } }],
+      ['event-management', expect.stringContaining('stateChangeEvents(criteria:'), { after: '', criteria: { ...bounds, includeTotal: false, deviceToken: 'pump' } }],
     ]));
-    expect(g).toHaveBeenCalledTimes(2);
+    // One page and one total read per feed: the total is how a finished walk proves it saw every row.
+    expect(g).toHaveBeenCalledTimes(4);
     expect(measurements).not.toHaveBeenCalled();
     expect(alarmRegion().getByText('Raised before this range')).toBeTruthy();
     const items = alarmRegion().getAllByRole('listitem');
@@ -96,7 +99,11 @@ it('plots recorded connect and disconnect edges in time order without turning a 
 });
 
 it('shows both page limits even if the returned transition page contains no visible edges', async () => {
-  g.mockImplementation(async (area) => area === 'device-management' ? alarms([alarm()], 101) : transitions([edge('DEMOTED', 5)], true));
+  g.mockImplementation(async (area, _doc, variables) => {
+    const { after } = variables as { after: string };
+    const next = after + 'more';
+    return area === 'device-management' ? alarms([alarm()], next) : transitions([edge('DEMOTED', 5)], next);
+  });
   render(view());
   await screen.findByText('low pressure');
   expect(alarmRegion().getByRole('status').textContent).toContain('Only the newest are shown');
@@ -158,11 +165,12 @@ it('reads past the first page, so rows beyond it are shown rather than hidden be
     ...edge(i % 2 ? 'DISCONNECTED' : 'CONNECTED', 0), occurredTime: new Date(Date.parse(iso(10)) - (i + 1) * 2000).toISOString(),
   }));
   g.mockImplementation(async (area, _doc, variables) => {
-    const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
-    const from = (pageNumber - 1) * pageSize;
+    const { after, criteria: { pageSize } } = variables as { after: string; criteria: { pageSize: number } };
+    const from = Number(after);
+    const end = from + pageSize;
     return area === 'device-management'
-      ? alarms(all.slice(from, from + pageSize), all.length)
-      : transitions(edges.slice(from, from + pageSize), from + pageSize < edges.length);
+      ? alarms(all.slice(from, end), String(end), end < all.length, all.length)
+      : transitions(edges.slice(from, end), String(end), end < edges.length, edges.length);
   });
   render(view());
   await alarmRegion().findByText('alarm 249');
@@ -181,12 +189,13 @@ it.each([1_000, 1_001])('reads at most five pages and warns only when more than 
     occurredTime: new Date(Date.parse(iso(10)) - (i + 1) * 500).toISOString(),
   }));
   g.mockImplementation(async (area, _doc, variables) => {
-    const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
-    const from = (pageNumber - 1) * pageSize;
+    const { after, criteria: { pageSize } } = variables as { after: string; criteria: { pageSize: number } };
+    const from = after === '' ? 0 : Number(after);
     const to = from + pageSize;
+    const endCursor = to < total ? String(to) : null;
     return area === 'device-management'
-      ? alarms(alarmsInRange.slice(from, to), total)
-      : transitions(edgesInRange.slice(from, to), to < total);
+      ? alarms(alarmsInRange.slice(from, to), endCursor, endCursor !== null, total)
+      : transitions(edgesInRange.slice(from, to), endCursor, endCursor !== null, total);
   });
 
   render(view());
@@ -194,11 +203,13 @@ it.each([1_000, 1_001])('reads at most five pages and warns only when more than 
   await screen.findAllByText('Connected');
 
   for (const area of ['device-management', 'event-management']) {
-    const pages = g.mock.calls.filter(([calledArea]) => calledArea === area).map(([, , variables]) => {
-      const { criteria: { pageNumber, pageSize } } = variables as { criteria: { pageNumber: number; pageSize: number } };
-      return [pageNumber, pageSize];
+    // The single-row total reads are not pages.
+    const pages = g.mock.calls.filter(([calledArea, , variables]) => calledArea === area
+      && (variables as { criteria: { pageSize: number } }).criteria.pageSize !== 1).map(([, , variables]) => {
+      const { after, criteria: { pageSize } } = variables as { after: string; criteria: { pageSize: number } };
+      return [after, pageSize];
     });
-    expect(pages, area).toEqual([[1, 200], [2, 200], [3, 200], [4, 200], [5, 200]]);
+    expect(pages, area).toEqual([['', 200], ['200', 200], ['400', 200], ['600', 200], ['800', 200]]);
   }
   expect(alarmRegion().getAllByText(/^Cycle \d+$/).map((heading) => heading.textContent))
     .toEqual(alarmsInRange.slice(0, 1_000).map(({ alarmKey }) => alarmKey));
@@ -231,15 +242,16 @@ it('lists overlapping alarm cycles and presence edges once when pages shift', as
     repeated,
   ];
   g.mockImplementation(async (area, _doc, variables) => {
-    const { criteria: { pageNumber } } = variables as { criteria: { pageNumber: number } };
+    const { after } = variables as { after: string };
+    const first = after === '';
     if (area === 'device-management') {
-      return alarms(pageNumber === 1 ? firstAlarms : [
+      return alarms(first ? firstAlarms : [
         { ...boundary, alarmKey: 'Repeated boundary cycle' },
         alarm({ token: 'fresh', alarmKey: 'Fresh cycle' }),
-      ], 201);
+      ], first ? 'next' : null);
     }
-    return pageNumber === 1
-      ? transitions(firstEdges, true)
+    return first
+      ? transitions(firstEdges, 'next')
       : transitions([{ ...repeated }, edge('DISCONNECTED', 4), edge('CONNECTED', 3)]);
   });
 
@@ -247,8 +259,9 @@ it('lists overlapping alarm cycles and presence edges once when pages shift', as
   await screen.findByText('Fresh cycle');
   await screen.findAllByText('Connected');
 
-  expect(alarmRegion().getAllByText('First boundary cycle')).toHaveLength(1);
-  expect(alarmRegion().queryByText('Repeated boundary cycle')).toBeNull();
+  // A later page's version of an alarm seen twice is its newer one; it is listed once.
+  expect(alarmRegion().getAllByText('Repeated boundary cycle')).toHaveLength(1);
+  expect(alarmRegion().queryByText('First boundary cycle')).toBeNull();
   expect(alarmRegion().getByText('Fresh cycle')).toBeTruthy();
   const edges = presenceRegion().getAllByRole('listitem')
     .map((item) => [item.firstChild?.textContent, item.querySelector('time')?.dateTime]);
@@ -288,10 +301,10 @@ it('unregisters both incident readers from board refresh on unmount', async () =
   await screen.findByRole('alert');
   expect(presenceRegion().getByRole('alert')).toBeTruthy();
   expect(refresh.snapshot()).toEqual({ lastUpdated: expect.any(Number), stale: true, canRefresh: true });
-  expect(g).toHaveBeenCalledTimes(2);
+  expect(g).toHaveBeenCalledTimes(3);
 
   unmount();
   expect(refresh.snapshot()).toEqual({ lastUpdated: null, stale: false, canRefresh: false });
   await act(async () => { refresh.refresh(); });
-  expect(g).toHaveBeenCalledTimes(2);
+  expect(g).toHaveBeenCalledTimes(3);
 });

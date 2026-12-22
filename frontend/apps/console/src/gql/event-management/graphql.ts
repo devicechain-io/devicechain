@@ -92,7 +92,10 @@ export type EventSearchCriteria = {
    * An empty count-free page has pageEnd = pageStart - 1 and hasMore false.
    */
   includeTotal?: boolean | null | undefined;
-  /** Page to return, starting at 1; values below 1 are treated as 1. */
+  /**
+   * Page to return in page-number mode, starting at 1. Values below 1 are treated as 1.
+   * stateChangeEvents ignores this value when after is supplied.
+   */
   pageNumber: number;
   /** Results per page. Values below 1 become 100; values above 1000 are capped at 1000. */
   pageSize: number;

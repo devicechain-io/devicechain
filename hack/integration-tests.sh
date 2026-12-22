@@ -139,12 +139,15 @@ TAG_RE='^(//go:build (.* )?integration( .*)?|// \+build .*integration.*)$'
 #
 # A file whose constraint also names `perf` (`integration && perf`) is the perf lane's, run by
 # .github/workflows/perf.yml; it does not compile under `-tags integration`, so it is not one of
-# this script's tests.
+# this script's tests. The same holds for `claimsfixture` (`integration && claimsfixture`): the
+# claims owner qualification fixture, which hack/migration-diff.sh verify runs under
+# `-tags integration,claimsfixture` and requires by name.
+FOREIGN_TAG_RE='^//go:build .*\b(perf|claimsfixture)\b'
 tagged_files() {
   local f matches status
   matches=$(grep -rlE "$TAG_RE" . --include='*_test.go') || { [ "$?" -eq 1 ] && return 0; return 1; }
   while IFS= read -r f; do
-    if grep -qE '^//go:build .*\bperf\b' "$f"; then
+    if grep -qE "$FOREIGN_TAG_RE" "$f"; then
       continue
     else
       status=$?
@@ -683,6 +686,13 @@ if [ "$MODE" = "self-test" ]; then
   done
   for no in '//go:build !integration' '//go:build interop' '//go:build integrationx' '// integration notes'; do
     if grep -qE "$TAG_RE" <<<"$no"; then echo "self-test FAILED: tag matcher accepted [$no]"; exit 1; fi
+  done
+  # A file another job runs is not this script's: perf and the claims fixture, and nothing else.
+  for ok in '//go:build integration && perf' '//go:build integration && claimsfixture' '//go:build claimsfixture && integration'; do
+    grep -qE "$FOREIGN_TAG_RE" <<<"$ok" || { echo "self-test FAILED: foreign-tag matcher missed [$ok]"; exit 1; }
+  done
+  for no in '//go:build integration' '//go:build integration && claimsfixturex' '//go:build integration && unix'; do
+    if grep -qE "$FOREIGN_TAG_RE" <<<"$no"; then echo "self-test FAILED: foreign-tag matcher accepted [$no]"; exit 1; fi
   done
   # Plan counterweights prove grouping, ordering and cache inputs, not merely rejection.
   plan=$(build_plan "${HEAVY[@]}" "$REBALANCED" backend/other-one backend/other-two) || exit 1

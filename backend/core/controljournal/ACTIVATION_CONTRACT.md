@@ -457,7 +457,7 @@ Under migration locks, compare the entire predecessor or the entire owner-specif
 * CD requires ALWAYS mask 23 on both dispatch v2 and coverage with the armed body, the disabled mask 23 legacy companion, and the existing statement usage trigger. The historical dispatchWriterSource is never an installed predecessor.
 * OTA has no predecessor claims guard. Unknown owner names fail closed.
 
-Run all five TestClaimsV20 witnesses with integration tags and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
+Run the TestClaimsV20 witnesses with `-tags integration,claimsfixture` and DC_IT_PGHOST=127.0.0.1 on both majors. The claims_journal stage is in migration-diff verify's replay partition. Test all 24 service orders, warm reads, interrupted replay, purge and recreation before cross-area signoff.
 
 ### Command routes
 
@@ -541,10 +541,10 @@ Only a build that can enforce writes or reads it: with enforcement compiled
 off, `CloseDeviceRoute`, `SettleDeviceRoute` and `ReopenDeviceRoute` all
 refuse with `ErrDeviceRouteClosureUnavailable` before touching the table,
 and every write below issues exactly the statements it did before the record
-existed. This build can close two routes, the two whose every opener passes
-a fence here: HTTP_PULL (a device type created or moved onto the channel)
-and DESIRED_CONFIGURATION (every delivery, its fence held through the
-publish). `CloseDeviceRoute` writes CLOSING under the route's exclusive
+existed. This build can close three routes, those whose every opener passes
+a fence here: HTTP_PULL (a device type created or moved onto the channel),
+DESIRED_CONFIGURATION (every delivery, its fence held through the
+publish) and MQTT5 (every answer `DownlinkMode` gives a listener). `CloseDeviceRoute` writes CLOSING under the route's exclusive
 advisory lock. Every such write takes the same lock shared, then reads the
 row in a later statement under READ COMMITTED; both waits are bounded to
 500ms (`ErrDeviceRouteBusy` past that, with nothing written). A delivery's
@@ -709,8 +709,7 @@ below, before enforcement.
 The other device routes cannot be closed by this build, and
 `CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`; readiness
 names what opens them and never reports them excluded, a record for one
-included. OTA and MQTT5 keep their evidence in update-management and the
-listeners. LWM2M and SPARKPLUG commands are admitted against the active
+included. OTA keeps its evidence in update-management. LWM2M and SPARKPLUG commands are admitted against the active
 published profile version, not the draft definitions, and a device whose
 published vocabulary is empty accepts any command key, an `lwm2m.` or
 `sparkplug.` one included: no count of definitions shows either route shut.
@@ -758,6 +757,26 @@ writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
 A staged tenant gets no SHADOW answer, and a socket write ends with the
 answer or the grant, whichever ends first. So clearing evidence for MQTT5 has
 to wait that long after STAGED.
+
+The MQTT5 route record closes the same gap before the stage. `DownlinkMode`
+takes the route's fence before it reads the policy, so a tenant whose route
+is closing or closed gets no answer at all, and its listeners close the
+session at the next downlink that needs a fresh answer. An answer it did give
+was read under the shared lock, before the closure's exclusive lock and so
+before `ClosingAt`. The listener starts the lease on its own monotonic clock
+before it sends the question, keeps that expiry for every downlink it
+authorizes from the cached answer (a packet dequeued behind a PUBACK
+included), and caps each socket write at it. The Preview's JetStream queues
+carry uplinks only. `SettleDeviceRoute` therefore refuses MQTT5 with
+`RouteLeaseDrainingError` until `ClosingAt` plus `MQTT5DownlinkPolicyLease`
+plus `MQTT5DoorClockSkew`, and readiness counts no devices for a CLOSED MQTT5
+route. A CLOSED record is judged by its own two times and not by the clock, by
+a repeated settle and by readiness alike: one whose `ClosedAt` is short of that
+wait is no evidence, and one that waited stays closed if the clock moves back. Three things this record cannot see, all owed before enforcement:
+
+* **The bound is conditional on the database clock.** Settling compares two readings of the PostgreSQL wall clock, while the lease runs on the listener's monotonic clock. A constant offset between them cancels out, but a forward step of the database clock during the wait, or a rate difference beyond the allowance, satisfies `ClosingAt` plus the wait while a listener can still write. `MQTT5DoorClockSkew` bounds request deadlines between listener and responder; it says nothing about elapsed time. Before CLOSED counts as proof, either demonstrate the bound for the deployment (a database clock that is slewed, never stepped, and checked) or replace it with listener drain acknowledgements bound to the closure's generation.
+* A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.
+* A device-management pod that does not fence answers the question without reading the record. A v1.18 pod does not answer it (it drops the question); a v2.0 pod from a build that cannot enforce answers SHADOW. Writer admission must cover the answering pods too.
 
 Two known limits:
 

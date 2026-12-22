@@ -585,6 +585,20 @@ func TestInstallRequiresPositiveAdoptionProof(t *testing.T) {
 	require.ErrorContains(t, h.run(t), "proof pending")
 }
 
+func TestInstallNamesUnsafeAdoptionLogging(t *testing.T) {
+	h := newInstallHarness(t)
+	h.steps.adoption = func(context.Context, *providerRun, bool) provider.DatabaseReport {
+		return provider.DatabaseReport{
+			State:                "enabled, proof pending",
+			Problems:             []string{provider.ProblemParameterLogging, providerDryRunCanary},
+			UnsafeLoggingSetting: "log_parameter_max_length_on_error",
+		}
+	}
+	err := h.run(t)
+	require.ErrorContains(t, err, "unsafe PostgreSQL setting log_parameter_max_length_on_error.")
+	require.NotContains(t, err.Error(), providerDryRunCanary)
+}
+
 func TestInstallReleaseFailure(t *testing.T) {
 	for _, stop := range []string{"", "bootstrap"} {
 		h := newInstallHarness(t)

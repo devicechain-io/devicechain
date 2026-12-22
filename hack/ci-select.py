@@ -1457,11 +1457,32 @@ def changed_files(base, head):
 # ---------------------------------------------------------------------------------------------
 # Plan: go legs, integration legs
 # ---------------------------------------------------------------------------------------------
+def fixture_modules():
+    """The modules with tests only the claimsfixture build tag compiles, all of them in ./model."""
+    with open(os.path.join(ROOT, "hack", "claims-fixture-tests.txt"), encoding="utf-8") as fh:
+        found = {line.split()[0] for line in fh if line.strip() and not line.startswith("#")}
+    if not found:
+        raise RuntimeError("hack/claims-fixture-tests.txt lists no tests")
+    return found
+
+
+def carries_model(leg):
+    """The one leg of a plan that has ./model, or the first shard of it."""
+    if leg["tests"] or leg["shard"] and not leg["shard"].startswith("1/"):
+        return False
+    return "./model/" in leg["pkgs"].split() if leg["pkgs"] else "./model/" not in leg["exclude"].split()
+
+
 def legs_for(module, pkgs=None):
     """pkgs None = the whole module (static checks + every package); otherwise just those packages."""
     out = _legs_for(module, pkgs)
     group, saver = cache_group(module)
+    fixture = module in fixture_modules()
     for leg in out:
+        # This leg also runs the module's claimsfixture unit tests, under the race detector. The
+        # tag hides them from the leg's own plain run, so they run whenever that does, whatever
+        # race_scope says (hack/go-ci-race.sh). The merge queue runs them in `migrations` instead.
+        leg["claims_fixture"] = fixture and carries_model(leg)
         leg["cache_group"] = group
         # The one leg that may save its group's entry (ci.yml saves only on a push to main).
         leg["cache_save"] = bool(leg["static"] and module == saver)
@@ -1977,6 +1998,32 @@ def self_test():
                  "backend/services/device-management/graphql/schema.graphql",
                  "hack/video-capture/shots/demo.yaml", ".github/workflows/ci.yml", "unknown"):
         expect(run_demo_checks([path, "docs/x.md"]), path + " (even moved to docs) runs demo checks")
+
+    print("==> claims fixture tests")
+    real = load_workspace()
+    fixtures = fixture_modules()
+    carriers = lambda go_, m: [g["leg"] for g in go_ if g["module"] == m and g["claims_fixture"]]
+    # A test file at a module's root: the plain run covers the module, the race scope names only
+    # the root package, and the migrations jobs do not run. The fixture tests must run even so.
+    for m, f in (("backend/services/command-delivery", "catalog_boot_test.go"),
+                 ("backend/services/device-management", "callout_seeds_test.go")):
+        sel = select(real, [m + "/" + f], PackageGraph(real))
+        go_ = plan(real, sel, [])[0]
+        expect(m in fixtures and not sel.migrations and len(carriers(go_, m)) == 1
+               and next(g for g in go_ if g["module"] == m and g["claims_fixture"])["race_scope"] != "all",
+               "%s/%s alone runs that module's claims fixture tests once: %s" % (m, f, carriers(go_, m)))
+    for m in sorted(real.dirs):
+        go_ = plan(real, select(real, [m + "/x.go"]), [])[0]
+        planned = {g["module"] for g in go_ if g["static"] or "./model/" in g["pkgs"].split()}
+        bad = [x for x in real.dirs if len(carriers(go_, x)) != (x in fixtures and x in planned)]
+        if bad:
+            expect(False, "a change in %s plans the claims fixture tests wherever it plans ./model, and nowhere else: %s" % (m, bad))
+    expect(all(len(carriers(plan(real, full_selection(real, ev), [], event=ev)[0], m)) == 1 for m in fixtures for ev in ("push", "merge_group")),
+           "a full plan carries each module's claims fixture tests once")
+    expect(not any(g["claims_fixture"] for g in legs_for("backend/services/device-management", ["config"])),
+           "a readers leg without ./model carries no claims fixture tests")
+    expect(sum(g["claims_fixture"] for g in legs_for("backend/services/device-management", ["model"])) == 1,
+           "readers legs with ./model carry them once")
 
     print("==> repository split regressions")
     snapshot = "TestSnapshotCopy100K"

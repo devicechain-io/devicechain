@@ -747,7 +747,10 @@ func TestProviderRotateFinishRequiresRouteUID(t *testing.T) {
 	require.NoError(t, r.readRevision(ctx))
 	r.record.UID[0] = ""
 	require.NoError(t, r.status(ctx, r.last.Version, release.StatusPendingUpgrade))
-	require.Error(t, g.forward(), "present route with missing Helm UID was treated as absent")
+	require.ErrorContains(t, g.forward(), "HTTPRoute/"+issuerRoute)
+	last, err := r.history(ctx, nil).Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	require.Equal(t, release.StatusPendingUpgrade, last.Info.Status)
 }
 
 func TestProviderRotateFinishRechecksUnderLease(t *testing.T) {
