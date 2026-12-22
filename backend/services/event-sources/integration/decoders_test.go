@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/payloaddecode/plancost"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	graphql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,7 +55,7 @@ func TestAPresentAndAnAbsentPlanAreEachAskedOnceAMinute(t *testing.T) {
 	require.True(t, got.Cached, "a second lookup inside the minute made a call")
 	require.EqualValues(t, 1, f.calls.Load())
 
-	// The key is the tenant and the type: another tenant's type of the same name is its own entry.
+	// Another tenant's type of the same name is its own entry.
 	_, err = d.Lookup(ctx, "globex", "cs", "tok", "meter")
 	require.NoError(t, err)
 	require.EqualValues(t, 2, f.calls.Load())
@@ -175,15 +176,19 @@ func TestDecoderFlightCrossingForgetCannotRefillCache(t *testing.T) {
 			require.NoError(t, err)
 
 			f.gate, f.err = make(chan struct{}), tc.err
-			done := make(chan error, 1)
+			done := make(chan struct{})
+			var detached DecoderLookup
+			var lookupErr error
 			go func() {
-				_, err := lookup("acme")
-				done <- err
+				detached, lookupErr = lookup("acme")
+				close(done)
 			}()
 			require.Eventually(t, func() bool { return f.calls.Load() == 2 }, time.Second, time.Millisecond)
-			d.Forget("acme", "cs")
+			d.Forget("acme", "cs", "tok")
 			close(f.gate)
-			require.NoError(t, <-done)
+			<-done
+			assert.ErrorIs(t, lookupErr, errLookupInvalidated, "the detached decoder lookup answered its caller")
+			assert.Zero(t, detached)
 
 			f.plan, f.err = &DecoderPlan{Present: true, ProfileVersionToken: "meter@2"}, nil
 			got, err := lookup("acme")
@@ -210,20 +215,20 @@ func TestDecoderForgetSeparatesWaitersAndInvalidatesStaleFallback(t *testing.T) 
 		require.NoError(t, lookup())
 		time.Sleep(DefaultDecoderTTL)
 		f.gate, f.err = make(chan struct{}), errors.New("unavailable")
-		done := make(chan error, 2)
-		go func() { done <- lookup() }()
+		before, after := make(chan error, 1), make(chan error, 1)
+		go func() { before <- lookup() }()
 		synctest.Wait()
-		d.Forget("acme", "cs")
-		go func() { done <- lookup() }()
+		d.Forget("acme", "cs", "tok")
+		go func() { after <- lookup() }()
 		synctest.Wait()
 		close(f.gate)
-		require.ErrorIs(t, <-done, f.err)
-		require.ErrorIs(t, <-done, f.err)
+		require.ErrorIs(t, <-before, errLookupInvalidated)
+		require.ErrorIs(t, <-after, f.err)
 		require.EqualValues(t, 3, f.calls.Load(), "the new lookup joined a pre-Forget flight")
 	})
 }
 
-func TestDecoderForgetPreservesOtherIntegrationDuringRefresh(t *testing.T) {
+func TestDecoderForgetPreservesOtherCredentialsDuringRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &decoderFake{plan: &DecoderPlan{Present: true, ProfileVersionToken: "meter@1"}}
 		d := NewDecoders(f, DecoderConfig{})
@@ -239,16 +244,17 @@ func TestDecoderForgetPreservesOtherIntegrationDuringRefresh(t *testing.T) {
 		go func() { got, err = lookup() }()
 		synctest.Wait()
 		require.EqualValues(t, 2, f.calls.Load())
-		d.Forget("acme", "cs")
+		d.Forget("acme", "cs", "tok")
+		d.Forget("acme", "cs-backup", "old")
 		close(f.gate)
 		synctest.Wait()
-		require.NoError(t, err, "another integration's rotation detached the refresh")
+		require.NoError(t, err, "another credential's rejection detached the refresh")
 		require.True(t, got.Stale)
 		require.Equal(t, *f.plan, got.Plan)
 
 		// The next lookup still needs the cached plan during the outage.
 		got, err = lookup()
-		require.NoError(t, err, "another integration's rotation evicted the plan")
+		require.NoError(t, err, "another credential's rejection evicted the plan")
 		require.True(t, got.Stale)
 		require.Equal(t, *f.plan, got.Plan)
 	})
@@ -261,7 +267,7 @@ func TestForgetDropsOnlyThatIntegrationsPlans(t *testing.T) {
 		_, err := d.Lookup(context.Background(), tenant, "cs", "tok", "meter")
 		require.NoError(t, err)
 	}
-	d.Forget("acme", "cs")
+	d.Forget("acme", "cs", "tok")
 	got, _ := d.Lookup(context.Background(), "globex", "cs", "tok", "meter")
 	require.True(t, got.Cached)
 	got, _ = d.Lookup(context.Background(), "acme", "cs", "tok", "meter")
