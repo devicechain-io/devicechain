@@ -119,6 +119,7 @@ func TestProviderExposureHTTPS(t *testing.T) {
 			require.NoError(t, err)
 		} else {
 			require.Error(t, err, bad)
+			require.True(t, contradicted(err), "an answer that contradicts the publication: %s", bad)
 			require.NotContains(t, err.Error(), providerDryRunCanary)
 		}
 	}
@@ -134,11 +135,11 @@ func TestProviderExposureHTTPS(t *testing.T) {
 	require.NoError(t, r.privateHTTPS(t.Context(), ep, addr))
 	for _, bad := range []string{"other issuer", "empty keys"} {
 		defect.Store(bad)
-		require.Error(t, r.privateHTTPS(t.Context(), ep, addr))
+		require.True(t, contradicted(r.privateHTTPS(t.Context(), ep, addr)), bad)
 	}
 	defect.Store("")
 	r.certs[0].leaf = []byte("other leaf")
-	require.Error(t, r.privateHTTPS(t.Context(), ep, addr))
+	require.True(t, contradicted(r.privateHTTPS(t.Context(), ep, addr)))
 	r.certs[0].leaf = pair.Certificate[0]
 	judge(t.Context(), 0, "console")
 	judge(t.Context(), 0, "issuer")
@@ -150,4 +151,8 @@ func TestProviderExposureHTTPS(t *testing.T) {
 	r.certs[1].leaf = pair.Certificate[0]
 	r.certs[1].roots = x509.NewCertPool()
 	judge(t.Context(), 2, "roots")
+	server.Close()
+	err = r.privateHTTPS(t.Context(), ep, addr)
+	require.Error(t, err)
+	require.False(t, contradicted(err), "a lost connection is not an answer")
 }

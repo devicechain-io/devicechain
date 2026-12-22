@@ -15,10 +15,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// ProblemParameterLogging is the report problem for a fleet runtime login
-// whose bind parameters PostgreSQL could log. The adoption proof refuses to
-// send the adoption key over it.
-const ProblemParameterLogging = "disable fleet runtime parameter logging on success and error"
+// ProblemParameterLogging refuses to send the verifier or adoption key.
+const ProblemParameterLogging = "disable fleet owner and runtime parameter logging on success and error"
 
 const unsafeParameterLoggingSetting = `CASE
 	WHEN current_setting('log_parameter_max_length') <> '0' THEN 'log_parameter_max_length'
@@ -296,23 +294,32 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		if !old.IsClosed() {
 			return false, errRotation
 		}
-		// A holder ended our session. The commit may still have landed
-		// before its reply was lost, so learn the state now and settle in
-		// this run if it did.
-		changed, e := d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
-		if e == nil && changed {
-			return true, nil
-		}
-		if errors.Is(e, ErrRuntimePasswordUnknown) || errors.Is(e, ErrAdoptionKeyLogging) {
-			return false, e
-		}
-		// Either the change rolled back with our session or the settling
-		// lost to the holder. Both need the administrator's step.
-		return false, ErrRuntimeSessionsHeld
+		return recoverPasswordChange(ctx, func() (bool, error) {
+			return d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
+		})
 	}
 	// Now only the candidate works: the changed branch settles every
 	// session a holder of the old password opened or is still opening.
 	return d.RotateRuntimePassword(ctx, ca, area, candidate, nil, fence)
+}
+
+// A closed connection can mean a lost commit reply or cancellation.
+// Check for cancellation on both sides of the second login attempt.
+func recoverPasswordChange(ctx context.Context, recheck func() (bool, error)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	changed, err := recheck()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err == nil && changed {
+		return true, nil
+	}
+	if errors.Is(err, ErrRuntimePasswordUnknown) || errors.Is(err, ErrAdoptionKeyLogging) {
+		return false, err
+	}
+	return false, ErrRuntimeSessionsHeld
 }
 
 // RotateAdoption binds exactly one project verifier under the same project

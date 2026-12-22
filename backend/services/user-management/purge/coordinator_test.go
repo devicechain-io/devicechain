@@ -670,6 +670,35 @@ func (s *slowStore) Erase(context.Context, string, time.Time) (Outcome, error) {
 	return Outcome{}, nil
 }
 
+func TestFuturePurgeEpochHoldsTokenUntilEpochPlusHold(t *testing.T) {
+	h := newHarness(t, &fakeStore{name: StoreRelational})
+	epoch := *h.deleteTenant("acme").PurgeEpoch
+	// The clock is corrected before erasure. The token hold still has to
+	// cover the recorded cut, even when the stores finish a day earlier.
+	h.clock = epoch.Add(-24 * time.Hour)
+	require.NoError(t, h.passResult())
+	require.Zero(t, gaugeValue(t, h.reg, oldestAgeMetric))
+
+	h.clock = h.clock.Add(settleWindow)
+	require.NoError(t, h.passResult())
+	rec, err := h.iam.PurgeRecordFor(t.Context(), "acme", epoch)
+	require.NoError(t, err)
+	require.NotNil(t, rec.ErasedAt)
+	require.Nil(t, rec.CompletedAt)
+	require.True(t, h.exists("acme"))
+
+	release := epoch.Add(tokenHoldWindow + MintSlack)
+	h.clock = release.Add(-time.Microsecond)
+	require.NoError(t, h.passResult())
+	require.True(t, h.exists("acme"))
+	h.clock = release
+	require.NoError(t, h.passResult())
+	require.False(t, h.exists("acme"))
+	clean, ok := sample(t, h.reg, metricPrefix+"clean_duration_seconds", nil)
+	require.True(t, ok)
+	require.Zero(t, clean.GetHistogram().GetSampleSum())
+}
+
 // TestTheTokenHoldCoversCredentialsMintedDuringASlowSweep pins that clean-since dates the end
 // of the pass that erased rows, not its start, and that the hold runs from it.
 //

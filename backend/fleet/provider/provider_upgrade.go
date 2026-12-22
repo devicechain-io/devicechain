@@ -23,7 +23,7 @@ func ExactRelease(ctx context.Context, db *gorm.DB, area string, migrations []*g
 		return false
 	}
 	report, err := rdb.VerifyRuntimePrivileges(ctx, db, area, grants)
-	return err == nil && report.StampMatched && len(report.Extras) == 0
+	return err == nil && report.ExactStamp && len(report.Extras) == 0
 }
 
 // VerifyUpgradeAdoption runs the normal read-only isolation proof against

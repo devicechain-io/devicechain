@@ -164,7 +164,7 @@ the signing and browser keys. It withdraws any surviving route, verifies the
 workloads and inputs and republishes both routes. Check sign-in afterward.
 
 **Before upgrading or rotating**, set `log_parameter_max_length = 0` and
-`log_parameter_max_length_on_error = 0` for the fleet runtime login and any
+`log_parameter_max_length_on_error = 0` for the Fleet owner and runtime logins and any
 runtime login whose password you rotate. Set `debug_print_parse`,
 `debug_print_rewritten` and `debug_print_plan` to `off`. Set
 `auto_explain.log_min_duration = -1` when loaded. Exclude these logins from
@@ -208,10 +208,10 @@ Supply the current CA files and, for external login, `--external-ca` and
   commits it keeps ending them for the server's `authentication_timeout` (one
   minute by default) plus a margin, so a login begun with the old password
   cannot complete, then proves none remains. Owner passwords remain under DBA control.
-- A failed password change can still write the password's SCRAM verifier to the
-  PostgreSQL log in a statement `CONTEXT` line, or to an audit extension such as
-  pgaudit. Exclude the runtime login from statement auditing for the rotation and
-  treat any such log entry as a credential.
+- dcctl suppresses the SCRAM verifier in PostgreSQL errors when a password change
+  is refused. Audit extensions and SQL-logging proxies can still record it, as can
+  terminating the session during the nested `ALTER ROLE`. Exclude the runtime login
+  from those logs and treat any recorded verifier as a credential.
 - `adoption` takes the same single-project JSON as `adoption-keys.json`, with a
   fresh 32-byte random key encoded as hex. Preserve the exact file for recovery.
 - For these three choices use a private Unix file (0400 or 0600), or replace

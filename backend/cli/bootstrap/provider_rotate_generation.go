@@ -170,7 +170,7 @@ func (s providerReceipt) validRotation() bool {
 			return false
 		}
 		if s.InstallRequest == "" {
-			return len(s.Generations) == 0 && len(s.UsedRequests) == 0 && s.Lineage == nil
+			return len(s.Generations) == 0 && len(s.UsedRequests) == 0 && (s.Lineage == nil || s.Handoff != "")
 		}
 		// An upgrade after a rotation keeps the rotation's record.
 		return s.Operation.Kind == "upgrade" && s.Lineage == nil && s.validLineage()

@@ -64,7 +64,7 @@ type issuedPlan struct {
 }
 
 // ErrAdoptionKeyLogging also protects the verifier used for password rotation.
-var ErrAdoptionKeyLogging = errors.New("runtime login may log bind parameters. Set log_parameter_max_length and log_parameter_max_length_on_error to 0, set debug_print_parse, debug_print_rewritten and debug_print_plan to off, and set auto_explain.log_min_duration to -1 when loaded")
+var ErrAdoptionKeyLogging = errors.New("database login may log bind parameters. Set log_parameter_max_length and log_parameter_max_length_on_error to 0, set debug_print_parse, debug_print_rewritten and debug_print_plan to off, and set auto_explain.log_min_duration to -1 when loaded")
 
 // A custom plan can include parameter values even when parameter logging
 // is off. Auditing extensions and proxies need operational controls.

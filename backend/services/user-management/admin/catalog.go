@@ -5,12 +5,12 @@ package admin
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
@@ -791,7 +791,7 @@ func (s *Service) DeleteTenant(ctx context.Context, token string) (bool, error) 
 	// The fast refusal above is advisory. Serialize the decisive count and
 	// the purge with membership creation on this tenant's row.
 	started := false
-	err = s.iam.InTransaction(ctx, func(tx *iam.Store) error {
+	err = s.iam.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *iam.Store) error {
 		current, err := tx.LockTenant(ctx, token)
 		if err != nil {
 			return err
@@ -810,7 +810,7 @@ func (s *Service) DeleteTenant(ctx context.Context, token string) (bool, error) 
 			return ErrTenantHasMemberships
 		}
 		started = true
-		return tx.BeginTenantPurge(ctx, current, time.Now().UTC())
+		return tx.BeginLockedTenantPurge(ctx, current)
 	})
 	if err != nil {
 		return false, err
