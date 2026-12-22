@@ -3,11 +3,13 @@
 
 import type { CommandDispatch, CommandRow, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(cleanup);
+beforeEach(clearUnansweredCommands);
 
 import { type CommandStreamState } from '@devicechain/widget-sdk';
+import { clearUnansweredCommands } from './command-attempt';
 import { CommandButton } from './widgets/command-button';
 
 const widget = (options: Record<string, unknown> = {}): WidgetInstance => ({
@@ -146,6 +148,21 @@ describe('CommandButton', () => {
       button.click();
     });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores the second click of a double click even when the first has already answered', async () => {
+    const send = makeSend(async () => ({ status: 'sent' as const, token: 'accepted' }));
+    render(<CommandButton
+      widget={widget({ commandName: 'ping', confirmBeforeSend: false })}
+      data={state()}
+      actions={writableActions(send)}
+    />);
+    const button = screen.getByRole('button', { name: 'Send ping' });
+    await act(async () => { fireEvent.click(button, { detail: 1 }); });
+    await act(async () => { fireEvent.click(button, { detail: 2 }); });
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(button, { detail: 1 }); });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('offers no control and explains when the viewer lacks command:write', () => {

@@ -21,28 +21,52 @@ export function mintCommandToken(): string {
   return `cmd-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
 }
 
-export class CommandAttempt {
-  private held: { key: string; token: string } | null = null;
+// Unanswered submissions outlive the widget that made them: a dashboard remount (a changed time
+// window, a re-resolved layout) or a rebind away and back must not lose the token, or the retry
+// would be a second command. The store is bounded in size and age and an answer clears its entry.
+const MAX_UNANSWERED = 200;
+const MAX_UNANSWERED_AGE_MS = 15 * 60 * 1000;
+const unanswered = new Map<string, { token: string; at: number }>();
 
-  constructor(private readonly mint: () => string = mintCommandToken) {}
+// Forget every held submission (tests, and a sign-out).
+export function clearUnansweredCommands(): void {
+  unanswered.clear();
+}
+
+export class CommandAttempt {
+  constructor(private readonly mint: () => string = mintCommandToken, private readonly now: () => number = Date.now) {}
 
   // The token for a submission of `payload` to `deviceToken`'s `commandName`: the held one when
-  // this is the same submission as the unanswered one, otherwise a new one, which is then held.
+  // this is the same submission as an unanswered one, otherwise a new one, which is then held.
   token(deviceToken: string, commandName: string, payload: string | undefined): string {
     const key = JSON.stringify([deviceToken, commandName, payload ?? null]);
-    if (this.held?.key !== key) this.held = { key, token: this.mint() };
-    return this.held.token;
+    const now = this.now();
+    for (const [k, v] of unanswered) {
+      if (now - v.at > MAX_UNANSWERED_AGE_MS) unanswered.delete(k);
+    }
+    const held = unanswered.get(key);
+    if (held) return held.token;
+    const token = this.mint();
+    unanswered.set(key, { token, at: now });
+    while (unanswered.size > MAX_UNANSWERED) unanswered.delete(unanswered.keys().next().value as string);
+    return token;
   }
 
   // The platform answered the submission that carried `token`: the next send is a new one.
   answered(token: string): void {
-    if (this.held?.token === token) this.held = null;
+    for (const [k, v] of unanswered) {
+      if (v.token === token) unanswered.delete(k);
+    }
   }
+}
 
-  // The configured command or device changed: nothing held applies any more.
-  reset(): void {
-    this.held = null;
-  }
+// A click that is the second or later of one multi-click (event.detail > 1) is the same intent as
+// the first, so it is ignored rather than risking a second command once the first has answered.
+export function firstActivation(activate: () => void) {
+  return (event: { detail: number }) => {
+    if (event.detail > 1) return;
+    activate();
+  };
 }
 
 // All command widgets acquire the same synchronous guard before invoking the host's send seam.
@@ -65,7 +89,6 @@ export function useCommandDispatch<T>(
   const [accepted, setAccepted] = useState<{ token: string; value: T } | null>(null);
 
   useLayoutEffect(() => {
-    attempt.reset();
     inFlight.current = false;
     setPending(false);
     setError(null);

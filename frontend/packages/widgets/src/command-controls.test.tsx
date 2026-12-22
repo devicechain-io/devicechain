@@ -9,12 +9,14 @@ import { keySlider, moveSlider, releaseSlider } from '../tools/test-slider';
 import type { CommandDispatch, CommandRow, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import type { CommandStreamState } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { clearUnansweredCommands } from './command-attempt';
 import { CommandSlider } from './widgets/command-slider';
 import { CommandToggle } from './widgets/command-toggle';
 
 afterEach(cleanup);
+beforeEach(clearUnansweredCommands);
 
 const widget = (type: 'command-slider' | 'command-toggle', options: Record<string, unknown>, deviceToken = 'therm-1'): WidgetInstance => ({
   id: 'w',

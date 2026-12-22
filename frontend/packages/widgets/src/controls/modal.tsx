@@ -11,10 +11,59 @@ const FOCUSABLE = [
   'textarea:not([disabled])', '[contenteditable="true"]', '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+// Whether the browser can put focus on el: nothing between it and the document is display:none,
+// and it is not itself visibility:hidden (visibility is inherited, so its computed value says).
+function rendered(el: HTMLElement): boolean {
+  const view = el.ownerDocument.defaultView;
+  if (!view) return true;
+  if (view.getComputedStyle(el).visibility === 'hidden') return false;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (view.getComputedStyle(node).display === 'none') return false;
+  }
+  return true;
+}
+
 function focusables(panel: HTMLElement): HTMLElement[] {
   return [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) =>
-    !el.closest('[hidden]') && !el.matches(':disabled') && (!el.hasAttribute('tabindex') || el.tabIndex >= 0),
+    !el.closest('[hidden]') && !el.matches(':disabled') && (!el.hasAttribute('tabindex') || el.tabIndex >= 0) && rendered(el),
   );
+}
+
+// Open modals, innermost last. Only the topmost owns the focus trap and the keys: a modal opened
+// from inside another is a descendant in React's tree, so its events also reach the outer one.
+const openModals: HTMLElement[] = [];
+
+// Put focus back on the element that had it when the modal opened. If that element is disabled
+// right now (a send in flight disables its button) focus goes there as soon as it is enabled,
+// unless the user has moved focus somewhere else in the meantime.
+function restoreFocus(target: HTMLElement) {
+  const usable = () => target.isConnected && !target.matches(':disabled') && rendered(target);
+  if (usable()) target.focus({ preventScroll: true });
+  // The opener may be disabled by the same update that closed the modal, after this ran: a
+  // browser then drops focus to the body. Look again once that update has landed.
+  queueMicrotask(() => {
+    if (!target.isConnected) return;
+    const doc = target.ownerDocument;
+    const view = doc.defaultView;
+    const root = target.getRootNode() as Document | ShadowRoot;
+    if (usable() && root.activeElement === target) return;
+    const observer = new MutationObserver(() => {
+      if (!target.isConnected) return finish();
+      if (!usable()) return;
+      finish();
+      const active = root.activeElement;
+      if (!active || active === doc.body) target.focus({ preventScroll: true });
+    });
+    const finish = () => {
+      observer.disconnect();
+      doc.removeEventListener('focusin', finish, true);
+      view?.clearTimeout(timer);
+    };
+    const timer = view?.setTimeout(finish, 10_000) ?? 0;
+    doc.addEventListener('focusin', finish, true);
+    observer.observe(target, { attributes: true, attributeFilter: ['disabled', 'style', 'hidden'] });
+    if (usable()) { finish(); if (!root.activeElement || root.activeElement === doc.body) target.focus({ preventScroll: true }); }
+  });
 }
 
 // Modal is the library's modal dialog, built rather than borrowed from the browser's <dialog>:
@@ -59,10 +108,13 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
     };
     place();
     const focusFirst = () => (focusables(panel)[0] ?? panel).focus({ preventScroll: true });
+    openModals.push(panel);
+    const topmost = () => openModals[openModals.length - 1] === panel;
     focusFirst();
     // Focus that lands outside the dialog (a script, a click the backdrop did not catch) is
     // brought back, so the board beneath cannot be operated while the dialog is open.
     const keepFocus = (event: FocusEvent) => {
+      if (!topmost()) return;
       const path = event.composedPath();
       if (!path.includes(panel) && ![...popups].some((popup) => path.includes(popup))) focusFirst();
     };
@@ -72,12 +124,13 @@ function ModalSurface({ anchor, onDismiss, style, children, ...props }: Componen
       doc.removeEventListener('focusin', keepFocus, true);
       doc.removeEventListener('fullscreenchange', place);
       host.remove();
-      if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+      openModals.splice(openModals.indexOf(panel), 1);
+      if (returnTo) restoreFocus(returnTo);
     };
   }, [anchor, host, popups]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || openModals[openModals.length - 1] !== panelRef.current) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

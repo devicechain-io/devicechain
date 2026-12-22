@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -202,4 +202,110 @@ it('reads frame tooltip text on keyboard focus and dismisses it with Escape', ()
   expect(view.getByRole('tooltip', { hidden: true }).textContent).toBe('Boiler 3');
   fireEvent.keyDown(trigger, { key: 'Escape' });
   expect(view.queryByRole('tooltip', { hidden: true })).toBeNull();
+});
+
+it('lets only the topmost of nested modals own focus, and returns focus down the stack', () => {
+  function Board() {
+    const [outer, setOuter] = useState(true);
+    const [inner, setInner] = useState(false);
+    return <>
+      <button type="button">Board action</button>
+      {outer && <Modal aria-label="Outer" onDismiss={() => setOuter(false)}>
+        <button type="button" onClick={() => setInner(true)}>Open inner</button>
+        <button type="button">Outer other</button>
+        {inner && <Modal aria-label="Inner" onDismiss={() => setInner(false)}>
+          <button type="button">Inner first</button>
+          <button type="button">Inner last</button>
+        </Modal>}
+      </Modal>}
+    </>;
+  }
+  render(<Board />);
+  const open = screen.getByRole('button', { name: 'Open inner' });
+  expect(document.activeElement).toBe(open);
+  fireEvent.click(open);
+  const inner = screen.getByRole('dialog', { name: 'Inner' });
+  // The outer trap does not pull the inner modal's first focus back out.
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Inner first' }));
+  // Tab wraps inside the inner modal only; the outer modal does not also act on it.
+  screen.getByRole('button', { name: 'Inner last' }).focus();
+  expect(fireEvent.keyDown(document.activeElement!, { key: 'Tab', cancelable: true })).toBe(false);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Inner first' }));
+  // Escape closes the inner modal alone and focus returns to its opener in the outer one.
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(inner.isConnected).toBe(false);
+  expect(screen.getByRole('dialog', { name: 'Outer' })).toBeTruthy();
+  expect(document.activeElement).toBe(open);
+  // The outer modal owns the trap again.
+  screen.getByRole('button', { name: 'Board action' }).focus();
+  expect(screen.getByRole('dialog', { name: 'Outer' }).contains(document.activeElement)).toBe(true);
+});
+
+it('steps Tab over controls the browser cannot focus', () => {
+  render(<Modal aria-label="Incident" onDismiss={() => {}}>
+    <button type="button">First</button>
+    <button type="button" style={{ display: 'none' }}>Gone</button>
+    <div style={{ display: 'none' }}><button type="button">Nested gone</button></div>
+    <button type="button" style={{ visibility: 'hidden' }}>Invisible</button>
+    <button type="button">Last</button>
+  </Modal>);
+  const first = screen.getByRole('button', { name: 'First' });
+  const last = screen.getByRole('button', { name: 'Last' });
+  expect(document.activeElement).toBe(first);
+  expect(fireEvent.keyDown(first, { key: 'Tab', cancelable: true })).toBe(false);
+  expect(document.activeElement).toBe(last);
+  fireEvent.keyDown(last, { key: 'Tab', cancelable: true });
+  expect(document.activeElement).toBe(first);
+  fireEvent.keyDown(first, { key: 'Tab', shiftKey: true, cancelable: true });
+  expect(document.activeElement).toBe(last);
+});
+
+it('walks Tab through the dialog and its popup, in order and around', () => {
+  function Incident() {
+    const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+    return <>
+      <button type="button">Board action</button>
+      <Modal aria-label="Incident" onDismiss={() => {}}>
+        <button type="button" onClick={(event) => setAnchor(event.currentTarget)}>Add note</button>
+        <button type="button">Save</button>
+        {anchor && <Popup anchor={anchor}><input aria-label="Note" /></Popup>}
+      </Modal>
+    </>;
+  }
+  render(<Incident />);
+  const add = screen.getByRole('button', { name: 'Add note' });
+  fireEvent.click(add);
+  const save = screen.getByRole('button', { name: 'Save' });
+  const note = screen.getByRole('textbox', { name: 'Note' });
+  const tab = (shiftKey = false) => fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey, cancelable: true });
+  expect(document.activeElement).toBe(add);
+  tab(); expect(document.activeElement).toBe(save);
+  tab(); expect(document.activeElement).toBe(note);
+  tab(); expect(document.activeElement).toBe(add);
+  tab(true); expect(document.activeElement).toBe(note);
+  tab(true); expect(document.activeElement).toBe(save);
+});
+
+it('returns focus to the opener once it is enabled again, if it was disabled when the modal closed', async () => {
+  function Board() {
+    const [open, setOpen] = useState(false);
+    const [busy, setBusy] = useState(false);
+    return <>
+      <button type="button" disabled={busy} onClick={() => setOpen(true)}>Send</button>
+      <button type="button" onClick={() => setBusy(false)}>Finish</button>
+      {open && <Modal aria-label="Review" onDismiss={() => {}}>
+        <button type="button" onClick={() => { setBusy(true); setOpen(false); }}>Confirm</button>
+      </Modal>}
+    </>;
+  }
+  render(<Board />);
+  const send = screen.getByRole('button', { name: 'Send' });
+  send.focus();
+  fireEvent.click(send);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(send.matches(':disabled')).toBe(true);
+  await act(async () => {});
+  send.blur(); // a browser drops focus from a control that has become disabled
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
+  await waitFor(() => expect(document.activeElement).toBe(send));
 });

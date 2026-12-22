@@ -5,14 +5,16 @@ import { keySlider, moveSlider, releaseSlider } from '../tools/test-slider';
 import type { MeasurementSample, WidgetActions, WidgetDataSource, WidgetInstance } from '@devicechain/dashboards';
 import type { CommandStreamState } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { clearUnansweredCommands } from './command-attempt';
 import { ConnectedWidget } from './connected-widget';
 import { CommandButton } from './widgets/command-button';
 import { CommandSlider } from './widgets/command-slider';
 import { CommandToggle } from './widgets/command-toggle';
 
 afterEach(cleanup);
+beforeEach(clearUnansweredCommands);
 
 // No native-dialog stand-in here on purpose: jsdom lacks showModal(), like some embedded
 // browsers, and the review must open, trap focus and dismiss without it.
@@ -223,8 +225,9 @@ describe.each(cases)('command $mode review', (entry) => {
   }
 
   if (entry.mode !== 'button') {
-    it('uses a fresh token after rebinding away and back without a send on the intervening device', async () => {
+    it('keeps the first token after rebinding away and back, and across a remount', async () => {
       const { control, initiate, sendCommand, value } = setup(entry, true);
+      sendCommand.mockRejectedValueOnce(new Error('answer lost'));
       sendCommand.mockRejectedValueOnce(new Error('answer lost'));
       sendCommand.mockResolvedValue({ status: 'sent', token: 'accepted' });
       const view = render(control());
@@ -236,13 +239,17 @@ describe.each(cases)('command $mode review', (entry) => {
       view.rerender(control('device-1'));
       initiate();
       await act(async () => { fireEvent.click(confirm()); });
+      // A remount (the renderer rebuilds a widget when the board's window changes) loses its state.
+      view.unmount();
+      render(control());
+      initiate();
+      await act(async () => { fireEvent.click(confirm()); });
 
       const submission = ['device-1', 'setTarget', JSON.stringify({ target: value })];
-      expect(sendCommand).toHaveBeenCalledTimes(2);
-      expect(sendCommand).toHaveBeenNthCalledWith(1, ...submission, { token: expect.any(String) });
-      expect(sendCommand).toHaveBeenNthCalledWith(2, ...submission, { token: expect.any(String) });
-      const [first, next] = sendCommand.mock.calls;
-      expect(next[3]?.token).not.toBe(first[3]?.token);
+      expect(sendCommand).toHaveBeenCalledTimes(3);
+      const tokens = sendCommand.mock.calls.map((call) => call[3]?.token);
+      expect(sendCommand.mock.calls.map((call) => call.slice(0, 3))).toEqual([submission, submission, submission]);
+      expect(new Set(tokens).size).toBe(1);
     });
   }
 
@@ -264,7 +271,18 @@ describe.each(cases)('command $mode review', (entry) => {
     can.mockReturnValue(false);
     fireEvent.click(confirm());
     expect(sendCommand).not.toHaveBeenCalled();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    // The review stays open and says why nothing was sent.
+    expect(within(dialog()).getByRole('alert').textContent).toMatch(/no longer have permission/i);
+  });
+
+  it('keeps a pending confirmation when the host passes an equivalent action context', () => {
+    const { actions, control, initiate, sendCommand } = setup(entry, true);
+    const view = render(control());
+    initiate();
+    view.rerender(control('device-1', 'device-1', {}, { ...actions }));
+    expect(dialog()).toBeTruthy();
+    fireEvent.click(confirm());
+    expect(sendCommand).toHaveBeenCalledOnce();
   });
 });
 
@@ -275,17 +293,6 @@ it('drops a review when the command vocabulary snapshot changes', () => {
   view.rerender(control('device-1', 'device-1', { parameterSchema: '[]' }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(sendCommand).not.toHaveBeenCalled();
-});
-
-it('drops a review when the host replaces the action context for the same device token', () => {
-  const { actions, control, initiate, sendCommand } = setup(cases[0], true);
-  const view = render(control());
-  initiate();
-  const replacement = vi.fn<NonNullable<WidgetActions['sendCommand']>>();
-  view.rerender(control('device-1', 'device-1', {}, { ...actions, sendCommand: replacement }));
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(sendCommand).not.toHaveBeenCalled();
-  expect(replacement).not.toHaveBeenCalled();
 });
 
 it('shows actual state only for an explicit raw telemetry binding, independently of the command', async () => {

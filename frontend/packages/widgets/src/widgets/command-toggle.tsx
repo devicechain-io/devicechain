@@ -19,6 +19,7 @@
 
 import { useId, useMemo, type ReactNode } from 'react';
 
+import { firstActivation } from '../command-attempt';
 import {
   css,
   FIT_MIN_FONT_PX,
@@ -175,7 +176,7 @@ function ToggleBody({
               type="button"
               disabled={disabled}
               aria-busy={sender.pending}
-              onClick={() => sendValue(v)}
+              onClick={firstActivation(() => sendValue(v))}
               style={{
                 flex: '1 1 0',
                 minHeight: TOUCH_TARGET_PX,
@@ -203,7 +204,7 @@ function ToggleBody({
           aria-describedby={sender.readOnlyReason ? `${captionId} ${readOnlyId(captionId)}` : captionId}
           aria-busy={sender.pending}
           disabled={disabled}
-          onClick={() => sendValue(!checked)}
+          onClick={firstActivation(() => sendValue(!checked))}
           style={{
             display: 'flex',
             alignItems: 'center',

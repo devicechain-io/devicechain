@@ -35,7 +35,7 @@ import { commandStatusInk, commandStatusLabel } from './command-status';
 import { commandStrings } from '../command-strings';
 import { useCommandReview } from '../command-review';
 import { CommandActualState } from '../command-actual-state';
-import { useCommandDispatch } from '../command-attempt';
+import { firstActivation, useCommandDispatch } from '../command-attempt';
 import {
   buildPayload,
   defaultValues,
@@ -163,7 +163,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 style={{ ...sendButton, opacity: canSend ? 1 : 0.55, cursor: canSend ? 'pointer' : 'not-allowed' }}
                 disabled={!canSend}
                 aria-busy={pending}
-                onClick={send}
+                onClick={firstActivation(send)}
               >
                 {pending ? strings.sending : strings.send(commandLabel ?? '')}
               </Button>
