@@ -198,15 +198,20 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, b r
 	report(RouteLoRaWAN, subject)
 	// Neither OTA nor MQTT 5 requires a dedicated device type. A device
 	// can receive an assignment or connect without changing its profile.
-	// Neither can be closed here.
+	// OTA cannot be closed here. A closed MQTT5 route needs no count: every
+	// downlink asks DownlinkMode, which passes the fence, before it is written.
 	devices, err := controljournal.RouteSubject("devices", tx.Model(&Device{}).Where("tenant_id = ?", tenant))
 	if err != nil {
 		return err
 	}
 	if devices != "" {
 		out.Routes = append(out.Routes,
-			controljournal.RouteEvidence{Route: RouteOTA, Subject: "OTA assignments and download grants possible for " + devices},
-			controljournal.RouteEvidence{Route: RouteMQTT5, Subject: "MQTT 5 sessions and queued downlinks not excluded for " + devices})
+			controljournal.RouteEvidence{Route: RouteOTA, Subject: "OTA assignments and download grants possible for " + devices})
 	}
+	mqtt5 := ""
+	if devices != "" && !excluded[RouteMQTT5] {
+		mqtt5 = "MQTT 5 sessions and queued downlinks not excluded for " + devices
+	}
+	report(RouteMQTT5, mqtt5)
 	return nil
 }
