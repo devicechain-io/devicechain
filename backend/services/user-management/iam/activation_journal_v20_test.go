@@ -83,7 +83,9 @@ func TestJournalPinnedErrorIsolation(t *testing.T) {
 
 func checkPurgeReplay(t *testing.T, db *gorm.DB, key journalKey) {
 	t.Helper()
-	require.NoError(t, db.Model(&Tenant{}).Where("token = ?", key.tenant).Update("purge_state", PurgePurging).Error)
+	require.NoError(t, db.Model(&Tenant{}).Where("token = ?", key.tenant).Updates(map[string]any{
+		"purge_state": PurgePurging, "purge_epoch": rdb.WallNowExpr(db, time.Now),
+	}).Error)
 	epoch, err := replayJournalRequest(db, key, fixtureHash)
 	require.ErrorIs(t, err, ErrTenantPurging)
 	require.Zero(t, epoch)

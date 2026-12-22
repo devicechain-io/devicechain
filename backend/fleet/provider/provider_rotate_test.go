@@ -90,3 +90,19 @@ func TestProviderRotatePasswordLoggingRefusal(t *testing.T) {
 func TestAdoptionLoggingNamesPlanSetting(t *testing.T) {
 	require.ErrorContains(t, ErrAdoptionKeyLogging, "auto_explain.log_min_duration")
 }
+
+func TestCancelledPasswordRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	changed, err := recoverPasswordChange(ctx, func() (bool, error) {
+		cancel()
+		return false, errRotation
+	})
+	require.False(t, changed)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = recoverPasswordChange(ctx, func() (bool, error) {
+		t.Fatal("retried on a cancelled context")
+		return false, nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+}

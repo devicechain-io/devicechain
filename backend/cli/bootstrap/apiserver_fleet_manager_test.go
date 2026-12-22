@@ -210,6 +210,30 @@ func TestProviderV118UninstallOnAPIServer(t *testing.T) {
 	for _, obj := range objects {
 		require.Contains(t, []string{"FleetManager", "ClusterRole", "ClusterRoleBinding", "ServiceAccount", "Deployment", "NetworkPolicy", "Service", "ConfigMap", "StatefulSet", "TLSRoute"}, obj.GetKind())
 	}
+	// Replay every intermediate latest status through real Helm storage.
+	// v1.18 ignores the lease and calls uninstall unless IsPending holds.
+	var replayed []int
+	for _, step := range handoffRevisions(t) {
+		if step.Version > last.Version {
+			require.NoError(t, cfg.Releases.Create(step))
+			replayed = append(replayed, step.Version)
+		} else {
+			require.NoError(t, cfg.Releases.Update(step))
+		}
+		last, err = cfg.Releases.Last(FleetManagerReleaseName)
+		require.NoError(t, err)
+		require.Equal(t, step.Version, last.Version)
+		if !last.Info.Status.IsPending() {
+			_, err = action.NewUninstall(cfg).Run(FleetManagerReleaseName)
+			t.Fatalf("v1.18 entered uninstall during handoff at %d: %v", last.Version, err)
+		}
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "devicechain-fleet-manager"}, &appsv1.Deployment{}))
+	}
+	// Positive control: the original deployed publication permits it.
+	for _, v := range replayed {
+		_, err = cfg.Releases.Delete(FleetManagerReleaseName, v)
+		require.NoError(t, err)
+	}
 	un := action.NewUninstall(cfg)
 	un.Wait, un.Timeout = true, helmTimeout
 	_, err = un.Run(FleetManagerReleaseName)

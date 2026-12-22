@@ -124,8 +124,9 @@ values file; add `ca.crt` to its database Secret first.
    authorizations still require their own checks and privileges.
 
    Before upgrading, set `log_parameter_max_length = 0` and
-   `log_parameter_max_length_on_error = 0` for the fleet runtime login.
-   Verify both settings on existing serving sessions, including v1.18 pools.
+   `log_parameter_max_length_on_error = 0` for the Fleet owner and runtime logins.
+   Set `debug_print_parse`, `debug_print_rewritten` and `debug_print_plan`
+   to `off`. Verify all five settings on existing sessions, including v1.18 pools.
    Role defaults apply at login. Drain and reconnect unverified pools and
    check the new sessions before versions overlap. Disable plan logging
    (`auto_explain.log_min_duration = -1` when loaded), parameter auditing and
