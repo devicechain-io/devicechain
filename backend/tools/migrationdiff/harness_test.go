@@ -312,7 +312,7 @@ witness_test() {
     *'ClaimsV20CD'*)
       for suffix in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
           RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
-          WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterFirstRaiseDrains WriterInstallOverlaps WriterHistoricalReplay; do
+          WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterFirstRaiseDrains WriterInstallOverlaps WriterHistoricalReplay ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters ReadinessNamesTheGuard; do
         if [[ "$WORKER_PLANT" == claims-cd && "$suffix" == RecoveryPostgres ]]; then continue; fi
         if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"

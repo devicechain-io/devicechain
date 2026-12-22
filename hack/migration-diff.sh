@@ -533,7 +533,7 @@ stage_claims_journal() {
   echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
   if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres|WriterCompatibility|WriterCatalog|WriterRaceAndReplay|WriterSnapshotBeforeInstall|WriterFirstRaiseDrains|WriterInstallOverlaps|WriterHistoricalReplay)$' ./model 2>&1)"; then
+      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres|WriterCompatibility|WriterCatalog|WriterRaceAndReplay|WriterSnapshotBeforeInstall|WriterFirstRaiseDrains|WriterInstallOverlaps|WriterHistoricalReplay|ObservedClearance|ClearanceMeetsTheUndo|PublisherInstallMeetsOldWriters|ReadinessNamesTheGuard)$' ./model 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
@@ -541,7 +541,7 @@ stage_claims_journal() {
   for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
       RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
       WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall \
-      WriterFirstRaiseDrains WriterInstallOverlaps WriterHistoricalReplay; do
+      WriterFirstRaiseDrains WriterInstallOverlaps WriterHistoricalReplay ObservedClearance ClearanceMeetsTheUndo PublisherInstallMeetsOldWriters ReadinessNamesTheGuard; do
     if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2
       exit 1

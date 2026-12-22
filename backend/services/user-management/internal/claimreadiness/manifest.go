@@ -99,6 +99,11 @@ func runningImage(c *releasecatalogue.Catalogue, imageID string) (string, bool) 
 // spec does not declare. The catalogue lists only the release's single-binary area images, so an
 // attested pod runs only the candidate release's area code.
 func attestPod(c *releasecatalogue.Catalogue, p pod) (origins map[string]bool, attested bool) {
+	return attestContainers(c, p, true)
+}
+
+// Only the publisher startup challenge may inspect a not-yet-ready pod.
+func attestContainers(c *releasecatalogue.Catalogue, p pod, requireReady bool) (origins map[string]bool, attested bool) {
 	origins = make(map[string]bool)
 	if c == nil {
 		return origins, false
@@ -106,7 +111,7 @@ func attestPod(c *releasecatalogue.Catalogue, p pod) (origins map[string]bool, a
 	ready := slices.ContainsFunc(p.Status.Conditions, func(condition podCondition) bool {
 		return condition.Type == "Ready" && condition.Status == "True"
 	})
-	attested = ready && p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil && p.Status.PodIP != "" &&
+	attested = (!requireReady || ready) && p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil && p.Status.PodIP != "" &&
 		len(p.Spec.Containers) > 0
 	for _, kind := range containerKinds(p) {
 		for _, status := range kind.statuses {

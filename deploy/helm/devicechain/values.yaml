@@ -1271,7 +1271,8 @@ serviceAccount:
   name: ""
   automountToken: false
 
-# Optional namespace pod inventory for control-admission readiness.
+# Optional namespace pod inventory for control-admission readiness. Needs Kubernetes 1.30 or
+# newer: dcctl refuses it on an older cluster before it changes anything.
 claimReadinessCensus:
   enabled: false
   # The candidate release's image catalogue, which the census uses to recognise the release's

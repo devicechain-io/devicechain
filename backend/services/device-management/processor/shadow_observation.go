@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -17,18 +18,122 @@ import (
 
 // ObserveShadowBoot uses only the callout's existing system connection.
 // PING discovers addresses. It cannot supply the expected membership.
-func (c *CalloutResponder) ObserveShadowBoot(ctx context.Context, look cj.ShadowLook, replicas int) (cj.ShadowBrokerObservation, error) {
+func (c *CalloutResponder) ObserveShadowBoot(ctx context.Context, look cj.ShadowLook, pods map[string]string) (cj.ShadowBrokerObservation, error) {
 	conn := c.renewalBroker
 	if conn == nil || !conn.IsConnected() {
 		return cj.ShadowBrokerObservation{}, errors.New("restore device-management's system connection and retry")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ids, err := NewCompleteSystemGather(conn, DefaultIssuerPinGatherWindow)(ctx)
+	return scanShadowBrokers(ctx, look, pods, NewCompleteSystemGather(conn, DefaultIssuerPinGatherWindow), conn.RequestWithContext)
+}
+
+var errTopology = errors.New("broker topology or pod identity could not be qualified")
+
+func scanShadowBrokers(ctx context.Context, look cj.ShadowLook, pods map[string]string, gather IssuerPinGather, request connzRequest) (cj.ShadowBrokerObservation, error) {
+	var none cj.ShadowBrokerObservation
+	before, err := directServers(ctx, pods, gather, request)
 	if err != nil {
-		return cj.ShadowBrokerObservation{}, fmt.Errorf("restore all broker servers and retry discovery: %w", err)
+		return none, err
 	}
-	return observeShadowServers(ctx, look, replicas, ids, conn.RequestWithContext)
+	ids := make([]string, 0, len(before))
+	for id := range before {
+		ids = append(ids, id)
+	}
+	result, err := observeShadowServers(ctx, look, len(pods), ids, request)
+	if err != nil {
+		return none, err
+	}
+	after, err := directServers(ctx, pods, gather, request)
+	if err != nil || !maps.Equal(before, after) || ctx.Err() != nil {
+		return none, errTopology
+	}
+	for name, s := range result.Servers {
+		if before[s.ID] != name || pods[name] != s.PodUID {
+			return none, errTopology
+		}
+	}
+	result.Direct = true
+	if err := result.Check(look, pods); err != nil {
+		return none, err
+	}
+	return result, nil
+}
+
+type topologyReport struct {
+	Server struct {
+		ID, Name string
+		Metadata map[string]string
+	}
+	Error json.RawMessage
+	Data  struct {
+		ID        string `json:"server_id"`
+		Leafnodes *int
+		Leafs     []json.RawMessage
+		Name      string
+		Inbound   map[string]json.RawMessage `json:"inbound_gateways"`
+		Outbound  map[string]json.RawMessage `json:"outbound_gateways"`
+		Count     *int                       `json:"num_routes"`
+		Routes    []struct {
+			ID   string `json:"remote_id"`
+			Name string `json:"remote_name"`
+		}
+	}
+}
+
+// PING supplies addresses only. Require a full mesh of expected peers
+// (pooled routes can repeat), no gateways and no leaf connections.
+func directServers(ctx context.Context, pods map[string]string, gather IssuerPinGather, request connzRequest) (map[string]string, error) {
+	ids, err := gather(ctx)
+	if err != nil || len(ids) == 0 || len(ids) != len(pods) {
+		return nil, errTopology
+	}
+	members := map[string]string{}
+	routes := map[string]topologyReport{}
+	for _, id := range ids {
+		if !nkeys.IsValidPublicServerKey(id) || members[id] != "" {
+			return nil, errTopology
+		}
+		for _, kind := range []string{"LEAFZ", "GATEWAYZ", "ROUTEZ"} {
+			msg, err := request(ctx, "$SYS.REQ.SERVER."+id+"."+kind, []byte("{}"))
+			var r topologyReport
+			if err != nil || msg == nil || json.Unmarshal(msg.Data, &r) != nil || r.Error != nil || r.Server.ID != id || r.Data.ID != id ||
+				r.Server.Name == "" || pods[r.Server.Name] == "" || pods[r.Server.Name] != r.Server.Metadata["dc_pod_uid"] ||
+				(members[id] != "" && members[id] != r.Server.Name) {
+				return nil, errTopology
+			}
+			members[id] = r.Server.Name
+			d := r.Data
+			switch kind {
+			case "LEAFZ":
+				if d.Leafnodes == nil || *d.Leafnodes != 0 || d.Leafs == nil || len(d.Leafs) != 0 {
+					return nil, errTopology
+				}
+			case "GATEWAYZ":
+				if d.Name != "" || d.Inbound == nil || d.Outbound == nil || len(d.Inbound)+len(d.Outbound) != 0 {
+					return nil, errTopology
+				}
+			case "ROUTEZ":
+				if d.Count == nil || d.Routes == nil || *d.Count != len(d.Routes) {
+					return nil, errTopology
+				}
+				routes[id] = r
+			}
+		}
+	}
+	for id, r := range routes {
+		peers := map[string]bool{}
+		for _, peer := range r.Data.Routes {
+			if peer.ID == id || peer.Name == "" || members[peer.ID] != peer.Name {
+				return nil, errTopology
+			}
+			peers[peer.ID] = true
+		}
+		if len(peers) != len(ids)-1 {
+			return nil, errTopology
+		}
+	}
+	return members, nil
 }
 
 type connzRequest func(context.Context, string, []byte) (*nats.Msg, error)
@@ -83,9 +188,12 @@ func observeShadowServer(ctx context.Context, request connzRequest, id, target s
 			return "", cj.ShadowServerObservation{}, err
 		}
 		var r struct {
-			Server struct{ ID, Name string }
-			Error  json.RawMessage
-			Data   struct {
+			Server struct {
+				ID, Name string
+				Metadata map[string]string
+			}
+			Error json.RawMessage
+			Data  struct {
 				ID                   string `json:"server_id"`
 				Total, Offset, Limit *int
 				Count                *int `json:"num_connections"`
@@ -105,7 +213,12 @@ func observeShadowServer(ctx context.Context, request connzRequest, id, target s
 			*d.Count != len(d.Connections) || *d.Count != max(0, min(connzPage, *d.Total-offset)) {
 			return "", cj.ShadowServerObservation{}, errors.New("incomplete connection page")
 		}
+		uid := r.Server.Metadata["dc_pod_uid"]
+		if uid == "" || (name != "" && result.PodUID != uid) {
+			return "", cj.ShadowServerObservation{}, errTopology
+		}
 		if name == "" {
+			result.PodUID = uid
 			name = r.Server.Name
 		} else if name != r.Server.Name {
 			return "", cj.ShadowServerObservation{}, errors.New("server name changed during the scan")
