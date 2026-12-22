@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
-	"github.com/devicechain-io/dc-microservice/core"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
