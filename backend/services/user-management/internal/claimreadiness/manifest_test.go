@@ -337,7 +337,7 @@ func TestFalselyLabelledOwnerIsNeverTrustedForTheStore(t *testing.T) {
 	}
 	writers := classifyPods("acme", "", selfUID, c, []pod{releasePod(c, "um", "user-management"), impostor})
 	_, blockers := inspectArea(t.Context(), nil, nil, "acme", controljournal.DeviceManagement, config.ServiceEndpoint{Port: 8080},
-		writers[controljournal.DeviceManagement])
+		writers[controljournal.DeviceManagement], false)
 	require.Contains(t, blockers, controljournal.ReadinessBlocker{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"})
 }
 
@@ -466,7 +466,7 @@ func TestCensusRequiresATrustedOwnerReplica(t *testing.T) {
 			return json.Unmarshal(data, out)
 		})
 		full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", controljournal.DeviceManagement,
-			config.ServiceEndpoint{Port: 8080}, []Writer{stranger})
+			config.ServiceEndpoint{Port: 8080}, []Writer{stranger}, false)
 		require.Nil(t, full, "%s supplied the owner's store evidence", stranger.Name)
 		require.Equal(t, []controljournal.ReadinessBlocker{
 			{Area: controljournal.DeviceManagement, Code: "WRITER_INVENTORY_UNAVAILABLE"},
@@ -542,7 +542,7 @@ func TestPinnedWriterCensus(t *testing.T) {
 					require.NoError(t, err)
 					return json.Unmarshal(data, out)
 				})
-				full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers)
+				full, blockers := inspectArea(t.Context(), peer, issueTestToken, "acme", area, config.ServiceEndpoint{Port: 8080}, writers, false)
 				require.NotNil(t, full)
 				require.Equal(t, owner+"-uid", full.WriterUID)
 				require.Equal(t, tc.plant != "terminating", probed)

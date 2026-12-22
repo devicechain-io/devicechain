@@ -384,6 +384,18 @@ variable "service_password_bcrypt" {
   sensitive   = true
 }
 
+variable "observer_password_bcrypt" {
+  description = "Bcrypt hash for the dedicated SYS observer. Only supplied for a stamped publisher census."
+  type        = string
+  default     = ""
+  sensitive   = true
+
+  validation {
+    condition     = var.observer_password_bcrypt == "" || can(regex("^\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./A-Za-z0-9]{53}$", var.observer_password_bcrypt))
+    error_message = "observer_password_bcrypt must be empty or a complete bcrypt hash."
+  }
+}
+
 variable "sys_password_bcrypt" {
   description = "BCRYPT HASH ($2a$...) of the `dc_sys` system-account password, read by the event-sources broker-presence tap. A SEPARATE credential from service_password_bcrypt because the system account sees every account's connection lifecycle. EMPTY (the default) renders SYS with no users, which turns the tap off — the behaviour of every instance before it existed. Sensitive."
   type        = string
@@ -791,7 +803,9 @@ locals {
   # instance that has not minted the credential must keep looking like. Its allow
   # list (cluster ping, one server's CONNZ and KICK, the connect/disconnect advisories and its
   # reply inboxes) is generated like every other (natsauth.SysPermissions).
-  sys_user = "dc_sys"
+  sys_user       = "dc_sys"
+  observer_user  = "dc_observer"
+  observer_names = var.observer_password_bcrypt == "" ? [] : [local.observer_user]
 
   # The users the precondition holds to an entry in var.service_users.
   static_app_users = concat(local.shared_login_enabled ? [local.service_user] : [], nonsensitive(keys(var.login_password_bcrypts)))
@@ -799,6 +813,10 @@ locals {
   missing_permissions = concat(
     [for u in local.static_app_users : u if !contains(keys(local.service_app_permissions), u)],
     [for u in local.static_sys_users : u if !contains(keys(local.service_sys_permissions), u)],
+    [for u in local.observer_names : u if try(
+      length(local.service_sys_permissions[u].publish.allow) == 0 || length(local.service_sys_permissions[u].subscribe.allow) == 0,
+      true,
+    )],
     # A Preview login's block must ALLOW something on both sides: nats-server reads a present but
     # empty block ({}), or one with no publish or no subscribe list, as unrestricted on that side.
     [for u in local.mqtt5_static_users : u if try(
@@ -834,6 +852,13 @@ locals {
   # The per-area logins (see var.login_password_bcrypts), each with its own generated block.
   # Terraform iterates a map in key order, so the rendered users are stable across runs.
   login_users = [for u, h in var.login_password_bcrypts : merge({ user = u, password = h, permissions = try(local.service_app_permissions[u], null) }, local.connection_types[u])]
+
+  observer_users = [for u in local.observer_names : {
+    user                     = u
+    password                 = var.observer_password_bcrypt
+    permissions              = try(local.service_sys_permissions[u], null)
+    allowed_connection_types = ["STANDARD"]
+  }]
 
   sys_users = var.sys_password_bcrypt == "" ? [] : [merge({
     user        = local.sys_user
@@ -1030,7 +1055,7 @@ locals {
       # The system account needs no `jetstream` and no exports: the advisories the
       # tap reads and the CONNZ request it makes are both served INSIDE SYS, and a
       # subscriber there is a plain core-NATS client.
-      SYS = { users = local.sys_users }
+      SYS = { users = concat(local.sys_users, local.observer_users) }
     }, local.identity_accounts, local.mqtt5_preview_account, local.mqtt5_ops_account)
     system_account = "SYS"
     authorization = {
@@ -1059,7 +1084,7 @@ locals {
         issuer = var.callout_issuer_public
         # dc_identity is listed when its account exists, for the reason this list exists at all: a login
         # absent from it is handed to the DEVICE callout, which refuses it.
-        auth_users = concat(local.shared_login_enabled ? [local.service_user] : [], [local.sys_user], local.identity_enabled ? [local.identity_user] : [], [for l in local.login_users : l.user], local.mqtt5_static_users)
+        auth_users = concat(local.shared_login_enabled ? [local.service_user] : [], [local.sys_user], local.observer_names, local.identity_enabled ? [local.identity_user] : [], [for l in local.login_users : l.user], local.mqtt5_static_users)
         account    = "APP"
       }, var.callout_xkey_public == "" ? {} : { xkey = var.callout_xkey_public })
     }

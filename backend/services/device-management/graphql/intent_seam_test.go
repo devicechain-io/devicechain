@@ -91,6 +91,10 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				}{IntentSeamTargetInput{"g", 1}, IntentSeamTargetInput{"h", 1}})
 				return err
 			},
+			"previewIntentExecution": func() error {
+				_, err := r.PreviewIntentExecution(ctx, executionArgs{})
+				return err
+			},
 			"previewIntentBulkChange": func() error {
 				_, err := r.PreviewIntentBulkChange(ctx, struct {
 					Kind         string

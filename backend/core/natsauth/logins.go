@@ -19,6 +19,21 @@ type Login struct {
 	PasswordBcrypt string
 }
 
+// ObserverLogin keeps the observer credential stable across broker applies.
+// Both values come from the device-management-only Secret on a later run.
+func ObserverLogin(password, hash string) (Login, error) {
+	var err error
+	if password == "" {
+		password, hash, err = generateSysPassword()
+	} else {
+		hash, err = reuseOrRehash(password, hash)
+	}
+	if err != nil {
+		return Login{}, err
+	}
+	return Login{User: ObserverUser, Password: password, PasswordBcrypt: hash}, nil
+}
+
 // AdminUser is the broker-administration login's username. Nothing mounts its Secret yet: it is
 // minted now so that the step that gives stream administration to one credential finds it already
 // recorded and escrowed on every instance, instead of being a second introduction.

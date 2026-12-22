@@ -394,7 +394,7 @@ func syncSparkplugBrokerSecret(ctx context.Context, typed kubernetes.Interface, 
 	}
 	var post postReleaseStep
 	if keep != nil {
-		post = prunePostStep(typed, owner, s, keep, rerun)
+		post = prunePostStep(typed, owner, s, keep, rerun+", with the same file")
 	}
 	return sparkplugCredentialsStamp(st.InstanceUID, s), post, nil
 }

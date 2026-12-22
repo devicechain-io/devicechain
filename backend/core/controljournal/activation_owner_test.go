@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -230,9 +231,26 @@ func TestOwnerStartsAndStopsWithoutItsProjection(t *testing.T) {
 	}
 }
 
+func TestPublisherContainer(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	leaf := "/kubepods.slice/pod.slice/cri-containerd-" + id + ".scope"
+	for data, want := range map[string]string{
+		"0::" + leaf + "\n":                           "containerd://" + id,
+		"2:cpu:" + leaf + "\n1:memory:" + leaf + "\n": "containerd://" + id,
+		"0::/crio-" + id + ".scope":                   "cri-o://" + id,
+		"0::/docker-" + id + ".scope":                 "docker://" + id,
+		"":                                            "", "0::/": "", "0::" + leaf + "/child": "", "0::/docker-ab.scope": "",
+		"1:cpu:" + leaf + "\n2:memory:" + strings.Replace(leaf, id, strings.Repeat("b", 64), 1): "",
+	} {
+		got, err := publisherContainer(data)
+		require.Equal(t, want, got, data)
+		require.Equal(t, want == "", err != nil, data)
+	}
+}
+
 func TestPublisherExchange(t *testing.T) {
 	t.Setenv("DC_OWNER_POD_NAME", "")
-	for _, fault := range []string{"", "wrong pod", "process start", "stale status", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
+	for _, fault := range []string{"", "wrong pod", "process start", "stale status", "identical stale reads", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
 		t.Run(fault, func(t *testing.T) {
 			p := NewOwner(nil, CommandDelivery)
 			p.hello.PodName, p.hello.PodUID, p.instance = "writer", "uid", "acme"
@@ -244,6 +262,8 @@ func TestPublisherExchange(t *testing.T) {
 			switch fault {
 			case "process start":
 				c.ProcessStartedAt = started.Add(time.Second)
+			case "identical stale reads":
+				c.Boot.ContainerID = "predecessor"
 			case "stale status":
 				c.Boot.StartedAt = b.StartedAt.Add(-time.Minute)
 			case "future status":
@@ -294,7 +314,7 @@ func TestPublisherExchange(t *testing.T) {
 				_, _ = w.Write(raw)
 			}))
 			defer srv.Close()
-			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, started.Add(time.Nanosecond))
+			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, b.ContainerID, started.Add(time.Nanosecond))
 			if fault != "" {
 				require.Error(t, err)
 				require.Empty(t, pin)
