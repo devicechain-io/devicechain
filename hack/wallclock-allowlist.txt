@@ -86,6 +86,7 @@ backend/core/messaging/mqtt_failclosed_test.go:TestASharedBrokerIsRefusedAtOnceN
 backend/core/messaging/mqtt_store_backoff_test.go:TestAnUnreadableStoreLiftsTheBackoff # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/ordered_deadline_test.go:TestOrderedPublishCeilingIsFiveSeconds # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/ordered_deadline_test.go:TestOrderedPublishObeysCallerDeadline # grandfathered: bounded-wait/deadline behaviour
+backend/core/messaging/publish_after_purge_test.go:TestDesiredContentionBoundsSerialConsumers # runs in synctest: the clock is fake, so no wall-clock time is measured
 backend/core/messaging/publish_deadline_test.go:TestEachMessageInABatchGetsItsOwnCeiling # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_deadline_test.go:TestLongerCallerDeadlineIsCappedAtTheCeiling # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_deadline_test.go:TestPublishObeysCallerDeadline # grandfathered: bounded-wait/deadline behaviour
@@ -168,7 +169,6 @@ backend/services/device-management/model/alarm_event_outbox_test.go:TestAlarmOut
 backend/services/device-management/model/api_device_roster_fanout_stop_test.go:TestATypeRepointStopsAnnouncingTheRosterAtTheFirstRefusedPublish # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/api_fleet_operation_drive_test.go:TestAnUndecidedPostErrorBacksOffWithoutAbortingThePass # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/api_x509_revocation_kicks_test.go:TestTheKickQueueDedupeIsLinearAtAHundredThousandDevices # inventory: Split/Hold, follow-up
-backend/services/device-management/model/attribute_writer_self_test.go:TestAttributeWritersGoThroughPrimitive # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/cache_replicas_test.go:TestAnotherReplicaSeesAPublishOnceItsCopyExpires # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/control_claims_integration_test.go:TestControlClaimChangeIsBusyNotStuckOnPostgres # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/control_observation_integration_test.go:TestObservationOnPostgres # grandfathered: bounded-wait/deadline behaviour

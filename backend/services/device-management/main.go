@@ -45,6 +45,7 @@ import (
 )
 
 var (
+	ownerTransport           *controljournal.OwnerTransport
 	ownerProcess             *controljournal.OwnerProcess
 	usageInventory           *core.PeriodicTask
 	membershipEnrollmentOnce sync.Once
@@ -308,12 +309,22 @@ func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw [
 	if err != nil {
 		return err
 	}
-	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb,
-		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
 	if err := mgr.ExecuteInitialize(ctx); err != nil {
 		return preflightFailure(err)
 	}
-	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(ctx)), mgr.ExecuteTerminate(ctx))
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(check)), mgr.ExecuteTerminate(ctx))
+}
+
+func replacementPreflightManager(ms *core.Microservice, database mscfg.DatastoreConfiguration) *rdb.RdbManager {
+	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, database,
+		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	// Each attempt can spend four minutes waiting for DDL locks.
+	// The Job's 540 s also covers backfill, backoff and a retry.
+	mgr.MigrationBudget = 4 * time.Minute
+	return mgr
 }
 
 // preflightConnections is the owner chain's minimum: the advisory lock's and the chain's.
@@ -1512,6 +1523,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			Api.OwnerTransport = ownerTransport
+			Api.PlacementMirror = ownerTransport.Mirror
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
@@ -1888,12 +1902,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 
 	// Both kick transports must be installed before the first pass can run.
-	return SessionKickDrain.Start(ctx)
+	if err := SessionKickDrain.Start(ctx); err != nil {
+		return err
+	}
+	ownerTransport.Start(ctx, NatsManager)
+	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	if err := ownerProcess.Stop(ctx); err != nil {
+	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
 		return err
 	}
 	if usageInventory != nil {

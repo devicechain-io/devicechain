@@ -637,7 +637,13 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 	states := cproc.presenceStates(tenantCtx, distinctDevices(batch.commands))
 	// Impacts are resolved for the whole batch before the first claim; see resolveImpacts.
 	cproc.resolveImpacts(tenantCtx, batch, states)
+	// A refused claim is QUEUED again. Preserve its place at the head of
+	// this device's backlog even if the link recovers during this batch.
+	refused := make(map[string]bool)
 	for _, cmd := range batch.commands {
+		if refused[cmd.DeviceToken] {
+			continue
+		}
 		// Every path finishes a started claim without cancellation; stop here
 		// before the next claim so shutdown does not drain the remaining batch.
 		if ctx.Err() != nil {
@@ -658,6 +664,9 @@ func (cproc *CommandDeliveryProcessor) deliverTenantBatch(ctx context.Context, b
 		default:
 			cproc.noteUngatedDispatch(time.Now())
 			if err := cproc.deliverCommand(ctx, cmd, path, routingOf(state.Known, state.Source)); err != nil {
+				if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
+					refused[cmd.DeviceToken] = true
+				}
 				log.Error().Err(err).Uint("command", cmd.ID).Str("device", cmd.DeviceToken).
 					Msg("unable to deliver command")
 			}
@@ -935,20 +944,33 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		}
 		return handoffErr
 	}
-	// Record uncertainty before leave, even if the writer panics. A timeout
-	// can leave the message in this connection's SHADOW reconnect buffer.
+	// Record uncertainty before leave, even if the writer panics. A send on
+	// a live socket can still reach the broker without an acknowledgement.
 	writer := cproc.DeviceCommandsWriter
 	barrier := messaging.DevicePublishBarrier(writer)
-	published := false
+	uncertain := true
 	defer func() {
-		if !published {
+		if uncertain {
 			model.ShadowPublishFailed(claimCtx, barrier)
 		}
 	}()
-	err = writer.WriteToDevice(tenantCtx, cmd.DeviceToken, msg)
-	published = err == nil
+	// The link may connect, or change sockets, after the capture above. Take
+	// the socket that carried the request, or none if it was never sent.
+	var notSent bool
+	barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
+	refused := errors.Is(err, messaging.ErrDevicePublishUnavailable)
+	uncertain = err != nil && !refused && !notSent
 	if err != nil {
 		writer.HandleResponse(err)
+		if refused {
+			// No request entered the socket or a reconnect buffer. Even a
+			// burst of nudges during a restart must not exhaust the command.
+			if deferErr := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); deferErr != nil {
+				incr(cproc.ClaimsStranded, 1)
+				return errors.Join(err, deferErr)
+			}
+			return err
+		}
 		// The transport may already have confirmed the publish despite a lost
 		// acknowledgement. Only release the dispatch we published.
 		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,

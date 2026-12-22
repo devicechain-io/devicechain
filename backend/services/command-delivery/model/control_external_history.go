@@ -8,6 +8,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -132,8 +133,43 @@ func adapterRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 		}
 		clear = state == externalClean
 	}
-	for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
+	lorawan := false
+	if clear {
+		var err error
+		lorawan, err = lorawanHistoryConsistent(tx, key.tenant)
+		if err != nil {
+			return err
+		}
+	}
+	out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: "LORAWAN", Excluded: lorawan})
+	for _, route := range []string{"LWM2M", "SPARKPLUG"} {
 		out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: route, Excluded: clear})
 	}
 	return nil
+}
+
+// lorawanHistoryConsistent can only veto an otherwise qualified CLEAN
+// history, in the same readiness snapshot. A server can keep a downlink
+// across placement changes, even if tracking failed or the command is
+// terminal. No queue receipt, expiry or local ACK proves all copies gone.
+func lorawanHistoryConsistent(tx *gorm.DB, tenant string) (bool, error) {
+	var conflict externalRouteHistory
+	read := tx.Select("tenant_id").Where("tenant_id = ? AND state <> ?", tenant, externalClean).Limit(1).Find(&conflict)
+	if read.Error != nil || read.RowsAffected != 0 {
+		return false, read.Error
+	}
+
+	// Native adapter reservations do not participate in external history.
+	// Only the broker site is qualified. A different or unidentifiable
+	// attempt contradicts the sender proof, even HANDED_OFF (queued).
+	// Use the stored request, never the current command or connector.
+	attempt := "attempt::jsonb"
+	if tx.Dialector.Name() == "sqlite" {
+		attempt = "attempt"
+	}
+	var suspect dispatchReservation
+	read = tx.Select("tenant_id").Where("tenant_id = ?", tenant).
+		Where("COALESCE("+attempt+"->'Request'->>'Site', '') <> ? OR COALESCE("+attempt+"->'Request'->>'Transport', '') <> ?",
+			handoff.SiteMQTT, handoff.MQTT).Limit(1).Find(&suspect)
+	return read.RowsAffected == 0 && read.Error == nil, read.Error
 }

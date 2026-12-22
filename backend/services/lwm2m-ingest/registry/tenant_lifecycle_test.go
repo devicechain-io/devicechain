@@ -69,11 +69,11 @@ func TestTheSweepEndsEveryRegistrationOfADeletedTenant(t *testing.T) {
 	res, em := okResolver(), &fakeEmitter{}
 	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
 	ends := &sessionEnds{}
+	deleted := false
 	r := newTestRegistry(res, em, clk, func(o *Options) {
-		o.TenantDeleted = func(tenant string) bool { return tenant == "acme" }
+		o.TenantDeleted = func(tenant string) bool { return deleted && tenant == "acme" }
 		o.OnSessionEnd = ends.hook
 	})
-	// Registered while the gate still read the tenant as live (the resolver fake admits it).
 	other := testBinding
 	other.Tenant = "acme-corp"
 	other.ExternalId = "plant-b/sensor-9"
@@ -82,6 +82,7 @@ func TestTheSweepEndsEveryRegistrationOfADeletedTenant(t *testing.T) {
 	result, _, _, _ = r.Register(context.Background(), "dev-2", other, 86400)
 	require.Equal(t, RegisterOK, result)
 
+	deleted = true
 	r.SweepDeletedTenants()
 
 	_, ok := r.DeviceToken("dev-1")
@@ -127,8 +128,9 @@ func TestAnExpiryForADeletedTenantEndsTheSessionWithoutWritingPresence(t *testin
 	res, em := okResolver(), &fakeEmitter{}
 	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
 	ends := &sessionEnds{}
+	deleted := false
 	r := newTestRegistry(res, em, clk, func(o *Options) {
-		o.TenantDeleted = func(tenant string) bool { return tenant == testBinding.Tenant }
+		o.TenantDeleted = func(tenant string) bool { return deleted && tenant == testBinding.Tenant }
 		o.OnSessionEnd = ends.hook
 	})
 	other := testBinding
@@ -139,6 +141,7 @@ func TestAnExpiryForADeletedTenantEndsTheSessionWithoutWritingPresence(t *testin
 	result, liveReg, _, _ := r.Register(context.Background(), "dev-2", other, 300)
 	require.Equal(t, RegisterOK, result)
 
+	deleted = true
 	r.onExpiry(deletedReg, 0)
 	assert.Equal(t, []string{"dev-1"}, ends.all(), "the lapsed session must still end")
 	assert.Empty(t, em.disconnects(), "nothing is written into a tenant whose data is being erased")
@@ -157,10 +160,12 @@ func TestTheTenantSweepFilesItsPasses(t *testing.T) {
 
 	res, em := okResolver(), &fakeEmitter{}
 	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
-	r := newTestRegistry(res, em, clk, func(o *Options) { o.TenantDeleted = func(string) bool { return true } })
+	deleted := false
+	r := newTestRegistry(res, em, clk, func(o *Options) { o.TenantDeleted = func(string) bool { return deleted } })
 	r.metrics = Metrics{TenantSweep: ms.NewPeriodicTaskMetrics("tenant_sweep")}
 	result, _, _, _ := r.Register(context.Background(), "dev-1", testBinding, 86400)
 	require.Equal(t, RegisterOK, result)
+	deleted = true
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -194,4 +199,30 @@ func TestTheTenantSweepFilesItsPasses(t *testing.T) {
 		t.Fatal("RunTenantSweep did not return after its context was cancelled")
 	}
 	assert.Zero(t, passes(core.PassFailed), "a stop is never a failed pass")
+}
+
+func TestRegisterRefusedWhenPurgeBecomesKnownDuringPresenceEmit(t *testing.T) {
+	em := &fakeEmitter{}
+	clk := &testClock{t: time.Unix(1_700_000_000, 0)}
+	deleted := false
+	r := newTestRegistry(okResolver(), em, clk, func(o *Options) {
+		o.TenantDeleted = func(string) bool { return deleted }
+		o.NewRegID = func() string {
+			// CONNECTED was admitted while the tenant read live. The registry learns
+			// of the purge after that write and before it can install the session.
+			deleted = true
+			return "reg-after-purge"
+		}
+	})
+	t.Cleanup(r.Stop)
+
+	result, regId, epoch, establish := r.Register(t.Context(), "dev-1", testBinding, 300)
+	assert.Equal(t, RegisterUnknownDevice, result)
+	assert.Empty(t, regId)
+	assert.Zero(t, epoch)
+	assert.False(t, establish)
+	_, registered := r.DeviceToken("dev-1")
+	assert.False(t, registered)
+	assert.Len(t, em.connects(), 1)
+	assert.Empty(t, em.disconnects())
 }

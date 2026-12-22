@@ -231,13 +231,24 @@ func (s Shape) String() string {
 	}
 }
 
+// DeviceReconnect declares whether a per-device publish can safely arrive
+// after a tenant purge and token reuse. Direction alone cannot decide this:
+// responses name a dispatch nonce, but reports can describe any current device.
+type DeviceReconnect uint8
+
+const (
+	RefuseOnReconnect DeviceReconnect = iota + 1
+	BufferOnReconnect
+)
+
 // Stream is one JetStream stream's declaration: the subject suffix that names
 // it, its disk-budget tier, and how its concrete subject is shaped.
 type Stream struct {
 	// Suffix is the subject suffix, and always the stream's identity. For
 	// ShapeTenant and ShapeTenantDevice it also appears in the subject; for
 	// ShapeDeviceEvents it does not (see Shape).
-	Suffix string
+	Suffix          string
+	DeviceReconnect DeviceReconnect // required for ShapeTenantDevice
 	// Writers are the areas that PUBLISH into this stream's subjects. An area absent
 	// from the list has no writer on the stream, and a manager built for a platform
 	// service refuses to open one (core/messaging, NewWriter and the writers built on it).
@@ -924,7 +935,7 @@ var All = []Stream{
 	// these names: a second literal is how the two drift apart.
 	// Window: command-delivery publishes it with no Nats-Msg-Id.
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
-	{Suffix: DeviceCommands, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "commands are re-dispatched from the command-delivery store by its sweep", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"command-delivery"}, Readers: []Reader{{"lwm2m-ingest", ReadDurable}, {"outbound-connectors", ReadDurable}, {"sparkplug-ingest", ReadDurable}}, Tier: Hot, Shape: ShapeTenantDevice, DeadLetterKind: kindCommand, Why: "outbound commands — scale with fleet size"},
+	{Suffix: DeviceCommands, DeviceReconnect: RefuseOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "commands are re-dispatched from the command-delivery store by its sweep", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"command-delivery"}, Readers: []Reader{{"lwm2m-ingest", ReadDurable}, {"outbound-connectors", ReadDurable}, {"sparkplug-ingest", ReadDurable}}, Tier: Hot, Shape: ShapeTenantDevice, DeadLetterKind: kindCommand, Why: "outbound commands — scale with fleet size"},
 
 	// PER-DEVICE, PLATFORM -> DEVICE: the desired-state downlink (configuration revisions,
 	// and later update assignments). Like DeviceCommands, the concrete subject ends in the
@@ -937,7 +948,7 @@ var All = []Stream{
 	// because volume follows state CHANGES, not telemetry samples.
 	// Window: device-management and update-management publish it with no Nats-Msg-Id.
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
-	{Suffix: DeviceDesired, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the current desired state is held in the database and sent to a device again on its next sync", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management", "update-management"}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
+	{Suffix: DeviceDesired, DeviceReconnect: RefuseOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the current desired state is held in the database and sent to a device again on its next sync", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management", "update-management"}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
 		Why: "desired-state downlink per device - one message per state change"},
 
 	// PER-DEVICE, DEVICE -> PLATFORM: progress and status reports. The device token in the
@@ -949,7 +960,7 @@ var All = []Stream{
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
 	// event-sources is an area too: with the fail-closed MQTT acknowledgement it forwards
 	// device reports from the MQTT gateway's message store into this stream.
-	{Suffix: DeviceReports, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "a device sends its reports again, and its state is held in the database", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, Writers: []string{"event-sources"}, Readers: []Reader{{"device-management", ReadDurable}, {"update-management", ReadDurable}}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
+	{Suffix: DeviceReports, DeviceReconnect: BufferOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "a device sends its reports again, and its state is held in the database", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, Writers: []string{"event-sources"}, Readers: []Reader{{"device-management", ReadDurable}, {"update-management", ReadDurable}}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
 		Why: "device reports per device - one message per state change"},
 
 	// ADR-030 amendment. The durable capture of raw device telemetry, and the
@@ -1025,7 +1036,7 @@ var All = []Stream{
 	// the two must move together is the point of deriving both from here.
 	// Window: devices and lwm2m-ingest publish it with no Nats-Msg-Id.
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
-	{Suffix: CommandResponses, BackupClass: durability.BackupCheckpoint, Durability: durability.Transient, DurabilityWhy: "a device answer not yet consumed; the command it answers is settled from its stored state as unanswered", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, Writers: []string{"event-sources", "lwm2m-ingest", "outbound-connectors", "sparkplug-ingest"}, Readers: []Reader{{"command-delivery", ReadDurable}}, Tier: Hot, Shape: ShapeTenantDevice, DeadLetterKind: kindCommandResponse, Why: "device replies to commands — scale with fleet size"},
+	{Suffix: CommandResponses, DeviceReconnect: BufferOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Transient, DurabilityWhy: "a device answer not yet consumed; the command it answers is settled from its stored state as unanswered", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, Writers: []string{"event-sources", "lwm2m-ingest", "outbound-connectors", "sparkplug-ingest"}, Readers: []Reader{{"command-delivery", ReadDurable}}, Tier: Hot, Shape: ShapeTenantDevice, DeadLetterKind: kindCommandResponse, Why: "device replies to commands — scale with fleet size"},
 
 	// One message per fired httpCall/publish action. The stream is auto-provisioned
 	// when event-processing creates the writer, so publishing is safe before the
@@ -1281,6 +1292,9 @@ func MaxDeliveriesCaptured(suffix string) bool {
 func IsPerDevice(suffix string) bool {
 	return ShapeOf(suffix) == ShapeTenantDevice
 }
+
+// DeviceReconnectFor returns a per-device stream's reconnect policy.
+func DeviceReconnectFor(suffix string) DeviceReconnect { return bySuffix[suffix].DeviceReconnect }
 
 // DuplicateWindowSecondsFor returns a suffix's declared dedup window in seconds,
 // or 0 when the stream declares none. See Stream.DuplicateWindowSeconds for why

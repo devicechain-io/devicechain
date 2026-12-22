@@ -7,6 +7,8 @@ import json
 import unittest
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
 
 from devicechain import Alert, Command, Location, Measurements, NewRelationship, Outcome
 from devicechain.wire import Device, decode_command, encode_event, encode_response
@@ -44,8 +46,10 @@ class WireTests(unittest.TestCase):
     def test_event_fixtures(self):
         # services/event-sources/processor/decoders_equivalence_test.go, equivCases.
         # The SDK also sets altId and the same instant on entry and envelope.
-        stamp = "2026-10-01T11:00:00Z"
-        when = datetime(2026, 10, 1, 13, tzinfo=timezone(timedelta(hours=2)))
+        day = datetime.now(timezone.utc)
+        stamp = f"{day.date()}T11:00:00Z"
+        when = day.replace(hour=13, minute=0, second=0, microsecond=0,
+                           tzinfo=timezone(timedelta(hours=2)))
         for event, kind, entry in [
             (Measurements({"temperature": 21.5}), "Measurement",
              {"measurements": {"temperature": "21.5"}}),
@@ -73,11 +77,11 @@ class WireTests(unittest.TestCase):
 
     def test_precision_and_retries(self):
         device = Device("i", "t", "dev-1")
-        when = datetime(2026, 10, 1, 11, 59, 0, 123456, timezone.utc)
+        when = datetime.now(timezone.utc).replace(hour=11, minute=59, second=0, microsecond=123456)
         event = Measurements({"a": "2.50", "b": 9007199254740993, "c": 1e-8})
         first = encode_event(device, event, occurred_time=when)
         data = json.loads(first)
-        self.assertEqual(data["occurredTime"], "2026-10-01T11:59:00.123456Z")
+        self.assertEqual(data["occurredTime"], f"{when.date()}T11:59:00.123456Z")
         self.assertEqual(data["payload"]["entries"][0]["measurements"],
                          {"a": "2.50", "b": "9007199254740993", "c": "0.00000001"})
         self.assertTrue(data["altId"])
@@ -148,13 +152,29 @@ class WireTests(unittest.TestCase):
             data = encode_response(Command("c", "reset", None, "n"), Outcome(True, value))
             self.assertEqual(stored(data), value)
 
-    def test_stale_events_are_refused_before_publish(self):
+    def test_event_age_matches_shared_boundaries(self):
         device = Device("i1", "t1", "probe-1")
-        now = datetime.now(timezone.utc)
-        encode_event(device, Measurements({"n": 1}), occurred_time=now - timedelta(days=300))
-        for age in (366, 400):
-            with self.subTest(age=age), self.assertRaisesRegex(ValueError, "older than"):
-                encode_event(device, Measurements({"n": 1}), occurred_time=now - timedelta(days=age))
+        now = datetime(2026, 10, 1, tzinfo=timezone.utc)
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz):
+                return now.astimezone(tz)
+
+        root = Path(__file__).resolve().parents[3]
+        fixtures = root / "backend/core/eventtime/testdata/age-boundaries.json"
+        cases = json.loads(fixtures.read_text(encoding="utf-8"))
+        self.assertTrue(cases)
+        with patch("devicechain.wire.datetime", FixedDatetime):
+            for case in cases:
+                when = now - timedelta(seconds=case["ageSeconds"])
+                for event in (Measurements({"n": 1}), Location(1, 2)):
+                    with self.subTest(case=case["name"], event=type(event).__name__):
+                        if case["sdkAccepts"]:
+                            encode_event(device, event, occurred_time=when)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "older than"):
+                                encode_event(device, event, occurred_time=when)
 
     def test_incomplete_or_misaddressed_commands(self):
         device = Device("i1", "t1", "probe-1")

@@ -27,7 +27,7 @@ import (
 type UpdateReportsApi interface {
 	ApplyReport(ctx context.Context, deviceToken string, rep ota.Report) (ota.Verdict, error)
 	CurrentUpdates(ctx context.Context, deviceToken string) ([]model.UpdateAssignmentView, error)
-	PublishSyncAnswer(ctx context.Context, deviceToken string, views []model.UpdateAssignmentView)
+	PublishSyncAnswer(ctx context.Context, deviceToken string, views []model.UpdateAssignmentView) error
 	GrantDownload(ctx context.Context, deviceToken, assignmentToken string) (*model.Grant, error)
 	PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string)
 	PublishGrant(ctx context.Context, deviceToken, assignmentToken string, g *model.Grant) error
@@ -220,7 +220,7 @@ func NewReportsConsumer(ms *core.Microservice, reader messaging.MessageReader, c
 		Api:                  api,
 		UpdateReportsMetrics: metrics,
 		dead:                 dead,
-		gate:                 syncGate{last: map[string]time.Time{}, cooldown: SyncCooldown, now: time.Now},
+		gate:                 syncGate{last: map[string]syncTurn{}, cooldown: SyncCooldown, now: time.Now},
 		downloadGate: requestGate{buckets: map[string]requestBucket{}, every: DownloadRequestEvery,
 			burst: DownloadRequestBurst, now: time.Now},
 	}
@@ -327,7 +327,13 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 			return
 		}
 	case rep.Sync != nil:
-		if !rc.gate.allow(tenant + "/" + token) {
+		key := tenant + "/" + token
+		start, allowed := rc.gate.allow(key, msg.NumDelivered)
+		if !allowed {
+			if msg.NumDelivered > 1 {
+				rc.retryOrDrop(msgctx, msg, token, done, errors.New("sync cooldown table full"), rep.Kind)
+				return
+			}
 			rc.rejected.WithLabelValues(rejectedThrottled).Inc()
 			msg.Ack()
 			done(core.ResultInvalid)
@@ -338,21 +344,54 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 			views, e = rc.Api.CurrentUpdates(c, token)
 			return e
 		})
+		if err == nil {
+			// Re-read the current views on every attempt. Rotate the first
+			// component after truncation, even across successive syncs.
+			if start != 0 && len(views) > 1 {
+				i := start % len(views)
+				views = append(views[i:len(views):len(views)], views[:i]...)
+			}
+			err = withSyncProgress(msg, func() error {
+				return rc.Api.PublishSyncAnswer(msgctx, token, views)
+			})
+		}
 		if err != nil {
-			rc.gate.forget(tenant + "/" + token)
+			rc.gate.retry(key, start+1)
 			if rc.settleDisabled(err, msg, token, rep.Kind, done) {
 				return
 			}
 			rc.retryOrDrop(msgctx, msg, token, done, err, rep.Kind)
 			return
 		}
-		rc.Api.PublishSyncAnswer(msgctx, token, views)
 	default:
 		// config.status and esim.inventory belong to device-management.
 	}
 
 	msg.Ack()
 	done(core.ResultOK)
+}
+
+// Up to 16 separate PubAck waits can outlast AckWait, even before
+// contention for the device. Join the heartbeat before settling the fact.
+func withSyncProgress(msg messaging.Message, offer func() error) error {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(messaging.AckWait / 3)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				if err := msg.InProgress(); err != nil {
+					log.Warn().Err(err).Msg("Could not extend the acknowledgement window during an update offer")
+				}
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	return offer()
 }
 
 // held runs one store operation for msg under the consumer's store hold (core/storehold). A nil
@@ -471,37 +510,49 @@ func (rc *ReportsConsumer) ExecuteTerminate(context.Context) error { return nil 
 // one replica does, and a device that lands on another replica is simply answered there.
 type syncGate struct {
 	mu       sync.Mutex
-	last     map[string]time.Time
+	last     map[string]syncTurn
 	cooldown time.Duration
 	now      func() time.Time
 }
 
-func (g *syncGate) allow(key string) bool {
+type syncTurn struct {
+	at    time.Time
+	start int
+}
+
+func (g *syncGate) allow(key string, delivery int) (int, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	if t, ok := g.last[key]; ok && now.Sub(t) < g.cooldown {
-		return false
+	turn, ok := g.last[key]
+	if ok && now.Sub(turn.at) < g.cooldown && delivery <= 1 {
+		return 0, false
 	}
-	if len(g.last) >= maxSyncGate {
+	if !ok && len(g.last) >= maxSyncGate {
 		for k, t := range g.last {
-			if now.Sub(t) >= g.cooldown {
+			if now.Sub(t.at) >= g.cooldown {
 				delete(g.last, k)
 			}
 		}
 		if len(g.last) >= maxSyncGate {
-			return false
+			return 0, false
 		}
 	}
-	g.last[key] = now
-	return true
+	// A redelivery can reach a different replica with no local cursor.
+	if !ok {
+		turn.start = max(0, delivery-1)
+	}
+	g.last[key] = syncTurn{at: now}
+	return turn.start, true
 }
 
-// forget lets a device sync again at once, after an answer that failed and will be retried.
-func (g *syncGate) forget(key string) {
+// Return the cooldown on failure. Retain only a position, never a stale assignment.
+func (g *syncGate) retry(key string, start int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.last, key)
+	if _, ok := g.last[key]; ok {
+		g.last[key] = syncTurn{start: start}
+	}
 }
 
 // requestGate is a per-device token bucket: burst requests at once, then one per every. Like

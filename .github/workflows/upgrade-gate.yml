@@ -199,7 +199,9 @@ jobs:
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
 
       - name: Download fault tests
-        run: python3 -I hack/test-ci-downloads.py
+        run: |
+          python3 -I hack/test-ci-downloads.py
+          bash hack/test-artifact-download-retry.sh
 
       - name: Can this change what an instance holds?
         id: decide
@@ -681,6 +683,7 @@ jobs:
           if-no-files-found: error
 
       - name: Wait for this attempt's built target
+        id: wait_target
         if: env.DC_UPGRADE_IMAGES == 'build' && ((env.UPGRADE_LAYOUT == 'queue' && (env.DC_UPGRADE_MODE == 'data' || github.job == 'drill')) || (github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'))
         timeout-minutes: 30
         env:
@@ -719,15 +722,28 @@ jobs:
             esac
           done
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: env.DC_UPGRADE_IMAGES == 'build' && ((env.UPGRADE_LAYOUT == 'queue' && (env.DC_UPGRADE_MODE == 'data' || github.job == 'drill')) || (github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'))
+      - name: Check out the pinned target downloader
+        if: steps.wait_target.outcome == 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          repository: actions/download-artifact
+          ref: 9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          path: .target-downloader
+          sparse-checkout: dist
+          persist-credentials: false
+
+      - name: Download this attempt's built target
+        id: download_target
+        if: steps.wait_target.outcome == 'success'
+        uses: ./.github/actions/download-artifact-retry
+        with:
+          bundle: .target-downloader/dist/index.js
           name: target-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/target
 
       - name: Load the built target into the local registry
         id: import_target
-        if: env.DC_UPGRADE_IMAGES == 'build' && ((env.UPGRADE_LAYOUT == 'queue' && (env.DC_UPGRADE_MODE == 'data' || github.job == 'drill')) || (github.job == 'claims' && env.DC_UPGRADE_MODE == 'data'))
+        if: steps.download_target.outcome == 'success'
         run: hack/upgrade-rig.sh import-target "$RUNNER_TEMP/target/registry.tar"
 
       # The egress NetworkPolicy is API-VALIDATED here, because this job already has
@@ -1089,10 +1105,10 @@ jobs:
           esac
           if [[ "$DC_UPGRADE_IMAGES" == build ]]; then
             if [[ "$UPGRADE_LAYOUT" == queue && ( "$DC_UPGRADE_MODE" == data || "$GITHUB_JOB" == drill ) ]]; then
-              required+=(import_target)
+              required+=(download_target import_target)
             elif [[ "$DC_UPGRADE_MODE" == data ]]; then
               if [[ "$GITHUB_JOB" == drill ]]; then required+=(pack_target upload_target)
-              else required+=(import_target); fi
+              else required+=(download_target import_target); fi
             fi
           fi
           for stage in "${required[@]}"; do

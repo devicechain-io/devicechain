@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -26,6 +25,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -993,19 +993,7 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		return nil
 	}
 
-	// Every conflict needs a fresh read for the plan inputs, carried fields, and
-	// resourceVersion. The write must use the same read that passes the plan check.
-	var wrote bool
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		// 🔴 EVERY ATTEMPT ASKS THE LOCK AGAIN: a conflict is another writer, and the back-off
-		// between attempts is time in which this run can have lost the lock.
-		if err := stillHoldsTheCluster(ctx, st, "recording upgrade settings"); err != nil {
-			return err
-		}
-		var err error
-		wrote, err = recordUpgradeDeclaration(ctx, dyn, instance, st, dcv1beta1.PhaseUpgrading)
-		return err
-	})
+	wrote, err := recordUpgradeDeclaration(ctx, dyn, instance, st, dcv1beta1.PhaseUpgrading)
 	if err != nil || !wrote || (!st.MqttFailClosedChange && !st.MqttDeviceUplinksChange) {
 		return err
 	}
@@ -1040,35 +1028,70 @@ func (e *afterDeclarationWrite) Error() string { return e.err.Error() }
 func (e *afterDeclarationWrite) Unwrap() error { return e.err }
 
 func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instance string, st *State, phase string) (bool, error) {
-	inst, raw, err := readInstanceCRObject(ctx, dyn, instance)
-	if err != nil {
-		return false, err
-	}
-	if inst == nil {
-		// hydrateUpgradeState already refused a missing declaration, so reaching
-		// here means it was deleted between that read and this one. Saying so beats
-		// a nil dereference, and beats recreating a declaration somebody just removed.
-		return false, fmt.Errorf(
-			"the declaration for instance %q disappeared while this upgrade was starting, "+
-				"so the version it is moving to cannot be recorded. Nothing has been applied; "+
-				"re-run to start from a clean read", instance)
-	}
+	confirm := lockFence(st, "recording upgrade settings")
+	var raw map[string]any
+	var wrote bool
+	err := retryInstanceCAS(ctx, instanceCAS{
+		backoff:   retry.DefaultBackoff,
+		retryable: apierrors.IsConflict,
+		confirm:   confirm,
+		read: func() (*dcv1beta1.Instance, error) {
+			// Preserve the entry check even when there is no declaration write to fence.
+			if err := confirm(ctx); err != nil {
+				return nil, err
+			}
+			inst, obj, err := readInstanceCRObject(ctx, dyn, instance)
+			if err != nil {
+				return nil, err
+			}
+			if inst == nil {
+				// The declaration was deleted since hydrateUpgradeState read it.
+				return nil, fmt.Errorf(
+					"the declaration for instance %q disappeared while this upgrade was starting, "+
+						"so the version it is moving to cannot be recorded. Nothing has been applied; "+
+						"re-run to start from a clean read", instance)
+			}
+			raw = obj
+			return inst, nil
+		},
+		validate: func(_, inst *dcv1beta1.Instance) error {
+			return validateUpgradePlan(instance, inst, st)
+		},
+		prepare: func(inst *dcv1beta1.Instance) (instanceWrite, error) {
+			write, err := prepareUpgradeDeclaration(dyn, instance, inst, raw, st, phase)
+			if err != nil || write == nil {
+				return nil, err
+			}
+			return func(ctx context.Context) error {
+				err := write(ctx)
+				wrote = err == nil
+				return err
+			}, nil
+		},
+		missingVersion: func() error {
+			return fmt.Errorf("the declaration for instance %q carries no resourceVersion; refusing to update it", instance)
+		},
+	})
+	return wrote, err
+}
+
+func validateUpgradePlan(instance string, inst *dcv1beta1.Instance, st *State) error {
 	if st.InstanceUID != "" && string(inst.UID) != st.InstanceUID {
-		return false, fmt.Errorf("the declaration for instance %q was replaced while this upgrade was starting; re-run to start from a clean read", instance)
+		return fmt.Errorf("the declaration for instance %q was replaced while this upgrade was starting; re-run to start from a clean read", instance)
 	}
 
 	if err := checkRecoveryDeclaration(inst, false); err != nil {
-		return false, err
+		return err
 	}
 	// The skipped-minor check, other prechecks, and Helm values all use the original
 	// plan. Check its inputs even when there would be no declaration update.
 	planned := st.upgradeInputs
 	if planned == nil {
-		return false, fmt.Errorf("the upgrade for instance %q has no declaration plan. Re-run to plan the upgrade", instance)
+		return fmt.Errorf("the upgrade for instance %q has no declaration plan. Re-run to plan the upgrade", instance)
 	}
 	if inst.Spec.ImageRegistry != planned.imageRegistry || inst.Spec.ImageVersion != planned.imageVersion ||
 		inst.Spec.Profile != planned.profile || !slices.Equal(inst.Spec.ExtraFunctionalAreas, planned.extraAreas) {
-		return false, fmt.Errorf("the image source or enabled areas in the declaration for instance %q changed while this upgrade was starting. "+
+		return fmt.Errorf("the image source or enabled areas in the declaration for instance %q changed while this upgrade was starting. "+
 			"Re-run to plan from the new declaration", instance)
 	}
 	// 🔴 EVERY OTHER SETTING THE PLAN READ, TOO. The write below keeps the spec it just read and
@@ -1077,7 +1100,7 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 	// or the connection ceiling edited in between would be recorded as kept while the release
 	// applied the earlier value.
 	if !apiequality.Semantic.DeepEqual(planned.settings, planSettingsOf(inst.Spec)) {
-		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (a setting other than "+
+		return fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (a setting other than "+
 			"the image source or areas, such as an MQTT or proxy choice). Nothing has been applied; "+
 			"re-run to plan from the new declaration", instance)
 	}
@@ -1087,16 +1110,23 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 	// while the declaration kept the newer one.
 	if !apiequality.Semantic.DeepEqual(planned.shardGroups, inst.Spec.ShardGroups) ||
 		!maps.Equal(planned.annotations, planAnnotationsOf(inst.Annotations)) {
-		return false, fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (its shard groups, "+
+		return fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (its shard groups, "+
 			"values overlay, egress allowance, front-end choice or envelope record). Nothing has been applied; "+
 			"re-run to plan from the new declaration", instance)
 	}
+	return nil
+}
+
+// prepareUpgradeDeclaration builds the version and settings update from the read
+// that passed the plan check on this attempt.
+func prepareUpgradeDeclaration(dyn dynamic.Interface, instance string, inst *dcv1beta1.Instance, raw map[string]any,
+	st *State, phase string) (instanceWrite, error) {
 	annotations := maps.Clone(inst.Annotations)
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
 	if err := setUpgradeAnnotations(annotations, st); err != nil {
-		return false, err
+		return nil, err
 	}
 	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
@@ -1109,7 +1139,7 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 		// Already says what this run is about to do. Writing anyway would bump the
 		// provenance annotations on every no-op re-apply, which makes
 		// `last-applied-at` useless for the question it exists to answer.
-		return false, nil
+		return nil, nil
 	}
 
 	spec := inst.Spec
@@ -1150,17 +1180,13 @@ func recordUpgradeDeclaration(ctx context.Context, dyn dynamic.Interface, instan
 		spec.BrokerMaxConnections = int32(st.BrokerMaxConnections)
 	}
 	if err := ValidateInstanceSpec(spec); err != nil {
-		return false, err
+		return nil, err
 	}
 	if unknown := unknownDeclarationFields(raw); len(unknown) > 0 {
-		return false, errDeclarationFromNewerDcctl(instance, unknown)
-	}
-	if inst.ResourceVersion == "" {
-		return false, fmt.Errorf("the declaration for instance %q carries no resourceVersion; refusing to update it", instance)
+		return nil, errDeclarationFromNewerDcctl(instance, unknown)
 	}
 	inst.Annotations = annotations
-	err = writeValidatedInstanceDecl(ctx, dyn, instance, inst, spec, st.DcctlVersion, phase, markCarried)
-	return err == nil, err
+	return prepareValidatedInstanceDecl(dyn, instance, inst, spec, st.DcctlVersion, phase, markCarried)
 }
 
 // setUpgradeAnnotations puts the choices an upgrade keeps in annotations into a: the values

@@ -97,6 +97,12 @@ func endOtherSessions(ctx context.Context, conn *pgx.Conn) error {
 WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 			return errRotation
 		}
+		// Before the count: a backend that finishes starting in between is
+		// no longer unlisted, and the count below sees it.
+		ended, err := endUnlistedSessions(ctx, conn)
+		if err != nil {
+			return errRotation
+		}
 		// Activity statistics are a snapshot for the rest of a transaction.
 		if _, err := conn.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
 			return errRotation
@@ -105,11 +111,44 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 		if conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND pid <> pg_backend_pid()`).Scan(&left) != nil {
 			return errRotation
 		}
-		if left == 0 {
+		if left == 0 && !ended {
 			return nil
 		}
 	}
 	return errRotation
+}
+
+// endUnlistedSessions ends the role's backends that have passed
+// authentication but are not in pg_stat_activity yet, and reports whether it
+// found any. A backend is listed only at the end of its startup, and a client
+// can hold it before that for as long as it likes, for example with
+// post_auth_delay, which any login may set for itself. Such a backend was let
+// in with the old password and would open its session after the rotation.
+//
+// It does hold its startup transaction's locks, which pg_locks shows to
+// everyone. The view does not name the role, so try each such backend: the
+// server refuses the ones that belong to another role or have not
+// authenticated.
+func endUnlistedSessions(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	rows, err := conn.Query(ctx, `SELECT DISTINCT pid FROM pg_locks WHERE pid IS NOT NULL AND pid <> pg_backend_pid()
+AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE pid IS NOT NULL)`)
+	if err != nil {
+		return false, err
+	}
+	pids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	if err != nil {
+		return false, err
+	}
+	ended := false
+	for _, pid := range pids {
+		if _, err := conn.Exec(ctx, `SELECT pg_terminate_backend($1, 5000)`, pid); rdb.IsInsufficientPrivilege(err) {
+			continue
+		} else if err != nil {
+			return false, err
+		}
+		ended = true
+	}
+	return ended, nil
 }
 
 // settleSessions runs once only the candidate works. PostgreSQL reads a

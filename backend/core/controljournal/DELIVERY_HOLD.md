@@ -1,7 +1,7 @@
 # Owner delivery holds
 
 The coordinator supplies a signed `DeliveryOperation` to each owner's
-`AnswerDelivery`. This protocol has no endpoint in the dormant build.
+`AnswerDelivery`. The private `/internal/claims/v2/delivery` listener stays unbound while enforcement is compiled off.
 It is independent of claim mutation seals and of the activation receipt
 vocabulary. A hold neither commits nor cancels an epoch.
 

@@ -26,86 +26,13 @@ import (
 // only its own small share, so it cannot keep the owners out. An owner holds one
 // connection and sends two requests in thirty seconds.
 const (
-	ownerConns, ownerConnsPerSource       = 256, 8
+	ownerConns                            = 256
 	ownerRequests, ownerRequestsPerSource = 300, 10
 	ownerRequestWindow                    = 10 * time.Second
 	ownerConcurrent                       = 8
 	ownerConcurrentPerSource              = 2
 	ownerRequestTimeout                   = 5 * time.Second
 )
-
-// sourceLimit counts what each source holds. With a window the counts start again when
-// it ends. Without one a holder gives its place back. Only admitted sources are stored,
-// so the map never exceeds the total.
-type sourceLimit struct {
-	total, perSource int
-	window           time.Duration
-
-	mu    sync.Mutex
-	ends  time.Time
-	count int
-	held  map[string]int
-}
-
-func (l *sourceLimit) take(source string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.held == nil || (l.window > 0 && !now.Before(l.ends)) {
-		l.held, l.count, l.ends = make(map[string]int), 0, now.Add(l.window)
-	}
-	if l.count >= l.total || l.held[source] >= l.perSource {
-		return false
-	}
-	l.count++
-	l.held[source]++
-	return true
-}
-
-func (l *sourceLimit) give(source string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.count--
-	if l.held[source]--; l.held[source] == 0 {
-		delete(l.held, source)
-	}
-}
-
-func sourceOf(address string) string {
-	if host, _, err := net.SplitHostPort(address); err == nil {
-		return host
-	}
-	return address
-}
-
-// boundedListener closes a connection over the limit before any TLS work.
-type boundedListener struct {
-	net.Listener
-	conns *sourceLimit
-}
-
-func (l boundedListener) Accept() (net.Conn, error) {
-	for {
-		c, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
-		}
-		source := sourceOf(c.RemoteAddr().String())
-		if l.conns.take(source, time.Now()) {
-			return &boundedConn{Conn: c, release: sync.OnceFunc(func() { l.conns.give(source) })}, nil
-		}
-		_ = c.Close()
-	}
-}
-
-type boundedConn struct {
-	net.Conn
-	release func()
-}
-
-func (c *boundedConn) Close() error {
-	defer c.release()
-	return c.Conn.Close()
-}
 
 // servingPair parses the mounted key pair only when its bytes change, so a rotation needs
 // no restart. While the mount holds no usable pair the last good one still serves.
@@ -161,7 +88,7 @@ func serveOwners(ctx context.Context, listener net.Listener, mount string, handl
 		// A request in flight ends with the service, not after it.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		TLSConfig:   &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: pair.get}}}
-	bounded := boundedListener{listener, &sourceLimit{total: ownerConns, perSource: ownerConnsPerSource}}
+	bounded := cj.LimitOwnerConnections(listener)
 	go func() {
 		if err := s.server.ServeTLS(bounded, "", ""); !errors.Is(err, http.ErrServerClosed) {
 			zlog.Warn().Err(err).Msg("Claims owner TLS listener stopped")

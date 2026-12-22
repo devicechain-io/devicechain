@@ -5,6 +5,7 @@ package messaging
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,6 +79,7 @@ func TestGuardedCommandPublishRequiresNoReconnectBuffer(t *testing.T) {
 	t.Cleanup(func() { _ = nmgr.Stop(context.Background()) })
 	w, err := nmgr.NewWriter(streams.DeviceCommands)
 	require.NoError(t, err)
+	w.(*natsWriter).device = &deviceLink{nc: nmgr.Conn()}
 	_, _, err = w.(CommandSendWriter).PrepareDeviceSend(core.WithTenant(t.Context(), "acme"), "pump", Message{})
 	require.ErrorContains(t, err, "without a reconnect buffer")
 }
@@ -134,12 +136,30 @@ func guardedCommandWriter(t *testing.T) (*NatsManager, CommandSendWriter, *nats.
 	srv := startEmbeddedServer(t)
 	nmgr := NewNatsManager(testMicroservice(t, srv, uniqueArea("guarded-command")), core.NewNoOpLifecycleCallbacks(),
 		func(*NatsManager) error { return nil })
-	nmgr.noReconnectBuffer = true
 	nmgr.RecordMaxDeliveries(recordNothing)
 	require.NoError(t, nmgr.Initialize(t.Context()))
 	require.NoError(t, nmgr.Start(t.Context()))
 	t.Cleanup(func() { _ = nmgr.Stop(context.Background()) })
 	w, err := nmgr.NewWriter(streams.DeviceCommands)
 	require.NoError(t, err)
+	awaitDeviceConn(t, w)
 	return nmgr, w.(CommandSendWriter), nmgr.Conn(), DeviceScopedSubject(nmgr.Microservice.InstanceId, "acme", streams.DeviceCommands, "pump")
+}
+
+// The socket drops between the guarded sender's connected check and
+// RequestMsgWithContext. A local refusal has the same proof as a preflight
+// refusal, even though the guarded callback was already entered.
+func TestGuardedCommandRefusedDuringReconnect(t *testing.T) {
+	_, w, proxy, _ := publisherBehindProxy(t, "command-delivery", streams.DeviceCommands)
+	conn := DevicePublishBarrier(w).conn
+	ctx := beforeDeadline{orderedCtx(), sync.OnceFunc(func() {
+		proxy.cut()
+		require.Eventually(t, conn.IsReconnecting, time.Second, time.Millisecond)
+	})}
+	_, send, err := w.(CommandSendWriter).PrepareDeviceSend(ctx, "pump", Message{Value: []byte("command")})
+	require.NoError(t, err)
+	outcome, receipt, err := send(time.Now().Add(3 * time.Second))
+	require.ErrorIs(t, err, ErrDevicePublishUnavailable)
+	require.Equal(t, handoff.DefinitiveNoSend, outcome)
+	require.NotZero(t, receipt)
 }

@@ -202,7 +202,7 @@ func (api *Api) reserveFleetSnapshotPlan(ctx context.Context, token string, inpu
 		}
 		var required sql.NullBool
 		if input.Patch != nil {
-			active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+			active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return err
 			}

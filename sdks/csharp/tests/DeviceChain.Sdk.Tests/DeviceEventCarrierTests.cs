@@ -40,7 +40,7 @@ public class DeviceEventCarrierTests
     [Fact]
     public async Task TheMqttWireIsTheHttpBodyMinusTheCredential()
     {
-        var occurred = new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset occurred = DateTimeOffset.UtcNow.AddMinutes(-1);
         var metrics = new Dictionary<string, double> { ["fuelPct"] = 12.5, ["engineTempC"] = 91 };
 
         var handler = new StubHandler((_, _) => (HttpStatusCode.Accepted, ""));
@@ -71,7 +71,7 @@ public class DeviceEventCarrierTests
     [Fact]
     public async Task TheLocationMqttWireIsTheHttpBodyMinusTheCredential()
     {
-        var occurred = new DateTimeOffset(2026, 8, 7, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset occurred = DateTimeOffset.UtcNow.AddMinutes(-1);
         var fix = new LocationFix(33.74912345, -84.38812345) { Elevation = 320.53, Heading = 271.53 };
 
         var handler = new StubHandler((_, _) => (HttpStatusCode.Accepted, ""));
@@ -97,6 +97,27 @@ public class DeviceEventCarrierTests
         JsonElement entry = document.RootElement.GetProperty("payload").GetProperty("entries")[0];
         Assert.False(entry.TryGetProperty("accuracy", out _));
         Assert.False(entry.TryGetProperty("speed", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleTelemetryIsRefusedBeforeMqttPublish(bool location)
+    {
+        var connection = new RecordingConnection();
+        await using var session = new MqttDeviceSession(
+            new MqttSessionOptions(new Uri("tcp://127.0.0.1:1883"), "inst", "acme", "sensor-001", "cred-1"),
+            new SingleConnectionFactory(connection));
+        await session.StartAsync((_, _) => Task.FromResult(CommandOutcome.Succeeded()), CancellationToken.None);
+
+        var publisher = new DeviceEventPublisher(new MqttDeviceEventCarrier(session, "sensor-001"));
+        DateTimeOffset stale = DateTimeOffset.UtcNow.AddDays(-400);
+        Task Emit() => location
+            ? publisher.EmitLocationAsync("sensor-001", "cred-1", new LocationFix(1, 2), stale)
+            : publisher.EmitMeasurementsAsync("sensor-001", "cred-1", new Dictionary<string, double> { ["t"] = 1 }, stale);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>("occurredTime", Emit);
+        Assert.Empty(connection.Published);
     }
 
     // The MQTT carrier is device-scoped where the HTTP one is not. Emitting another device's event

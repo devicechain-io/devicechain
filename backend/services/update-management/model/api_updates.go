@@ -185,8 +185,7 @@ func (api *Api) DeviceRosterChanged(ctx context.Context, deviceToken string, ena
 	if err != nil {
 		return err
 	}
-	api.PublishSyncAnswer(ctx, deviceToken, views)
-	return nil
+	return api.PublishSyncAnswer(ctx, deviceToken, views)
 }
 
 // deviceGate checks existence, identity and quarantine through a bounded cache. Assignments
@@ -1149,10 +1148,14 @@ func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]Updat
 // MaxComponentsPerSync bounds how many components one device is answered for in a single sync.
 const MaxComponentsPerSync = 16
 
-// PublishSyncAnswer sends a device what it should be working on: each live assignment, and a
-// cancel for any whose cancellation it has not confirmed.
-func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView) {
+// PublishSyncAnswer offers each live assignment or its outstanding cancel.
+// The desired writer gives each component its own publish budget after
+// waiting up to five seconds for the device turn. Only the caller can cut short the list.
+func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView) error {
 	for i := range views {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		v := &views[i]
 		if v.Attempt.CancelRequested {
 			api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
@@ -1160,6 +1163,12 @@ func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views
 		}
 		api.publishAssignment(ctx, v)
 	}
+	// The writer uses a separate timer for a caller deadline. It can
+	// time out on the last component before our Done channel closes.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
 }
 
 // Download refusal reasons: a closed vocabulary, used as metric labels and in the consumer's log.

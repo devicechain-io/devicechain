@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// A v1.16 pod keeps its pgx statement cache across the upgrade. Pin the
+// A v1.18 pod keeps its pgx statement cache across the upgrade. Pin the
 // connection so a cold pool checkout cannot masquerade as recovery.
 func TestPostgresCachedReadsAfterAddColumn(t *testing.T) {
 	_, db := openPgxPair(t, pgxClassicDSN(t, ""), quietGorm)
@@ -37,19 +37,23 @@ func TestPostgresCachedReadsAfterAddColumn(t *testing.T) {
 		require.NoError(t, db.Transaction(locked))
 		require.NoError(t, read(db, true))
 
-		require.NoError(t, db.Exec("ALTER TABLE cached_reads ADD COLUMN revision bigint NOT NULL DEFAULT 1").Error)
-		// Negative control: the same DDL leaves a named projection unchanged.
-		require.NoError(t, read(db, true))
-		for _, run := range []func() error{
-			func() error { return read(db, false) },
-			// Notification state uses FOR UPDATE. Restart the transaction
-			// after rollback, since the failed statement aborts it.
-			func() error { return db.Transaction(locked) },
-		} {
-			err := run()
-			require.Equal(t, "0A000", SQLState(err), "first reuse: %v", err)
-			require.ErrorContains(t, err, "cached plan must not change result type")
-			require.NoError(t, run(), "pgx should re-prepare the invalidated statement")
+		// Credentials change shape twice, with time to prepare a fresh
+		// plan between the two commits.
+		for _, column := range []string{"prior_unit boolean NOT NULL DEFAULT false", "replacement_generation bigint"} {
+			require.NoError(t, db.Exec("ALTER TABLE cached_reads ADD COLUMN "+column).Error)
+			// Negative control: the same DDL leaves a named projection unchanged.
+			require.NoError(t, read(db, true))
+			for _, run := range []func() error{
+				func() error { return read(db, false) },
+				// Notification state uses FOR UPDATE. Restart the transaction
+				// after rollback, since the failed statement aborts it.
+				func() error { return db.Transaction(locked) },
+			} {
+				err := run()
+				require.Equal(t, "0A000", SQLState(err), "first reuse: %v", err)
+				require.ErrorContains(t, err, "cached plan must not change result type")
+				require.NoError(t, run(), "pgx should re-prepare the invalidated statement")
+			}
 		}
 		return nil
 	}))

@@ -365,6 +365,16 @@ stage_migration_tests() {
   # added tomorrow should run tomorrow.
   echo "==> Running the tenant-purge drill"
   DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m ./...
+
+  # Use the same psql protocol and verdict as the stamped overlap, on temp tables.
+  local names output
+  names="$(read_witnesses upgrade-overlap)" || return 1
+  output="$(python3 "$ROOT/hack/lib/upgrade-overlap.py" TestUpgradeOverlapPostgres "$CONTAINER")" || {
+    printf '%s\n' "$output"
+    return 1
+  }
+  printf '%s\n' "$output"
+  require_witness_passes "$output" "$names" "upgrade overlap PostgreSQL" || return 1
 }
 
 stage_guest() {
@@ -424,7 +434,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 118 40 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 119 40 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -599,6 +609,18 @@ stage_claims_journal() {
   # from the list hack/go-race.sh also uses, which must be exactly what the tag compiles.
   # shellcheck source=hack/lib/claims-fixture.sh
   . "$ROOT/hack/lib/claims-fixture.sh"
+
+  echo "==> Checking guard installation under live writes on PostgreSQL $claims_major"
+  claims_witnesses migration-lock
+  run_claims_tests backend/tools/migrationdiff . integration '^TestMigrationLock' "${witness_names[@]}"
+  claims_witnesses migration-upgrade
+  run_claims_tests backend/tools/migrationdiff . integration '^TestUpgrade(UnderOldWriters|CredentialReaders|LostCommit|PriorUnit)' "${witness_names[@]}"
+  claims_witnesses alter-busy
+  run_claims_tests backend/core ./rdb integration '^Test(AlterBusyTable(AlarmCyclePurge|AttemptSharesOneWait|CallbackRollback|ChangeSpendsTheSharedWait)|AlterBusyTables(ReleasesBeforeRetry|ShareOnlyLockTime)|MigrationStartupOneDeadlinePostgres)$' "${witness_names[@]}"
+  claims_witnesses provider-runtime
+  run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
+  claims_witnesses replacement-preflight
+  run_claims_tests backend/services/device-management . integration '^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres$' "${witness_names[@]}"
 
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   claims_witnesses claims-journal

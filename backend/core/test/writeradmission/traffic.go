@@ -112,10 +112,10 @@ func InstallUnderTraffic(t *testing.T, db *gorm.DB, migrate func() error, check 
 		require.NotEmpty(t, before, kind.Name)
 		require.NotEmpty(t, during, kind.Name)
 		t.Logf("%s: before %s; during %s", kind.Name, latencies(before), latencies(during))
-		// The queue lasts one second at most in the first half of the migration's 90 seconds
-		// and eight after that. Then the writers already in line finish.
+		// A pod's 75 s lock allowance escalates halfway through, or sooner
+		// for a shorter caller deadline. Allow queued writers to drain.
 		stall := 3 * time.Second
-		if end.Sub(start) > 45*time.Second {
+		if end.Sub(start) > 75*time.Second/2 {
 			stall = 10 * time.Second
 		}
 		require.Less(t, slices.Max(during), 2*slices.Max(before)+stall, kind.Name)

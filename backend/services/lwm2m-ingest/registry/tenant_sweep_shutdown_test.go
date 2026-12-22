@@ -18,8 +18,9 @@ func TestStartTenantSweepWaitJoinsSessionEnd(t *testing.T) {
 	release := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	deleted := false
 	r := newTestRegistry(okResolver(), &fakeEmitter{}, &testClock{t: time.Unix(1_700_000_000, 0)}, func(o *Options) {
-		o.TenantDeleted = func(tenant string) bool { return tenant == testBinding.Tenant }
+		o.TenantDeleted = func(tenant string) bool { return deleted && tenant == testBinding.Tenant }
 		o.OnSessionEnd = func(string, uint64) {
 			close(parked)
 			<-release
@@ -29,6 +30,7 @@ func TestStartTenantSweepWaitJoinsSessionEnd(t *testing.T) {
 	defer close(release)
 	result, _, _, _ := r.Register(ctx, "dev-1", testBinding, 86400)
 	require.Equal(t, RegisterOK, result)
+	deleted = true
 	require.True(t, r.StartTenantSweep(ctx, time.Millisecond))
 	select {
 	case <-parked:

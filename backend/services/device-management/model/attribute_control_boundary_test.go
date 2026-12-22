@@ -88,7 +88,7 @@ func TestClaimsStageFenceBeforeFirstPolicy(t *testing.T) {
 	}
 	calls := recordControlSQL(t, e)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error {
-		_, err := attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
+		_, err := e.api.attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
 		return err
 	}))
 	require.Equal(t, []string{"lock stage", "read stage"}, *calls)
@@ -170,7 +170,7 @@ func TestClaimsPostgresCleanup(t *testing.T) {
 					if err := lockDeviceAttributes(e.ctx, tx, e.dev.ID); err != nil {
 						return err
 					}
-					return deleteEntityAttributesOnTx(tx, e.api.RDB.EvidencePlacementOf(e.ctx), entity.TypeDevice, e.dev.ID)
+					return e.api.deleteEntityAttributesOnTx(tx, e.api.RDB.EvidencePlacementOf(e.ctx), entity.TypeDevice, e.dev.ID)
 				}))
 			}
 			require.Equal(t, []string{"lock stage", "read stage", "marker", "delete"}, *calls)
