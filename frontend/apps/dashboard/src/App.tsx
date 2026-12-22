@@ -111,9 +111,8 @@ export default function App() {
   // otherwise both start empty.
   const [handedOver] = useState(takeSsoSession);
   const [token, setToken] = useState<string | null>(handedOver?.accessToken ?? null);
-  // The held access/refresh pair. A ref, not state: it is replaced on every refresh, and a
-  // re-render per refresh would have no reader (the token getter and the logout both read the
-  // ref). `token` above only says whether anyone is signed in, and seeds the authorities.
+  // The held access/refresh pair updates on every refresh. The token in state drives sign-in,
+  // authorities and the lifetime of views if the authenticated context changes.
   const pairRef = useRef<TokenPair | null>(
     handedOver ? { accessToken: handedOver.accessToken, refreshToken: handedOver.refreshToken } : null,
   );
@@ -145,7 +144,10 @@ export default function App() {
         apply: (pair) => {
           const previous = pairRef.current?.accessToken ?? null;
           pairRef.current = pair;
-          if (fleetViewerKey(previous) !== fleetViewerKey(pair.accessToken)) invalidateAuthSession();
+          if (fleetViewerKey(previous) !== fleetViewerKey(pair.accessToken)) {
+            invalidateAuthSession();
+            setToken(pair.accessToken);
+          }
         },
         refresh: async (refreshToken) =>
           (await gql('user-management', REFRESH, { refreshToken }, { anonymous: true })).refresh,
@@ -237,6 +239,7 @@ export default function App() {
   if (!token) return <SignIn onAuthed={onAuthed} signOutFailed={signOutFailed} />; // Step 1
   // What the link's rotate / every set aside, said on the page: a wall display has no console to
   // warn in. Shown over whichever step the link opened.
+  const viewer = fleetViewerKey(token);
   const linkNotes = params.rotateIssues ? <LinkNotes issues={params.rotateIssues} /> : null;
   // A playlist (rotate=a,b): the boards take turns, each read by token like a deep link, and the
   // viewer's other settings apply to every one of them.
@@ -254,6 +257,7 @@ export default function App() {
           chrome={params.kioskChrome}
           renderBoard={({ loaded: board, search, onCutChange }) => (
             <View
+              key={viewer}
               loaded={board}
               authorities={authorities}
               onChange={() => {}}
@@ -311,7 +315,7 @@ export default function App() {
     <>
     {linkNotes}
     <View
-      key={navigation.id}
+      key={JSON.stringify([navigation.id, viewer])}
       loaded={visit && 'loaded' in visit ? visit.loaded : loaded}
       authorities={authorities}
       onOpenBoard={navigation.open}
