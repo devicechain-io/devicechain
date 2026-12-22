@@ -39,6 +39,7 @@ func tenantRowCounts() []seededLocation {
 		{"command-delivery.control_activation_undo", `"command-delivery".control_activation_undo`, "tenant_id = ?", 1},
 		{"command-delivery.control_activation_aborts", `"command-delivery".control_activation_aborts`, "tenant_id = ?", 1},
 		{"command-delivery.control_delivery_holds", `"command-delivery".control_delivery_holds`, "tenant_id = ?", 1},
+		{"command-delivery.control_external_route_history", `"command-delivery".control_external_route_history`, "tenant_id = ?", 1},
 		{"command-delivery.control_route_exclusions", `"command-delivery".control_route_exclusions`, "tenant_id = ?", 1},
 		{"command-delivery.control_activation_releases", `"command-delivery".control_activation_releases`, "tenant_id = ?", 1},
 		{"command-delivery.tenant_usage_command_stripes", `"command-delivery".tenant_usage_command_stripes`, "tenant_id = ?", 1},

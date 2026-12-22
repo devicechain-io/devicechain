@@ -94,3 +94,26 @@ func TestUnrecognizedRouteEvidenceBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestAdapterCountsDescribeButCannotClearBlockers(t *testing.T) {
+	for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
+		t.Run(route, func(t *testing.T) {
+			dm := cj.ReadinessEvidence{Tenant: "acme", Routes: []cj.RouteEvidence{{Route: route, Subject: "definitions: 1"}}}
+			c := Census{Evidence: map[string]cj.ReadinessEvidence{cj.DeviceManagement: dm}}
+			want := cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: route + "_EXCLUSION_UNPROVEN", Subject: "definitions: 1"}
+			// A previous command owner has no entry for this route.
+			require.Len(t, c.RouteBlockers("acme"), 9)
+			require.Contains(t, c.RouteBlockers("acme"), want)
+			cd := cj.ReadinessEvidence{Tenant: "acme", Routes: []cj.RouteEvidence{{Route: route}}}
+			c.Evidence[cj.CommandDelivery] = cd
+			require.Contains(t, c.RouteBlockers("acme"), want)
+			cd.Routes[0].Excluded = true
+			require.Len(t, c.RouteBlockers("acme"), 8)
+			require.NotContains(t, c.RouteBlockers("acme"), want)
+			delete(c.Evidence, cj.CommandDelivery)
+			dm.Routes[0] = cj.RouteEvidence{Route: route, Excluded: true}
+			require.Len(t, c.RouteBlockers("acme"), 10)
+			require.Contains(t, c.RouteBlockers("acme"), cj.ReadinessBlocker{Area: cj.DeviceManagement, Code: "ROUTE_UNRECOGNIZED", Subject: route})
+		})
+	}
+}
