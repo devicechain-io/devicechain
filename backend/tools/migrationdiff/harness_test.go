@@ -116,7 +116,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing DM owner fixture witness", "claims-dm-fixture", "missing PostgreSQL 16 pass for TestApplyControlOperation"},
 		{"missing CD owner fixture witness", "claims-cd-fixture", "missing PostgreSQL 16 pass for TestShadowObservationRestart"},
 		{"empty claims fixture list", "claims-empty", "no unit claims fixture tests are listed for backend/services/command-delivery"},
-		{"unlisted claims fixture test", "claims-unlisted", "> unit model TestUnlistedFixture"},
+		{"unlisted claims fixture test", "claims-unlisted", "> model TestUnlistedFixture"},
 		{"skipped claims owner subtest", "claims-subtest", "--- SKIP: TestShadowObservationBlockers/planted"},
 		{"skipped claims signer subtest", "claims-signer-subtest", "--- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted"},
 		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
@@ -283,7 +283,13 @@ go() {
     if [[ -z "${NO_REPLAY_SUMMARY:-}" ]]; then echo "replay   1 migration(s) replay cleanly across 1 area(s); 0 known-bad confirmed still bad; 0 failing"; fi
   fi
   if [[ "$1" == list && -n "${WORKER_FIXTURE:-}" ]]; then
-    fixture_files "$3"
+    # The tag adds a file to ./model and to nothing else.
+    echo "fixture/config [config_test.go] []"
+    if [[ "$3" == *claimsfixture* ]]; then echo "fixture/model [model_test.go owner_test.go] []"; else echo "fixture/model [model_test.go] []"; fi
+    return
+  fi
+  if [[ "$1" == test && "$*" == *' -list '* && -n "${WORKER_FIXTURE:-}" ]]; then
+    fixture_list "$4"
     return
   fi
   if [[ "$1" == test && -n "${WORKER_FIXTURE:-}" ]]; then
@@ -303,19 +309,14 @@ fixture_names() {
   awk -v m="${PWD#"$ROOT"/}" -v k="^($1)$" '$1 == m && $2 ~ k { print $3 }' "$ROOT/hack/claims-fixture-tests.txt"
 }
 
-# fixture_files <tags>: test files declaring the real list, as go list prints them.
-fixture_files() {
-  local dir="$WORKER_FIXTURE/${PWD#"$ROOT"/}/model" kind
-  [[ "$1" == *claimsfixture* ]] || return 0
-  mkdir -p "$dir"
-  for kind in unit postgres; do
-    if [[ "$kind" == postgres && "$1" != *integration* ]]; then continue; fi
-    fixture_names "$kind" | sed 's/.*/func &(t *testing.T) {/' > "$dir/${kind}_test.go"
-    if [[ "$WORKER_PLANT" == claims-unlisted && "$kind" == unit ]]; then
-      echo 'func TestUnlistedFixture(t *testing.T) {' >> "$dir/unit_test.go"
-    fi
-    echo "$dir/${kind}_test.go"
-  done
+# fixture_list <tags>: go test -list ./model, with the real list's tests when the tag is on.
+fixture_list() {
+  echo TestAlwaysThere
+  if [[ "$1" == *claimsfixture* ]]; then
+    fixture_names 'unit|postgres'
+    if [[ "$WORKER_PLANT" == claims-unlisted ]]; then echo TestUnlistedFixture; fi
+  fi
+  printf 'ok  \tfixture/model\t0.01s\n'
 }
 
 # fixture_passes <planted TestName>: every listed test but the planted one passes.

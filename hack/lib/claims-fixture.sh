@@ -35,35 +35,49 @@ claims_fixture_names() {
   printf '%s\n' "$names"
 }
 
-# claims_fixture_added <with-tags> <without-tags>: tests declared in the files the first tag set
-# adds, as `<package dir> <TestName>`. The go command picks the files, not a reading of build lines.
-claims_fixture_added() {
-  local format with without file added
-  # shellcheck disable=SC2016 # a Go template, not shell
-  format='{{$d := .Dir}}{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}'
-  with="$(go list -tags "$1" -f "$format" ./...)" || return 1
-  without="$(go list -tags "$2" -f "$format" ./...)" || return 1
-  added="$(LC_ALL=C comm -23 <(tr -d '\r' <<<"$with" | tr '\134' / | LC_ALL=C sort -u) \
-    <(tr -d '\r' <<<"$without" | tr '\134' / | LC_ALL=C sort -u))"
-  while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    awk -v pkg="$(basename "$(dirname "$file")")" '
-      /^func Test[A-Za-z0-9_]*\([A-Za-z0-9_]+ \*testing\.T\)/ { sub(/^func /, ""); sub(/\(.*/, ""); print pkg, $0 }' "$file" || return 1
-  done <<<"$added"
+# claims_fixture_list <tags> <import path>...: what `go test -list` prints, as `<package dir> <name>`.
+claims_fixture_list() {
+  local tags="$1" out
+  shift
+  [ "$#" -gt 0 ] || return 0
+  out="$(go test -vet=off -tags "$tags" -list . "$@")" || { printf '%s\n' "$out" >&2; return 1; }
+  tr -d '\r' <<<"$out" | awk '
+    /^(Test|Benchmark|Example|Fuzz)[^[:space:]]*$/ { names[++n] = $0; next }
+    $1 == "ok" { pkg = $2; sub(/.*\//, "", pkg); for (i = 1; i <= n; i++) print pkg, names[i]; n = 0 }
+    END { if (n) { print "::error::go test -list named tests of no package" > "/dev/stderr"; exit 1 } }'
 }
 
-# claims_fixture_inventory <module>: the manifest is exactly what the tag adds to ./model, unit
-# tests and PostgreSQL ones apart. Any other package fails too: no run selects it.
+# claims_fixture_added <with-tags> <without-tags>: the tests the first tag set adds. Go's own list
+# decides, not a reading of declarations. Only packages whose test files differ are asked, because
+# each one is linked to ask it.
+claims_fixture_added() {
+  local format with without packages=() plain=() with_names without_names
+  format='{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}'
+  with="$(go list -tags "$1" -f "$format" ./... | tr -d '\r' | LC_ALL=C sort)" || return 1
+  without="$(go list -tags "$2" -f "$format" ./... | tr -d '\r' | LC_ALL=C sort)" || return 1
+  mapfile -t packages < <(LC_ALL=C comm -23 <(echo "$with") <(echo "$without") | awk 'NF {print $1}')
+  # A package made only of tagged files does not exist without the tag.
+  mapfile -t plain < <(awk 'NR == FNR { had[$1] = 1; next } NF && ($1 in had) {print $1}' <(echo "$without") <(printf '%s\n' "${packages[@]}"))
+  with_names="$(claims_fixture_list "$1" "${packages[@]}" | LC_ALL=C sort)" || return 1
+  without_names="$(claims_fixture_list "$2" "${plain[@]}" | LC_ALL=C sort)" || return 1
+  LC_ALL=C comm -23 <(echo "$with_names") <(echo "$without_names") | sed '/^$/d'
+}
+
+# claims_fixture_inventory <module> <unit|all>: the manifest is exactly what the tag adds to
+# ./model. `unit` looks at a build without `integration`, `all` at one with it, so together they
+# also tell unit tests from PostgreSQL ones. A test in any other package fails too: no run selects it.
 claims_fixture_inventory() {
-  local module="$1" unit all want got
-  unit="$(cd "$ROOT/$module" && claims_fixture_added claimsfixture "")" || return 1
-  all="$(cd "$ROOT/$module" && claims_fixture_added integration,claimsfixture integration)" || return 1
-  want="$({ claims_fixture_names "$module" unit | sed 's/^/unit model /' &&
-    claims_fixture_names "$module" postgres | sed 's/^/postgres model /'; } | LC_ALL=C sort)" || return 1
-  got="$({ sed '/^$/d; s/^/unit /' <<<"$unit"
-    LC_ALL=C comm -13 <(LC_ALL=C sort <<<"$unit") <(LC_ALL=C sort <<<"$all") | sed '/^$/d; s/^/postgres /'; } | LC_ALL=C sort)"
+  local module="$1" kind="$2" want got
+  want="$(claims_fixture_names "$module" unit)" || return 1
+  if [ "$kind" = unit ]; then
+    got="$(cd "$ROOT/$module" && claims_fixture_added claimsfixture "")" || return 1
+  else
+    want+=$'\n'"$(claims_fixture_names "$module" postgres)" || return 1
+    got="$(cd "$ROOT/$module" && claims_fixture_added integration,claimsfixture integration)" || return 1
+  fi
+  want="$(sed 's/^/model /' <<<"$want" | LC_ALL=C sort)"
   if [ "$want" != "$got" ]; then
-    echo "::error::$module: hack/claims-fixture-tests.txt does not match the tests the claimsfixture tag adds (< listed, > compiled):" >&2
+    echo "::error::$module: hack/claims-fixture-tests.txt does not match the $kind tests the claimsfixture tag adds (< listed, > compiled):" >&2
     diff <(echo "$want") <(echo "$got") >&2 || true
     return 1
   fi

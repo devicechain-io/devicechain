@@ -521,7 +521,7 @@ stage_claims_journal() {
 claims_fixture_witnesses() {
   local names more
   names="$(claims_fixture_names "$1" unit)" && more="$(claims_fixture_names "$1" postgres)" &&
-    claims_fixture_inventory "$1" || exit 1
+    claims_fixture_inventory "$1" all || exit 1
   mapfile -t fixture_witnesses <<<"$names"$'\n'"$more"
 }
 

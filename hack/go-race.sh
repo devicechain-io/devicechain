@@ -131,7 +131,7 @@ race_test() { "${RACE_TEST[@]}" "$@"; }
 # Not covered here whatever this set says: `//go:build integration` tests. They run
 # in the `integration` job (hack/integration-tests.sh), never under -race. The unit tests
 # behind `claimsfixture` ARE raced, by --claims-fixture: hack/go-ci-race.sh runs it once
-# per module that has them, on the leg that carries ./model (or its first shard).
+# per module that has them, on the leg ci-select marks claims_fixture.
 #
 # 🔴 A SLOW RACE STEP IS USUALLY PAYING FOR A FIXTURE, NOT FOR CONCURRENCY. The
 # instrumentation covers everything in the test binary, embedded servers and fixture
@@ -711,6 +711,7 @@ fixture_self_test() {
       race) fixture_owner ' n := 0; done := make(chan bool); go func() { n++; done <- true }(); n++; <-done; _ = n ' ;;
       empty) printf 'fixture postgres TestOwnerPostgres\n' > "$tmp/fixture-tests" ;;
       unlisted) printf '\nfunc TestUnlisted(t *testing.T) {}\n' >> "$dir/owner_test.go" ;;
+      unnamed) printf '\nfunc TestUnnamed(*testing.T) {}\n' >> "$dir/owner_test.go" ;;
       absent) printf 'fixture unit TestRenamed\n' >> "$tmp/fixture-tests" ;;
       skip) fixture_owner ' t.Skip("planted") ' ;;
       skipped-subtest) fixture_owner ' t.Run("part", func(t *testing.T) { t.Skip("planted") }) ' ;;
@@ -734,8 +735,9 @@ fixture_self_test() {
 clean|exactly 1 expected top-level tests accounted for
 race|DATA RACE
 empty|refusing an empty run
-unlisted|> unit model TestUnlisted
-absent|< unit model TestRenamed
+unlisted|> model TestUnlisted
+unnamed|> model TestUnnamed
+absent|< model TestRenamed
 skip|skipped under the race detector: TestOwner
 skipped-subtest|skipped under the race detector: TestOwner/part
 EOF_CASES
@@ -865,7 +867,8 @@ do_claims_fixture() (
   # shellcheck source=hack/lib/claims-fixture.sh
   . "$HACK/lib/claims-fixture.sh"
   names="$(claims_fixture_names "$module" unit)" || exit 1
-  claims_fixture_inventory "$module" || exit 1
+  # -race, so that the list and the run below link the same test binary.
+  GOFLAGS="${GOFLAGS:-} -race" claims_fixture_inventory "$module" unit || exit 1
   # shellcheck disable=SC2031 # the self-test's subshell override is meant not to leak here
   cd "$ROOT/$module"
   package="$(go list -tags claimsfixture ./model | tr -d '\r')" || exit 1

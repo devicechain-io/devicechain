@@ -16,7 +16,7 @@ HACK = Path(__file__).resolve().parent
 def test_regenerate(root, records):
     # Run the real CLI against a two-member workspace. Use the executor's
     # records, replacing only the clock and run identity for exact quantiles.
-    for name in ("ci-go-batch.py", "ci-select.py", "list-workspace-modules.sh"):
+    for name in ("ci-go-batch.py", "ci-select.py", "list-workspace-modules.sh", "claims-fixture-tests.txt"):
         shutil.copyfile(HACK / name, root / "hack" / name)
     first, second = "backend/tools/first", "backend/tools/second"
     (root / "go.work").write_text(f"use ./{first}\nuse ./{second}\n", newline="\n")
@@ -263,6 +263,11 @@ esac
             proc, _, _ = run(entries=[legs[0], queue[1]], event=event)
             assert proc.returncode != 0 and second in proc.stdout, (event, proc.stdout)
         print("ok: queue batch skips race only; a skipped member turns every full-race event red")
+        # A marked leg runs the claims fixture tests even when its race is skipped. The queue does not.
+        for event, marked, runs in (("pull_request", True, 1), ("pull_request", False, 0), ("merge_group", True, 0)):
+            proc, calls, _ = run(entries=[dict(legs[0], race_scope="none", claims_fixture=marked)], event=event)
+            assert proc.returncode == 0 and calls.count("--claims-fixture " + first) == runs, (event, marked, proc.stdout, calls)
+        print("ok: a marked leg runs the claims fixture tests whatever its race scope")
         reader = dict(legs[0], leg="readers", static=False, pkgs="./reader/", race_scope="changed", race_pkgs="./reader/")
         proc, calls, report = run(entries=[reader], event="pull_request")
         assert proc.returncode == 0 and "go test -json -count=1 -timeout 20m ./reader/" in calls, proc.stdout

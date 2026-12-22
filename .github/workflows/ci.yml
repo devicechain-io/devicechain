@@ -1313,6 +1313,7 @@ jobs:
           MODULE: ${{ matrix.entry.module }}
           DC_RACE_SCOPE: ${{ matrix.entry.race_scope }}
           RACE_PKGS: ${{ matrix.entry.race_pkgs }}
+          CLAIMS_FIXTURE: ${{ matrix.entry.claims_fixture }}
         run: bash hack/go-ci-race.sh "$MODULE" "$RUNNER_TEMP/leg-args" "$RUNNER_TEMP"
 
       # 🔴 THE WORKSPACE HIDES AN UNTIDY go.mod. Every other step here resolves
@@ -1410,6 +1411,7 @@ jobs:
           MODULE: ${{ matrix.entry.module }}
           DC_RACE_SCOPE: ${{ matrix.entry.race_scope }}
           RACE_PKGS: ${{ matrix.entry.race_pkgs }}
+          CLAIMS_FIXTURE: ${{ matrix.entry.claims_fixture }}
         run: bash hack/go-ci-race.sh "$MODULE" "$RUNNER_TEMP/leg-args" "$RUNNER_TEMP"
 
       - name: Upload Go race phase timings

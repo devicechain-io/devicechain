@@ -5,8 +5,7 @@
 # Resolves one leg of the `go` job into the arguments its `go test` and race steps pass.
 #
 #   hack/go-leg.sh <module> <out-file>   # reads LEG_PKGS, LEG_EXCLUDE, LEG_SHARD, LEG_TESTS, LEG_SKIP_TESTS;
-#                                        # writes one arg per line, <out-file>.expected for -run, and an
-#                                        # empty <out-file>.model on the leg that carries ./model (owns_model)
+#                                        # writes one arg per line and <out-file>.expected for -run
 #   hack/go-leg.sh --self-test           # the shard partition and the catch-all, against cases that must fail
 #
 # The leg comes from hack/ci-select.py's plan, one of four shapes:
@@ -43,15 +42,6 @@ shard_names() {
 # without <names>: stdin is the test names, one per line; prints those not in the space-separated names.
 without() {
   awk -v skip="$1" 'BEGIN { n = split(skip, s, " "); for (j = 1; j <= n; j++) drop[s[j]] = 1 } NF && !($0 in drop)'
-}
-
-# owns_model <pkgs> <exclude> <shard> <tests>: does this leg carry ./model, or the first shard of
-# it? One leg per module answers yes, and it runs what belongs to the package once and to no shard:
-# the claimsfixture race pass (hack/go-ci-race.sh). The self-test asks it about the real plan.
-owns_model() {
-  [ -z "$4" ] || return 1
-  case "$3" in "" | 1/*) ;; *) return 1 ;; esac
-  if [ -z "$1" ]; then [[ " $2 " != *" ./model/ "* ]]; else [[ " $1 " == *" ./model/ "* ]]; fi
 }
 
 # require_listed <all> <names> <what>: every name must be a listed test; a stale ALONE entry fails.
@@ -164,32 +154,6 @@ self_test() {
   else
     echo "  ok: input order does not move a test between shards"
   fi
-  # Exactly one leg of each module with claimsfixture tests carries their race pass.
-  local module legs p e s t owners
-  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  # shellcheck source=hack/lib/claims-fixture.sh
-  . "$ROOT/hack/lib/claims-fixture.sh"
-  for module in $(claims_fixture_modules); do
-    legs="$(cd "$ROOT/hack" && python3 -B -c '
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("ci_select", "ci-select.py")
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-for g in m.legs_for(sys.argv[1]): print("|".join((g["pkgs"], g["exclude"], g["shard"], g["tests"])))' "$module" | tr -d '\r')"
-    owners=0
-    while IFS='|' read -r p e s t; do
-      if owns_model "$p" "$e" "$s" "$t"; then owners=$((owners + 1)); fi
-    done <<<"$legs"
-    if [ -z "$legs" ] || [ "$owners" -ne 1 ]; then
-      echo "  FAIL: $owners legs of $module carry its claimsfixture race pass, want 1"; fails=1
-    else
-      echo "  ok: one of $(grep -c . <<<"$legs") legs of $module carries its claimsfixture race pass"
-    fi
-  done
-  if [ -z "${module:-}" ]; then echo "  FAIL: no claimsfixture module was examined"; fails=1; fi
-  if owns_model ./model/ "" 2/2 "" || owns_model ./model/ "" "" TestX || owns_model "" "./model/ ./processor/" "" "" ||
-     owns_model "./graphql/" "" "" ""; then
-    echo "  FAIL: a leg without ./model, or not its first shard, took the claimsfixture race pass"; fails=1
-  fi
   [ "$fails" = 0 ] || { echo "go-leg self-test FAILED"; exit 1; }
   echo "go-leg self-test passed"
 }
@@ -205,8 +169,6 @@ shard="${LEG_SHARD:-}"
 tests="${LEG_TESTS:-}"
 skip="${LEG_SKIP_TESTS:-}"
 args=()
-rm -f "$out.model"
-if owns_model "$pkgs" "$exclude" "$shard" "$tests"; then : > "$out.model"; fi
 
 if [ -n "$tests" ]; then
   if [ -n "$shard" ] || [ -n "$skip" ]; then

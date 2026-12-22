@@ -38,17 +38,14 @@ case "$DC_RACE_SCOPE" in
   none) args=() ;;
   *) echo "::error::race_scope is '$DC_RACE_SCOPE', not all, changed or none"; exit 1 ;;
 esac
-# The leg that carries ./model also races the tests only the claimsfixture tag compiles.
-fixture=false
-if [[ -f "$args_file.model" && "$DC_RACE_SCOPE" != none ]]; then
-  if [[ "$DC_RACE_SCOPE" == all || " ${args[*]} " == *"/model "* ]]; then
-    ROOT="$PWD"
-    # shellcheck source=hack/lib/claims-fixture.sh
-    . hack/lib/claims-fixture.sh
-    fixture_modules="$(claims_fixture_modules)"
-    if grep -qxF -- "$MODULE" <<<"$fixture_modules"; then fixture=true; fi
-  fi
-fi
+# ci-select marks the leg that also runs the unit tests only the claimsfixture tag compiles. They
+# run whatever the race scope is: no other step of this job sees them. The queue runs them in its
+# migrations jobs.
+case "$GITHUB_EVENT_NAME/${CLAIMS_FIXTURE:-false}" in
+  merge_group/true | */false) fixture=false ;;
+  */true) fixture=true ;;
+  *) echo "::error::CLAIMS_FIXTURE is '$CLAIMS_FIXTURE', not true or false"; exit 1 ;;
+esac
 # A named partition needs the same exact-name check on both runners.
 named=false
 if [[ "${args[0]:-}" == -run && ( "${GO_TIMING_RUNNER:-go}" == race ||
@@ -84,8 +81,6 @@ if [[ "$named" == true && "$race_verdict" == COVERED ]]; then
     export test_ms
   fi
 fi
-if [[ "$fixture" == true && ( "$race_verdict" == COVERED || "$race_verdict" == PARTIAL ) ]]; then
-  bash hack/go-race.sh --claims-fixture "$MODULE"
-fi
+if [[ "$fixture" == true ]]; then bash hack/go-race.sh --claims-fixture "$MODULE"; fi
 export race_verdict
 bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "$MODULE" race "$started"
