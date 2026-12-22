@@ -273,6 +273,23 @@ case "$LAUNCH" in
     ;;
 esac
 phase end "PostgreSQL readiness"
+
+if [[ "$MODE" == verify ]]; then
+  # Query the running server once, before any stage can publish a receipt.
+  if ! server_version="$(docker exec "$CONTAINER" psql -U postgres -X -tAc 'SHOW server_version_num' | tr -d '[:space:]')" ||
+     [[ ! "$server_version" =~ ^[1-9][0-9]{5}$ ]]; then
+    echo "::error::could not read PostgreSQL server_version_num from $CONTAINER" >&2
+    exit 1
+  fi
+  server_major="$((server_version / 10000))"
+  if [[ -n "${MDIFF_EXPECT_PG_MAJOR:-}" && "$server_major" != "$MDIFF_EXPECT_PG_MAJOR" ]]; then
+    echo "::error::migration verify expected PostgreSQL $MDIFF_EXPECT_PG_MAJOR, but the server reports PostgreSQL $server_major (server_version_num=$server_version)" >&2
+    exit 1
+  fi
+  # This expectation belongs to this server. Nested fixtures start their own.
+  unset MDIFF_EXPECT_PG_MAJOR
+  echo "==> Verified running PostgreSQL $server_major (server_version_num=$server_version)"
+fi
 phase end "PostgreSQL setup"
 
 migrationdiff() {
@@ -359,15 +376,19 @@ stage_migration_tests() {
   # drill) every area's chain applied. The `go` job has no database at all, which is why
   # both suites were previously only VETTED and never executed.
   #
-  # -count=1 because they read a database, and a cached PASS would replay over a broken
-  # tree. No -run filter, deliberately: naming the tests here is the same
-  # remember-to-add-it coverage a list always turns out to be, and an integration test
-  # added tomorrow should run tomorrow.
+  # Run the entire suite uncached, and require a live drill pass even if other tests pass.
+  local output status
   echo "==> Running the tenant-purge drill"
-  DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m ./...
+  output="$(DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m -v ./... 2>&1)" || {
+    status=$?
+    printf '%s\n' "$output"
+    return "$status"
+  }
+  grep -E '^ok[[:space:]]' <<<"$output" || true
+  require_witness_passes "$output" TestPurgeDrillErasesOneTenantAndLeavesTheOther "tenant-purge drill" || return 1
 
   # Use the same psql protocol and verdict as the stamped overlap, on temp tables.
-  local names output
+  local names
   names="$(read_witnesses upgrade-overlap)" || return 1
   output="$(python3 "$ROOT/hack/lib/upgrade-overlap.py" TestUpgradeOverlapPostgres "$CONTAINER")" || {
     printf '%s\n' "$output"
@@ -392,17 +413,14 @@ stage_guest() {
     exit 1
   fi
   grep -E -- '^(ok|---|FAIL)' "$rdb_out" | grep -v -- '^--- PASS' || true
+  require_witness_passes "$(<"$rdb_out")" $'TestAGuestConnectsToADatabaseItDoesNotOwn\nTestARealMissingDatabaseSurvivesEveryLayerAsOne' "core/rdb guest" || return 1
   # Tests that exist only from a major onward skip below it, and the go job's integration
   # (core) leg runs PostgreSQL 16, where hack/silent-skip-allowlist.txt allows their skip on
   # the promise kept HERE: on a PostgreSQL 17 server they must PASS, not skip and not vanish.
-  rdb_major="$(docker exec "$CONTAINER" psql -U postgres -X -tAc 'SHOW server_version_num' | tr -d '[:space:]')"
-  case "$rdb_major" in
-    ''|*[!0-9]*) echo "could not read the server version from $CONTAINER (got '$rdb_major')" >&2; exit 1 ;;
-  esac
-  if [ "$rdb_major" -ge 170000 ]; then
+  if [ "$server_major" -ge 17 ]; then
     local names
     names="$(read_witnesses guest-pg17)" || return 1
-    require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $rdb_major" || return 1
+    require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $server_major" || return 1
   fi
   rm -f "$rdb_out"
 }
