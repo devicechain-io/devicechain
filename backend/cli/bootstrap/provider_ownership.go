@@ -29,7 +29,7 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 	s.Revision = revision
 	helm, err := api.Get(ctx, helmReleaseSecretName(s.Release, revision), metav1.GetOptions{})
 	if err != nil || helm.UID == "" || helm.DeletionTimestamp != nil || helm.Type != "helm.sh/release.v1" {
-		return s, errRevision
+		return s, refuse(err, errRevision)
 	}
 	s.RevisionUID = helm.UID
 	s.EscrowFingerprint = ""
@@ -40,11 +40,11 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 			continue
 		}
 		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable || len(obj.OwnerReferences) != 0 {
-			return s, ownershipError(key)
+			return s, refuse(err, ownershipError(key))
 		}
 		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: request}).annotations() {
 			if obj.Annotations[k] != v {
-				return s, ownershipError(key)
+				return s, contradicts(ownershipError(key))
 			}
 		}
 		if name == "fleet-provider-intent" {
@@ -83,7 +83,14 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		return s, err
 	}
 	pending := r.last.Info.Status == release.StatusPendingUpgrade
-	if r.phase != providerObserverPhase || r.uninstalling() {
+	// A pending publication adjacent to a completed receipt must be
+	// the guard for this request, never another operation's lost reply.
+	handoff := r.phase == providerPublishPhase && r.handingOff() && r.record.Handoff == r.o.Request
+	if r.record.Handoff != "" && (!pending || !handoff || r.record.Rotation != "") ||
+		r.uninstalling() && l.state.Operation.Phase == "publishing" && pending && !handoff {
+		return s, errRevision
+	}
+	if r.phase != providerObserverPhase || r.uninstalling() || s.Handoff != "" {
 		// A pending revision also changes its predecessor's Helm status.
 		prev, e := r.c.typed.CoreV1().Secrets(s.Namespace).Get(ctx, helmReleaseSecretName(s.Release, s.Revision-1), metav1.GetOptions{})
 		if e != nil || prev.UID == "" || prev.DeletionTimestamp != nil {
@@ -105,19 +112,19 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		withdrawing := prior == providerPublishPhase && r.phase == providerPrivatePhase
 		rotating := r.rotationTransition() && prior == providerPrivatePhase && (pending || priorStatus != release.StatusPendingUpgrade)
 		publishingRotation := pending && s.Operation.Kind == "rotate" && r.phase == providerPublishPhase && prior == providerPrivatePhase
-		removing := r.uninstalling() && r.phase == providerObserverPhase && prior == providerPrivatePhase && priorStatus != release.StatusPendingUpgrade
-		if e != nil || !rotating && !publishingRotation && !withdrawing && !removing && (prior+1 != r.phase || priorStatus == release.StatusPendingUpgrade) {
+		removing := r.phase == providerObserverPhase && prior == providerPrivatePhase && (pending || priorStatus != release.StatusPendingUpgrade)
+		advancing := prior+1 == r.phase && (priorStatus != release.StatusPendingUpgrade || pending && r.handingOff())
+		if e != nil || !rotating && !publishingRotation && !withdrawing && !removing && !advancing {
 			return s, errRevision
 		}
 	}
 	if l.state.Operation.Phase == "withdrawing" && r.phase == providerPublishPhase {
 		s.Operation.Phase = "withdrawing"
 	}
-	// Only the matching rotate command can resume a pending guard
-	// adjacent to a complete receipt. A missing route can be reported only
-	// when Helm and the receipt agree on both acknowledged UIDs.
-	guarded := r.phase == providerPublishPhase && r.o.Operation == "rotate" && r.record.Rotation != ""
-	if l.state.Operation.Phase == completedPhase && (pending && !guarded || r.phase != providerPublishPhase && !r.uninstalling() && l.state.Operation.Kind != "restore") {
+	// A guarded publication still needs the acknowledged route UIDs.
+	guarded := handoff || r.phase == providerPublishPhase && r.o.Operation == "rotate" && r.record.Rotation != ""
+	detached := r.uninstalling() && r.phase == providerObserverPhase
+	if l.state.Operation.Phase == completedPhase && (pending && !guarded && !detached || r.phase != providerPublishPhase && !detached && l.state.Operation.Kind != "restore") {
 		return s, errRevision
 	}
 	for key, obj := range r.phases[providerPrivatePhase].objects {
@@ -133,7 +140,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		if e != nil || wanted == nil || !r.owned(live) || live.GroupVersionKind() != wanted.GroupVersionKind() {
-			return s, ownershipError(key)
+			return s, refuse(e, ownershipError(key))
 		}
 		if r.uninstalling() && live.GetKind() == "StatefulSet" {
 			if err := retainBroker(live); err != nil {
@@ -145,13 +152,13 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		// verified against the current inputs before serving.
 		if live.GetKind() == "Deployment" {
 			if !removeServingPin(live) {
-				return s, ownershipError(key)
+				return s, contradicts(ownershipError(key))
 			}
 		}
 		if !containsDesired(live.Object, wanted.Object) && !r.drainedDeployment(live, key) {
 			prev := r.previousObject(key)
 			if !pending || r.phase != providerPrivatePhase || prev == nil || !containsDesired(live.Object, prev.Object) {
-				return s, ownershipError(key)
+				return s, contradicts(ownershipError(key))
 			}
 		}
 		s.Objects[key] = live.GetUID()
@@ -167,7 +174,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		if e != nil || r.phase != providerPublishPhase {
-			return s, fmt.Errorf("foreign route: %w", ownershipError(key))
+			return s, refuse(e, fmt.Errorf("foreign route: %w", ownershipError(key)))
 		}
 		// Pending publication and withdrawal are reconciled directly from
 		// Helm. In particular, a lost POST reply cannot populate Objects.
@@ -175,7 +182,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 			continue
 		}
 		if !r.routeOwner(live, i) || r.record.UID[i] == "" {
-			return s, ambiguousRoute(key)
+			return s, contradicts(ambiguousRoute(key))
 		}
 		s.Objects[key] = live.GetUID()
 	}
@@ -196,7 +203,7 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		}
 	}
 	if e != nil || pvc.UID == "" || pvc.DeletionTimestamp != nil || pvc.Labels["app.kubernetes.io/name"] != brokerService || s.Objects["StatefulSet/"+brokerService] == "" {
-		return s, ownershipError(key)
+		return s, refuse(e, ownershipError(key))
 	}
 	pod, e := r.c.typed.CoreV1().Pods(s.Namespace).Get(ctx, brokerService+"-0", metav1.GetOptions{})
 	if e == nil {
@@ -209,8 +216,9 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 				}
 			}
 		}
+		return s, contradicts(ownershipError(key))
 	}
-	return s, ownershipError(key)
+	return s, ownershipError(key) // the broker pod is absent or unreadable
 }
 
 func (r *providerRollout) inspect(ctx context.Context) error {
@@ -225,7 +233,10 @@ func (r *providerRollout) inspect(ctx context.Context) error {
 	if kind == "uninstall" && l.current == nil {
 		return errReceipt
 	}
-	if r.img.session != l.state.Session {
+	if l.state.Lineage != nil {
+		r.inheritUpgrade(l.state.Lineage)
+	}
+	if r.img.session != l.state.Session || l.state.Lineage != nil {
 		r.img.session = l.state.Session
 		if err := r.render(r.chart); err != nil {
 			return err
@@ -233,6 +244,16 @@ func (r *providerRollout) inspect(ctx context.Context) error {
 	}
 	if err := r.readRevision(ctx); err != nil {
 		return err
+	}
+	// Before staging a new session, the observer's predecessor still
+	// names the browser key and broker directory of the detached session.
+	if r.phase == providerObserverPhase && kind == "install" && l.state.Handoff != "" {
+		prior := *r
+		prior.img.session = l.state.PreviousSession
+		if err := prior.render(prior.chart); err != nil {
+			return err
+		}
+		r.previous, r.firstRevision = &prior, l.state.Session
 	}
 	live, err := r.ownership(ctx)
 	if err != nil {
@@ -257,6 +278,15 @@ func (r *providerRollout) start(ctx context.Context) error {
 	}
 	if !reflect.DeepEqual(r.before, live) {
 		return errReceipt
+	}
+	if err := r.fenceHandoff(ctx); err != nil {
+		return err
+	}
+	// A create reply can be lost before begin saves its receipt. Adopt
+	// the publication and its withdrawal intent in the very same CAS.
+	// Never overwrite UIDs acknowledged only in the existing receipt.
+	if r.phase == providerPublishPhase && live.Revision != r.fence.lifecycle.state.Revision {
+		live.Operation.Withdrawal = r.withdrawal()
 	}
 	r.started = true
 	return r.fence.lifecycle.start(ctx, live)

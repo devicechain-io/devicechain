@@ -407,6 +407,7 @@ witness_test() {
           V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres \
           V20DMRetypeFromADeletedSourceIsStalePostgres V20DMParentWritersDoNotDeadlockWithPurgePostgres \
           V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres V20DMLateRestoredProfileVictimIsStalePostgres \
+          V20DMTypeRepointBusyDevicePostgres V20DMDeletesRetryAgainstPurgePostgres V20DMAreaDeleteRetriesLateLockTimeoutPostgres \
           V20DMRouteMQTT5Postgres V20DMRouteMQTT5DormantPostgres \
           V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMWriterSnapshotBeforeInstall \
           V20DMWriterInstallOverlaps V20DMWriterInstallUnderTraffic V20DMWriterHistoricalReplay; do

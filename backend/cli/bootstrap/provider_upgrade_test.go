@@ -116,6 +116,9 @@ func TestProviderUpgradeRecovery(t *testing.T) {
 			run := func() error { return f.upgrade("next", img, nil, db) }
 			require.PanicsWithValue(t, "interrupted after write", func() { _ = run() })
 			f.cut = 0
+			if step == "migrate 0" {
+				f.refuseUpgradeTakeover()
+			}
 			if step == "create "+issuerRoute || step == "create "+consoleRoute {
 				before := len(f.writes)
 				require.ErrorContains(t, run(), "unacknowledged")
@@ -130,6 +133,19 @@ func TestProviderUpgradeRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f *rolloutFixture) refuseUpgradeTakeover() {
+	f.t.Helper()
+	before := len(f.writes)
+	for _, kind := range []string{"uninstall", "install"} {
+		for _, request := range []string{"takeover", f.r.fence.lifecycle.state.Operation.Request} {
+			fence := providerInstallFence{k: f.k}
+			err := fence.inspect(f.t.Context(), f.r.p, request, kind, f.r.img.operator.Tag)
+			require.ErrorContains(f.t, err, "open provider upgrade")
+		}
+	}
+	require.Len(f.t, f.writes, before)
 }
 
 // A migration recorded in the receipt is not run again on a retry. One
@@ -204,16 +220,7 @@ func TestProviderUpgradeStops(t *testing.T) {
 				_, e = pods.Update(ctx, p, metav1.UpdateOptions{})
 				require.NoError(t, e)
 			case "notes":
-				// The published record names another valid workload digest.
-				last, e := r.history(ctx, nil).Last(FleetManagerReleaseName)
-				require.NoError(t, e)
-				var record publicationRecord
-				require.NoError(t, json.Unmarshal([]byte(last.Info.Notes), &record))
-				record.Workload = providerHash("another workload")
-				last.Info.Notes = record.notes()
-				// Another writer: a plain Helm driver, not dcctl's guarded one.
-				require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(last))
-				f.writes = nil
+				f.changePublishedDigest()
 			case "foreign":
 				other := *r.last
 				other.Version++
@@ -275,6 +282,19 @@ func TestProviderUpgradeStops(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f *rolloutFixture) changePublishedDigest() {
+	t := f.t
+	last, err := f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	var record publicationRecord
+	require.NoError(t, json.Unmarshal([]byte(last.Info.Notes), &record))
+	record.Workload = "v2/" + providerHash("another workload")
+	last.Info.Notes = record.notes()
+	// Another writer: a plain Helm driver, not dcctl's guarded one.
+	require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(last))
+	f.writes = nil
 }
 
 func TestProviderUpgradeQualifiedForward(t *testing.T) {
@@ -390,6 +410,7 @@ func TestProviderUpgradeWaitsForEachRoll(t *testing.T) {
 				require.Error(t, f.upgrade("minor", target, pairs, f.upgradeDB))
 				require.Contains(t, f.writes, "update "+identityService)
 				require.NotContains(t, f.writes, "update "+providerService)
+				f.refuseUpgradeTakeover()
 				f.writes = nil
 				held = 0
 				// Hold again once reconcile reaches identity, which it finds
@@ -420,22 +441,7 @@ func TestProviderUpgradeRefusesAnUnprobedEndpoint(t *testing.T) {
 	require.NoError(t, h.run(t))
 	f := installedUpgrade(t, h)
 	ctx := t.Context()
-	f.afterProbe = func() {
-		pods := f.k.CoreV1().Pods("fleet")
-		pod, e := pods.Get(ctx, "user-management-1", metav1.GetOptions{})
-		require.NoError(t, e)
-		pod.UID = "replacement"
-		pod.Status.ContainerStatuses[0].ContainerID = "new"
-		_, e = pods.Update(ctx, pod, metav1.UpdateOptions{})
-		require.NoError(t, e)
-		slices := f.k.DiscoveryV1().EndpointSlices("fleet")
-		s, e := slices.Get(ctx, identityService+"-slice", metav1.GetOptions{})
-		require.NoError(t, e)
-		s.Endpoints[1].TargetRef.UID = pod.UID
-		s.ResourceVersion = "2"
-		_, e = slices.Update(ctx, s, metav1.UpdateOptions{})
-		require.NoError(t, e)
-	}
+	f.afterProbe = f.replaceIdentityEndpoint
 	img := f.r.img
 	err := f.upgrade("next", img, nil, f.upgradeDB)
 	require.ErrorContains(t, err, "provider endpoint replaced after private verification")
@@ -447,6 +453,24 @@ func TestProviderUpgradeRefusesAnUnprobedEndpoint(t *testing.T) {
 	require.NoError(t, f.upgrade("next", img, nil, f.upgradeDB))
 	require.Len(t, f.checked, 4, "retry did not probe every endpoint again")
 	require.NoError(t, f.r.exposure(ctx, 2))
+}
+
+func (f *rolloutFixture) replaceIdentityEndpoint() {
+	t, ctx := f.t, f.t.Context()
+	pods := f.k.CoreV1().Pods("fleet")
+	pod, e := pods.Get(ctx, "user-management-1", metav1.GetOptions{})
+	require.NoError(t, e)
+	pod.UID = "replacement"
+	pod.Status.ContainerStatuses[0].ContainerID = "new"
+	_, e = pods.Update(ctx, pod, metav1.UpdateOptions{})
+	require.NoError(t, e)
+	slices := f.k.DiscoveryV1().EndpointSlices("fleet")
+	s, e := slices.Get(ctx, identityService+"-slice", metav1.GetOptions{})
+	require.NoError(t, e)
+	s.Endpoints[1].TargetRef.UID = pod.UID
+	s.ResourceVersion = "2"
+	_, e = slices.Update(ctx, s, metav1.UpdateOptions{})
+	require.NoError(t, e)
 }
 
 // An upgrade interrupted after recording its withdrawal resumes only over

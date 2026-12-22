@@ -13,10 +13,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"gorm.io/gorm"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,7 +42,7 @@ var (
 	errAbortSwitched    = errors.New("provider rotation has already switched a credential and cannot be aborted. Finish it with the same request and inputs, without --abort")
 	errAbortCompleted   = errors.New("provider rotation already completed. Nothing to abort")
 	errAbortRefused     = errors.New("provider rotation abort refused: dcctl could not prove that no credential of this rotation has switched or is still switching. Retry the same request with --abort. If a switch has landed, finish the rotation with the same request and inputs, without --abort")
-	errAbortLocked      = errors.New("provider rotation abort refused: another database session holds the lock a dcctl credential switch holds until it commits. A switch may be committing: retry the same request with --abort. If this persists, find the session in pg_locks (an advisory lock in that provider database for a runtime password; a lock on the provider_projects table in the fleet provider database for the adoption key, often a transaction left idle in transaction), make sure it is not a dcctl run in progress, end it with pg_terminate_backend, and retry")
+	errAbortLocked      = errors.New("provider rotation abort refused: another database session holds the lock a dcctl credential switch holds until it commits. A switch may be committing: retry the same request with --abort. If this persists, find the session in pg_locks (an advisory lock in that provider database for a runtime password; a lock on provider_realms in identity for signing or provider_projects in Fleet for the adoption key, often a transaction left idle in transaction), make sure it is not a dcctl run in progress, end it with pg_terminate_backend, and retry")
 	errAbortHoldLost    = errors.New("provider rotation abort stopped: the database session that excluded credential switches ended before the abort decision did. Retry the same request with --abort: it proves the credentials again before deleting anything")
 	errAborting         = errors.New("provider rotation is being aborted. Finish the abort with the same request and --abort")
 	errAborted          = errors.New("provider rotation request was aborted and changed no credential. Start a new rotation with a new request")
@@ -103,9 +106,8 @@ func (x *rotationRun) finished() (string, error) {
 // this credential by a cooperating dcctl writer. A dcctl password or
 // adoption switch holds its advisory or row lock until it commits, and the
 // hold takes that lock without waiting: a switch still open refuses the
-// abort as lock contention. The signer serializes on an exclusive realm
-// table lock that the read above takes and waits for, so an open signer
-// switch has committed and is seen. Every later dcctl writer checks its
+// abort as lock contention. Signing takes a separate hold before opening
+// the signer snapshot. Every later dcctl writer checks its
 // receipt and this lease under its own lock, and finds both changed.
 //
 // The hold binds only writers that take the lock, and only while its session
@@ -148,11 +150,10 @@ func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.C
 	if report := dbs.VerifyAdoption(ctx, p.Project, keys[p.Project]); len(report.Problems) != 0 || report.State != "adoption verified" {
 		return adoptionRefusal(report, errAbortRefused)
 	}
-	kid, done, err := accounts.ProviderSigner(ctx, x.o.Request, rot.OldSigner, false, false)
-	if err != nil || done || kid != rot.OldSigner {
-		return errAbortRefused
-	}
 	return x.exclude(ctx, abortHolds{
+		signing: func(ctx context.Context, fn func(context.Context) error) error {
+			return holdSigning(ctx, run.um.db, fn)
+		},
 		password: func(ctx context.Context, area string, fn func(context.Context) error) error {
 			d := dbs.Fleet
 			if area == "user-management" {
@@ -163,13 +164,54 @@ func (x *rotationRun) nothingSwitched(ctx context.Context, decide func(context.C
 		adoption: func(ctx context.Context, fn func(context.Context) error) error {
 			return grants.HoldAdoption(ctx, adoption, fn)
 		},
-	}, decide)
+	}, func(ctx context.Context) error {
+		kid, done, err := accounts.ProviderSigner(ctx, x.o.Request, rot.OldSigner, false, false)
+		if err != nil || done || kid != rot.OldSigner {
+			return errAbortRefused
+		}
+		if decide != nil {
+			return decide(ctx)
+		}
+		return nil
+	})
+}
+
+// ROW SHARE conflicts with the signer's EXCLUSIVE through COMMIT but
+// allows sign-in and the independent read-only snapshots. Take it before
+// the first snapshot so a commit preceding the lock is visible.
+func holdSigning(ctx context.Context, db *gorm.DB, fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var proof error
+	held := false
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("LOCK TABLE provider_realms IN ROW SHARE MODE NOWAIT").Error; err != nil {
+			if rdb.IsLockNotAvailable(err) {
+				return provider.ErrSwitchLocked
+			}
+			return provider.ErrSwitchUnexcluded
+		}
+		held = true
+		proof = fn(ctx)
+		return tx.Exec("SELECT 1").Error
+	})
+	if err != nil {
+		if held {
+			return errors.Join(proof, provider.ErrHoldLost)
+		}
+		if errors.Is(err, provider.ErrSwitchLocked) {
+			return provider.ErrSwitchLocked
+		}
+		return provider.ErrSwitchUnexcluded
+	}
+	return proof
 }
 
 // abortHolds are the database holds an abort decision can run under.
 type abortHolds struct {
 	password func(ctx context.Context, area string, fn func(context.Context) error) error
 	adoption func(ctx context.Context, fn func(context.Context) error) error
+	signing  func(ctx context.Context, fn func(context.Context) error) error
 }
 
 // exclude runs decide under the hold of this rotation's credential and
@@ -186,9 +228,9 @@ func (x *rotationRun) exclude(ctx context.Context, holds abortHolds, decide func
 		err = holds.password(ctx, "fleet", decide)
 	case "adoption":
 		err = holds.adoption(ctx, decide)
-	case "signing", "trust":
-		// The signer read above waited on the realm lock; trust has no
-		// database switch.
+	case "signing":
+		err = holds.signing(ctx, decide)
+	case "trust":
 		err = decide(ctx)
 	default:
 		return errAbortRefused
@@ -235,17 +277,29 @@ func (x *rotationRun) abort(ctx context.Context) error {
 	if err := x.fenceUninstall(ctx); err != nil {
 		return err
 	}
+	rechecked := false
 	if step := l.state.Rotation.Step; step == "staging" || step == "draining" {
 		// The durable decision is taken while the database excludes every
 		// switch: a commit cannot land between the last proof and this CAS.
-		if err := x.unswitched(ctx, func(ctx context.Context) error { return x.advance(ctx, "aborting") }); err != nil {
+		if err := x.unswitched(ctx, func(ctx context.Context) error {
+			if err := x.advance(ctx, "aborting"); err != nil {
+				return err
+			}
+			// Keep the original signing hold across the CAS and the fresh
+			// proof. A retry starting at aborting takes its own hold below.
+			if x.o.Credential == "signing" {
+				rechecked = true
+				return x.unswitched(ctx, nil)
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
 	// The original signer stays. Publication proves the endpoints still
 	// advertise it.
 	r.signer = l.state.Rotation.OldSigner
-	if l.state.Rotation.Step == "aborting" {
+	if l.state.Rotation.Step == "aborting" && !rechecked {
 		// The hold excluded cooperating dcctl writers, and only while its
 		// session lived. The runtime role can change its own password without
 		// the lock. Prove again before the first step that cannot be taken

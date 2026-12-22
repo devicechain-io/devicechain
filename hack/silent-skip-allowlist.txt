@@ -79,6 +79,8 @@ github.com/devicechain-io/dcctl/bootstrap TestProviderAbortProofPostgres/identit
 github.com/devicechain-io/dcctl/bootstrap TestProviderAbortProofPostgres/fleet-db # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server. migration-diff.sh requires its pass on both majors.
 github.com/devicechain-io/dcctl/bootstrap TestProviderAbortProofPostgres/adoption # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server. migration-diff.sh requires its pass on both majors.
 github.com/devicechain-io/dcctl/bootstrap TestProviderAbortProofPostgres/signing # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server. migration-diff.sh requires its pass on both majors.
+github.com/devicechain-io/dcctl/bootstrap TestProviderPublicationPostgres # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server. migration-diff.sh requires its pass on both majors.
+github.com/devicechain-io/dcctl/bootstrap TestProviderHandoffPostgres # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server. migration-diff.sh requires both target database checks on both majors.
 github.com/devicechain-io/dc-microservice/rolloutfence TestFencePostgresOwnershipAndWriterExclusion # Requires real PostgreSQL via DCCTL_TEST_POSTGRES_URL. migration-diff.sh requires its pass on both majors.
 github.com/devicechain-io/dcctl/bootstrap TestListInstancesReportsTheDestroyMarkerAndWhenItCouldNotBeChecked/a_marker_that_could_not_be_checked # Host permission semantics cannot simulate an unstatable marker (Windows or privileged user).
 github.com/devicechain-io/dcctl/bootstrap TestTofuIsHandedTheFileTheClientReads/instance_apply # Windows cannot execute the POSIX fake tofu.
