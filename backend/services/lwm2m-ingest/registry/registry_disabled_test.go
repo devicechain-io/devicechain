@@ -146,12 +146,14 @@ func TestEndingADisabledDevicesRegistrationEmitsItsDisconnect(t *testing.T) {
 	assertDisabledDisconnect(t, em, "tok-1", epoch, clk.now())
 
 	erased := &fakeEmitter{}
+	deleted := false
 	er := newTestRegistry(&fakeResolver{token: "tok-1", outcome: adapter.ResolveFound}, erased, clk,
-		func(o *Options) { o.TenantDeleted = func(string) bool { return true } })
+		func(o *Options) { o.TenantDeleted = func(string) bool { return deleted } })
 	_, regId, _, _ := er.Register(context.Background(), "dev-1", testBinding, 300)
 	if regId == "" {
 		t.Fatal("the control registration was refused")
 	}
+	deleted = true
 	er.endRegistration("dev-1", regId)
 	assert.Empty(t, erased.disconnects(), "a DISCONNECTED was written into a deleted tenant")
 }

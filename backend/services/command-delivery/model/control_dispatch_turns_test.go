@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -139,20 +140,15 @@ func TestASlowStoreIsNoFailedTurn(t *testing.T) {
 func TestStalledTenantsCannotStarveAVerdict(t *testing.T) {
 	for _, stalled := range []int{4, 9} {
 		t.Run(fmt.Sprint(stalled, " stalled"), func(t *testing.T) {
-			// A slow machine can end the healthy tenant's turn early. Starvation is not a matter
-			// of luck: it would show on every attempt.
-			problem := ""
-			for range 3 {
-				if problem = starvedVerdict(t, stalled); problem == "" {
-					return
-				}
-			}
-			t.Fatal(problem)
+			synctest.Test(t, func(t *testing.T) {
+				checkStalledTenants(t, stalled)
+			})
 		})
 	}
 }
 
-func starvedVerdict(t *testing.T, stalled int) string {
+func checkStalledTenants(t *testing.T, stalled int) {
+	t.Helper()
 	api, _ := commandActivationFixture(t)
 	for i := range stalled {
 		tenant := fmt.Sprintf("0-%04d", i)
@@ -175,13 +171,8 @@ func starvedVerdict(t *testing.T, stalled int) string {
 		}
 	}
 	var verdict commandControlVerdict
-	if err := api.RDB.DB(core.WithTenant(t.Context(), "acme")).Where("command_id = ?", healthy.ID).Take(&verdict).Error; err != nil {
-		return err.Error()
-	}
-	if verdict.Decision.Result != control.OutcomeAdmitted {
-		return fmt.Sprintf("stored %s", verdict.Decision.Result)
-	}
-	return ""
+	require.NoError(t, api.RDB.DB(core.WithTenant(t.Context(), "acme")).Where("command_id = ?", healthy.ID).Take(&verdict).Error)
+	require.Equal(t, control.OutcomeAdmitted, verdict.Decision.Result)
 }
 
 func TestStalledQuestionCannotStarveItsTenant(t *testing.T) {
@@ -314,52 +305,56 @@ func TestLocatorsReturnOnlyWhatNeedsARefresh(t *testing.T) {
 func TestFailedReadKeepsAPeersVerdict(t *testing.T) {
 	for _, mode := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
 		t.Run(string(mode), func(t *testing.T) {
-			api, ctx := commandActivationFixture(t)
-			db := api.RDB.DB(ctx)
-			if mode == control.ModeShadow {
-				require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandIdentity{}).Error)
-				require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandRelease{}).Error)
-				require.NoError(t, db.Exec("UPDATE control_admission_policies SET requested='SHADOW', effective='SHADOW', activation_epoch=NULL").Error)
-			}
-			cmd := scaleCommands(t, api, "acme", 1, CommandParked)[0]
-			scaleJournal(t, api)
-			api.dispatchNow = func() time.Time { return time.Now().UTC() } // SQLite compares times as text.
-			peer := NewApi(api.RDB)
-			peer.commandBoundary, peer.ControlJournal, peer.ControlEvidence = api.commandBoundary, api.ControlJournal, api.ControlEvidence
-			// The fixture's reader dates its answers now, and they last for one second.
-			inTime := false
-			api.ControlEvidence = readerFunc(func(ctx context.Context, _ []string) (ControlEvidenceAnswer, error) {
-				var scan dispatchScan
-				peer.syncDispatchEvidence(t.Context(), 0, &scan)
-				inTime = ctx.Err() == nil
-				return ControlEvidenceAnswer{}, errors.New("unavailable")
+			synctest.Test(t, func(t *testing.T) {
+				checkFailedReadKeepsPeerVerdict(t, mode)
 			})
-			result := func() control.Outcome {
-				var v commandControlVerdict
-				require.NoError(t, db.Where("command_id = ?", cmd.ID).Take(&v).Error)
-				return v.Decision.Result
-			}
-			var scan dispatchScan
-			for attempt := 0; !inTime; attempt++ { // The peer can outlast this replica's turn on a slow machine.
-				require.Less(t, attempt, 20)
-				require.NoError(t, db.Exec("DELETE FROM command_control_verdicts").Error)
-				api.syncDispatchEvidence(t.Context(), 0, &scan)
-			}
-			if mode == control.ModeShadow {
-				require.Equal(t, control.OutcomeUnknown, result())
-				return
-			}
-			require.Equal(t, control.OutcomeAdmitted, result())
-			require.NotEmpty(t, scan.questions.at)
-			// Once it has lapsed, the failure is the newest thing known.
-			api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
-				return ControlEvidenceAnswer{}, errors.New("unavailable")
-			})
-			api.dispatchNow = func() time.Time { return time.Now().UTC().Add(time.Minute) }
-			api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
-			require.Equal(t, control.OutcomeUnknown, result())
 		})
 	}
+}
+
+func checkFailedReadKeepsPeerVerdict(t *testing.T, mode control.Mode) {
+	t.Helper()
+	api, ctx := commandActivationFixture(t)
+	db := api.RDB.DB(ctx)
+	if mode == control.ModeShadow {
+		require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandIdentity{}).Error)
+		require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&commandRelease{}).Error)
+		require.NoError(t, db.Exec("UPDATE control_admission_policies SET requested='SHADOW', effective='SHADOW', activation_epoch=NULL").Error)
+	}
+	cmd := scaleCommands(t, api, "acme", 1, CommandParked)[0]
+	scaleJournal(t, api)
+	api.dispatchNow = func() time.Time { return time.Now().UTC() } // SQLite compares times as text.
+	peer := NewApi(api.RDB)
+	peer.commandBoundary, peer.ControlJournal, peer.ControlEvidence = api.commandBoundary, api.ControlJournal, api.ControlEvidence
+	peer.dispatchNow = api.dispatchNow
+	result := func() control.Outcome {
+		var v commandControlVerdict
+		require.NoError(t, db.Where("command_id = ?", cmd.ID).Take(&v).Error)
+		return v.Decision.Result
+	}
+	api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+		var scan dispatchScan
+		peer.syncDispatchEvidence(t.Context(), 0, &scan)
+		require.Equal(t, control.OutcomeAdmitted, result())
+		// Make the failed observation newer than the peer's one-second verdict.
+		time.Sleep(time.Millisecond)
+		return ControlEvidenceAnswer{}, errors.New("unavailable")
+	})
+	var scan dispatchScan
+	api.syncDispatchEvidence(t.Context(), 0, &scan)
+	if mode == control.ModeShadow {
+		require.Equal(t, control.OutcomeUnknown, result())
+		return
+	}
+	require.Equal(t, control.OutcomeAdmitted, result())
+	require.NotEmpty(t, scan.questions.at)
+	// Once it has lapsed, the failure is the newest thing known.
+	api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+		return ControlEvidenceAnswer{}, errors.New("unavailable")
+	})
+	api.dispatchNow = func() time.Time { return time.Now().UTC().Add(time.Minute) }
+	api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+	require.Equal(t, control.OutcomeUnknown, result())
 }
 
 func TestInterruptedVerdictTurnResumesFirst(t *testing.T) {
