@@ -35,8 +35,7 @@ import (
 var ErrAwaitingEnrollment = errors.New("private rollout ready. Complete provider enroll and separately authorized provider finalize, then repeat install without --temporary-file. For uncertain enrollment, compare provider resolve with the original incarnation and use provider recover if needed")
 
 type providerRollout struct {
-	brokerVersion                string
-	policyHistory, brokerHistory string
+	brokerVersion string
 
 	refs                 providerGenerations
 	previous             *providerRollout
@@ -610,7 +609,6 @@ func (r *providerRollout) boundary(ctx context.Context, open int) error {
 type privateInventory struct {
 	console, identity providerInventory
 	inputs            map[string]string
-	historical        map[string]string
 }
 
 func (r *providerRollout) snapshot(ctx context.Context) (privateInventory, error) {
@@ -622,7 +620,6 @@ func (r *providerRollout) snapshot(ctx context.Context) (privateInventory, error
 	s.console, err = r.rollout(ctx, providerService)
 	if err == nil {
 		s.inputs, err = r.inputVersions(ctx)
-		s.historical = map[string]string{"issuer-ca": r.policyHistory, "broker-config": r.brokerHistory}
 	}
 	return s, err
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	apps "k8s.io/api/apps/v1"
@@ -19,7 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// Only JSON-compatible chart objects, public pins and Kubernetes identities.
+// Hash JSON-compatible inputs. Only aggregate pins may leave the process.
 func providerHash(v any) string {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -35,57 +36,53 @@ func (s privateInventory) digest() string {
 		s.console.deployment, s.console.service, s.console.template, s.inputs})
 }
 
-// A ConfigMap is immutable by UID, but annotations can change its
-// resourceVersion. Keep the full versions in digest for the duration
-// of a proof. Only the durable publication omits those two versions.
+// Keep resourceVersions throughout a single proof. Across runs compare
+// immutable ConfigMaps by UID and Secrets by UID and contents. Only the
+// aggregate hash (including high-entropy keys) goes into Helm or a template.
 func (s privateInventory) publishedDigest() string {
-	s.inputs = maps.Clone(s.inputs)
-	for _, key := range []string{"issuer-ca", "broker-config"} {
-		value := s.inputs[key]
-		s.inputs[key] = value[:strings.LastIndexByte(value, '/')]
-	}
-	return "v2/" + s.digest()
+	s.inputs = stableInputs(s.inputs)
+	return providerPinVersion + s.digest()
 }
 
-const publishedVersion = "devicechain.io/published-resource-version"
+func stableInputs(inputs map[string]string) map[string]string {
+	inputs = maps.Clone(inputs)
+	for key, value := range inputs {
+		inputs[key] = value[:strings.LastIndexByte(value, '/')]
+	}
+	return inputs
+}
 
-// Older notes hashed both resourceVersions. Allow an operator to supply
-// those exact versions from an audit record. A hint can never authorize a
-// different UID, template, input, or publication hash.
+const providerPinVersion = "v3/"
+const providerInputs = "devicechain.io/provider-inputs"
+
 func (s privateInventory) matchesPublication(want string) error {
-	if strings.HasPrefix(want, "v2/") {
-		if want == s.publishedDigest() {
-			return nil
-		}
-	} else {
-		if want == s.digest() {
-			return nil
-		}
-		s.inputs = maps.Clone(s.inputs)
-		for key, rv := range s.historical {
-			if rv != "" && !strings.Contains(rv, "/") {
-				value := s.inputs[key]
-				s.inputs[key] = value[:strings.LastIndexByte(value, '/')+1] + rv
-			}
-		}
-		if want == s.digest() {
-			return nil
-		}
-		return fmt.Errorf("published provider workload changed. For metadata-only ConfigMap edits, recover the original versions with the %s annotation. If the versions are unknown, uninstall and install again", publishedVersion)
+	if want == s.publishedDigest() {
+		return nil
 	}
 	return fmt.Errorf("published provider workload changed")
 }
 
+func providerSecretVersion(obj *v1.Secret) string {
+	return string(obj.UID) + "/" + providerHash(obj.Data) + "/" + obj.ResourceVersion
+}
+
+var providerTLSSecrets = []string{"fleet-identity-tls", "fleet-identity-broker-tls", "fleet-tls"}
+
+func unownedProviderSecret(obj *v1.Secret) bool {
+	return obj.Immutable != nil && *obj.Immutable && obj.UID != "" && obj.ResourceVersion != "" &&
+		obj.DeletionTimestamp == nil && len(obj.OwnerReferences) == 0
+}
+
 func (r *providerRollout) secretVersions(ctx context.Context) (map[string]string, error) {
 	versions := map[string]string{}
-	for _, name := range []string{"fleet-identity-db", providerRoot, "fleet-identity-tls", "fleet-identity-broker", "fleet-identity-broker-tls",
-		"fleet-db", "fleet-auth", "fleet-tls", r.img.browser(), "fleet-standing", consoleTrust} {
+	inputs := []string{"fleet-identity-db", providerRoot, "fleet-identity-broker", "fleet-db", "fleet-auth", r.img.browser(), "fleet-standing", consoleTrust}
+	for _, name := range slices.Concat(inputs, providerTLSSecrets) {
 		name = r.refs.name(name)
 		obj, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil || obj.Immutable == nil || !*obj.Immutable || obj.UID == "" || obj.ResourceVersion == "" || obj.DeletionTimestamp != nil {
-			return nil, refuse(err, providerSecretError(name))
+		if err != nil || !unownedProviderSecret(obj) {
+			return nil, refuse(err, ownershipError("Secret/"+name))
 		}
-		versions[name] = string(obj.UID) + "/" + obj.ResourceVersion
+		versions[name] = providerSecretVersion(obj)
 	}
 	return versions, nil
 }
@@ -110,18 +107,17 @@ func (r *providerRollout) inputVersions(ctx context.Context) (map[string]string,
 	if r.brokerVersion != "" && r.brokerVersion != cm.ResourceVersion {
 		return nil, fmt.Errorf("provider immutable inputs changed during verification (broker ConfigMap changed)")
 	}
-	r.brokerVersion, r.brokerHistory = cm.ResourceVersion, cm.Annotations[publishedVersion]
+	r.brokerVersion = cm.ResourceVersion
 	versions["broker-config"] = string(cm.UID) + "/" + cm.ResourceVersion
 	versions["issuer-ca"] = r.policyCA
 	return versions, nil
 }
 
 // Live stamps, like release ownership, are added only by the installer.
-// The pin covers public material only. Never put Secret values in history.
 func (r *providerRollout) pinTemplate(obj *unstructured.Unstructured) {
 	spec := obj.Object["spec"].(map[string]any)["template"].(map[string]any)
 	meta := spec["metadata"].(map[string]any)
-	meta["annotations"] = map[string]any{"devicechain.io/provider-inputs": providerHash(r.versions)}
+	meta["annotations"] = map[string]any{providerInputs: providerPinVersion + providerHash(stableInputs(r.versions))}
 	c := spec["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 	pin := providerHash([]any{r.p.Issuer, r.certs[0].leaf})
 	if obj.GetName() == providerService {

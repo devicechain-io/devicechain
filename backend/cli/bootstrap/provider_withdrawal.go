@@ -17,8 +17,7 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-// Persist the acknowledged identities with intent. Closing traffic must
-// work even if Helm, the installation files or both databases are gone.
+// Persist the acknowledged identities with intent.
 type providerWithdrawal struct {
 	Operation, Issuer, Console string
 	UID                        [2]types.UID
@@ -27,7 +26,7 @@ type providerWithdrawal struct {
 // recoverPublication closes what an interrupted publication or withdrawal left public, before any
 // installation preflight. A publication is unverified until the receipt says complete, even if
 // Helm already marked it deployed.
-func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c providerInstallCluster) error {
+func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c providerInstallCluster, p providerPlan) error {
 	f := &providerInstallFence{k: c.typed}
 	l := &providerLifecycle{f: f, api: c.typed.CoreV1().ConfigMaps(o.Namespace)}
 	if err := l.load(ctx); err != nil {
@@ -40,21 +39,14 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	if s.Operation.Phase != "publishing" && s.Operation.Phase != "withdrawing" {
 		return nil
 	}
-	// An uninstall publishes nothing. Once it has recorded the routes it is
-	// withdrawing, the same request closes them here. Before that, its own
-	// checks still apply.
-	uninstall := s.Operation.Kind == "uninstall"
-	if uninstall && o.Operation == "uninstall" && s.Operation.Request == o.Request && (s.Operation.Phase != "withdrawing" || s.Operation.Withdrawal == nil) {
-		return nil
+	op := s.Operation
+	if op.Kind != "install" && op.Kind != "uninstall" || op.Request != o.Request || (op.Kind == "uninstall") != (o.Operation == "uninstall") {
+		return fmt.Errorf("namespace %s: %w", o.Namespace, s.conflict())
 	}
-	// An uninstall can close a publication interrupted between the route
-	// POST and its acknowledgement. It cannot take over the open request.
-	w := s.Operation.Withdrawal
-	rescue := o.Operation == "uninstall" && !uninstall && w != nil && (s.Operation.Phase == "withdrawing" || w.UID[0] == "" || w.UID[1] == "")
-	if !rescue && (s.Operation.Kind != "install" && !uninstall || s.Operation.Request != o.Request || uninstall != (o.Operation == "uninstall")) {
-		return s.conflict()
+	if p.validate(o.Namespace) != nil || op.Target != p.digest() || s.Cluster != p.ClusterUID || s.Namespace != p.Namespace {
+		return fmt.Errorf("plan does not match open provider %s request %s in namespace %s", op.Kind, op.Request, o.Namespace)
 	}
-	if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || s.Operation.Target == "" {
+	if s.NamespaceUID == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" {
 		return errReceipt
 	}
 	f.uid, f.lifecycle = s.Cluster, l
@@ -64,26 +56,7 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f.claim.cancelWorkOnLoss(cancel)
-	if rescue {
-		// Only withdrawal may use a discovered UID. Persist it with the
-		// withdrawal intent before deleting, never as a published object.
-		recovered := *w
-		routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
-		for i, route := range routes {
-			if w.UID[i] != "" {
-				continue
-			}
-			obj, err := c.dyn.Resource(route.gvr).Namespace(s.Namespace).Get(work, route.name, metav1.GetOptions{})
-			if err == nil && s.ownsWithdrawalRoute(obj, route, w) {
-				recovered.UID[i] = obj.GetUID()
-			}
-		}
-		w = &recovered
-	}
-	err := l.closePublication(work, c.dyn, w)
-	if rescue {
-		err = errors.Join(err, s.conflict())
-	}
+	err := l.closePublication(work, c.dyn, op.Withdrawal)
 	if releaseErr := f.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
@@ -91,7 +64,7 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 }
 
 // Closing traffic requires ownership, the unchanged receipt and reservation,
-// and the lease. Never gate it on the release or its installation prerequisites.
+// the retained objects and the lease.
 func (l *providerLifecycle) closePublication(ctx context.Context, dyn dynamic.Interface, w *providerWithdrawal) error {
 	return l.withdrawOperation(ctx, dyn, w, l.state.Operation)
 }
@@ -142,6 +115,8 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 		return errReceipt
 	}
 	routes := providerRoutes(&url.URL{Host: w.Issuer}, &url.URL{Host: w.Console})
+	// Inspect both names before touching either.
+	var checked [2]*unstructured.Unstructured
 	var problems []error
 	for _, i := range []int{1, 0} {
 		t := routes[i]
@@ -152,19 +127,33 @@ func (l *providerLifecycle) withdrawRoutes(ctx context.Context, dyn dynamic.Inte
 			continue
 		}
 		if err != nil || w.UID[i] == "" || obj.GetUID() != w.UID[i] || !s.ownsWithdrawalRoute(obj, t, w) {
-			problems = append(problems, fmt.Errorf("%w. After verifying ownership, delete %s in namespace %s", ambiguousRoute(key), key, s.Namespace))
+			problems = append(problems, ambiguousRoute(key))
 			continue
 		}
-		if err = l.f.check(ctx); err != nil {
+		checked[i] = obj
+	}
+	if len(problems) != 0 {
+		return errors.Join(problems...)
+	}
+	for _, i := range []int{1, 0} {
+		obj := checked[i]
+		if obj == nil {
+			continue
+		}
+		if err := l.retainedUnowned(ctx); err != nil {
+			return err
+		}
+		t := routes[i]
+		api := dyn.Resource(t.gvr).Namespace(s.Namespace)
+		if err := l.f.check(ctx); err != nil {
 			return err
 		}
 		uid, rv := obj.GetUID(), obj.GetResourceVersion()
-		err = providerWrite(ctx, l.f.claim, "withdrawing "+t.name, func(ctx context.Context) error {
+		err := providerWrite(ctx, l.f.claim, "withdrawing "+t.name, func(ctx context.Context) error {
 			return api.Delete(ctx, t.name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
 		})
 		if err != nil && !apierrors.IsNotFound(err) {
-			problems = append(problems, fmt.Errorf("%s withdrawal failed", t.name))
-			continue
+			return fmt.Errorf("%s withdrawal failed: %w", t.name, ambiguousRoute(t.kind+"/"+t.name))
 		}
 		if _, err = api.Get(ctx, t.name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			problems = append(problems, fmt.Errorf("%s withdrawal unconfirmed", t.name))

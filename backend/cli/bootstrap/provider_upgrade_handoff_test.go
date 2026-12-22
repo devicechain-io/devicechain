@@ -389,7 +389,7 @@ func TestProviderHandoffDoubleCrash(t *testing.T) {
 	require.PanicsWithValue(t, "interrupted after write", func() { _ = f.handoff("install", "attach") })
 	f.cut = 0
 	require.NoError(t, r.fence.claim.ReleaseChecked(ctx))
-	require.NoError(t, r.o.recoverPublication(ctx, r.c))
+	require.NoError(t, r.o.recoverPublication(ctx, r.c, r.p))
 	require.NoError(t, r.fence.acquire(ctx, r.o.Context))
 	require.NoError(t, f.handoff("install", "attach"))
 	require.NoError(t, r.exposure(ctx, 2))
@@ -458,10 +458,11 @@ func TestProviderPublicationMetadata(t *testing.T) {
 				if legacy {
 					inventory, err := r.snapshot(ctx)
 					require.NoError(t, err)
-					r.record.Workload = inventory.digest()
+					r.record.Workload = "v2/" + inventory.digest()
 					r.last.Info.Notes = r.record.notes()
 					require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(r.last))
 				}
+				const publishedVersion = "devicechain.io/published-resource-version"
 				update := func(name, version, hint string) {
 					cm, err := f.k.CoreV1().ConfigMaps("fleet").Get(ctx, name, metav1.GetOptions{})
 					require.NoError(t, err)
@@ -483,18 +484,13 @@ func TestProviderPublicationMetadata(t *testing.T) {
 					}
 					return f.handoff("uninstall", "remove")
 				}
-				if legacy && kind == "uninstall" {
-					require.NoError(t, retry(), "no historical versions")
-					require.Equal(t, providerObserverPhase, r.phase)
-					require.NoError(t, r.exposure(ctx, 0))
-					return
-				}
 				if legacy {
-					require.ErrorContains(t, retry(), "uninstall and install again")
 					update("issuer-ca", "3", "1")
-					update(brokerService, "3", "wrong")
-					require.ErrorContains(t, retry(), publishedVersion)
 					update(brokerService, "4", "1")
+					f.writes = nil
+					require.ErrorContains(t, retry(), "manual removal")
+					require.Empty(t, f.writes)
+					return
 				}
 				// No version hint can authorize a replacement, even with
 				// the same name, CA bundle and annotation.
@@ -528,7 +524,7 @@ func TestProviderHandoffGuides(t *testing.T) {
 	for _, root := range []string{"../../../docs/docs", "../../../docs/i18n/es/docusaurus-plugin-content-docs/current", "../../../docs/i18n/zh-CN/docusaurus-plugin-content-docs/current"} {
 		_, section, found := strings.Cut(read(root+"/deployment/fleet-manager.md"), "{#provider-uninstall}")
 		require.True(t, found)
-		for _, term := range []string{"BackendTLSPolicy", "ConfigMap", "pending-upgrade", publishedVersion} {
+		for _, term := range []string{"BackendTLSPolicy", "ConfigMap", "pending-upgrade", "v3/"} {
 			require.Contains(t, section, term, root)
 		}
 		db := read(root + "/deployment/fleet-provider-databases.md")

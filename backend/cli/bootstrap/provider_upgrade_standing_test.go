@@ -155,7 +155,7 @@ func TestProviderUpgradeStandingExactRequest(t *testing.T) {
 	require.NoError(t, err)
 	standing, err := api.Get(ctx, "fleet-standing", metav1.GetOptions{})
 	require.NoError(t, err)
-	r.versions = map[string]string{"fleet-standing": string(standing.UID) + "/" + standing.ResourceVersion}
+	r.versions = map[string]string{"fleet-standing": providerSecretVersion(standing)}
 	var calls atomic.Int32
 	reply := "registered"
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -184,7 +184,7 @@ func TestProviderUpgradeStandingExactRequest(t *testing.T) {
 	reply = "registered"
 
 	// The Secret changed after the snapshot: refuse without a request.
-	r.versions["fleet-standing"] = string(standing.UID) + "/other"
+	r.versions["fleet-standing"] += "-changed"
 	require.Error(t, r.upgradeStanding(ctx, port))
 	require.Equal(t, int32(2), calls.Load())
 }

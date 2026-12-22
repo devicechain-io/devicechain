@@ -283,6 +283,8 @@ func TestProviderUninstallRefusesOwnedRetainedObjects(t *testing.T) {
 	for _, tc := range []struct{ kind, name string }{
 		{"Secret", "fleet-provider-intent"},
 		{"Secret", providerRoot},
+		{"Secret", "fleet-tls"},
+		{"Secret", "fleet-provider-operator"},
 		{"ConfigMap", lifecycleName},
 		{"ConfigMap", reservationName},
 		{"PersistentVolumeClaim", brokerClaim},
@@ -316,9 +318,17 @@ func TestProviderUninstallRefusesOwnedRetainedObjects(t *testing.T) {
 	})
 }
 
-// An uninstall that recorded its withdrawal closes what it left public on
-// the next attempt even when its databases, Helm history and installation
-// files are unavailable, exactly as an interrupted publication does.
+func TestProviderUninstallRefusesOwnedFinalizer(t *testing.T) {
+	f := publishedForRemoval(t)
+	require.NoError(t, f.k.Tracker().Add(&v1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "fleet-provider-finalizer", Namespace: "fleet",
+		OwnerReferences: []metav1.OwnerReference{{Kind: "TLSRoute", Name: consoleRoute, UID: f.r.record.UID[1]}},
+	}}))
+	require.ErrorContains(t, f.remove(), "Secret/fleet-provider-finalizer")
+	require.Empty(t, f.writes)
+}
+
+// Recovery checks the original plan but needs no escrow or database access.
 func TestProviderUninstallWithdrawalBeforePreflight(t *testing.T) {
 	f := publishedForRemoval(t)
 	ctx := t.Context()
@@ -334,18 +344,19 @@ func TestProviderUninstallWithdrawalBeforePreflight(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
 	require.True(t, apierrors.IsNotFound(err))
-	f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
-		t.Fatal("withdrawal depended on Helm or database credentials")
-		return false, nil, nil
-	})
-	o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: f.r.o.Context, Request: "other-1"}}
+	o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: f.r.o.Context, Request: "other-1", Plan: f.r.o.Plan}}
 	retry := func() error {
 		return uninstallProvider(ctx, o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
 	}
 	// Another request neither closes nor takes over the recorded withdrawal.
 	require.ErrorContains(t, retry(), "open provider uninstall request remove-1")
 	o.Request = "remove-1"
-	require.ErrorContains(t, o.recoverPublication(ctx, f.r.c), "open provider uninstall request remove-1")
+	bad := o
+	bad.Context = ""
+	require.ErrorIs(t, uninstallProvider(ctx, bad, io.Discard, nil), errTarget)
+	bad.Context, bad.Namespace = o.Context, "dc-fleet"
+	require.ErrorContains(t, uninstallProvider(ctx, bad, io.Discard, nil), "namespace dc-fleet")
+	require.ErrorContains(t, o.recoverPublication(ctx, f.r.c, f.r.p), "open provider uninstall request remove-1")
 	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
 	require.NoError(t, err)
 	require.Error(t, retry())
@@ -389,21 +400,17 @@ func TestProviderUninstallUnacknowledgedRoute(t *testing.T) {
 				obj.(*unstructured.Unstructured).SetLabels(nil)
 				require.NoError(t, f.d.Tracker().Update(tlsRouteGVR, obj, "fleet"))
 			}
-			o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: "remove-1"}}
+			o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: "remove-1", Plan: h.o.Plan}}
 			var err error
 			synctest.Test(t, func(t *testing.T) {
 				err = uninstallProvider(t.Context(), o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
 			})
 			require.ErrorContains(t, err, "open provider install request "+h.o.Request)
 			_, e := f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
-			require.True(t, apierrors.IsNotFound(e))
+			require.NoError(t, e)
 			_, e = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
-			if foreign {
-				require.NoError(t, e)
-				require.ErrorContains(t, err, "delete TLSRoute/"+consoleRoute+" in namespace fleet")
-			} else {
-				require.True(t, apierrors.IsNotFound(e), "%v", err)
-			}
+			require.NoError(t, e)
+			require.ErrorContains(t, h.o.recoverPublication(t.Context(), f.r.c, h.p), "API audit logs")
 		})
 	}
 }
@@ -418,4 +425,36 @@ func TestSessionBrowserKeyIgnoresRotationGenerations(t *testing.T) {
 	s := providerReceipt{Objects: map[string]types.UID{generation: "g", "Secret/fleet-browser-7": "s"}}
 	require.Contains(t, s.outputs(), "fleet-browser-7")
 	require.NotContains(t, s.outputs(), strings.TrimPrefix(generation, "Secret/"))
+}
+
+func TestProviderOpeningWithdrawal(t *testing.T) {
+	f := publishedForRemoval(t)
+	r, ctx := f.r, t.Context()
+	require.NoError(t, f.d.Tracker().Delete(httpRouteGVR, "fleet", issuerRoute))
+	f.cut = 2 // pending Helm guard, then the opening receipt
+	require.PanicsWithValue(t, "interrupted after write", func() { _ = f.remove() })
+	require.NoError(t, r.fence.claim.ReleaseChecked(ctx))
+	o, wrong := r.o, r.p
+	wrong.Project = "another"
+	o.Plan = providerInstallTestOptions(t, wrong).Plan
+	var out strings.Builder
+	require.ErrorContains(t, uninstallProvider(ctx, o, &out, func(string) (providerInstallCluster, error) { return r.c, nil }), "plan does not match")
+	require.Contains(t, out.String(), "namespace fleet")
+	retry := func() error { return r.o.recoverPublication(ctx, r.c, r.p) }
+	for _, name := range []string{helmReleaseSecretName(FleetManagerReleaseName, r.last.Version), "fleet-provider-operator", "fleet-tls", providerRoot} {
+		obj, err := f.k.Tracker().Get(secretsResource, "fleet", name)
+		require.NoError(t, err)
+		owned := obj.(*v1.Secret).DeepCopy()
+		owned.OwnerReferences = []metav1.OwnerReference{{Kind: "TLSRoute", Name: consoleRoute, UID: r.record.UID[1]}}
+		require.NoError(t, f.k.Tracker().Update(secretsResource, owned, "fleet"))
+		require.ErrorContains(t, retry(), name)
+		require.NoError(t, f.k.Tracker().Update(secretsResource, obj, "fleet"))
+	}
+	_, err := f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
+	require.NoError(t, err)
+	require.NoError(t, retry())
+	require.NoError(t, r.fence.acquire(ctx, o.Context))
+	require.NoError(t, f.handoff("uninstall", o.Request))
+	f.editReceipt(func(_ *v1.ConfigMap, s *providerReceipt) { s.Schema = 1 })
+	require.ErrorContains(t, f.remove(), "manual removal")
 }

@@ -343,7 +343,7 @@ files. Never switch to standalone bootstrap or resume for an install request.
 
 If publication or withdrawal was interrupted, a live retry with the original
 context, namespace and request deletes acknowledged routes under the Lease
-before checking files, images, storage, network policy or database access.
+after matching the plan and before checking credentials, images, storage or database access.
 This applies even if Helm marked the revision deployed just before the
 interruption. Only a completed receipt permits verification in place.
 The receipt and its immutable reservation must still match. Even if normal
@@ -357,8 +357,7 @@ Publication stays pending through the final check. The receipt records the
 operation ID and both hostnames before either create. Each acknowledged
 route UID goes into the receipt before the Helm update. dcctl refuses a
 route with a different UID. If a crash prevented UID recording, keep traffic
-closed externally. Provider uninstall can recover the UID for withdrawal
-only after checking the expected name, owner, publication attempt and spec.
+closed externally. Both routes stay in place until the conflict is resolved.
 If ownership is uncertain, check the named route in the API audit log and
 have its owner resolve the conflict. Finish the original request afterward.
 Withdrawal intent is recorded before either delete. UID and resource version
@@ -619,7 +618,7 @@ receipt. Never roll back to a previous Helm revision.
 Until a credential has switched, `--abort` with the same request, plan and
 escrow, the current CA and pin files and no candidate undoes the rotation.
 For a trust abort restore the issuer certificate and Gateway BackendTLSPolicy
-as needed. Every abort restarts the console, so for every credential the
+as needed. An abort can restart the console, so for every credential the
 external issuer must pass live discovery and JWKS checks with the original CA
 and pins before the abort writes anything. Every abort requires both
 PostgreSQL parameter logging limits set to zero on the Fleet owner and runtime logins,

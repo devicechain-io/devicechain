@@ -290,7 +290,7 @@ func (f *rolloutFixture) changePublishedDigest() {
 	require.NoError(t, err)
 	var record publicationRecord
 	require.NoError(t, json.Unmarshal([]byte(last.Info.Notes), &record))
-	record.Workload = "v2/" + providerHash("another workload")
+	record.Workload = providerPinVersion + providerHash("another workload")
 	last.Info.Notes = record.notes()
 	// Another writer: a plain Helm driver, not dcctl's guarded one.
 	require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(last))

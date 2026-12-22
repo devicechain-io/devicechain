@@ -39,7 +39,7 @@ func (l *providerLifecycle) inventory(ctx context.Context, revision int, phase s
 		if apierrors.IsNotFound(err) && (!requireAll || l.state.rotationMayOmit(key)) {
 			continue
 		}
-		if err != nil || obj.UID == "" || obj.Name != name || obj.DeletionTimestamp != nil || obj.Immutable == nil || !*obj.Immutable || len(obj.OwnerReferences) != 0 {
+		if err != nil || obj.Name != name || !unownedProviderSecret(obj) {
 			return s, refuse(err, ownershipError(key))
 		}
 		for k, v := range (providerSecrets{binding: s.Realm, target: s.Operation.Target, cluster: s.Cluster, request: request}).annotations() {
@@ -151,6 +151,10 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		// Compare all chart entries here. The full pin and template are
 		// verified against the current inputs before serving.
 		if live.GetKind() == "Deployment" {
+			pin, _, _ := unstructured.NestedString(live.Object, "spec", "template", "metadata", "annotations", providerInputs)
+			if !strings.HasPrefix(pin, providerPinVersion) {
+				return s, errProviderFormat
+			}
 			if !removeServingPin(live) {
 				return s, contradicts(ownershipError(key))
 			}
@@ -285,7 +289,9 @@ func (r *providerRollout) start(ctx context.Context) error {
 	// A create reply can be lost before begin saves its receipt. Adopt
 	// the publication and its withdrawal intent in the very same CAS.
 	// Never overwrite UIDs acknowledged only in the existing receipt.
-	if r.phase == providerPublishPhase && live.Revision != r.fence.lifecycle.state.Revision {
+	// Save both UIDs on opening uninstall even if one route is already gone.
+	if r.phase == providerPublishPhase && (live.Revision != r.fence.lifecycle.state.Revision ||
+		r.uninstalling() && live.Operation.Phase == "publishing") {
 		live.Operation.Withdrawal = r.withdrawal()
 	}
 	r.started = true
