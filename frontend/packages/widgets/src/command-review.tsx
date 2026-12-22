@@ -5,14 +5,15 @@ import { Button } from './controls/base';
 import { Modal } from './controls/modal';
 import type { CommandParameter, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
 import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 
+import { CommandHostActionsContext } from './command-attempt';
 import { commandReviewStrings } from './command-review-strings';
 
 type Payload = { payload: string | undefined };
 
 export function useCommandReview<T extends Payload>({
-  enabled, widget, deviceToken, commandName, commandLabel, actions, canSend, parameters, dispatch,
+  enabled, widget, deviceToken, commandName, commandLabel, actions, actionScope, canSend, parameters, dispatch,
 }: {
   enabled: boolean;
   widget: WidgetInstance;
@@ -20,6 +21,7 @@ export function useCommandReview<T extends Payload>({
   commandName?: string;
   commandLabel?: string;
   actions?: WidgetActions;
+  actionScope: object;
   canSend: boolean;
   parameters: readonly CommandParameter[];
   dispatch: (request: T) => boolean;
@@ -28,32 +30,50 @@ export function useCommandReview<T extends Payload>({
   // render after a slot changes. A review must match the current resolved selector.
   const target = widget.datasource;
   const matches = !target || (target.kind === 'device' && target.deviceToken === deviceToken);
-  const scope = enabled && matches && canSend && deviceToken && commandName
+  const scope = enabled && matches && deviceToken && commandName
     ? JSON.stringify([widget.id, widget.options, target, deviceToken, commandName])
     : null;
+  const host = useContext(CommandHostActionsContext) ?? actions;
   const [request, setRequest] = useState<T | null>(null);
-  const pending = useRef<T | null>(null);
-  const actionContext = scope ? actions : undefined;
+  const pending = useRef<{
+    request: T;
+    send: NonNullable<WidgetActions['sendCommand']>;
+  } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
+  // A review belongs to the resolved target and the action context that opened it.
+  // Re-creating a wrapper around the same send callback leaves that context intact.
   useLayoutEffect(() => {
     setRequest(null);
+    setNotice(null);
     return () => { pending.current = null; };
-  }, [scope, actionContext]);
+  }, [scope, actionScope]);
 
   const cancel = () => {
     pending.current = null;
     setRequest(null);
+    setNotice(null);
   };
   const confirm = () => {
     const reviewed = pending.current;
-    if (!reviewed || reviewed !== request) return;
+    if (!reviewed || reviewed.request !== request) return;
+    if (!scope || !actions?.sendCommand || reviewed.send !== host?.sendCommand) {
+      cancel();
+      return;
+    }
+    if (!actions.can('command:write')) {
+      // Permission was lost while the review was open: say so rather than closing silently.
+      setNotice(commandReviewStrings().permissionLost);
+      return;
+    }
     cancel(); // Consume first, including when the seam refuses or throws synchronously.
-    if (scope && actions?.sendCommand && actions.can('command:write')) dispatch(reviewed);
+    dispatch(reviewed.request);
   };
   const submit = (next: T) => {
     if (!enabled) return dispatch(next);
-    if (!scope || pending.current) return false;
-    pending.current = next;
+    const send = host?.sendCommand;
+    if (!scope || !canSend || !send || pending.current) return false;
+    pending.current = { request: next, send };
     setRequest(next);
     return true;
   };
@@ -65,6 +85,7 @@ export function useCommandReview<T extends Payload>({
         command={commandLabel && commandLabel !== commandName ? `${commandLabel} (${commandName})` : commandName}
         payload={request.payload}
         parameters={parameters}
+        notice={notice}
         onCancel={cancel}
         onConfirm={confirm}
       />
@@ -73,12 +94,13 @@ export function useCommandReview<T extends Payload>({
 }
 
 function CommandReviewDialog({
-  device, command, payload, parameters, onCancel, onConfirm,
+  device, command, payload, parameters, notice, onCancel, onConfirm,
 }: {
   device: string;
   command: string;
   payload: string | undefined;
   parameters: readonly CommandParameter[];
+  notice: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -110,6 +132,7 @@ function CommandReviewDialog({
           })}
         </dd>
       </dl>
+      {notice ? <div role="alert" style={{ marginBottom: spaceVar(2) }}>{notice}</div> : null}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'end', gap: spaceVar(2) }}>
         <Button type="button" onClick={onCancel} style={{
           padding: spaceVar(2), borderRadius: 4, border: `1px solid ${css('border')}`,

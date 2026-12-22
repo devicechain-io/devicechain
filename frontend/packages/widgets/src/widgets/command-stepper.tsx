@@ -16,6 +16,7 @@
 
 import type { KeyboardEvent, ReactNode } from 'react';
 
+import { firstActivation } from '../command-attempt';
 import {
   css,
   FIT_MIN_FONT_PX,
@@ -182,7 +183,7 @@ export function StepperBody({
           type="button"
           aria-disabled={!canSendNow || undefined}
           data-step="send"
-          onClick={() => canSendNow && onCommit()}
+          onClick={firstActivation(() => { if (canSendNow) onCommit(); })}
           style={{ ...button(!canSendNow), background: canSendNow ? css('primary') : css('card'), color: canSendNow ? css('primary-foreground') : css('foreground') }}
         >
           {sender.strings.send}

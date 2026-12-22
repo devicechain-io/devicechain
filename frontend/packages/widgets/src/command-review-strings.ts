@@ -13,6 +13,7 @@ const STRINGS = {
     unsent: 'Not sent yet. Press Enter to review.',
     stepperUnsent: 'Not sent yet. Select Review or press Enter.',
     review: 'Review',
+    permissionLost: 'You no longer have permission to send this command. Nothing was sent. Cancel the review.',
   },
   es: {
     title: 'Revisar comando', device: 'Dispositivo', command: 'Comando', values: 'Valores',
@@ -23,6 +24,7 @@ const STRINGS = {
     unsent: 'Sin enviar. Pulsa Intro para revisar.',
     stepperUnsent: 'Sin enviar. Selecciona Revisar o pulsa Intro.',
     review: 'Revisar',
+    permissionLost: 'Ya no tienes permiso para enviar este comando. No se envió nada. Cancela la revisión.',
   },
   zh: {
     title: '审核命令', device: '设备', command: '命令', values: '参数值',
@@ -33,6 +35,7 @@ const STRINGS = {
     unsent: '尚未发送。请按 Enter 键审核。',
     stepperUnsent: '尚未发送。请选择“审核”或按 Enter 键。',
     review: '审核',
+    permissionLost: '你已无权发送此命令，未发送任何内容。请取消审核。',
   },
   de: {
     title: 'Befehl prüfen', device: 'Gerät', command: 'Befehl', values: 'Werte',
@@ -43,6 +46,7 @@ const STRINGS = {
     unsent: 'Noch nicht gesendet. Drücken Sie zum Prüfen die Eingabetaste.',
     stepperUnsent: 'Noch nicht gesendet. Wählen Sie „Prüfen“ oder drücken Sie die Eingabetaste.',
     review: 'Prüfen',
+    permissionLost: 'Sie dürfen diesen Befehl nicht mehr senden. Es wurde nichts gesendet. Brechen Sie die Prüfung ab.',
   },
 };
 
