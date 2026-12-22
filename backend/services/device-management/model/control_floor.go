@@ -23,7 +23,11 @@ func (api *Api) ReadControlFloor(ctx context.Context) (control.ClaimFloor, error
 	return api.readControlFloor(ctx, api.RDB.EvidencePlacementOf(ctx))
 }
 
-func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlacement) (floor control.ClaimFloor, err error) {
+func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlacement) (control.ClaimFloor, error) {
+	return api.floorObservation(ctx, placement, false)
+}
+
+func (api *Api) floorObservation(ctx context.Context, placement rdb.EvidencePlacement, readiness bool) (floor control.ClaimFloor, err error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || placement.Group < 0 {
 		return floor, errors.New("claim floor requires a routed tenant")
@@ -41,13 +45,6 @@ func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlac
 		if !incarnation.Epoch.IsZero() {
 			floor.Incarnation = incarnation.Epoch.UnixMicro()
 		}
-		if attributeClaimsEnabled {
-			route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, tenant, floor.Incarnation, placement, now)
-			if err != nil {
-				return err
-			}
-			floor.Placement = route.Live
-		}
 		floor.ObservedAt = now
 		var head ControlClaimHead
 		result := tx.Limit(1).Find(&head)
@@ -58,6 +55,22 @@ func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlac
 		if result.RowsAffected == 1 {
 			floor.Presence = control.FloorPresent
 			floor.Generation, floor.CoverageEpoch = head.Generation, head.CoverageEpoch
+		}
+		if attributeClaimsEnabled {
+			var route controljournal.EvidenceRoute
+			if readiness {
+				route, err = controljournal.FloorRoute(ctx, controljournal.DeviceManagement, tenant, floor.Incarnation, placement, now)
+			} else {
+				now, err = fleetDBNow(tx)
+				if err != nil {
+					return err
+				}
+				route, err = api.OwnerTransport.ObservationRoute(ctx, tx, controljournal.DeviceManagement, tenant, floor.Incarnation, placement, now)
+			}
+			if err != nil {
+				return err
+			}
+			floor.Placement = route.Live
 		}
 		return nil
 	}
@@ -221,7 +234,7 @@ func (api *Api) acknowledgeControlFloor(ctx context.Context, db *gorm.DB, placem
 			if err != nil {
 				return err
 			}
-			route, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, floor.Tenant, floor.Incarnation, placement, now)
+			route, err := api.OwnerTransport.ObservationRoute(ctx, tx, controljournal.DeviceManagement, floor.Tenant, floor.Incarnation, placement, now)
 			if err != nil {
 				return err
 			}

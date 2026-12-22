@@ -86,6 +86,7 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
 	holds           holdCoordinator
 	Replacement     ReplacementBoundary

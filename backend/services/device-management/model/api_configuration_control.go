@@ -29,7 +29,7 @@ func (api *Api) prepareConfigurationAdmission(tx *gorm.DB, deviceID uint, caller
 	var active control.Activation
 	lockErr := tx.Transaction(func(evidence *gorm.DB) error {
 		var err error
-		active, err = attributeActivation(evidence, api.RDB.EvidencePlacementOf(evidence.Statement.Context))
+		active, err = api.attributeActivation(evidence, api.RDB.EvidencePlacementOf(evidence.Statement.Context))
 		if err != nil || !active.Verified {
 			return err
 		}

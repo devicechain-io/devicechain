@@ -132,7 +132,7 @@ func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
 			}
 		}
 		require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+			active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 			require.Equal(t, target == control.ModeEnforce, active.Verified)
 			return err
 		}))
