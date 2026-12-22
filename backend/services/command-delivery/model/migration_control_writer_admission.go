@@ -60,23 +60,36 @@ func (writerGenerationSnapshot) ddl() string {
 )`
 }
 
-// The lock and login lookup are separate commands in a VOLATILE function.
-// READ COMMITTED gets a fresh registration snapshot after a wait. Stricter
-// snapshots fail serialization on the changed singleton, even on revocation.
+// The guard writes nothing for the READ COMMITTED writers that every serving path
+// uses: a row lock here would be taken by each command and attribute statement of the
+// instance, dirty one page and build MultiXacts. ACCESS SHARE on the floor table,
+// held until the transaction ends, excludes the ACCESS EXCLUSIVE lock that a raise
+// and a registration change must hold (see writerFloorSource). It is its own command,
+// so a writer that waited for one reads the floor and the registrations with a
+// snapshot taken afterwards.
 //
-// A REPEATABLE READ or SERIALIZABLE snapshot taken before this migration
-// committed sees neither the singleton nor its table's pg_class row (an SQL
-// catalog scan uses the same snapshot, while the regclass lookup does not).
-// Such a writer started before the interlock existed and is admitted exactly
-// as it was then. A floor row missing from a snapshot that does see the table
-// is refused. dc_preserve_writer_floor keeps the first raise waiting for every
-// transaction that could still take this path.
+// A REPEATABLE READ or SERIALIZABLE writer keeps its old snapshot across that wait and
+// would read the old floor. It therefore still locks the row FOR SHARE, which fails
+// serialization once a raise or a registration change has updated it.
+//
+// Such a snapshot taken before this migration committed sees neither the singleton
+// nor its table's pg_class row (an SQL catalog scan uses the same snapshot, while the
+// regclass lookup does not). Such a writer started before the interlock existed and is
+// admitted exactly as it was then. A floor row missing from a snapshot that does see
+// the table is refused. dc_preserve_writer_floor keeps the first raise waiting for
+// every transaction that could still take this path.
 const writerAdmissionSource = `
 DECLARE
   minimum bigint;
 BEGIN
-  SELECT minimum_protocol INTO minimum
-    FROM "command-delivery".control_writer_admission WHERE singleton FOR SHARE;
+  LOCK TABLE "command-delivery".control_writer_admission IN ACCESS SHARE MODE;
+  IF current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
+    SELECT minimum_protocol INTO minimum
+      FROM "command-delivery".control_writer_admission WHERE singleton FOR SHARE;
+  ELSE
+    SELECT minimum_protocol INTO minimum
+      FROM "command-delivery".control_writer_admission WHERE singleton;
+  END IF;
   IF NOT FOUND THEN
     IF EXISTS (SELECT FROM pg_catalog.pg_class
       WHERE oid = '"command-delivery".control_writer_admission'::pg_catalog.regclass) THEN
@@ -97,6 +110,13 @@ END
 
 // Stamp every change in the database. Reject actual deletes row by row so
 // a legacy purge can still issue its zero-match tenant DELETE.
+//
+// Every raise must hold ACCESS EXCLUSIVE on this table, taken before the UPDATE, or
+// it is refused (DCA04): that lock waits for every admitted writer and holds back the
+// next ones. Take it with a short lock_timeout and retry. A backup or a tenant purge
+// that has read the table holds it back until it ends, and writers queue behind the
+// raise for as long as it waits. A raise is also refused (DCA02) while a guard is
+// missing, as it is until the installation has reached every table.
 //
 // The first raise is refused (DCA03) while any transaction that may predate the
 // installation is open. A strict snapshot that does not see the installing
@@ -128,6 +148,19 @@ BEGIN
   NEW.raised_at := CASE WHEN NEW.minimum_protocol > OLD.minimum_protocol
     THEN clock_timestamp() ELSE OLD.raised_at END;
   NEW.installed_xid := OLD.installed_xid;
+  IF NEW.minimum_protocol > OLD.minimum_protocol THEN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_locks
+      WHERE pid = pg_catalog.pg_backend_pid() AND granted AND locktype = 'relation' AND mode = 'AccessExclusiveLock'
+        AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+        AND relation = '"command-delivery".control_writer_admission'::pg_catalog.regclass) THEN
+      RAISE EXCEPTION 'a raise must hold ACCESS EXCLUSIVE on the control writer floor' USING ERRCODE = 'DCA04',
+        HINT = 'In one transaction, set a short lock_timeout, LOCK TABLE the floor IN ACCESS EXCLUSIVE MODE, then raise it.';
+    END IF;
+    IF (SELECT count(*) FROM pg_catalog.pg_trigger
+      WHERE tgfoid = '"command-delivery".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A') <> 19 THEN
+      RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
+    END IF;
+  END IF;
   IF OLD.minimum_protocol = 0 THEN
     current_xid := pg_catalog.pg_current_xact_id()::text::bigint;
     IF NEW.minimum_protocol = 0 THEN
@@ -159,13 +192,18 @@ BEGIN
 END
 `
 
-// TRUNCATE is refused: it would lock the registrations before the singleton,
-// the reverse of the guard's order. Revoke row by row instead.
+// A registration change excludes admitted writers as a raise does. Its order,
+// registrations and then the floor table, cannot deadlock with the guard, whose lock
+// on the registrations conflicts with neither.
+//
+// TRUNCATE is refused: its lock on the registrations does conflict with the guard's
+// read, in the reverse order. Revoke row by row instead.
 const writerRegistrationSource = `
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN
     RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
   END IF;
+  LOCK TABLE "command-delivery".control_writer_admission IN ACCESS EXCLUSIVE MODE;
   UPDATE "command-delivery".control_writer_admission SET generation = generation + 1 WHERE singleton;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
@@ -183,52 +221,70 @@ const writerRelations = "control_admission_policies control_activation_stages co
 
 const writerSchema = `"command-delivery".`
 
-// NewControlWriterAdmissionSchema installs the interlock atomically under
-// the owner wrapper. A lost marker verifies what committed. Never reseed a
-// missing singleton, repair a partial catalog or overwrite registrations.
+// writerInstallBudget bounds the search for a moment to guard each table. The startup
+// probe allows a pod 150 seconds, and a pod that restarts goes on where this stopped.
+const writerInstallBudget = 90 * time.Second
+
+// NewControlWriterAdmissionSchema installs the interlock in steps, because live
+// v1.18 pods keep writing the guarded tables. The floor, its routines and its stamp
+// commit first and touch no existing table. Each table then gets its guard in a
+// transaction of its own, so the installer never holds one guarded table while it
+// waits for another. A run that is cut short leaves guards that admit everyone at
+// floor 0, the floor trigger refuses a raise, and the next run adds only what is
+// missing. The last step verifies the whole catalog. A lost marker verifies what
+// committed. Never reseed a missing singleton, replace a guard or overwrite
+// registrations.
 //
 // At a stable floor of 0 the new guard accepts the existing owner-mode writers.
-// It is not without effect there. It holds the singleton FOR SHARE, which needs
-// UPDATE on a table only the owner can write. A registration change updates that
-// row, so a strict snapshot older than the change fails with 40001. Each route's
-// own guard keeps its rules, READ COMMITTED for shared attributes among them.
+// It is not without effect there. It locks and reads a table that only the owner may
+// use. A registration change updates the floor row, so a strict snapshot older than
+// the change fails with 40001. Each route's own guard keeps its rules, READ COMMITTED
+// for shared attributes among them.
 //
 // Before anyone raises the floor, old and new pods need DISTINCT serving logins.
 // They share the owner login today, so registering it would admit both, and a
-// restricted login cannot lock the singleton under the current grants.
+// restricted login cannot read the floor under the current grants.
 func NewControlWriterAdmissionSchema() *gormigrate.Migration {
-	// The locks remember across attempts which table was busy.
-	locks := rdb.TableLocks{}
-	for _, table := range strings.Fields(writerRelations) {
-		locks.Tables = append(locks.Tables, writerSchema+table)
-	}
-	return boundedCommandMigration("20270414000102", writerInstallAttempts, func(tx *gorm.DB) error {
-		var installed bool
-		if err := tx.Raw(`SELECT pg_catalog.to_regclass('"command-delivery".control_writer_admission') IS NOT NULL`).Scan(&installed).Error; err != nil {
+	const id = "20270414000102"
+	verified := commandMigrationV20(id, CheckControlWriterAdmission)
+	return &gormigrate.Migration{ID: id, Rollback: verified.Rollback, Migrate: func(db *gorm.DB) error {
+		if db.Dialector.Name() != "postgres" {
+			return nil
+		}
+		if err := commandMigrationV20(id, createWriterAdmission).Migrate(db); err != nil {
 			return err
 		}
-		if !installed {
-			// Live writers and a tenant purge take these tables in orders that no
-			// single install order satisfies. Take every lock before the first change.
-			if err := locks.Acquire(tx); err != nil {
-				return err
-			}
-			if err := installWriterAdmission(tx); err != nil {
+		ctx, cancel := context.WithTimeout(db.Statement.Context, writerInstallBudget)
+		defer cancel()
+		var missing []string
+		if err := db.WithContext(ctx).Raw(`SELECT name FROM unnest(string_to_array(?, ' ')) WITH ORDINALITY guarded(name, n)
+ WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgname = 'dc_admit_control_writer'
+  AND tgrelid = pg_catalog.format('"command-delivery".%I', name)::pg_catalog.regclass) ORDER BY n`, writerRelations).Scan(&missing).Error; err != nil {
+			return err
+		}
+		for _, table := range missing {
+			if err := rdb.AlterBusyTable(ctx, db, writerSchema+table, func(tx *gorm.DB) error {
+				return attachWriterTrigger(tx, table, "dc_admit_control_writer", "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE", "STATEMENT", "dc_admit_control_writer")
+			}); err != nil {
 				return err
 			}
 		}
-		return CheckControlWriterAdmission(tx)
-	})
+		return verified.Migrate(db)
+	}}
 }
 
-// writerInstallAttempts bounds the attempts to find every guarded table free of
-// writers. One waits at most rdb.TableLockWait, so they end inside the wrapper's
-// 30 seconds and the caller sees the lock error.
-const writerInstallAttempts = 60
+func attachWriterTrigger(tx *gorm.DB, table, trigger, events, level, fn string) error {
+	rel := writerSchema + table
+	return tx.Exec("CREATE TRIGGER " + trigger + " " + events + " ON " + rel + " FOR EACH " + level + " EXECUTE FUNCTION " + writerSchema + fn + "(); ALTER TABLE " + rel + " ENABLE ALWAYS TRIGGER " + trigger).Error
+}
 
-// installWriterAdmission creates the interlock and attaches the statement guard.
-// The caller already holds every lock these statements need on a guarded table.
-func installWriterAdmission(tx *gorm.DB) error {
+// createWriterAdmission creates the two instance tables, their routines and the
+// triggers that protect them, unless they exist.
+func createWriterAdmission(tx *gorm.DB) error {
+	var installed bool
+	if err := tx.Raw(`SELECT pg_catalog.to_regclass('"command-delivery".control_writer_admission') IS NOT NULL`).Scan(&installed).Error; err != nil || installed {
+		return err
+	}
 	for _, q := range []string{
 		writerAdmissionSnapshot{}.ddl(), writerGenerationSnapshot{}.ddl(),
 		`REVOKE ALL ON "command-delivery".control_writer_admission, "command-delivery".control_writer_generations FROM PUBLIC`,
@@ -248,26 +304,17 @@ func installWriterAdmission(tx *gorm.DB) error {
 			return err
 		}
 	}
-	install := func(table, trigger, events, level, fn string) error {
-		rel := writerSchema + table
-		return tx.Exec("CREATE TRIGGER " + trigger + " " + events + " ON " + rel + " FOR EACH " + level + " EXECUTE FUNCTION " + writerSchema + fn + "(); ALTER TABLE " + rel + " ENABLE ALWAYS TRIGGER " + trigger).Error
-	}
-	if err := install("control_writer_admission", "dc_preserve_writer_floor", "BEFORE UPDATE OR DELETE", "ROW", "dc_preserve_writer_floor"); err != nil {
+	if err := attachWriterTrigger(tx, "control_writer_admission", "dc_preserve_writer_floor", "BEFORE UPDATE OR DELETE", "ROW", "dc_preserve_writer_floor"); err != nil {
 		return err
 	}
-	if err := install("control_writer_admission", "dc_no_truncate_writer_floor", "BEFORE TRUNCATE", "STATEMENT", "dc_preserve_writer_floor"); err != nil {
+	if err := attachWriterTrigger(tx, "control_writer_admission", "dc_no_truncate_writer_floor", "BEFORE TRUNCATE", "STATEMENT", "dc_preserve_writer_floor"); err != nil {
 		return err
 	}
-	if err := install("control_writer_generations", "dc_change_writer_registration", "AFTER INSERT OR UPDATE OR DELETE", "ROW", "dc_change_writer_registration"); err != nil {
+	if err := attachWriterTrigger(tx, "control_writer_generations", "dc_change_writer_registration", "AFTER INSERT OR UPDATE OR DELETE", "ROW", "dc_change_writer_registration"); err != nil {
 		return err
 	}
-	if err := install("control_writer_generations", "dc_truncate_writer_registrations", "BEFORE TRUNCATE", "STATEMENT", "dc_change_writer_registration"); err != nil {
+	if err := attachWriterTrigger(tx, "control_writer_generations", "dc_truncate_writer_registrations", "BEFORE TRUNCATE", "STATEMENT", "dc_change_writer_registration"); err != nil {
 		return err
-	}
-	for _, table := range strings.Fields(writerRelations) {
-		if err := install(table, "dc_admit_control_writer", "BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE", "STATEMENT", "dc_admit_control_writer"); err != nil {
-			return err
-		}
 	}
 	return nil
 }

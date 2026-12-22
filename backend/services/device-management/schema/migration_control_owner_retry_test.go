@@ -23,12 +23,12 @@ func TestOwnerMigrationRetriesOnlyLockLoss(t *testing.T) {
 		if code == "" {
 			failure = errors.New("unexpected device control catalog")
 		}
-		err := retryOwnerMigration(t.Context(), ownerMigrationAttempts, func() error { n++; return failure })
+		err := retryOwnerMigration(t.Context(), func() error { n++; return failure })
 		require.ErrorIs(t, err, failure, code)
 		require.Equal(t, attempts, n, code)
 	}
 	n := 0
-	require.NoError(t, retryOwnerMigration(t.Context(), ownerMigrationAttempts, func() error {
+	require.NoError(t, retryOwnerMigration(t.Context(), func() error {
 		if n++; n < bound {
 			return &pgconn.PgError{Code: "55P03"}
 		}

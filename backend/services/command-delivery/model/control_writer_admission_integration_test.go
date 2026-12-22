@@ -20,13 +20,21 @@ import (
 	"gorm.io/gorm"
 )
 
+// batchInsert and batchCommands are the two statements of a v1.18 batch transaction.
+const (
+	batchInsert = `INSERT INTO command_batches(tenant_id,token,name,target_kind,allow_partial,resolved,accepted)
+ VALUES (?,?,'start','DEVICES',false,1,1)`
+	batchCommands = `INSERT INTO commands(tenant_id,token,device_token,name,status,batch_token)
+ SELECT ?,gen_random_uuid()::text,'pump','start','QUEUED',? FROM generate_series(1,?)`
+)
+
 func TestClaimsV20CDWriterCompatibility(t *testing.T) {
 	instance := fmt.Sprintf("dccdwarm%d", time.Now().UnixNano())
 	id := NewControlWriterAdmissionSchema().ID
 	n := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 	require.Positive(t, n)
 	open := func(end int) *gorm.DB {
-		return postgresApiThrough(t, instance, end).RDB.DB(core.WithSystemContext(t.Context()))
+		return reopenPostgresApi(t, instance, end).RDB.DB(core.WithSystemContext(t.Context()))
 	}
 	db := open(n)
 	writeradmission.Compatibility(t, db, func() { open(n + 1) }, func(conn *gorm.DB, n int) {
@@ -36,7 +44,10 @@ func TestClaimsV20CDWriterCompatibility(t *testing.T) {
 		result := conn.Exec("UPDATE commands SET status='SENT',dispatch_nonce='old' WHERE tenant_id='peer' AND token=?", token)
 		require.NoError(t, result.Error)
 		require.EqualValues(t, 1, result.RowsAffected)
-	}, "command-delivery")
+		batch := fmt.Sprintf("batch%d", n)
+		require.NoError(t, conn.Exec(batchInsert, "peer", batch).Error)
+		require.NoError(t, conn.Exec(batchCommands, "peer", batch, 3).Error)
+	}, "command-delivery", "commands", "command_batches", "control_admission_policies")
 }
 
 func TestClaimsV20CDWriterCatalog(t *testing.T) {
@@ -47,7 +58,7 @@ func TestClaimsV20CDWriterCatalog(t *testing.T) {
 func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {
 	instance := fmt.Sprintf("dccdraise%d", time.Now().UnixNano())
 	open := func() *gorm.DB {
-		return newPostgresApiOn(t, instance).RDB.DB(core.WithSystemContext(t.Context()))
+		return reopenPostgresApi(t, instance, len(Migrations)).RDB.DB(core.WithSystemContext(t.Context()))
 	}
 	db := open()
 	writeradmission.Race(t, db, func() {
@@ -69,7 +80,7 @@ func TestClaimsV20CDWriterSnapshotBeforeInstall(t *testing.T) {
 	n := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 	require.Positive(t, n)
 	open := func(end int) *gorm.DB {
-		return postgresApiThrough(t, instance, end).RDB.DB(core.WithSystemContext(t.Context()))
+		return reopenPostgresApi(t, instance, end).RDB.DB(core.WithSystemContext(t.Context()))
 	}
 	writeradmission.SnapshotBeforeInstall(t, open(n), func() { open(n + 1) })
 }
@@ -81,13 +92,13 @@ func cdBeforeInterlock(t *testing.T) (db *gorm.DB, instance string, n int) {
 	id := NewControlWriterAdmissionSchema().ID
 	n = slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
 	require.Positive(t, n)
-	return postgresApiThrough(t, instance, n).RDB.DB(core.WithSystemContext(t.Context())), instance, n
+	return reopenPostgresApi(t, instance, n).RDB.DB(core.WithSystemContext(t.Context())), instance, n
 }
 
 func TestClaimsV20CDWriterFirstRaiseDrains(t *testing.T) {
 	writeradmission.FirstRaiseDrains(t, func(t *testing.T) (*gorm.DB, func()) {
 		db, instance, n := cdBeforeInterlock(t)
-		return db, func() { postgresApiThrough(t, instance, n+1) }
+		return db, func() { reopenPostgresApi(t, instance, n+1) }
 	})
 }
 
@@ -95,9 +106,9 @@ func TestClaimsV20CDWriterFirstRaiseDrains(t *testing.T) {
 // A purge deletes command_batches long before control_admission_policies. No single
 // install order suits both, so the installer must never wait while it holds a lock.
 func TestClaimsV20CDWriterInstallOverlaps(t *testing.T) {
-	writeradmission.InstallOverlaps(t, func(t *testing.T) (*gorm.DB, func() error) {
+	writeradmission.InstallOverlaps(t, func(t *testing.T) (*gorm.DB, func(*gorm.DB) error) {
 		db, _, _ := cdBeforeInterlock(t)
-		return db, func() error { return NewControlWriterAdmissionSchema().Migrate(db) }
+		return db, NewControlWriterAdmissionSchema().Migrate
 	}, strings.Fields(writerRelations), CheckControlWriterAdmission, func(t *testing.T, db *gorm.DB) []writeradmission.Overlap {
 		return []writeradmission.Overlap{
 			{
@@ -113,10 +124,37 @@ func TestClaimsV20CDWriterInstallOverlaps(t *testing.T) {
 	})
 }
 
+// v1.18 batches of 2,000 devices overlap all the time, each holding command_batches and
+// then commands, beside direct commands that hold commands alone.
+func TestClaimsV20CDWriterInstallUnderTraffic(t *testing.T) {
+	db, _, _ := cdBeforeInterlock(t)
+	chunks := writeradmission.Chunks()
+	writeradmission.InstallUnderTraffic(t, db, func() error { return NewControlWriterAdmissionSchema().Migrate(db) },
+		CheckControlWriterAdmission, []string{"command_batches", "commands"}, []writeradmission.Traffic{
+			{Name: "batch", Writers: 4, Write: func(tx *gorm.DB, writer, n int) error {
+				batch := fmt.Sprintf("batch-%d-%d", writer, n)
+				if err := tx.Exec(batchInsert, "peer", batch).Error; err != nil {
+					return err
+				}
+				for range chunks {
+					if err := tx.Exec(batchCommands, "peer", batch, 500).Error; err != nil {
+						return err
+					}
+					time.Sleep(50 * time.Millisecond) // the pod prepares the next chunk
+				}
+				return nil
+			}},
+			{Name: "direct command", Writers: 4, Write: func(tx *gorm.DB, writer, n int) error {
+				return tx.Exec(`INSERT INTO commands(tenant_id,token,device_token,name,status)
+ VALUES ('peer',?,'pump','start','QUEUED')`, fmt.Sprintf("direct-%d-%d", writer, n)).Error
+			}},
+		})
+}
+
 func TestClaimsV20CDWriterHistoricalReplay(t *testing.T) {
 	instance := fmt.Sprintf("dccdhist%d", time.Now().UnixNano())
 	open := func() *gorm.DB {
-		return newPostgresApiOn(t, instance).RDB.DB(core.WithSystemContext(t.Context()))
+		return reopenPostgresApi(t, instance, len(Migrations)).RDB.DB(core.WithSystemContext(t.Context()))
 	}
 	writeradmission.HistoricalReplay(t, open(), Migrations, NewCommandOwnerV20().ID, NewControlWriterAdmissionSchema().ID,
 		"command_delivery_migrations", map[string]string{

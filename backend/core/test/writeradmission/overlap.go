@@ -6,6 +6,7 @@
 package writeradmission
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -35,19 +36,21 @@ type overlapResult struct {
 }
 
 // InstallOverlaps runs the real migration against each half-done transaction. The
-// installer must hold no guarded table while it waits, so the transaction finishes
+// installer must hold no guarded table against writers while it waits, so the transaction finishes
 // at once, and then the installation succeeds. The control takes the same locks one
 // by one, waiting for each, and must deadlock. fresh returns a database without the
 // interlock and its migration.
-func InstallOverlaps(t *testing.T, fresh func(*testing.T) (db *gorm.DB, migrate func() error), guarded []string,
+func InstallOverlaps(t *testing.T, fresh func(*testing.T) (db *gorm.DB, migrate func(*gorm.DB) error), guarded []string,
 	check func(*gorm.DB) error, overlaps func(*testing.T, *gorm.DB) []Overlap,
 ) {
-	db, _ := fresh(t)
+	db, migrate := fresh(t)
 	checkMajor(t, db)
-	for i, o := range overlaps(t, db) {
+	cases := overlaps(t, db)
+	t.Run("cut short", func(t *testing.T) { installResumes(t, db, migrate, guarded[len(guarded)-1], check) })
+	for i, o := range cases {
 		t.Run(o.Name, func(t *testing.T) {
 			db, migrate := fresh(t)
-			got := overlap(t, db, guarded, overlaps(t, db)[i], migrate)
+			got := overlap(t, db, guarded, overlaps(t, db)[i], func() error { return migrate(db) })
 			require.Zero(t, got.held, "the installer waited while it held guarded tables")
 			require.NoError(t, got.writer)
 			require.NoError(t, got.installer)
@@ -75,6 +78,26 @@ func InstallOverlaps(t *testing.T, fresh func(*testing.T) (db *gorm.DB, migrate 
 				"control: no deadlock: writer=%v installer=%v", got.writer, got.installer)
 		})
 	}
+}
+
+// installResumes cuts an installation short at its last table. The guards it has
+// attached admit everyone, the floor cannot be raised, and the next run finishes.
+func installResumes(t *testing.T, db *gorm.DB, migrate func(*gorm.DB) error, last string, check func(*gorm.DB) error) {
+	t.Helper()
+	live := db.Begin()
+	require.NoError(t, live.Error)
+	defer live.Rollback()
+	require.NoError(t, live.Exec("LOCK TABLE "+last+" IN ROW EXCLUSIVE MODE").Error)
+	ctx, cancel := context.WithTimeout(db.Statement.Context, 2*time.Second)
+	defer cancel()
+	require.ErrorContains(t, migrate(db.WithContext(ctx)), last)
+	require.ErrorContains(t, check(db), "catalog")
+	require.NoError(t, db.Exec(legacyUpsert).Error, "a writer meets a half-installed interlock")
+	require.Equal(t, "DCA02", rdb.SQLState(tryRaise(t, db)), "raised a half-installed interlock")
+	require.NoError(t, live.Rollback().Error)
+	require.NoError(t, migrate(db))
+	require.NoError(t, check(db))
+	awaitDrain(t, db)
 }
 
 func overlap(t *testing.T, db *gorm.DB, guarded []string, o Overlap, migrate func() error) overlapResult {

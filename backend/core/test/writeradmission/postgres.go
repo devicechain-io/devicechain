@@ -46,8 +46,9 @@ func checkMajor(t *testing.T, db *gorm.DB) {
 }
 
 // Compatibility keeps a prepared legacy upsert and a business write warm
-// across installation. The purge must remove only the victim's rows.
-func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.DB, int), area string) {
+// across installation. Every row that the tables in legacy held before it must be
+// there, unchanged, afterwards. The purge must remove only the victim's rows.
+func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.DB, int), area string, legacy ...string) {
 	t.Helper()
 	checkMajor(t, db)
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
@@ -55,7 +56,9 @@ func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.D
 		defer conn.Exec("DEALLOCATE legacy_refresh")
 		for n := 1; n <= 3; n++ {
 			if n == 2 {
+				before := legacyRows(t, conn, legacy)
 				install()
+				require.Equal(t, before, legacyRows(t, conn, legacy), "the installation changed rows written before it")
 			}
 			result := conn.Exec("EXECUTE legacy_refresh")
 			require.NoError(t, result.Error)
@@ -93,6 +96,20 @@ func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.D
 	onlyOwnerWrites(t, db)
 }
 
+// legacyRows returns every row of the tables, whole, and requires each to have some.
+func legacyRows(t *testing.T, db *gorm.DB, tables []string) map[string][]string {
+	t.Helper()
+	require.NotEmpty(t, tables)
+	rows := map[string][]string{}
+	for _, table := range tables {
+		var got []string
+		require.NoError(t, db.Raw("SELECT r::text FROM "+table+" r ORDER BY 1").Scan(&got).Error)
+		require.NotEmpty(t, got, "%s has no row from before the installation", table)
+		rows[table] = got
+	}
+	return rows
+}
+
 // guardedWriters counts who could write a guarded table besides its owner: every
 // table or column grant to another grantee, and every other login that can write one
 // by any route, membership in the owner included. SET ROLE reaches a role's rights
@@ -113,8 +130,7 @@ SELECT (SELECT count(*) FROM grants CROSS JOIN LATERAL aclexplode(acl) x
    OR has_any_column_privilege(m.oid, g.oid, 'INSERT,UPDATE'))))`
 
 // onlyOwnerWrites pins the assumption behind the floor-0 compatibility claim. The
-// guard runs as the writer and locks the floor row, which needs UPDATE on it, and
-// only the schema owner holds that. Every area pod writes as that owner today, so
+// guard runs as the writer and reads the floor, and only the schema owner may do that. Every area pod writes as that owner today, so
 // any other role able to write a guarded table would be a writer the floor-0 guard
 // refuses. Each control plants one such route in a rolled-back transaction.
 func onlyOwnerWrites(t *testing.T, db *gorm.DB) {
@@ -190,9 +206,68 @@ func (c *catalogReads) Trace(ctx context.Context, begin time.Time, fc func() (st
 	c.Interface.Trace(ctx, begin, fc, err)
 }
 
-const raise = "UPDATE control_writer_admission SET minimum_protocol=3"
+const (
+	lockFloor = "LOCK TABLE control_writer_admission IN ACCESS EXCLUSIVE MODE"
+	raise     = lockFloor + "; UPDATE control_writer_admission SET minimum_protocol=3"
+)
 
-// Race tests both orders. The first writer holds the share lock past its
+// raiseNeedsTheLock tries to raise the floor with too weak a lock, and with a guard
+// missing.
+func raiseNeedsTheLock(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	bare := strings.TrimPrefix(raise, lockFloor+"; ")
+	for stmt, want := range map[string]string{
+		bare: "DCA04",
+		"LOCK TABLE control_writer_admission IN EXCLUSIVE MODE; " + bare:                          "DCA04",
+		"SAVEPOINT s; " + lockFloor + "; ROLLBACK TO s; " + bare:                                  "DCA04",
+		"DROP TRIGGER dc_admit_control_writer ON control_admission_policies; " + raise:            "DCA02",
+		"ALTER TABLE control_admission_policies ENABLE TRIGGER dc_admit_control_writer; " + raise: "DCA02",
+	} {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		err := tx.Exec(stmt).Error
+		require.NoError(t, tx.Rollback().Error)
+		require.Equal(t, want, rdb.SQLState(err), stmt)
+	}
+}
+
+// raiseMeetsReadersAndPurge holds the floor table as a backup and as a tenant purge
+// do. A raise waits for either and gives up at its lock_timeout. A purge that reaches
+// the floor table while a raise is queued on it goes on, and then so does the raise.
+func raiseMeetsReadersAndPurge(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	begin := func() *gorm.DB {
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { tx.Rollback() })
+		return tx
+	}
+	backup := begin()
+	require.NoError(t, backup.Exec("LOCK TABLE control_writer_admission IN ACCESS SHARE MODE").Error)
+	require.True(t, rdb.IsLockNotAvailable(tryRaise(t, db)), "a raise passed a backup")
+	require.NoError(t, backup.Rollback().Error)
+
+	purge := begin()
+	var pid int
+	require.NoError(t, purge.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
+	require.NoError(t, purge.Exec("DELETE FROM control_admission_policies WHERE tenant_id='nobody'").Error)
+	raised := make(chan error, 1)
+	raiser := begin()
+	go func() {
+		err := raiser.Exec("SET LOCAL lock_timeout='10s'; " + raise).Error
+		raiser.Rollback()
+		raised <- err
+	}()
+	require.Eventually(t, func() bool {
+		var n int
+		return db.Raw("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", pid).Scan(&n).Error == nil && n == 1
+	}, 5*time.Second, 2*time.Millisecond, "the raise did not wait for the purge")
+	require.NoError(t, purge.Exec("SET LOCAL lock_timeout='5s'; DELETE FROM control_writer_admission WHERE tenant_id='nobody'").Error)
+	require.NoError(t, purge.Commit().Error)
+	require.NoError(t, <-raised)
+}
+
+// Race tests both orders. The first writer holds its table lock past its
 // statement. The next writer has a snapshot before the raise and waits on it.
 func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	t.Helper()
@@ -209,26 +284,34 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	require.NoError(t, busy.Rollback().Error)
 	require.NoError(t, first.Commit().Error)
 	awaitDrain(t, db)
+	raiseNeedsTheLock(t, db)
+	raiseMeetsReadersAndPurge(t, db)
 	const projection = "SELECT revision,synced_at FROM control_admission_policies WHERE tenant_id='peer' AND effective='SHADOW'"
 	var before, after time.Time
 	var revision int
 	require.NoError(t, db.Raw(projection).Row().Scan(&revision, &before))
 
-	admin := db.Begin()
-	require.NoError(t, admin.Error)
-	defer admin.Rollback()
-	require.NoError(t, admin.Exec(raise).Error)
+	// Strict snapshots that see floor 0 and hold no lock on it.
 	type waiter struct {
 		level  sql.IsolationLevel
+		tx     *gorm.DB
+		pid    int
 		result chan error
 	}
 	var waits []waiter
 	for _, level := range []sql.IsolationLevel{sql.LevelReadCommitted, sql.LevelRepeatableRead, sql.LevelSerializable} {
 		tx := db.Begin(&sql.TxOptions{Isolation: level})
 		require.NoError(t, tx.Error)
-		var pid int
-		require.NoError(t, tx.Raw("SELECT pg_backend_pid() FROM control_writer_admission WHERE minimum_protocol=0").Row().Scan(&pid))
-		done := make(chan error, 1)
+		w := waiter{level: level, tx: tx, result: make(chan error, 1)}
+		require.NoError(t, tx.Raw("SELECT pg_backend_pid() FROM control_admission_policies LIMIT 1").Row().Scan(&w.pid))
+		waits = append(waits, w)
+	}
+	admin := db.Begin()
+	require.NoError(t, admin.Error)
+	defer admin.Rollback()
+	require.NoError(t, admin.Exec(raise).Error)
+	for _, w := range waits {
+		tx := w.tx
 		go func() {
 			err := tx.Exec(legacyUpsert).Error
 			if err == nil {
@@ -237,13 +320,12 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 			} else {
 				tx.Rollback()
 			}
-			done <- err
+			w.result <- err
 		}()
-		waits = append(waits, waiter{level, done})
 		require.Eventually(t, func() bool {
 			var blocked bool
-			return admin.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Scan(&blocked).Error == nil && blocked
-		}, 5*time.Second, 10*time.Millisecond, level.String())
+			return admin.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", w.pid).Scan(&blocked).Error == nil && blocked
+		}, 5*time.Second, 10*time.Millisecond, w.level.String())
 	}
 	require.NoError(t, admin.Commit().Error)
 	for _, w := range waits {
@@ -261,7 +343,7 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	var stamp time.Time
 	require.NoError(t, db.Raw("SELECT raised_at FROM control_writer_admission WHERE generation=1 AND minimum_protocol=3").Row().Scan(&stamp))
 	require.False(t, stamp.IsZero())
-	for _, stmt := range []string{"UPDATE control_writer_admission SET minimum_protocol=0", "DELETE FROM control_writer_admission", "TRUNCATE control_writer_admission"} {
+	for _, stmt := range []string{lockFloor + "; UPDATE control_writer_admission SET minimum_protocol=0", "DELETE FROM control_writer_admission", "TRUNCATE control_writer_admission"} {
 		require.Equal(t, "DCA02", rdb.SQLState(db.Exec(stmt).Error), stmt)
 	}
 	for _, table := range protected {
@@ -278,12 +360,12 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	require.Equal(t, before, after)
 	require.NoError(t, db.Exec(legacyUpsert).Error)
 	// A registration change must UPDATE the singleton even at a fixed floor.
-	// Locking it alone lets the old strict snapshot keep its revoked mapping.
+	// The table lock alone lets the old strict snapshot keep its revoked mapping.
 	for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
 		tx := db.Begin(&sql.TxOptions{Isolation: level})
 		require.NoError(t, tx.Error)
 		defer tx.Rollback()
-		require.NoError(t, tx.Exec("SELECT 1 FROM control_writer_admission").Error)
+		require.NoError(t, tx.Exec("SELECT 1 FROM control_admission_policies").Error)
 		require.NoError(t, db.Exec("UPDATE control_writer_generations SET protocol=2").Error)
 		err := tx.Exec(legacyUpsert).Error
 		require.NoError(t, tx.Rollback().Error)
@@ -299,9 +381,9 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	require.NoError(t, db.Raw("SELECT count(*)=1 FROM control_writer_generations WHERE role_name=session_user AND protocol=3").Scan(&ok).Error)
 	require.True(t, ok, "a refused TRUNCATE left the registration")
 
-	// READ COMMITTED revocation: a registered writer waits on the revocation's singleton
-	// update and must re-read the registration afterwards. The control reads the
-	// registration before locking the singleton and must let the revoked writer in.
+	// READ COMMITTED revocation: a registered writer waits on the revocation's table
+	// lock and must read the registration afterwards. The control reads the
+	// registration before locking the floor and must let the revoked writer in.
 	var guard string
 	require.NoError(t, db.Raw("SELECT prosrc FROM pg_proc WHERE proname='dc_admit_control_writer' AND pronamespace=current_schema()::regnamespace").Scan(&guard).Error)
 	require.Equal(t, "DCA01", rdb.SQLState(revokeWhileWaiting(t, db, "rc-witness")), "revoked READ COMMITTED writer")
@@ -327,7 +409,7 @@ func currentSchema(t *testing.T, db *gorm.DB) string {
 }
 
 // revokeWhileWaiting registers this login, starts a READ COMMITTED insert for
-// tenant while a revocation holds the singleton, commits the revocation, and
+// tenant while a revocation holds the floor table, commits the revocation, and
 // returns the insert's outcome. The registration is restored afterwards. A plain
 // INSERT fires the statement guard once; an upsert would fire it again for its
 // UPDATE event, after the revocation, and hide what the first call decided.
@@ -343,7 +425,7 @@ func revokeWhileWaiting(t *testing.T, db *gorm.DB, tenant string) error {
 	var pid int
 	require.NoError(t, writer.Raw("SELECT pg_backend_pid()").Row().Scan(&pid))
 	done := make(chan error, 1)
-	// The revocation's trigger updates the singleton before the writer reaches it.
+	// The revocation's trigger locks the floor table before the writer reaches it.
 	require.NoError(t, admin.Exec("UPDATE control_writer_generations SET protocol=2 WHERE role_name=session_user").Error)
 	go func() {
 		err := writer.Exec(`INSERT INTO control_admission_policies

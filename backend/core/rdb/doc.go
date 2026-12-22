@@ -67,12 +67,12 @@
 // Not for: a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 // Tags: deadlock, 40P01, 40001, 55P03, unique violation, retry
 //
-// Pattern: lock several busy tables in a migration without deadlocking live transactions
-// Use: TableLocks.Acquire, TableLockWait
-// Replaces: one LOCK TABLE a, b, c with a lock_timeout, or CREATE TRIGGER on one table after another, which waits for the next table while holding the last and deadlocks with any writer or purge that uses them in another order
-// Example: backend/services/device-management/schema/migration_control_writer_admission.go locks.Acquire(tx)
-// Not for: a single table (a short lock_timeout is enough) or row locks; the caller retries the whole transaction a bounded number of times
-// Tags: LOCK TABLE, NOWAIT, SHARE ROW EXCLUSIVE, trigger, deadlock, migration, lock order
+// Pattern: add a trigger or constraint to tables that live pods keep writing
+// Use: AlterBusyTable
+// Replaces: one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
+// Example: backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
+// Not for: changes to several tables that must commit together, and row locks
+// Tags: LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 //
 // Pattern: verify a serving pool against the migration ledger and runtime grants
 // Use: VerifyMigrationChain, VerifyRuntimePrivileges

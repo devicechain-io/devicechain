@@ -60,6 +60,18 @@ var rawSQLAllowList = []siteEntry{
 	},
 
 	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "legacyRows", Count: 1,
+		Why: "reads whole fixture tables, named by the test, in a fresh owner database",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "raiseNeedsTheLock", Count: 1,
+		Why: "fixed attempts on the instance floor, whose tenant marker is always NULL, each rolled back",
+	},
+	{
+		Path: "backend/core/test/writeradmission/postgres.go", Func: "raiseMeetsReadersAndPurge", Count: 4,
+		Why: "locks the instance floor and deletes for a literal tenant that has no row, in a disposable database",
+	},
+	{
 		Path: "backend/core/test/writeradmission/postgres.go", Func: "onlyOwnerWrites", Count: 1,
 		Why: "the control plants a PUBLIC insert grant on a fixture table inside a rolled-back " +
 			"transaction; it reads and writes no row",
@@ -88,6 +100,10 @@ var rawSQLAllowList = []siteEntry{
 		Why: "the control locks fixed fixture tables in a disposable database and touches no row",
 	},
 	{
+		Path: "backend/core/test/writeradmission/overlap.go", Func: "installResumes", Count: 2,
+		Why: "locks a fixture table and upserts the literal fixture tenant peer in a disposable database",
+	},
+	{
 		Path: "backend/core/test/writeradmission/overlap.go", Func: "overlap", Count: 2,
 		Why: "the half-done transactions insert for the literal fixture tenant peer or delete for the literal " +
 			"tenant victim, in a disposable database",
@@ -101,8 +117,8 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog: the lock step of a migration ---
 	{
-		Path: "backend/core/rdb/table_locks.go", Func: "TableLocks.Acquire", Count: 1,
-		Why: "LOCK TABLE over names the calling migration states in code. It reads and writes no row",
+		Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTable", Count: 2,
+		Why: "LOCK TABLE over a name the calling migration states in code. It reads and writes no row",
 	},
 
 	// --- qualification ---

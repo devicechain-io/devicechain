@@ -26,6 +26,7 @@ func tryRaise(t *testing.T, db *gorm.DB, before ...string) error {
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
+	require.NoError(t, tx.Exec("SET LOCAL lock_timeout='500ms'").Error)
 	for _, stmt := range before {
 		require.NoError(t, tx.Exec(stmt).Error, stmt)
 	}
@@ -98,9 +99,9 @@ func FirstRaiseDrains(t *testing.T, fresh func(*testing.T) (db *gorm.DB, install
 		require.Equal(t, raiseRefused, rdb.SQLState(limited.Exec(raise).Error), "raise passed a session its role cannot read")
 		require.NoError(t, limited.Rollback().Error)
 
-		// Admitted through the pre-install branch: it holds no lock on the floor row.
+		// Admitted through the pre-install branch. It still holds the table lock.
 		require.NoError(t, repeatable.Exec(legacyUpsert).Error)
-		require.Equal(t, raiseRefused, rdb.SQLState(tryRaise(t, db)), "raise passed an open pre-install writer")
+		require.True(t, rdb.IsLockNotAvailable(tryRaise(t, db)), "raise passed an open pre-install writer")
 		require.NoError(t, repeatable.Commit().Error)
 		require.Equal(t, raiseRefused, rdb.SQLState(tryRaise(t, db)), "raise passed the second snapshot")
 		require.NoError(t, serializable.Rollback().Error)
@@ -142,6 +143,8 @@ func preparedHoldsTheRaise(t *testing.T, db *gorm.DB) {
 		require.Positive(t, slots, "this server must allow prepared transactions")
 	}
 	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		// A new statement each time: the refused PREPARE must not stop the ROLLBACK.
+		conn = conn.Session(&gorm.Session{NewDB: true})
 		require.NoError(t, conn.Exec("BEGIN").Error)
 		require.NoError(t, conn.Exec("CREATE TABLE prepared_probe ()").Error)
 		err := conn.Exec("PREPARE TRANSACTION 'dc-writer-admission'").Error

@@ -33,7 +33,7 @@ func TestClaimsV20DMWriterCompatibility(t *testing.T) {
 		require.NoError(t, protocolTx(t, conn, true, func(tx *gorm.DB) error {
 			return tx.Exec(protocolInsert, "peer", "device", n, "SHARED", "climate").Error
 		}))
-	}, "device-management")
+	}, "device-management", "entity_attributes", "control_admission_policies")
 }
 
 func TestClaimsV20DMWriterCatalog(t *testing.T) {
@@ -92,9 +92,9 @@ func TestClaimsV20DMWriterFirstRaiseDrains(t *testing.T) {
 // control_activation_stages before control_admission_policies. The installer must
 // never wait while it holds a lock, whatever order it takes them in.
 func TestClaimsV20DMWriterInstallOverlaps(t *testing.T) {
-	writeradmission.InstallOverlaps(t, func(t *testing.T) (*gorm.DB, func() error) {
+	writeradmission.InstallOverlaps(t, func(t *testing.T) (*gorm.DB, func(*gorm.DB) error) {
 		db, _, _ := dmBeforeInterlock(t)
-		return db, func() error { return schema.NewControlWriterAdmissionSchema().Migrate(db) }
+		return db, schema.NewControlWriterAdmissionSchema().Migrate
 	}, schema.ControlWriterRelations(), schema.CheckControlWriterAdmission, func(t *testing.T, db *gorm.DB) []writeradmission.Overlap {
 		return []writeradmission.Overlap{
 			{
@@ -110,6 +110,39 @@ func TestClaimsV20DMWriterInstallOverlaps(t *testing.T) {
 				[]string{"control_admission_policies", "control_activation_stages"}),
 		}
 	})
+}
+
+// Bulk attribute writers overlap all the time, beside single writes and first holds.
+func TestClaimsV20DMWriterInstallUnderTraffic(t *testing.T) {
+	db, _, _ := dmBeforeInterlock(t)
+	chunks := writeradmission.Chunks()
+	write := func(tx *gorm.DB, device string, writer, n, rows int) error {
+		return tx.Exec(`INSERT INTO entity_attributes(created_at,updated_at,tenant_id,entity_type,entity_id,scope,attr_key,value_type,value,last_updated)
+ SELECT now(),now(),?,'device',?*100000+i,'SERVER','climate','STRING','v'||CAST(? AS integer),now() FROM generate_series(1,?) i
+ ON CONFLICT DO NOTHING`, device, writer, n, rows).Error
+	}
+	writeradmission.InstallUnderTraffic(t, db, func() error { return schema.NewControlWriterAdmissionSchema().Migrate(db) },
+		schema.CheckControlWriterAdmission, []string{"entity_attributes"}, []writeradmission.Traffic{
+			{Name: "bulk attributes", Writers: 4, Write: func(tx *gorm.DB, writer, n int) error {
+				for chunk := range chunks {
+					if err := write(tx, fmt.Sprintf("bulk-%d-%d", n, chunk), writer, n, 500); err != nil {
+						return err
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				return nil
+			}},
+			{Name: "single attribute", Writers: 4, Write: func(tx *gorm.DB, writer, n int) error {
+				return write(tx, fmt.Sprintf("single-%d", n), writer, n, 1)
+			}},
+			{Name: "claim head", Writers: 1, Write: func(tx *gorm.DB, writer, n int) error {
+				if err := tx.Exec(`INSERT INTO control_claim_heads(tenant_id,generation,required_protocol,updated_at)
+ VALUES (?,1,1,clock_timestamp())`, fmt.Sprintf("head-%d", n)).Error; err != nil {
+					return err
+				}
+				return tx.Exec("DELETE FROM control_claims WHERE tenant_id=?", fmt.Sprintf("head-%d", n)).Error
+			}},
+		})
 }
 
 func TestClaimsV20DMWriterHistoricalReplay(t *testing.T) {

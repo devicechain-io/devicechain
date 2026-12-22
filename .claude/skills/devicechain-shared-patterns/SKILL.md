@@ -33,13 +33,13 @@ How to choose:
 
 | Need | Use | Package |
 | --- | --- | --- |
+| add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable` | `backend/core/rdb` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
-| lock several busy tables in a migration without deadlocking live transactions | `rdb.TableLocks.Acquire`, `rdb.TableLockWait` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
@@ -210,13 +210,13 @@ How to choose:
 - **Not for:** a decision that hangs on a constraint's name or a column; read pgconn.PgError directly for that
 - **Tags:** deadlock, 40P01, 40001, 55P03, unique violation, retry
 
-### lock several busy tables in a migration without deadlocking live transactions
+### add a trigger or constraint to tables that live pods keep writing
 
-- **Use:** `rdb.TableLocks.Acquire`, `rdb.TableLockWait` (`backend/core/rdb`)
-- **Replaces:** one LOCK TABLE a, b, c with a lock_timeout, or CREATE TRIGGER on one table after another, which waits for the next table while holding the last and deadlocks with any writer or purge that uses them in another order
-- **Example:** backend/services/device-management/schema/migration_control_writer_admission.go locks.Acquire(tx)
-- **Not for:** a single table (a short lock_timeout is enough) or row locks; the caller retries the whole transaction a bounded number of times
-- **Tags:** LOCK TABLE, NOWAIT, SHARE ROW EXCLUSIVE, trigger, deadlock, migration, lock order
+- **Use:** `rdb.AlterBusyTable` (`backend/core/rdb`)
+- **Replaces:** one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
+- **Example:** backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
+- **Not for:** changes to several tables that must commit together, and row locks
+- **Tags:** LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 
 ### verify a serving pool against the migration ledger and runtime grants
 

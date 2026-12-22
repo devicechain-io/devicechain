@@ -149,8 +149,14 @@ CREATE FUNCTION "command-delivery".dc_admit_control_writer() RETURNS trigger
 DECLARE
  minimum bigint;
 BEGIN
+ LOCK TABLE "command-delivery".control_writer_admission IN ACCESS SHARE MODE;
+ IF current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
  SELECT minimum_protocol INTO minimum
  FROM "command-delivery".control_writer_admission WHERE singleton FOR SHARE;
+ ELSE
+ SELECT minimum_protocol INTO minimum
+ FROM "command-delivery".control_writer_admission WHERE singleton;
+ END IF;
  IF NOT FOUND THEN
  IF EXISTS (SELECT FROM pg_catalog.pg_class
  WHERE oid = '"command-delivery".control_writer_admission'::pg_catalog.regclass) THEN
@@ -175,6 +181,7 @@ BEGIN
  IF TG_OP = 'TRUNCATE' THEN
  RAISE EXCEPTION 'cannot truncate control writer registrations' USING ERRCODE = 'DCA02';
  END IF;
+ LOCK TABLE "command-delivery".control_writer_admission IN ACCESS EXCLUSIVE MODE;
  UPDATE "command-delivery".control_writer_admission SET generation = generation + 1 WHERE singleton;
  IF NOT FOUND THEN
  RAISE EXCEPTION 'missing control writer floor' USING ERRCODE = 'DCA02';
@@ -196,6 +203,19 @@ BEGIN
  NEW.raised_at := CASE WHEN NEW.minimum_protocol > OLD.minimum_protocol
  THEN clock_timestamp() ELSE OLD.raised_at END;
  NEW.installed_xid := OLD.installed_xid;
+ IF NEW.minimum_protocol > OLD.minimum_protocol THEN
+ IF NOT EXISTS (SELECT FROM pg_catalog.pg_locks
+ WHERE pid = pg_catalog.pg_backend_pid() AND granted AND locktype = 'relation' AND mode = 'AccessExclusiveLock'
+ AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+ AND relation = '"command-delivery".control_writer_admission'::pg_catalog.regclass) THEN
+ RAISE EXCEPTION 'a raise must hold ACCESS EXCLUSIVE on the control writer floor' USING ERRCODE = 'DCA04',
+ HINT = 'In one transaction, set a short lock_timeout, LOCK TABLE the floor IN ACCESS EXCLUSIVE MODE, then raise it.';
+ END IF;
+ IF (SELECT count(*) FROM pg_catalog.pg_trigger
+ WHERE tgfoid = '"command-delivery".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A') <> 19 THEN
+ RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
+ END IF;
+ END IF;
  IF OLD.minimum_protocol = 0 THEN
  current_xid := pg_catalog.pg_current_xact_id()::text::bigint;
  IF NEW.minimum_protocol = 0 THEN
