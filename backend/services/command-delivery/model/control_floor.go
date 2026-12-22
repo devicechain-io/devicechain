@@ -37,15 +37,6 @@ func (f commandControlFloor) sameVersion(other commandControlFloor) bool {
 		f.CoverageEpoch == other.CoverageEpoch && f.SourceEpoch == other.SourceEpoch
 }
 
-// supersededBy reports that stored is the same key and that floorConflict keeps it over f.
-func (f commandControlFloor) supersededBy(stored commandControlFloor) bool {
-	if stored.TenantId != f.TenantId || stored.PlacementEpoch != f.PlacementEpoch || stored.Incarnation != f.Incarnation {
-		return false
-	}
-	return stored.ObservedAt.After(f.ObservedAt) || stored.SourceEpoch > f.SourceEpoch ||
-		stored.SourceEpoch == f.SourceEpoch && (stored.Generation > f.Generation || stored.CoverageEpoch > f.CoverageEpoch)
-}
-
 type commandControlVerdict struct {
 	TenantId       string    `gorm:"primaryKey;size:128"`
 	PlacementEpoch uint64    `gorm:"primaryKey;autoIncrement:false"`
