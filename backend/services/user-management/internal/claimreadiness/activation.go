@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"unicode/utf8"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"gorm.io/gorm"
@@ -324,4 +325,77 @@ func Statement(r cj.ActivationReceipt) []byte {
 		return nil
 	}
 	return data
+}
+
+// BindRoutes fixes the same complete writer inventory as Hash together
+// with the qualified route evidence. The coordinator must first verify
+// every component and its roster. A legacy readiness scan cannot supply it.
+func (c Census) BindRoutes(m cj.RouteManifest) (cj.RouteProof, error) {
+	return m.Bind(c.routeWriterHash())
+}
+
+func (c Census) routeWriterHash() []byte {
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+		for _, w := range c.Writers[area] {
+			if w.ContainerID == "" || !utf8.ValidString(w.UID) || !utf8.ValidString(w.ContainerID) {
+				return nil
+			}
+		}
+	}
+	return c.Hash()
+}
+
+// The stored receipt contains the original sorted manifest, so takeover
+// never needs to reproduce a frozen proof from a changed inventory.
+type routeCensusStatement struct {
+	Receipt json.RawMessage
+	Routes  cj.RouteProof
+}
+
+// RouteCensusPayload returns the v2 PurposeStoredReceipt signing input.
+// Check the independent writer snapshot again just before signing.
+func (c Census) RouteCensusPayload(r cj.ActivationReceipt, pin cj.RoutePin, routes cj.RouteProof) ([]byte, error) {
+	if !bytes.Equal(c.routeWriterHash(), routes.WriterHash) || r.Evidence != nil {
+		return nil, cj.ErrOwnerProof
+	}
+	return routeCensusBytes(r, pin, routes)
+}
+
+func routeCensusBytes(r cj.ActivationReceipt, pin cj.RoutePin, routes cj.RouteProof) ([]byte, error) {
+	if r.Owner != cj.UserManagement || r.Kind != cj.ReceiptCensus || r.Subject != cj.StoreSubject ||
+		r.ValidUntil != nil || r.ObservedAt.IsZero() || r.ObservedAt.Nanosecond()%1000 != 0 ||
+		len(r.RequestID) > 128 || !utf8.ValidString(r.RequestID) || routes.Check(pin, r.ActivationProof) != nil {
+		return nil, cj.ErrOwnerProof
+	}
+	receipt := Statement(r)
+	if receipt == nil {
+		return nil, cj.ErrOwnerProof
+	}
+	data, err := json.Marshal(routeCensusStatement{receipt, routes})
+	if err != nil || len(data) > cj.MaxOwnerBytes {
+		return nil, cj.ErrOwnerProof
+	}
+	return data, nil
+}
+
+// PinnedRoutes authenticates a stored route CENSUS against its immutable
+// columns and original pin. Never fall back to PinnedFloors or Authenticate
+// on failure. Verify current participation separately before advancing.
+func PinnedRoutes(db *gorm.DB, keys Keys, r cj.ActivationReceipt, pin cj.RoutePin) (cj.RouteProof, error) {
+	if !r.ValidShape() {
+		return cj.RouteProof{}, cj.ErrOwnerProof
+	}
+	data, err := keys.Verify(db, cj.PurposeStoredReceipt, r.Evidence)
+	if err != nil {
+		return cj.RouteProof{}, err
+	}
+	var s routeCensusStatement
+	if len(data) > cj.MaxOwnerBytes || json.Unmarshal(data, &s) != nil {
+		return cj.RouteProof{}, cj.ErrOwnerProof
+	}
+	want, err := routeCensusBytes(r, pin, s.Routes)
+	if err != nil || !bytes.Equal(data, want) {
+		return cj.RouteProof{}, cj.ErrOwnerProof
+	}
+	return s.Routes, nil
 }
