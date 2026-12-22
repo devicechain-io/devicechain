@@ -166,7 +166,7 @@ func requested(tenant string) ControlRequest {
 func coordinatorFixture(t *testing.T) (*Coordinator, ControlRequest) {
 	t.Helper()
 	s, _ := activationFixture(t)
-	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}))
+	require.NoError(t, s.sys(t.Context()).AutoMigrate(&journalRequest{}, &journalReceipt{}, &pendingReturn{}, &shadowReceipt{}, &deliveryRecovery{}))
 	return testCoordinator(s), requested("acme")
 }
 
@@ -1154,21 +1154,31 @@ func TestRecoveryRefusesOldWriters(t *testing.T) {
 			back := in
 			back.Target, back.RequestID = control.ModeShadow, "back"
 			back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
-			_, err = c.Request(ctx, back)
-			require.ErrorIs(t, err, errActivationFenced)
-			status, err = c.Status(ctx, in.Tenant)
+			queued, err := c.Request(ctx, back)
+			require.NoError(t, err)
+			require.Equal(t, "QUEUED", queued.Phase)
+			require.True(t, queued.Fenced)
+			require.Contains(t, queued.Blockers, deliveryRecoveryBlocker)
+			status, err = c.Request(ctx, in)
 			require.NoError(t, err)
 			require.Equal(t, commitActivation, status.Phase)
 			require.False(t, status.DeviceAck || status.CommandAck)
-			ExpireLeaseForTest(t, c.store)
+			// A clean replacement cannot erase a decision. The original
+			// operation now needs both durable holds before it can progress.
 			c = testCoordinator(c.store)
-			for range 3 {
+			require.Error(t, c.Resume(ctx))
+			status, err = c.Request(ctx, back)
+			require.NoError(t, err)
+			require.Equal(t, queued, status)
+
+			// A normal return already admitted before overlap still refuses
+			// unqualified writers in PREPARE.
+			c, in = placedCoordinatorFixture(t)
+			_, err = c.Request(ctx, in)
+			require.NoError(t, err)
+			for range 6 {
 				require.NoError(t, c.Resume(ctx))
 			}
-			c.scan = overlap
-			_, err = c.Request(ctx, back)
-			require.ErrorIs(t, err, errActivationFenced)
-			c.scan = current
 			_, err = c.Request(ctx, back)
 			require.NoError(t, err)
 			c.scan = overlap
