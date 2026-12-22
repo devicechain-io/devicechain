@@ -49,7 +49,7 @@ function SeverityTile({ severity, labelKey }: { severity: string; labelKey: stri
 function ConnectivityTile({ active, label }: { active: boolean; label: string }) {
   const query = useQuery(() => readPanel(() => countDeviceStates(active)), [], [active]);
   const count = query.current;
-  return <Tile to="/devices" label={label} count={count} />;
+  return <Tile to={`/devices?presence=${active ? 'online' : 'offline'}`} label={label} count={count} />;
 }
 
 /**

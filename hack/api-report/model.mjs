@@ -21,15 +21,19 @@
 // (`typescript: ~7.0.2`), which ships no JavaScript API: `createProgram` and the checker do
 // not exist in it, which is also why api-extractor, tsup --dts and rollup-plugin-dts all
 // crash against that pin (see frontend/scripts/build-package.mjs). Reading a declaration
-// file to see what it exports needs the checker, so this tool carries 5.9.3 on its own,
-// beside it, and reads the .d.ts the native compiler emitted. Declaration files are a
-// stable interchange format; nothing here compiles the sources.
+// file to see what it exports needs the checker, so this tool uses the TypeScript 7.1
+// API to read the .d.ts files the frontend emits. Nothing here compiles the sources.
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
-import ts from 'typescript';
-
-const PRINTER = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+import { API, EmitFlags, JsxEmit, ModuleKind, ModuleResolutionKind, ScriptTarget, SymbolFlags } from 'typescript/sync';
+import { SyntaxKind } from 'typescript/ast';
+import { createIdentifier, updateParameterDeclaration } from 'typescript/ast/factory';
+import {
+  isArrayBindingPattern, isIdentifier, isModuleBlock, isObjectBindingPattern, isParameterDeclaration,
+  isSourceFile, isVariableDeclaration, isVariableDeclarationList, isVariableStatement,
+} from 'typescript/ast/is';
+import { visitEachChild } from 'typescript/ast/visitor';
 
 /** The nearest package.json above a file: the package a declaration belongs to. */
 const nameCache = new Map();
@@ -62,48 +66,50 @@ function owningPackage(file) {
  * moving the report. (Ordinary parameter names stay: they read well, and are what a reviewer
  * of an intended change wants to see.)
  */
-const hideBindingPatterns = (context) => {
-  const visit = (n) => {
-    if (ts.isParameter(n) && (ts.isObjectBindingPattern(n.name) || ts.isArrayBindingPattern(n.name))) {
-      return context.factory.updateParameterDeclaration(
-        n, n.modifiers, n.dotDotDotToken, context.factory.createIdentifier('props'), n.questionToken, n.type, n.initializer,
-      );
-    }
-    return ts.visitEachChild(n, visit, context);
-  };
-  return (root) => ts.visitNode(root, visit);
-};
+function hideBindingPatterns(node) {
+  if (isParameterDeclaration(node) && (isObjectBindingPattern(node.name) || isArrayBindingPattern(node.name))) {
+    return updateParameterDeclaration(
+      node, node.modifiers, node.dotDotDotToken, createIdentifier('props'), node.questionToken, node.type, node.initializer,
+    );
+  }
+  return visitEachChild(node, hideBindingPatterns);
+}
 
 /** Lines of a printed node, trailing space removed, no blank lines (the printer adds none). */
-function printNode(node) {
-  const sf = node.getSourceFile();
-  const { transformed } = ts.transform(node, [hideBindingPatterns]);
-  const text = PRINTER.printNode(ts.EmitHint.Unspecified, transformed[0], sf);
+function printNode(printer, node) {
+  const transformed = hideBindingPatterns(node);
+  const emitContext = printer.createEmitContext();
+  const suppressComments = (n) => {
+    emitContext.setEmitFlags(n, EmitFlags.NoComments);
+    n.forEachChild(suppressComments);
+  };
+  suppressComments(transformed);
+  const text = printer.printNode(transformed, { emitContext });
   return text.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l !== '');
 }
 
 /** The statement that carries a declaration: a variable's `const` lives on its statement. */
 function statementOf(decl) {
-  if (ts.isVariableDeclaration(decl) && ts.isVariableDeclarationList(decl.parent) && ts.isVariableStatement(decl.parent.parent)) {
+  if (isVariableDeclaration(decl) && isVariableDeclarationList(decl.parent) && isVariableStatement(decl.parent.parent)) {
     return decl.parent.parent;
   }
   return decl;
 }
 
 const TOP_LEVEL_KINDS = new Set([
-  ts.SyntaxKind.InterfaceDeclaration,
-  ts.SyntaxKind.TypeAliasDeclaration,
-  ts.SyntaxKind.ClassDeclaration,
-  ts.SyntaxKind.EnumDeclaration,
-  ts.SyntaxKind.FunctionDeclaration,
-  ts.SyntaxKind.VariableDeclaration,
-  ts.SyntaxKind.ModuleDeclaration,
+  SyntaxKind.InterfaceDeclaration,
+  SyntaxKind.TypeAliasDeclaration,
+  SyntaxKind.ClassDeclaration,
+  SyntaxKind.EnumDeclaration,
+  SyntaxKind.FunctionDeclaration,
+  SyntaxKind.VariableDeclaration,
+  SyntaxKind.ModuleDeclaration,
 ]);
 
 function isTopLevel(decl) {
   if (!TOP_LEVEL_KINDS.has(decl.kind)) return false;
   const stmt = statementOf(decl);
-  return ts.isSourceFile(stmt.parent) || ts.isModuleBlock(stmt.parent);
+  return isSourceFile(stmt.parent) || isModuleBlock(stmt.parent);
 }
 
 /**
@@ -133,8 +139,8 @@ const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
  * `distDir` is the package's declaration directory: declarations outside it belong to
  * another package and are recorded as a re-export, not copied.
  */
-function addEntry(model, program, entryFile, subpath, distDir) {
-  const checker = program.getTypeChecker();
+function addEntry(model, program, printer, entryFile, subpath, distDir) {
+  const { checker } = program.getProject();
   const sf = program.getSourceFile(entryFile);
   if (!sf) throw new Error(`the declaration entry ${entryFile} is not part of the program`);
   const moduleSym = checker.getSymbolAtLocation(sf);
@@ -144,15 +150,20 @@ function addEntry(model, program, entryFile, subpath, distDir) {
   }
 
   const inDist = (decl) => path.resolve(decl.getSourceFile().fileName).startsWith(path.resolve(distDir) + path.sep);
+  const resolveDeclaration = (handle) => {
+    const node = handle.resolve();
+    if (!node) throw new Error(`${entryFile}: could not resolve a declaration in ${handle.path}`);
+    return node;
+  };
   const exportedDecls = new Set();
   const queue = []; // declarations to scan for references to unexported local types
 
   const exports = checker.getExportsOfModule(moduleSym);
   if (exports.length === 0) throw new Error(`${entryFile} exports nothing`);
   for (const sym of exports) {
-    const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+    const target = sym.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
     const id = `${subpath}:${sym.name}`;
-    const decls = target.declarations ?? [];
+    const decls = target.declarations.map(resolveDeclaration);
     if (decls.length === 0 || decls.every((d) => !inDist(d))) {
       // Defined in another package (or unresolved): the re-export itself is the API.
       const owner = decls[0] ? owningPackage(decls[0].getSourceFile().fileName).name : null;
@@ -163,7 +174,7 @@ function addEntry(model, program, entryFile, subpath, distDir) {
     for (const d of decls) {
       if (!inDist(d)) continue;
       exportedDecls.add(d);
-      lines.push(...printNode(statementOf(d)));
+      lines.push(...printNode(printer, statementOf(d)));
       queue.push(d);
     }
     // A local alias `export { A as B }` prints A's declaration; say which name it is served as.
@@ -175,28 +186,25 @@ function addEntry(model, program, entryFile, subpath, distDir) {
   // change to the API even though nothing exports it by name.
   while (queue.length > 0) {
     const node = queue.pop();
+    const identifiers = [];
     const visit = (n) => {
-      if (ts.isIdentifier(n)) {
-        let s = checker.getSymbolAtLocation(n);
-        if (s && s.flags & ts.SymbolFlags.Alias) {
-          try {
-            s = checker.getAliasedSymbol(s);
-          } catch {
-            s = undefined;
-          }
-        }
-        for (const d of s?.declarations ?? []) {
-          if (!inDist(d) || !isTopLevel(d) || exportedDecls.has(d)) continue;
-          exportedDecls.add(d);
-          const rel = path.relative(distDir, d.getSourceFile().fileName).split(path.sep).join('/').replace(/\.d\.ts$/, '');
-          const name = d.name?.getText?.() ?? s.name;
-          model.set(`~${rel}:${name}`, (model.get(`~${rel}:${name}`) ?? []).concat(printNode(statementOf(d))));
-          queue.push(d);
-        }
-      }
-      ts.forEachChild(n, visit);
+      if (isIdentifier(n)) identifiers.push(n);
+      n.forEachChild(visit);
     };
     visit(node);
+    for (const sym of checker.getSymbolAtLocation(identifiers)) {
+      if (!sym) continue;
+      const target = sym.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+      for (const handle of target.declarations) {
+        const d = resolveDeclaration(handle);
+        if (!inDist(d) || !isTopLevel(d) || exportedDecls.has(d)) continue;
+        exportedDecls.add(d);
+        const rel = path.relative(distDir, d.getSourceFile().fileName).split(path.sep).join('/').replace(/\.d\.ts$/, '');
+        const name = d.name?.getText?.() ?? target.name;
+        model.set(`~${rel}:${name}`, (model.get(`~${rel}:${name}`) ?? []).concat(printNode(printer, statementOf(d))));
+        queue.push(d);
+      }
+    }
   }
 }
 
@@ -259,23 +267,21 @@ export function buildModel(pkgDir, paths = {}) {
       }
     }
     const distDir = path.dirname(typed[0].types);
-    const program = ts.createProgram({
-      rootNames: typed.map((t) => t.types),
-      options: {
-        target: ts.ScriptTarget.ES2020,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        jsx: ts.JsxEmit.ReactJSX,
-        skipLibCheck: true,
-        noEmit: true,
-        strict: true,
-        types: [],
-        // The workspace's own packages, by name: a baseline tree resolves its siblings to the
-        // BASELINE's declarations, not to whatever node_modules links to.
-        paths,
-      },
+    using api = new API();
+    using program = api.createProgram(typed.map((t) => t.types), {
+      target: ScriptTarget.ES2020,
+      module: ModuleKind.ESNext,
+      moduleResolution: ModuleResolutionKind.Bundler,
+      jsx: JsxEmit.ReactJSX,
+      skipLibCheck: true,
+      noEmit: true,
+      strict: true,
+      types: [],
+      // The workspace's own packages, by name: a baseline tree resolves its siblings to the
+      // BASELINE's declarations, not to whatever node_modules links to.
+      paths,
     });
-    for (const t of typed) addEntry(model, program, t.types, t.subpath, distDir);
+    for (const t of typed) addEntry(model, program, api.printer, t.types, t.subpath, distDir);
   }
   return model;
 }

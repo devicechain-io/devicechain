@@ -37,11 +37,10 @@ import (
 // simply call CreateDeviceCredential, and hand-inlining the four checks is how the
 // two paths end up disagreeing about (say) whether "access_token" is a type.
 //
-// The row carries BOTH Device and DeviceId. The association is what
-// CreateDeviceCredential has always written through; DeviceId is what a caller that
-// omits the association (`Omit("Device")`, as the replacement transaction does)
-// writes instead. Setting both means neither caller has to reach around this
-// function to get a correct row.
+// The row carries BOTH Device and DeviceId. DeviceId is what every caller writes: each
+// omits the association (CreateDeviceCredential all of them, the replacement transaction
+// `Omit("Device")`), because the device was read before the write and saving it back would
+// insert it again if it was deleted meanwhile. Device is there for the caller to answer with.
 func buildDeviceCredential(key *credential.DeviceSecretKey, device *Device, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
 	return buildCredential(key, device, request, newAccessToken)
 }

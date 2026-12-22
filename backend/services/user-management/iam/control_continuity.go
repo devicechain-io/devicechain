@@ -103,7 +103,7 @@ func (o observation) verify(db *gorm.DB, keys cr.Keys, p cj.ActivationProof, now
 	return cj.VerifyFloor(o.Boot, o.Endorsement, o.challenge, o.response, p, keys.CollectorKeys(db).Live, now)
 }
 
-func (c *Coordinator) discover(ctx context.Context, v cr.Census, p cj.ActivationProof, area string, statement, abort []byte) (observation, error) {
+func (c *Coordinator) resolveOwner(ctx context.Context, v cr.Census, p cj.ActivationProof, area string) (observation, error) {
 	var o observation
 	if !c.armed() || !v.HasOwnerInventory(area) {
 		return o, errOwnersNeeded
@@ -126,11 +126,21 @@ func (c *Coordinator) discover(ctx context.Context, v cr.Census, p cj.Activation
 	if _, err := cj.VerifyOwnerEndorsement(b, target.Endorsement, c.keys.CollectorKeys(db).Live, time.Now()); err != nil {
 		return o, err
 	}
+	o.AbortTarget = target
+	return o, nil
+}
+
+func (c *Coordinator) discover(ctx context.Context, v cr.Census, p cj.ActivationProof, area string, statement, abort []byte) (observation, error) {
+	o, err := c.resolveOwner(ctx, v, p, area)
+	if err != nil {
+		return o, err
+	}
+	b := o.Boot
+	db := c.store.sys(ctx)
 	q, err := cj.NewFloorChallenge(b, statement, abort)
 	if err != nil {
 		return o, err
 	}
-	o.AbortTarget = target
 	o.challenge, err = c.keys.Sign(ctx, cj.PurposeFloorChallenge, q)
 	if err != nil {
 		return o, err

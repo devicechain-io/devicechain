@@ -489,7 +489,7 @@ stage_claims_journal() {
   for witness in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
       PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
       OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder; do
+      LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts; do
     if ! grep -q -- "^--- PASS: TestClaimsV20$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20$witness" >&2
       exit 1
@@ -514,7 +514,7 @@ stage_claims_journal() {
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in ClaimsV20DMRecoveryPostgres ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
+  for witness in ClaimsV20DMRecoveryPostgres ClaimsV20DMApplyControlOperationPostgres ClaimsV20DMExactPredecessorAndReplay ClaimsV20DMWarmPolicyAndLegacyWriter ClaimsV20DMStageOldAndNewTenant \
       ClaimsV20DMReleaseProofAndProjectionLoss ClaimsV20DMFirstPrepareContentionAndPurge ClaimsV20DMRequiresReadCommitted \
       ClaimsV20DMHoldPendingStopsOtherPods ClaimsV20DMHoldCancelRacesCommit ClaimsV20DMHoldWritersDoNotDeadlock \
       ClaimsV20DMWriteDoesNotSendAnotherHeldKey ClaimsV20DMHeldKeyWritersDoNotDeadlock \
@@ -523,7 +523,13 @@ stage_claims_journal() {
       ClaimsV20DMRouteExclusionPostgres ClaimsV20DMRouteClosureWaitsForWriterPostgres ClaimsV20DMRouteClosureWaitsForDeliveryPostgres \
       ClaimsV20DMRouteWriterReadsAfterTheLockPostgres ClaimsV20DMRouteFenceDormantPostgres \
       ClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres ClaimsV20DMRouteDeletedTypeStaysDeletedPostgres \
-      ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres; do
+      ClaimsV20DMProfileNeverOutlivesItsTypePostgres ClaimsV20DMRouteSettleAgreesWithReadinessPostgres \
+      ClaimsV20DMDefinitionNeverOutlivesItsProfilePostgres ClaimsV20DMDeletedParentStaysDeletedPostgres \
+      ClaimsV20DMTypeNeverOutlivesItsProfilePostgres ClaimsV20DMProfileDeleteWaitIsBoundedPostgres \
+      ClaimsV20DMReviewNeverOutlivesItsProfilePostgres ClaimsV20DMOrphanRepairPostgres ClaimsV20DMTypeRepointsDoNotDeadlockPostgres \
+      ClaimsV20DMStaleRetypeDoesNotDeadlockPostgres ClaimsV20DMStaleRetypeIsRefusedPostgres \
+      ClaimsV20DMRetypeFromADeletedSourceIsStalePostgres ClaimsV20DMParentWritersDoNotDeadlockWithPurgePostgres \
+      ClaimsV20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres ClaimsV20DMRestoredProfileIsNotPassedOverPostgres ClaimsV20DMLateRestoredProfileVictimIsStalePostgres; do
     if ! grep -q -- "^--- PASS: Test$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for Test$witness" >&2
       exit 1
@@ -532,12 +538,12 @@ stage_claims_journal() {
   echo "==> Running command-delivery claims recovery on PostgreSQL $claims_major"
   if ! claims_out="$(cd "$ROOT/backend/services/command-delivery" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       DC_IT_PGMAJOR="$claims_major" go test -p 2 -tags integration -count=1 -timeout 5m -v \
-      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres)$' ./model 2>&1)"; then
+      -run '^TestClaimsV20CD(RecoveryPostgres|ApplyControlOperationPostgres|ConsumeStartBudgetPostgres|CrashReplayAndPurge|RouteExclusionPostgres|RouteClosureWaitsForClaimPostgres|RouteClaimReadsAfterTheLockPostgres|RouteFenceDormantPostgres|RouteFenceUnderActivationPostgres)$' ./model 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi
   printf '%s\n' "$claims_out"
-  for witness in RecoveryPostgres ApplyControlOperationPostgres CrashReplayAndPurge RouteExclusionPostgres \
+  for witness in RecoveryPostgres ApplyControlOperationPostgres ConsumeStartBudgetPostgres CrashReplayAndPurge RouteExclusionPostgres \
       RouteClosureWaitsForClaimPostgres RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres; do
     if ! grep -q -- "^--- PASS: TestClaimsV20CD$witness (" <<<"$claims_out"; then
       echo "missing PostgreSQL $claims_major pass for TestClaimsV20CD$witness" >&2

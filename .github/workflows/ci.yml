@@ -689,6 +689,9 @@ jobs:
       - name: Stamped release workflow and jq self-test
         run: python3 -I hack/stamped-candidate-selftest.py
 
+      - name: Claims release evidence and planted defects (no cluster)
+        run: bash hack/claims-release-qualification-rig.sh selftest
+
       # The upgrade drill needs an hour and a kind cluster, so no part of it runs
       # on a PR -- which makes its string handling exactly the code that rots
       # unwatched, correct the day it was written and next exercised while a

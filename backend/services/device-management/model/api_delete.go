@@ -380,18 +380,28 @@ func deleteParentType[T any](ctx context.Context, api *Api,
 //
 // 🔴 THE COUNTS ARE TAKEN UNDER THE TYPE'S ROW LOCK, in the transaction that deletes it. A
 // provisioning profile names its type in a column with no foreign key, so a count is the only
-// thing that keeps a profile from outliving its type. A profile write holds the type FOR KEY
-// SHARE (lockDeviceTypeForReference) from its check to its commit, which this FOR UPDATE waits
+// thing that keeps a profile from outliving its type. A profile write holds the type FOR SHARE
+// (lockDeviceTypeForReference) from its check to its commit, which this FOR NO KEY UPDATE waits
 // out; each count is then a new READ COMMITTED statement and sees that profile. A profile write
 // that comes second finds the type gone. Counted before the lock, a profile committed between
 // the count and the delete would be left naming a type that no longer exists, and its
 // registrations would fail PROVISIONING_MISCONFIGURED.
+//
+// The lock is NO KEY UPDATE, not UPDATE: it does not conflict with the KEY SHARE a foreign-key
+// check takes, so a device or integration-scope insert (of this release or the previous one)
+// never waits on it, and no such transaction can hold that lock and wait on this one. Those rows
+// are kept by their foreign keys: the DELETE itself waits for them and is refused if one
+// committed.
+//
+// Only once no pod of the previous release is left: a v1.18 profile write takes no lock, and a
+// v1.18 delete counts before it locks, so either can still leave a profile naming a deleted
+// type while both releases run (ACTIVATION_CONTRACT.md gives the query that finds one).
 func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error) {
 	db := api.RDB.DB(ctx)
 	deleted := false
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var locked []DeviceType
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Where("token = ?", token).Find(&locked).Error; err != nil {
 			return err
 		}
 		if len(locked) == 0 {
@@ -439,20 +449,117 @@ func (api *Api) DeleteDeviceType(ctx context.Context, token string) (bool, error
 	return deleted, nil
 }
 
-// lockDeviceTypeForReference holds a device type FOR KEY SHARE until the transaction ends, for a
+// lockDeviceTypeForReference holds a device type FOR SHARE until the transaction ends, for a
 // write that makes a row name the type in a column with no foreign key (a provisioning
-// profile's). It conflicts with DeleteDeviceType's FOR UPDATE and with nothing else a type write
-// takes, so it orders the write against a delete without serializing it against renames. A type
-// deleted, or deleted and created again under its token, since it was read is not found.
+// profile's). It conflicts with DeleteDeviceType's FOR NO KEY UPDATE, so it orders the write
+// against a delete; it also holds off a type update for as long as the write runs, and it never
+// conflicts with a foreign-key check. A type deleted, or deleted and created again under its
+// token, since it was read is not found.
 func lockDeviceTypeForReference(tx *gorm.DB, id uint, token string) error {
-	var held []DeviceType
-	if err := tx.Clauses(clause.Locking{Strength: "KEY SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
+	return lockParentForReference[DeviceType](tx, id, "device type", token)
+}
+
+// lockDeviceProfileForReference is lockDeviceTypeForReference for a device profile, which a
+// command, metric or detection-rule definition names with no foreign key. It conflicts with
+// lockProfile's FOR NO KEY UPDATE, which DeleteDeviceProfile takes before it deletes the
+// profile's definitions.
+func lockDeviceProfileForReference(tx *gorm.DB, id uint, token string) error {
+	return lockParentForReference[DeviceProfile](tx, id, "device profile", token)
+}
+
+// ErrDeviceProfileBusy is a profile delete that could not take its profile within
+// profileDeleteLockWait because definition or type writes kept it held. Nothing was deleted;
+// the delete can be retried.
+var ErrDeviceProfileBusy = errors.New("the device profile is being written by other requests; nothing was deleted, retry the delete")
+
+// profileDeleteLockWait bounds how long a profile delete waits for its profile row, in total.
+const profileDeleteLockWait = "5s"
+
+// lockProfileForDelete is lockProfile with a bounded wait. Writers that name the profile hold it
+// FOR SHARE (lockDeviceProfileForReference), and PostgreSQL grants a new FOR SHARE on a row that
+// is already share-locked without queueing it behind a waiting FOR NO KEY UPDATE. A steady stream
+// of overlapping writers could therefore hold the delete off indefinitely. Past the bound the
+// delete gives up with ErrDeviceProfileBusy, having written nothing, instead of waiting without
+// end.
+//
+// The bound is statement_timeout, not lock_timeout: the lock statement waits on one holder at a
+// time, and lock_timeout restarts with each, so under overlapping writers every single wait stays
+// short while the statement never returns. Only statement_timeout is changed, transaction-locally,
+// and it is restored once the lock is held, so the rest of the delete keeps the connection's own
+// (an error rolls the transaction back, which ends the local setting too).
+func lockProfileForDelete(tx *gorm.DB, id uint, token string) (*DeviceProfile, error) {
+	if tx.Dialector.Name() != "postgres" {
+		return lockProfile(tx, id)
+	}
+	var prior string
+	if err := tx.Raw(`SELECT current_setting('statement_timeout')`).Scan(&prior).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.Exec(`SELECT set_config('statement_timeout', ?, true)`, profileDeleteLockWait).Error; err != nil {
+		return nil, err
+	}
+	locked, err := lockProfile(tx, id)
+	if err != nil {
+		// A caller's own cancellation is also a canceled statement, so it is not busy. Anything
+		// else that ends the wait while the caller is still there is reported busy: this bound, a
+		// lock_timeout the connection carries, or a server-side cancel (pg_cancel_backend), which
+		// PostgreSQL reports with the same SQLSTATE as the bound and deletes nothing either.
+		if (rdb.IsStatementCanceled(err) || rdb.IsLockNotAvailable(err)) && tx.Statement.Context.Err() == nil {
+			return nil, fmt.Errorf("device profile %q: %w", token, ErrDeviceProfileBusy)
+		}
+		return nil, err
+	}
+	if err := tx.Exec(`SELECT set_config('statement_timeout', ?, true)`, prior).Error; err != nil {
+		return nil, err
+	}
+	return locked, nil
+}
+
+func lockParentForReference[T any](tx *gorm.DB, id uint, kind, token string) error {
+	var held []T
+	if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id = ?", id).Find(&held).Error; err != nil {
 		return err
 	}
 	if len(held) == 0 {
-		return fmt.Errorf("device type %q: %w", token, gorm.ErrRecordNotFound)
+		return fmt.Errorf("%s %q: %w", kind, token, gorm.ErrRecordNotFound)
 	}
 	return nil
+}
+
+// Refusals of a write that found its own row held while it held the parent the row names
+// (lockHeldParentRow). Nothing was written; reread and retry.
+var (
+	errDeviceBusy            = rdb.NewStaleWriteError("device")
+	errCommandDefinitionBusy = rdb.NewStaleWriteError("command definition")
+	errMetricDefinitionBusy  = rdb.NewStaleWriteError("metric definition")
+	errDetectionRuleBusy     = rdb.NewStaleWriteError("detection rule")
+	errDeviceOfTypeBusy      = rdb.NewStaleWriteError("a device of this type")
+)
+
+// staleOnConflict reports a transaction PostgreSQL aborted for another one (a deadlock victim)
+// as the retryable refusal stale: nothing was written, and the same call can succeed once the
+// other writer is done. The orders above leave no such cycle between writers of this release,
+// but one with a pod of the previous release remains possible during a rolling upgrade.
+func staleOnConflict(err error, stale *rdb.StaleWriteError) error {
+	if !rdb.IsTransactionConflict(err) {
+		return err
+	}
+	log.Warn().Err(err).Msg("A write was aborted for a concurrent one and is refused as stale.")
+	return stale
+}
+
+// lockHeldParentRow takes an existing row for a write that already holds a parent lock, and
+// refuses with busy instead of waiting. The order parent then child is not every writer's: a
+// tenant purge locks the devices and deletes the definitions first and their types and profiles
+// after, so a write that waited for the child while it held the parent could close a cycle with
+// it. Rolling back releases the parent, and the other writer goes on.
+func lockHeldParentRow[T any](tx *gorm.DB, id uint, strength string, busy *rdb.StaleWriteError) error {
+	var row T
+	err := tx.Clauses(clause.Locking{Strength: strength, Options: "NOWAIT"}).Select("id").First(&row, id).Error
+	if rdb.IsLockNotAvailable(err) {
+		return busy
+	}
+	return err
 }
 
 // readCommittedTx opens a PostgreSQL transaction at READ COMMITTED whatever the database
@@ -483,7 +590,7 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 	var changed bool
 	db := api.RDB.DB(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
-		locked, err := lockProfile(tx, dp.ID)
+		locked, err := lockProfileForDelete(tx, dp.ID, token)
 		if err != nil {
 			return err
 		}
@@ -547,7 +654,10 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 			return err
 		}
 		return tx.Unscoped().Delete(dp).Error
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+		// READ COMMITTED whatever the default: the definitions are deleted in statements after
+		// lockProfile, and must see one a writer holding the profile FOR SHARE committed while
+		// this waited (lockDeviceProfileForReference).
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return false, mapAutomationReviewGuard(err)
 	}

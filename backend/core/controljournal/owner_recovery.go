@@ -52,6 +52,13 @@ type ActivationAbort struct {
 func (ActivationAbort) TableName() string { return "control_activation_aborts" }
 func (ActivationAbort) AuditExempt() bool { return true }
 
+// deliveryRelease reads only the common binding columns in either owner's
+// immutable history. The store has already verified the current release.
+type deliveryRelease struct{ RecoveryKey }
+
+func (deliveryRelease) TableName() string { return "control_activation_releases" }
+func (deliveryRelease) AuditExempt() bool { return true }
+
 type DeliveryHold struct {
 	RecoveryKey
 	ReturnedEpoch *int64
@@ -221,6 +228,19 @@ func ApplyDelivery(tx *gorm.DB, o DeliveryOperation) error {
 		return err
 	}
 	if o.Return != nil {
+		// UM asks both owners even when only one (or neither) received
+		// a hold. An absent hold is already clear, but only confirm the
+		// exact previous release. Never clear a different open hold.
+		if h.TenantId == "" || h.ReturnedEpoch != nil && h.Incarnation == k.Incarnation && *h.ReturnedEpoch < k.Epoch {
+			var prior deliveryRelease
+			if err := tx.Where("tenant_id = ? AND incarnation = ? AND epoch < ?", k.TenantId, k.Incarnation, o.Return.Epoch).Order("epoch DESC").Take(&prior).Error; err != nil {
+				return err
+			}
+			if !k.matches(prior.RecoveryKey) {
+				return ErrOwnerProof
+			}
+			return nil
+		}
 		if !k.matches(h.RecoveryKey) {
 			return ErrOwnerProof
 		}

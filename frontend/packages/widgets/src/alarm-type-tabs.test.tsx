@@ -116,6 +116,20 @@ describe('with grouping off', () => {
 });
 
 describe('the tab strip', () => {
+  // A wide face (or a phone) makes the names wider than the strip: they wrap onto another row, whole,
+  // rather than ellipsize or leave the last tab cut off at the edge.
+  for (const theme of ['light', 'dark']) {
+    it(`wraps whole tab names onto a further row (${theme})`, () => {
+      document.documentElement.lang = 'en';
+      render(<div data-theme={theme}><AlarmTable widget={widget()} data={stateWith(TABS)} /></div>);
+      expect(screen.getByRole('tablist').style.flexWrap).toBe('wrap');
+      for (const tabEl of screen.getAllByRole('tab')) {
+        expect(tabEl.style.flex).toBe('0 0 auto');
+        expect(tabEl.style.textOverflow).toBe('');
+      }
+    });
+  }
+
   it.each([
     ['en', null, 'All'],
     ['es', null, 'Todas'],
@@ -219,12 +233,12 @@ describe('the tab strip', () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it('is readable at 390 px: the strip scrolls sideways, the phone layout drops the type column, nothing overflows', () => {
+  it('is readable at 390 px: the strip wraps whole names, the phone layout drops the type column, nothing overflows', () => {
     h.width = 390;
     render(<AlarmTable widget={widget()} data={stateWith(TABS)} />);
     const strip = screen.getByRole('tablist');
     expect(strip.style.overflowX).toBe('auto');
-    expect(strip.style.flexWrap).toBe('');
+    expect(strip.style.flexWrap).toBe('wrap');
     for (const t of screen.getAllByRole('tab')) expect(t.style.whiteSpace).toBe('nowrap');
     expect(screen.queryByRole('columnheader', { name: 'Device type' })).toBeNull();
     expect(screen.getByRole('columnheader', { name: 'Severity' })).toBeTruthy();

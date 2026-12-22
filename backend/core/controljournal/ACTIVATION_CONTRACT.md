@@ -263,22 +263,20 @@ command owner checks the live generation of primary observations and stores
 floors and verdicts at the original placement epoch, with its own purge
 epoch as incarnation and the device owner's as source epoch.
 
-The owner-operation envelope gains exactly one field, and the delivery
-envelope the same one:
+Both `OwnerOperation.Continuity` and `DeliveryOperation.Continuity` are
+mandatory. An owner opens the statement with its current endorsement's
+issuer. Apply and inventory readback require that process, the same boot
+and the exact statement in the request. They check the original proof,
+local floor and any device floor on the command gate. A discovery context
+or an exact physical generation alone cannot authorize an owner step.
+After lock waits the owner rechecks expiry against database time and
+compares the live route with its mirror.
 
-* `OwnerOperation.Continuity` and `DeliveryOperation.Continuity` carry the
-  signed statement bytes (`omitempty`, so an envelope without one encodes as
-  before). `openOperation` checks a present statement against the
-  operation's own proof (with a nil erasure epoch), the owner's instance and
-  the floor for the owner's area, and the device floor when the operation
-  carries `DeviceErasureEpoch`.
-* An owner answering through `AnswerControlOperation` or `AnswerDelivery`
-  installs the placement check for every operation, so one that arrives
-  without a statement, with an expired one or with no placement mirror is
-  refused after the lock waits. A transport or writer-admission change that
-  builds on the envelope must forward the collector's fresh statement
-  (`Census.Continuity`) on every owner call and must not add a second route
-  or floor field: the statement is the only source of both.
+A SHADOW return from ENFORCE remains in RELEASE after both RELEASED
+receipts are durable. A worker reconstructs the original bindings and
+renews continuity under the open request lease. Only verified lift answers
+from both live owners allow COMPLETE and release of the placement fence.
+See [delivery holds](DELIVERY_HOLD.md) for retry and interval rules.
 
 There is no production transport, mirror hookup or writer admission gate
 in this build. The compiled-off path issues no challenge or statement.
@@ -366,8 +364,10 @@ may install the staged revision. Test a delayed SHADOW refresh between UM COMMIT
 and owner ACK after a queued return is promoted behind ABORT. ACK must still
 advance the projection, and ordinary refresh must work again after stage removal.
 
-A command send takes the shared side of the same lock only to check the activation
-and any delivery hold. It commits that check and writes afterwards, so an owner
+The final command send check takes the shared owner lock, then the gate row
+FOR UPDATE, then reads the activation and any delivery hold. The absolute
+start deadline bounds connection checkout and all waits in this transaction.
+It commits that check and writes afterwards, so an owner
 step never waits on a device. Its attempt stays IN_FLIGHT until the holder settles
 it after the write, and PREPARE and COMMIT require no open attempt. A hold stops
 the sends that check after it. A send checked before it may still START until
@@ -555,11 +555,137 @@ released. No device-management write saves a parent it read before the
 write as an association: a device, claim or credential (whose device was
 read with its type), and an area, asset, customer, definition or
 provisioning profile, all write the parent's id alone, so a type deleted
-meanwhile cannot return past the fence. A provisioning profile's type has no
-foreign key, so a profile write holds the type FOR KEY SHARE from its check
-to its commit, and `DeleteDeviceType` takes the type FOR UPDATE and counts
-what names it under that lock: whichever comes second either refuses or
-finds the type gone, and no profile is left naming a deleted type.
+meanwhile cannot return past the fence. A provisioning profile's type, a
+device type's profile, and a command, metric or detection-rule definition's
+profile, have no foreign key. So the write holds the parent FOR SHARE from a
+recheck by id to its commit (a device type re-point instead locks the old and
+the new profile FOR NO KEY UPDATE in the review guard, which refuses a new
+profile that is gone and skips only an old one that is, so a type left naming
+a deleted profile can still be cleared or re-pointed. Gone means not a live
+profile of the type's tenant. The review trigger looks a profile up by id
+alone, so where a soft-deleted or another tenant's row is still stored, the
+guard takes that row FOR SHARE (not FOR NO KEY UPDATE) in the same id order and, if it carries a protection
+policy, journals the change as a break-glass with a fixed reason. The update also requires
+the type to still name the profile it read, so a re-point that lost a race to
+another re-point is refused with `ErrDeviceTypeProfileMoved` rather than have
+the review trigger lock, after the type, a profile the guard never ordered;
+a device re-type likewise holds its old type FOR SHARE after the guard's
+profile and updates only from that type, refusing with `ErrDeviceTypeMoved`
+if the type or the device moved, or if the source was deleted once it had, so
+every one of these takes profile, then type, then device),
+and only a write that actually moves the row
+assigns the column: an update that restates the parent it already has writes
+nothing there, since the id it read may be one the row has since been moved
+off and that has since been deleted. `DeleteDeviceType` takes the type, and
+`DeleteDeviceProfile` the profile, FOR NO KEY UPDATE, and only then counts
+(types and profiles) or deletes (definitions) what names it. Whichever comes
+second either refuses, finds the parent gone, or removes the row with it.
+A tenant purge takes rows in the order of its own plan: every device first,
+command and rule definitions and automation reviews before profiles,
+provisioning profiles and trust anchors before types. So a write never waits
+for one of those while it holds the parent. A definition, provisioning
+profile or review create writes its row first and takes the parent last. A
+device re-type and a definition reparent take their existing row NOWAIT under
+the parent, and refuse with a retryable stale-write error, having written
+nothing, if another transaction holds it. A type re-point, the repair of a
+dangling profile included, takes the devices it stamps the same way: all of
+them NOWAIT in id order, under the type, and it stamps exactly those. A device type create keeps the
+profile first, which is the purge's order too.
+Neither lock conflicts with a foreign-key check's KEY SHARE, so no insert of
+either release waits on a delete's lock while holding something the delete
+needs. PostgreSQL grants a new FOR SHARE past a waiting FOR NO KEY UPDATE, so
+`DeleteDeviceProfile` bounds its wait (statement_timeout, 5s) and returns
+`ErrDeviceProfileBusy`, having deleted nothing, rather than wait for
+overlapping writers without end. An automation review is inserted in a READ
+COMMITTED transaction that then takes its profile FOR SHARE and, under that
+lock, checks that the baseline activation it was computed from is still
+stored. The baseline's contents are not read or compared again. A profile
+deleted meanwhile, or deleted and written back by a v1.18 pod without its
+activations, rolls the review back. A review a v1.18 pod wrote after that delete
+names a profile no listing resolves and cannot be consumed; the query below
+does not look for it.
+
+A claim has no foreign key to its device and takes no lock on it here, so a
+redemption racing a device delete can still write an ownership edge for the
+deleted device. Ordering claim opening and redemption against the device is
+the unit-admission change (#4571), which locks the device before the claim
+write; this contract does not rely on claims until it lands. The deleted-parent
+test deletes the device from a separate session with a bounded lock wait. When
+the write holds the device (claims and credentials, once that change locks
+them), the test lets the write finish, judges it as a write on a live device,
+deletes the device through `DeleteDevice`, and requires its credentials and
+relationship edges to have gone with it.
+
+That guarantee needs both sides on this release. A v1.18 provisioning-profile
+or definition write, and a v1.18 type create, take no lock on the parent. A
+v1.18 type re-point does lock the old profile it read and the new one, but
+does not check that the type still names the old one. A v1.18 type delete
+counts before it locks. So while v1.18 pods run, either pairing can still
+leave a row naming a deleted parent, and a stale v1.18 re-point can still
+deadlock: it holds the type when its trigger asks for the type's actual old
+profile, which a writer of this release may hold while it waits for the type.
+PostgreSQL ends that cycle with 40P01 for one of the two, not always the
+v1.18 one. The victim's transaction writes nothing. The survivor commits,
+which can be the stale assignment. A v1.18 type update that only restates the
+profile it read takes part in the same cycle: v1.18 assigns the column anyway
+and skips its own guard, so if the type was re-pointed since, its trigger asks
+for the actual old profile while it holds the type. The cycle can also close
+between two writers of this release when a v1.18 definition create writes a
+deleted profile back: a repair that found the profile gone holds the type and
+its trigger waits for the restored row, while a re-type of one of the type's
+devices holds that row and waits for the type. This is an accepted limit of the
+overlap. PostgreSQL aborts one of the two, and a device type update or device
+update of this release that is the victim returns the retryable `STALE_WRITE`,
+having written nothing. This says nothing of other cycles. After the last v1.18 pod is gone, run this query on every
+database that holds the device-management schema. It is read-only, takes no
+row locks, and its lock and statement timeouts make it give up rather than
+wait behind DDL, so it is safe on a live instance. It lists every row naming
+a parent missing or soft-deleted in its own tenant, and should return nothing:
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '60s';
+SELECT 'provisioning_profiles' AS tbl, c.tenant_id, c.token
+  FROM "device-management".provisioning_profiles c
+  LEFT JOIN "device-management".device_types p
+    ON p.id = c.device_type_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL
+UNION ALL
+SELECT 'device_types', c.tenant_id, c.token
+  FROM "device-management".device_types c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND c.profile_id IS NOT NULL AND p.id IS NULL
+UNION ALL
+SELECT 'command_definitions', c.tenant_id, c.token
+  FROM "device-management".command_definitions c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL
+UNION ALL
+SELECT 'metric_definitions', c.tenant_id, c.token
+  FROM "device-management".metric_definitions c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL
+UNION ALL
+SELECT 'detection_rules', c.tenant_id, c.token
+  FROM "device-management".detection_rules c
+  LEFT JOIN "device-management".device_profiles p
+    ON p.id = c.device_profile_id AND p.tenant_id = c.tenant_id AND p.deleted_at IS NULL
+  WHERE c.deleted_at IS NULL AND p.id IS NULL;
+COMMIT;
+```
+
+A provisioning profile it names is repaired by moving it to an existing type
+or deleting it; a device type by pointing it at an existing profile or
+clearing its profile (the guard passes over an old profile that is gone,
+soft-deleted or another tenant's for exactly this); a definition by deleting it. The query cannot detect a
+parent that a v1.18 write re-inserted after its delete (the association
+upsert this release removes): that parent exists again, so nothing dangles,
+and it is repaired by deleting it again. It does not cover claims. Activation
+relies on none of these until the rollout is complete.
 `SettleDeviceRoute` requires that no device type of the tenant is on
 HTTP_PULL, and stores a digest on CLOSED; settling a CLOSED row counts
 again, so it agrees with readiness when a type came back. DESIRED_CONFIGURATION has nothing

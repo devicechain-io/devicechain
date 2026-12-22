@@ -170,11 +170,20 @@ func (api *Api) CreateDetectionRule(ctx context.Context,
 	// A draft rule save stores the scope but does NOT enroll the read-model: enrollment
 	// follows PUBLISHED state (the active-version scope-ref sync at publish/rollback), so a
 	// draft edit can never tear the read-model out from under a still-live published rule.
-	// Never the association: the parent was read before this write, and saving it back would
-	// insert it again if it was deleted meanwhile.
-	result := api.RDB.DB(ctx).Omit(clause.Associations).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
+	// The profile was read before this write and the column naming it has no foreign key: it is
+	// held until commit, so a profile delete either deletes this definition with it or this
+	// create finds the profile gone and rolls back (lockDeviceProfileForReference). It is taken
+	// last: an insert can wait on a row another transaction is deleting, and must not hold the
+	// profile meanwhile (a tenant purge deletes definitions, then profiles). Never the
+	// association: a copy read earlier would insert a deleted profile again.
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
+			return err
+		}
+		return lockDeviceProfileForReference(tx, matches[0].ID, matches[0].Token)
+	}, readCommittedTx(db)...); err != nil {
+		return nil, err
 	}
 	return created, nil
 }
@@ -285,17 +294,28 @@ func (api *Api) UpdateDetectionRule(ctx context.Context, token string,
 		assignments["entity_group_token"] = scopeToken
 		assignments["entity_group_version"] = scopeVersion
 	}
-	if request.DeviceProfileToken.Set {
-		profileID := updated.DeviceProfileId
-		if reparent != nil {
-			profileID = reparent.ID
-		}
-		assignments["device_profile_id"] = profileID
+	// Only a real move writes the column, and only after its target is locked below. A
+	// restated token (reparent == nil) writes nothing: the id read before this transaction may
+	// name a profile another writer has since moved the definition off, and a delete may have
+	// removed since, and writing it back would leave the definition on a profile that is gone.
+	if reparent != nil {
+		assignments["device_profile_id"] = reparent.ID
 	}
 	if len(assignments) == 0 && !request.AuthoredVia.Set {
 		return updated, nil
 	}
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if reparent != nil {
+			// As for a create: the profile it moves to is held until commit, taken before the
+			// rule's own row as a profile delete takes the profile before its rules.
+			if err := lockDeviceProfileForReference(tx, reparent.ID, reparent.Token); err != nil {
+				return err
+			}
+			if err := lockHeldParentRow[DetectionRule](tx, updated.ID, "UPDATE", errDetectionRuleBusy); err != nil {
+				return err
+			}
+		}
 		// Merge under the row lock: concurrent doors must not erase each other.
 		var current DetectionRule
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "authored_via").First(&current, updated.ID).Error; err != nil {
@@ -315,7 +335,7 @@ func (api *Api) UpdateDetectionRule(ctx context.Context, token string,
 			return gorm.ErrRecordNotFound
 		}
 		return nil
-	}); err != nil {
+	}, readCommittedTx(db)...); err != nil {
 		return nil, err
 	}
 	matches, err = api.DetectionRulesById(ctx, []uint{updated.ID})

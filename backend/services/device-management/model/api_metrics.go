@@ -90,11 +90,20 @@ func (api *Api) CreateMetricDefinition(ctx context.Context,
 		SemanticProperty:   semanticProperty,
 		SemanticPointClass: semanticPointClass,
 	}
-	// Never the association: the parent was read before this write, and saving it back would
-	// insert it again if it was deleted meanwhile.
-	result := api.RDB.DB(ctx).Omit(clause.Associations).Create(created)
-	if result.Error != nil {
-		return nil, result.Error
+	// The profile was read before this write and the column naming it has no foreign key: it is
+	// held until commit, so a profile delete either deletes this definition with it or this
+	// create finds the profile gone and rolls back (lockDeviceProfileForReference). It is taken
+	// last: an insert can wait on a row another transaction is deleting, and must not hold the
+	// profile meanwhile (a tenant purge deletes definitions, then profiles). Never the
+	// association: a copy read earlier would insert a deleted profile again.
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Omit(clause.Associations).Create(created).Error; err != nil {
+			return err
+		}
+		return lockDeviceProfileForReference(tx, matches[0].ID, matches[0].Token)
+	}, readCommittedTx(db)...); err != nil {
+		return nil, err
 	}
 	return created, nil
 }
@@ -222,7 +231,17 @@ func (api *Api) UpdateMetricDefinition(ctx context.Context, token string,
 	if len(assignments) == 0 {
 		return updated, nil
 	}
-	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if reparent != nil {
+			// As for a create: the profile it moves to is held until commit.
+			if err := lockDeviceProfileForReference(tx, reparent.ID, reparent.Token); err != nil {
+				return err
+			}
+			if err := lockHeldParentRow[MetricDefinition](tx, updated.ID, "UPDATE", errMetricDefinitionBusy); err != nil {
+				return err
+			}
+		}
 		res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(updated).Omit(clause.Associations).
 			Where("id = ?", updated.ID).Updates(assignments)
 		if res.Error != nil {
@@ -232,7 +251,7 @@ func (api *Api) UpdateMetricDefinition(ctx context.Context, token string,
 			return gorm.ErrRecordNotFound
 		}
 		return nil
-	}); err != nil {
+	}, readCommittedTx(db)...); err != nil {
 		return nil, err
 	}
 	matches, err = api.MetricDefinitionsById(ctx, []uint{updated.ID})

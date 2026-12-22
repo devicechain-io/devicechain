@@ -115,8 +115,8 @@ func TestFleetLatestTwoConnections(t *testing.T) {
 			[]string{"sum", "average", "min", "max", "count", "unit_count", "min_unit", "max_unit"}).
 			AddRow(7, 7, 7, 7, 1, 1, "W", "W"))
 		mock.ExpectCommit()
-		mock.ExpectQuery("SELECT CASE WHEN current_setting").WithArgs(key, "0").
-			WillReturnRows(sqlmock.NewRows([]string{"released"}).AddRow(true))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock\(\$1\), current_setting\('statement_timeout'\)`).WithArgs(key).
+			WillReturnRows(sqlmock.NewRows([]string{"released", "timeout"}).AddRow(true, "0"))
 	}
 	checkFleetLatestPool(t, NewApi(&rdb.RdbManager{Database: db}))
 	require.NoError(t, mock.ExpectationsWereMet())
