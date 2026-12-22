@@ -52,6 +52,9 @@ ORDER BY r.id`
 		return nil, reject(CodeTargetTooLarge, "target exceeds the reviewed ceiling"), nil
 	}
 	for _, row := range rows {
+		if err := tx.Statement.Context.Err(); err != nil {
+			return nil, Rejection{}, err
+		}
 		if row.Broken {
 			return nil, reject(CodeProfileVersionMissing, "device %d has a missing profile version", row.DeviceID), nil
 		}

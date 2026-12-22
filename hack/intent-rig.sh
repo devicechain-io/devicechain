@@ -728,6 +728,11 @@ selftest_judges() {
     "maxDevicesPerWave":1,"maxWavesPerHour":4,"maxOpenWaves":1,"claimsEnforced":false,"interlock":"UNAVAILABLE",
     "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","members":'"$rows"',"wave":[{"token":"lamp"}]}}'
   st_pass "reviewed wave" j_execution "$rows" "$preview"
+  local prior_rows current_rows
+  prior_rows="$(jq -c '. + [{"deviceId":"18","token":"pump","generation":"9","revision":"2","code":"ELIGIBLE"}]' <<<"$rows")"
+  current_rows="$(jq -c 'map(select(.token!="pump"))' <<<"$prior_rows")"
+  st_pass "a reviewed device left the selector and is omitted" j_execution "$current_rows" "$preview"
+  st_fail "the previous selector ledger still expects the departed device" j_execution "$prior_rows" "$preview"
   st_fail "replacement" j_execution "${rows/17/99}" "$preview"
   st_fail "same value, new generation" j_execution "${rows/\"7\"/\"8\"}" "$preview"
   st_fail "refusal" j_execution "$rows" '{"rejected":true,"code":"UNREVIEWED_MEMBER","snapshot":null}'
@@ -1029,10 +1034,12 @@ selftest_dispatch() {
   stamped_stages
   want S7 || fail 'selftest: the stamped gate does not dispatch S7'
   ! want S8 || fail 'selftest: the stamped gate would dispatch S8 and its 24-hour wait'
+  ! want S9 || fail 'selftest: the stamped lifecycle gate unexpectedly dispatches S9'
   walked="$(walk_stages)"
   [[ "$walked" == "${LIFECYCLE_STAGES[*]}" ]] || fail "selftest: the stamped gate walks '$walked'"
   STAGES=("${saved[@]}")
   want S8 || fail 'selftest: the full walk does not dispatch S8'
+  want S9 || fail 'selftest: the full walk does not dispatch S9'
   only_stages="S1"
   ! want S8 || fail 'selftest: a stage filter still dispatched S8'
   only_stages="$saved_only"
@@ -1040,6 +1047,24 @@ selftest_dispatch() {
 }
 
 # A failed SQL command fails the helper even under `x || fail`; a head without a generation is not a digest.
+shadow_effects() {
+  local permits outboxes
+  permits="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".effect_permits WHERE tenant_id = '$tenant_a'")" || return 1
+  outboxes="$(psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".agent_effect_outboxes WHERE tenant_id = '$tenant_a'")" || return 1
+  is_num "$permits" && is_num "$outboxes" || return 1
+  printf '%s\n' "$permits" "$outboxes"
+}
+
+execution_response() {
+  # Either missing schema element can be the first validation error from an old pod.
+  if jq -e 'any(.errors[]?.message;
+      startswith("Cannot query field \"previewIntentExecution\"") or startswith("Unknown type \"IntentExecutionInput\""))' <<<"$1" >/dev/null 2>&1; then
+    echo "device-management does not serve previewIntentExecution (a v1.18 or earlier pod answered)" >&2
+    return 2
+  fi
+  jq -ce 'select((.errors // [] | length)==0) | .data.previewIntentExecution' <<<"$1"
+}
+
 selftest_probes() {
   local rows good out
   rows=$'d-1|40|2026-01-01|3\nd-2|40|2026-01-01|4'
@@ -1057,6 +1082,28 @@ selftest_probes() {
     psql_in() { printf '0'; }
     [[ "$(bulk_ev 0 0)" == 'bulkChanges=0 lines=0 intentInitiated=0' ]] || exit 1
   ) || fail 'selftest: heads or bulk_ev reported success after a failed SQL command'
+  (
+    dm_db=x tenant_a=t
+    psql_in() { printf '0'; [[ "$2" != *"$failed_read"* ]]; }
+    for failed_read in effect_permits agent_effect_outboxes; do
+      if out="$(shadow_effects)"; then exit 1; fi
+      [[ -z "$out" ]] || exit 1
+    done
+    failed_read=unrelated
+    [[ "$(shadow_effects)" == $'0\n0' ]]
+  ) || fail 'selftest: permit and outbox evidence must both be read successfully'
+  local message rc
+  for message in 'Cannot query field "previewIntentExecution" on type "Query".' 'Unknown type "IntentExecutionInput".'; do
+    rc=0
+    out="$(execution_response "$(jq -cn --arg msg "$message" '{errors:[{message:$msg}]}')" 2>&1)" || rc=$?
+    [[ "$rc" == 2 && "$out" == *'a v1.18 or earlier pod answered'* ]] ||
+      fail "selftest: missing execution schema did not report an old pod for $message"
+  done
+  rc=0
+  execution_response '{"errors":[{"message":"Unknown type \"Unrelated\"."}]}' >/dev/null || rc=$?
+  [[ "$rc" != 0 && "$rc" != 2 ]] || fail 'selftest: unrelated GraphQL errors must fail with their own status'
+  [[ "$(execution_response '{"data":{"previewIntentExecution":{"rejected":false}}}')" == '{"rejected":false}' ]] ||
+    fail 'selftest: execution response refused a served query'
   st_pass 'host clock saw the whole dwell' j_host_elapsed 1000 87400 86400
   st_fail 'host clock saw a shortened dwell' j_host_elapsed 1000 1600 86400
   st_fail 'host clock readings absent' j_host_elapsed '' 5 86400
@@ -2099,11 +2146,6 @@ actuation_bases() {
 }
 commands_since() { psql_in "$cd_db" "SELECT count(*) FROM \"command-delivery\".commands WHERE tenant_id = '$tenant_a' AND id > $1"; }
 
-shadow_effects() {
-  psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".effect_permits WHERE tenant_id = '$tenant_a'"
-  psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".agent_effect_outboxes WHERE tenant_id = '$tenant_a'"
-}
-
 dm_mutations() {
   local port pods pod uid restarts body count total=0 identities=""
   port="$(k -n "$namespace" get deploy device-management -o json |
@@ -2628,12 +2670,7 @@ execution_probe() {
   reply="$(printf '%s\n%s\n' "$token" "$body" |
     k -n "$namespace" run area-rig-execution --rm -i --quiet --restart=Never --image="$curl_image" --command -- sh -c \
       'read -r jwt; curl -fsS -H "Authorization: Bearer $jwt" -H "X-DC-Tenant: $1" -H "Content-Type: application/json" --data-binary @- "http://device-management:$2/graphql"' sh "$tenant_a" "$port" 2>/dev/null)" || return 1
-  # A v1.18 or earlier device-management pod has no such field. Say that, rather than "did not answer".
-  if jq -e '[.errors[]?.message | select(startswith("Cannot query field \"previewIntentExecution\""))] | length > 0' <<<"$reply" >/dev/null 2>&1; then
-    echo "device-management does not serve previewIntentExecution (a v1.18 or earlier pod answered)" >&2
-    return 2
-  fi
-  jq -ce 'select((.errors // [] | length)==0) | .data.previewIntentExecution' <<<"$reply"
+  execution_response "$reply"
 }
 
 # Read the independently planted identities, key generations and current
@@ -2653,7 +2690,7 @@ execution_ledger() {
 # Every call, refusals included, gets its own no-write window. The explicit
 # same-value write used by N27 is outside those windows.
 read_execution() {
-  local before after channels bases ops lines cmds effects
+  local before after channels bases ops lines cmds effects effects_after
   before="$(heads)"
   bases="$(actuation_bases)"
   read -r ops lines cmds <<<"$bases"
@@ -2665,7 +2702,8 @@ read_execution() {
   green "preview left desired heads alone" j_same heads "$before" "$after"
   green "preview made no reservation" j_same operations "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev "$ops" "$lines")"
   green "preview sent no commands" j_count_eq commands "$(commands_since "$cmds")" 0
-  green "preview consumed no permits" j_same effects "$effects" "$(shadow_effects)"
+  effects_after="$(shadow_effects)" || fail "cannot read permits and outboxes after preview"
+  green "preview left permits and outboxes unchanged" j_same effects "$effects" "$effects_after"
   judge_channels "$channels" 0 0 0
 }
 
@@ -2882,7 +2920,7 @@ stamped-lifecycle)
     "$(aq '{intentActuationPolicy{activationServed}}' | jq -r '.intentActuationPolicy.activationServed')"
   cmd_control
   cmd_verdict
-  say 'S8 is OWED: promotion review (S8, N26) needs its own 24-hour run (hack/intent-rig.sh all). This verdict covers S1-S7 only and is not release sign-off for S8.'
+  say 'This verdict covers S1-S7. Promotion review (S8, N26) needs the full rig and its 24-hour wait. Execution preview (S9, N27) also needs live rig evidence.'
   ;;
 *) fail "usage: $0 up|run|control|verdict|all|stamped-lifecycle|down|selftest" ;;
 esac

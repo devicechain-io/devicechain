@@ -610,7 +610,7 @@ func TestStoredControlHoldArbitratesAsRuled(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	for _, unreadable := range []string{`[]`, `{}`, `[{"kind":"FAMILY","name":"hvac"}]`, `not json`} {
-		_, err := ControlClaim{Points: []byte(unreadable)}.Covers("setpoint")
+		_, err := (&ControlClaim{Points: []byte(unreadable)}).Covers("setpoint")
 		require.Error(t, err, "points this build cannot read are an error, never 'not covered': %s", unreadable)
 	}
 

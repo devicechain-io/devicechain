@@ -7979,7 +7979,7 @@ type Query {
     previewIntentExecution(
         """Published terms and complete reviewed membership."""
         input: IntentExecutionInput!
-        """If supplied, refuse any difference from this execution digest."""
+        """If supplied, compare with a fresh digest of the complete cohort and refuse any difference."""
         expectedDigest: String
         """Member offset from a previous answer. Requires expectedDigest when nonzero."""
         offset: Int
@@ -11105,7 +11105,7 @@ type IntentExecutionMember {
   revision: String!
   """Raw claim arbitration before enforcement, or UNKNOWN."""
   claim: String!
-  """ELIGIBLE in this proposed wave, IN_SYNC, WAVE_LIMIT, or a refusal code."""
+  """ELIGIBLE for the candidate wave, IN_SYNC, WAVE_LIMIT, or a refusal code such as CONFIGURATION_TOO_LARGE."""
   code: String!
 }
 
@@ -11119,7 +11119,7 @@ type IntentExecutionPreview {
   snapshot: IntentExecutionSnapshot
 }
 
-"""Preview. A candidate wave before activation and execution admission. Execution is unavailable."""
+"""Preview. A candidate wave before activation and later quota, pacing and interlock checks. Execution is unavailable."""
 type IntentExecutionSnapshot {
   """Version of the execution evidence format."""
   digestVersion: Int!
@@ -11131,7 +11131,7 @@ type IntentExecutionSnapshot {
   members: [IntentExecutionMember!]!
   """Next member offset, or null at the end. Continue with this snapshot's digest."""
   nextOffset: Int
-  """All eligible lines of the next hypothetical wave in order, independent of paging."""
+  """Eligible lines for the candidate wave in order, independent of paging."""
   wave: [IntentExecutionMember!]!
   """Maximum number of devices in this wave."""
   maxDevicesPerWave: Int!
