@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -40,11 +41,12 @@ const (
 	RouteClosed  = "CLOSED"
 )
 
-// closableRoute names the routes this release can close: the two whose every opener passes a
-// fence here. The others cannot be, because what hands the device something is not in this
-// store or not behind a write this service fences:
-//   - OTA and MQTT5: assignments, grants, sessions and queued downlinks live in
-//     update-management and the listeners.
+// closableRoute names the routes this release can close: those whose every opener passes a
+// fence here. MQTT5 is one: a listener that can enforce writes no downlink, queued or live,
+// without a SHADOW answer from DownlinkMode, and DownlinkMode takes the fence (see
+// mqtt5RouteDrainWait for what settling it waits for). The others cannot be, because what hands
+// the device something is not in this store or not behind a write this service fences:
+//   - OTA: assignments, grants and download capabilities live in update-management.
 //   - LWM2M and SPARKPLUG: admission reads the active published profile version, not the draft
 //     definitions, and a device whose published vocabulary is empty accepts any command key,
 //     an lwm2m. or sparkplug. one included. No count of definitions shows the route shut.
@@ -54,7 +56,7 @@ const (
 // Their readiness entries name what opens them and never report them excluded.
 func closableRoute(route string) bool {
 	switch route {
-	case RouteHTTPPull, RouteDesiredConfiguration:
+	case RouteHTTPPull, RouteDesiredConfiguration, RouteMQTT5:
 		return true
 	}
 	return false
@@ -86,6 +88,31 @@ var ErrDeviceRouteFenced = errors.New("the device route stays closed until the t
 
 // ErrDeviceRouteNotClosable refuses to close a route whose evidence this service does not hold.
 var ErrDeviceRouteNotClosable = errors.New("this release cannot close the device route: its evidence lives in another service")
+
+// mqtt5RouteDrainWait is how long after a closure began the MQTT5 route may settle. Every SHADOW
+// answer a listener holds was read before the closure took the route's lock, so it was asked
+// before ClosingAt. The listener acts on one for at most messaging.MQTT5DownlinkPolicyLease from
+// the moment it asked, and ends a socket write by then too. A downlink dequeued behind a PUBACK
+// may still use an answer the listener has cached, until that same expiry, and is refused after
+// it. Nothing else holds an MQTT 5 downlink: the Preview's queues carry uplinks only.
+//
+// 🔴 THE BOUND IS CONDITIONAL. Settling compares two readings of the database's wall clock; the
+// listener's lease runs on its own monotonic clock. A forward step of the database clock during
+// the wait ends it early. MQTT5DoorClockSkew is a request-deadline allowance, added here only
+// as a margin; it does not bound that. ACTIVATION_CONTRACT.md lists the condition before a CLOSED MQTT5 record counts as proof.
+const mqtt5RouteDrainWait = messaging.MQTT5DownlinkPolicyLease + messaging.MQTT5DoorClockSkew
+
+// RouteLeaseDrainingError says the closure cannot settle before Until: an answer given before
+// it began may still be in use.
+type RouteLeaseDrainingError struct {
+	Route string
+	Until time.Time
+}
+
+func (e *RouteLeaseDrainingError) Error() string {
+	return fmt.Sprintf("the %s route is closing: answers given before it may be used until %s",
+		e.Route, e.Until.UTC().Format(time.RFC3339Nano))
+}
 
 // RouteDrainingError says how many rows still open the route, so the closure cannot be settled.
 type RouteDrainingError struct {
@@ -123,10 +150,15 @@ func (DeviceRouteExclusion) AuditExempt() bool { return true }
 // Readiness ignores it; closing the route again restarts it at a new generation.
 var ErrDeviceRouteEvidenceInvalid = errors.New("the route's closure record does not match its evidence digest; close the route again")
 
+// verifyClosed is the one judgement of a CLOSED record, for a repeated settle and for readiness
+// alike. It reads only what the record holds, never the clock.
 func (e DeviceRouteExclusion) verifyClosed() error {
 	digest, err := e.closureDigest()
 	if err != nil || string(digest) != string(e.EvidenceDigest) {
 		return ErrDeviceRouteEvidenceInvalid
+	}
+	if e.Route == RouteMQTT5 && e.ClosedAt.Before(e.ClosingAt.Add(mqtt5RouteDrainWait)) {
+		return fmt.Errorf("it closed before the answers given earlier ran out: %w", ErrDeviceRouteEvidenceInvalid)
 	}
 	return nil
 }
@@ -423,6 +455,14 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 				return err
 			}
 		}
+		// Only a closure still under way waits on the clock. A settled one records that it waited
+		// (verifyClosed), and must not be reopened to doubt by a clock that has since moved back:
+		// readiness reads the same record and reports it excluded.
+		if route == RouteMQTT5 && row.State == RouteClosing {
+			if until := row.ClosingAt.Add(mqtt5RouteDrainWait); now.Before(until) {
+				return &RouteLeaseDrainingError{Route: route, Until: until}
+			}
+		}
 		// Counted again on a settled closure too: a pod of the previous release may have put a
 		// row back on the route since, and readiness then refuses it, so a repeated settle must
 		// not report it settled.
@@ -525,8 +565,7 @@ func excludedDeviceRoutes(tx *gorm.DB, b routeBinding) (map[string]bool, error) 
 		return nil, err
 	}
 	for _, r := range rows {
-		digest, err := r.closureDigest()
-		if err != nil || !closableRoute(r.Route) || !r.boundTo(b) || string(digest) != string(r.EvidenceDigest) {
+		if !closableRoute(r.Route) || !r.boundTo(b) || r.verifyClosed() != nil {
 			continue
 		}
 		out[r.Route] = true
