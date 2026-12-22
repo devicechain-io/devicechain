@@ -181,3 +181,18 @@ func TestCredentialPinsYieldAfterDeviceAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceProfileDeleteYieldsOnItsDefinitions(t *testing.T) {
+	api, ctx := newRosterEmitTestApi(t), partialUpdateCtx()
+	profile, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: "gone"})
+	require.NoError(t, err)
+	command, err := api.CreateCommandDefinition(ctx, &CommandDefinitionCreateRequest{Token: "cmd", DeviceProfileToken: "gone", CommandKey: "drive"})
+	require.NoError(t, err)
+	seen := refuseUnitLock(t, api, "command_definitions")
+	deleted, err := api.DeleteDeviceProfile(ctx, "gone")
+	require.ErrorIs(t, err, errProfileRowsBusy)
+	require.False(t, deleted)
+	require.Len(t, *seen, withdrawalAttempts)
+	require.NoError(t, api.RDB.DB(ctx).First(&DeviceProfile{}, profile.ID).Error)
+	require.NoError(t, api.RDB.DB(ctx).First(&CommandDefinition{}, command.ID).Error)
+}

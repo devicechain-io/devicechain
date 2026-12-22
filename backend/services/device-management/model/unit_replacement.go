@@ -325,22 +325,28 @@ func unitTransaction(db *gorm.DB, run func(*gorm.DB) error, opts ...*sql.TxOptio
 // each implicit wait after admission, preserving stricter caller limits.
 // An error must roll back the transaction, including the local setting.
 func boundedUnitWrite(tx *gorm.DB, write func() error) error {
-	if tx.Dialector.Name() != "postgres" {
-		return write()
-	}
-	var previous string
-	if err := tx.Raw("SELECT current_setting('lock_timeout')").Scan(&previous).Error; err != nil {
+	previous, err := boundUnitWaits(tx)
+	if err != nil {
 		return err
 	}
-	if err := tx.Exec(`SELECT set_config('lock_timeout', '100ms', true)
- WHERE current_setting('lock_timeout')::interval = interval '0'
-    OR current_setting('lock_timeout')::interval > interval '100ms'`).Error; err != nil {
-		return err
-	}
-	if err := write(); err != nil {
+	if err := write(); err != nil || previous == "" {
 		return err
 	}
 	return fleetSetLockTimeout(tx, previous)
+}
+
+// boundUnitWaits applies that bound to the rest of the transaction and returns the setting it
+// replaced (empty where the database has none).
+func boundUnitWaits(tx *gorm.DB) (previous string, err error) {
+	if tx.Dialector.Name() != "postgres" {
+		return "", nil
+	}
+	if err := tx.Raw("SELECT current_setting('lock_timeout')").Scan(&previous).Error; err != nil {
+		return "", err
+	}
+	return previous, tx.Exec(`SELECT set_config('lock_timeout', '100ms', true)
+ WHERE current_setting('lock_timeout')::interval = interval '0'
+    OR current_setting('lock_timeout')::interval > interval '100ms'`).Error
 }
 
 // Lock hierarchy (containment) or profiles (by ID) first, then devices

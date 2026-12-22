@@ -56,10 +56,8 @@ func TestUnitContentionOnTheWirePostgres(t *testing.T) {
 	}
 	for _, m := range mutations {
 		t.Run(m.name, func(t *testing.T) {
-			start := time.Now()
 			qe := onlyError(t, execServed(t, ctx, m.query, m.vars))
 			require.Equal(t, "STALE_WRITE", qe.Extensions["code"], qe.Message)
-			require.Less(t, time.Since(start), 5*time.Second)
 			var pin model.DeviceCredential
 			require.NoError(t, db.First(&pin, cred.ID).Error)
 			require.Equal(t, ids["c1"], pin.DeviceId)

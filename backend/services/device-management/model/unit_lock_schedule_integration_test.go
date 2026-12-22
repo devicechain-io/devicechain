@@ -269,6 +269,8 @@ func TestGatewayRetryKeepsItsDevicePostgres(t *testing.T) {
 	// The refusal aborted the attempt's transaction, so PostgreSQL has already released its first
 	// device. The attempt is parked here until the child is another device under the same token.
 	require.NoError(t, other.Exec(`DELETE FROM "device-management".devices WHERE id = ?`, a).Error)
+	// The deletion quarantines the token. End the quarantine, as its expiry does, so it can be reused.
+	require.NoError(t, other.Exec(`DELETE FROM "device-management".device_token_tombstones WHERE tenant_id = ? AND token = 'a'`, f.tenant).Error)
 	require.NoError(t, other.Exec(`INSERT INTO "device-management".devices (created_at, updated_at, tenant_id, token, device_type_id)
  VALUES (now(), now(), ?, 'a', ?)`, f.tenant, first.DeviceTypeId).Error)
 	require.NoError(t, other.Commit().Error)

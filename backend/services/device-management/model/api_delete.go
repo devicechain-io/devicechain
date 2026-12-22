@@ -106,10 +106,16 @@ func hardDeleteKeyedByToken[T any](ctx context.Context, api *Api, token string) 
 	return deleted, nil
 }
 
-// deleteProfileChildrenByKey preserves one attributable journal row per child.
+// errProfileRowsBusy refuses a device-profile delete whose dependent rows stayed held. Nothing
+// was deleted; the delete can be retried.
+var errProfileRowsBusy = rdb.NewStaleWriteError("device profile")
+
+// deleteProfileChildrenByKey preserves one attributable journal row per child. The caller holds
+// the profile, and a tenant purge takes the definitions before it, so a held child is never
+// waited for.
 func deleteProfileChildrenByKey[T any](tx *gorm.DB, profileID uint) error {
 	var rows []T
-	if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_profile_id = ?", profileID).Find(&rows).Error; err != nil {
+	if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("device_profile_id = ?", profileID).Order("id").Find(&rows).Error; err != nil {
 		return err
 	}
 	for i := range rows {
@@ -437,12 +443,17 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 	var evictions []membershipEviction
 	var changed bool
 	db := api.RDB.DB(ctx)
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err = unitTransaction(db, func(tx *gorm.DB) error {
 		locked, err := lockProfile(tx, dp.ID)
 		if err != nil {
 			return err
 		}
 		dp = locked
+		// The deletes below have no NOWAIT form, and a purge can hold any of their rows while it
+		// waits for this profile. The bound lasts to the end of the transaction.
+		if _, err := boundUnitWaits(tx); err != nil {
+			return err
+		}
 		if !api.skipReviewGuardForOldPodTest {
 			if err = applyMaturedPolicyChange(tx, dp.ID, reviewNow()); err != nil {
 				return err
@@ -503,6 +514,9 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 		}
 		return tx.Unscoped().Delete(dp).Error
 	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+	if errors.Is(err, errDevicesBusy) {
+		return false, errProfileRowsBusy
+	}
 	if err != nil {
 		return false, mapAutomationReviewGuard(err)
 	}
