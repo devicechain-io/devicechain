@@ -1,0 +1,167 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package controljournal
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/devicechain-io/dc-microservice/core"
+)
+
+// PublisherHello adds when this process started, by its own clock. The kubelet
+// on the same node stamps a container's end with that clock too, so no skew
+// between machines enters the comparison (see PublisherIdentity.Ended). Owner
+// enrolment keeps OwnerHello as it is: an earlier release refuses new fields.
+type PublisherHello struct {
+	OwnerHello
+	ProcessStartedAt time.Time
+}
+
+// PublisherChallenge is scoped to startup. UM returns this same challenge
+// over the owner TLS channel only after possession and a second live review.
+// It grants no authority and needs no activation key.
+type PublisherChallenge struct {
+	Nonce             string
+	Boot              OwnerBoot
+	NodeName, NodeUID string
+	ProcessStartedAt  time.Time // the publisher's own claim, signed with the rest
+}
+
+func (c PublisherChallenge) Verify(pub ed25519.PublicKey, proof []byte) bool {
+	return c.Boot.KeyID == ActivationKeyID(pub) && verifyPublisher(PurposePublisherStart, c, pub, proof)
+}
+
+func verifyPublisher[T any](purpose ActivationPurpose, expected T, pub ed25519.PublicKey, proof []byte) bool {
+	payload, err := VerifyActivationEvidence(purpose, proof, func(string) (ed25519.PublicKey, error) { return pub, nil })
+	if err != nil {
+		return false
+	}
+	want, err := ownerBytes(expected)
+	return err == nil && bytes.Equal(want, payload)
+}
+
+// PinPublisher runs before registration. Only the chart's proof-capable
+// deployment projects the owner identity. Never fall back after a refusal.
+func (p *OwnerProcess) PinPublisher(ctx context.Context, ms *core.Microservice, pod, uid, node string) (PublisherIdentity, error) {
+	var pin PublisherIdentity
+	if p.task == nil { // enrolment is off, as in Start and Stop
+		return pin, nil
+	}
+	cfg := ms.InstanceConfiguration.Infrastructure.Nats
+	if p.hello.Area != CommandDelivery || ms.FunctionalArea != CommandDelivery || ms.BrokerBootID != p.KeyID() || pod != p.hello.PodName || uid != p.hello.PodUID || node == "" || cfg.Port != 4222 {
+		return pin, ErrOwnerProof
+	}
+	err := retryPublisher(ctx, func(ctx context.Context) error {
+		return ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) error {
+			var err error
+			pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, ms.StartTime)
+			return err
+		})
+	})
+	return pin, err
+}
+
+// The chart's startup probe allows 150 seconds. A reviewer source may send ten
+// requests in ten seconds, and one attempt sends two.
+const (
+	publisherRetry  = 3 * time.Second
+	publisherBudget = 45 * time.Second
+)
+
+// retryPublisher repeats a refused exchange within one startup. The kubelet
+// reports a new container a moment after it runs, and user-management may still
+// be starting or be the previous release. Exiting instead would meet the same
+// race after a growing restart delay. The last refusal is returned: running out
+// of time never admits an unbound process.
+func retryPublisher(ctx context.Context, attempt func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, publisherBudget)
+	defer cancel()
+	for {
+		err := attempt(ctx)
+		if err == nil || errors.Is(err, errProjection) {
+			return err
+		}
+		log.Warn().Err(err).Msg("Waiting for user-management to verify this container")
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(publisherRetry):
+		}
+	}
+}
+
+func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host string, started time.Time) (PublisherIdentity, error) {
+	var none PublisherIdentity
+	started = started.UTC().Truncate(time.Microsecond) // the precision of the database
+	hello, err := ownerBytes(PublisherHello{p.hello, started})
+	if err != nil {
+		return none, err
+	}
+	var c PublisherChallenge
+	if err := postOwner(ctx, client, base+"/publisher/challenge", token, hello, &c); err != nil {
+		return none, err
+	}
+	b := c.Boot
+	// A stale Running status from a previous container can survive a fast
+	// restart under the same pod UID. Compare to the local process start,
+	// not the time the process eventually reaches registration.
+	if b.StartedAt.Sub(started).Abs() > OwnerClockSkew || c.Nonce == "" || c.NodeUID == "" || c.NodeName != node || started.IsZero() || !c.ProcessStartedAt.Equal(started) || !b.valid() || b.Area != CommandDelivery || b.Instance != p.instance ||
+		b.PodUID != p.hello.PodUID || b.PodName != p.hello.PodName || b.KeyID != p.KeyID() || !p.sameContainer(b) ||
+		(host != "dc-nats" && host != "dc-nats."+b.Namespace && host != "dc-nats."+b.Namespace+".svc" && host != "dc-nats."+b.Namespace+".svc.cluster.local") {
+		return none, ErrOwnerProof
+	}
+	raw, err := ownerBytes(c)
+	if err != nil {
+		return none, err
+	}
+	proof, err := SignActivationEvidence(PurposePublisherStart, p.key, raw)
+	if err != nil {
+		return none, err
+	}
+	answer, err := ownerBytes(OwnerAnswer{Nonce: c.Nonce, Proof: proof})
+	if err != nil {
+		return none, err
+	}
+	var result PublisherChallenge
+	if err := postOwner(ctx, client, base+"/publisher/bind", token, answer, &result); err != nil {
+		return none, err
+	}
+	if result != c {
+		return none, ErrOwnerProof
+	}
+	p.mu.Lock()
+	p.boot = b // renewal cannot move this key to another container
+	p.mu.Unlock()
+	return PublisherIdentity{NodeUID: c.NodeUID, ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: c.ProcessStartedAt}, nil
+}
+
+// PublisherRestart binds a fresh challenge to the old look and the current,
+// independently attested container. The owner transport remains dark.
+type PublisherRestart struct {
+	Look  ShadowLook
+	Nonce string
+	Live  OwnerBoot
+}
+
+func (p *OwnerProcess) AnswerRestart(q PublisherRestart) ([]byte, error) {
+	boot, _, _, err := p.endorsed(time.Now())
+	if err != nil || boot.Area != CommandDelivery || q.Live != boot || q.Nonce == "" || q.Look.PodUID != boot.PodUID || q.Look.BootID == boot.KeyID {
+		return nil, ErrOwnerProof
+	}
+	raw, err := ownerBytes(q)
+	if err != nil {
+		return nil, err
+	}
+	return SignActivationEvidence(PurposePublisherRestart, p.key, raw)
+}
+func (q PublisherRestart) Verify(pub ed25519.PublicKey, proof []byte) bool {
+	return q.Live.KeyID == ActivationKeyID(pub) && verifyPublisher(PurposePublisherRestart, q, pub, proof)
+}
