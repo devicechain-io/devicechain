@@ -120,7 +120,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"unlisted claims fixture test", "claims-unlisted", "> model TestUnlistedFixture"},
 		{"skipped claims owner subtest", "claims-subtest", "--- SKIP: TestShadowObservationBlockers/planted"},
 		{"skipped claims signer subtest", "claims-signer-subtest", "--- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted"},
-		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
+		{"missing named witness", "storage", "missing protocol-2 storage PostgreSQL pass for TestFleetExecutionV2PostgresOldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
 		{"missing OTA race pass", "ota-count", "2 top-level TestFleetPGOTA* test(s) passed"},
 	} {
@@ -352,7 +352,7 @@ meet_worker() {
 }
 
 witness_test() {
-  local n suffix count=15
+  local n omit="" count=15
   case "$*" in
     *'^TestFleetPGBulkChange'*)
       meet_worker witnesses replay >&2 || return
@@ -369,13 +369,8 @@ witness_test() {
       done
       ;;
     *'ClaimsV20CD'*)
-      for suffix in ConsumeStartBudgetPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
-          RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
-          WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterInstallOverlaps \
-          WriterInstallUnderTraffic WriterHistoricalReplay ReadinessNamesTheGuard; do
-        if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
-      done
+      if [[ "$WORKER_PLANT" == writer ]]; then omit=TestClaimsV20CDWriterRaceAndReplay; fi
+      witness_passes claims-command-delivery "$omit"
       # The owner fixture tests exist only under the claimsfixture tag.
       if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
         case "$WORKER_PLANT" in
@@ -387,61 +382,47 @@ witness_test() {
       fi
       ;;
     *'ClaimsV20DM'*)
-      for suffix in V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres \
-          V20DMRouteExclusionPostgres V20DMRouteClosureWaitsForWriterPostgres V20DMRouteClosureWaitsForDeliveryPostgres \
-          V20DMRouteWriterReadsAfterTheLockPostgres V20DMRouteFenceDormantPostgres \
-          V20DMRouteCancelledDeliveryHoldsTheRoutePostgres V20DMRouteDeletedTypeStaysDeletedPostgres \
-          V20DMProfileNeverOutlivesItsTypePostgres V20DMRouteSettleAgreesWithReadinessPostgres \
-          V20DMDefinitionNeverOutlivesItsProfilePostgres V20DMDeletedParentStaysDeletedPostgres \
-          V20DMTypeNeverOutlivesItsProfilePostgres V20DMProfileDeleteWaitIsBoundedPostgres \
-          V20DMReviewNeverOutlivesItsProfilePostgres V20DMOrphanRepairPostgres V20DMTypeRepointsDoNotDeadlockPostgres \
-          V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres \
-          V20DMRetypeFromADeletedSourceIsStalePostgres V20DMParentWritersDoNotDeadlockWithPurgePostgres \
-          V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres V20DMLateRestoredProfileVictimIsStalePostgres \
-          V20DMRouteMQTT5Postgres V20DMRouteMQTT5DormantPostgres \
-          V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMWriterSnapshotBeforeInstall \
-          V20DMWriterInstallOverlaps V20DMWriterInstallUnderTraffic V20DMWriterHistoricalReplay; do
-        if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
-        echo "--- PASS: TestClaims$suffix (0.01s)"
-      done
-      echo "--- PASS: TestAttributeJournalHoldBracketsFleetPostingOnPostgres (0.01s)"
+      if [[ "$WORKER_PLANT" == claims-dm ]]; then omit=TestClaimsV20DMRequiresReadCommitted; fi
+      witness_passes claims-device-management "$omit"
       if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
         if [[ "$WORKER_PLANT" == claims-dm-fixture ]]; then fixture_passes TestApplyControlOperation; else fixture_passes none; fi
       fi
       ;;
     *'^TestClaimsV20ActivationSigner'*)
-      for suffix in FirstKey Registry Journal OldPod; do
-        if [[ "$WORKER_PLANT" == claims-signer && "$suffix" == OldPod ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20ActivationSigner${suffix}Postgres (0.01s)"
-        if [[ "$WORKER_PLANT" == claims-signer-subtest && "$suffix" == OldPod ]]; then
-          echo "    --- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted (0.00s)"
-        fi
-      done
+      if [[ "$WORKER_PLANT" == claims-signer ]]; then omit=TestClaimsV20ActivationSignerOldPodPostgres; fi
+      witness_passes claims-signer "$omit"
+      if [[ "$WORKER_PLANT" == claims-signer-subtest ]]; then
+        echo "    --- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted (0.00s)"
+      fi
       ;;
     *'^TestClaimsV20'*)
-      for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-          PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
-          OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery DeliveryHoldRecovery DeliveryDeadlineOnASlowPod; do
-        if [[ "$WORKER_PLANT" == claims && "$suffix" == UMCrashReplayAndTenantErasure ]]; then continue; fi
-        if [[ "$WORKER_PLANT" == claims-policy && "$suffix" == LegacyPolicyIsolation ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20$suffix (0.01s)"
-      done
+      case "$WORKER_PLANT" in
+        claims) omit=TestClaimsV20UMCrashReplayAndTenantErasure ;;
+        claims-policy) omit=TestClaimsV20LegacyPolicyIsolation ;;
+      esac
+      witness_passes claims-journal "$omit"
       ;;
     *'^TestEffectPermitPostgres'*)
-      for suffix in Contention Recovery EffectIdentityRace IdentityStorageAndPurge ConcurrentConsumeSucceedsOnce HandoffClaimWaitsForRelease HandoffFence ReplayAfterDeviceChange; do
-        echo "--- PASS: TestEffectPermitPostgres$suffix (0.01s)"
-      done
+      witness_passes effect-permit "" || return
       if [[ "$WORKER_PLANT" == permit ]]; then return 97; fi
       ;;
     *'^TestFleetExecutionV2Postgres'*)
-      for suffix in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead PartitionedDueGenericPlan StripedAccounting StripedPromotion StripedMigrationTakesNoLineLock PurgeLocksLinesInOrder PurgeRetriesForPlanners PurgePlannerRace OldPurgePlannerRace; do
-        if [[ "$WORKER_PLANT" == storage && "$suffix" == OldPurgePlannerRace ]]; then continue; fi
-        echo "--- PASS: TestFleetExecutionV2Postgres$suffix (0.01s)"
-      done
+      if [[ "$WORKER_PLANT" == storage ]]; then omit=TestFleetExecutionV2PostgresOldPurgePlannerRace; fi
+      witness_passes protocol-storage "$omit"
       ;;
     *) return 99 ;;
   esac
+}
+
+# The positive fixture follows the manifest. Each omitted pass is planted by an
+# independent hard-coded name so removing that name from the manifest fails the control.
+witness_passes() {
+  local names name
+  names="$(read_witnesses "$1")" || return
+  while IFS= read -r name; do
+    if [[ "$name" != "$2" ]]; then printf -- '--- PASS: %s (0.01s)
+' "$name"; fi
+  done <<<"$names"
 }
 
 python3() {
