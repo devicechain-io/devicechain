@@ -17,12 +17,12 @@
 # stamped with the time recorded inside the package: one package always gives one digest.
 # Nothing the real registry or an error message says is trusted for it.
 #
-# WHY THE PUSH CAN NEED FINISHING. helm push stores the manifest, reads it back and tags it. ghcr
-# can answer that read with a 404 for a manifest it HAS stored, and helm stops with
+# Helm stores the manifest by digest and reads it back to tag it. A temporary ghcr read-back
+# 404 can leave the push unfinished. The destination push can report either of these:
 #   Error: failed to perform "Tag" on destination: sha256:...: not found
-# leaving the chart in the registry with no tag. That one complete error, naming the expected
-# digest, is the only one this recovers from: it waits for the digest to resolve and tags it.
-# Any other failure is final.
+#   Error response from registry: sha256:...: not found  (ORAS CLI in the dry-run Helm wrapper)
+# Recovery requires a single complete line naming the expected digest. It waits for the manifest
+# to become readable, tags it by digest and checks the tag before the deadline.
 #
 # The tag is read and then written, which is not atomic. Two pushes of one version cannot overlap:
 # release.yml runs once per tag (its concurrency group), and the dry run's tags are unique per run.
@@ -94,7 +94,12 @@ config="$(bounded helm env HELM_REGISTRY_CONFIG)" || die "cannot find helm's reg
 
 # is_only <line> <file>: the output is this one complete error and nothing else. A line that merely
 # contains it, or one beside another error, is a different failure.
-is_only() { [ "$(tr -d '\r' <"$2" | grep -v '^[[:space:]]*$')" = "$1" ]; }
+is_only() {
+  local output=""
+  # Read through EOF, keeping line endings. A NUL terminator means the output is not this line.
+  IFS= read -r -d '' output <"$2" && return 1
+  [[ "$output" == "$1" || "$output" == "$1"$'\n' || "$output" == "$1"$'\r\n' ]]
+}
 
 # Sets $now to the digest the tag names, or to nothing when there is no such tag, and refuses a tag
 # that names anything but the expected digest.
@@ -102,7 +107,7 @@ read_tag() {
   local rc=0
   now="$(bounded oras resolve --registry-config "$config" "$@" "$repo:$version" 2>"$work/read")" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    is_only "Error response from registry: failed to resolve digest: $repo:$version: not found" "$work/read" ||
+    { [ -z "$now" ] && is_only "Error response from registry: failed to resolve digest: $repo:$version: not found" "$work/read"; } ||
       { cat "$work/read" >&2; die "cannot read what $repo:$version names"; }
     now=""
   elif [ "$now" != "$expected" ]; then
@@ -122,16 +127,19 @@ bounded helm push "$tgz" "oci://${repo%/*}" "$@" >"$work/push" 2>&1 || rc=$?
 cat "$work/push"
 if [ "$rc" -eq 0 ]; then
   [ "$(digest_in "$work/push")" = "$expected" ] || die "helm pushed something other than $expected"
-elif is_only "Error: failed to perform \"Tag\" on destination: $expected: not found" "$work/push"; then
-  echo "the manifest is stored without its tag; waiting for $expected to resolve"
+elif is_only "Error: failed to perform \"Tag\" on destination: $expected: not found" "$work/push" ||
+     is_only "Error response from registry: $expected: not found" "$work/push"; then
+  echo "waiting for $repo@$expected to resolve before tagging"
 else
   exit "$rc"
 fi
 
 # Done when the tag reads back as the expected digest.
 while :; do
+  [ "$SECONDS" -lt "$deadline" ] || die "out of time waiting for $repo:$version to resolve to $expected"
   read_tag "$@"
   [ -z "$now" ] || break
+  # ORAS fetches the source manifest by digest before writing the tag.
   if ! bounded oras tag --registry-config "$config" "$@" "$repo@$expected" "$version" >"$work/tag" 2>&1; then
     is_only "Error response from registry: $repo@$expected: not found" "$work/tag" ||
       { cat "$work/tag" >&2; die "cannot tag $repo@$expected"; }
