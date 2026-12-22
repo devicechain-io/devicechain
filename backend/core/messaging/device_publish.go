@@ -1,17 +1,27 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package messaging connects DeviceChain services to the broker.
+//
+// Pattern: track the socket that may have sent a device publish
+// Use: WriteTracked
+// Replaces: taking a publish barrier before the device turn and connection wait
+// Example: backend/services/device-management/processor/desired_publisher.go messaging.WriteTracked returns the first possible sending socket
+// Not for: pushes whose outcome nothing settles, or reserved command handoffs
+// Tags: NATS, desired configuration, SHADOW, settlement
 package messaging
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sync/semaphore"
 )
 
 // ErrDevicePublishUnavailable marks a device publish refused before transmission.
@@ -23,6 +33,8 @@ type deviceLink struct {
 	ready      chan struct{}
 	stop       chan struct{}
 	dialFailed atomic.Bool
+	desiredMu  sync.Mutex
+	desired    map[string]*desiredTurn
 	nc         *nats.Conn
 	js         nats.JetStreamContext
 	requested  atomic.Bool
@@ -58,7 +70,7 @@ func (nmgr *NatsManager) devicePublisher() (*deviceLink, error) {
 	if err != nil {
 		return nil, err
 	}
-	link := &deviceLink{ready: make(chan struct{}), stop: make(chan struct{})}
+	link := &deviceLink{ready: make(chan struct{}), stop: make(chan struct{}), desired: make(map[string]*desiredTurn)}
 	nmgr.device = link
 	area := nmgr.area()
 	opts = append(opts, BrokerLivenessOptions(area+"-device", nil)...)
@@ -135,4 +147,64 @@ func (nmgr *NatsManager) closeDevicePublisher(ctx context.Context) {
 	} else {
 		closeConn(link.nc, &link.requested)
 	}
+}
+
+// A subject includes the tenant and device. Count waiters as well as the
+// holder so a timeout cannot split a queue or leave idle devices in memory.
+type desiredTurn struct {
+	sem   *semaphore.Weighted
+	users int
+}
+
+func (l *deviceLink) takeDesiredTurn(ctx context.Context, subject string) (func(), error) {
+	until := time.Now().Add(publishWait)
+	l.desiredMu.Lock()
+	turn := l.desired[subject]
+	if turn == nil {
+		turn = &desiredTurn{sem: semaphore.NewWeighted(1)}
+		l.desired[subject] = turn
+	}
+	turn.users++
+	l.desiredMu.Unlock()
+	leave := func() {
+		l.desiredMu.Lock()
+		defer l.desiredMu.Unlock()
+		turn.users--
+		if turn.users == 0 {
+			delete(l.desired, subject)
+		}
+	}
+	// Uncontended post-commit writes retain publishContext's cancellation
+	// rule. Only an actual queue wait is interruptible by the caller.
+	if !turn.sem.TryAcquire(1) {
+		wait, cancel := context.WithDeadline(ctx, until)
+		defer cancel()
+		if err := turn.sem.Acquire(wait, 1); err != nil {
+			leave()
+			// Ordering is best effort. If only our queue budget expired,
+			// send normally without owning (or releasing) anyone's turn.
+			return nil, ctx.Err()
+		}
+	}
+	return func() {
+		turn.sem.Release(1)
+		leave()
+	}, nil
+}
+
+// DeviceConnForTesting returns the actual publisher socket once dialled.
+func DeviceConnForTesting(t interface{ Helper() }, writer MessageWriter) *nats.Conn {
+	t.Helper()
+	return DevicePublishBarrier(writer).conn
+}
+
+// WriteTracked returns the first socket that may have carried this message.
+// Only the real writer can prove that it never reached the request boundary.
+func WriteTracked(ctx context.Context, writer MessageWriter, token string, msg Message) (barrier PublishBarrier, notSent bool, err error) {
+	w, ok := writer.(*natsWriter)
+	if !ok || w.device == nil {
+		return PublishBarrier{}, false, writer.WriteToDevice(ctx, token, msg)
+	}
+	err = w.writeToDevice(ctx, token, &barrier, msg)
+	return barrier, barrier.conn == nil, err
 }

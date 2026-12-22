@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -35,39 +36,40 @@ func desiredPublishFixture(t *testing.T) (*Api, context.Context) {
 	return api, ctx
 }
 
-// Use the actual writer and reconnect buffer. The test publisher below
+// Use the actual writer and delay its bytes in transit. The test publisher below
 // supplies the transport outcome at the model boundary.
-func desiredBroker(t *testing.T) (*messaging.NatsManager, messaging.MessageWriter, *natsserver.Server, func()) {
+func desiredBroker(t *testing.T) (messaging.MessageWriter, *dctest.TCPProxy) {
 	t.Helper()
-	store := dctest.JetStreamStoreDir(t)
-	start := func(port int) *natsserver.Server {
-		srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: port, JetStream: true, StoreDir: store})
-		require.NoError(t, err)
-		go srv.Start()
-		t.Cleanup(srv.Shutdown)
-		require.True(t, srv.ReadyForConnections(10*time.Second))
-		return srv
-	}
-	srv := start(-1)
-	port := srv.Addr().(*net.TCPAddr).Port
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: dctest.JetStreamStoreDir(t)})
+	require.NoError(t, err)
+	go srv.Start()
+	t.Cleanup(srv.Shutdown)
+	require.True(t, srv.ReadyForConnections(10*time.Second))
+	proxy := dctest.StartTCPProxy(t, srv.Addr().String())
+	_, raw, err := net.SplitHostPort(proxy.Addr())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(raw)
+	require.NoError(t, err)
 	ms := &core.Microservice{InstanceId: "desired", FunctionalArea: "device-management", Readiness: core.NewReadinessGate()}
 	ms.InstanceConfiguration.Infrastructure.Nats.Hostname = "127.0.0.1"
-	ms.InstanceConfiguration.Infrastructure.Nats.Port = uint32(port)
+	ms.InstanceConfiguration.Infrastructure.Nats.Port = uint32(srv.Addr().(*net.TCPAddr).Port)
 	manager := messaging.NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(*messaging.NatsManager) error { return nil })
 	require.NoError(t, manager.Initialize(t.Context()))
+	ms.InstanceConfiguration.Infrastructure.Nats.Port = uint32(port)
 	require.NoError(t, manager.Start(t.Context()))
 	t.Cleanup(func() { _ = manager.Stop(context.Background()) })
 	writer, err := manager.NewWriter(streams.DeviceDesired)
 	require.NoError(t, err)
-	return manager, writer, srv, func() { start(port) }
+	require.Eventually(t, func() bool { return messaging.DeviceConnForTesting(t, writer) != nil }, 5*time.Second, time.Millisecond)
+	return writer, proxy
 }
 
-func TestDesiredCancellationAndReconnectBufferPreventSettlement(t *testing.T) {
+func TestDesiredCancellationAndDelayedRequestPreventSettlement(t *testing.T) {
 	api, ctx := desiredPublishFixture(t)
-	manager, writer, srv, restart := desiredBroker(t)
-	conn := manager.Conn()
-	srv.Shutdown()
-	srv.WaitForShutdown()
+	writer, proxy := desiredBroker(t)
+	conn := messaging.DeviceConnForTesting(t, writer)
+	proxy.Drop()
+	proxy.Sever()
 	require.Eventually(t, conn.IsReconnecting, 5*time.Second, time.Millisecond)
 
 	caller, cancel := context.WithCancel(ctx)
@@ -76,28 +78,40 @@ func TestDesiredCancellationAndReconnectBufferPreventSettlement(t *testing.T) {
 		cancel()
 		require.NoError(t, publish.Err(), "the writer can still enqueue after cancellation")
 		require.ErrorIs(t, api.checkDesiredSettlement("acme"), errControlDeferred, "in flight")
-		write, stop := context.WithTimeout(publish, 250*time.Millisecond)
+		// Recover while the call still owns its turn. A lost answer on
+		// the returning socket must leave that socket in the veto.
+		write, stop := context.WithTimeout(publish, 5*time.Second)
 		defer stop()
-		barrier := messaging.DevicePublishBarrier(writer)
-		require.ErrorIs(t, writer.WriteToDevice(write, "dev", messaging.Message{Value: []byte("revision")}), context.DeadlineExceeded)
+		proxy.Release()
+		proxy.Sever()
+		require.NoError(t, conn.ForceReconnect())
+		require.Eventually(t, conn.IsConnected, 10*time.Second, time.Millisecond)
+		proxy.Hold(time.Second)
+		attempt, end := context.WithTimeout(write, 250*time.Millisecond)
+		defer end()
+		barrier, refused, err := messaging.WriteTracked(attempt, writer, "dev", messaging.Message{Value: []byte("revision")})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.False(t, refused)
+		require.True(t, barrier == messaging.DevicePublishBarrier(writer))
 		return DesiredPublishResult{Outcome: DesiredPublishUnknown, Barrier: barrier}
 	})
 	require.NoError(t, api.sendDesiredConfiguration(caller, "dev", &DeviceConfigurationRevision{Revision: 1}))
-	buffered, err := conn.Buffered()
-	require.NoError(t, err)
-	require.Positive(t, buffered)
-	api.desiredPublishes.probe(ctx, "acme")
+	require.Positive(t, proxy.Pending(), "the actual request is still buffered in transit")
+	require.Negative(t, conn.Opts.ReconnectBufSize)
+	early, end := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer end()
+	api.desiredPublishes.probe(early, "acme")
 	require.ErrorIs(t, api.checkDesiredSettlement("acme"), errControlDeferred,
-		"the transaction ended but the reconnect buffer can still send")
+		"the transaction ended but the delayed request can still arrive")
 	require.NoError(t, api.checkDesiredSettlement("peer"))
 
-	restart()
+	proxy.Release()
 	require.Eventually(t, conn.IsConnected, 15*time.Second, time.Millisecond)
 	require.ErrorIs(t, api.checkDesiredSettlement("acme"), errControlDeferred, "reconnect alone proves nothing")
 	probe, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	api.desiredPublishes.probe(probe, "acme")
-	require.NoError(t, api.checkDesiredSettlement("acme"), "PONG on the socket that took the buffer")
+	require.NoError(t, api.checkDesiredSettlement("acme"), "PONG on the socket that sent the delayed request")
 	js, err := conn.JetStream()
 	require.NoError(t, err)
 	msg, err := js.GetLastMsg(messaging.StreamName("desired", streams.DeviceDesired),
@@ -117,8 +131,8 @@ func TestDesiredReplacedSocketNeverClearsEntry(t *testing.T) {
 		delete(processBoot.tenants, tenant)
 	})
 	ctx = core.WithTenant(ctx, tenant)
-	manager, writer, _, _ := desiredBroker(t)
-	conn := manager.Conn()
+	writer, _ := desiredBroker(t)
+	conn := messaging.DeviceConnForTesting(t, writer)
 	barrier := messaging.DevicePublishBarrier(writer)
 	caller, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -160,7 +174,7 @@ func (c *desiredProbeContext) Deadline() (time.Time, bool) {
 
 func TestDesiredProbePreservesConcurrentFailure(t *testing.T) {
 	api, ctx := desiredPublishFixture(t)
-	_, writer, _, _ := desiredBroker(t)
+	writer, _ := desiredBroker(t)
 	boot := api.desiredPublishes
 	fail := func() {
 		boot.enter("acme")
@@ -194,7 +208,9 @@ func TestDesiredPublishOutcomes(t *testing.T) {
 	send(DesiredPublishUnknown)
 	send(DesiredSentAndFlushed)
 	require.ErrorIs(t, api.checkDesiredSettlement("acme"), errControlDeferred, "later success proves nothing")
-	api.desiredPublishes.probe(ctx, "acme")
+	early, end := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer end()
+	api.desiredPublishes.probe(early, "acme")
 	require.ErrorIs(t, api.checkDesiredSettlement("acme"), errControlDeferred, "a missing barrier cannot clear")
 }
 
