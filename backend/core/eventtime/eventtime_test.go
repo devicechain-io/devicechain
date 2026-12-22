@@ -4,7 +4,9 @@
 package eventtime
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +110,35 @@ func TestCheckAgeRefusesOnlyBeforeTheFloor(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("error %q does not contain %q", err, want)
 				}
+			}
+		})
+	}
+}
+
+// The SDK suites read the same cases with an hour of margin before the server floor.
+func TestCheckAgeSharedBoundaries(t *testing.T) {
+	data, err := os.ReadFile("testdata/age-boundaries.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name          string
+		AgeSeconds    int64
+		ServerAccepts bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("no age boundary cases")
+	}
+	processed := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			occurred := processed.Add(-time.Duration(tc.AgeSeconds) * time.Second)
+			err := CheckAge(occurred, processed)
+			if (tc.ServerAccepts && err != nil) || (!tc.ServerAccepts && !errors.Is(err, ErrTooOld)) {
+				t.Fatalf("CheckAge for age %ds: got %v, want accepted=%t", tc.AgeSeconds, err, tc.ServerAccepts)
 			}
 		})
 	}

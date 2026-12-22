@@ -50,7 +50,7 @@ func (p outagePolicy) remaining(start time.Time) time.Duration {
 	return limit - max(now.Sub(start), wall)
 }
 
-// One watch per main or identity connection.
+// One watch per main, device or identity connection.
 // nats.go holds its connection lock through the handshake and pending flush.
 // An asynchronous disconnect callback can run late and ReconnectedCB always
 // runs too late. Stamp the socket close synchronously, close the client from

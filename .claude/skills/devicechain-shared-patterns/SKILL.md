@@ -34,6 +34,7 @@ How to choose:
 | Need | Use | Package |
 | --- | --- | --- |
 | add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` | `backend/core/rdb` |
+| bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
@@ -92,6 +93,14 @@ How to choose:
 - **Example:** backend/services/device-management/model/control_floor.go acknowledgeControlFloor
 - **Not for:** refusing writes to a purged tenant; the write path already checks its fence
 - **Tags:** tenant purge, fence, incarnation, lock, NOWAIT
+
+### bound connections and requests to a claims listener by source
+
+- **Use:** `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` (`backend/core/controljournal`)
+- **Replaces:** separate per-IP counters and pre-TLS connection wrappers on each listener
+- **Example:** backend/services/user-management/internal/claimreadiness/owner_server.go LimitOwnerConnections
+- **Not for:** tenant quotas or limits shared across replicas
+- **Tags:** claims, admission, listener, rate limit
 
 ### restore a prepared activation under the owner lock
 

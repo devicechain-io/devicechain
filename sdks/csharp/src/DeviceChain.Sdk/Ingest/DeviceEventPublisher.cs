@@ -29,7 +29,12 @@ public sealed class DeviceEventPublisher
     /// <summary>The device-credential type a token-authenticated device presents (matches the sim + event-sources).</summary>
     public const string AccessTokenCredential = "ACCESS_TOKEN";
 
+    // Match Python's preflight: keep an hour for clock skew and delivery before the
+    // receipt-time limit in backend/core/eventtime. The shared age fixtures pin both limits.
+    private static readonly TimeSpan MaxEventAge = TimeSpan.FromDays(366) - TimeSpan.FromHours(1);
+
     private readonly IDeviceEventCarrier _carrier;
+    private readonly Func<DateTimeOffset> _utcNow;
 
     /// <param name="transport">The HTTP transport (default <see cref="HttpClientTransport"/>; Unity WebGL injects its own).</param>
     /// <param name="ingressOrigin">
@@ -53,8 +58,14 @@ public sealed class DeviceEventPublisher
     /// </remarks>
     /// <param name="carrier">The carrier that moves the serialized event.</param>
     public DeviceEventPublisher(IDeviceEventCarrier carrier)
+        : this(carrier, static () => DateTimeOffset.UtcNow)
+    {
+    }
+
+    internal DeviceEventPublisher(IDeviceEventCarrier carrier, Func<DateTimeOffset> utcNow)
     {
         _carrier = carrier ?? throw new ArgumentNullException(nameof(carrier));
+        _utcNow = utcNow;
     }
 
     /// <summary>Convenience overload for the plain-.NET path: wraps a shared <see cref="HttpClient"/>.</summary>
@@ -73,6 +84,9 @@ public sealed class DeviceEventPublisher
     /// (self-describing decode downstream, ADR-016). Throws <see cref="GraphQlRequestException"/>
     /// (as the SDK's transport error) on a non-202 response.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="occurredTime"/> is more than 365 days and 23 hours before the SDK's UTC clock.
+    /// </exception>
     public Task EmitMeasurementsAsync(
         string deviceToken,
         string credentialId,
@@ -83,7 +97,7 @@ public sealed class DeviceEventPublisher
         if (string.IsNullOrEmpty(deviceToken)) throw new ArgumentException("device token required", nameof(deviceToken));
         if (string.IsNullOrEmpty(credentialId)) throw new ArgumentException("credential id required", nameof(credentialId));
 
-        string now = FormatRfc3339(occurredTime ?? DateTimeOffset.UtcNow);
+        string stamp = FormatOccurredTime(occurredTime);
         var values = new Dictionary<string, string>(metrics.Count);
         foreach (KeyValuePair<string, double> m in metrics)
         {
@@ -94,10 +108,10 @@ public sealed class DeviceEventPublisher
         {
             Device = deviceToken,
             EventType = "Measurement",
-            OccurredTime = now,
+            OccurredTime = stamp,
             Payload = new MeasurementPayload
             {
-                Entries = { new MeasurementEntry { Measurements = values, OccurredTime = now } },
+                Entries = { new MeasurementEntry { Measurements = values, OccurredTime = stamp } },
             },
         };
         if (_carrier.CarriesBodyCredential)
@@ -127,6 +141,10 @@ public sealed class DeviceEventPublisher
     /// <param name="fix">Where the device is.</param>
     /// <param name="occurredTime">When the fix was taken (defaults to now, UTC).</param>
     /// <param name="cancellationToken">Cancels the send.</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A coordinate is out of range or <paramref name="occurredTime"/> is more than 365 days
+    /// and 23 hours before the SDK's UTC clock.
+    /// </exception>
     public Task EmitLocationAsync(
         string deviceToken,
         string credentialId,
@@ -137,12 +155,12 @@ public sealed class DeviceEventPublisher
         if (string.IsNullOrEmpty(deviceToken)) throw new ArgumentException("device token required", nameof(deviceToken));
         if (string.IsNullOrEmpty(credentialId)) throw new ArgumentException("credential id required", nameof(credentialId));
 
-        string now = FormatRfc3339(occurredTime ?? DateTimeOffset.UtcNow);
+        string stamp = FormatOccurredTime(occurredTime);
         var evt = new LocationEvent
         {
             Device = deviceToken,
             EventType = "Location",
-            OccurredTime = now,
+            OccurredTime = stamp,
             Payload = new LocationPayload
             {
                 Entries =
@@ -157,7 +175,7 @@ public sealed class DeviceEventPublisher
                         Accuracy = Checked(fix.Accuracy, 0, MaxAbsMetres, false, "accuracy"),
                         Speed = Checked(fix.Speed, 0, MaxAbsMetres, false, "speed"),
                         Heading = Checked(fix.Heading, 0, MaxHeadingExclusive, true, "heading"),
-                        OccurredTime = now,
+                        OccurredTime = stamp,
                     },
                 },
             },
@@ -187,6 +205,19 @@ public sealed class DeviceEventPublisher
             deviceToken,
             JsonSerializer.SerializeToUtf8Bytes(evt, typeInfo),
             cancellationToken);
+
+    private string FormatOccurredTime(DateTimeOffset? occurredTime)
+    {
+        DateTimeOffset now = _utcNow();
+        DateTimeOffset when = occurredTime ?? now;
+        if (now - when > MaxEventAge)
+        {
+            throw new ArgumentOutOfRangeException(nameof(occurredTime), when,
+                "Event time exceeds the SDK's age limit of 365 days and 23 hours.");
+        }
+
+        return FormatRfc3339(when);
+    }
 
     // RFC3339 in UTC WITH fractional seconds ("O" is .NET's round-trip form: always Z,
     // always seven fractional digits, and Go's time.Parse accepts it).

@@ -498,12 +498,8 @@ jobs:
           for chart in devicechain devicechain-fleet; do
             helm package "deploy/helm/$chart" --version "$version" --app-version "$release"
           done
-          hack/push-chart.sh "$REG/charts/devicechain" "$version" "devicechain-$version.tgz" | tee push-chart.log
-          CHART_DIGEST="$(sed -n 's/^Digest: //p' push-chart.log | tail -n1)"
-
-          # The fleet chart goes through the state ghcr's read delay leaves behind: stored without its
-          # tag, and helm stopped. A stand-in for helm makes it, by storing the real manifest by digest
-          # and then failing as helm does; hack/push-chart.sh must finish the push with helm's login.
+          # Use the two unattested charts to exercise both wordings. The wrapper copies each
+          # real manifest by digest, then leaves hack/push-chart.sh to publish its version tag.
           mkdir -p delayed
           REAL_HELM="$(command -v helm)"
           export REAL_HELM
@@ -516,16 +512,53 @@ jobs:
           fi
           if [[ "$1" != push || "$3" == oci://127.0.0.1:* ]]; then exec "$REAL_HELM" "$@"; fi
           package="$(basename "$2" .tgz)"
-          from="127.0.0.1:$(cat "$port")/staging/devicechain-fleet"
-          digest="$(oras resolve --plain-http "$from:${package#devicechain-fleet-}")"
-          oras cp --from-plain-http "$from@$digest" "${3#oci://}/devicechain-fleet@$digest" >/dev/null
-          echo "Error: failed to perform \"Tag\" on destination: $digest: not found" >&2
+          from="127.0.0.1:$(cat "$port")/staging/$CONTROL_CHART"
+          digest="$(oras resolve --plain-http "$from:${package#"$CONTROL_CHART"-}")"
+          if [[ -z "${WRONG_DIGEST:-}" ]]; then
+            # ORAS can hit the same read-back 404 while printing copy status. Still plant the
+            # selected wording if the copy reached that point, and surface any other failure.
+            copy_error="$(oras cp --from-plain-http "$from@$digest" "${3#oci://}/$CONTROL_CHART@$digest" 2>&1 >/dev/null)" ||
+              { [[ "$copy_error" == "Error response from registry: $digest: not found" ]] ||
+                { printf '%s\n' "$copy_error" >&2; exit 1; }; }
+          else
+            [[ "$WRONG_DIGEST" != "$digest" ]]
+            digest="$WRONG_DIGEST"
+          fi
+          if [[ "$PUSH_WORDING" == helm ]]; then
+            echo "Error: failed to perform \"Tag\" on destination: $digest: not found" >&2
+          else
+            echo "Error response from registry: $digest: not found" >&2
+          fi
           exit 1
           EOF
           chmod +x delayed/helm
-          PATH="$PWD/delayed:$PATH" hack/push-chart.sh "$REG/charts/devicechain-fleet" "$version" "devicechain-fleet-$version.tgz" | tee push-chart.log
-          grep -Fq "the manifest is stored without its tag" push-chart.log
-          FLEET_DIGEST="$(sed -n 's/^Digest: //p' push-chart.log | tail -n1)"
+          simulate_push() {
+            PATH="$PWD/delayed:$PATH" DC_CHART_TAG_INTERVAL=1 CONTROL_CHART="$1" PUSH_WORDING="$2" WRONG_DIGEST="${3:-}" \
+              hack/push-chart.sh "$REG/charts/$1" "$version" "$1-$version.tgz"
+          }
+          recovered() {
+            local chart="$1" wording="$2" digest
+            simulate_push "$chart" "$wording" >push-chart.log 2>&1 || { cat push-chart.log >&2; return 1; }
+            cat push-chart.log >&2
+            digest="$(sed -n 's/^Digest: //p' push-chart.log | tail -n1)"
+            if [[ "$wording" == helm ]]; then
+              grep -Fxq "Error: failed to perform \"Tag\" on destination: $digest: not found" push-chart.log || return 1
+            else
+              grep -Fxq "Error response from registry: $digest: not found" push-chart.log || return 1
+            fi
+            grep -Fxq "waiting for $REG/charts/$chart@$digest to resolve before tagging" push-chart.log || return 1
+            printf '%s\n' "$digest"
+          }
+          CHART_DIGEST="$(recovered devicechain registry)"
+          rc=0
+          simulate_push devicechain-fleet registry "$CHART_DIGEST" >push-chart.log 2>&1 || rc=$?
+          cat push-chart.log
+          if [[ "$rc" != 1 ]] ||
+             ! grep -Fxq "Error response from registry: $CHART_DIGEST: not found" push-chart.log ||
+             grep -Eq '^(waiting for |Digest: )' push-chart.log; then
+            echo "::error::the fleet push must reject a not-found error naming the instance chart digest"; exit 1
+          fi
+          FLEET_DIGEST="$(recovered devicechain-fleet helm)"
 
           hack/sign-release-image.sh "$REG/charts/devicechain@$CHART_DIGEST" --no-sbom
           hack/sign-release-image.sh "$REG/charts/devicechain-fleet@$FLEET_DIGEST" --no-sbom
