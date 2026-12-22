@@ -710,7 +710,7 @@ func TestProviderBrokerClaimOwnership(t *testing.T) {
 	}
 }
 
-// Install and upgrade share this check. It names the setting to change and
+// The install path names the setting to change and
 // repeats nothing else the database reported.
 func TestProviderPreparedNamesUnsafeAdoptionLogging(t *testing.T) {
 	h := newInstallHarness(t)
@@ -730,4 +730,19 @@ func TestProviderPreparedNamesUnsafeAdoptionLogging(t *testing.T) {
 	err = r.prepared(t.Context(), false)
 	require.ErrorContains(t, err, "unsafe PostgreSQL setting log_parameter_max_length.")
 	require.NotContains(t, err.Error(), providerDryRunCanary)
+}
+
+func TestProviderAdoptionRefusalStates(t *testing.T) {
+	for _, state := range []string{"disabled", "partially enabled", "enabled, proof pending"} {
+		report := provider.DatabaseReport{State: state, Problems: []string{providerDryRunCanary}}
+		want := state
+		if state == "enabled, proof pending" {
+			report.Problems = append(report.Problems, provider.ProblemAdoptionKey)
+			want = "project adoption key mismatch"
+		}
+		err := adoptionRefusal(report, errCustody)
+		require.ErrorIs(t, err, errCustody)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), providerDryRunCanary)
+	}
 }

@@ -97,6 +97,8 @@ func newInstallFixture(t *testing.T) installFixture {
 			"DROP EXTENSION IF EXISTS timescaledb CASCADE",
 			"CREATE ROLE " + owner + " LOGIN PASSWORD '" + d.OwnerPassword + "'",
 			"CREATE ROLE " + runtime + " LOGIN PASSWORD '" + d.RuntimePassword + "'",
+			"ALTER ROLE " + owner + " SET log_parameter_max_length = 0",
+			"ALTER ROLE " + owner + " SET log_parameter_max_length_on_error = 0",
 			"ALTER ROLE " + runtime + " SET log_parameter_max_length = 0",
 			"ALTER ROLE " + runtime + " SET log_parameter_max_length_on_error = 0",
 			"ALTER DATABASE " + owner + " OWNER TO " + owner,
@@ -493,8 +495,18 @@ func TestFleetPGInstallActivation(t *testing.T) {
 		require.Equal(t, "adoption verified", r.State)
 		require.Empty(t, verify().Problems)
 	}
-	// Only the runtime login has unsafe settings. An owner-side check
-	// cannot protect the connection that actually sends the key.
+	// The owner binds the stored verifier before the runtime binds the key.
+	owner := rdb.QuoteIdentifier(f.Fleet.Database)
+	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
+		require.NoError(t, db.Exec("ALTER ROLE "+owner+" SET "+setting+" = 64").Error)
+		for _, report := range []DatabaseReport{verify(), activate()} {
+			require.Contains(t, report.Problems, ProblemParameterLogging)
+			require.Equal(t, setting, report.UnsafeLoggingSetting)
+		}
+		require.NoError(t, db.Exec("ALTER ROLE "+owner+" SET "+setting+" = 0").Error)
+		require.Empty(t, verify().Problems)
+	}
+	// The runtime transaction must independently protect the raw key.
 	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
 	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
 		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 64").Error)

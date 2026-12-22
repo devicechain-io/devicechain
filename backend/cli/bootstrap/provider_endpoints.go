@@ -22,10 +22,9 @@ import (
 )
 
 type providerEndpoint struct {
-	name   string
-	uid    types.UID
-	ip     string
-	issuer bool
+	name, ip, incarnation string
+	uid, slice            types.UID
+	issuer                bool
 }
 type providerInventory struct {
 	deployment, service types.UID
@@ -137,7 +136,7 @@ func (r *providerRollout) rollout(ctx context.Context, name string) (providerInv
 			return inventory, fail
 		}
 		inventory.template = fingerprint
-		ep := providerEndpoint{pod.Name, pod.UID, pod.Status.PodIP, name == identityService}
+		ep := providerEndpoint{name: pod.Name, uid: pod.UID, ip: pod.Status.PodIP, incarnation: obs.Incarnation, issuer: name == identityService}
 		if name == providerService {
 			if len(pod.Spec.InitContainers) != 1 || pod.Spec.InitContainers[0].Image != image("frontend", r.img.ui) || len(pod.Status.InitContainerStatuses) != 1 {
 				return inventory, refuse
@@ -182,6 +181,8 @@ func (r *providerRollout) endpointSlices(ctx context.Context, name string, inven
 			if !ok || ep.name != ref.Name || len(e.Addresses) != 1 || e.Addresses[0] != ep.ip {
 				return fail
 			}
+			ep.slice = s.UID
+			inventory.endpoints[ref.UID] = ep
 			seen[ref.UID] = true
 		}
 	}
@@ -223,11 +224,15 @@ func (r *providerRollout) probeEndpoint(ctx context.Context, ep providerEndpoint
 		return fail
 	}
 	defer stop()
+	return r.probePort(ctx, ep, port)
+}
+
+func (r *providerRollout) probePort(ctx context.Context, ep providerEndpoint, port int) error {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	if err := r.privateHTTPS(ctx, ep, addr); err != nil {
 		return err
 	}
-	if ep.issuer && r.source != nil {
+	if ep.issuer && (r.source != nil || r.afterUpgrade()) {
 		return r.upgradeStanding(ctx, port)
 	}
 	return nil

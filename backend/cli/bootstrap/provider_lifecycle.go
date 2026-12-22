@@ -58,8 +58,12 @@ type providerReceipt struct {
 	Generations  providerGenerations  `json:",omitempty"`
 	Rotation     *providerRotation    `json:",omitempty"`
 	UsedRequests []string             `json:",omitempty"`
-	// The last completed upgrade, carried through later rotations.
+	// The last completed upgrade, carried through rotation or detach.
 	Lineage *providerUpgradeLineage `json:",omitempty"`
+	// Only a post-upgrade detach writes these. Older strict readers must
+	// refuse the handoff even at the observer-only revision.
+	Handoff         string `json:",omitempty"`
+	PreviousSession int    `json:",omitempty"`
 	// Requests that completed before an uninstall or reattachment took the
 	// receipt over. None of them may start another transition.
 	Retired []string `json:",omitempty"`
@@ -170,6 +174,12 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 		l.state = expected
 	} else {
 		s := &l.state
+		if (kind == "install" || kind == "uninstall") && s.hasRotation() {
+			if s.Operation.Phase != completedPhase {
+				return s.conflict()
+			}
+			return errRotationHandoff
+		}
 		if kind == "upgrade" {
 			// Upgrade does not yet carry a reattached or restored lineage.
 			if s.retainedLineage() {
@@ -223,15 +233,15 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	if cm.UID == "" || cm.ResourceVersion == "" || cm.DeletionTimestamp != nil || len(cm.OwnerReferences) != 0 || len(cm.Data) != 1 || len(cm.BinaryData) != 0 {
 		return errReceipt
 	}
-	s := &l.state
+	s := &providerReceipt{}
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
 	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
-	if !s.validUpgrade() || !s.validRetired() {
+	if !s.validUpgrade() || !s.validRetired() || !s.validRotation() || !s.validHandoff() {
 		return errReceipt
 	}
-	l.current = cm
+	l.current, l.state = cm, *s
 	return nil
 }
 

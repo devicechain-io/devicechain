@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -41,4 +42,27 @@ func TestProviderRotateSigner(t *testing.T) {
 	require.Error(t, err)
 	_, _, err = p.ProviderSigner(ctx, "other", old, true, true)
 	require.Error(t, err)
+}
+
+func TestProviderSignerBoundedRead(t *testing.T) {
+	p, _, temporary := realmFixture(t)
+	require.NoError(t, p.Seed(t.Context(), "install", temporary, false))
+	checked := false
+	p.BeforeCommit = func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.LessOrEqual(t, time.Until(deadline), 5*time.Second)
+		checked = true
+		return nil
+	}
+	kid, done, err := p.ProviderSigner(context.Background(), "detach", "", false, false)
+	require.NoError(t, err)
+	require.True(t, checked)
+	require.NotEmpty(t, kid)
+	require.False(t, done)
+
+	checked = false
+	require.NoError(t, p.VerifyAccount(context.Background(), false))
+	require.True(t, checked)
+	require.Error(t, p.VerifyAccount(context.Background(), true), "pending enrollment")
 }

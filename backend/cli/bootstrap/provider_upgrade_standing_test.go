@@ -4,8 +4,10 @@
 package bootstrap
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,9 +15,91 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// Only the Kubernetes port forward is substituted. The same signer must
+// answer in JWKS and at the console, and both issuer pods must prove the
+// exact registration before the first route can open.
+func TestProviderHandoffPrivateProofs(t *testing.T) {
+	f := upgradedForRemoval(t, false)
+	ctx, r := t.Context(), f.r
+	require.NoError(t, f.handoff("uninstall", "remove"))
+	secret, err := f.k.CoreV1().Secrets("fleet").Get(ctx, "fleet-identity-tls", metav1.GetOptions{})
+	require.NoError(t, err)
+	cert, err := tls.X509KeyPair(secret.Data["tls.crt"], secret.Data["tls.key"])
+	require.NoError(t, err)
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	signer := auth.Thumbprint(&key.PublicKey)
+	issuer, client, callback := r.p.Issuer, r.p.Client, r.p.Callback
+	var standing atomic.Int32
+	var fault atomic.Value
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case oidcPaths[0]:
+			fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":%q}`, issuer, issuer+oidcPaths[1])
+		case oidcPaths[1]:
+			jwk := auth.PublicKeyToJWK(&key.PublicKey)
+			if fault.Load() == "jwks" {
+				jwk.Kid = "wrong"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{jwk}})
+		case oidcPaths[2], oidcPaths[3]:
+			w.WriteHeader(400)
+		case oidcPaths[4]:
+			w.WriteHeader(401)
+		case "/private/fleet/standing":
+			var got struct{ Client, Callback string }
+			if json.NewDecoder(req.Body).Decode(&got) != nil || got.Client != client || got.Callback != callback || req.Header.Get("Authorization") == "" ||
+				standing.Add(1) == 2 && fault.Load() == "standing" {
+				w.WriteHeader(403)
+				return
+			}
+			_, _ = w.Write([]byte("registered"))
+		case "/auth/session":
+			if fault.Load() != "console" {
+				w.Header().Set("X-Fleet-Builtin-Signer", signer)
+			}
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	defer server.Close()
+	verify, probe := r.verify, r.probe
+	r.verify = func(ctx context.Context, final bool) error {
+		err := verify(ctx, final)
+		r.signer = signer
+		return err
+	}
+	r.probe = func(ctx context.Context, ep providerEndpoint) error {
+		if err := r.probePort(ctx, ep, server.Listener.Addr().(*net.TCPAddr).Port); err != nil {
+			return err
+		}
+		return probe(ctx, ep)
+	}
+	f.writes = nil
+	for _, defect := range []string{"standing", "jwks", "console", ""} {
+		standing.Store(0)
+		fault.Store(defect)
+		err = f.handoff("install", "attach")
+		if defect == "" {
+			require.NoError(t, err)
+			require.EqualValues(t, 2, standing.Load())
+			require.NoError(t, r.exposure(ctx, 2))
+			return
+		}
+		require.Error(t, err, defect)
+		require.NotContains(t, f.writes, "create "+issuerRoute)
+		require.NotContains(t, f.writes, "create "+consoleRoute)
+		require.NoError(t, r.exposure(ctx, 0))
+	}
+}
 
 func TestProviderUpgradeStanding(t *testing.T) {
 	h := newInstallHarness(t)
