@@ -3104,13 +3104,17 @@ For a runtime password or project adoption JSON use --candidate-file or
 --candidate-secret. Signing generates a new sealed key offline.
 Both routes close and both workloads stop. Use --compromised to replace
 signing trust, end sessions and invalidate built-in grants. Review grants
-before restoring them. Retry with the same request and inputs.
+before restoring them. Retry with the same request and inputs. If Kubernetes
+created a route or staged Secret and dcctl missed the reply, manual cleanup may
+be required before retrying. Close traffic externally for a route and verify
+the object's UID and ownership in the API audit log before removing it.
 Until a credential has switched, --abort with the same request, plan, escrow
-and current CA and pin files, and no candidate, deletes the staged Secrets
+and current CA and pin files, and no candidate, deletes the acknowledged staged Secrets
 and reopens sign-in with the current credentials. The request stays used.
 A compromised rotation cannot be aborted.
-If a create reply is missing, check the API audit log and open the request
-with --confirm-origin NAME=dcctl or NAME=foreign. Both retain the old Secret.
+If the origin of a Secret that a new rotation will retire is uncertain,
+check the API audit log and open the request with --confirm-origin NAME=dcctl
+or NAME=foreign. Both retain the old Secret.
 Omit --confirm-origin when resuming an open request or using --abort.
 
 ```

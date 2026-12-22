@@ -38,6 +38,14 @@ case "$DC_RACE_SCOPE" in
   none) args=() ;;
   *) echo "::error::race_scope is '$DC_RACE_SCOPE', not all, changed or none"; exit 1 ;;
 esac
+# ci-select marks the leg that also runs the unit tests only the claimsfixture tag compiles. They
+# run whatever the race scope is: no other step of this job sees them. The queue runs them in its
+# migrations jobs. A leg without the mark is refused: a lost one would drop those tests in silence.
+case "$GITHUB_EVENT_NAME/${CLAIMS_FIXTURE:-}" in
+  merge_group/true | */false) fixture=false ;;
+  */true) fixture=true ;;
+  *) echo "::error::CLAIMS_FIXTURE is '${CLAIMS_FIXTURE:-}', not true or false"; exit 1 ;;
+esac
 # A named partition needs the same exact-name check on both runners.
 named=false
 if [[ "${args[0]:-}" == -run && ( "${GO_TIMING_RUNNER:-go}" == race ||
@@ -73,5 +81,6 @@ if [[ "$named" == true && "$race_verdict" == COVERED ]]; then
     export test_ms
   fi
 fi
+if [[ "$fixture" == true ]]; then bash hack/go-race.sh --claims-fixture "$MODULE"; fi
 export race_verdict
 bash "$GITHUB_WORKSPACE/hack/go-ci-time.sh" "$MODULE" race "$started"
