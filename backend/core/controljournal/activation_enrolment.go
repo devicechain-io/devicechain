@@ -65,7 +65,7 @@ type OwnerResult struct {
 	Endorsement []byte
 }
 
-func DecodeEnrolment[T OwnerHello | OwnerAnswer](data []byte, out *T) error {
+func DecodeEnrolment[T OwnerHello | PublisherHello | OwnerAnswer](data []byte, out *T) error {
 	return decodeOwner(data, out)
 }
 
@@ -136,7 +136,7 @@ func (p *OwnerProcess) Stop(ctx context.Context) error {
 	return p.task.Stop(ctx)
 }
 
-func (p *OwnerProcess) renew(ctx context.Context) error {
+func ownerChannel(ctx context.Context, run func(context.Context, *http.Client, string, string) error) error {
 	ca, err := os.ReadFile(OwnerMount + "/ca.crt")
 	roots := x509.NewCertPool()
 	if err != nil || !roots.AppendCertsFromPEM(ca) {
@@ -151,7 +151,11 @@ func (p *OwnerProcess) renew(ctx context.Context) error {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err = p.exchange(ctx, client, "https://user-management:"+OwnerPort, string(token))
+	return run(ctx, client, "https://user-management:"+OwnerPort, string(token))
+}
+
+func (p *OwnerProcess) renew(ctx context.Context) error {
+	err := ownerChannel(ctx, p.exchange)
 	if errors.Is(err, ErrOwnerIssuer) {
 		// The normal state until the first activation creates a signing key. An
 		// endorsement held from before still expires on its own.
@@ -160,7 +164,7 @@ func (p *OwnerProcess) renew(ctx context.Context) error {
 	return err
 }
 
-func postOwner[T OwnerChallenge | OwnerResult](ctx context.Context, client *http.Client, url, token string, body []byte, result *T) error {
+func postOwner[T OwnerChallenge | OwnerResult | PublisherChallenge](ctx context.Context, client *http.Client, url, token string, body []byte, result *T) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil || req.URL.Scheme != "https" {
 		return errExchange

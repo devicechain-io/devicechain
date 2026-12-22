@@ -30,9 +30,11 @@ type pod struct {
 		Name, Namespace   string
 		UID               string
 		Labels            map[string]string
+		OwnerReferences   []podOwner
 		DeletionTimestamp *string
 	}
 	Spec struct {
+		NodeName            string
 		ServiceAccountName  string
 		Containers          []container
 		InitContainers      []container
@@ -53,18 +55,31 @@ type pod struct {
 	}
 }
 
+type podOwner struct {
+	APIVersion, Kind, Name, UID string
+	Controller                  bool
+}
+
 type podCondition struct {
 	Type, Status, Reason string
 }
 
 type runningState struct{ StartedAt time.Time }
 
+type terminatedState struct {
+	ExitCode              int32
+	ContainerID, Reason   string
+	StartedAt, FinishedAt time.Time
+}
+
 type containerState struct {
+	RestartCount         int
 	Name                 string
 	ImageID, ContainerID string
 	State                struct {
 		Running    *runningState
-		Terminated *struct{ ExitCode int32 }
+		Terminated *terminatedState
+		Waiting    *struct{}
 	}
 }
 

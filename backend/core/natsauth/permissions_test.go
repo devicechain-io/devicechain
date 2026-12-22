@@ -734,6 +734,11 @@ func TestEveryDeclaredBucketHasAConcreteName(t *testing.T) {
 func TestSystemLoginKeepsItsAllowLists(t *testing.T) {
 	sys := SysPermissions()
 	require.ElementsMatch(t, SysPublishAllow(), sys.Publish.Allow)
+	extra := []string{"$SYS.REQ.SERVER.*.LEAFZ", "$SYS.REQ.SERVER.*.GATEWAYZ", "$SYS.REQ.SERVER.*.ROUTEZ"}
+	for _, s := range extra {
+		require.NotContains(t, sys.Publish.Allow, s)
+	}
+	require.ElementsMatch(t, append(SysPublishAllow(), extra...), PublisherCensusPermissions().Publish.Allow)
 	require.ElementsMatch(t, SysSubscribeAllow(), sys.Subscribe.Allow)
 	require.False(t, sys.AllowResponses)
 }
