@@ -51,6 +51,12 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 		}), "a writer waited behind the installer")
 	}
 
+	open := pool.Begin()
+	require.NoError(t, open.Error)
+	err := AlterBusyTable(t.Context(), open, table, func(*gorm.DB) error { return nil })
+	require.NoError(t, open.Rollback().Error)
+	require.ErrorContains(t, err, "a transaction of its own")
+
 	vacuum := hold("LOCK TABLE " + table + " IN SHARE UPDATE EXCLUSIVE MODE")
 	done := start(20 * time.Second)
 	require.Eventually(t, func() bool {
@@ -64,7 +70,7 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 	// A deadline that lands inside a statement names the table too.
 	slow, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	err := AlterBusyTable(slow, pool, table, func(tx *gorm.DB) error { return tx.Exec("SELECT pg_sleep(5)").Error })
+	err = AlterBusyTable(slow, pool, table, func(tx *gorm.DB) error { return tx.Exec("SELECT pg_sleep(5)").Error })
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, table)
 

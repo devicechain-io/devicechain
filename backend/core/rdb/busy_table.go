@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -51,8 +52,14 @@ const busyTableHolders = `SELECT count(*) > 0 AS busy,
 // finish and new ones stand behind it: a little longer each time, with a longer pause
 // between two waits.
 //
+// It refuses a caller's open transaction, which would keep every lock it took until
+// that transaction ends. Each wait in the queue is logged with the table and its limit.
+//
 // table is a quoted, schema-qualified name from the caller's code, never input.
 func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(tx *gorm.DB) error) error {
+	if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open {
+		return fmt.Errorf("altering %s between its writers needs a transaction of its own, not the caller's", table)
+	}
 	db = db.WithContext(ctx)
 	start, wait := time.Now(), busyTableFirstWait
 	var last error
@@ -75,6 +82,7 @@ func AlterBusyTable(ctx context.Context, db *gorm.DB, table string, change func(
 			limit := busyTableFree
 			if queue {
 				limit, pause = wait, 4*wait
+				log.Warn().Str("table", table).Dur("wait", wait).Msg("Table is written without a pause; queueing for its lock.")
 				wait = min(2*wait, busyTableLongestWait)
 			}
 			err := db.Transaction(func(tx *gorm.DB) error {
