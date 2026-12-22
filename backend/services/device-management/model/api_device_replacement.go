@@ -104,11 +104,22 @@ func (api *Api) ResumeReplacement(ctx context.Context, request *DeviceReplaceReq
 }
 
 func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, resume *unitswap.Binding) (*DeviceReplaceResult, error) {
-	devices, err := api.DevicesByToken(ctx, []string{request.DeviceToken})
+	var devices []*Device
+	var err error
+	pinned := resume != nil && api.Replacement != nil
+	if pinned {
+		// Never resolve, lock or read inventory from a successor under this token.
+		if err := resume.Validate(ctx); err != nil {
+			return nil, err
+		}
+		devices, err = api.DevicesById(ctx, []uint{resume.DeviceID})
+	} else {
+		devices, err = api.DevicesByToken(ctx, []string{request.DeviceToken})
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(devices) == 0 {
+	if len(devices) == 0 || pinned && devices[0].Token != request.DeviceToken {
 		return nil, fmt.Errorf("%w: device %q", gorm.ErrRecordNotFound, request.DeviceToken)
 	}
 	device := devices[0]
@@ -144,6 +155,9 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		return nil, err
 	}
 	if err := api.exchangeUnit(ctx, op); err != nil {
+		return nil, err
+	}
+	if err := api.checkPreparedUnit(ctx, op.binding()); err != nil {
 		return nil, err
 	}
 	if err := api.Replacement.Drain(ctx, op.binding()); err != nil {
