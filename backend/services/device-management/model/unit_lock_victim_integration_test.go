@@ -22,6 +22,12 @@ import (
 	"gorm.io/gorm"
 )
 
+// answersStaleWrite reports whether err is one the API answers with STALE_WRITE.
+func answersStaleWrite(err error) bool {
+	var coded interface{ Extensions() map[string]any }
+	return errors.As(err, &coded) && coded.Extensions()["code"] == "STALE_WRITE"
+}
+
 // deadlockAfter sets when this transaction looks for a deadlock while it waits. The side whose
 // timer ends first once both wait is the victim.
 func deadlockAfter(tx *gorm.DB, d string) error {
@@ -53,8 +59,15 @@ func TestPurgeDeadlockHasNoLastingVictimPostgres(t *testing.T) {
 				// The purge stops while it deletes this profile, until the write waits for it.
 				var stopAt uint
 				if kind == "reset over two profiles" {
-					f.profile("first", ProvisionAllowNew)
+					// The first profile has the lower ID and is stored after the second. The reset locks
+					// by ID; the purge meets them as they are stored.
+					const seq = `pg_get_serial_sequence('"device-management".provisioning_profiles', 'id')`
+					var low int64
+					require.NoError(t, sys.Raw(`SELECT nextval(`+seq+`)`).Scan(&low).Error)
 					f.profile("second", ProvisionAllowNew)
+					require.NoError(t, sys.Exec(`SELECT setval(`+seq+`, ?, false)`, low).Error)
+					f.profile("first", ProvisionAllowNew)
+					require.NoError(t, sys.Exec(`SELECT setval(`+seq+`, (SELECT max(id) FROM "device-management".provisioning_profiles))`).Error)
 					one, err := f.register("first", "one", material(41))
 					require.NoError(t, err)
 					two, err := f.register("second", "two", material(42))
@@ -63,12 +76,10 @@ func TestPurgeDeadlockHasNoLastingVictimPostgres(t *testing.T) {
 					require.NoError(t, f.mgr.DB(ctx).Where("device_id = ?", pgDeviceID(t, f, two.DeviceToken)).Take(&moved).Error)
 					_, err = f.api.UpdateDeviceCredential(ctx, moved.Token, &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(one.DeviceToken)})
 					require.NoError(t, err)
-					var ids []uint
-					require.NoError(t, f.mgr.DB(ctx).Model(&ProvisioningProfile{}).Where("token IN ?", []string{"first", "second"}).Order("id").Pluck("id", &ids).Error)
-					require.Len(t, ids, 2)
-					// Rewritten, the lower ID is stored after the higher one, where the purge's scan meets it last.
-					require.NoError(t, f.mgr.DB(ctx).Exec(`UPDATE "device-management".provisioning_profiles SET updated_at = now() WHERE id = ?`, ids[0]).Error)
-					stopAt, table = ids[1], "provisioning_profiles"
+					var second ProvisioningProfile
+					require.NoError(t, f.mgr.DB(ctx).Where("token = ?", "second").Take(&second).Error)
+					require.Greater(t, int64(second.ID), low)
+					stopAt, table = second.ID, "provisioning_profiles"
 					write = func(ctx context.Context) error {
 						_, err := f.api.ResetDeviceProvisioning(ctx, one.DeviceToken)
 						return err
@@ -192,16 +203,16 @@ func TestPurgeDeadlockHasNoLastingVictimPostgres(t *testing.T) {
 					require.Equal(t, 1, sweeps)
 					require.Greater(t, attempts, 1, "the write starts again")
 					// What it names is gone by then, or it is still held.
-					var stale *rdb.StaleWriteError
 					var refused *InvalidArgumentError
-					require.True(t, errors.As(writeErr, &stale) || errors.As(writeErr, &refused) || errors.Is(writeErr, gorm.ErrRecordNotFound), "got %v", writeErr)
+					require.True(t, answersStaleWrite(writeErr) || errors.As(writeErr, &refused) || errors.Is(writeErr, gorm.ErrRecordNotFound), "got %v", writeErr)
 				}
 				counted := map[string]bool{}
 				for _, tr := range swept.Tables {
 					require.False(t, counted[tr.Table.String()], "%s is counted twice: an aborted attempt was counted", tr.Table)
 					counted[tr.Table.String()] = true
 				}
-				for _, table := range []string{"devices", "device_credentials", "provisioning_profiles", "device_token_tombstones"} {
+				// Not the tombstones: this tenant has no purge record, so deleting its devices leaves some.
+				for _, table := range []string{"devices", "device_credentials", "provisioning_profiles"} {
 					var left int64
 					require.NoError(t, sys.Table(`"device-management".`+table).Where("tenant_id = ?", f.tenant).Count(&left).Error)
 					require.Zero(t, left, table)
@@ -254,4 +265,52 @@ func TestRetriedRetypeRostersAfterTheOnesItWaitedForPostgres(t *testing.T) {
 	var stored Device
 	require.NoError(t, f.mgr.DB(ctx).Where("token = ?", "unit").Take(&stored).Error)
 	require.True(t, stored.ExpectedSince.Time.Equal(facts[2].ExpectedSince))
+}
+
+// Neither write above waits without a limit for a row a purge or another write keeps: it gives
+// back what it holds, tries again and is then refused.
+func TestResetAndTokenRecoveryBoundTheirWaitsPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	sys := f.mgr.DB(core.WithSystemContext(ctx))
+	refused := func(t *testing.T, table, token string, write func() error) {
+		t.Helper()
+		held := sys.Begin()
+		require.NoError(t, held.Error)
+		defer held.Rollback()
+		require.NoError(t, held.Exec(`SELECT 1 FROM "device-management".`+table+` WHERE tenant_id = ? AND token = ? FOR UPDATE`, f.tenant, token).Error)
+		err := write()
+		require.True(t, answersStaleWrite(err), "got %v", err)
+		require.NoError(t, held.Rollback().Error)
+		require.NoError(t, write(), "the same call once the row is free")
+	}
+	t.Run("reset", func(t *testing.T) {
+		f.profile("issuer", ProvisionAllowNew)
+		res, err := f.register("issuer", "one", material(43))
+		require.NoError(t, err)
+		refused(t, "provisioning_profiles", "issuer", func() error {
+			_, err := f.api.ResetDeviceProvisioning(ctx, res.DeviceToken)
+			return err
+		})
+	})
+	t.Run("token recovery", func(t *testing.T) {
+		f.api.SessionKicker = nil
+		f.api.TokenQuarantine = &quarantineTestBroker{window: time.Hour}
+		operator := operatorWithDeviceAuthority(ctx, auth.DeviceWrite)
+		f.device("gateway")
+		f.device("meter")
+		_, err := f.api.DeleteDevice(operator, "meter")
+		require.NoError(t, err)
+		f.api.tokenPruneTenant = f.tenant
+		require.NoError(t, f.api.PruneDeviceTokenTombstones(operator))
+		row, blocked, err := f.api.DeviceTokenQuarantine(operator, "meter")
+		require.NoError(t, err)
+		require.True(t, blocked)
+		refused(t, "devices", "gateway", func() error {
+			_, err := f.api.CreateDeviceWithTokenOverride(operator,
+				&DeviceCreateRequest{Token: "meter", DeviceTypeToken: "dt-a", GatewayToken: strp("gateway")}, row.Generation)
+			return err
+		})
+	})
 }

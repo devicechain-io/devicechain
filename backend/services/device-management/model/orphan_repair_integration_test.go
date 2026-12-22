@@ -289,8 +289,10 @@ func TestClaimsV20DMLateRestoredProfileVictimIsStalePostgres(t *testing.T) {
 	retypeGo := make(chan struct{})
 	updates, queries := api.RDB.Database.Callback().Update(), api.RDB.Database.Callback().Query()
 	// The repair stops after its guard, before it takes the type.
+	parked := false
 	require.NoError(t, updates.Before("gorm:update").Register("test:dm_late_repair", func(tx *gorm.DB) {
-		if tx.Statement.Context.Value(repairKey{}) != nil && tx.Statement.Table == "device_types" {
+		if !parked && tx.Statement.Context.Value(repairKey{}) != nil && tx.Statement.Table == "device_types" {
+			parked = true
 			close(repairReady)
 			<-repairGo
 		}
