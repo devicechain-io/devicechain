@@ -58,7 +58,7 @@ func TestAClientSetAccessTokenIsEchoedOnceAndRotatesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceProfile{},
-		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.DeviceReplacement{}); err != nil {
+		&model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}); err != nil {
 		t.Fatal(err)
 	}
 	api := model.NewApi(&rdb.RdbManager{Database: db})

@@ -53,6 +53,9 @@ const conflictSDL = `
 		uniqueFragmentJoinedWithFK: Boolean!
 		conflictJoinedWithCheck: Boolean!
 		serialization: Boolean!
+		abortedPartWay: Boolean!
+		abortedAndRefused: Boolean!
+		raisedOnPurpose: Boolean!
 		fkProse: Boolean!
 	}
 	type Subscription { duplicate: Boolean! dangling: Boolean! }
@@ -158,6 +161,25 @@ func (r *conflictRoot) Serialization() (bool, error) {
 	})
 }
 
+func pgDeadlock() *pgconn.PgError {
+	return &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"}
+}
+
+// AbortedPartWay is a device import: earlier rows committed in their own transactions.
+func (r *conflictRoot) AbortedPartWay() (bool, error) {
+	return false, fmt.Errorf("import stopped at row 2 after creating 1 devices: %w", pgDeadlock())
+}
+
+// AbortedAndRefused is a campaign retry: one batch is refused for good, another was aborted.
+func (r *conflictRoot) AbortedAndRefused() (bool, error) {
+	return false, errors.Join(errors.New("batch a: the group was deleted"), fmt.Errorf("batch b: %w", pgDeadlock()))
+}
+
+// RaisedOnPurpose is command-delivery's enqueue guard, which stands until an operator lifts it.
+func (r *conflictRoot) RaisedOnPurpose() (bool, error) {
+	return false, fmt.Errorf("enqueue: %w", &pgconn.PgError{Severity: "ERROR", Code: "40001", Message: "command enqueue requires admission"})
+}
+
 func (r *conflictRoot) FkProse() (bool, error) {
 	return false, errors.New(`insert or update on table "widgets" violates foreign key constraint "x" (SQLSTATE 23503)`)
 }
@@ -261,6 +283,22 @@ func TestExecLeavesWhatIsNotAnIntegrityRefusalAlone(t *testing.T) {
 	code, msg = execOne(t, s, `mutation { throttled }`)
 	assert.Equal(t, credential.CodeThrottled, code)
 	assert.Equal(t, "too many failed sign-in attempts; try again in 2 seconds", msg)
+}
+
+// The boundary cannot know that an aborted transaction was the whole operation, so it never
+// answers one STALE_WRITE ("nothing was written, try again"). The writer that is one transaction
+// says so itself, with a typed refusal.
+func TestExecDoesNotAnswerAnAbortForTheWriter(t *testing.T) {
+	s := newConflictSchema(t)
+	for field, want := range map[string]string{
+		"abortedPartWay":    "import stopped at row 2 after creating 1 devices: ERROR: deadlock detected (SQLSTATE 40P01)",
+		"abortedAndRefused": "batch a: the group was deleted\nbatch b: ERROR: deadlock detected (SQLSTATE 40P01)",
+		"raisedOnPurpose":   "enqueue: ERROR: command enqueue requires admission (SQLSTATE 40001)",
+	} {
+		code, msg := execOne(t, s, `mutation { `+field+` }`)
+		assert.Nil(t, code, field)
+		assert.Equal(t, want, msg, field)
+	}
 }
 
 // A typed error that already chose a code keeps it. The driver text it printed is still

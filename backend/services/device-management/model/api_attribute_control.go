@@ -428,11 +428,11 @@ func (api *Api) readAttributeControlSnapshot(tx *gorm.DB, tenant string, id uint
 			continue
 		}
 		snapshot.unverifiedGroups = true
-		device.Claims = slices.DeleteFunc(device.Claims, func(claim ControlClaim) bool {
+		device.Claims = slices.DeleteFunc(device.Claims, func(claim *ControlClaim) bool {
 			return claim.ScopeKind == string(ControlScopeGroupVersion) && claim.ScopeRef == scope
 		})
 		for _, claim := range coverage.groupClaims {
-			if claim.ScopeRef == scope && !slices.ContainsFunc(device.Unresolved, func(c ControlClaim) bool { return c.ID == claim.ID }) {
+			if claim.ScopeRef == scope && !slices.ContainsFunc(device.Unresolved, func(c *ControlClaim) bool { return c.ID == claim.ID }) {
 				device.Unresolved = append(device.Unresolved, claim)
 			}
 		}

@@ -64,7 +64,7 @@ describe('a board converted from the previous grid', () => {
   });
 
   it('saves the current format, after which the notice is gone', async () => {
-    api.updateDashboard.mockResolvedValue({ updatedAt: '2026-10-14T00:00:00Z' });
+    api.updateDashboard.mockImplementation(async (token, { name, definition }) => ({ token, name, updatedAt: '2026-10-14T00:00:00Z', definition }));
     mount(stored);
     await act(async () => {
       fireEvent.click(saveButton());
@@ -129,7 +129,7 @@ describe('a board converted from sample-count windows', () => {
   });
 
   it('saves the span format with no window and no mark, after which the notice is gone', async () => {
-    api.updateDashboard.mockResolvedValue({ updatedAt: '2026-10-15T00:00:00Z' });
+    api.updateDashboard.mockImplementation(async (token, { name, definition }) => ({ token, name, updatedAt: '2026-10-15T00:00:00Z', definition }));
     mount(storedWithCount);
     await act(async () => {
       fireEvent.click(saveButton());

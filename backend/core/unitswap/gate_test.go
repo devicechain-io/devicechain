@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -74,4 +75,56 @@ func TestOwnerGateAndDurableReplies(t *testing.T) {
 	_, err = o.Release(ctx, next, 15)
 	require.NoError(t, err)
 	require.NoError(t, admit(ctx, 7, 15))
+}
+
+func TestScopedGate(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&Gate{}))
+	require.NoError(t, db.AutoMigrate(&rdb.AuditEvent{}))
+	require.NoError(t, rdb.RegisterAuditJournal(db))
+	plain := core.WithTenant(t.Context(), "one")
+	claims := &auth.Claims{Tenant: "one", Username: "operator", ScopeAnchors: []string{"customer:mine"}}
+	scoped := auth.WithClaims(plain, claims)
+	unit := ResolvedUnit{"one", 7, 0, []string{"customer:mine"}}
+	for _, tc := range []struct {
+		ctx  context.Context
+		unit ResolvedUnit
+	}{
+		{auth.WithClaims(t.Context(), claims), unit},
+		{scoped, ResolvedUnit{"other", 7, 0, unit.Anchors}},
+		{scoped, ResolvedUnit{"one", 0, 0, unit.Anchors}},
+		{scoped, ResolvedUnit{"one", 8, 0, []string{"customer:theirs"}}},
+		{scoped, ResolvedUnit{"one", 9, 0, nil}},
+		{core.WithTenant(scoped, "other"), ResolvedUnit{"other", 10, 0, unit.Anchors}},
+	} {
+		require.NoError(t, db.WithContext(tc.ctx).Transaction(func(tx *gorm.DB) error {
+			require.ErrorIs(t, AdmitResolved(tx, tc.unit), ErrBlocked)
+			return nil // even if the caller commits, nothing was written
+		}))
+	}
+	count := func(want int64) {
+		var n int64
+		require.NoError(t, db.WithContext(plain).Model(&Gate{}).Count(&n).Error)
+		require.Equal(t, want, n)
+	}
+	count(0)
+	attempt := func(rollback error) error {
+		return db.WithContext(scoped).Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, AdmitResolved(tx, unit))
+			got, ok := auth.ClaimsFromContext(tx.Statement.Context)
+			require.True(t, ok)
+			require.Same(t, claims, got)
+			require.Equal(t, []string{"customer:mine"}, got.ScopeAnchors)
+			require.ErrorIs(t, tx.Create(&Gate{DeviceID: 11}).Error, auth.ErrScopeUnsupported)
+			return rollback
+		})
+	}
+	require.ErrorIs(t, attempt(ErrBlocked), ErrBlocked)
+	count(0)
+	require.NoError(t, attempt(nil))
+	count(1)
+	var audit rdb.AuditEvent
+	require.NoError(t, db.WithContext(plain).Where("table_name = ?", "unit_admission_gates").Take(&audit).Error)
+	require.Equal(t, "operator", audit.Actor)
 }
