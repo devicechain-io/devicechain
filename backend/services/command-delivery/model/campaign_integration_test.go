@@ -21,17 +21,6 @@ import (
 	"gorm.io/gorm"
 )
 
-type campaignConcurrentGroups struct {
-	mu       sync.Mutex
-	resolver pagingResolver
-}
-
-func (r *campaignConcurrentGroups) ResolveGroupTargets(ctx context.Context, token string, version *int32, cursor string, limit int) (*GroupTargetPage, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.resolver.ResolveGroupTargets(ctx, token, version, cursor, limit)
-}
-
 // Separate managers must open separate pools: sharing one SQLite-style working
 // connection would serialize the passes before the Postgres lock was exercised.
 func postgresCampaignReplicas(t *testing.T) (*Api, *Api, []string) {
@@ -55,8 +44,8 @@ func postgresCampaignReplicas(t *testing.T) (*Api, *Api, []string) {
 	t.Cleanup(func() { require.NoError(t, poolB.Close()) })
 	b := NewApi(mgr)
 	members := prepareReplicaCampaign(t, a)
-	a.GroupTargetResolver = &campaignConcurrentGroups{resolver: pagingResolver{members: members}}
-	b.GroupTargetResolver = &campaignConcurrentGroups{resolver: pagingResolver{members: members}}
+	a.GroupTargetResolver = &pagingResolver{members: members}
+	b.GroupTargetResolver = &pagingResolver{members: members}
 	return a, b, members
 }
 
@@ -213,7 +202,7 @@ func TestPostgresRecoveredCampaignClaimsRecheckMembership(t *testing.T) {
 	tick(t, a, at("2026-06-21T22:00:00Z"), "plan")
 	token := failCampaignBatchCreation(t, a, "replicas", campaignReplicaDue, members)
 	// Recovery uses an independent pool, after membership changed during the outage.
-	b.GroupTargetResolver = &campaignConcurrentGroups{resolver: pagingResolver{members: members[1:]}}
+	b.GroupTargetResolver = &pagingResolver{members: members[1:]}
 	tick(t, b, campaignReplicaDue.Add(campaignClaimStale+time.Second), "recover")
 	require.Zero(t, commandsFor(t, b, members[0]))
 	e := elementOf(t, b, "replicas", members[0])
