@@ -595,8 +595,9 @@ var (
 
 // staleOnConflict reports a transaction PostgreSQL aborted for another one (a deadlock victim)
 // as the retryable refusal stale: nothing was written, and the same call can succeed once the
-// other writer is done. The orders above leave no such cycle between writers of this release,
-// but one with a pod of the previous release remains possible during a rolling upgrade.
+// other writer is done. A type re-point locks profiles by id, while a tenant sweep can delete
+// them in a different order. Older pods can also take locks in a different order during a
+// rolling upgrade.
 func staleOnConflict(err error, stale *rdb.StaleWriteError) error {
 	if !rdb.IsTransactionConflict(err) {
 		return err
