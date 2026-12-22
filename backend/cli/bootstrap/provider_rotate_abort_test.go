@@ -6,13 +6,18 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/release"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,6 +79,12 @@ type abortRig struct {
 	casAt   int
 	events  []string
 	stepped map[string]bool
+	// stopCompleted cuts a run right after its completion CAS, before Helm
+	// is marked deployed.
+	stopCompleted bool
+	// idpDown is what the external issuer's live discovery and JWKS check
+	// answers. nil: it passes.
+	idpDown error
 }
 
 var secretsResource = v1.SchemeGroupVersion.WithResource("secrets")
@@ -148,6 +159,11 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		if g.holding {
 			g.held[s.Rotation.Step] = true
 		}
+		if g.stopCompleted && s.Operation.Phase == completedPhase {
+			g.stopCompleted = false
+			f.record(a)
+			panic("cut after the completion CAS")
+		}
 		if s.Rotation.Step == g.stopAt && !g.stepped[g.stopAt] {
 			g.stepped[g.stopAt] = true
 			f.record(a)
@@ -193,7 +209,8 @@ func (g *abortRig) reset(o ProviderRotateOptions) *rotationRun {
 	r.previous, r.versions, r.retiredPods, r.signer = nil, nil, nil, ""
 	r.certs = [2]servingCertificate{}
 	r.o = o.ProviderInstallOptions
-	return &rotationRun{o: o, r: r}
+	// The plan's external issuer is not served here. idpDown is its outage.
+	return &rotationRun{o: o, r: r, externalProbe: func(context.Context) error { return g.idpDown }}
 }
 
 // forward runs the rotation with its candidate. Its database pass behaves as
@@ -229,8 +246,7 @@ func (g *abortRig) forward() error {
 		return err
 	}
 	if s := r.fence.lifecycle.state; s.Operation.Request == g.o.Request && s.Operation.Phase == completedPhase {
-		_, err := x.finished()
-		return err
+		return g.finish(x)
 	}
 	return x.held(ctx)
 }
@@ -291,10 +307,17 @@ func (g *abortRig) abort() error {
 		return err
 	}
 	if s := r.fence.lifecycle.state; s.Operation.Phase == completedPhase {
-		_, err := x.finished()
-		return err
+		return g.finish(x)
 	}
 	return x.held(ctx)
+}
+
+func (g *abortRig) finish(x *rotationRun) error {
+	_, err := x.finished()
+	if err == nil && x.r.last.Info.Status == release.StatusPendingUpgrade {
+		return x.finishPublication(g.t.Context())
+	}
+	return err
 }
 
 // state reads the receipt as stored: a cut run never updated its copy.
@@ -562,53 +585,14 @@ func TestProviderRotateAbortInterruptionsFromDrained(t *testing.T) {
 }
 
 func abortInterruptions(t *testing.T, stop string) {
-	// From before-commit the aborting CAS is the abort's first write. From
-	// staging the abort first finishes the withdrawal the forward run began:
-	// route deletions, the Helm return to private. Those pre-CAS cuts are
-	// represented by the first route deletion (withdrawal half done), the
-	// receipt's intent for the private Helm revision (nothing created yet)
-	// and that revision's create (landed, reply lost); each is retried in
-	// both directions. Every cut from the CAS on is taken.
+	// Both entry points must record the decision before withdrawal.
 	probe := newAbortRig(t, "signing")
 	probe.drive(stop)
 	base := len(probe.f.writes)
 	require.NoError(t, probe.abort())
 	require.NoError(t, probe.judgeAborted())
-	require.Positive(t, probe.casAt)
 	from := probe.casAt - base
-	writes := probe.f.writes[base:]
-	var pre []int
-	if stop == "staging" {
-		require.Greater(t, from, 5, "the abort from staging did not withdraw first")
-		require.True(t, strings.HasPrefix(writes[0], "delete devicechain-fleet-"), "write 1 is %s", writes[0])
-		require.Equal(t, "update "+lifecycleName, writes[3])
-		require.True(t, strings.HasPrefix(writes[4], "create sh.helm.release.v1."), "write 5 is %s", writes[4])
-		pre = []int{1, 4, 5}
-	} else {
-		require.Equal(t, 1, from, "a drained abort wrote before its CAS")
-	}
-	for _, n := range pre {
-		g := newAbortRig(t, "signing")
-		g.drive(stop)
-		g.f.cut = len(g.f.writes) + n
-		_, interrupted := cut(g.abort)
-		g.f.cut = 0
-		require.True(t, interrupted, "cut %d", n)
-		require.False(t, undoing(g.state().Rotation.Step), "cut %d", n)
-		require.NoError(t, judgeNoAbortOverSwitch(g.state(), g.switched))
-		// Not yet recorded: the forward run may still finish, and so may the
-		// abort, on a rig of its own.
-		require.NoError(t, g.forward(), "cut %d", n)
-		require.NoError(t, g.judgeRetired())
-		other := newAbortRig(t, "signing")
-		other.drive(stop)
-		other.f.cut = len(other.f.writes) + n
-		_, interrupted = cut(other.abort)
-		other.f.cut = 0
-		require.True(t, interrupted, "cut %d", n)
-		require.NoError(t, other.finishAbort(), "cut %d", n)
-		require.NoError(t, other.judgeAborted())
-	}
+	require.Equal(t, 1, from, "abort wrote before the decision")
 	for n := from; ; n++ {
 		g := newAbortRig(t, "signing")
 		g.drive(stop)
@@ -627,8 +611,9 @@ func abortInterruptions(t *testing.T, stop string) {
 		if step == "aborted" {
 			// Cut after the final CAS: both directions see a finished abort.
 			require.ErrorIs(t, g.forward(), errAborted)
-			require.NoError(t, g.abort())
 			require.Len(t, g.f.writes, before)
+			require.NoError(t, g.abort())
+			require.Equal(t, release.StatusDeployed, g.f.r.last.Info.Status)
 			require.NoError(t, g.judgeAborted())
 			continue
 		}
@@ -797,6 +782,107 @@ func TestProviderRotateAbortTrust(t *testing.T) {
 	require.NoError(t, x.trustChange(t.Context(), nil), "an abort keeps the current trust")
 	r.trust = map[string][]byte{"builtin.crt": []byte("replacement")}
 	require.ErrorIs(t, x.trustChange(t.Context(), nil), errCandidate, "an abort supplied replacement trust")
+}
+
+// The tagged v1.18 uninstaller calls Releases.Last and refuses only
+// IsPending after checking observer ownership. It knows no receipt.
+func TestProviderRotateLegacyUninstall(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprint(abort), func(t *testing.T) {
+			g := newAbortRig(t, "signing")
+			pending := func() {
+				last, err := g.f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+				require.NoError(t, err)
+				require.True(t, last.Info.Status.IsPending(), "v1.18 would uninstall revision %d", last.Version)
+			}
+			// Lose the reply to the initial Helm guard, before the first CAS.
+			g.f.cut = len(g.f.writes) + 1
+			_, interrupted := cut(g.forward)
+			require.True(t, interrupted)
+			g.f.cut = 0
+			pending()
+			require.Equal(t, completedPhase, g.state().Operation.Phase)
+			g.drive("staging")
+			pending()
+			g.drive("draining")
+			pending()
+			run := g.forward
+			g.stopAt = "proving"
+			if abort {
+				run, g.stopAt = g.abort, "restoring"
+			}
+			_, interrupted = cut(run)
+			require.True(t, interrupted)
+			pending()
+			g.f.afterOpen = pending
+			require.NoError(t, run())
+			require.Nil(t, g.f.afterOpen)
+			require.Equal(t, completedPhase, g.state().Operation.Phase)
+			require.Equal(t, release.StatusDeployed, g.f.r.last.Info.Status)
+		})
+	}
+}
+
+func TestProviderRotateAbortLiveTrust(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.drive("draining")
+	x := g.aborter()
+	ctx := t.Context()
+	require.NoError(t, x.inspect(ctx))
+	x.o.Credential, x.externalProbe = "trust", nil
+	// The supplied files match the stored pins, but live discovery no
+	// longer matches. Use a local TLS endpoint and prove it was contacted.
+	var calls atomic.Int32
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"issuer":"https://changed.invalid"}`))
+	}))
+	defer idp.Close()
+	pins, err := json.Marshal(externalProviderPins{DiscoveryURL: idp.URL + "/discovery", JWKSURL: idp.URL + "/keys", AuthorizationURL: idp.URL + "/authorize", TokenURL: idp.URL + "/token"})
+	require.NoError(t, err)
+	x.r.trust["external.json"] = pins
+	x.r.trust["external.crt"] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: idp.Certificate().Raw})
+	obj, err := g.f.k.Tracker().Get(secretsResource, "fleet", consoleTrust)
+	require.NoError(t, err)
+	obj.(*v1.Secret).Data = x.r.trust
+	require.NoError(t, g.f.k.Tracker().Update(secretsResource, obj, "fleet"))
+	x.r.signer = ""
+	require.ErrorContains(t, x.validate(ctx), "external IdP")
+	require.Equal(t, int32(1), calls.Load())
+	require.Equal(t, "old", x.r.signer)
+	// An unavailable customer-managed certificate names the recovery.
+	require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", "fleet-identity-tls"))
+	require.ErrorContains(t, x.inputs(ctx), "BackendTLSPolicy")
+}
+
+// Every abort restarts the console, whose startup refreshes the external
+// issuer. An abort of any credential, not only trust, refuses before its
+// first write while that issuer fails, and finishes once it answers again.
+func TestProviderRotateAbortExternalIssuerOutage(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.drive("draining")
+	before, writes := g.state(), len(g.f.writes)
+	g.idpDown = errCandidate
+	err := g.abort()
+	require.ErrorIs(t, err, errCandidate)
+	require.ErrorContains(t, err, "external identity provider")
+	require.Equal(t, before, g.state(), "the refused abort wrote the receipt")
+	require.Len(t, g.f.writes, writes, "the refused abort wrote")
+	for _, name := range g.staged() {
+		g.requireSecret(name, types.UID(name))
+	}
+	g.idpDown = nil
+	require.NoError(t, g.abort())
+	require.NoError(t, g.judgeAborted())
+}
+
+func TestProviderRotateAbortConflict(t *testing.T) {
+	for _, step := range []string{"aborting", "restoring"} {
+		s := providerReceipt{Operation: providerOperation{Kind: "rotate", Request: "turn", Phase: "private"}, Rotation: &providerRotation{Step: step}}
+		err := s.acceptUpgrade(providerOperation{Kind: "upgrade"}, "")
+		require.ErrorContains(t, err, "rotate --request turn --abort")
+		require.ErrorContains(t, err, step)
+	}
 }
 
 func TestProviderRotateAbortProofCustody(t *testing.T) {

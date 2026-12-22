@@ -79,3 +79,14 @@ func TestProviderRotateEndBrowserSessions(t *testing.T) {
 	require.NoError(t, g.EndBrowserSessions(ctx, true))
 	require.NoError(t, g.EndBrowserSessions(ctx, false))
 }
+
+func TestProviderRotatePasswordLoggingRefusal(t *testing.T) {
+	for _, pair := range [][2]error{{ErrAdoptionKeyLogging, nil}, {nil, ErrAdoptionKeyLogging}} {
+		_, err := passwordState(false, false, pair[0], pair[1])
+		require.ErrorIs(t, err, ErrAdoptionKeyLogging)
+	}
+}
+
+func TestAdoptionLoggingNamesPlanSetting(t *testing.T) {
+	require.ErrorContains(t, ErrAdoptionKeyLogging, "auto_explain.log_min_duration")
+}

@@ -538,7 +538,7 @@ cleanup failed still counts as completed in its task metrics. This counter is wh
 
 | Metric | Means |
 | --- | --- |
-| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Counter. Lock releases at the end of a pass that could not be confirmed. `reason` is `error` when the release statement failed or ran out of time, and `not_held` when the session no longer held the lock. Expected to be zero. Until the closed session ends, other replicas find the lock busy and skip their pass. A steady rate means the database is too slow to answer the release in time, or connections are being cut; the service log names the error. |
+| `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` | Counter. Lock releases at the end of a pass that could not be confirmed. `reason` is `error` when the release statement failed or ran out of time, and `not_held` when the session no longer held the lock. Expected to be zero. For `error`, the lock may remain held until the database session ends. Other replicas can skip their pass while it is held. If `error` keeps increasing, check the service log for release timeouts or connection errors. |
 
 ### Cross-service client {#cross-service-client}
 

@@ -29,6 +29,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list"{{ if $census.release }}, "get"{{ end }}]
+  {{- if $census.release }}
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["dc-nats"]
+    verbs: ["get"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
