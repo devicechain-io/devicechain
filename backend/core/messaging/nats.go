@@ -1474,7 +1474,8 @@ func refuseTenantWide(suffix string) error {
 }
 
 // WriteToDevice publishes to the per-device subject for deviceToken, under the same
-// deadline rule as WriteMessages.
+// deadline rule as WriteMessages. A desired push waits up to five seconds
+// for its device turn unless the caller cancels the wait.
 func (w *natsWriter) WriteToDevice(ctx context.Context, deviceToken string, msgs ...Message) error {
 	return w.writeToDevice(ctx, deviceToken, nil, msgs...)
 }
@@ -1571,6 +1572,15 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 		return err
 	}
 	for i := range msgs {
+		// Start a fresh send budget after the bounded wait, even if we
+		// bypass the turn. Both paths capture the barrier at the request.
+		var release func()
+		if w.device != nil && w.suffix == streams.DeviceDesired {
+			release, err = w.device.takeDesiredTurn(ctx, subject)
+			if err != nil {
+				return err
+			}
+		}
 		nm, spans := startPublishMessage(ctx, subject, w.suffix, msgs[i])
 		nc := w.nmgr.nc
 		if w.device != nil && w.device.connectedOnce() {
@@ -1605,6 +1615,9 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 			}
 		}
 		cancel()
+		if release != nil {
+			release()
+		}
 		finishPublish(spans, err)
 		if err != nil && !callerBound && errors.Is(err, context.DeadlineExceeded) {
 			if errors.Is(err, ErrDevicePublishUnavailable) || errors.Is(err, nats.ErrDisconnected) {

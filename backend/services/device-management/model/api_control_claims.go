@@ -132,7 +132,7 @@ func (api *Api) claimActivation(tx *gorm.DB) (control.Activation, error) {
 	var active control.Activation
 	var err error
 	if attributeClaimsEnabled {
-		active, err = readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), false)
+		active, err = api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), false)
 	}
 	if err == nil && state != nil {
 		state.activation = &active

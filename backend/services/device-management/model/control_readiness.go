@@ -65,14 +65,14 @@ func (api *Api) finishControlReadiness(ctx context.Context, out controljournal.R
 	// The relay and command-delivery's corrective sync can occupy both slots.
 	// Retry only a refusal before SQL starts. Allow 100ms for contention within
 	// the 900ms probe (500ms journal budget and 250ms for the floor transaction).
-	floor, err := api.ReadControlFloor(ctx)
+	floor, err := api.floorObservation(ctx, api.RDB.EvidencePlacementOf(ctx), true)
 	for retry := 0; errors.Is(err, errCommandEvidenceBusy) && retry < 10; retry++ {
 		select {
 		case <-ctx.Done():
 			return out, readinessFailure("floor", ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
-		floor, err = api.ReadControlFloor(ctx)
+		floor, err = api.floorObservation(ctx, api.RDB.EvidencePlacementOf(ctx), true)
 	}
 	if err != nil {
 		return out, readinessFailure("floor", err)

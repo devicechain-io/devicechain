@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -232,7 +233,7 @@ BEGIN
 END;
 `
 
-const guardSwapV20 = `ALTER TABLE "command-delivery".control_admission_policies
+const commandPolicySwap = `ALTER TABLE "command-delivery".control_admission_policies
   DROP CONSTRAINT control_guard_shadow_only,
   DROP CONSTRAINT control_admission_policies_requested_check,
   DROP CONSTRAINT control_admission_policies_effective_check,
@@ -240,40 +241,97 @@ const guardSwapV20 = `ALTER TABLE "command-delivery".control_admission_policies
   ADD CONSTRAINT control_admission_policies_effective_check CHECK (effective IN ('SHADOW','ENFORCE')),
   ADD CONSTRAINT control_policy_stamp_v20 CHECK (
     (effective = 'SHADOW' AND requested IN ('INHERIT','SHADOW') AND activation_epoch IS NULL AND revision >= 0)
-    OR (effective = 'ENFORCE' AND requested = 'ENFORCE' AND activation_epoch IS NOT NULL AND activation_epoch > 0 AND revision > 0));
-CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
+    OR (effective = 'ENFORCE' AND requested = 'ENFORCE' AND activation_epoch IS NOT NULL AND activation_epoch > 0 AND revision > 0))`
+
+const commandGuardSwap = `CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
 LANGUAGE plpgsql AS $control$` + dispatchSourceV20 + `$control$;
-CREATE FUNCTION "command-delivery".dc_require_control_enqueue() RETURNS trigger
-LANGUAGE plpgsql AS $control$` + enqueueSourceV20 + `$control$;
 CREATE TRIGGER dc_require_control_enqueue AFTER INSERT ON "command-delivery".commands
   REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
-ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue;
+ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_require_control_enqueue`
+
+const batchGuardSwap = `CREATE FUNCTION "command-delivery".dc_require_control_enqueue() RETURNS trigger
+LANGUAGE plpgsql AS $control$` + enqueueSourceV20 + `$control$;
 CREATE TRIGGER dc_require_control_batch_enqueue AFTER INSERT ON "command-delivery".command_batches
   REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_require_control_enqueue();
 ALTER TABLE "command-delivery".command_batches ENABLE ALWAYS TRIGGER dc_require_control_batch_enqueue`
 
+type commandGuardStep int
+
+const (
+	bridgeGuard commandGuardStep = iota
+	batchGuard
+	dispatchGuard
+	completeGuard
+)
+
+// Keep the SHADOW-only constraint until both enqueue paths and dispatch
+// are guarded. The area advisory lock serializes installers. The probes only
+// choose which exact catalog to verify, never authorize repairing drift.
 func NewCommandGuardV20() *gormigrate.Migration {
-	return commandMigrationV20("20270405000107", func(tx *gorm.DB) error {
-		if err := tx.Exec(`LOCK TABLE "command-delivery".commands, "command-delivery".command_control_verdicts,
-			"command-delivery".command_batches, "command-delivery".control_activation_stages,
-			"command-delivery".control_activation_identities, "command-delivery".control_activation_releases,
-			"command-delivery".control_admission_policies IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
+	const id = "20270405000107"
+	verified := commandMigrationV20(id, func(tx *gorm.DB) error { return inspectCommandGuard(tx, completeGuard) })
+	return &gormigrate.Migration{ID: id, Rollback: verified.Rollback, Migrate: func(db *gorm.DB) error {
+		if db.Dialector.Name() != "postgres" {
+			return nil
+		}
+		// 110 replaces the dispatch function atomically with the gate
+		// tables. A lost 107 marker must verify the entire successor.
+		var successor bool
+		if err := db.Raw(`SELECT to_regclass('"command-delivery".command_dispatch_gates') IS NOT NULL
+			OR to_regclass('"command-delivery".command_dispatch_reservations') IS NOT NULL
+			OR to_regclass('"command-delivery".control_handoff_receipts') IS NOT NULL`).Row().Scan(&successor); err != nil {
 			return err
 		}
-		state, err := dispatchGuardV118().Inspect(tx)
-		if err != nil {
+		if successor {
+			return commandMigrationV20(id, inspectHandoffGuard).Migrate(db)
+		}
+		var step commandGuardStep
+		if err := db.Raw(`SELECT CASE
+   WHEN EXISTS (SELECT FROM pg_constraint WHERE conrelid='"command-delivery".control_admission_policies'::regclass AND conname='control_policy_stamp_v20') THEN ?::int
+   WHEN EXISTS (SELECT FROM pg_trigger WHERE tgrelid='"command-delivery".commands'::regclass AND tgname='dc_require_control_enqueue') THEN ?::int
+   WHEN EXISTS (SELECT FROM pg_trigger WHERE tgrelid='"command-delivery".command_batches'::regclass AND tgname='dc_require_control_batch_enqueue') THEN ?::int
+   ELSE ?::int END`, completeGuard, dispatchGuard, batchGuard, bridgeGuard).Row().Scan(&step); err != nil {
 			return err
 		}
-		if state == controljournal.GuardArmed {
-			if err := inspectCommandGuard(tx, false); err != nil {
-				return err
-			}
-			if err := tx.Exec(guardSwapV20).Error; err != nil {
-				return err
-			}
-		} else if state != controljournal.GuardMissing {
-			return errors.New("unexpected command guard predecessor: " + state)
+		if step == completeGuard {
+			return verified.Migrate(db)
 		}
-		return inspectCommandGuard(tx, true)
-	})
+		if step < dispatchGuard {
+			state, err := dispatchGuardV118().Inspect(db)
+			if err != nil {
+				return err
+			}
+			if state != controljournal.GuardArmed {
+				return errors.New("unexpected command guard predecessor: " + state)
+			}
+		}
+		if err := inspectCommandGuard(db, step); err != nil {
+			return err
+		}
+		ctx := db.Statement.Context
+		if step < batchGuard {
+			if err := rdb.AlterBusyTable(ctx, db, writerSchema+"command_batches", func(tx *gorm.DB) error {
+				return tx.Exec(batchGuardSwap).Error
+			}); err != nil {
+				return err
+			}
+		}
+		if step < dispatchGuard {
+			// The two triggers share one function. Drain old verdict writers
+			// (which did not take the device lock) together with dispatch.
+			// Purge deletes verdicts before commands. The verdict worker only
+			// reads commands, which SHARE ROW EXCLUSIVE permits.
+			if err := rdb.AlterBusyTables(ctx, db, rdb.ShareRowExclusive, []string{writerSchema + "command_control_verdicts", writerSchema + "commands"}, func(tx *gorm.DB) error {
+				return tx.Exec(commandGuardSwap).Error
+			}); err != nil {
+				return err
+			}
+		}
+		return rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive, []string{writerSchema + "control_admission_policies"}, func(tx *gorm.DB) error {
+			if err := tx.Exec(commandPolicySwap).Error; err != nil {
+				return err
+			}
+			return inspectCommandGuard(tx, completeGuard)
+		})
+	}}
 }

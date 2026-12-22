@@ -9,6 +9,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/blob"
@@ -57,6 +58,68 @@ func (f *fakeDevices) DeviceOf(_ context.Context, tenant, device string) (Device
 type published struct {
 	device string
 	body   []byte
+}
+
+type slowDesired struct {
+	recorder
+}
+
+func (d *slowDesired) PublishDesired(ctx context.Context, device string, body []byte) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(4 * time.Second):
+		return d.recorder.PublishDesired(ctx, device, body)
+	}
+}
+
+func TestSlowSyncFirstPass(t *testing.T) {
+	testSlowOffers(t, false)
+}
+
+func TestSlowRosterFirstPass(t *testing.T) {
+	testSlowOffers(t, true)
+}
+
+func testSlowOffers(t *testing.T, roster bool) {
+	t.Helper()
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	components := []string{"radio", "boot", "display", "sensor"}
+	for _, name := range components {
+		e.availableComponent(t, "acme", name, "1.0.0", name, []byte(name))
+		_, err := e.api.AssignArtifact(ctx, "dev-1", name)
+		require.NoError(t, err)
+	}
+	views, err := e.api.CurrentUpdates(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, views, len(components))
+	synctest.Test(t, func(t *testing.T) {
+		d := &slowDesired{}
+		e.api.Desired = d
+		offer := func(c context.Context) error {
+			if roster {
+				return e.api.DeviceRosterChanged(c, "dev-1", true)
+			}
+			return e.api.PublishSyncAnswer(c, "dev-1", views)
+		}
+		err := offer(ctx)
+		var sent []string
+		for _, p := range d.sent {
+			msg, decodeErr := ota.DecodeDesiredUpdate(p.body)
+			require.NoError(t, decodeErr)
+			sent = append(sent, msg.Assignment.Component)
+		}
+		require.ElementsMatch(t, components, sent, "first pass truncated: %v", err)
+		require.NoError(t, err)
+
+		// A real caller deadline during the last offer must reach the
+		// consumer, even though ordinary publish errors are best effort.
+		short, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		require.ErrorIs(t, offer(short), context.DeadlineExceeded, "truncated offer reported complete")
+		require.Len(t, d.sent, 7)
+	})
 }
 
 // recorder is the device-desired channel: it keeps every message in order.
@@ -133,9 +196,14 @@ func newUpdateEnv(t *testing.T) *updateEnv {
 // completion path.
 func (e *updateEnv) availableArtifact(t *testing.T, tenant, token, version string, content []byte) *Artifact {
 	t.Helper()
+	return e.availableComponent(t, tenant, token, version, "firmware", content)
+}
+
+func (e *updateEnv) availableComponent(t *testing.T, tenant, token, version, component string, content []byte) *Artifact {
+	t.Helper()
 	ctx := tenantCtx(tenant)
 	req := validRequest(token, content)
-	req.Version = version
+	req.Version, req.Component = version, component
 	a, err := e.api.CreateArtifact(ctx, req)
 	require.NoError(t, err)
 	ref, err := e.store.Put(ctx, blobKey(tenant, token), bytes.NewReader(content), blobPutOpts(int64(len(content))))

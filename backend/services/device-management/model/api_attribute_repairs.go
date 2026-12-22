@@ -173,7 +173,7 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 			return attributeRowError(err)
 		}
 		if attributeClaimsEnabled && row.EntityType == "device" && membershipScopeEligible(row.EntityType, row.Scope) {
-			active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+			active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 			if err != nil {
 				return err
 			}

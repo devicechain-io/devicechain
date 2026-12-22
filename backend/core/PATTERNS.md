@@ -11,7 +11,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 
 | Need | Use | Package |
 | --- | --- | --- |
-| add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable` | `backend/core/rdb` |
+| add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` | `backend/core/rdb` |
 | bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
@@ -33,6 +33,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
 | sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
 | stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
+| track the socket that may have sent a device publish | `messaging.WriteTracked` | `backend/core/messaging` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
 | verify a serving pool against the migration ledger and runtime grants | `rdb.VerifyMigrationChain`, `rdb.VerifyRuntimePrivileges` | `backend/core/rdb` |
@@ -127,6 +128,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Not for:** proving delivery, settlement, or the outcome of a reserved send
 - **Tags:** NATS, reconnect, SHADOW, flush
 
+### track the socket that may have sent a device publish
+
+- **Use:** `messaging.WriteTracked` (`backend/core/messaging`)
+- **Replaces:** taking a publish barrier before the device turn and connection wait
+- **Example:** backend/services/device-management/processor/desired_publisher.go messaging.WriteTracked returns the first possible sending socket
+- **Not for:** pushes whose outcome nothing settles, or reserved command handoffs
+- **Tags:** NATS, desired configuration, SHADOW, settlement
+
 ### expire unsent tenant messages waiting in a local publish queue
 
 - **Use:** `messaging.PublishQueueExpired` (`backend/core/messaging`)
@@ -217,10 +226,10 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 
 ### add a trigger or constraint to tables that live pods keep writing
 
-- **Use:** `rdb.AlterBusyTable` (`backend/core/rdb`)
+- **Use:** `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` (`backend/core/rdb`)
 - **Replaces:** one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
 - **Example:** backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
-- **Not for:** changes to several tables that must commit together, and row locks
+- **Not for:** row locks or a caller-owned transaction. Reserve AlterBusyTables for an atomic change in writer order or an ACCESS EXCLUSIVE change that must drain readers
 - **Tags:** LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 
 ### verify a serving pool against the migration ledger and runtime grants

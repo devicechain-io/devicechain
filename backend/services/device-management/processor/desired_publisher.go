@@ -48,16 +48,19 @@ func (w *DesiredConfigurationWriter) PublishDesiredConfiguration(ctx context.Con
 		countFactFailure(w.failures)
 		return model.DesiredPublishResult{Outcome: model.DesiredNotSent}
 	}
-	// A later connection cannot vouch for this send. Capture without
-	// probing: the writer runs inside the shared route fence.
-	var barrier messaging.PublishBarrier
-	if w.track {
-		barrier = messaging.DevicePublishBarrier(w.writer)
+	// The writer owns the turn, the connection wait and the request.
+	// Clearance probes still run outside the shared route fence.
+	barrier, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, messaging.Message{Value: body})
+	if !w.track {
+		barrier = messaging.PublishBarrier{}
 	}
-	if err := w.writer.WriteToDevice(ctx, deviceToken, messaging.Message{Value: body}); err != nil {
+	if err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
 			Msg("Unable to publish a configuration revision; the device picks it up at its next sync.")
 		countFactFailure(w.failures)
+		if notSent {
+			return model.DesiredPublishResult{Outcome: model.DesiredNotSent}
+		}
 		return model.DesiredPublishResult{Outcome: model.DesiredPublishUnknown, Barrier: barrier}
 	}
 	// WriteToDevice waits for JetStream's PubAck. A cancelled caller
