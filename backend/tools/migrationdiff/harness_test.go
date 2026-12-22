@@ -373,7 +373,9 @@ witness_test() {
       for suffix in ConsumeStartBudgetPostgres ExternalHistoryPostgres ExternalPurgePostgres ExternalRollbackPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
           RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
           WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterInstallOverlaps \
-          WriterInstallUnderTraffic WriterHistoricalReplay ReadinessNamesTheGuard; do
+          WriterInstallUnderTraffic WriterHistoricalReplay ReadinessNamesTheGuard \
+          HTTPPullGraphQLPostgres HTTPPullReopenGraphQLPostgres HTTPPullMigrationPostgres HTTPPullDrainPostgres HTTPPullPurgePostgres \
+          HTTPPullOldWriterPostgres HTTPPullInvalidAttemptsPostgres HTTPPullCloseBesideCancelAndBatchPostgres; do
         if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
         if [[ "$WORKER_PLANT" == history && "$suffix" == ExternalPurgePostgres ]]; then continue; fi
         echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
