@@ -430,6 +430,11 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.unit_admission_gates":  "The command owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
 	"update-management.unit_admission_gates": "The update owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
 
+	"update-management.control_issuer_boots":    "Instance-wide OTA boots have a NULL tenant marker. Only enforcing issuers register. The purge drill checks survival.",
+	"update-management.control_issuer_fences":   "Only the dormant OTA owner installs a fence. The purge drill seeds both tenants.",
+	"update-management.control_issuer_receipts": "Idle evidence requires a fenced OTA tenant and qualified boots. Activation is off. The purge drill covers both tenants.",
+	"update-management.control_issuer_work":     "Only enforcing publishers and downloads record outstanding work. The purge drill seeds both tenants.",
+
 	"command-delivery.control_budget_scopes":  "Command effect reservations are dormant. Only isolated fixtures supply an interlock policy.",
 	"device-management.control_budget_scopes": "Bulk line reservations are dormant. Only isolated fixtures supply an interlock policy.",
 

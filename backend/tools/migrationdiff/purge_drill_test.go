@@ -161,6 +161,11 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "device-management".unit_replacements
  (tenant_id,operation,device_id,expected,actor,prepared_at) VALUES (?,gen_random_uuid(),?,0,'operator',now())`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "update-management".control_issuer_fences
+		VALUES (?, 'FENCED', 1, 1, 1, sha256('binding'), sha256('census'), now(), NULL, NULL, NULL)`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".control_issuer_receipts
+		VALUES (?, 'pod', 'drill', 1, 1, 1, 1, sha256('census'), 'proof', now(), now()+interval '1 minute')`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".control_issuer_work VALUES (?, 'work', 'drill', 0)`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_gates
         VALUES (?, ?, 0, 0, 0, 0, 1, 1, 1, 'OPEN', '', 0, 0, 0, NULL)`, tenant, base)
@@ -483,6 +488,9 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		VALUES ('drill-pod/1', -1, 0) ON CONFLICT DO NOTHING`)
 	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
 		VALUES ('drill-pod/2', -1, 0, ?)`, victim).Error)
+	mustExec(t, db, `INSERT INTO "update-management".control_issuer_boots
+		VALUES (NULL, 'pod', 'drill', 1, FALSE) ON CONFLICT DO NOTHING`)
+	require.Error(t, db.Exec(`UPDATE "update-management".control_issuer_boots SET tenant_id=? WHERE boot_id='drill'`, victim).Error)
 	writerAreas := []string{`"device-management".`, `"command-delivery".`}
 	for _, area := range writerAreas {
 		mustExec(t, db, "INSERT INTO "+area+`control_writer_generations(role_name,principal,protocol)
@@ -585,6 +593,7 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		"route = 'inbound-events' AND generation = 1 AND tenant_id IS NULL"))
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
 		"route = 'drill-pod/1' AND generation = -1 AND tenant_id IS NULL"))
+	require.EqualValues(t, 1, count(t, db, `"update-management".control_issuer_boots`, "tenant_id IS NULL AND boot_id='drill'"))
 	require.EqualValues(t, 1, count(t, db, `"user-management".iam_control_activation_signing_keys`, "key_id = ?", signerKey))
 	for _, area := range writerAreas {
 		require.EqualValues(t, 1, count(t, db, area+"control_writer_admission", "tenant_id IS NULL AND minimum_protocol=0 AND raised_at IS NULL"))

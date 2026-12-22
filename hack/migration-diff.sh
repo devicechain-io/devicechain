@@ -598,6 +598,10 @@ stage_claims_journal() {
     TestClaimsV20DMWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay} \
     TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
 
+  echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
+  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' \
+    TestClaimsV20OTA{CloseAndStart,Replacement,PurgeAndReuse,StaleIssuer,Migration,Quiescence,Dormant,Admission}Postgres
+
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
   claims_fixture_witnesses backend/services/command-delivery
   local cd_witnesses=(
