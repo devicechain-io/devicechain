@@ -559,6 +559,49 @@ move to a new placement cannot infer CLEAN from current commands.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+**LoRaWAN send fence (enforcing build only).** With enforcement compiled
+off the outbound connector sends exactly as before. A build that can
+enforce prepares the request (including its correlation ID) before it asks
+command-delivery to confirm, uses one fresh HTTP/1 connection with no
+request replay, and accepts only a confirmation that rotated the dispatch
+nonce. A confirmed send that is lost, aborted or left unanswered is never
+repeated and stays EXPOSED, and an eligible LoRaWAN history also needs no
+conflicting external exposure and no retained reservation outside the
+qualified MQTT site. Nothing here can establish CLEAN. Each item below must
+close before LORAWAN is reported excluded:
+
+* **Sender after closure (P0).** A sender may pause after its confirmation
+  and resume after both command closures. Require continuously qualified
+  senders, both command closures and positively established CLEAN history
+  pinned through activation (`lpwan` adapter confirmation and send).
+* **Unsent or untracked work outlives a terminal command (P0).** Queued,
+  untracked or uncertain work survives a terminal command status. Keep it
+  EXPOSED until independent server-side drain evidence exists.
+* **Native reservations (P0).** Settlement reports HANDED_OFF at queue
+  acceptance, not delivery. Keep native reservations disabled until their
+  outstanding work takes part in durable eligibility accounting.
+* **Placement and identity (P0).** Old placements and reused tenant
+  identities can leave external work behind. Bind historical coverage to the
+  authoritative incarnation, placement and monotonic purge evidence, which
+  is the same condition as the purge-epoch requirement above.
+* **Cross-transport rearming (P0).** A confirmed downlink awaiting its ACK
+  can become stranded, and a dual-stack device's latest LwM2M event then
+  permits parking and a fresh wake dispatch, because external exposure takes
+  no part in the outstanding-reservation predicate. Keep the original
+  transport and the unresolved physical delivery through recovery.
+* **Closure can strand unsent work (P1).** Closing the route returns an error
+  to the connector's confirmation, which leaves the message unacknowledged and
+  the command SENT, and a command with no expiry can then block settlement
+  indefinitely. Tell a definitive closure from an uncertain confirmation and
+  retire work known to be unsent.
+* **ACK recovery gap (P1).** A crash after the network server accepts a
+  downlink and before the pending record is inserted leaves nothing to
+  correlate, and the ACK feed drops the second unmatched delivery. The
+  restart test starts after a successful insert.
+* **Network-server retries (P1).** The network server may retry, expire or
+  cancel independently of the connector. Qualify those semantics before any
+  drain evidence is accepted.
+
 ### LwM2M and Sparkplug: enablement blockers
 
 The LwM2M and Sparkplug adapters carry their route fences, compiled off. With

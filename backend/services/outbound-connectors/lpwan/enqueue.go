@@ -32,10 +32,10 @@ type preparedEnqueue struct {
 	classify func(status int, body []byte, readErr error, queueID string) (string, error)
 }
 
-func (p *preparedEnqueue) prepareOneShot() (handoff.Digest, error) {
+func (p *preparedEnqueue) restrictToOneRequest() error {
 	transport, ok := p.client.Transport.(*http.Transport)
-	if !ok {
-		return handoff.Digest{}, errors.New("lpwan: guarded enqueue requires an HTTP transport")
+	if !ok || transport == nil {
+		return errors.New("lpwan: guarded enqueue requires an HTTP transport")
 	}
 	// A fresh HTTP/1 connection cannot replay on a stale pooled connection or
 	// resubmit a stream. Cloning preserves the egress-guarded dialer.
@@ -53,10 +53,18 @@ func (p *preparedEnqueue) prepareOneShot() (handoff.Digest, error) {
 	client := *p.client
 	client.Transport = oneShot
 	p.client = &client
+	p.request.GetBody = nil
+	return nil
+}
+
+func (p *preparedEnqueue) prepareOneShot() (handoff.Digest, error) {
+	request := p.request.Clone(p.request.Context())
+	if err := p.restrictToOneRequest(); err != nil {
+		return handoff.Digest{}, err
+	}
 
 	// Hash the prepared application request, including the absolute URL and
 	// rendered body. The transport may add framing headers.
-	request := p.request.Clone(p.request.Context())
 	if request.GetBody != nil {
 		body, err := request.GetBody()
 		if err != nil {
@@ -64,7 +72,6 @@ func (p *preparedEnqueue) prepareOneShot() (handoff.Digest, error) {
 		}
 		request.Body = body
 	}
-	p.request.GetBody = nil
 	hash := sha256.New()
 	if err := request.WriteProxy(hash); err != nil {
 		return handoff.Digest{}, err

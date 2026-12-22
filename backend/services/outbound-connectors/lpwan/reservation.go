@@ -51,6 +51,12 @@ var errSendForgone = errors.New("the enqueue was not started within its authoriz
 // settlement. A protocol error leaves the command for recovery, never for a
 // legacy claim or another network-server request under the same grant.
 func (a *Adapter) enqueueReserved(ctx context.Context, j *job, target connectorspec.LoRaWANDownlinkTarget, ident string, params Params) (queueID string, sendErr, protocolErr error) {
+	// This draft can settle HANDED_OFF at queue acceptance. It neither
+	// records the external grant nor proves the server's queue has drained.
+	// Never substitute it for a fenced confirmation, even on redelivery.
+	if a.fenceCommands {
+		return "", nil, errors.New("lpwan: unqualified reservation dispatch")
+	}
 	d := a.reservations
 	preparer, ok := a.sender.(enqueuePreparer)
 	if !ok || d.client == nil || d.proofs == nil || j.nonce == "" {
