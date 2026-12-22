@@ -487,6 +487,10 @@ var rawSQLAllowList = []siteEntry{
 			"formatted-in value is the statement's timeout in milliseconds, a package constant. It reads and writes no table",
 	},
 	{
+		Path: "backend/services/device-management/internal/intentseam/execution.go", Func: "ExecutionRows", Count: 1,
+		Why: "Read-only intent execution preview. The shared observationSQL builder scopes each live table and the frozen selector to the caller's tenant. The revision subquery and generation LEFT JOIN each bind tenant_id from tenantOf and device_id from that scoped cohort. Scope, key and limit are parameters.",
+	},
+	{
 		Path: "backend/services/device-management/internal/intentseam/counts.go", Func: "Seam.Counts", Count: 1,
 		Why: "the intent observation seam's hand-written statement (internal/intentseam), read-only (a READ ONLY transaction). Every device-management table it names carries its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL); the counts tests check the built text and its binding and the cost fixtures run it on PostgreSQL 16 and 17. The reported/desired state count statement: the observation SQL plus LEFT JOINs to device_configuration_states and device_configuration_revisions, each with its own tenant_id = ? in ON. The member bound is a bound parameter.",
 	},

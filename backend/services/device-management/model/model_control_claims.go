@@ -112,7 +112,7 @@ func (c ControlClaim) LiveAt(now time.Time) bool {
 
 // PointPatterns decodes the stored points. A stored document this build cannot read is an
 // error, never an empty set: an empty set would cover nothing and read as "not held".
-func (c ControlClaim) PointPatterns() ([]control.Point, error) {
+func (c *ControlClaim) PointPatterns() ([]control.Point, error) {
 	var stored []controlPointDoc
 	if err := json.Unmarshal(c.Points, &stored); err != nil {
 		return nil, fmt.Errorf("control claim %q: unreadable points: %w", c.Token, err)
@@ -133,7 +133,7 @@ func (c ControlClaim) PointPatterns() ([]control.Point, error) {
 
 // Covers reports whether the claim's points include the effect key. Unreadable points are an
 // error: the caller records the admission as unavailable rather than as not covered.
-func (c ControlClaim) Covers(key string) (bool, error) {
+func (c *ControlClaim) Covers(key string) (bool, error) {
 	points, err := c.PointPatterns()
 	if err != nil {
 		return false, err
@@ -149,7 +149,7 @@ func (c ControlClaim) Covers(key string) (bool, error) {
 // Claim is the arbitration value of this row for core/control: the holder is the stored writer
 // reference, in the same namespace as an effect's stamp. A stored class or purpose this build
 // does not know is passed through unchanged, and control.Admit fails closed on it.
-func (c ControlClaim) Claim() control.Claim {
+func (c *ControlClaim) Claim() control.Claim {
 	return control.Claim{
 		Token:              c.Token,
 		Holder:             c.HolderRef,
