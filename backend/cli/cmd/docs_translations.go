@@ -27,9 +27,9 @@ Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
 y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
 elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
-Una rotación nueva demuestra primero que dcctl creó cada Secret que va a retirar.
-Si no puede, no cambia nada: consulta el registro de auditoría de la API y repite
-con --confirm-origin NOMBRE=dcctl, o NOMBRE=foreign para conservar ese Secret.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
+Si falta una respuesta de creación, consulta la auditoría de la API y abre
+la solicitud con --confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones
+conservan el Secret anterior. Omite --confirm-origin al reanudar o usar --abort.`, `使用与已安装版本一致的 dcctl、原计划和原托管文件。
 通过 --credential 选择 trust、identity-db、fleet-db、adoption 或 signing。
 提供所有当前 CA 和端点固定文件，仅替换要轮换的内容。
 用 --candidate-file 或 --candidate-secret 指定运行时密码或接管密钥 JSON。
@@ -40,9 +40,9 @@ signing 在离线状态下生成新的密封密钥。
 在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
 CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
 该请求仍视为已使用。泄露后的轮换无法中止。
-新的轮换会先证明它将退役的每个 Secret 都由 dcctl 创建。
-如果无法证明，则不做任何更改：请查看 API 审计日志，然后使用
---confirm-origin 名称=dcctl 重试，或使用 名称=foreign 保留该 Secret。`},
+若缺少创建响应，请查看 API 审计日志，并在发起请求时使用
+--confirm-origin 名称=dcctl 或 名称=foreign。两种回答都会保留旧 Secret。
+恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。`},
 	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
 	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
 	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},

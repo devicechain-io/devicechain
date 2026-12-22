@@ -395,6 +395,20 @@ stage_fleetpg() {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1
   }
+  # TestFleetPGAdoptionKeyBindRefusesLoggedParameters exercises a successful
+  # bind and a denied set_config on a restricted login. Require evidence of
+  # both in this disposable server's output. Never echo the log itself.
+  docker logs "$CONTAINER" 2>&1 | awk '
+    /adoption-key-that-must-not-reach-a-log/ { leaked = 1 }
+    /SELECT pg_catalog[.]set_config.*devicechain[.]adoption_key/ {
+      if (/LOG:.*execute /) executed = 1
+      if (/STATEMENT:/) failed = 1
+    }
+    END { exit (leaked || !executed || !failed) }
+  ' || {
+    echo "adoption key log check failed: leaked canary or missing execution/error evidence" >&2
+    exit 1
+  }
 }
 
 stage_bulk_change() {

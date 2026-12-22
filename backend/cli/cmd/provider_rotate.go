@@ -21,9 +21,9 @@ Until a credential has switched, --abort with the same request, plan, escrow
 and current CA and pin files, and no candidate, deletes the staged Secrets
 and reopens sign-in with the current credentials. The request stays used.
 A compromised rotation cannot be aborted.
-A new rotation first proves that dcctl created every Secret it will retire.
-If it cannot, nothing is changed: check the API audit log, then repeat with
---confirm-origin NAME=dcctl, or NAME=foreign to leave that Secret in place.`
+If a create reply is missing, check the API audit log and open the request
+with --confirm-origin NAME=dcctl or NAME=foreign. Both retain the old Secret.
+Omit --confirm-origin when resuming an open request or using --abort.`
 
 func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	var o bootstrap.ProviderRotateOptions

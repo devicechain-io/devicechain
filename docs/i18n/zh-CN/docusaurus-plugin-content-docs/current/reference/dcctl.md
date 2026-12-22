@@ -3105,9 +3105,9 @@ signing 在离线状态下生成新的密封密钥。
 在任何凭据切换之前，可使用 --abort，并提供同一请求、计划、托管文件以及当前的
 CA 和端点固定文件，不提供候选值；它会删除已准备的 Secret，并用当前凭据重新开放登录。
 该请求仍视为已使用。泄露后的轮换无法中止。
-新的轮换会先证明它将退役的每个 Secret 都由 dcctl 创建。
-如果无法证明，则不做任何更改：请查看 API 审计日志，然后使用
---confirm-origin 名称=dcctl 重试，或使用 名称=foreign 保留该 Secret。
+若缺少创建响应，请查看 API 审计日志，并在发起请求时使用
+--confirm-origin 名称=dcctl 或 名称=foreign。两种回答都会保留旧 Secret。
+恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。
 
 ```
 dcctl fleet-manager provider rotate [flags]

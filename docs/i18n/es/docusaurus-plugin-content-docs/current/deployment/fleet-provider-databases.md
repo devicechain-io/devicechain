@@ -147,28 +147,39 @@ proveedor, de modo que una desinstalación con v1.18 iniciada en ese intervalo s
 rechaza. No protege las comprobaciones previas, y una desinstalación que ya pasó
 su comprobación de Helm aún puede eliminar el proveedor. Si se interrumpe una
 ejecución, repite la misma solicitud aunque el recibo ya indique que se completó:
-así se termina la escritura de Helm. Una ruta registrada que haya desaparecido
-para entonces se informa y queda cerrada. Una ruta presente con otro UID sigue
-deteniendo la ejecución. Nunca quites el estado pendiente a mano.
+este reintento solo concilia el estado de Helm. No verifica la disponibilidad
+del servicio ni reabre las rutas ausentes. Si se pierde la respuesta de Helm,
+repite la misma solicitud. Nunca quites el estado pendiente a mano ni vuelvas a
+crear una ruta con otro UID. Un UID distinto detiene la recuperación.
 
-Cada rotación y cada aborto verifican la clave de adopción. Configura
-`log_parameter_max_length` y `log_parameter_max_length_on_error` en `0` para
-el usuario de ejecución de Fleet. Exclúyelo de la auditoría de parámetros y de
-cualquier proxy que registre SQL entre dcctl y la base de datos: los ajustes de
-PostgreSQL no pueden informar de ninguno de los dos. dcctl nombra estos ajustes
-cuando se niega.
+Si falta una ruta tras una rotación o un aborto, programa otra pausa del acceso
+antes de actualizar. Ejecuta una rotación normal con un ID nuevo y los datos
+actuales, por ejemplo `--credential signing` si quieres sustituir las claves de
+firma y del navegador. Se retira la ruta restante, se verifican las cargas y los
+datos de entrada y se publican ambas rutas. Comprueba el acceso al terminar.
 
-Una rotación nueva demuestra primero que dcctl creó cada Secret que va a retirar:
-el recibo debe contener la respuesta de creación que dcctl recibió para él. Un
-recibo escrito por un dcctl anterior no la tiene, y una respuesta perdida durante
-la instalación o una rotación deja ese Secret sin ella. La rotación se rechaza
-entonces antes de escribir nada y nombra los Secrets. Busca el creador de cada
-uno en el registro de auditoría de la API de Kubernetes y repite el comando con
-`--confirm-origin NOMBRE=dcctl` para un Secret que creó dcctl. Para un Secret que
-creó otra parte, usa `--confirm-origin NOMBRE=foreign`: la rotación lo reemplaza
-como siempre, pero deja el Secret anterior en su sitio y deja de registrarlo.
-Considera que su contenido lo conoce quien lo creó y elimínalo tú cuando ya
-nada lo necesite.
+**Antes de actualizar o rotar**, configura `log_parameter_max_length = 0` y
+`log_parameter_max_length_on_error = 0` para el usuario de ejecución de Fleet
+y para cualquier usuario de ejecución cuya contraseña vayas a rotar. Desactiva
+el registro de planes (`auto_explain.log_min_duration = -1` si está cargado).
+Excluye esas cuentas de la auditoría de parámetros y de los proxies que registran
+SQL en las conexiones del proveedor y de dcctl. dcctl indica los ajustes inseguros
+de PostgreSQL, pero no puede verificar todas las extensiones ni los proxies.
+
+Verifica los valores efectivos con `SHOW` en las sesiones existentes, incluidos
+los grupos de conexiones de v1.18. Los valores del rol se aplican al iniciar
+sesión. Si no puedes verificar cada sesión, pausa la adopción, vacía los grupos,
+reconecta y verifica las sesiones nuevas antes de que los pods de ambas versiones
+atiendan solicitudes a la vez. Mantén estas medidas activas.
+
+Una rotación nueva enumera los Secrets sin respuesta de creación confirmada y se
+detiene antes de escribir. Puede ocurrir con un recibo antiguo o una respuesta
+perdida. Comprueba cada UID en la auditoría de la API de Kubernetes. Usa
+`--confirm-origin NOMBRE=dcctl` o `--confirm-origin NOMBRE=foreign` solo al abrir
+la solicitud. Omite la opción al reanudar una solicitud abierta o usar `--abort`.
+Con ambas respuestas se conserva el Secret anterior tras sustituirlo y se quita
+del recibo. Considera que su creador conoce el contenido. Antes de retirarlo a
+mano, verifica de forma independiente su UID, su propietario y que nadie lo usa.
 
 Programa una pausa del acceso para una consola publicada con dcctl. Usa la misma
 versión de dcctl, el plan y el depósito originales y una solicitud nueva por

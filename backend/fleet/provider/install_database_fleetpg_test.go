@@ -498,10 +498,26 @@ func TestFleetPGInstallActivation(t *testing.T) {
 	role := rdb.QuoteIdentifier(rdb.AreaRoleName(f.Fleet.Database, "fleet"))
 	for _, setting := range []string{"log_parameter_max_length", "log_parameter_max_length_on_error"} {
 		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 64").Error)
-		require.Contains(t, verify().Problems, "disable fleet runtime parameter logging on success and error")
+		require.Contains(t, verify().Problems, ProblemParameterLogging)
+		_, err := f.Fleet.RotateRuntimePassword(ctx, f.CA, "fleet", "unused-candidate-password", nil, nil)
+		require.ErrorIs(t, err, ErrAdoptionKeyLogging)
 		require.NoError(t, db.Exec("ALTER ROLE "+role+" SET "+setting+" = 0").Error)
 		require.Empty(t, verify().Problems)
 	}
+	// Role defaults protect new logins only. A session opened before the
+	// change still has plan logging enabled until it is recycled.
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET session_preload_libraries = 'auto_explain'").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET auto_explain.log_min_duration = 0").Error)
+	require.Contains(t, verify().Problems, ProblemParameterLogging)
+	pooled := f.login(t, true)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" SET auto_explain.log_min_duration = -1").Error)
+	var safe bool
+	require.NoError(t, pooled.QueryRow(ctx, "SELECT "+parametersPrivate).Scan(&safe))
+	require.False(t, safe)
+	require.NoError(t, pooled.Close(ctx))
+	require.Empty(t, verify().Problems)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" RESET session_preload_libraries").Error)
+	require.NoError(t, db.Exec("ALTER ROLE "+role+" RESET auto_explain.log_min_duration").Error)
 	late := f.login(t, true)
 	require.Contains(t, f.VerifyAdoptionOffline(ctx, "a", installKey, alwaysOffline).Problems, "another fleet runtime session exists")
 	require.NoError(t, late.Close(ctx))

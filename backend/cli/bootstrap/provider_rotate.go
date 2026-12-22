@@ -103,15 +103,10 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 			return e
 		}
 		if x.finishing {
-			if err = x.leased(ctx, o.Context, out, x.finishPublication); err != nil {
-				return err
-			}
-			for _, key := range x.closed {
-				if _, err = fmt.Fprintf(out, "%s is absent. Sign-in through it stays closed until the console is published again.\n", key); err != nil {
-					return err
-				}
-			}
-			line = "Provider rotation already recorded. Its Helm revision is now marked deployed."
+			return x.leased(ctx, o.Context, out, x.finishPublication)
+		}
+		if len(x.closed) > 0 {
+			return x.reportCompletion(out, line)
 		}
 		_, err = fmt.Fprintln(out, line)
 		return err
@@ -119,25 +114,26 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 	return x.leased(ctx, o.Context, out, x.held)
 }
 
-// The receipt CAS landed but Helm may still be pending. Check the
-// published inventory again after acquiring the lease.
-//
-// A recorded route may be absent here (removed after the completion CAS).
-// Ownership still refuses a route present under another UID, so only a
-// confirmed absence is accepted, and it is reported.
+// The completion CAS already recorded the publication proof. This retry
+// reconciles Helm status only. start rechecks the exact inspected inventory
+// under the lease, including which routes were missing.
 func (x *rotationRun) finishPublication(ctx context.Context) error {
-	r := x.r
-	if err := r.start(ctx); err != nil {
+	if err := x.r.start(ctx); err != nil {
 		return err
 	}
-	x.closed = nil
-	for key := range r.fence.lifecycle.state.Objects {
-		if routeKey(key) && r.before.Objects[key] == "" {
-			x.closed = append(x.closed, key)
+	return x.r.markDeployed(ctx)
+}
+
+func (x *rotationRun) reportCompletion(out io.Writer, line string) error {
+	if _, err := fmt.Fprintln(out, line, "Service availability was not verified."); err != nil {
+		return err
+	}
+	for _, key := range x.closed {
+		if _, err := fmt.Fprintf(out, "%s is absent. Use a new rotation request to verify and republish both routes before upgrading.\n", key); err != nil {
+			return err
 		}
 	}
-	slices.Sort(x.closed)
-	return r.markDeployed(ctx)
+	return nil
 }
 
 // leased runs work under the cluster lease and reports success only if this
@@ -156,12 +152,18 @@ func (x *rotationRun) leased(ctx context.Context, kubeContext string, out io.Wri
 	if releaseErr := r.fence.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
-	if err == nil && x.o.Abort {
+	if err != nil {
+		return err
+	}
+	if x.finishing {
+		return x.reportCompletion(out, "Provider rotation already recorded. Helm revision marked deployed.")
+	}
+	if x.o.Abort {
 		if _, e := fmt.Fprintln(out, "Provider rotation aborted. The current credentials remain in use."); e != nil {
 			return e
 		}
 	}
-	return r.report(out, err)
+	return r.report(out, nil)
 }
 
 func (x *rotationRun) inspect(ctx context.Context) error {
@@ -266,19 +268,22 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A route the operator already closed is absent, never foreign. A
-	// compromised rotation accepts that, as recovery does. So does the
-	// completed rotation whose Helm revision is still pending: otherwise a
-	// route lost after the completion CAS would strand pending-upgrade with
-	// no way to finish. finishPublication takes the lease and proves the
-	// inventory again before it marks Helm deployed. Every object that is
-	// present must still carry its recorded UID.
-	x.finishing = !x.fresh && s.Operation.Phase == completedPhase && r.last.Info.Status == release.StatusPendingUpgrade && r.record.Rotation == o.Request
-	if err = l.compareInventory(live, x.fresh && o.Compromised || x.finishing); err != nil {
+	// A lost reply to markDeployed must be retryable too. Keep the last
+	// acknowledged UIDs in both records. A new rotation after this one can
+	// withdraw the survivor and run the full private proof before publishing.
+	completedRotation := s.Operation.Phase == completedPhase && s.Operation.Kind == "rotate"
+	x.finishing = !x.fresh && completedRotation && r.last.Info.Status == release.StatusPendingUpgrade
+	if err = l.compareInventory(live, x.fresh && o.Compromised || completedRotation); err != nil {
 		return err
 	}
 	r.before = live
-	if !x.fresh && s.Operation.Phase == completedPhase {
+	if !x.fresh && completedRotation {
+		for key := range s.Objects {
+			if routeKey(key) && live.Objects[key] == "" {
+				x.closed = append(x.closed, key)
+			}
+		}
+		slices.Sort(x.closed)
 		// The operator may have replaced its input Secret since completion.
 		// Authenticate the original intent, never repeat the mutation.
 		_, _, fp, e := r.custody(ctx)
@@ -334,9 +339,9 @@ func (x *rotationRun) validate(ctx context.Context) error {
 				return ownershipError("Secret/" + next.name(name))
 			}
 		}
-		// A compromised rotation must not be blockable by traffic the
-		// operator already closed. Foreign and alternate exposure still stop it.
-		if err := r.exposureOf(ctx, 2, x.o.Compromised); err != nil {
+		// Accept a closed route after a completed rotation, or during
+		// compromise recovery. Foreign and alternate exposure still stop it.
+		if err := r.exposureOf(ctx, 2, x.o.Compromised || s.Operation.Kind == "rotate"); err != nil {
 			return err
 		}
 	} else {
@@ -631,14 +636,14 @@ func (x *rotationRun) retire(ctx context.Context) error {
 			return err
 		}
 		if retain {
-			// Confirmed foreign before the rotation started: release it
+			// The operator acknowledged the missing proof. Release it
 			// from the receipt and leave it where it is.
 			if err = l.observed(ctx, key, "", ""); err != nil {
 				return err
 			}
 			continue
 		}
-		// The rotation's preflight proved every original. Only a receipt
+		// The rotation's preflight proved or retained every original. Only a receipt
 		// opened by an earlier build gets here without the proof. Leave the
 		// deletion intent pending so a retry can observe a manually resolved
 		// absence. Never delete a Secret whose creation is unproven.

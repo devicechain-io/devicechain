@@ -53,6 +53,20 @@ func TestProviderAbortProofPostgres(t *testing.T) {
 			a := newAbortPostgres(t, credential)
 			ctx := t.Context()
 
+			if credential == "fleet-db" {
+				// Rotation checks the password before the adoption proof.
+				// Both paths must still name the unsafe logging setting.
+				role := rdb.QuoteIdentifier(rdb.AreaRoleName(a.fleet, "fleet"))
+				_, err := a.super.Exec(ctx, "ALTER ROLE "+role+" SET log_parameter_max_length = 64")
+				require.NoError(t, err)
+				a.x.next = map[string][]byte{"fleet-runtime": []byte("unused-candidate-password")}
+				require.ErrorContains(t, a.x.database(ctx, false), "log_parameter_max_length_on_error")
+				require.ErrorIs(t, a.x.nothingSwitched(ctx, nil), errParameterLogging)
+				a.x.next = nil
+				_, err = a.super.Exec(ctx, "ALTER ROLE "+role+" SET log_parameter_max_length = 0")
+				require.NoError(t, err)
+			}
+
 			// Nothing switched: the decision runs, inside the hold.
 			decided := false
 			require.NoError(t, a.x.nothingSwitched(ctx, func(context.Context) error {

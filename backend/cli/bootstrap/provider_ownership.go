@@ -114,7 +114,8 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 		s.Operation.Phase = "withdrawing"
 	}
 	// Only the matching rotate command can resume a pending guard
-	// adjacent to a complete receipt. It must still prove both route UIDs.
+	// adjacent to a complete receipt. A missing route can be reported only
+	// when Helm and the receipt agree on both acknowledged UIDs.
 	guarded := r.phase == providerPublishPhase && r.o.Operation == "rotate" && r.record.Rotation != ""
 	if l.state.Operation.Phase == completedPhase && (pending && !guarded || r.phase != providerPublishPhase && !r.uninstalling() && l.state.Operation.Kind != "restore") {
 		return s, errRevision
@@ -157,6 +158,10 @@ func (r *providerRollout) ownership(ctx context.Context) (providerReceipt, error
 	}
 	for i, t := range r.routes {
 		key := t.kind + "/" + t.name
+		if l.state.Operation.Phase == completedPhase && r.o.Operation == "rotate" &&
+			(r.record.UID[i] == "" || r.record.UID[i] != l.state.Objects[key]) {
+			return s, ownershipError(key)
+		}
 		live, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
 		if apierrors.IsNotFound(e) {
 			continue

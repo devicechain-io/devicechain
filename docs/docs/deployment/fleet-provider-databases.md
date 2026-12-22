@@ -146,26 +146,37 @@ provider's latest Helm revision `pending-upgrade`, so a v1.18 uninstall started
 in that interval refuses. It does not protect the checks that run before, and an
 uninstall that already passed its Helm check can still remove the provider. If
 a run is interrupted, repeat the same request, even if the receipt already says
-complete: that finishes the Helm write. A recorded route that has disappeared
-by then is reported and left closed. A route present under another UID still
-stops the run. Never clear the pending status by hand.
+complete. This retry reconciles Helm status only. It does not verify service
+availability or reopen a missing route. If the Helm reply is lost, repeat the
+same request again. Never clear the status by hand or recreate a route under
+another UID. A different UID stops recovery.
 
-Every rotation and abort checks the adoption key. Set both
-`log_parameter_max_length` and `log_parameter_max_length_on_error` to `0`
-for the fleet runtime login. Exclude the login from parameter auditing and from
-any SQL-logging proxy between dcctl and the database: PostgreSQL's settings
-cannot report either. dcctl names these settings when it refuses.
+If dcctl reports a missing route after a rotation or abort, schedule another
+sign-in outage before upgrading. Run a normal rotation with a fresh request ID
+and current inputs, for example `--credential signing` if you intend to replace
+the signing and browser keys. It withdraws any surviving route, verifies the
+workloads and inputs and republishes both routes. Check sign-in afterward.
 
-A new rotation first proves that dcctl created each Secret it will retire: the
-receipt must hold the create reply dcctl received for it. A receipt written by
-an earlier dcctl has none, and a reply lost during install or a rotation leaves
-that Secret without one. The rotation is then refused before it writes
-anything, naming the Secrets. Find each creator in the Kubernetes API audit log
-and repeat the command with `--confirm-origin NAME=dcctl` for a Secret dcctl
-created. For a Secret another party created, use `--confirm-origin NAME=foreign`:
-the rotation then replaces it as usual, but leaves the old Secret in place and
-stops recording it. Treat what it holds as known to its creator, and delete it
-yourself once nothing needs it.
+**Before upgrading or rotating**, set `log_parameter_max_length = 0` and
+`log_parameter_max_length_on_error = 0` for the fleet runtime login and any
+runtime login whose password you rotate. Disable plan logging
+(`auto_explain.log_min_duration = -1` when loaded). Exclude these logins from
+parameter auditing and SQL-logging proxies on both provider and dcctl paths.
+dcctl names unsafe PostgreSQL settings. It cannot check every extension or proxy.
+
+Verify the effective values with `SHOW` in existing serving sessions, including
+v1.18 pools. Role defaults apply at login. If you cannot verify every session,
+pause adoption, drain the pools, reconnect and verify the new sessions before
+allowing old and new pods to serve together. Keep these controls in place.
+
+A new rotation lists any Secret without an acknowledged create reply and stops
+before writing. This can happen with an old receipt or a lost reply. Check the
+Kubernetes API audit log for each UID. Use `--confirm-origin NAME=dcctl` or
+`--confirm-origin NAME=foreign` only to open the request. Omit the flag when
+resuming an open request or using `--abort`. Both answers leave the old Secret
+in place after replacement and release it from the receipt. Treat its contents
+as known to its creator. Retain it until you independently verify the UID,
+ownership and absence of consumers before arranging manual cleanup.
 
 Schedule a sign-in outage for a published dcctl installation. Use matching dcctl,
 the original plan and escrow, and a new request ID per credential. Keep other

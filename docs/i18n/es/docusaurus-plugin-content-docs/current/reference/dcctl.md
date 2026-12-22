@@ -3112,9 +3112,9 @@ Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
 y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
 elimina los Secrets preparados y reabre el acceso con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
-Una rotación nueva demuestra primero que dcctl creó cada Secret que va a retirar.
-Si no puede, no cambia nada: consulta el registro de auditoría de la API y repite
-con --confirm-origin NOMBRE=dcctl, o NOMBRE=foreign para conservar ese Secret.
+Si falta una respuesta de creación, consulta la auditoría de la API y abre
+la solicitud con --confirm-origin NOMBRE=dcctl o NOMBRE=foreign. Ambas opciones
+conservan el Secret anterior. Omite --confirm-origin al reanudar o usar --abort.
 
 ```
 dcctl fleet-manager provider rotate [flags]

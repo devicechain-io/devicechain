@@ -51,10 +51,9 @@ type providerReceipt struct {
 	BackupPair     string `json:",omitempty"`
 	InstallRequest string `json:",omitempty"`
 	// Created records the UIDs of provider Secrets taken from a create reply,
-	// at install and at every rotation, or confirmed by the operator before a
-	// rotation started. Retiring a Secret requires its entry. A UID recovered
-	// from the cluster after a lost reply never enters it, and a receipt
-	// written before this record existed has none: both fail closed.
+	// at install and at every rotation. Retiring a Secret by deleting it
+	// requires its entry. Neither a UID recovered from the cluster after a
+	// lost reply nor an operator's --confirm-origin answer ever enters it.
 	Created      map[string]types.UID `json:",omitempty"`
 	Generations  providerGenerations  `json:",omitempty"`
 	Rotation     *providerRotation    `json:",omitempty"`

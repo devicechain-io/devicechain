@@ -62,27 +62,26 @@ type issuedPlan struct {
 	ConsumedAt                                                 *time.Time
 }
 
-// ErrAdoptionKeyLogging refuses to send the adoption key over a session
-// whose server could log it as a bind parameter.
-var ErrAdoptionKeyLogging = errors.New("the fleet runtime login can log bind parameters of successful statements: set log_parameter_max_length to 0 for it before adopting")
+// ErrAdoptionKeyLogging also protects the verifier used for password rotation.
+var ErrAdoptionKeyLogging = errors.New("runtime login may log bind parameters: set log_parameter_max_length and log_parameter_max_length_on_error to 0 and disable plan logging (auto_explain.log_min_duration = -1)")
 
-// bindAdoptionProject sends the project's adoption key as a bind parameter,
-// so it first makes this transaction unable to log it. Parameters on error
-// are suppressed here, for this transaction only. Parameters of successful
-// statements can be logged only when the server logs those statements, and
-// the setting that suppresses them is not the login's to change: the key is
-// sent only when the limit is zero or no such logging is enabled. Audit
-// extensions and SQL-logging proxies are outside what PostgreSQL reports.
+// auto_explain can log parameters independently of core logging. Require
+// the module to be absent or plan logging disabled on this connection.
+// Other plan loggers, auditing and proxies need operational controls.
+const plansDisabled = `COALESCE(current_setting('auto_explain.log_min_duration', true), '-1') = '-1'`
+
+// Suppress core error parameters locally. The runtime role cannot change
+// successful-statement logging, so check it before binding in the same tx.
 func (s *PostgresStore) bindAdoptionProject(tx *gorm.DB, project string) error {
 	if err := tx.Exec("SET LOCAL log_parameter_max_length_on_error = 0").Error; err != nil {
 		return err
 	}
 	var safe bool
-	if err := tx.Raw(`SELECT current_setting('log_parameter_max_length')::integer = 0 OR (
+	if err := tx.Raw(`SELECT ` + plansDisabled + ` AND (current_setting('log_parameter_max_length')::integer = 0 OR (
 		current_setting('log_statement') IN ('none', 'ddl') AND
 		current_setting('log_min_duration_statement') = '-1' AND
 		current_setting('log_min_duration_sample') = '-1' AND
-		current_setting('log_transaction_sample_rate')::numeric = 0)`).Scan(&safe).Error; err != nil {
+		current_setting('log_transaction_sample_rate')::numeric = 0))`).Scan(&safe).Error; err != nil {
 		return err
 	}
 	if !safe {

@@ -126,8 +126,7 @@ func (g *abortRig) requireProvenanceRefusal(name string) {
 // A replacement Secret is retired by the next rotation only when its create
 // reply was recorded. One whose reply was lost (here a same-content
 // substitute took its place) is found before that rotation writes anything.
-// The operator's audit-log finding then decides: dcctl deletes what it
-// created, and leaves a foreign Secret in place, no longer recorded.
+// Neither answer can authorize deletion of the substitute.
 func TestProviderRotateRetirementProvenance(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -156,7 +155,7 @@ func TestProviderRotateRetirementProvenance(t *testing.T) {
 			s := g.state()
 			require.NotContains(t, s.Objects, "Secret/"+first)
 			require.NotContains(t, s.Created, "Secret/"+first)
-			if c.origin == "foreign" {
+			if c.lost {
 				g.requireSecret(first, "foreign")
 			} else {
 				g.requireAbsent(first)
@@ -202,11 +201,7 @@ func TestProviderRotateOriginalProvenance(t *testing.T) {
 			require.NoError(t, g.forward())
 			require.NoError(t, g.judgeRetired())
 			require.NotContains(t, g.state().Objects, "Secret/"+original)
-			if c.origin == "foreign" {
-				g.requireSecret(original, uid)
-			} else {
-				g.requireAbsent(original)
-			}
+			g.requireSecret(original, uid)
 			// The confirmation applies only to the start of a rotation.
 			require.ErrorIs(t, g.forward(), errOrigins)
 		})
@@ -670,4 +665,137 @@ func TestProviderAdoptionRefusalNamesLogging(t *testing.T) {
 	require.ErrorIs(t, err, errParameterLogging)
 	require.ErrorContains(t, err, "log_parameter_max_length_on_error")
 	require.Equal(t, errRotateDB, adoptionRefusal(provider.DatabaseReport{Problems: []string{"another problem"}}, errRotateDB))
+}
+
+// An incorrect answer must never turn a recovered UID into a create reply,
+// even when the original generation survives an abort.
+func TestProviderRotateIncorrectConfirmationAcrossAbort(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	foreign := g.staged()[0]
+	g.loseReply = foreign
+	_, interrupted := cut(g.forward)
+	require.True(t, interrupted)
+	g.replaceSecret(foreign, "foreign")
+	require.NoError(t, g.forward())
+	g.o.Request, g.switched = "incorrect", false
+	g.o.Origins = map[string]string{foreign: "dcctl"}
+	g.drive("draining")
+	g.o.Origins = nil
+	require.NoError(t, g.abort())
+	g.requireSecret(foreign, "foreign")
+	g.o.Request = "after-abort"
+	require.NotContains(t, g.state().Created, "Secret/"+foreign)
+	g.requireProvenanceRefusal(foreign)
+	g.o.Origins = map[string]string{foreign: "dcctl"}
+	require.NoError(t, g.forward())
+	require.NoError(t, g.judgeRetired())
+	g.requireSecret(foreign, "foreign")
+}
+
+func TestProviderRotateFinishAdministrative(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newAbortRig(t, "signing")
+		g.stopCompleted = true
+		_, interrupted := cut(g.forward)
+		require.True(t, interrupted)
+		ctx := t.Context()
+		require.NoError(t, g.f.r.fence.claim.ReleaseChecked(ctx))
+		require.NoError(t, g.f.d.Tracker().Delete(httpRouteGVR, "fleet", issuerRoute))
+		x := g.reset(g.o)
+		require.NoError(t, x.inspect(ctx))
+		var out strings.Builder
+		require.NoError(t, x.leased(ctx, g.o.Context, &out, x.finishPublication))
+		require.NotContains(t, out.String(), "Provider sign-in:")
+		require.Contains(t, out.String(), "availability was not verified")
+		require.Contains(t, out.String(), issuerRoute)
+	})
+}
+
+func TestProviderRotateRouteLossRetryAndRepublish(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.stopCompleted = true
+	_, interrupted := cut(g.forward)
+	require.True(t, interrupted)
+	require.NoError(t, g.f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+	// The status write commits but its reply never reaches the caller.
+	lost := false
+	g.f.k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		obj := a.(kt.UpdateAction).GetObject().(*v1.Secret)
+		if !lost && obj.Labels["status"] == "deployed" {
+			lost = true
+			require.NoError(t, g.f.k.Tracker().Update(secretsResource, obj, "fleet"))
+			panic("interrupted after Helm update")
+		}
+		return false, nil, nil
+	})
+	_, interrupted = cut(g.forward)
+	require.True(t, interrupted)
+	require.NoError(t, g.forward())
+	g.o.Request, g.switched = "republish", false
+	require.NoError(t, g.forward())
+	require.NoError(t, g.judgeRetired())
+}
+
+func TestProviderRotateFinishRequiresRouteUID(t *testing.T) {
+	g := newAbortRig(t, "signing")
+	g.stopCompleted = true
+	_, interrupted := cut(g.forward)
+	require.True(t, interrupted)
+	r := g.f.r
+	ctx := t.Context()
+	require.NoError(t, r.fence.inspect(ctx, r.p, g.o.Request, "rotate", r.img.operator.Tag))
+	require.NoError(t, r.readRevision(ctx))
+	r.record.UID[0] = ""
+	require.NoError(t, r.status(ctx, r.last.Version, release.StatusPendingUpgrade))
+	require.Error(t, g.forward(), "present route with missing Helm UID was treated as absent")
+}
+
+func TestProviderRotateFinishRechecksUnderLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newAbortRig(t, "signing")
+		g.stopCompleted = true
+		_, interrupted := cut(g.forward)
+		require.True(t, interrupted)
+		ctx := t.Context()
+		require.NoError(t, g.f.r.fence.claim.ReleaseChecked(ctx))
+		x := g.reset(g.o)
+		require.NoError(t, x.inspect(ctx))
+		var out strings.Builder
+		err := x.leased(ctx, g.o.Context, &out, func(ctx context.Context) error {
+			require.NoError(t, g.f.d.Tracker().Delete(httpRouteGVR, "fleet", issuerRoute))
+			return x.finishPublication(ctx)
+		})
+		require.ErrorIs(t, err, errReceipt)
+		require.Empty(t, out.String())
+		last, err := x.r.history(ctx, nil).Last(FleetManagerReleaseName)
+		require.NoError(t, err)
+		require.Equal(t, release.StatusPendingUpgrade, last.Info.Status)
+	})
+}
+
+// A normal rotation may start with a route already gone. Wherever its first
+// run is cut, the same request must be able to finish it, and to abort it
+// before the switch. Both ends republish both routes.
+func TestProviderRotateRepublishInterrupted(t *testing.T) {
+	for _, end := range []string{"forward", "abort"} {
+		for _, stop := range []string{"staging", "before-commit"} {
+			t.Run(end+"/"+stop, func(t *testing.T) {
+				g := newAbortRig(t, "signing")
+				require.NoError(t, g.forward())
+				require.NoError(t, g.f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
+				g.base = g.state()
+				g.o.Request, g.switched = "republish", false
+				g.advertised = "old"
+				g.drive(stop)
+				if end == "abort" {
+					require.NoError(t, g.abort())
+					require.NoError(t, g.judgeAborted())
+					return
+				}
+				g.advertised = ""
+				require.NoError(t, g.forward())
+				require.NoError(t, g.judgeRetired())
+			})
+		}
+	}
 }
