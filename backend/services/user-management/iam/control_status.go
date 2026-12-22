@@ -19,6 +19,32 @@ func (c *Coordinator) Status(ctx context.Context, tenant string) (*ControlStatus
 }
 
 func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatus, error) {
+	var release journalRequest
+	out, err := c.storedStatus(ctx, key, &release)
+	if err != nil || out == nil || !out.Active {
+		return out, err
+	}
+	// A snapshot can establish release history but cannot establish live
+	// participation. Never run discovery or persist a decision inside it.
+	if InSnapshot(ctx) {
+		return nil, ErrOutsideSnapshot
+	}
+	v := c.census(ctx, release.TenantId, release.Revision)
+	if reason := deliveryLoss(v, release.TenantId); reason != "" {
+		if err := c.fenceRelease(ctx, release, reason); err != nil {
+			return nil, err
+		}
+	}
+	// A return, purge or concurrent fence may have won during discovery.
+	var current journalRequest
+	out, err = c.storedStatus(ctx, key, &current)
+	if err == nil && out != nil && out.Active && (current.key() != release.key() || current.Epoch != release.Epoch) {
+		return nil, errActivationFenced
+	}
+	return out, err
+}
+
+func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release *journalRequest) (*ControlStatus, error) {
 	var out *ControlStatus
 	err := c.store.ReadSnapshot(ctx, func(ctx context.Context) error {
 		t, err := c.store.TenantByToken(ctx, key.tenant)
@@ -62,9 +88,9 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 				if !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
 				}
-				// Promotion creates the next epoch atomically. In this snapshot
-				// only the open activation can still have our queued return.
-				err = q.Where("finished_at IS NULL AND target = ?", control.ModeEnforce).Take(&row).Error
+				// Promotion creates the successor atomically. A return can
+				// also wait behind a fenced, already completed release.
+				err = q.Order("epoch DESC").Take(&row).Error
 			}
 		}
 		if err != nil {
@@ -104,10 +130,25 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 				stopped = append(stopped, placementChangedBlocker)
 			}
 		}
+		source := row
+		if row.Phase == abortedActivation && row.Target == control.ModeShadow && policy.Requested == control.ModeEnforce {
+			source = journalRequest{}
+			if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch < ? AND phase <> ?", key.tenant, t.ID, row.Epoch, abortedActivation).
+				Order("epoch DESC").Limit(1).Find(&source).Error; err != nil {
+				return err
+			}
+		}
+		held, err := source.deliveryFenced(db)
+		if err != nil {
+			return err
+		}
+		if held {
+			stopped = append(stopped, deliveryRecoveryBlocker)
+		}
 		// The tenant view must expose an outstanding decision. A retry of
 		// the queued ID still returns its own status.
 		showQueue := key.id == "" && !aborting || key.id != "" && row.RequestID != key.id
-		if showQueue && row.Target == control.ModeEnforce && row.FinishedAt == nil {
+		if (showQueue && row.Target == control.ModeEnforce && row.FinishedAt == nil) || (held && key.id != row.RequestID) {
 			pending, err := row.pending(db)
 			if err != nil {
 				return err
@@ -152,14 +193,10 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			}
 			// Keep the cancelled request's identity and ACK fields. Only
 			// effective mode can come from the previous release.
-			var prior journalRequest
-			if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch < ? AND phase <> ?", key.tenant, t.ID, row.Epoch, abortedActivation).Order("epoch DESC").Limit(1).Find(&prior).Error; err != nil {
-				return err
-			}
-			if prior.Phase != completeActivation || prior.Target != control.ModeEnforce {
+			if source.Phase != completeActivation || source.Target != control.ModeEnforce {
 				return nil
 			}
-			row = prior
+			row = source
 			set, _, err = c.proofs(db, row)
 			if err != nil {
 				return err
@@ -172,7 +209,7 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			}
 		}
 		status.Fenced = true
-		if !c.armed() || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
+		if held || !c.armed() || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
 			policy.Revision != row.ExpectedRevision+1 || policy.InstanceRevision != row.Revision-policy.Revision ||
 			!set.complete(commitActivation, cr.Census{}) || !set.has(cj.UserManagement, cj.ReceiptRelease) ||
 			!set.complete(releaseActivation, cr.Census{}) {
@@ -202,6 +239,7 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 			status.Blockers = append(status.Blockers, placementChangedBlocker)
 			return nil
 		}
+		*release = row
 		status.Active, status.Fenced, status.Effective = true, false, control.ModeEnforce
 		return nil
 	})
@@ -210,6 +248,8 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 	}
 	return out, nil
 }
+
+var deliveryRecoveryBlocker = cj.ReadinessBlocker{Area: cj.UserManagement, Code: recoveryRequired}
 
 // placementChangedBlocker names an operation whose pinned route was lost: the tenant moved, or
 // no placement history covers the pin. Nothing in user-management can restore that continuity.
