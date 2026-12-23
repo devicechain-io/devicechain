@@ -27,7 +27,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="admin-tenants" alt="Tenants 列表，共三行。harbor-view-pilot（名称 Harbor View pilot）属于 pilot 层级，显示 Disabled 徽章和红色的 Deleting since 10/14/2026 徽章。sim-acme 和 sim-widgets 属于 silver 层级，状态为 Enabled。三行的 Config 列均为空。右上角有“New tenant”按钮。" />
 
-每一行显示租户的令牌和名称、以彩色标签表示的层级、状态以及任何自由格式的配置。正在删除的租户保留其行，标记为 **Deleting**（删除中）及删除开始的日期，直到删除完成。
+点击租户名称打开详情。名称相同时，可使用**租户 ID** 列中的复制按钮区分租户。
+没有名称的租户以 ID 作为链接。详情页和顶部栏也显示租户名称。
+删除期间，列表中的租户会标记为 **Deleting**（删除中），并显示删除开始的日期。
 
 ### 创建租户 {#creating-a-tenant}
 
@@ -71,7 +73,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 删除租户 {#deleting-a-tenant}
 
-**Delete** 会打开确认框。请仔细阅读：删除无法撤销。租户的登录会立即被吊销，其设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。租户的令牌永久停用。
+**Delete** 会打开确认框，显示租户名称和 ID。确认前请核对 ID，尤其是在多个租户同名时。
+登录权限会立即撤销，且删除无法撤销。设备、仪表板和历史记录会在后台清除，至少需要 12 小时。租户 ID 将永久停用。
 
 删除进行期间，租户页面不再有 **Disable** 和 **Delete** 按钮以及单点登录面板，同时出现一个 **Deletion**（删除）选项卡。该选项卡以一行状态开头，说明删除正在等待什么。依次为：
 
@@ -203,6 +206,8 @@ AI 提供商界面需要可选的 AI 服务。这些截图中的实例没有运�
 **Audit** 是实例范围的日志。它记录登录、失败的登录和会话刷新（**Auth**（认证）类别），以及跨所有租户对身份、角色、租户和身份提供商的变更（**Mutation**（变更）类别）。每行显示时间、类别、执行者、操作、租户和目标。
 
 可用 **All tenants**（已完成删除的租户也会连同日期一起列出，因此其日志仍可访问）、**All categories**（全部类别）和 **Filter by actor…**（按执行者筛选）筛选。**Export CSV**（导出 CSV）下载所有符合条件的内容，方式与租户的[审计](/user-guide/audit#exporting)导出相同。
+
+成员资格和身份提供商的选择器会同时显示租户名称和 ID。审计租户筛选器和现有租户的审计行也会显示两者。已完成的删除记录和保留的审计行会显示租户 ID 及发出删除请求的时间戳。
 
 <GuideShot id="admin-audit" alt="按 Mutation 类别和执行者 superuser@devicechain.local 过滤的 Audit 页面。每一行都是 superuser@devicechain.local 的 Mutation：对 iam_identities lee.park@acme-properties.example 的一次 Update，对 iam_memberships 和 iam_membership_tenant_roles 的 Create，对 iam_tenants harbor-view-pilot 的一次 Create 和一次 Update，以及对 acme-google 身份提供商连接及其租户和域的多次 Create 和一次 Update。Tenant 列显示短横线。右上角有“Export CSV”按钮。" />
 

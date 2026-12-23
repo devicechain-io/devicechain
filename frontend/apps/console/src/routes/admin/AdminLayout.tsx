@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { useState } from 'react';
 import { Outlet, useLocation, matchPath } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTrigger } from '@/components/ui/sidebar';
@@ -9,6 +10,7 @@ import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { SearchButton } from '@/components/console-search/SearchButton';
 import { BackLink } from '@/routes/common';
+import { TextTooltip } from '@/components/ui/tooltip';
 import '@/routes/admin/catalog';
 
 // Each admin section maps to a catalog key (ADR-066) so the top bar localizes. Namespace-qualified:
@@ -42,11 +44,8 @@ export default function AdminLayout() {
   const { pathname } = useLocation();
   const { t } = useTranslation('nav');
   const section = adminSection(pathname);
-  // The localized section name titles the section list AND its create/detail pages
-  // (the entity's own name is the big title in the page header below). Localizing the
-  // English "New <Singular>" / "<Singular> Detail" affordance needs number-aware rules
-  // and is deferred to sweep (b). Mirrors AppLayout.
-  const title = section ? t(section.key) : t('adminNav:adminBadge');
+  const [breadcrumb, setBreadcrumb] = useState<string>();
+  const title = breadcrumb ?? (section ? t(section.key) : t('adminNav:adminBadge'));
 
   return (
     <SidebarProvider>
@@ -55,7 +54,9 @@ export default function AdminLayout() {
       <SidebarInset className="min-w-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
           <SidebarTrigger className="-ml-1 h-9 w-9" />
-          <span className="min-w-0 truncate text-base font-semibold text-foreground">{title}</span>
+          <TextTooltip text={breadcrumb}>
+            <span className="min-w-0 truncate text-base font-semibold text-foreground">{title}</span>
+          </TextTooltip>
           {/* Navigation + context indicator on the right, mirroring AppLayout's
               [back-link][tenant chip]: a detail page's back-link to its list, then the
               "Admin" badge (the admin console's context marker, playing the tenant chip's
@@ -76,7 +77,7 @@ export default function AdminLayout() {
         <SidebarPage>
           <ErrorBoundary key={pathname}>
             <RouteSuspense>
-              <Outlet />
+              <Outlet context={setBreadcrumb} />
             </RouteSuspense>
           </ErrorBoundary>
         </SidebarPage>

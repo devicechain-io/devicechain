@@ -389,7 +389,7 @@ describe('writes during a re-read', () => {
   it('disables a dirty tenants save while the connection is being re-read', async () => {
     await stallAfterDisable();
     openTab(/tenants/i);
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove Acme' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Acme (acme)' }));
     const save = screen.getByRole('button', { name: 'Save tenants' }) as HTMLButtonElement;
     expect(save.disabled).toBe(false);
     await disableAndStall();
@@ -782,7 +782,7 @@ describe('the stranded-tenant refusal', () => {
       'dropping a tenant',
       async (label) => {
         openTab(new RegExp(label('identityProviders:tenantsTab'), 'i'));
-        fireEvent.click(await screen.findByRole('button', { name: label('common:removeItem').replace('{{label}}', 'Acme') }));
+        fireEvent.click(await screen.findByRole('button', { name: label('common:removeItem').replace('{{label}}', 'Acme (acme)') }));
         fireEvent.click(screen.getByRole('button', { name: label('identityProviders:saveTenantsButton') }));
       },
       () => expect(api.setIdpConnectionTenants).toHaveBeenCalledWith('acme-sso', []),
