@@ -158,6 +158,9 @@ func (w *Worker) pass(ctx context.Context, db *gorm.DB) error {
 			return ctx.Err()
 		}
 		if err := w.runJob(ctx, db, &jobs[i]); err != nil {
+			if _, restoreFailed := errors.AsType[*timeoutRestoreError](err); restoreFailed {
+				return err
+			}
 			failed++
 			lastErr = err
 		}
@@ -201,7 +204,7 @@ func (w *Worker) runJob(ctx context.Context, db *gorm.DB, listed *model.Calculat
 		return w.fail(tdb, job, err.Error())
 	}
 	logJob(log.Info(), job).Int64("epoch", job.ClaimEpoch).Msg("Backfill job claimed.")
-	if err := w.timeout(tdb, statementTimeout); err != nil {
+	if err := setStatementTimeout(tdb, statementTimeout, time.Time{}); err != nil {
 		return err
 	}
 	return w.work(ctx, run)
@@ -219,6 +222,9 @@ func (w *Worker) work(ctx context.Context, run *jobRun) error {
 			done, err = run.refreshNext(ctx)
 		default:
 			done, err = run.fillBatch(ctx)
+		}
+		if _, restoreFailed := errors.AsType[*timeoutRestoreError](err); restoreFailed {
+			return err
 		}
 		switch {
 		case err == nil && done:
@@ -327,12 +333,6 @@ func (w *Worker) lost(run *jobRun) error {
 	}
 	logJob(log.Info(), run.job).Msg("Backfill worker stopped: the job is no longer its own.")
 	return nil
-}
-
-// timeout sets the session's statement timeout. It is session-wide on the pinned connection and
-// is reset when the pass ends.
-func (w *Worker) timeout(db *gorm.DB, d time.Duration) error {
-	return db.Exec(`SELECT set_config('statement_timeout', ?, false)`, fmt.Sprintf("%d", d.Milliseconds())).Error
 }
 
 // jobRun is one claimed job being worked: the compiled plan, the job's counters as of the last

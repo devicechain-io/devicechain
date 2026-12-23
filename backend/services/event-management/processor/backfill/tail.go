@@ -193,7 +193,7 @@ func (s *TailSweeper) sweep(ctx context.Context) (complete bool, err error) {
 	// 🔴 CROSS-TENANT BY DESIGN, and tenant-agnostic by construction: the continuous aggregate and the
 	// hypertable behind it are shared by every tenant, so a refresh cannot be scoped to one. The statements
 	// run under this context are only the chunk catalog read (timescaledb_information.chunks, which holds
-	// time ranges and no tenant rows), set_config(statement_timeout) and CALL refresh_continuous_aggregate
+	// time ranges and no tenant rows), SET statement_timeout and CALL refresh_continuous_aggregate
 	// (below, in refreshWindow). This service issues no statement that selects or writes a tenant row:
 	// the refresh itself recomputes the view inside the database over the window, for every tenant at
 	// once (the view groups by tenant_id, so values never mix), and returns nothing to the caller.
@@ -279,7 +279,7 @@ func (s *TailSweeper) sweep(ctx context.Context) (complete bool, err error) {
 
 func (s *TailSweeper) refreshWithLock(ctx context.Context, w chunkWindow) (bool, error) {
 	return s.rdb.TryAdvisoryLockSession(ctx, rdb.AdvisoryLockKey(lockName), func(db *gorm.DB) error {
-		// Same sanction as above: refreshWindow issues only set_config and refresh_continuous_aggregate.
+		// Same sanction as above: refreshWindow issues only SET and refresh_continuous_aggregate.
 		return s.refreshWindow(ctx, db.WithContext(core.WithSystemContext(ctx)), w)
 	})
 }
@@ -305,8 +305,7 @@ func (s *TailSweeper) skip(w chunkWindow, err error) {
 }
 
 func (s *TailSweeper) refreshWindow(ctx context.Context, db *gorm.DB, win chunkWindow) error {
-	if err := db.Exec(`SELECT set_config('statement_timeout', ?, false)`,
-		fmt.Sprintf("%d", tailWindowTimeout.Milliseconds())).Error; err != nil {
+	if err := setStatementTimeout(db, tailWindowTimeout, time.Time{}); err != nil {
 		return err
 	}
 	started := s.now()
