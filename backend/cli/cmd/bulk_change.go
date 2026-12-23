@@ -17,23 +17,29 @@ import (
 
 var bulkChangeSession = newBulkChangeSession
 
-func newBulkChangeSession(cmd *cobra.Command) (bulkchange.Client, string, error) {
-	sessions, endpoint, err := tenantSessions(cmd)
+func newBulkChangeSession(cmd *cobra.Command) (bulkchange.Client, string, string, error) {
+	writes := false
+	switch cmd.Name() {
+	case "create", "start", "pause", "resume", "abort", "resolve", "export":
+		writes = true
+	case "reverse":
+		writes, _ = cmd.Flags().GetBool("create")
+	}
+	initial, fresh, endpoint, err := tenantSessions(cmd, writes)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	versions := recordedEndpointVersions(cmd, endpoint)
-	// One otp for every sign-in: a step-up never offers the --otp code a sign-in already used,
-	// it asks a terminal for a new one or stops with an error that names --otp.
-	otp := otpFunc(otpFlag(cmd))
-	session := func() *userclient.TenantSession {
-		s := sessions(otp).WithSchemaNegotiation(apiclient.LegacySchema)
+	configure := func(s *userclient.TenantSession) *userclient.TenantSession {
+		s.WithSchemaNegotiation(apiclient.LegacySchema)
 		for _, version := range versions {
 			s.WithLegacyEndpointVersion(version.Endpoint, version.Version)
 		}
 		return s
 	}
-	return bulkchange.NewStepUpClient(session(), session), endpoint, nil
+	return bulkchange.NewStepUpClient(configure(initial), func() *userclient.TenantSession {
+		return configure(fresh())
+	}), endpoint, initial.Tenant(), nil
 }
 
 func addBulkChangeCommands(parent *cobra.Command) {
@@ -155,7 +161,7 @@ func runBulkChangeState(cmd *cobra.Command, _ []string) error {
 	if _, err := request.Variables(); err != nil {
 		return err
 	}
-	client, endpoint, err := bulkChangeSession(cmd)
+	client, endpoint, _, err := bulkChangeSession(cmd)
 	if err != nil {
 		return err
 	}
@@ -262,8 +268,13 @@ func bulkChangeResolution(cmd *cobra.Command, token string) (bulkchange.Resoluti
 	return resolution, resolution.Validate()
 }
 
-func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
-	var request bulkchange.Request
+type bulkChangeDraft struct {
+	bulkchange.Request
+	deviceBytes []byte
+}
+
+func bulkChangeRequest(cmd *cobra.Command) (bulkChangeDraft, error) {
+	var request bulkChangeDraft
 	flags := cmd.Flags()
 	request.Kind, _ = flags.GetString("kind")
 	key, _ := flags.GetString("key")
@@ -297,13 +308,11 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 			return request, fmt.Errorf("--type must be STRING, LONG, DOUBLE, BOOLEAN or JSON")
 		}
 	}
-	var intent any = config
 	if request.Kind == "facets.set" {
 		if strings.TrimSpace(*config.Value) == "" {
 			return request, fmt.Errorf("facets.set requires a nonblank --value")
 		}
 		request.FacetsSet = &bulkchange.FacetsSet{Key: key, ValueType: config.ValueType, Value: *config.Value}
-		intent = request.FacetsSet
 	} else {
 		request.ConfigSet = config
 	}
@@ -312,10 +321,9 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 	if flags.Changed("devices-file") == flags.Changed("device") {
 		return request, fmt.Errorf("use exactly one of --devices-file or repeated --device")
 	}
-	var raw []byte
 	var err error
 	if flags.Changed("devices-file") {
-		devices, raw, err = bulkchange.ReadDevices(path)
+		devices, request.deviceBytes, err = bulkchange.ReadDevices(path)
 		if err != nil {
 			return request, err
 		}
@@ -325,7 +333,7 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 				return request, fmt.Errorf("--device must not be empty")
 			}
 		}
-		raw = bulkchange.DeviceBytes(devices)
+		request.deviceBytes = bulkchange.DeviceBytes(devices)
 	}
 	request.DeviceTokens = devices
 	request.Safety, err = bulkChangeCreateSafety(cmd)
@@ -333,17 +341,7 @@ func bulkChangeRequest(cmd *cobra.Command) (bulkchange.Request, error) {
 		return request, err
 	}
 	request.Token, _ = flags.GetString("token")
-	if request.Token == "" {
-		tenant, _ := flags.GetString("tenant")
-		request.Token, err = bulkchange.DefaultToken(tenant, raw, request.Kind, intent)
-		if err != nil {
-			return request, err
-		}
-	}
 	request.Name, _ = flags.GetString("name")
-	if request.Name == "" {
-		request.Name = request.Token
-	}
 	return request, nil
 }
 
@@ -352,9 +350,10 @@ func runBulkChange(cmd *cobra.Command, args []string) error {
 	if format != "table" && format != "json" && (cmd.Name() != "lines" || format != "csv") {
 		return fmt.Errorf("unsupported output format %q", format)
 	}
-	var request bulkchange.Request
+	var request bulkChangeDraft
 	var err error
-	if cmd.Name() == "plan" || cmd.Name() == "create" {
+	building := cmd.Name() == "plan" || cmd.Name() == "create"
+	if building {
 		request, err = bulkChangeRequest(cmd)
 		if err != nil {
 			return err
@@ -383,15 +382,30 @@ func runBulkChange(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	client, endpoint, err := bulkChangeSession(cmd)
+	client, endpoint, tenant, err := bulkChangeSession(cmd)
 	if err != nil {
 		return err
+	}
+	if building {
+		if request.Token == "" {
+			var intent any = request.ConfigSet
+			if request.FacetsSet != nil {
+				intent = request.FacetsSet
+			}
+			request.Token, err = bulkchange.DefaultToken(tenant, request.deviceBytes, request.Kind, intent)
+			if err != nil {
+				return err
+			}
+		}
+		if request.Name == "" {
+			request.Name = request.Token
+		}
 	}
 	api := bulkchange.API{Client: client, Endpoint: endpoint}
 	ctx, w := cmd.Context(), cmd.OutOrStdout()
 	switch cmd.Name() {
 	case "plan":
-		plan, err := api.Plan(ctx, request)
+		plan, err := api.Plan(ctx, request.Request)
 		if err != nil {
 			return err
 		}
@@ -401,7 +415,7 @@ func runBulkChange(cmd *cobra.Command, args []string) error {
 		_, err = fmt.Fprintf(w, "token: %s\nadmitted: %d\nrefused: %d\nrequestDigest: %s\nplanDigest: %s\ncontractDigest: %s\nrefusalCounts: %v\nrefusals: %v\n", request.Token, plan.AdmittedCount, plan.RefusedCount, plan.RequestDigest, plan.PlanDigest, plan.ContractDigest, plan.RefusalCounts, plan.Refusals)
 		return err
 	case "create":
-		change, err := api.Create(ctx, request)
+		change, err := api.Create(ctx, request.Request)
 		if err != nil {
 			return err
 		}
