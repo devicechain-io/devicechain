@@ -478,3 +478,105 @@ func TestARetryNeverReturnsABatchThatIsNotItsRetry(t *testing.T) {
 	_, err = f.retry("plain", false, false, "pump-0001")
 	wantCode(t, err, RejectRetryTokenInUse)
 }
+
+// retryChain runs the retry-of-a-retry case: pump-0002 was sent the original's command, and its
+// first retry (with allowPartial) refuses it for the reason refuse names. It returns that retry.
+func (f *retryFixture) firstRetryRefusing(t *testing.T, refuse RejectionCode) *CommandBatch {
+	t.Helper()
+	f.gate.refuse["pump-0002"] = refuse
+	r1, err := f.retry("retry-1", true, true, "pump-0001", "pump-0002")
+	require.NoError(t, err)
+	require.Equal(t, 1, r1.Accepted)
+	require.Equal(t, 2, r1.Resolved)
+	requireRefusalCounts(t, r1, 1) // the device is refused once, whatever the validator said of it
+	return r1
+}
+
+func (f *retryFixture) retryOf(parent *CommandBatch, token string) error {
+	_, err := f.api.RetryCommandBatch(f.ctx, &CommandBatchRetryRequest{
+		Token: token, Of: parent.Token, DeviceTokens: []string{"pump-0002"}, IncludeUnknown: true, AllowPartial: true,
+	})
+	return err
+}
+
+func refusalCode(t *testing.T, batch *CommandBatch, device string) RejectionCode {
+	t.Helper()
+	var sample []BatchDeviceRefusal
+	require.NotNil(t, batch.Refusals)
+	require.NoError(t, json.Unmarshal(*batch.Refusals, &sample))
+	for _, r := range sample {
+		if r.DeviceToken == device {
+			return r.Code
+		}
+	}
+	t.Fatalf("batch %s holds no refusal for %s", batch.Token, device)
+	return ""
+}
+
+// A device deleted and re-created under its token, whose new owner a retry refuses, is refused as
+// replaced, not as the new owner's own state. Retrying that retry, once the new owner is fine, must
+// not hand it the original's command.
+func TestRetryOfARetryDoesNotReachAReplacedDevice(t *testing.T) {
+	for _, refuse := range []RejectionCode{"DEVICE_DISABLED", "DEVICE_NOT_FOUND"} {
+		t.Run(string(refuse), func(t *testing.T) {
+			f := newRetryFixture(t)
+			const device = "pump-0002"
+			_, err := f.api.CancelDeletedDeviceCommands(f.ctx, device, f.gate.incarnations[device], time.Now())
+			require.NoError(t, err)
+			f.gate.incarnations[device] = 42
+			r1 := f.firstRetryRefusing(t, refuse)
+			require.Equal(t, RejectRetryNotEligible, refusalCode(t, r1, device))
+
+			delete(f.gate.refuse, device) // the new owner is enabled, or the token now exists
+			wantCode(t, f.retryOf(r1, "retry-2"), RejectRetryNotAMember)
+			require.Empty(t, commandsOf(t, f.api, f.ctx, "retry-2"))
+		})
+	}
+}
+
+// A device refused for its own state (never replaced) stays retryable once that clears.
+func TestRetryOfARetryReachesADeviceRefusedOnlyForItsOwnState(t *testing.T) {
+	f := newRetryFixture(t)
+	r1 := f.firstRetryRefusing(t, "DEVICE_DISABLED")
+	require.Equal(t, RejectionCode("DEVICE_DISABLED"), refusalCode(t, r1, "pump-0002"))
+
+	delete(f.gate.refuse, "pump-0002")
+	require.NoError(t, f.retryOf(r1, "retry-2"))
+	sent := commandsOf(t, f.api, f.ctx, "retry-2")
+	require.Len(t, sent, 1)
+	require.Equal(t, "pump-0002", sent[0].DeviceToken)
+}
+
+// The judgment follows the whole line: a deletion fact that reaches the gate after the first retry
+// was written, and is dated before it, is not covered by the first retry's own creation time, but
+// the id the original recorded still shows the token was reused.
+func TestRetryOfARetryJudgesTheDeviceAgainstTheOriginalsRecordedIdentity(t *testing.T) {
+	f := newRetryFixture(t)
+	const device = "pump-0002"
+	r1 := f.firstRetryRefusing(t, "DEVICE_DISABLED")
+
+	_, err := f.api.CancelDeletedDeviceCommands(f.ctx, device, f.gate.incarnations[device], f.original.CreatedAt.Add(time.Millisecond))
+	require.NoError(t, err)
+	f.gate.incarnations[device] = 42
+	delete(f.gate.refuse, device)
+
+	r2, err := f.api.RetryCommandBatch(f.ctx, &CommandBatchRetryRequest{
+		Token: "retry-2", Of: r1.Token, DeviceTokens: []string{device}, IncludeUnknown: true, AllowPartial: true,
+	})
+	require.NoError(t, err)
+	require.Zero(t, r2.Accepted, "the original's command reached the token's new owner")
+	require.Equal(t, RejectRetryNotEligible, refusalCode(t, r2, device))
+	require.Empty(t, commandsOf(t, f.api, f.ctx, "retry-2"))
+}
+
+func requireRefusalCounts(t *testing.T, batch *CommandBatch, want int) {
+	t.Helper()
+	var counts []RefusalCount
+	require.NotNil(t, batch.RefusalCounts)
+	require.NoError(t, json.Unmarshal(*batch.RefusalCounts, &counts))
+	total := 0
+	for _, c := range counts {
+		total += c.Count
+	}
+	require.Equal(t, want, total, "refusal counts: %+v", counts)
+}
