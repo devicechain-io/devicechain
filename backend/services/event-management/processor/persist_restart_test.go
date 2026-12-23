@@ -72,8 +72,8 @@ func TestPersistenceConsumerRestart(t *testing.T) {
 			worker := fencedPersistenceWorker(t, db)
 			worker.Api = restartPersistenceAPI{worker.Api.(*model.Api), checkpoint}
 			worker.MaxBatch = 2
-			worker.Invalid = func(err error, _ messaging.Message) { t.Errorf("invalid event: %v", err) }
-			worker.Failed = func(_ string, _ uint, _ resolvedevent.ResolvedEvent, err error, _, _ string) {
+			worker.Invalid = func(err error, _ messaging.Message, _ func(error)) { t.Errorf("invalid event: %v", err) }
+			worker.Failed = func(_ string, _ uint, _ resolvedevent.ResolvedEvent, err error, _, _ string, _ func(error)) {
 				t.Errorf("failed event: %v", err)
 			}
 

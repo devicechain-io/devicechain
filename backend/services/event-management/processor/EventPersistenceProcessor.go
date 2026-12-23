@@ -39,10 +39,18 @@ type failedItem struct {
 	tenant        string
 	event         resolvedevent.FailedEvent
 	correlationId string
-	// dedupID is the record's broker dedup id: set for a failed member of an event envelope
-	// (fe:<tenant>:<envelope seq>:<member index>), so the envelope's redelivery - which a
-	// stubborn neighbour causes - folds into the one record. Empty for a legacy message.
-	dedupID string
+	dedupID       string
+	complete      func(error)
+}
+
+// failedReportID preserves the member's existing ID. Standalone messages and
+// unreadable envelopes use their subject and sequence, which also distinguishes shards.
+func failedReportID(msg messaging.Message, tenant string) string {
+	id := msg.MemberDedupID(messaging.DedupKindFailed, tenant)
+	if id != "" || msg.StreamSeq == 0 {
+		return id
+	}
+	return messaging.DedupKindFailed + ":" + msg.Subject + ":" + strconv.FormatUint(msg.StreamSeq, 36)
 }
 
 type EventPersistenceProcessor struct {
@@ -328,6 +336,7 @@ func (eproc *EventPersistenceProcessor) ProcessFailedEvent(ctx context.Context) 
 		bytes, err := marshalFailedEvent(&item.event)
 		if err != nil {
 			log.Error().Err(err).Msg("unable to marshal event to protobuf")
+			item.complete(err)
 			return false
 		}
 
@@ -341,6 +350,7 @@ func (eproc *EventPersistenceProcessor) ProcessFailedEvent(ctx context.Context) 
 		}.WithCorrelationID(item.correlationId)
 		err = eproc.FailedEventsWriter.WriteMessages(core.WithTenant(ctx, item.tenant), msg)
 		eproc.FailedEventsWriter.HandleResponse(err)
+		item.complete(err)
 		return false
 	} else {
 		return true
@@ -350,10 +360,11 @@ func (eproc *EventPersistenceProcessor) ProcessFailedEvent(ctx context.Context) 
 // Called when a message can not be unmarshaled to an event. The tenant is
 // re-derived from the message subject (the worker only reaches this callback
 // after confirming the subject carries a parseable tenant).
-func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.Message) {
+func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.Message, complete func(error)) {
 	tenant, ok := messaging.ParseTenantFromSubject(msg.Subject)
 	if !ok {
 		log.Warn().Msg(fmt.Sprintf("Dropping invalid event with no parseable tenant in subject %q", msg.Subject))
+		complete(nil)
 		return
 	}
 	message, payload := "message could not be parsed", msg.Value
@@ -366,14 +377,12 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 	//     be read, so redelivery cannot help) and the refusal is logged without its bytes.
 	//   - unreadable fence (an outage, a timeout): the refusal is still reported, but without
 	//     its payload. Keeping the bytes would need the answer the read could not give, so they
-	//     are withheld, failing closed on retention. Holding or redelivering the message
-	//     instead would put an unreadable message back in front of the live stream on every
-	//     retry for as long as the outage lasts, and the writers carry on with live ingest
-	//     exactly as they do now. What is lost is the bytes of a message nothing can read.
+	//     are withheld, failing closed on retention.
 	switch ferr := eproc.readInvalidFence(tenant); {
 	case errors.Is(ferr, rdb.ErrTenantPurged):
 		log.Warn().Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
 			Msg(fmt.Sprintf("Dropping an unreadable event for an erased tenant (subject %q); nothing archived", msg.Subject))
+		complete(nil)
 		return
 	case ferr != nil:
 		log.Warn().Err(ferr).Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
@@ -396,7 +405,7 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 	// The bytes came from the resolved stream. Upstream authority is unknown.
 	failed.Provenance = &resolvedevent.PFailureProvenance{}
 	eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: msg.CorrelationID(),
-		dedupID: msg.MemberDedupID(messaging.DedupKindFailed, tenant)}
+		dedupID: failedReportID(msg, tenant), complete: complete}
 }
 
 // readInvalidFence is the fence read OnInvalidEvent makes for tenant, bounded by
@@ -416,11 +425,12 @@ var errNoInvalidFence = errors.New("no erasure fence read is configured for unre
 
 // Called when a message can not be persisted. The inbound correlation id (E15)
 // is threaded through from the worker so the emitted failed event carries it.
-func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint, event resolvedevent.ResolvedEvent, perr error, correlationId, dedupID string) {
+func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint, event resolvedevent.ResolvedEvent, perr error, correlationId, dedupID string, complete func(error)) {
 	// Marshal event message to protobuf.
 	bytes, err := resolvedevent.MarshalResolvedEvent(&event)
 	if err != nil {
 		log.Error().Err(err).Msg("unable to marshal resolved event to protobuf")
+		complete(err)
 	} else {
 		failed := resolvedevent.NewFailedEvent(reason, eproc.Microservice.FunctionalArea,
 			"event could not be processed", perr, bytes)
@@ -429,7 +439,7 @@ func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint
 			failed.Provenance.BindTarget(*event.SenderPrincipalKind, event.SenderPrincipalId,
 				tenant, event.SourceDeviceToken, event.DeviceIncarnation)
 		}
-		eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: correlationId, dedupID: dedupID}
+		eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: correlationId, dedupID: dedupID, complete: complete}
 	}
 }
 
