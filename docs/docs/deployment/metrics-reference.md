@@ -408,7 +408,7 @@ the store could not take is recorded nowhere, and `DeadLetterStoreLosing` fires 
 | `dead_letters_unstorable_total` | Dead-letter messages this consumer could not make sense of — no parseable tenant, or a body that is not an envelope. They are ACKED and counted rather than retried, because no redelivery makes a malformed message parse. |
 | `dead_letters_unstored_total` | Dead letters that exhausted every delivery attempt without being stored — the store was unreachable for longer than the retries last. The failure they described is now recorded nowhere, which is the one thing this consumer exists to prevent. |
 
-These count the tenant-deletion coordinator, which erases a deleted tenant's data from every storage system and then releases its token. None carries a tenant label. See [Tenant deletion](./tenant-deletion.md#blocked-store) for how to read them.
+These count the tenant-deletion coordinator, which erases a deleted tenant's data from every storage system and then records completion. None carries a tenant label. See [Tenant deletion](./tenant-deletion.md#blocked-store) for how to read them.
 
 | Metric | Means |
 | --- | --- |
@@ -417,10 +417,10 @@ These count the tenant-deletion coordinator, which erases a deleted tenant's dat
 | `tenant_purge_store_blocked{store,reason}` | Open deletions each storage system is holding back, by store (`rdb`, `tsdb`, `broker`, `kv`, `detect`, `blob`, `other`) and reason (`deferred`: data still present or arriving; `error`: the store could not be asked). `TenantPurgeStoreFailing` and `TenantPurgeStoreHolding` watch it. |
 | `tenant_purge_store_rows_erased_total{store}` | Rows, objects, messages or keys each store has erased for tenant deletions: the progress signal for a store that is blocked. |
 | `tenant_purge_store_erase_duration_seconds{store}` | Histogram of how long one store's erase call took. |
-| `tenant_purge_completed_total` | Tenant deletions completed: every store clean, settled and held, fences lifted, token released. |
+| `tenant_purge_completed_total` | Tenant deletions completed: every store clean, settle and quarantine elapsed, fences lifted, token retired. |
 | `tenant_purge_erased_total` | Tenant erasure claims established: every storage system clean and settled, before the token hold elapses. A claim withdrawn because a store reported data again, and later re-established, counts again. |
 | `tenant_purge_failures_total` | Times the coordinator could not carry one tenant's deletion through a pass. It retries on the next pass, so this counts attempts. `TenantPurgeCoordinatorFailing` watches it. |
-| `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to its token being released. Includes the token hold. |
+| `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to completion. Includes the quarantine period. |
 | `tenant_purge_clean_duration_seconds` | Histogram of seconds from a tenant's deletion to the last store reporting clean. Excludes the settle and token-hold waits that follow: the time the erasure itself took. |
 
 These count [two-factor authentication](../guides/two-factor-authentication.md). The first and last are what the `MfaVerificationFailuresSustained` and `MfaIdentityLocked` alerts watch. None carries an account or a tenant label.

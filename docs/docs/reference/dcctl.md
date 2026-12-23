@@ -5559,8 +5559,8 @@ never deleted. Anyone else -- including an account that merely carries the sim's
 touched, and the tenant delete will say so.
 
 Destroying the simulator starts a background purge of its tenant data, including devices,
-dashboards and telemetry. You can reuse the simulator name when the purge is complete and
-the tenant token is released.
+dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
+simulator's tenant token is permanently retired.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if
@@ -5846,9 +5846,9 @@ established as erased.
 
 "Erased" is the platform's own claim, read from the deletion record: every storage system has
 reported clean and has stayed clean for the settle window. It is not inferred here from an empty
-list of blockers. It comes before the deletion completes, because the tenant's token is then held
-for a further period (12 hours by default) before it can be reused. Use --until complete to wait
-for that release instead.
+list of blockers. It comes before the deletion completes. Completion also waits for the
+quarantine period (12 hours by default). Use --until complete to wait for final confirmation.
+The deleted tenant's token is permanently retired.
 
 -o json prints the deletion record as JSON on stdout (progress and errors go to stderr); the
 exit status is unchanged.
@@ -5856,7 +5856,7 @@ exit status is unchanged.
 With --wait the command polls until the target is reached, and exits non-zero if --timeout passes
 first. A tenant with no deletion record is an error, never a success.
 
-A token can be reused, so the command never reports "the newest record for the token". A tenant
+A token can have multiple deletion records from before the upgrade. A tenant
 that is being deleted is bound to its own deletion (its current epoch); a tenant that is not being
 deleted is an error; and once the tenant is gone, the newest completed deletion of the token is
 reported with its epoch printed. Pass --epoch to bind to one specific deletion regardless.
@@ -5886,7 +5886,7 @@ dcctl tenant-deletion status <token> [flags]
       --interval duration   how often --wait polls (default 10s)
   -o, --output string       output format: table or json (default "table")
       --timeout duration    how long --wait polls before giving up (default 30m0s)
-      --until string        what to wait for and require: erased (data established as gone) or complete (token released) (default "erased")
+      --until string        what to wait for and require: erased (data established as gone) or complete (erasure finalized) (default "erased")
       --wait[=true|false]   poll until the target is reached
 ```
 

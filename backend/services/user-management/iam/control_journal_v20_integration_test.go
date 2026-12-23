@@ -346,6 +346,8 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	}
 	tenant, err := s.TenantByToken(ctx, key.tenant)
 	require.NoError(t, err)
+	// Model an incarnation change that predates permanent token retirement.
+	require.NoError(t, db.Exec("DROP TRIGGER IF EXISTS guard_tenant_token ON iam_tenants").Error)
 	require.NoError(t, db.Exec("DELETE FROM iam_tenants WHERE id=?", key.incarnation).Error)
 	fresh := Tenant{Token: key.tenant, Enabled: true, TierID: tenant.TierID}
 	require.NoError(t, s.CreateTenant(ctx, &fresh))

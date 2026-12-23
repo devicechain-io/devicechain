@@ -3716,7 +3716,7 @@
       "id": 64,
       "type": "stat",
       "title": "Deletions completed (selected range)",
-      "description": "Tenant deletions that fully finished in the selected time range: every store clean and the tenant name released.",
+      "description": "Tenant deletions that fully finished in the selected time range: every store clean, both waits elapsed, and the tenant token retired.",
       "gridPos": {
         "h": 4,
         "w": 6,

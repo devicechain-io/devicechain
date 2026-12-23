@@ -374,6 +374,6 @@ suponiendo que cada una de esas conexiones puede estar ejecutando una consulta l
 - **Eliminar un inquilino no elimina su rol de lector.** Al desmantelarlo, quita el rol de las
   variables de tu despliegue y después elimínalo como superusuario. La telemetría se borra, así que el
   rol no lee nada, pero un inicio de sesión que sigue existiendo es un inicio de sesión que alguien
-  conserva. **Además, un id de inquilino puede reutilizarse, y el rol leería entonces los datos de su
-  sucesor.** Eliminar el rol cierra ambas brechas; quitarlo solo de tu declaración lo deja en la base
-  de datos, como se describe en [Declarar un lector](#declaring-a-reader).
+  conserva. **Si se reutilizó el ID del inquilino antes de actualizar, un rol que siga activo puede leer
+  los datos del sucesor.** Elimina el rol de la base de datos. Quitar el rol de la declaración lo deja
+  en la base de datos, como se describe en [Declarar un lector](#declaring-a-reader).

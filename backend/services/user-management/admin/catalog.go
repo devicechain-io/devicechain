@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"gorm.io/gorm"
 )
 
@@ -41,12 +42,11 @@ var (
 	ErrTierInUse            = integrity.NewRefusal(integrity.ClassReference, "tenant tier still has tenants; move them to another tier first")
 	ErrUnknownTierColor     = errors.New("unknown tier color (must be a palette token or empty)")
 
-	// ErrTenantTokenReserved refuses a create at the token of a tenant that is being
-	// purged (ADR-077). The token is the isolation key every other area stores, so
-	// handing it to a new tenant before the old one's rows are gone would hand over the
-	// old one's data. The reservation lasts exactly as long as the purge: reclamation
-	// removes the tenant row, and the token is then free.
-	//
+	// ErrTenantDeleted refuses a write against a tenant that has been through the delete
+	// door — it exists only to hold its token, and nothing may be attached to it.
+	ErrTenantDeleted = errors.New("that tenant has been deleted and no longer accepts changes")
+
+	// The row reserves the token during deletion and the journal retains it forever.
 	// 🔴 IT MUST NEVER BE A conflict.Error. dcctl's sim flow tolerates a createTenant
 	// refusal carrying extensions.code CONFLICT (backend/cli/sim/admin.go) so that a
 	// re-create is idempotent. If this refusal carried that code, the caller most likely
@@ -57,13 +57,9 @@ var (
 	// TestTenantTokenReservedIsNotAConflict pins that. Its wording also stays clear of
 	// "already exists", "duplicate" and "unique", which a dcctl from before the code
 	// existed matched on instead.
-	// ErrTenantDeleted refuses a write against a tenant that has been through the delete
-	// door — it exists only to hold its token, and nothing may be attached to it.
-	ErrTenantDeleted = errors.New("that tenant has been deleted and no longer accepts changes")
-
-	ErrTenantTokenReserved = errors.New("that tenant token is reserved: a tenant at this token " +
-		"is being deleted, and its token stays taken until every functional area has reclaimed " +
-		"the rows it keys on that token. Retry once the deletion finishes, or pick another token")
+	// Return directly so even v1.18 dcctl can render its fixed TENANT_DELETED message.
+	ErrTenantTokenReserved = refuse("TENANT_DELETED", "this token is permanently reserved because it was used by a deleted tenant. "+
+		"Choose another token for the new tenant. The display name can stay the same")
 )
 
 // RoleInput is the data to create a role (ADR-008 RBAC / ADR-033). Scope is
@@ -596,7 +592,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 	existing, lookupErr := s.iam.TenantByToken(ctx, in.Token)
 	switch {
 	case lookupErr == nil && existing.PurgeState.Deleted():
-		return nil, fmt.Errorf("create tenant %q: %w", in.Token, ErrTenantTokenReserved)
+		return nil, ErrTenantTokenReserved
 	case lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound):
 		return nil, lookupErr
 	}
@@ -612,12 +608,15 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 	}
 	in.applyTo(t)
 	if err := s.iam.CreateTenant(ctx, t); err != nil {
+		if rdb.SQLState(err) == schema.TenantTokenRetiredState {
+			return nil, ErrTenantTokenReserved
+		}
 		// A deletion that landed between the lookup above and this insert leaves the
 		// reserved row to collide with, and that collision must not read as an
 		// already-exists either: re-read, and answer the reservation.
 		if conflict.Is(err) {
 			if again, lerr := s.iam.TenantByToken(ctx, in.Token); lerr == nil && again.PurgeState.Deleted() {
-				return nil, fmt.Errorf("create tenant %q: %w", in.Token, ErrTenantTokenReserved)
+				return nil, ErrTenantTokenReserved
 			}
 		}
 		return nil, err

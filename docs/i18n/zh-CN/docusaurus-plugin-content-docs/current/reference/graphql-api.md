@@ -616,7 +616,7 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 一些类似的拒绝不携带 `CONFLICT`：
 
 - 因读取后记录发生变化而拒绝保存（“modified by another writer; reload and try again”）是过时写入，不是重复。
-- 已删除租户的 token 会保留到删除完成。在该 token 创建租户会被拒绝，但没有 `CONFLICT`，因为它不是由可用租户占有。
+- 已删除租户的 token 永久停用。当前服务会以 `TENANT_DELETED` 拒绝使用该 token 创建租户。与现有租户完全相同的 token 仍返回 `CONFLICT`。
 - 用已有 token 创建命令不会拒绝，而是返回原命令。参见[发送命令](../guides/sending-commands.md#issue-it)。
 - 删除仍被其他记录引用的记录会携带 `REFERENCE_VIOLATION`。参见[引用或值被拒绝](#reference-and-invalid-values)。
 

@@ -169,6 +169,8 @@ ALTER TABLE ONLY "user-management".iam_tenant_purges ALTER COLUMN id SET DEFAULT
 ALTER TABLE ONLY "user-management".iam_tenant_tiers
  ADD CONSTRAINT iam_tenant_tiers_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_tenant_tiers ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_tenant_tiers_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_tenant_token_reservations
+ ADD CONSTRAINT iam_tenant_token_reservations_pkey PRIMARY KEY (token);
 ALTER TABLE ONLY "user-management".iam_tenant_vpartition_overrides
  ADD CONSTRAINT iam_tenant_vpartition_overrides_pkey PRIMARY KEY (tenant_token);
 ALTER TABLE ONLY "user-management".iam_tenants
@@ -312,6 +314,47 @@ BEGIN
  RAISE EXCEPTION 'tenant purge epoch must advance' USING ERRCODE = '23514';
  END IF;
  RETURN NEW;
+END;
+$$;
+CREATE FUNCTION "user-management".guard_tenant_token() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE folded text;
+ allocated boolean;
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.token IS NOT DISTINCT FROM NEW.token THEN
+ RETURN NEW;
+ ELSIF TG_TABLE_NAME IN ('iam_tenant_purges', 'iam_tenant_token_reservations') THEN
+ RAISE EXCEPTION 'tenant token history must be retained';
+ ELSIF TG_OP = 'DELETE' AND OLD.purge_state = 'purging'
+ AND EXISTS (SELECT FROM "user-management".iam_tenant_purges
+ WHERE token = OLD.token AND epoch = OLD.purge_epoch AND completed_at IS NOT NULL) THEN
+ RETURN OLD;
+ ELSIF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'tenant tokens must be retained';
+ END IF;
+ folded := lower(NEW.token COLLATE "C");
+ INSERT INTO "user-management".iam_tenant_token_reservations (token)
+ VALUES (folded) ON CONFLICT DO NOTHING;
+ allocated := FOUND;
+ -- Lock the exact live row and let its ordinary unique index answer a retry.
+ PERFORM FROM "user-management".iam_tenants
+ WHERE token = NEW.token AND purge_state IS DISTINCT FROM 'purging' FOR SHARE;
+ IF FOUND THEN
+ RETURN NEW;
+ END IF;
+ IF NOT EXISTS (SELECT FROM "user-management".iam_tenant_purges WHERE lower(token COLLATE "C") = folded)
+ AND NOT EXISTS (SELECT FROM "user-management".purged_tenants WHERE lower(token COLLATE "C") = folded)
+ AND NOT EXISTS (SELECT FROM "user-management".iam_tenants
+ WHERE lower(token COLLATE "C") = folded AND purge_state = 'purging') THEN
+ IF EXISTS (SELECT FROM "user-management".iam_tenants WHERE lower(token COLLATE "C") = folded) THEN
+ RAISE EXCEPTION 'A tenant uses this token with different capitalization. Choose another token.';
+ END IF;
+ IF allocated THEN
+ RETURN NEW;
+ END IF;
+ END IF;
+ RAISE EXCEPTION 'This token was used by a deleted tenant. Choose another token for the new tenant. The display name can stay the same.' USING ERRCODE = 'PT001';
 END;
 $$;
 CREATE FUNCTION "user-management".mark_control_policy_epoch() RETURNS trigger
@@ -1036,6 +1079,11 @@ CREATE TABLE "user-management".iam_tenant_tiers (
  color character varying(32),
  revision bigint DEFAULT 1 NOT NULL
 );
+CREATE TABLE "user-management".iam_tenant_token_reservations (
+ token character varying NOT NULL COLLATE pg_catalog."C",
+ tenant_id character varying,
+ CONSTRAINT iam_tenant_token_reservations_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "user-management".iam_tenant_vpartition_overrides (
  tenant_token character varying(128) NOT NULL,
  created_at timestamp with time zone,
@@ -1137,10 +1185,13 @@ CREATE TRIGGER guard_control_placement_assignment AFTER DELETE OR UPDATE ON "use
 CREATE TRIGGER guard_control_placement_override AFTER INSERT OR DELETE OR UPDATE ON "user-management".iam_tenant_vpartition_overrides FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_override();
 CREATE TRIGGER guard_control_policy_epoch BEFORE INSERT ON "user-management".iam_control_admission_policy_revisions FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_policy_epoch();
 CREATE TRIGGER guard_tenant_purge_epoch BEFORE UPDATE ON "user-management".iam_tenants FOR EACH ROW WHEN ((((new.purge_state)::text = 'purging'::text) AND ((old.purge_state)::text IS DISTINCT FROM (new.purge_state)::text))) EXECUTE FUNCTION "user-management".guard_tenant_purge_epoch();
+CREATE TRIGGER guard_tenant_token BEFORE INSERT OR DELETE OR UPDATE OF token ON "user-management".iam_tenants FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
 CREATE TRIGGER mark_control_policy_epoch AFTER INSERT OR UPDATE ON "user-management".iam_control_activation_requests FOR EACH ROW EXECUTE FUNCTION "user-management".mark_control_policy_epoch();
 CREATE TRIGGER preserve_tier_fleet_limits BEFORE UPDATE OF config ON "user-management".iam_tenant_tiers FOR EACH ROW WHEN (((new.revision = old.revision) AND (new.config IS DISTINCT FROM old.config))) EXECUTE FUNCTION "user-management".preserve_tier_fleet_limits();
 CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, public_key ON "user-management".iam_control_activation_signing_keys FOR EACH ROW EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
 CREATE TRIGGER retain_control_signer_table BEFORE TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
+CREATE TRIGGER retain_tenant_token BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_purges FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
+CREATE TRIGGER retain_tenant_token_reservation BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_token_reservations FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);

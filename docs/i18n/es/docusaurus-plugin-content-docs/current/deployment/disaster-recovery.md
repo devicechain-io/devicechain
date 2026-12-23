@@ -557,7 +557,9 @@ El historial de eventos sí se puede trasladar. El almacén de eventos no contie
 que sus copias de seguridad no necesitan la clave raíz. Destruye con `--keep-backups` y ejecuta
 bootstrap con `--restore-tsdb-from`, como en [Recuperar una instancia](#recover). El historial se
 guarda asociado a los tokens de tenant y de dispositivo, así que coincide con los tenants y
-dispositivos que vuelvas a crear con los mismos tokens. La telemetría de un tenant que no vuelvas a
+dispositivos originales que vuelvas a crear con los mismos tokens. Antes de hacerlo, concilia el registro
+y el historial de eliminaciones. Conserva los tokens retirados y asigna tokens nuevos a los inquilinos
+de reemplazo. La telemetría de un tenant que no vuelvas a
 crear queda en el almacén de eventos sin una fila de tenant que dirija su eliminación. Sin
 `--keep-backups`, destroy elimina las copias de seguridad del almacén de eventos guardadas en el
 almacén de objetos propio del clúster.
