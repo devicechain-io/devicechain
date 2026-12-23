@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 
 	"github.com/devicechain-io/dc-device-management/model"
 )
@@ -26,9 +27,11 @@ const maxBatchValidationTokens = 2000
 // rdb clamp, which no pagination value can now lift.
 const maxGroupTargetPageSize = 1000
 
-// BatchEnqueueRefusalResolver exposes one device's refusal within a batch.
+// BatchEnqueueRefusalResolver exposes a refusal or a service-side physical unit verdict.
 type BatchEnqueueRefusalResolver struct {
-	M model.BatchEnqueueRefusal
+	M       model.BatchEnqueueRefusal
+	allowed bool
+	target  *commandTargetUnitResolver
 }
 
 func (r *BatchEnqueueRefusalResolver) DeviceToken() string { return r.M.DeviceToken }
@@ -37,11 +40,25 @@ func (r *BatchEnqueueRefusalResolver) Code() string { return string(r.M.Code) }
 
 func (r *BatchEnqueueRefusalResolver) Reason() string { return r.M.Reason }
 
+func (r *BatchEnqueueRefusalResolver) Allowed() bool                    { return r.allowed }
+func (r *BatchEnqueueRefusalResolver) Unit() *commandTargetUnitResolver { return r.target }
+
+type commandTargetUnitResolver struct{ unit unitswap.ResolvedUnit }
+
+func (r *commandTargetUnitResolver) Tenant() string { return r.unit.Tenant }
+func (r *commandTargetUnitResolver) DeviceId() string {
+	return strconv.FormatUint(uint64(r.unit.DeviceID), 10)
+}
+func (r *commandTargetUnitResolver) Generation() string {
+	return strconv.FormatUint(uint64(r.unit.Generation), 10)
+}
+func (r *commandTargetUnitResolver) Anchors() []string { return r.unit.Anchors }
+
 // ValidateCommandEnqueueBatch decides, for many devices at once, whether one command with
 // one payload may be enqueued to each — the fan-out counterpart of validateCommandEnqueue,
 // gated on the same device:read authority so no new authority is introduced.
 //
-// 🔑 IT ANSWERS WITH REFUSALS ONLY. A device that may receive the command produces no
+// 🔑 BY DEFAULT IT ANSWERS WITH REFUSALS ONLY. A device that may receive the command produces no
 // entry, so the normal answer for a healthy fleet is the empty list and the response
 // scales with the problems rather than with the fleet. A caller reconstructs "allowed" as
 // "asked about, and not named here" — which also means a caller must send tokens it
@@ -54,6 +71,7 @@ func (r *SchemaResolver) ValidateCommandEnqueueBatch(ctx context.Context, args s
 	DeviceTokens []string
 	CommandKey   string
 	Payload      *string
+	PhysicalUnit *bool
 }) ([]*BatchEnqueueRefusalResolver, error) {
 	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
 		return nil, err
@@ -66,6 +84,28 @@ func (r *SchemaResolver) ValidateCommandEnqueueBatch(ctx context.Context, args s
 	var payload []byte
 	if args.Payload != nil {
 		payload = []byte(*args.Payload)
+	}
+
+	if args.PhysicalUnit != nil && *args.PhysicalUnit {
+		if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+			return nil, err
+		}
+		rows, err := r.GetApi(ctx).CommandUnits(ctx, args.DeviceTokens, args.CommandKey, payload)
+		if err != nil {
+			return nil, err
+		}
+		resolved := make([]*BatchEnqueueRefusalResolver, 0, len(rows))
+		for _, row := range rows {
+			result := &BatchEnqueueRefusalResolver{
+				M:       model.BatchEnqueueRefusal{DeviceToken: row.DeviceToken, Code: row.Code, Reason: row.Reason},
+				allowed: row.Allowed,
+			}
+			if row.Unit != nil {
+				result.target = &commandTargetUnitResolver{unit: *row.Unit}
+			}
+			resolved = append(resolved, result)
+		}
+		return resolved, nil
 	}
 
 	refusals, err := r.GetApi(ctx).ValidateCommandEnqueueBatch(ctx, args.DeviceTokens, args.CommandKey, payload)

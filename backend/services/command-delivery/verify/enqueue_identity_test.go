@@ -113,3 +113,39 @@ func TestEnqueueIdentityFailureStopsBeforeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestQualifiedEnqueueRequiresExplicitIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, unit string
+		ok         bool
+	}{
+		{"explicit zero", `{"tenant":"acme","deviceId":"17","generation":"0","anchors":[]}`, true},
+		{"missing", `null`, false},
+		{"unreadable", `{"tenant":"acme","deviceId":"17","anchors":[]}`, false},
+		{"foreign", `{"tenant":"other","deviceId":"17","generation":"0","anchors":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Query string }
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				assert.Equal(t, validateCommandUnits, req.Query)
+				_, _ = w.Write([]byte(`{"data":{"validateCommandUnits":[{"deviceToken":"dev","allowed":true,"unit":` + tc.unit + `}]}}`))
+			}))
+			defer dm.Close()
+			v := NewEnqueueValidator(newSvcClient(t), dm.URL)
+			unit, err := v.ValidateUnitEnqueue(batchCtx(), "dev", "reboot", nil)
+			_, units, batchErr := v.ValidateUnitEnqueueBatch(batchCtx(), []string{"dev"}, "reboot", nil)
+			if !tc.ok {
+				require.Error(t, err)
+				require.Error(t, batchErr)
+				require.Empty(t, units)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, batchErr)
+			require.EqualValues(t, 17, unit.DeviceID)
+			require.Zero(t, unit.Generation)
+			require.Equal(t, unit, units["dev"])
+		})
+	}
+}
