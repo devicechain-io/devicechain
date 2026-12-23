@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 
 	"github.com/go-gormigrate/gormigrate/v2"
@@ -92,6 +94,8 @@ func TestDirectUnitMigrationPostgres(t *testing.T) {
 }
 
 // Capture before GORM interpolates timestamps and other bound values.
+type unitSQLKey struct{}
+
 type unitSQL struct {
 	logger.Interface
 	queries []string
@@ -101,8 +105,10 @@ func (l *unitSQL) Trace(_ context.Context, _ time.Time, fc func() (string, int64
 	fc()
 }
 
-func (l *unitSQL) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
-	l.queries = append(l.queries, sql)
+func (l *unitSQL) ParamsFilter(ctx context.Context, sql string, _ ...any) (string, []any) {
+	if ctx.Value(unitSQLKey{}) == l {
+		l.queries = append(l.queries, sql)
+	}
 	return sql, nil
 }
 
@@ -116,9 +122,11 @@ func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
 	require.NoError(t, lock.Exec(`LOCK TABLE "command-delivery".unit_admission_gates, "command-delivery".command_units IN ACCESS EXCLUSIVE MODE`).Error)
 	record := &unitSQL{Interface: api.RDB.Database.Logger}
 	api.RDB.Database.Logger = record
+	ctx = context.WithValue(ctx, unitSQLKey{}, record)
 	req := &CommandCreateRequest{Token: "new", DeviceToken: "dev", Name: "reset"}
 	c, err := api.CreateCommand(ctx, req)
 	require.NoError(t, err)
+	require.Equal(t, 5, len(record.queries))
 	replay, err := api.CreateCommand(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, c.ID, replay.ID)
@@ -131,6 +139,14 @@ func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
 		_, text, _ = strings.Cut(text, "\n")
 	}
 	require.Equal(t, text, strings.Join(record.queries, "\n")+"\n")
+
+	record.queries = nil
+	api.BatchValidator = &countingValidator{}
+	batch, err := api.CreateCommandBatch(ctx, batchRequest("off-batch", deviceTokens(1000)))
+	require.NoError(t, err)
+	require.Equal(t, 1000, batch.Accepted)
+	require.Equal(t, 11, len(record.queries))
+	t.Log("replacement off: 5 direct statements and 11 batch statements")
 }
 
 func TestDirectUnitStaleScopedPostgres(t *testing.T) {
@@ -234,9 +250,18 @@ type batchUnitTargets struct{ resolvedTarget }
 
 func (v batchUnitTargets) ValidateUnitEnqueueBatch(_ context.Context, tokens []string, _ string, _ []byte) ([]BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error) {
 	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
-	for _, token := range tokens {
+	for i, token := range tokens {
 		unit := v.ResolvedUnit
-		unit.DeviceID = map[string]uint{"low": 4, "high": 7}[token]
+		switch token {
+		case "low":
+			unit.DeviceID = 4
+		case "high":
+			unit.DeviceID = 7
+		case "middle":
+			unit.DeviceID = 6
+		default:
+			unit.DeviceID = uint(len(tokens) - i)
+		}
 		units[token] = unit
 	}
 	if v.beforeReturn != nil {
@@ -275,9 +300,11 @@ func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
 	var mu sync.Mutex
 	var order []uint
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:unit-lock-order", func(tx *gorm.DB) {
-		if gate, ok := tx.Statement.Dest.(*unitswap.Gate); ok && tx.Error == nil {
+		if gates, ok := tx.Statement.Dest.(*[]unitswap.Gate); ok && tx.Error == nil {
 			mu.Lock()
-			order = append(order, gate.DeviceID)
+			for _, gate := range *gates {
+				order = append(order, gate.DeviceID)
+			}
 			mu.Unlock()
 		}
 	}))
@@ -296,4 +323,135 @@ func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
 	var bindings int64
 	require.NoError(t, db.Model(&CommandUnit{}).Where("unit_generation = 0").Count(&bindings).Error)
 	require.EqualValues(t, 4, bindings)
+}
+
+func TestBatchUnitRacePostgres(t *testing.T) {
+	for _, size := range []int{1000, MaxBatchDeviceTokens} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) { testBatchUnitRacePostgres(t, size) })
+	}
+}
+
+func testBatchUnitRacePostgres(t *testing.T, size int) {
+	api := newPostgresApiOn(t, "dcunitrace")
+	tenant := fmt.Sprintf("race%d", time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 15*time.Second)
+	defer cancel()
+	db := api.RDB.DB(ctx)
+	record := &unitSQL{Interface: api.RDB.Database.Logger}
+	api.RDB.Database.Logger = record
+	pause := handoffqual.ArmCheckpoint(handoffqual.BeforeSettlement)
+	var ownerPID int
+	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(tx *gorm.DB, _ unitswap.Binding) error {
+		if err := tx.Raw("SELECT pg_backend_pid()").Scan(&ownerPID).Error; err != nil {
+			return err
+		}
+		return pause.Hit(ctx, handoffqual.Mark{Point: handoffqual.BeforeSettlement})
+	}}
+	binding := unitswap.Binding{Tenant: tenant, DeviceID: 1, Operation: uuid.NewString()}
+	closed := make(chan error, 1)
+	checked := make(chan struct{})
+	start := make(chan struct{})
+	api.Replacement = batchUnitTargets{resolvedTarget{
+		ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant},
+		beforeReturn: func() {
+			close(checked)
+			select {
+			case <-ctx.Done():
+			case <-start:
+			}
+		},
+	}}
+	batchDone := make(chan error, 1)
+	go func() {
+		_, err := api.CreateCommandBatch(context.WithValue(ctx, unitSQLKey{}, record), batchRequest("racing", deviceTokens(size)))
+		batchDone <- err
+	}()
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal("batch did not capture its units")
+	}
+	go func() { _, err := owner.Close(ctx, binding); closed <- err }()
+	require.NoError(t, pause.Wait(ctx))
+	close(start)
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", ownerPID).
+			Scan(&blocked).Error == nil && blocked
+	}, 5*time.Second, 20*time.Millisecond, "enqueue must wait on the replacement gate")
+	require.NoError(t, pause.Release())
+	require.NoError(t, <-closed)
+	err := <-batchDone
+	for _, model := range []any{&Command{}, &CommandUnit{}, &CommandBatch{}} {
+		var count int64
+		require.NoError(t, db.Model(model).Count(&count).Error)
+		require.Zero(t, count, "%T persisted during a refused batch", model)
+	}
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	var refusal *EnqueueRejected
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, RejectDeviceReplaced, refusal.Code)
+	gateQueries := 0
+	for _, sql := range record.queries {
+		if strings.Contains(sql, "unit_admission_gates") {
+			gateQueries++
+		}
+	}
+	require.Equal(t, 2, gateQueries)
+	require.True(t, slices.ContainsFunc(record.queries, func(sql string) bool {
+		return strings.Contains(sql, "ORDER BY device_id FOR UPDATE")
+	}), "gate rows must be locked in device ID order")
+	require.LessOrEqual(t, len(record.queries), 11)
+	t.Logf("%d targets: %d gate statements, %d foreground statements", size, gateQueries, len(record.queries))
+}
+
+func TestBatchUnitPartialReplayPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dcunitreplay")
+	tenant := fmt.Sprintf("replay%d", time.Now().UnixNano())
+	ctx := core.WithTenant(t.Context(), tenant)
+	v := batchUnitTargets{resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant}}}
+	api.Replacement = v
+	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(*gorm.DB, unitswap.Binding) error { return nil }}
+	binding := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	_, err := owner.Close(ctx, binding)
+	require.NoError(t, err)
+	_, err = owner.Release(ctx, binding, 9)
+	require.NoError(t, err)
+
+	req := batchRequest("partial", []string{"high", "low", "middle"})
+	req.AllowPartial = true
+	queries := api.RDB.Database.Callback().Query()
+	readFailure := errors.New("failed to read unit gates")
+	require.NoError(t, queries.After("gorm:query").Register("test:unit-read-failure", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]unitswap.Gate); ok {
+			_ = tx.AddError(readFailure)
+		}
+	}))
+	deferred, err := api.CreateCommandBatch(ctx, req)
+	require.ErrorIs(t, err, readFailure)
+	require.Nil(t, deferred)
+	require.NoError(t, queries.Remove("test:unit-read-failure"))
+
+	batch, err := api.CreateCommandBatch(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 2, batch.Accepted)
+	require.NotNil(t, batch.Refusals)
+	require.JSONEq(t, `[{"deviceToken":"low","code":"DEVICE_REPLACED","reason":"the checked physical unit is no longer admitting commands"}]`, string(*batch.Refusals))
+	rows := commandsOf(t, api, ctx, batch.Token)
+	require.Len(t, rows, 2)
+	require.Equal(t, "high", rows[0].DeviceToken)
+	require.Equal(t, "middle", rows[1].DeviceToken)
+	require.EqualValues(t, 7, rows[0].DeviceIncarnation.Int64)
+	var unit CommandUnit
+	require.NoError(t, api.RDB.DB(ctx).Where("command_id = ?", rows[0].ID).Take(&unit).Error)
+	require.True(t, unit.UnitGeneration.Valid)
+	require.Zero(t, unit.UnitGeneration.Int64)
+
+	v.beforeReturn = func() { t.Error("committed replay called the unit verifier") }
+	api.Replacement = v
+	replay, err := api.CreateCommandBatch(ctx, batchRequest(req.Token, []string{"low"}))
+	require.NoError(t, err)
+	require.Equal(t, batch.ID, replay.ID)
+	require.Equal(t, batch.Accepted, replay.Accepted)
+	require.Equal(t, rows, commandsOf(t, api, ctx, replay.Token))
 }

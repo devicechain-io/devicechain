@@ -142,16 +142,18 @@ func (v *EnqueueValidator) readCommandUnits(ctx context.Context, tokens []string
 	if out.ValidateCommandUnits == nil {
 		return nil, unitswap.ErrUnavailable
 	}
-	pending := make(map[string]bool, len(tokens))
+	rows := make(map[string]commandUnitAnswer, len(tokens))
 	for _, token := range tokens {
-		pending[token] = true
+		rows[token] = commandUnitAnswer{}
 	}
-	rows := make(map[string]commandUnitAnswer, len(pending))
+	if len(*out.ValidateCommandUnits) != len(rows) {
+		return nil, unitswap.ErrUnavailable
+	}
 	for _, row := range *out.ValidateCommandUnits {
-		if !pending[row.DeviceToken] || row.Allowed == nil {
+		slot, requested := rows[row.DeviceToken]
+		if !requested || slot.Allowed != nil || row.Allowed == nil {
 			return nil, unitswap.ErrUnavailable
 		}
-		delete(pending, row.DeviceToken)
 		if row.Unit != nil || *row.Allowed || row.Code != model.RejectDeviceNotFound {
 			unit, err := row.Unit.resolve(tenant)
 			if err != nil {
@@ -160,9 +162,6 @@ func (v *EnqueueValidator) readCommandUnits(ctx context.Context, tokens []string
 			row.resolved = unit
 		}
 		rows[row.DeviceToken] = row
-	}
-	if len(pending) != 0 {
-		return nil, unitswap.ErrUnavailable
 	}
 	return rows, nil
 }

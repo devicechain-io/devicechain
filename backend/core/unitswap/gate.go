@@ -72,23 +72,63 @@ type Gate struct {
 
 func (Gate) TableName() string { return "unit_admission_gates" }
 
-// Take every device in ascending ID order BEFORE any work row, including
-// INSERTs. A concurrent first admission and first close must contend even
-// when no row exists. Never initialize a missing gate to a caller's guess.
-func lock(tx *gorm.DB, device uint) (Gate, error) {
-	var g Gate
+// Seed zero-generation gates before locking them so first admission and first
+// close contend even when no row exists. Multi-device callers serialize with
+// their caller fence before entering, and all gates precede any work row.
+func lockGates(tx *gorm.DB, devices []uint) (map[uint]Gate, error) {
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
-		return g, gorm.ErrInvalidTransaction
+		return nil, gorm.ErrInvalidTransaction
 	}
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
-	if !ok || deviceidentity.ValidateID(uint64(device)) != nil {
-		return g, ErrBlocked
+	if !ok {
+		return nil, ErrBlocked
 	}
-	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Gate{TenantId: tenant, DeviceID: device}).Error; err != nil {
-		return g, err
+	for _, device := range devices {
+		if deviceidentity.ValidateID(uint64(device)) != nil {
+			return nil, ErrBlocked
+		}
 	}
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND device_id = ?", tenant, device).Take(&g).Error
-	return g, err
+	if len(devices) == 0 {
+		return nil, nil
+	}
+	// Five seed columns fit under the bind limit even at the full command batch ceiling.
+	seedColumns := []string{"tenant_id", "device_id", "generation", "operation", "expected"}
+	maxGateKeys := rdb.MaxBindParameters / len(seedColumns)
+	if len(devices) > maxGateKeys {
+		return nil, ErrUnavailable
+	}
+	ids := slices.Clone(devices)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	seeds := make([]Gate, 0, len(ids))
+	for _, id := range ids {
+		seeds = append(seeds, Gate{TenantId: tenant, DeviceID: id})
+	}
+	if err := tx.Select(seedColumns).Clauses(clause.OnConflict{DoNothing: true}).Create(&seeds).Error; err != nil {
+		return nil, err
+	}
+	var gates []Gate
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ? AND device_id IN ?", tenant, ids).Order("device_id").Find(&gates).Error; err != nil {
+		return nil, err
+	}
+	if len(gates) != len(ids) {
+		return nil, ErrUnavailable
+	}
+	locked := make(map[uint]Gate, len(ids))
+	for _, gate := range gates {
+		locked[gate.DeviceID] = gate
+	}
+	return locked, nil
+}
+
+func lock(tx *gorm.DB, device uint) (Gate, error) {
+	gates, err := lockGates(tx, []uint{device})
+	return gates[device], err
+}
+
+func (g Gate) admits(expected uint) bool {
+	return g.Generation == expected && (g.ClosedAt == nil || g.ReleasedAt != nil)
 }
 
 // Admit holds the gate until the transaction writing the work finishes.
@@ -98,7 +138,7 @@ func Admit(tx *gorm.DB, device, expected uint) error {
 	if err != nil {
 		return err
 	}
-	if g.Generation != expected || g.ClosedAt != nil && g.ReleasedAt == nil {
+	if !g.admits(expected) {
 		return ErrBlocked
 	}
 	return nil
@@ -112,40 +152,50 @@ type ResolvedUnit struct {
 	Anchors              []string
 }
 
-// AdmitResolved is for an already authorized writer. Recheck the binding
-// before removing the customer scope from just the two internal gate
-// statements. WithContext retains the transaction, tenant and shard fence.
-// The caller keeps tx (and its audit identity) for all work rows.
+// AdmitResolved holds one authorized unit's gate through the caller's write.
 func AdmitResolved(tx *gorm.DB, unit ResolvedUnit) error {
+	admitted, err := AdmitResolvedSet(tx, []ResolvedUnit{unit})
+	if err == nil && !admitted[0] {
+		return ErrBlocked
+	}
+	return err
+}
+
+// AdmitResolvedSet locks gates in ID order and returns verdicts in input order.
+// Invalid bindings and infrastructure errors fail the whole check. The derived
+// handle keeps tenant, shard, transaction and actor for the gate statements.
+func AdmitResolvedSet(tx *gorm.DB, units []ResolvedUnit) ([]bool, error) {
 	ctx := tx.Statement.Context
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || unit.Tenant != tenant || core.IsSystemContext(ctx) ||
-		deviceidentity.ValidateID(uint64(unit.DeviceID)) != nil ||
-		(unit.Generation != 0 && deviceidentity.ValidateID(uint64(unit.Generation)) != nil) {
-		return ErrBlocked
-	}
 	claims, authenticated := auth.ClaimsFromContext(ctx)
-	if authenticated && claims.Tenant != tenant {
-		return ErrBlocked
+	if !ok || core.IsSystemContext(ctx) || authenticated && claims.Tenant != tenant {
+		return nil, ErrBlocked
 	}
-	if scope, scoped := auth.ScopeFromContext(ctx); scoped {
-		owned := false
-		for _, anchor := range scope.Anchors() {
-			if slices.Contains(unit.Anchors, anchor) {
-				owned = true
-				break
-			}
+	scope, scoped := auth.ScopeFromContext(ctx)
+	anchors := scope.Anchors()
+	devices := make([]uint, 0, len(units))
+	for _, unit := range units {
+		if unit.Tenant != tenant ||
+			(unit.Generation != 0 && deviceidentity.ValidateID(uint64(unit.Generation)) != nil) ||
+			scoped && !slices.ContainsFunc(anchors, func(anchor string) bool { return slices.Contains(unit.Anchors, anchor) }) {
+			return nil, ErrBlocked
 		}
-		if !owned {
-			return ErrBlocked
-		}
-		// Keep the actor and grant identifiers for the gate audit. Never
-		// mutate the caller's claims or return the derived handle.
+		devices = append(devices, unit.DeviceID)
+	}
+	if scoped {
 		gateClaims := *claims
 		gateClaims.ScopeAnchors = nil
 		tx = tx.WithContext(auth.WithClaims(ctx, &gateClaims))
 	}
-	return Admit(tx, unit.DeviceID, unit.Generation)
+	gates, err := lockGates(tx, devices)
+	if err != nil {
+		return nil, err
+	}
+	admitted := make([]bool, len(units))
+	for i, unit := range units {
+		admitted[i] = gates[unit.DeviceID].admits(unit.Generation)
+	}
+	return admitted, nil
 }
 
 // Owner runs against the local area's store. CloseWork is the area's

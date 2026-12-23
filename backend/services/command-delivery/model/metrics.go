@@ -89,6 +89,7 @@ var metricSafeCodes = map[RejectionCode]struct{}{
 	RejectBatchTargetAmbiguous:        {},
 	RejectBatchTooLarge:               {},
 	RejectBatchPartialRefused:         {},
+	RejectDeviceReplaced:              {},
 	RejectTokenInUse:                  {},
 	RejectGroupUnusable:               {},
 	RejectRetryOriginalNotFound:       {},

@@ -530,13 +530,13 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	if conflicted || staleUnit {
 		// A concurrent issue of the same batch token won the race. That batch is the
 		// answer — same rule as the replay path above, just discovered a moment later.
-		existing, found, err := api.liveBatchByToken(ctx, request.Token)
-		if err != nil {
-			return nil, err
+		existing, found, probeErr := api.liveBatchByToken(ctx, request.Token)
+		if probeErr != nil {
+			return nil, probeErr
 		}
 		if !found {
 			if staleUnit {
-				return nil, unitswap.ErrBlocked
+				return nil, err
 			}
 			// The winner was soft-deleted between its commit and this read. Rare enough to
 			// be worth reporting honestly rather than papering over with a retry loop.
@@ -655,36 +655,31 @@ func dedupeBatchTokens(tokens []string) []string {
 // token unspent, so a clean retry is always available.
 func (api *Api) validateBatchTargets(ctx context.Context, tokens []string, name string,
 	payload []byte) ([]BatchDeviceRefusal, map[string]uint64, map[string]unitswap.ResolvedUnit, error) {
-	var refusals []BatchDeviceRefusal
-	incarnations := make(map[string]uint64)
-	var units map[string]unitswap.ResolvedUnit
-	replacement, _ := api.Replacement.(batchUnitValidator)
 	if api.Replacement != nil {
-		if replacement == nil {
+		replacement, ok := api.Replacement.(batchUnitValidator)
+		if !ok {
 			return nil, nil, nil, unitswap.ErrUnavailable
 		}
-		units = make(map[string]unitswap.ResolvedUnit, len(tokens))
-	} else if api.BatchValidator == nil {
-		return refusals, incarnations, nil, nil
-	}
-	for chunk := range slices.Chunk(tokens, batchValidationChunk) {
-		var denied []BatchDeviceRefusal
-		var err error
-		if replacement != nil {
-			var resolved map[string]unitswap.ResolvedUnit
-			denied, resolved, err = replacement.ValidateUnitEnqueueBatch(ctx, chunk, name, payload)
-			maps.Copy(units, resolved)
-		} else {
-			var ids map[string]uint64
-			denied, ids, err = api.BatchValidator.ValidateEnqueueBatch(ctx, chunk, name, payload)
-			maps.Copy(incarnations, ids)
-		}
+		refusals, units, err := replacement.ValidateUnitEnqueueBatch(ctx, tokens, name, payload)
 		if err != nil {
 			return nil, nil, nil, unavailableOr(err, "cannot enqueue command batch: validation is unavailable")
 		}
-		refusals = append(refusals, denied...)
+		return refusals, nil, units, nil
 	}
-	return refusals, incarnations, units, nil
+
+	var refusals []BatchDeviceRefusal
+	incarnations := make(map[string]uint64)
+	if api.BatchValidator != nil {
+		for chunk := range slices.Chunk(tokens, batchValidationChunk) {
+			denied, ids, err := api.BatchValidator.ValidateEnqueueBatch(ctx, chunk, name, payload)
+			if err != nil {
+				return nil, nil, nil, unavailableOr(err, "cannot enqueue command batch: validation is unavailable")
+			}
+			maps.Copy(incarnations, ids)
+			refusals = append(refusals, denied...)
+		}
+	}
+	return refusals, incarnations, nil, nil
 }
 
 // withoutRefused returns the tokens not named in refusals, preserving order.
