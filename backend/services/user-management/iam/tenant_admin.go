@@ -488,6 +488,13 @@ func (s *Store) RevokeOpenInvitations(ctx context.Context, membershipID uint, at
 	return res.RowsAffected, res.Error
 }
 
+// WallNow is the database's current time, read when it is called. Inside a transaction, call it
+// after the locks the decision waits for.
+func (s *Store) WallNow(ctx context.Context) (time.Time, error) {
+	now, err := rdb.WallNow(s.sys(ctx), time.Now)
+	return now.UTC(), err
+}
+
 // MarkInvitationAccepted stamps accepted_at on an invitation.
 func (s *Store) MarkInvitationAccepted(ctx context.Context, inv *Invitation, at time.Time) error {
 	if err := s.sys(ctx).Model(inv).Update("accepted_at", at).Error; err != nil {
