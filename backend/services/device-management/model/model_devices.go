@@ -364,6 +364,7 @@ type Device struct {
 	// latest hardware replacement once the connect is authenticated (Api.ConnectReplacement).
 	ConnectCredentialID        uint         `gorm:"-" json:"-"`
 	ConnectCredentialExpiresAt sql.NullTime `gorm:"-" json:"-"`
+	ConnectUnit                ConnectUnit  `gorm:"-" json:"-"`
 }
 
 // MetadataRead reports whether the row's Metadata is what the device stores. It is false

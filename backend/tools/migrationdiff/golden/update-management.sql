@@ -30,6 +30,8 @@ ALTER TABLE ONLY "update-management".control_issuer_receipts
  ADD CONSTRAINT control_issuer_receipts_pkey PRIMARY KEY (tenant_id, incarnation, epoch, proof_round, pod_uid);
 ALTER TABLE ONLY "update-management".control_issuer_work
  ADD CONSTRAINT control_issuer_work_pkey PRIMARY KEY (tenant_id, work_id);
+ALTER TABLE ONLY "update-management".device_deletion_works
+ ADD CONSTRAINT device_deletion_works_pkey PRIMARY KEY (tenant_id, device_token, device_incarnation, deleted_at);
 ALTER TABLE ONLY "update-management".device_installed_components
  ADD CONSTRAINT device_installed_components_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".device_installed_components ALTER COLUMN id SET DEFAULT nextval('"update-management".device_installed_components_id_seq'::regclass);
@@ -77,6 +79,7 @@ CREATE INDEX "idx_update-management_update_rollouts_tenant_id" ON "update-manage
 CREATE INDEX idx_audit_tenant_time ON "update-management".audit_events USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_installed_component_version ON "update-management".device_installed_components USING btree (tenant_id, component, version);
 CREATE INDEX idx_update_assignments_scope_anchors ON "update-management".update_assignments USING gin (scope_anchors);
+CREATE INDEX ix_device_deletion_works_attempt ON "update-management".device_deletion_works USING btree (tenant_id, attempted_at, deleted_at, device_token, device_incarnation);
 CREATE INDEX ix_update_attempts_state_report ON "update-management".update_attempts USING btree (state, last_report_at);
 CREATE INDEX ix_update_rollout_targets_rollout_status ON "update-management".update_rollout_targets USING btree (rollout_id, status, id);
 CREATE INDEX ix_update_rollouts_state ON "update-management".update_rollouts USING btree (state);
@@ -268,6 +271,14 @@ CREATE TABLE "update-management".control_issuer_work (
  CONSTRAINT control_issuer_work_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0)),
  CONSTRAINT control_issuer_work_work_id_check CHECK ((length(btrim(work_id)) > 0))
 );
+CREATE TABLE "update-management".device_deletion_works (
+ tenant_id character varying(128) NOT NULL,
+ device_token character varying(128) NOT NULL,
+ device_incarnation bigint NOT NULL,
+ deleted_at timestamp with time zone NOT NULL,
+ attempted_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+ claim_id character varying(64) NOT NULL
+);
 CREATE TABLE "update-management".device_installed_components (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -297,7 +308,8 @@ CREATE TABLE "update-management".ota_assignment_receipts (
  assignment_token character varying(128) NOT NULL,
  attempt_token character varying(128) NOT NULL,
  refusal_code character varying(64) NOT NULL,
- refusal_detail text NOT NULL
+ refusal_detail text NOT NULL,
+ signer_token character varying(128) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "update-management".purged_tenants (
  token character varying(128) NOT NULL,

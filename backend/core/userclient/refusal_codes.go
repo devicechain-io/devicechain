@@ -305,6 +305,7 @@ var knownRefusalCodes = map[string]bool{
 	"UNVERIFIED_ARTIFACT_REFUSED":                      true,
 	"UPDATE_ALREADY_FINISHED":                          true,
 	"UPDATE_BEYOND_RECALL":                             true,
+	"UPDATE_CONTROL_DEFERRED":                          true,
 	"UPDATE_IN_PROGRESS":                               true,
 	"UPDATE_NOT_UNKNOWN":                               true,
 	"USER_MANAGEMENT_RELEASE_UNPROVEN":                 true,

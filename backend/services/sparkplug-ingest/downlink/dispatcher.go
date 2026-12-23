@@ -1270,12 +1270,14 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 
 	var err error
 	var begin []host.CommandBegin
+	shadowBegun := false
 	if j.handoff != nil {
 		begin = []host.CommandBegin{func(w host.CommandWire) (host.CommandPermit, error) {
 			return d.beginHandoff(ctx, j, w)
 		}}
 	} else if j.shadow != nil {
 		begin = []host.CommandBegin{func(host.CommandWire) (host.CommandPermit, error) {
+			shadowBegun = true
 			return j.shadow, nil
 		}}
 	}
@@ -1290,8 +1292,9 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 			_, err = j.src.PublishMetric(ctx, p.ref, p.value, hook, begin...)
 		}
 		if !errors.Is(err, host.ErrTableMoved) ||
+			p.kind == KindRebirth || // the node already re-birthed: this request is moot, not replanned
 			j.handoff != nil && j.handoff.beginCalled ||
-			j.shadow != nil && j.shadow.used.Load() {
+			shadowBegun {
 			break
 		}
 		undo()
@@ -1405,6 +1408,8 @@ func (d *Dispatcher) failedSend(ctx context.Context, j *job, p plan, undo func()
 		// Not sent (the record could not be written, the session is down, or the table is not
 		// there): back to PARKED, to try again at the next birth. A reboot is never parked.
 		d.handBack(j)
+	case errors.Is(err, host.ErrTableMoved):
+		d.refuseClaimed(j, ResultRefusedMetric, ReasonNodeRebirthing, err.Error())
 	case errors.Is(err, host.ErrBreakerOpen):
 		d.refuseClaimed(j, ResultRefusedBreaker, ReasonBrokerRefused, msgBreaker)
 	case errors.Is(err, host.ErrMetricUnknown):

@@ -94,8 +94,7 @@ type Limits struct {
 // Api is the artifact catalogue's persistence and verification surface.
 type Api struct {
 	updateControl updateControlReader
-	// Fixed for the serving process. Until enrolment is wired, an enforcing
-	// build has no registered boot and must defer.
+	// Fixed before the serving process accepts work.
 	issuerBoot           issuerBoot
 	issuerEnabledForTest bool
 
@@ -181,7 +180,8 @@ type Api struct {
 	// rolloutPassAfter is where this replica's next driver pass resumes its walk of the RUNNING
 	// rollouts (the last id the previous pass reached; 0 starts over), so a pass bounded to
 	// maxRolloutsPerPass rollouts still reaches every one of them in turn.
-	rolloutPassAfter atomic.Uint64
+	rolloutPassAfter  atomic.Uint64
+	deletionPassAfter atomic.Value // last tenant visited by the deletion sweep
 	// rolloutTargetAfter rotates each running rollout's bounded lookup window, including held
 	// targets. It is advisory per-replica state (uint rollout id -> uint target id); CAS owns writes.
 	rolloutTargetAfter sync.Map

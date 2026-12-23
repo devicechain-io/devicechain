@@ -35,6 +35,7 @@ import (
 type fenceCD struct {
 	log    evlog
 	closed atomic.Bool
+	lost   atomic.Bool
 	mu     sync.Mutex
 	seq    int
 	issued map[string]string
@@ -99,7 +100,11 @@ func (cd *fenceCD) Query(_ context.Context, _, tenant, query string, vars map[st
 	if stale {
 		return nil // null confirmation
 	}
-	return json.Unmarshal([]byte(fmt.Sprintf(`{"%s":"%s"}`, field, cd.rotate(fmt.Sprint(vars["token"])))), out)
+	nonce := cd.rotate(fmt.Sprint(vars["token"]))
+	if field == "confirmCommandDispatch" && cd.lost.Load() {
+		return errReplyLost
+	}
+	return json.Unmarshal([]byte(fmt.Sprintf(`{"%s":"%s"}`, field, nonce)), out)
 }
 
 type fenceBroker struct {
@@ -235,6 +240,24 @@ func TestSparkplugFirstSendRequiresLiveConfirmation(t *testing.T) {
 	assert.Equal(t, 1, p.result(ResultClaimFailed))
 }
 
+func TestSparkplugLostConfirmationSendsNothing(t *testing.T) {
+	b := newFenceBroker(t)
+	check := b.capture(handoffqual.SparkplugLive, nodeT)
+	p := b.pod("leader")
+	p.d.fenceClaims = true
+	ctx, stop := p.start()
+	b.birth(p, false)
+	b.cd.lost.Store(true)
+	p.liveIn(ctx, "lost", CommandRebirth, "", nil)
+	require.NotEmpty(t, b.cd.lastNonce("lost"), "CD committed the rotation")
+	b.cd.lost.Store(false)
+	p.liveIn(ctx, "lost", CommandRebirth, "", nil)
+	stop()
+	check()
+	require.Equal(t, 1, p.result(ResultClaimFailed))
+	require.Equal(t, 1, p.result(ResultClaimLost))
+}
+
 // The rig's fakeFetcher has a single backlog. Scope it to the pump so
 // NBIRTH doesn't drain the device before its DBIRTH. Optionally stop after
 // selection, while the dispatcher still holds an open-route listing.
@@ -319,6 +342,7 @@ func TestSparkplugUnknownPublishRepairedAfterFence(t *testing.T) {
 	a := b.pod("original")
 	a.d = New(nil, a.responses, a.d.fetcher, a.d.claimer, a.parker, b.store,
 		[]Source{lostPublish{a.client}}, Metrics{Commands: a.commands}, Options{Workers: 1})
+	a.d.fenceClaims = true
 	ctx, stop := a.start()
 	b.birth(a, false)
 	payload := writeCmd("Run", true)
@@ -531,7 +555,7 @@ func TestSparkplugShadowNeedsRotation(t *testing.T) {
 				case "missing prior":
 					w.env.DispatchNonce, r.claimer.drainNonce = "", ""
 				case "lost":
-					r.claimer.liveWon = false
+					r.claimer.liveNonce, r.claimer.liveWon = "", false
 				case "ambiguous":
 					r.claimer.liveErr = errReplyLost
 				}
@@ -559,6 +583,9 @@ func TestSparkplugShadowTableMoved(t *testing.T) {
 		r.src.afterHook = func() {
 			r.claimer.liveNonce = "second"
 			r.claimer.liveWon = !refuse
+			if refuse {
+				r.claimer.liveNonce = ""
+			}
 		}
 		r.live("acme", "pump-1", "c", CommandWrite, writeCmd("Setpoint", 5), nil)
 		assert.Equal(t, 1, r.log.count("claim:c:claim-nonce"))
@@ -622,4 +649,19 @@ func TestSparkplugShadowRemappedDuringRecord(t *testing.T) {
 		assert.Zero(t, r.store.len())
 		assert.Equal(t, 1, r.log.count("park:c:claim-nonce"))
 	}
+}
+
+// A rebirth asked of a node whose BIRTH moved before the bytes went out is stale: the node has
+// already re-birthed. It publishes nothing, leaves no awaiting record, and is not planned again
+// on a new confirmation.
+func TestSparkplugShadowStaleRebirthIsNotReplanned(t *testing.T) {
+	r := newRig(t)
+	r.d.fenceClaims = true
+	r.src.moves = 1
+	r.live("acme", "node-3", "rb", CommandRebirth, ``, nil)
+	require.Empty(t, r.src.published())
+	_, ok := r.store.get(AwaitingKey("acme", "rb"))
+	assert.False(t, ok)
+	assert.Equal(t, 1, r.log.count("claim:rb:"), "a stale rebirth took a second confirmation")
+	assert.Equal(t, 1, r.result(ResultRefusedMetric))
 }

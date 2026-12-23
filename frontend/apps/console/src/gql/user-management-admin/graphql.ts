@@ -151,9 +151,11 @@ export type AdminTenantCreateRequest = {
   /**
    * Unique identifier for the tenant: letters, digits, hyphens and underscores, starting
    * with a letter or digit, at most 128 characters. It cannot be changed. Choose a token
-   * never used on this instance, even with different capitalization.
+   * never used on this instance, even with different capitalization. Omit it or send null
+   * to generate a UUIDv4. A generated token offers no retry guarantee. Callers that may
+   * retry should supply their own UUID.
    */
-  token: string;
+  token?: string | null | undefined;
 };
 
 /** Fields for a new tenant tier. */

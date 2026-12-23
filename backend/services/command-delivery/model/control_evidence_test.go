@@ -2235,6 +2235,10 @@ func TestEveryCommandWriteSiteStampsControlEvidence(t *testing.T) {
 			continue
 		}
 		fn = strings.TrimSuffix(fn, ".func")
+		if fn == "prepareBatchCommands" {
+			// The insert site stamps only the admitted children.
+			fn = "insertBatchCommands"
+		}
 		if !calls["stampControlEvidence"][fn] {
 			missing = append(missing, fn)
 		}

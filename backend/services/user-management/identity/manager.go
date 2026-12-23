@@ -504,6 +504,7 @@ type MembershipInfo struct {
 	// identity has no factor to present). Always false for a superuser, who is let in, and for
 	// a sign-in that already used a second factor.
 	MfaRequired bool
+	TenantName  *string
 }
 
 // Login verifies an email/password and returns an identity token plus the
@@ -1213,26 +1214,32 @@ func (m *Manager) resolveTenantGrantRecord(ctx context.Context, rec *sessionReco
 		}
 		return nil, nil, auth.Scope{}, nil, err
 	}
-	// A deleted tenant admits nobody but a superuser, checked on the LIFECYCLE rather
-	// than on Enabled. Both are set at the cut, but only one of them is permanent:
-	// `enabled` is an operator-facing toggle that can be flipped back, and a re-enabled
-	// tenant mid-purge would otherwise readmit its members to data that is being erased
-	// underneath them.
-	if t.PurgeState.Deleted() {
-		return nil, nil, auth.Scope{}, nil, errTenantAccessDenied
-	}
-	if !t.Enabled || !mem.Enabled {
-		return nil, nil, auth.Scope{}, nil, errTenantAccessDenied
-	}
-	if mem.IsScoped() {
-		scope, err = auth.NewScope(mem.Scope)
-		if err != nil {
-			log.Error().Err(err).Str("tenant", tenant).Uint("membership", mem.ID).
-				Msg("A membership's stored scope does not parse; it is refused rather than minted unscoped.")
-			return nil, nil, auth.Scope{}, nil, errTenantAccessDenied
-		}
+	scope, err = memberTenantScope(t, mem, false)
+	if err != nil {
+		return nil, nil, auth.Scope{}, nil, err
 	}
 	return roleTokens(mem.TenantRoles), mem.TenantAuthorities(), scope, amr, nil
+}
+
+// memberTenantScope checks the membership and tenant state used by a grant and
+// by name disclosure. A superuser's roster also withholds inactive tenant names.
+func memberTenantScope(tenant *iam.Tenant, mem *iam.Membership, superuser bool) (auth.Scope, error) {
+	if tenant.PurgeState.Deleted() || !tenant.Enabled {
+		return auth.Scope{}, errTenantAccessDenied
+	}
+	if !superuser && !mem.Enabled {
+		return auth.Scope{}, errTenantAccessDenied
+	}
+	if !superuser && mem.IsScoped() {
+		scope, err := auth.NewScope(mem.Scope)
+		if err != nil {
+			log.Error().Err(err).Str("tenant", tenant.Token).Uint("membership", mem.ID).
+				Msg("A membership's stored scope does not parse; it is refused rather than minted unscoped.")
+			return auth.Scope{}, errTenantAccessDenied
+		}
+		return scope, nil
+	}
+	return auth.Scope{}, nil
 }
 
 // amrOptions is the mint option that stamps a sign-in's "amr" on a token, or none when the
@@ -1522,13 +1529,4 @@ func findMembership(ms []iam.Membership, tenant string) *iam.Membership {
 		}
 	}
 	return nil
-}
-
-// membershipInfos projects memberships to the login response shape.
-func membershipInfos(ms []iam.Membership) []MembershipInfo {
-	out := make([]MembershipInfo, 0, len(ms))
-	for _, mm := range ms {
-		out = append(out, MembershipInfo{Tenant: mm.TenantId, Roles: roleTokens(mm.TenantRoles)})
-	}
-	return out
 }

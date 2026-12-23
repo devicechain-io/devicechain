@@ -96,7 +96,10 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
 	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
-	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommandFromCaller", "", nil},
+	{claimsCD + "model/cause.go", "Api.CreateCommandFromCaller", "CreateCommand", "", nil},
+	{claimsCD + "model/unit_closure.go", "closeReplacedCommands", "write Command", "",
+		&claimsException{1, "Terminalizes existing commands under the closed replacement gate."}},
 	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", nil},
 	{claimsEP + "internal/react/dispatcher.go", "Dispatcher.dispatchAction", "commands.Send", "", nil},
 	{claimsEP + "main.go", "wireReactDispatcher", "NewCommandClient", "", nil},
@@ -210,8 +213,7 @@ var claimsPaths = []claimsPath{
 	// Wake and every later exchange rotate the nonce through CD again.
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "sendFenced", "", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "sendFenced", "claim", nil},
-	{claimsLW + "downlink/route_fence.go", "Dispatcher.confirmOperation", "claimer.ClaimDispatch", "", nil},
-	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmOperation", nil},
+	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmed.Send", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", nil},
@@ -227,6 +229,8 @@ var claimsPaths = []claimsPath{
 	// publishes only inside the SendOnce.Consume callback.
 	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", nil},
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", nil},
+	// Enforcing automatic repair takes one single-use permit through the guarded publish.
+	{claimsSP + "host/host.go", "Client.publishRebirth", "PublishRebirth", "", nil},
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
 		&claimsException{1, "Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."}},
 	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", nil},
@@ -249,8 +253,7 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "processor/reports_consumer.go", "ReportsConsumer.grant", "PublishGrant", "GrantDownload", nil},
 	{claimsOTA + "download/download.go", "Handler.resolveDownload", "ResolveDownload", "", nil},
 	// TODO(OTA assignment): wire firmware claim admission in v2.1.
-	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "",
-		&claimsException{1, "OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."}},
+	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "", nil},
 	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "admitUpdate", nil},
@@ -266,8 +269,7 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
-	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "",
-		&claimsException{1, "OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."}},
+	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "", nil},
 }
 
 // claimsPassed names the calls that must be given the caller's admission check, as admit.
@@ -554,6 +556,13 @@ func claimsQualifiedName(call claimsCall) string {
 	return ""
 }
 
+// claimsEncloses reports whether code in outer runs before, or around, code in inner. A nil closure
+// is the function body itself.
+func claimsEncloses(outer, inner *ast.FuncLit) bool {
+	return outer == nil || outer == inner ||
+		(inner != nil && outer.Pos() <= inner.Pos() && inner.End() <= outer.End())
+}
+
 func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
 	if gate == "" {
 		return false
@@ -566,7 +575,9 @@ func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
 			}
 			continue
 		}
-		if call.End() <= effect.Pos() && call.closure == effect.closure && call.checked &&
+		// A gate in the function body, or in a closure that contains the effect's closure, ran first:
+		// OTA admits before its database transaction, whose callback holds the effect.
+		if call.End() <= effect.Pos() && claimsEncloses(call.closure, effect.closure) && call.checked &&
 			(gate == claimsName(call.Fun) || gate == claimsQualifiedName(call)) {
 			return true
 		}
@@ -862,6 +873,7 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	{claimsMSG + "ordered.go", "orderedWriter.settle", "nats.PublishMsgAsync"}:                                                 {1, 0},
 	{claimsMSG + "projection_bucket_fence.go", "purgeProjectionBucket", "nats.Publish"}:                                        {1, 0},
 	{claimsMSG + "projection_purge.go", "saveProjectionProof", "nats.Publish"}:                                                 {1, 0},
+	{claimsMSG + "recorder.go", "maxDeliveryHandler.enqueue", "nats.Publish"}:                                                  {1, 0},
 	{claimsMSG + "sequence_reader.go", "directGetBatch", "nats.PublishRequest"}:                                                {1, 0},
 	{claimsMSG + "tenant_purge_detect.go", "PurgeTenantDetect", "nats.PublishRequest"}:                                         {1, 0},
 	{"core/natsauth/cmd/calloutfixture/main.go", "controlHandler", "nats.Publish"}:                                             {1, 0},

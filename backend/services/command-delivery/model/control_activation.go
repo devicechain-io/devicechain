@@ -4,16 +4,19 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -199,30 +202,53 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	return key, floor, nil
 }
 
-func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string, devices []string, partial *[]BatchDeviceRefusal) error {
+type enqueueTarget struct {
+	*Command
+	hold *DispatchHold
+	unit unitswap.ResolvedUnit
+}
+
+// Caller fences come first. Take unit gates before control locks and command writes;
+// sorting a separate slice preserves the caller's priority for partial batches.
+func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, targets []enqueueTarget, partial *[]BatchDeviceRefusal) ([]enqueueTarget, error) {
+	if api.Replacement != nil {
+		ordered := slices.Clone(targets)
+		slices.SortFunc(ordered, func(a, b enqueueTarget) int { return cmp.Compare(a.unit.DeviceID, b.unit.DeviceID) })
+		for _, target := range ordered {
+			if err := unitswap.AdmitResolved(tx, target.unit); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, target := range targets {
+		if target.hold != nil {
+			stampHold(target.Command, *target.hold)
+		}
+	}
 	active, err := api.commandActivation(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if r != nil && r.activation != active {
-		return errControlDeferred
+		return nil, errControlDeferred
 	}
 	if !active.Verified {
-		return nil
+		return targets, nil
 	}
 	if r == nil {
-		return errControlDeferred
+		return nil, errControlDeferred
 	}
 	key, floor, err := api.lockedControlFloor(tx, active.Tenant, r.captured)
 	if err != nil || key.placement != r.placement {
-		return errors.Join(errControlDeferred, err)
+		return nil, errors.Join(errControlDeferred, err)
 	}
 	r.captured = time.Now()
-	for _, device := range devices {
-		row := r.row(active.Tenant, "", device, point)
+	accepted := targets[:0]
+	for _, target := range targets {
+		row := r.row(active.Tenant, "", target.DeviceToken, target.Name)
 		d := row.Decision
 		if d.ObservedAt == nil || !currentControlDecision(d, *d.ObservedAt, floor, r.captured) {
-			return errControlDeferred
+			return nil, errControlDeferred
 		}
 		api.controlBoundary(&row, active, r.activation.PolicyStamp)
 		var refusal *EnqueueRejected
@@ -230,22 +256,23 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 		case control.ActionContinue:
 			err := api.commandInterlock(tx, active, row, 0)
 			if err == nil {
+				accepted = append(accepted, target)
 				continue
 			}
 			if !errors.As(err, &refusal) {
-				return err
+				return nil, err
 			}
 		case control.ActionRefuse:
 			refusal = rejected(RejectionCode(d.Reason), "a control claim covers this command")
 		default:
-			return errControlDeferred
+			return nil, errControlDeferred
 		}
 		if partial == nil {
-			return refusal
+			return nil, refusal
 		}
-		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: refusal.Code, Reason: refusal.Reason})
+		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: target.DeviceToken, Code: refusal.Code, Reason: refusal.Reason})
 	}
-	return nil
+	return accepted, nil
 }
 
 // Mark only the admitted insert in its own transaction. A batch's children

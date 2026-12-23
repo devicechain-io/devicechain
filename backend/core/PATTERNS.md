@@ -36,6 +36,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
 | report a broker connection error without disclosing credentials | `messaging.SanitizeNATSError` | `backend/core/messaging` |
 | restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
+| restrict the audit rows produced by a sensitive mutation | `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` | `backend/core/rdb` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
 | sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
@@ -224,6 +225,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
 - **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 - **Tags:** keyset pagination, cursor, lookahead, live window
+
+### restrict the audit rows produced by a sensitive mutation
+
+- **Use:** `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` (`backend/core/rdb`)
+- **Replaces:** inferring an audit row's visibility from an entity that retention may have deleted, or filtering after paging
+- **Example:** backend/services/device-management/model/fleet_kinds.go rdb.WithAuditReadAuthority
+- **Not for:** journals without a read_authority column; the service adds it in a migration and sets VisibleTo from verified grants
+- **Tags:** audit, permissions, pagination, totals
 
 ### discover tenants with rows matching a sweep's work filter
 

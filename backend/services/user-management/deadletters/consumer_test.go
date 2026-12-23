@@ -11,12 +11,15 @@ import (
 	"gorm.io/gorm"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/storehold/holdtest"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
@@ -283,4 +286,44 @@ var logSink *dctest.LogSink
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
 	os.Exit(m.Run())
+}
+
+// 🔴 A STORE OUTAGE IS HELD, NOT COUNTED AS A LOSS. The letter is on its FINAL delivery and
+// the database refuses writes: with the hold it stays unacked and nothing is counted lost, and
+// once the store answers it is stored and acked exactly once. Without the hold the same
+// delivery is the loss counted above.
+func TestALetterOnItsFinalDeliveryIsHeldThroughAStoreOutage(t *testing.T) {
+	c := testConsumer(t, testStore(t))
+	store := &holdtest.Store{}
+	store.Down.Store(true)
+	c.Hold = &storehold.Holder{Name: "dead-letters", Probe: store.Probe, Held: &holdtest.Gauge{}, Tune: holdtest.FastTuning()}
+	var writes atomic.Int32
+	c.record = func(context.Context, string, uint64, time.Time, deadletter.Envelope) error {
+		writes.Add(1)
+		if store.Down.Load() {
+			return holdtest.DiskFull
+		}
+		return nil
+	}
+	ack := &holdtest.Ack{}
+	b, err := deadletter.Marshal(envelope(deadletter.KindNotification, "a", time.Now().UTC()))
+	require.NoError(t, err)
+	msg := messaging.NewConsumedMessage("inst.acme.dead-letters", b, messaging.MaxDeliver, nil, ack)
+
+	done := make(chan struct{})
+	go func() { c.handle(msg); close(done) }()
+	require.Eventually(t, func() bool { return writes.Load() >= 1 }, 5*time.Second, 5*time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // sleep-ok: nothing may happen in this window
+	assert.EqualValues(t, 0, ack.Acked.Load(), "a letter was acked while the store refused it")
+	assert.Equal(t, float64(0), counterOf(t, c.unstored), "an outage was counted as a lost letter")
+
+	store.Down.Store(false)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held letter was not released once the store answered")
+	}
+	assert.EqualValues(t, 1, ack.Acked.Load())
+	assert.Equal(t, float64(1), counterOf(t, c.stored))
+	assert.Equal(t, float64(0), counterOf(t, c.unstored))
 }

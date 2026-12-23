@@ -39,6 +39,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## Endpoints {#endpoints}
 
+Request `tenantName` alongside `tenant` in the user-management membership list returned by password sign-in, MFA verification, SSO, invitation acceptance, or `identityMemberships`. Use the name for display and keep `tenant` as the ID passed to `selectTenant`. A null name means the tenant is unnamed, missing, inactive, or unavailable to the current sign-in. Use the ID as the display fallback. Call `identityMemberships` again to read a renamed tenant’s current name.
+
 The console and dashboard viewer recover from an authenticated HTTP 401 with one forced
 tenant-token refresh and one replay of the same operation. A refused refresh or a second 401
 ends that session. A refresh that fails transiently (no response, a 5xx or a 429) fails the
@@ -903,6 +905,14 @@ and nothing is changed. A share with a group that later stops being an access sc
 
 A deleted group's token is retired as a customer's is, because a member's access and these records
 name the group by its token. `createEntityGroup` at a retired token answers `INVALID_VALUE`.
+
+### Creating tenants {#creating-tenants}
+
+On the instance admin API, omit `createTenant.request.token` or pass null to generate a UUIDv4.
+Each such request can create a separate tenant. If your client may retry, generate and save its
+own UUID before the first request, then resend that same value. An exact live duplicate returns
+`CONFLICT`. A different capitalization of a live ID returns `TENANT_TOKEN_CASE_MISMATCH`. A retired ID returns
+`TENANT_DELETED`. Use an explicit ID while older API pods are still serving requests.
 
 ### Refusals when administering a tenant {#tenant-administration-refusals}
 

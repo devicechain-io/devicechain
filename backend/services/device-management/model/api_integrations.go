@@ -748,16 +748,22 @@ func (api *Api) AuthenticateIntegration(ctx context.Context, integrationToken, p
 	}
 	var matched *Integration
 	lookup := func(ctx context.Context) (string, error) {
-		var found Integration
-		err := api.RDB.DB(ctx).Where("token = ?", integrationToken).First(&found).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			return "", nil
-		case err != nil:
+		err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(snapshotCtx context.Context, tx *gorm.DB) error {
+			var found Integration
+			err := tx.Where("token = ?", integrationToken).First(&found).Error
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				return nil
+			case err != nil:
+				return err
+			}
+			matched = &found
+			return api.loadIntegrationScopes(snapshotCtx, []*Integration{matched})
+		})
+		if err != nil || matched == nil {
 			return "", err
 		}
-		matched = &found
-		return found.TokenDigest, nil
+		return matched.TokenDigest, nil
 	}
 	err = api.IntegrationChecker.Check(ctx, credential.Principal{
 		Kind: credential.KindIntegration, ID: tenant + ":" + integrationToken, Tenant: tenant,
@@ -767,9 +773,6 @@ func (api *Api) AuthenticateIntegration(ctx context.Context, integrationToken, p
 	case err == nil, errors.Is(err, credential.ErrMismatch):
 		return nil, ErrIntegrationAuthFailed
 	default:
-		return nil, err
-	}
-	if err := api.loadIntegrationScopes(ctx, []*Integration{matched}); err != nil {
 		return nil, err
 	}
 	if !matched.Enabled {

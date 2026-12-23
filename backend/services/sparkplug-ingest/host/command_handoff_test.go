@@ -160,3 +160,33 @@ func TestGuardedCommandStartDeadlineHoldsAfterTheSessionLock(t *testing.T) {
 	require.ErrorIs(t, err, ErrCommandAuthorization)
 	require.Empty(t, mqttClient.sentTo(node.Topic()), "published after the start deadline")
 }
+
+// A guarded rebirth is recorded against the BIRTH the node had when it was asked for. If a newer
+// BIRTH lands before the bytes go out, the rebirth is stale and publishes nothing.
+func TestGuardedRebirthRefusesANewerBirth(t *testing.T) {
+	c, mqttClient, _ := bornClient(t, enabledCommands())
+	node := CommandTarget{Group: wireNodeT.Group, Node: wireNodeT.Node}
+	before := len(mqttClient.sentTo(node.Topic()))
+	_, err := c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
+		remapCommandAlias(t, c) // the node re-births while the command is being authorized
+		return testCommandPermit(func(send func(time.Time) error) error {
+			return send(time.Now().Add(time.Second))
+		}), nil
+	})
+	require.ErrorIs(t, err, ErrTableMoved)
+	assert.Len(t, mqttClient.sentTo(node.Topic()), before, "a stale rebirth was published")
+}
+
+// A guarded rebirth against the BIRTH that is still current is sent exactly once.
+func TestGuardedRebirthSendsAgainstTheCurrentBirth(t *testing.T) {
+	c, mqttClient, _ := bornClient(t, enabledCommands())
+	node := CommandTarget{Group: wireNodeT.Group, Node: wireNodeT.Node}
+	before := len(mqttClient.sentTo(node.Topic()))
+	_, err := c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
+		return testCommandPermit(func(send func(time.Time) error) error {
+			return send(time.Now().Add(time.Second))
+		}), nil
+	})
+	require.NoError(t, err)
+	assert.Len(t, mqttClient.sentTo(node.Topic()), before+1)
+}

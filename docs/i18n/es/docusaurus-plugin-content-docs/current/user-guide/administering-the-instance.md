@@ -39,22 +39,21 @@ servicios nuevos.
 
 <GuideShot id="admin-tenants" alt="La lista de inquilinos con tres filas. harbor-view-pilot, llamado Harbor View pilot, está en el nivel pilot y muestra una insignia Deshabilitado y una insignia roja de eliminación en curso desde el 14/10/2026. sim-acme y sim-widgets están en el nivel silver y habilitados. La columna de configuración está vacía en las tres. Arriba a la derecha hay un botón Nuevo inquilino." />
 
-Cada fila muestra el token y el nombre del inquilino, su nivel como una etiqueta de color, su estado y
-cualquier configuración libre. Un inquilino que se está eliminando conserva su fila, marcada como en
-eliminación con la fecha en que empezó, hasta que la eliminación termina.
+Abre un inquilino por su nombre. Usa el botón de copiar de la columna **ID del inquilino**
+para distinguir a los que tienen el mismo nombre. Si un inquilino no tiene nombre, su ID sirve de
+enlace. La página de detalle y su barra superior también muestran el nombre. Mientras se elimina un
+inquilino, su fila lleva la etiqueta de eliminación en curso y la fecha de inicio.
 
 ### Crear un inquilino
 
 Elige **Nuevo inquilino**. El formulario pide:
 
-- **ID del inquilino**: el identificador del inquilino en toda la plataforma. DeviceChain lo genera
-  (un UUID) y lo muestra de solo lectura con un botón de copiar; nunca lo escribes y no se puede
-  cambiar después. El formulario lo conserva hasta que se crea el inquilino, así que recargar la
-  página o reintentar tras una respuesta perdida envía la misma solicitud y nunca crea un segundo
-  inquilino. Si ese ID resulta estar en uso por otro inquilino, el formulario lo indica y no crea
-  nada; si perteneció a un inquilino eliminado, inicia un nuevo intento para obtener un ID nuevo.
-- **Nombre**: lo que ven las personas. Es obligatorio. Si ya existe un inquilino con el mismo
-  nombre, el formulario te avisa, pero aún puedes crearlo.
+- El **ID del inquilino** es su identificador fijo en toda la plataforma. DeviceChain genera un UUID
+  y lo muestra con un botón para copiarlo. Al recargar la pestaña se restauran el ID y todos los
+  ajustes del primer envío.
+- El **Nombre** es lo que ven las personas y es obligatorio. Si ya existe un inquilino con el mismo
+  nombre, el formulario te avisa salvo que ese inquilino esté en proceso de eliminación. Aun así,
+  puedes crearlo.
 - **Nivel**: el empaquetado al que se sujeta el inquilino (consulta [Niveles](#tiers)). Todo
   inquilino tiene uno.
 - **Configuración (JSON)**: un objeto JSON libre y opcional.
@@ -63,7 +62,15 @@ Elige **Nuevo inquilino**. El formulario pide:
 
 Después elige **Crear inquilino**.
 
+Si se pierde la respuesta, vuelve a intentarlo en la misma pestaña para conservar el ID. Si el ID
+corresponde a un inquilino activo y todos sus ajustes coinciden con los del primer envío, la
+consola confirma la creación. Si entretanto editaste el formulario, la consola muestra el nombre
+del inquilino y un enlace a su página para que hagas los cambios allí. Si el ID corresponde a otro
+inquilino o a uno eliminado, **Iniciar un nuevo intento** genera un ID nuevo.
+
 <GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo ID del inquilino muestra un UUID generado con un botón de copiar. Debajo están Nombre, un selector de nivel vacío, Configuración (JSON), la tasa y la ráfaga de ingesta, la tasa y la ráfaga de salida, todas con el valor predeterminado, y la casilla de enrutamiento externo de IA sin marcar." />
+
+Con una identidad de operador que tenga `tenant:write`, ejecuta `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"` y selecciona la instancia con `--instance` o `--server`. La CLI guarda el nombre, el nivel y el UUIDv4 generado antes de enviar la solicitud. Usa `--id` para proporcionar un ID. Si se pierde la respuesta, repite las opciones de destino y de inicio de sesión con `dcctl tenant create --resume` para reenviar la misma solicitud. Si el servidor responde con un rechazo, por ejemplo un nivel mal escrito, no se creó nada y la solicitud guardada se elimina para que la siguiente ejecución empiece limpia; la excepción es `--resume`, que la conserva cuando no se puede leer el registro o este ya muestra ese ID. Un conflicto queda sin resolver salvo que `tenant:read` confirme un inquilino habilitado y activo con ese ID, nombre y nivel. Se permiten los nombres duplicados y se muestra un aviso cuando son visibles.
 
 ### La página de un inquilino
 
@@ -117,9 +124,10 @@ desplegada. Para saber cómo funcionan los límites y los derechos de uso, consu
 
 ### Eliminar un inquilino
 
-**Eliminar** abre una confirmación. Léela: la eliminación no se puede deshacer. El acceso al
-inquilino se revoca al instante, y sus dispositivos, paneles e historial se borran después en segundo
-plano, lo que lleva al menos 12 horas. El token del inquilino queda retirado de forma permanente.
+**Eliminar** abre una confirmación con el nombre y el ID del inquilino. Comprueba el ID antes de
+confirmar, especialmente si varios inquilinos tienen el mismo nombre. El acceso se revoca de
+inmediato y la eliminación no se puede deshacer. El borrado de dispositivos, paneles e historial se
+realiza en segundo plano y tarda al menos 12 horas. El ID se retira para siempre.
 
 Mientras dura una eliminación, la página del inquilino pierde los botones **Deshabilitar** y
 **Eliminar** y el panel de inicio de sesión único, y gana una pestaña **Eliminación**. La pestaña
@@ -363,6 +371,8 @@ Cada fila muestra la hora, la categoría, el actor, la operación, el inquilino 
 Filtra con **Todos los inquilinos** (también aparece un inquilino cuya eliminación ya terminó, con la
 fecha, para que su diario siga siendo accesible), **Todas las categorías** y **Filtrar por actor…**. **Exportar CSV** descarga todo lo que
 coincide, igual que la exportación de la [Auditoría](./audit.md#exportar) del inquilino.
+
+Los selectores de membresías y proveedores de identidad muestran el nombre y el ID del inquilino, al igual que el filtro de inquilinos y las filas de auditoría de inquilinos activos. Las eliminaciones completadas y las filas de auditoría conservadas muestran el ID y la marca temporal de la solicitud de eliminación.
 
 <GuideShot id="admin-audit" alt="La página Auditoría filtrada por la categoría Mutación y el actor superuser@devicechain.local. Cada fila es una mutación de superuser@devicechain.local: una actualización de iam_identities lee.park@acme-properties.example, creaciones en iam_memberships e iam_membership_tenant_roles, una creación y una actualización de iam_tenants harbor-view-pilot, y creaciones y una actualización de la conexión de proveedor de identidad acme-google y sus inquilinos y dominios. La columna Inquilino muestra un guion. Arriba a la derecha hay un botón Exportar CSV." />
 

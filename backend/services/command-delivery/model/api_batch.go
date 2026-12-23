@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -251,7 +254,10 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// assumption the metric quietly depends on.
 	acct.targetKind = targetKindLabel(targets.kind)
 
-	refusals, incarnations, err := api.validateBatchTargets(ctx, targets.deviceTokens, request.Name, payload)
+	if retry != nil && api.Replacement != nil {
+		return nil, unitswap.ErrUnavailable
+	}
+	refusals, incarnations, units, err := api.validateBatchTargets(ctx, targets.deviceTokens, request.Name, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -261,11 +267,17 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// now. A replaced device is refused like any other, so one of them obeys allowPartial and
 	// does not block the rest of the fleet.
 	if retry != nil {
-		replaced, err := api.replacedRetryTargets(ctx, retry, admissible, incarnations)
+		judged := make(map[string]bool, len(admissible))
+		for _, device := range admissible {
+			judged[device] = true
+		}
+		replaced, err := api.replacedRetryTargets(ctx, retry, targets.deviceTokens, judged, incarnations)
 		if err != nil {
 			return nil, err
 		}
-		refusals = append(refusals, replaced...)
+		// A replaced device is refused once, as replaced: the validator's own refusal of the
+		// token's new owner is not a second count.
+		refusals = append(withoutRefusalsOf(refusals, replaced), replaced...)
 		admissible = withoutRefused(admissible, replaced)
 	}
 
@@ -299,9 +311,12 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// lock is not held across a network call. A batch whose stamps cannot be read fails
 	// closed like one whose devices cannot be validated: written unstamped, its commands
 	// would be invisible to every customer who owns one of its devices.
-	stamps, err := api.batchStamps(ctx, admissible)
-	if err != nil {
-		return nil, err
+	var stamps map[string][]string
+	if api.Replacement == nil {
+		stamps, err = api.batchStamps(ctx, admissible)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Control-admission evidence for the devices every gate above let through: asked after the
 	// last check that can refuse, and before the transaction and its advisory lock. It returns no
@@ -321,7 +336,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		*opts.receipt = receipt
 	}
 	creditReceiptSetup()
-	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil, receipt)
+	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil || api.Replacement != nil, receipt)
 
 	// Past the whole-batch check, every refusal here belongs to a batch that is going
 	// ahead without those devices, so each one is a device that will not get the command
@@ -413,14 +428,15 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		if request.AllowPartial {
 			partial = &denied
 		}
-		if err := api.admitEnqueue(tx, receipt, request.Name, admissible, partial); err != nil {
+		prepared := prepareBatchCommands(created, admissible, holds, stamps, incarnations, units, expiresAt, effect)
+		admitted, err := api.admitEnqueue(tx, receipt, prepared, partial)
+		if err != nil {
 			return err
 		}
 		for _, refusal := range denied {
 			acct.refuse(refusal.Code, boundNone)
 		}
 		refusals = append(refusals, denied...)
-		admitted := withoutRefused(admissible, denied)
 		if len(admitted) > headroom.underLimit {
 			if !request.AllowPartial {
 				// One refusal event for the batch, attributed by asking whether the WHOLE
@@ -440,7 +456,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 					"this batch needs room for %d commands but the tenant has room for %d%s "+
 						"(commands are released as their devices become reachable, and expire "+
 						"if they do not); re-issue with allowPartial to send what fits",
-					len(admitted), headroom.underLimit, api.reserveNote(ctx))
+					len(admitted), headroom.underLimit, headroom.reserveNote())
 				return verdict
 			}
 			// Best effort against the remaining headroom, in the order the target
@@ -449,7 +465,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			// and explain which subset went out.
 			for position, over := range admitted[headroom.underLimit:] {
 				refusals = append(refusals, BatchDeviceRefusal{
-					DeviceToken: over,
+					DeviceToken: over.DeviceToken,
 					Code:        RejectHeldCeilingExceeded,
 					Reason:      "the tenant had no remaining room for undelivered commands",
 				})
@@ -471,8 +487,8 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		// now is gated but not waiting.
 		waiting := 0
 		decidedAt := time.Now()
-		for _, token := range admitted {
-			if hold, held := holds[token]; held && hold.DispatchAfter.After(decidedAt) {
+		for _, target := range admitted {
+			if target.DispatchAfter.Valid && target.DispatchAfter.Time.After(decidedAt) {
 				waiting++
 			}
 		}
@@ -504,16 +520,20 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			return nil
 		}
 		var insertErr error
-		written, insertErr = insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence, effect)
-		return insertErr
+		written, insertErr = insertBatchCommands(tx, created, admitted, evidence)
+		if insertErr != nil {
+			return insertErr
+		}
+		return api.bindCommandUnits(tx, admitted)
 	}, api.activationTx(api.RDB.DB(ctx))...)
 	if verdict != nil {
 		return nil, verdict
 	}
-	if err != nil {
+	staleUnit := errors.Is(err, unitswap.ErrBlocked)
+	if err != nil && !staleUnit {
 		return nil, retryableEnqueue(err)
 	}
-	if conflicted {
+	if conflicted || staleUnit {
 		// A concurrent issue of the same batch token won the race. That batch is the
 		// answer — same rule as the replay path above, just discovered a moment later.
 		existing, found, err := api.liveBatchByToken(ctx, request.Token)
@@ -521,6 +541,9 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			return nil, err
 		}
 		if !found {
+			if staleUnit {
+				return nil, unitswap.ErrBlocked
+			}
 			// The winner was soft-deleted between its commit and this read. Rare enough to
 			// be worth reporting honestly rather than papering over with a retry loop.
 			return nil, fmt.Errorf("command batch %q was removed while being created", request.Token)
@@ -528,6 +551,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		if err := retryProvenance(existing, request.Token, retry); err != nil {
 			return nil, err
 		}
+		acct.replay = true
 		return existing, nil
 	}
 	if opts != nil && opts.refusals != nil {
@@ -636,29 +660,55 @@ func dedupeBatchTokens(tokens []string) []string {
 // bound. A failure to REACH the owner fails the whole batch with nothing persisted and the
 // token unspent, so a clean retry is always available.
 func (api *Api) validateBatchTargets(ctx context.Context, tokens []string, name string,
-	payload []byte) ([]BatchDeviceRefusal, map[string]uint64, error) {
-	refusals := make([]BatchDeviceRefusal, 0)
+	payload []byte) ([]BatchDeviceRefusal, map[string]uint64, map[string]unitswap.ResolvedUnit, error) {
+	var refusals []BatchDeviceRefusal
 	incarnations := make(map[string]uint64)
-	if api.BatchValidator == nil {
-		// Matches CreateCommand: when no validator is wired (service secret
-		// unconfigured), the gate is skipped rather than failing every enqueue.
-		return refusals, incarnations, nil
-	}
-	for start := 0; start < len(tokens); start += batchValidationChunk {
-		end := start + batchValidationChunk
-		if end > len(tokens) {
-			end = len(tokens)
+	var units map[string]unitswap.ResolvedUnit
+	replacement, _ := api.Replacement.(batchUnitValidator)
+	if api.Replacement != nil {
+		if replacement == nil {
+			return nil, nil, nil, unitswap.ErrUnavailable
 		}
-		chunk, ids, err := api.BatchValidator.ValidateEnqueueBatch(ctx, tokens[start:end], name, payload)
+		units = make(map[string]unitswap.ResolvedUnit, len(tokens))
+	} else if api.BatchValidator == nil {
+		return refusals, incarnations, nil, nil
+	}
+	for chunk := range slices.Chunk(tokens, batchValidationChunk) {
+		var denied []BatchDeviceRefusal
+		var err error
+		if replacement != nil {
+			var resolved map[string]unitswap.ResolvedUnit
+			denied, resolved, err = replacement.ValidateUnitEnqueueBatch(ctx, chunk, name, payload)
+			maps.Copy(units, resolved)
+		} else {
+			var ids map[string]uint64
+			denied, ids, err = api.BatchValidator.ValidateEnqueueBatch(ctx, chunk, name, payload)
+			maps.Copy(incarnations, ids)
+		}
 		if err != nil {
-			return nil, nil, unavailableOr(err, "cannot enqueue command batch: validation is unavailable")
+			return nil, nil, nil, unavailableOr(err, "cannot enqueue command batch: validation is unavailable")
 		}
-		refusals = append(refusals, chunk...)
-		for token, id := range ids {
-			incarnations[token] = id
+		refusals = append(refusals, denied...)
+	}
+	return refusals, incarnations, units, nil
+}
+
+// withoutRefusalsOf returns refusals without those naming a device that drop also names.
+func withoutRefusalsOf(refusals, drop []BatchDeviceRefusal) []BatchDeviceRefusal {
+	if len(drop) == 0 {
+		return refusals
+	}
+	named := make(map[string]struct{}, len(drop))
+	for _, r := range drop {
+		named[r.DeviceToken] = struct{}{}
+	}
+	kept := make([]BatchDeviceRefusal, 0, len(refusals))
+	for _, r := range refusals {
+		if _, no := named[r.DeviceToken]; !no {
+			kept = append(kept, r)
 		}
 	}
-	return refusals, incarnations, nil
+	return kept
 }
 
 // withoutRefused returns the tokens not named in refusals, preserving order.
@@ -680,27 +730,12 @@ func withoutRefused(tokens []string, refusals []BatchDeviceRefusal) []string {
 	return kept
 }
 
-// undeliveredHeadroom is how many more undelivered commands THIS CALLER may add: the
-// limit in force for its token class, minus what the tenant already has. Never negative.
-//
-// 🔴 It is the caller's effective limit, not the raw ceiling. A batch admitted up to the
-// full ceiling would be free to consume the share kept for command delivery, which is the
-// whole scenario the reserve exists for: one legitimate fleet write filling the ceiling
-// and silently disabling the tenant's alarm-driven automation until the backlog drains.
-// reserveNote is the clause a ceiling refusal adds when the RESERVE, rather than the
-// tenant's ceiling, is what left the caller short — empty otherwise.
-//
-// Without it the refusal reads "the tenant has room for 0" while a `heldCommandCeiling` of
-// 10,000 sits in the tenant's own settings against 8,000 outstanding, and the operator has
-// no way to reconcile the two. The note is omitted for a service-token caller because no
-// reserve applied to it, and naming one would mislead in the other direction.
-func (api *Api) reserveNote(ctx context.Context) string {
-	limit, ceiling := api.effectiveUndeliveredLimit(ctx)
-	if limit >= ceiling {
+func (h batchHeadroom) reserveNote() string {
+	if h.limit >= h.ceiling {
 		return ""
 	}
 	return fmt.Sprintf(" (this caller may hold %d of the tenant's ceiling of %d; the remaining %d "+
-		"is reserved for command delivery)", limit, ceiling, ceiling-limit)
+		"is reserved for command delivery)", h.limit, h.ceiling, h.ceiling-h.limit)
 }
 
 // batchHeadroom is how much room a batch has, measured against BOTH bounds.
@@ -712,8 +747,10 @@ func (api *Api) reserveNote(ctx context.Context) string {
 // opposite responses — raise the ceiling, versus leave it alone, the reserve is working —
 // and an operator handed one number cannot tell them apart.
 type batchHeadroom struct {
-	underLimit   int
-	underCeiling int
+	underLimit     int
+	underCeiling   int
+	count          int64
+	limit, ceiling int
 }
 
 // boundAt names which limit refused the device at the given position in the admitted
@@ -752,6 +789,7 @@ func (api *Api) undeliveredHeadroom(ctx context.Context, tx *gorm.DB) (batchHead
 	return batchHeadroom{
 		underLimit:   max(0, limit-int(undelivered)),
 		underCeiling: max(0, ceiling-int(undelivered)),
+		count:        undelivered, limit: limit, ceiling: ceiling,
 	}, nil
 }
 
@@ -795,51 +833,54 @@ func lockTenantForBatch(ctx context.Context, tx *gorm.DB) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(hash.Sum64())).Error
 }
 
-// insertBatchCommands writes one QUEUED command per admitted device, in chunks.
-//
-// 🔴 THIS PATH ISSUES NO DISPATCH NUDGE, AND THAT IS A PROPERTY OF THE CODE RATHER THAN A
-// FLAG SOMEBODY SET. The nudge hangs off CreateCommand (Api.nudgeDispatch); a batch never
-// calls CreateCommand — it comes down CreateCommandBatch to the CreateInBatches below — so
-// a batch cannot reach the nudge even if it wanted to. Verified by grep at the time of
-// writing: CreateCommand has exactly ONE caller in this service, the createCommand GraphQL
-// mutation.
-//
-// 🔴 SAY IT HERE BECAUSE IT IS THE PROPERTY THAT COULD SILENTLY CHANGE. A fleet write to
-// 50,000 devices routed through CreateCommand "for consistency" would emit 50,000 nudges,
-// each a per-device read, from one API call — and every one of them would then stand down
-// or dispatch a command the sweep was about to dispatch anyway. The batch has no latency
-// problem the nudge solves: its commands go out on the sweep, which is the same tick they
-// would have shared regardless. TestABatchCreateIssuesNoNudges is the standing guard.
-//
-// Every row carries the batch's id AND its token: the id links them for counting and
-// cancelling, the token lets the single-table command search filter by batch without a
-// join. The command token is platform-generated rather than derived from the batch and
-// device tokens — that derivation is impossible here, because the token grammar's only
-// legal separators are also legal inside tokens (so `{batch}-{device}` is ambiguous and two
-// different pairs can collide onto one string) and two full-length tokens exceed the
-// 128-character bound.
-func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string,
-	payload []byte, expiresAt sql.NullTime, holds map[string]DispatchHold, stamps map[string][]string, incarnations map[string]uint64,
-	evidence enqueueControlEvidence, effect ControlEffect) ([]*Command, error) {
-	if len(deviceTokens) == 0 {
-		return nil, nil
-	}
-	queuedTime := time.Now()
-	rows := make([]*Command, 0, len(deviceTokens))
-	for i, deviceToken := range deviceTokens {
+type batchUnitValidator interface {
+	// Resolve authoritative units and validate the vocabulary in bounded sets.
+	ValidateUnitEnqueueBatch(context.Context, []string, string, []byte) ([]BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error)
+}
+
+func prepareBatchCommands(batch *CommandBatch, devices []string, holds map[string]DispatchHold,
+	stamps map[string][]string, incarnations map[string]uint64, units map[string]unitswap.ResolvedUnit,
+	expiresAt sql.NullTime, effect ControlEffect) []enqueueTarget {
+	prepared := make([]enqueueTarget, 0, len(devices))
+	for _, device := range devices {
+		unit := units[device]
+		id, anchors := incarnations[device], stamps[device]
+		if units != nil {
+			id, anchors = uint64(unit.DeviceID), unit.Anchors
+		}
 		cmd := &Command{
-			DeviceToken:       deviceToken,
-			DeviceIncarnation: nullableIncarnation(incarnations[deviceToken]),
+			DeviceToken:       device,
+			DeviceIncarnation: nullableIncarnation(id),
+			ScopeAnchors:      rdb.Anchors(anchors),
 			Name:              batch.Name,
+			Payload:           batch.Payload,
 			Status:            CommandQueued.String(),
-			QueuedTime:        queuedTime,
 			ExpiresAt:         expiresAt,
-			BatchId:           sql.NullInt64{Int64: int64(batch.ID), Valid: true},
-			BatchToken:        sql.NullString{String: batch.Token, Valid: true},
 			OriginClass:       batch.OriginClass,
 			ControlWriter:     effect.writerValue(),
 			ControlKind:       sql.NullString{String: string(effect.Kind), Valid: true},
 		}
+		target := enqueueTarget{Command: cmd, unit: unit}
+		if hold, ok := holds[device]; ok {
+			target.hold = &hold
+		}
+		prepared = append(prepared, target)
+	}
+	return prepared
+}
+
+// insertBatchCommands writes one row per admitted device in bounded chunks.
+// Each row carries the batch ID and token for joins and single-table searches.
+// Batch writers leave delivery to the sweep instead of nudging per device.
+func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, admitted []enqueueTarget, evidence enqueueControlEvidence) ([]*Command, error) {
+	if len(admitted) == 0 {
+		return nil, nil
+	}
+	queuedTime := time.Now()
+	rows := make([]*Command, 0, len(admitted))
+	for i, target := range admitted {
+		cmd := target.Command
+		cmd.QueuedTime = queuedTime
 		// 🔴 STAMP created_at OURSELVES, ONCE FOR THE WHOLE BATCH. Left to gorm this is
 		// the defect that makes a large batch read back in blocks, newest block first.
 		//
@@ -864,17 +905,9 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 		// however long its inserts took.
 		cmd.CreatedAt = queuedTime
 		cmd.UpdatedAt = queuedTime
+		cmd.BatchId = sql.NullInt64{Int64: int64(batch.ID), Valid: true}
+		cmd.BatchToken = sql.NullString{String: batch.Token, Valid: true}
 		cmd.Token = batchCommandToken(batch.ID, i)
-		if hold, held := holds[deviceToken]; held {
-			stampHold(cmd, hold)
-		}
-		if anchors, stamped := stamps[deviceToken]; stamped {
-			cmd.ScopeAnchors = rdb.Anchors(anchors)
-		}
-		if len(payload) > 0 {
-			raw := datatypes.JSON(payload)
-			cmd.Payload = &raw
-		}
 		stampControlEvidence(cmd, evidence)
 		rows = append(rows, cmd)
 	}

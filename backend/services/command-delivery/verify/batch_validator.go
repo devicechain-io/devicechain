@@ -6,9 +6,12 @@ package verify
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 )
@@ -103,4 +106,108 @@ func (v *BatchValidator) ValidateEnqueueBatch(ctx context.Context, deviceTokens 
 		})
 	}
 	return refusals, incarnations, nil
+}
+
+const validateCommandUnits = `query($deviceTokens: [String!]!, $commandKey: String!, $payload: String) {
+  validateCommandUnits: validateCommandEnqueueBatch(physicalUnit: true, deviceTokens: $deviceTokens, commandKey: $commandKey, payload: $payload) {
+    deviceToken allowed code reason
+    unit { tenant deviceId generation anchors }
+  }
+}`
+
+type commandUnitAnswer struct {
+	DeviceToken string
+	Allowed     *bool
+	Code        model.RejectionCode
+	Reason      string
+	Unit        *commandTargetUnit
+	resolved    unitswap.ResolvedUnit
+}
+
+func (v *EnqueueValidator) readCommandUnits(ctx context.Context, tokens []string, key string, payload []byte,
+	query func(context.Context, string, string, string, map[string]any, any) error) (map[string]commandUnitAnswer, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, fmt.Errorf("verify: no tenant in context")
+	}
+	var out struct{ ValidateCommandUnits *[]commandUnitAnswer }
+	var body any
+	if payload != nil {
+		body = string(payload)
+	}
+	vars := map[string]any{"deviceTokens": tokens, "commandKey": key, "payload": body}
+	if err := query(ctx, v.url, tenant, validateCommandUnits, vars, &out); err != nil {
+		return nil, err
+	}
+	if out.ValidateCommandUnits == nil {
+		return nil, unitswap.ErrUnavailable
+	}
+	pending := make(map[string]bool, len(tokens))
+	for _, token := range tokens {
+		pending[token] = true
+	}
+	rows := make(map[string]commandUnitAnswer, len(pending))
+	for _, row := range *out.ValidateCommandUnits {
+		if !pending[row.DeviceToken] || row.Allowed == nil {
+			return nil, unitswap.ErrUnavailable
+		}
+		delete(pending, row.DeviceToken)
+		if row.Unit != nil || *row.Allowed || row.Code != model.RejectDeviceNotFound {
+			unit, err := row.Unit.resolve(tenant)
+			if err != nil {
+				return nil, err
+			}
+			row.resolved = unit
+		}
+		rows[row.DeviceToken] = row
+	}
+	if len(pending) != 0 {
+		return nil, unitswap.ErrUnavailable
+	}
+	return rows, nil
+}
+
+// distinctTokens returns the tokens once each, in first-seen order: the caller's order is the order a
+// partial batch admits in.
+func distinctTokens(tokens []string) []string {
+	seen := make(map[string]struct{}, len(tokens))
+	ordered := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		if _, already := seen[token]; !already {
+			seen[token] = struct{}{}
+			ordered = append(ordered, token)
+		}
+	}
+	return ordered
+}
+
+// ValidateUnitEnqueueBatch implements the sibling batch hook on the replacement validator.
+func (v *EnqueueValidator) ValidateUnitEnqueueBatch(ctx context.Context, tokens []string, key string, payload []byte) ([]model.BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error) {
+	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
+	var refusals []model.BatchDeviceRefusal
+	// A token named twice is asked once, so a repeat cannot straddle a chunk boundary and make the
+	// second chunk's answer count against a row the first already settled.
+	for chunk := range slices.Chunk(distinctTokens(tokens), rdb.MaxLookupKeys) {
+		rows, err := v.readCommandUnits(ctx, chunk, key, payload, v.client.Query)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, token := range chunk {
+			row, exists := rows[token]
+			if !exists {
+				continue
+			}
+			delete(rows, token)
+			if !*row.Allowed {
+				reason := row.Reason
+				if reason == "" {
+					reason = "command is not valid for this device"
+				}
+				refusals = append(refusals, model.BatchDeviceRefusal{DeviceToken: token, Code: row.Code, Reason: reason})
+				continue
+			}
+			units[token] = row.resolved
+		}
+	}
+	return refusals, units, nil
 }

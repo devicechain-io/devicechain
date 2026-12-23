@@ -651,6 +651,8 @@ type OtaAssignmentEligibility {
     component: String!
     """SIGNED or UNVERIFIED under the current assignment policy."""
     minimumTrust: String!
+    """Token of the active signer recorded for approval, or empty for unsigned artifacts."""
+    signerToken: String!
     """Profile tokens eligible for this artifact."""
     compatibleProfiles: [String!]!
 }

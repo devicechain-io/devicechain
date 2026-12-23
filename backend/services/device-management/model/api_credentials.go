@@ -901,7 +901,8 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
 
-// ConnectReplacement is the id of the latest hardware replacement of the device, as the
+// ConnectReplacement is the legacy report hint when replacement admission is off. It is the
+// id of the latest hardware replacement of the device, as the
 // credential that authenticated its connect sees it (Device.ConnectCredentialID), for the grant
 // of the session it opens (natsauth.WithReplacement): zero for a device never replaced, for a
 // credential of earlier hardware, for a device no connect lookup returned, and when the read fails.

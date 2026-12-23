@@ -46,6 +46,13 @@
 // Not for: random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 // Tags: keyset pagination, cursor, lookahead, live window
 //
+// Pattern: restrict the audit rows produced by a sensitive mutation
+// Use: WithAuditReadAuthority, AuditEventSearchCriteria
+// Replaces: inferring an audit row's visibility from an entity that retention may have deleted, or filtering after paging
+// Example: backend/services/device-management/model/fleet_kinds.go rdb.WithAuditReadAuthority
+// Not for: journals without a read_authority column; the service adds it in a migration and sets VisibleTo from verified grants
+// Tags: audit, permissions, pagination, totals
+//
 // Pattern: discover tenants with rows matching a sweep's work filter
 // Use: RdbManager.TenantsWithMatching, RdbManager.TenantsWith
 // Replaces: hand-written system-scope distinct tenant queries, or scanning every tenant's historical rows when only a subset needs work

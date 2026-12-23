@@ -42,6 +42,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## Endpoints {#endpoints}
 
+Solicita `tenantName` junto con `tenant` en la lista de membresías de user-management que devuelven el inicio de sesión con contraseña, la verificación de MFA, el inicio de sesión único, la aceptación de una invitación o `identityMemberships`. Muestra el nombre y conserva `tenant` como el ID que se pasa a `selectTenant`. Un nombre nulo indica que el tenant no tiene nombre, no existe, está inactivo o no está disponible para la sesión actual. En ese caso, muestra el ID. Vuelve a llamar a `identityMemberships` para leer el nombre actualizado de un tenant renombrado.
+
 La consola y el visor de paneles responden a un HTTP 401 autenticado con una renovación forzada
 del token de inquilino y una repetición de la misma operación. Si el servidor rechaza la renovación o
 se recibe otro 401, finalizan esa sesión. Si la renovación falla de forma transitoria (sin
@@ -953,6 +955,14 @@ deja de ser un ámbito de acceso se conserva.
 El token de un grupo eliminado queda retirado igual que el de un cliente, porque el acceso de los
 miembros y estos registros nombran al grupo por su token. `createEntityGroup` con un token retirado
 responde `INVALID_VALUE`.
+
+### Creación de tenants {#creating-tenants}
+
+En la API de administración de la instancia, omite `createTenant.request.token` o envía null para generar un UUIDv4.
+Cada solicitud de este tipo puede crear un tenant distinto. Si el cliente puede reintentar, genera y guarda su
+propio UUID antes de la primera solicitud y vuelve a enviar el mismo valor. Un duplicado exacto de un ID vigente devuelve
+`CONFLICT`. Una variante con otras mayúsculas o minúsculas devuelve `TENANT_TOKEN_CASE_MISMATCH`. Un ID retirado devuelve
+`TENANT_DELETED`. Usa un ID explícito mientras los pods de versiones anteriores sigan atendiendo solicitudes.
 
 ### Rechazos al administrar un tenant {#tenant-administration-refusals}
 

@@ -486,16 +486,16 @@ func counterOf(t *testing.T, c prometheus.Counter) float64 {
 	return m.GetCounter().GetValue()
 }
 
-// A write that never succeeds must not stop the event being acked: no redelivery follows,
-// so leaving it unacked would strand it on top of losing it.
-func TestReactAcksEvenWhenTheDeadLetterWriteFails(t *testing.T) {
+// A letter that cannot be written leaves the event unacked: the max-delivery recorder keeps
+// retrying until it is stored, so acking here would turn a retried letter into a loss.
+func TestReactKeepsTheEventWhenTheDeadLetterWriteFails(t *testing.T) {
 	dead := &deadRecorder{err: errors.New("broker is away")}
 	rd := reactDispatcherWithSink(reactFakeResolver{rule: sendCmdRule(), found: true},
 		&reactFakeSink{fail: true}, dead)
 	ack := &fakeAck{}
 	rd.handle(derivedMsg(t, "acme", sendCmdEvent(), messaging.MaxDeliver, ack))
-	if ack.acks != 1 {
-		t.Fatalf("a lost dead letter must still ack its source: acks=%d", ack.acks)
+	if ack.acks != 0 {
+		t.Fatalf("an unwritten dead letter must leave its source unacked for the recorder: acks=%d", ack.acks)
 	}
 }
 

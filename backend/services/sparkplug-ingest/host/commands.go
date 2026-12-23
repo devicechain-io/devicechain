@@ -246,6 +246,12 @@ func (c *Client) Commands() config.SourceCommands { return c.commands }
 // SetCommandHooks attaches the dispatcher's callbacks. Set at wiring time before Connect.
 func (c *Client) SetCommandHooks(h CommandHooks) { c.hooks = h }
 
+// SetRepairBegin sets the issuer for automatic rebirth on this tenant-bound source.
+// Set before Connect. The issuer must bind its one-shot permit to this source and the wire.
+func (c *Client) SetRepairBegin(begin func(context.Context, CommandWire) (CommandPermit, error)) {
+	c.repairBegin = begin
+}
+
 // SetTokenResolver binds the resolver that builds the reverse index. Set at wiring time before
 // Connect. A client with no resolver keeps no index, and every command to it reads as not located.
 func (c *Client) SetTokenResolver(r TokenResolver) { c.resolver = r }
@@ -376,6 +382,10 @@ func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, befor
 		return CommandWire{}, err
 	}
 	ref := MetricRef{Target: node, Name: nodeControlRebirthMetric, Datatype: datatypeBoolean}
+	if len(begin) != 0 {
+		// A guarded rebirth is addressed by name but answers for the BIRTH the node had now.
+		ref.Gen = c.sessions.rebirthGeneration(node)
+	}
 	wire := wireOf(node.Topic(), payload, ref, true, at)
 	return c.putOnWire(ctx, node, nil, payload, wire, beforeWire, begin)
 }
@@ -413,7 +423,7 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	// And the table the alias came from must still be the node's current one: a rebirth can land
 	// while the record is written, and the check is taken under the tracker's lock, after the
 	// record and immediately before the publish. A rebirth is addressed by name and has no table.
-	if ref != nil && !c.sessions.Current(*ref) {
+	if ref != nil && !c.sessions.Current(*ref) || ref == nil && guarded && c.sessions.rebirthGeneration(target) != wire.Gen {
 		return wire, ErrTableMoved
 	}
 	if !c.breaker.Admit() {
@@ -440,7 +450,7 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 			if client != c.commandClient() || !client.IsConnected() {
 				return ErrSessionDown
 			}
-			if ref != nil && !c.sessions.Current(*ref) {
+			if ref != nil && !c.sessions.Current(*ref) || ref == nil && c.sessions.rebirthGeneration(target) != wire.Gen {
 				return ErrTableMoved
 			}
 			if !time.Now().Before(deadline) {

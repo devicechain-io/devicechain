@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -107,8 +109,17 @@ func refuseQualifiedUnit(tx *gorm.DB, deviceID, generation uint) error {
 	return nil
 }
 
-// CheckConnectUnit is called only after proof of the password or token.
-// It is independent of ConnectReplacement, the best-effort report address.
+// ConnectUnit is the transient admission snapshot carried on a connect's credential copy.
+// Checked distinguishes generation zero from the legacy path, which has no snapshot.
+type ConnectUnit struct {
+	Generation uint
+	Prior      bool
+	Pending    bool
+	Checked    bool
+}
+
+// CheckConnectUnit is called only after proof of the password or token. MQTT
+// grants use the resulting snapshot, including the prepared-operation fence.
 func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 	if api.Replacement == nil {
 		return nil
@@ -117,7 +128,7 @@ func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 	return err
 }
 
-// Read the matched credential and owner, stamp, mark and qualification in
+// Read the matched credential and owner, generation, qualification and fence in
 // one statement. Renewal also needs the generation for historical units.
 // Like lockedGeneration include all journal rows. Adding zero keeps MAX
 // from walking the primary key backwards for a never-replaced device.
@@ -132,16 +143,19 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 		Group("tenant_id, device_id")
 	qualified := db.Model(&UnitReplacement{}).Select("1").
 		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation = latest.generation")
+	pending := db.Model(&UnitReplacement{}).Select("1").
+		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation IS NULL")
 	var row struct {
 		DeviceCredential
 		UnitGeneration uint
 		Qualified      bool
+		Pending        bool
 	}
 	result := db.Raw(`SELECT matched.prior_unit, matched.replacement_generation,
- COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified
+ COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified, EXISTS (?) AS pending
  FROM (?) AS matched LEFT JOIN (?) AS latest
  ON latest.tenant_id = matched.tenant_id AND latest.device_id = matched.device_id`,
-		qualified, matched, latest).Scan(&row)
+		qualified, pending, matched, latest).Scan(&row)
 	if result.Error != nil {
 		return 0, result.Error
 	}
@@ -151,6 +165,7 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 	if row.Qualified && !currentCredential(&row.DeviceCredential, row.UnitGeneration) {
 		return 0, ErrCredentialNotResolved
 	}
+	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true}
 	return row.UnitGeneration, nil
 }
 
@@ -159,31 +174,100 @@ func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {
 		Select("COALESCE(MAX(id), 0)").Where("device_id = " + owner)
 }
 
-// CommandUnit binds current ownership to the same incarnation and journal
-// head. Neither a cached device nor the address on a report proves either.
-func (api *Api) CommandUnit(ctx context.Context, token string) (*unitswap.ResolvedUnit, error) {
-	if api.Replacement == nil {
+type CommandUnitVerdict struct {
+	DeviceToken string
+	CommandEnqueueVerdict
+	Unit *unitswap.ResolvedUnit
+}
+
+// CommandUnits resolves each target, its current journal head, ownership and
+// published vocabulary in a single tenant-scoped snapshot.
+func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, payload []byte) ([]CommandUnitVerdict, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if api.Replacement == nil || !ok || core.IsSystemContext(ctx) {
 		return nil, unitswap.ErrUnavailable
 	}
-	var unit *unitswap.ResolvedUnit
-	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
-		var d unitDevice
-		err := tx.Model(&Device{}).Select("devices.tenant_id, devices.id, (?) AS unit_generation",
-			unitGenerationQuery(tx, "devices.id")).Where("token = ?", token).Take(&d).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+	out := make([]CommandUnitVerdict, 0, min(len(tokens), rdb.MaxLookupKeys))
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+		var devices []unitDevice
+		query := tx.Model(&Device{}).Select("devices.id, devices.tenant_id, devices.token, devices.device_type_id, devices.disabled_at, (?) AS unit_generation",
+			unitGenerationQuery(tx, "devices.id"))
+		if err := rdb.FindByKeys(query, &devices, "token", tokens); err != nil {
+			return err
 		}
+		byToken := make(map[string]unitDevice, len(devices))
+		ids := make([]uint, 0, len(devices))
+		tokenOf := make(map[uint]string, len(devices))
+		types := make([]uint, 0, len(devices))
+		for _, device := range devices {
+			if device.TenantId != tenant || deviceidentity.ValidateID(uint64(device.ID)) != nil {
+				return unitswap.ErrUnavailable
+			}
+			byToken[device.Token] = device
+			tokenOf[device.ID] = device.Token
+			ids = append(ids, device.ID)
+			if !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
+				types = append(types, device.DeviceTypeId)
+			}
+		}
+		anchors, err := deviceScopeAnchorsFor(tx, ids, tokenOf)
 		if err != nil {
 			return err
 		}
-		anchors, err := api.deviceScopeAnchorsOnTx(tx, d.ID)
+		decisions, err := commandUnitDecisions(tx, types, key, payload)
 		if err != nil {
 			return err
 		}
-		unit = &unitswap.ResolvedUnit{Tenant: d.TenantId, DeviceID: d.ID, Generation: d.UnitGeneration, Anchors: anchors}
+		freeForm := decideAgainstVocabulary(vocabularyOf(nil), key, payload)
+		for _, token := range dedupeTokens(tokens) {
+			row := CommandUnitVerdict{DeviceToken: token}
+			device, found := byToken[token]
+			if !found {
+				row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceNotFound, "%s", deviceNotFoundReason(token))
+			} else {
+				row.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: device.ID, Generation: device.UnitGeneration, Anchors: anchors[token]}
+				decision, ok := decisions[device.DeviceTypeId]
+				if !ok {
+					decision = freeForm
+				}
+				row.CommandEnqueueVerdict = *decision.verdictFor(token)
+				if device.IsDisabled() {
+					row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceDisabled, "%s", deviceDisabledReason(token))
+				}
+			}
+			out = append(out, row)
+		}
 		return nil
 	})
-	return unit, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func commandUnitDecisions(tx *gorm.DB, types []uint, key string, payload []byte) (map[uint]vocabularyDecision, error) {
+	decisions := make(map[uint]vocabularyDecision)
+	if len(types) == 0 {
+		return decisions, nil
+	}
+	version := tx.Model(&DeviceProfileVersion{}).Select("snapshot").
+		Where("device_profile_id = device_profiles.id AND version = device_profiles.active_version")
+	profile := tx.Model(&DeviceProfile{}).Select("(?)", version).Where("id = device_types.profile_id")
+	var rows []struct {
+		ID       uint
+		Snapshot datatypes.JSON
+	}
+	if err := rdb.FindByKeys(tx.Model(&DeviceType{}).Select("id, (?) AS snapshot", profile), &rows, "id", types); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		snapshot, err := parseProfileSnapshot(row.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		decisions[row.ID] = decideAgainstVocabulary(vocabularyOf(snapshot.Commands), key, payload)
+	}
+	return decisions, nil
 }
 
 func deviceUnit(db *gorm.DB, token string) (*unitDevice, error) {

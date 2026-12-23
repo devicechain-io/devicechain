@@ -36,6 +36,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## 端点 {#endpoints}
 
+密码登录、MFA 验证、单点登录、接受邀请或调用 `identityMemberships` 时，可以在 user-management 返回的成员关系列表中同时请求 `tenantName` 和 `tenant`。界面显示租户名称，并继续将 `tenant` 作为 ID 传给 `selectTenant`。如果租户未命名、不存在、处于非活动状态，或当前登录会话无法选择它，名称就会返回 null，此时可显示 ID。租户更名后，再次调用 `identityMemberships` 即可读取新名称。
+
 控制台和仪表盘查看器在已认证的 HTTP 请求收到 401 时，会强制刷新一次租户令牌，
 并重放一次相同操作。如果服务器拒绝刷新或再次收到 401，则结束该会话。
 如果刷新暂时失败（没有响应、5xx 或 429），请求会以该错误失败，会话保持不变，因此服务中断不会让任何人退出登录。
@@ -730,6 +732,13 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 仪表板可以像与客户共享那样与访问范围组共享：`shareDashboard` 在客户之外接受 `{ kind: GROUP, token: "..." }`，之后限定于该组的成员即可在列表中看到并打开它。所指定的每个组都必须存在于该租户中且是访问范围。不存在的组与存在但不是访问范围的组，都以相同的消息返回 `NOT_FOUND`，且不做任何更改。与某个组的共享在该组之后不再是访问范围时会被保留。
 
 已删除组的令牌与客户令牌一样会被停用，因为成员的访问权限和这些记录都通过令牌指向该组。用已停用的令牌调用 `createEntityGroup` 会返回 `INVALID_VALUE`。
+
+### 创建租户 {#creating-tenants}
+
+在实例管理 API 中，省略 `createTenant.request.token` 或传入 null 会生成一个 UUIDv4。
+每次提交这类请求都可能创建一个独立的租户。如果客户端可能重试，请在首次请求前生成并保存自己的 UUID，并在重试时发送同一个值。
+与现有租户 ID 完全相同时，返回 `CONFLICT`。仅大小写不同时，返回 `TENANT_TOKEN_CASE_MISMATCH`。
+已退役的 ID 会返回 `TENANT_DELETED`。旧版本的 API Pod 仍在处理请求时，请显式指定 ID。
 
 ### 管理租户时的拒绝 {#tenant-administration-refusals}
 

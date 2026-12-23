@@ -241,6 +241,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			SettleDeadlineS: int32(n.safety.SettleDeadlineSeconds), Initiator: actor,
 			CreatedBy: sql.NullString{String: actor, Valid: true},
 		}
+		tx = fleetOperationAudit(tx, op.Kind)
 		if err := tx.Create(op).Error; err != nil {
 			return err
 		}

@@ -44,13 +44,15 @@ var parityClock = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 // moved. It was re-recorded a fourth time when an ownership fact that precedes a device's
 // first report moved to a table of its own: the transaction that creates a device's row reads
 // that table once for it, which adds that one SELECT to the statements; bindings, acks,
-// outcomes, parents and children are byte-identical.
+// outcomes, parents and children are byte-identical. It was re-recorded a fifth time when the
+// max-deliveries recorder gained its retry consumer: the broker's consumer list gained that one
+// durable, and with it left out the transcript reproduces the previous digest.
 func TestDeviceAffinityOffParity(t *testing.T) {
 	var baseline []byte
 	t.Run("legacy", func(t *testing.T) {
 		baseline = replayProjection(t, `{}`, newParitySQLite, legacyProjectionComponents)
 	})
-	const legacyDigest = "a2f67cab2b4aea89943c6364793920c8bf550f998d02106c3bceebfca87183df"
+	const legacyDigest = "d4362ca6c74d65218d01ad2f8c425d06043222404ec4d83b4568444c33445ee1"
 	require.Equal(t, legacyDigest, fmt.Sprintf("%x", sha256.Sum256(baseline)), "legacy transcript changed")
 	assertProjectionOffParity(t, baseline, newParitySQLite)
 }

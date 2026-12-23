@@ -78,7 +78,7 @@ func (r *SchemaResolver) CreateCommand(ctx context.Context, args struct {
 	}
 
 	api := r.GetApi(ctx)
-	created, err := api.CreateCommand(ctx, &args.Request)
+	created, err := api.CreateCommandFromCaller(ctx, &args.Request)
 	if err != nil {
 		var rejection *model.EnqueueRejected
 		if errors.As(err, &rejection) {

@@ -123,26 +123,20 @@ func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlRece
 	if !ok || tenant == "" {
 		return
 	}
-	row := r.commandRow(tenant, cmd)
-	api.finishEnqueueRow(&row, r)
-	api.ControlJournal.Try(row)
+	api.ControlJournal.Try(api.committedEnqueueRow(r, tenant, cmd))
 }
 
 // Only a committed winner reaches this point. An enforcing writer already
 // decided before insertion, so keep its revision even if policy has moved.
-func (api *Api) finishEnqueueRow(row *controljournal.Row, r *enqueueControlReceipt) {
+func (api *Api) committedEnqueueRow(r *enqueueControlReceipt, tenant string, cmd *Command) controljournal.Row {
+	row := r.row(tenant, cmd.Token, cmd.DeviceToken, cmd.Name)
+	row.Attempt = int64(cmd.ID)
 	if r.activation.Verified {
 		row.Mode, row.Action = r.activation.Mode, control.ActionContinue
 		row.PolicyRevision, row.PolicyRevisionSource = r.activation.Revision, "DECISION"
-		return
+	} else {
+		api.controlBoundary(&row, control.Activation{}, control.PolicyStamp{})
 	}
-	api.controlBoundary(row, control.Activation{}, control.PolicyStamp{})
-}
-
-func (r *enqueueControlReceipt) commandRow(tenant string, cmd *Command) controljournal.Row {
-	row := r.row(tenant, cmd.Token, cmd.DeviceToken, cmd.Name)
-	// Keep the token for correlation and key the receipt to this committed row.
-	row.Attempt = int64(cmd.ID)
 	return row
 }
 
@@ -177,9 +171,7 @@ func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceip
 	}
 	work := func(_ context.Context, emit func(controljournal.Row)) {
 		for _, cmd := range commands {
-			row := r.commandRow(tenant, cmd)
-			api.finishEnqueueRow(&row, r)
-			emit(row)
+			emit(api.committedEnqueueRow(r, tenant, cmd))
 		}
 	}
 	api.ControlJournal.TryWork(controljournal.StageCommandEnqueue, len(commands), work)
