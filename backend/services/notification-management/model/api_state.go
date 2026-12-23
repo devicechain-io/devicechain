@@ -258,7 +258,7 @@ func mergePaged(stored *datatypes.JSON, cycle sql.NullTime, add []PagedTarget) *
 }
 
 // AddPagedTargets merges targets that delivered into the cycle's paged set without counting a
-// notification (an escalation's claim already did). A stale cycle, or no row, changes nothing.
+// notification (the first escalation attempt already did). A stale cycle, or no row, changes nothing.
 func (api *Api) AddPagedTargets(ctx context.Context, alarmToken string, cycle sql.NullTime,
 	targets []PagedTarget) error {
 	if len(targets) == 0 {
@@ -507,6 +507,7 @@ func startCycle(s *NotificationState, raised sql.NullTime) {
 	s.AcknowledgedAt = sql.NullTime{}
 	s.ClearedAt = sql.NullTime{}
 	s.EscalationLevel = 0
+	s.EscalationPending = EscalationPending{}
 	s.LastEscalatedAt = sql.NullTime{}
 	s.EscalationBaseAt = sql.NullTime{}
 	// A de-escalation can arrive before the first page of this cycle.
@@ -530,6 +531,7 @@ func startCycle(s *NotificationState, raised sql.NullTime) {
 
 // stamp sets the named terminal timestamp column on a state row.
 func stamp(s *NotificationState, column string, at time.Time) {
+	s.EscalationPending = EscalationPending{}
 	v := sql.NullTime{Time: at, Valid: true}
 	if column == "cleared_at" {
 		s.ClearedAt = v
@@ -674,7 +676,7 @@ func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationSta
 	// updated_at catches any write since the read; the verification columns are pinned as
 	// well, so a write that leaves updated_at unchanged at the clock's resolution still
 	// refuses a stale answer.
-	q := api.escalationSnapshot(ctx, expected).Where("updated_at = ?", expected.UpdatedAt).
+	q := escalationSnapshot(api.RDB.DB(ctx), expected).Where("updated_at = ?", expected.UpdatedAt).
 		Where("severity_unverified = ?", expected.SeverityUnverified)
 	if expected.OrderedSeverity == "" {
 		// NULL on a row no ordered writer has touched since the column was added.
@@ -704,45 +706,36 @@ func (api *Api) ReconcileSeverity(ctx context.Context, expected *NotificationSta
 // device-scale — so it is loaded unpaginated. The per-policy escalation cap
 // (EscalationLevel) is evaluated in the scheduler, not filtered here.
 func (api *Api) OpenNotificationStates(ctx context.Context) ([]*NotificationState, error) {
+	return openNotificationStates(api.RDB.DB(ctx))
+}
+
+// ReadyEscalationStates skips live reservations and, without enabled escalation
+// policies, reads only rows with expired reservations to clear.
+func (api *Api) ReadyEscalationStates(ctx context.Context, pendingOnly bool) ([]*NotificationState, error) {
+	db := api.RDB.DB(ctx)
+	due := "pending_escalation_lease <= ?"
+	if !pendingOnly {
+		due = "(pending_escalation_lease IS NULL OR pending_escalation_lease <= ?)"
+	}
+	return openNotificationStates(db.Where(due, rdb.WallNowExpr(db, time.Now)))
+}
+
+func openNotificationStates(db *gorm.DB) ([]*NotificationState, error) {
 	found := make([]*NotificationState, 0)
-	result := api.RDB.DB(ctx).
-		Where("cleared_at IS NULL AND acknowledged_at IS NULL AND last_notified_at IS NOT NULL").
+	result := db.Where("cleared_at IS NULL AND acknowledged_at IS NULL AND last_notified_at IS NOT NULL").
 		Where("(severity_cycle IS NULL OR cycle_raised_at IS NULL OR severity_cycle <= cycle_raised_at)").
 		Order("last_notified_at ASC").Order("id ASC").
 		Find(&found)
 	return found, result.Error
 }
 
-// ClaimEscalation atomically claims the next escalation tier for an open alarm BEFORE
-// the scheduler (N.D) delivers it, returning whether the claim was won. It is a
-// compare-and-swap: a single predicated UPDATE advances EscalationLevel (and re-arms the
-// notified stamps/count — an escalation IS a notification) only if the row is still at
-// expectedLevel and still neither acknowledged nor cleared.
-//
-// Claiming before delivering is what makes the timer loop safe to run in EVERY replica
-// and across a rolling update's overlapping old+new pods (unlike the durable consumer,
-// the scheduler has no JetStream one-of-N delivery to lean on). Two pods that both plan
-// the same tier race on this UPDATE; PostgreSQL row-locks it, so exactly one sees
-// escalation_level == expectedLevel and wins (RowsAffected == 1) — the loser matches no
-// row (RowsAffected == 0) and must not deliver. The tradeoff versus recording after the
-// send is a rare MISSED escalation if a pod dies between winning the claim and sending —
-// preferred over paging every operator twice on every deploy. A CAS loss also covers the
-// alarm resolving between the scheduler's read and the claim.
-//
-// The claim is also pinned to the CYCLE the scheduler read (the row's
-// CycleRaisedAt). A new cycle resets the tier to 0, so between the read and the claim the
-// alarm could clear and re-raise and land back on the very level the scheduler expects;
-// without the cycle in the predicate that claim would win and escalate the new cycle on
-// the old cycle's clock, moments after its first page.
-//
-// An unverified row can be claimed: the scheduler reconciles it first when the owner
-// answers, and pages at the stored severity when it cannot (an unavailable owner must not
-// silence reminders). The row stays unverified until the owner answers.
+// ClaimEscalation advances the tier before delivery for the legacy scheduler.
 func (api *Api) ClaimEscalation(ctx context.Context, expected *NotificationState, at time.Time) (bool, error) {
 	if expected.pendingSeverity() {
 		return false, nil
 	}
-	result := api.escalationSnapshot(ctx, expected).Updates(map[string]any{
+	result := escalationSnapshot(api.RDB.DB(ctx), expected).
+		Where("pending_escalation_lease IS NULL").Updates(map[string]any{
 		"escalation_level":   gorm.Expr("escalation_level + 1"),
 		"last_escalated_at":  at,
 		"escalation_base_at": at,
@@ -752,11 +745,12 @@ func (api *Api) ClaimEscalation(ctx context.Context, expected *NotificationState
 	return result.RowsAffected == 1, result.Error
 }
 
-func (api *Api) escalationSnapshot(ctx context.Context, expected *NotificationState) *gorm.DB {
-	q := api.RDB.DB(ctx).Model(&NotificationState{}).
+func escalationSnapshot(db *gorm.DB, expected *NotificationState) *gorm.DB {
+	q := db.Model(&NotificationState{}).
 		Where("alarm_token = ? AND escalation_level = ? AND acknowledged_at IS NULL AND cleared_at IS NULL",
 			expected.AlarmToken, expected.EscalationLevel).
-		Where("severity = ?", expected.Severity)
+		Where("severity = ?", expected.Severity).
+		Where("(severity_cycle IS NULL OR cycle_raised_at IS NULL OR severity_cycle <= cycle_raised_at)")
 	// Replan if a writer changed the route, even if severity has since
 	// returned to its old value. Legacy rows have no severity clock.
 	if expected.SeverityAt.Valid {

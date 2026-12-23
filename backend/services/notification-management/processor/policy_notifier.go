@@ -781,6 +781,10 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 			tally.targets = append(tally.targets, d)
 		case deliveryRefused:
 			tally.refused++
+		case deliveryUnattempted:
+			tally.unattempted++
+			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
+				time.Now(), 0, false, nil))
 		default:
 			tally.failed++
 		}
@@ -806,7 +810,8 @@ type delivery struct {
 	// attempt is what the delivery ledger records alongside each try; deliverAll sets it.
 	attempt attemptContext
 	// A held page can share this result across multiple policies.
-	result deliveryResult
+	result     deliveryResult
+	escalation *escalationDispatch
 }
 
 // plan resolves the enabled policies to the deduplicated set of channel deliveries for
