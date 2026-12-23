@@ -733,6 +733,13 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 
 已删除组的令牌与客户令牌一样会被停用，因为成员的访问权限和这些记录都通过令牌指向该组。用已停用的令牌调用 `createEntityGroup` 会返回 `INVALID_VALUE`。
 
+### 创建租户 {#creating-tenants}
+
+在实例管理 API 中，省略 `createTenant.request.token` 或传入 null 会生成一个 UUIDv4。
+每次提交这类请求都可能创建一个独立的租户。如果客户端可能重试，请在首次请求前生成并保存自己的 UUID，并在重试时发送同一个值。
+与现有租户 ID 完全相同时，返回 `CONFLICT`。仅大小写不同时，返回 `TENANT_TOKEN_CASE_MISMATCH`。
+已退役的 ID 会返回 `TENANT_DELETED`。旧版本的 API Pod 仍在处理请求时，请显式指定 ID。
+
 ### 管理租户时的拒绝 {#tenant-administration-refusals}
 
 租户自己的管理员通过 user-management 的租户 API（`inviteMember`、`setMemberRoles`、`setMemberScope`、`setMemberAccess`、`setMemberEnabled`、`removeMember`、`createTenantRole`、`updateTenantRole`、`deleteTenantRole` 等）管理该租户的成员、邀请和角色。这些操作使用各自的代码拒绝请求，因此客户端无需读取消息就能判断原因：

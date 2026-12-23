@@ -906,6 +906,14 @@ and nothing is changed. A share with a group that later stops being an access sc
 A deleted group's token is retired as a customer's is, because a member's access and these records
 name the group by its token. `createEntityGroup` at a retired token answers `INVALID_VALUE`.
 
+### Creating tenants {#creating-tenants}
+
+On the instance admin API, omit `createTenant.request.token` or pass null to generate a UUIDv4.
+Each such request can create a separate tenant. If your client may retry, generate and save its
+own UUID before the first request, then resend that same value. An exact live duplicate returns
+`CONFLICT`. A different capitalization of a live ID returns `TENANT_TOKEN_CASE_MISMATCH`. A retired ID returns
+`TENANT_DELETED`. Use an explicit ID while older API pods are still serving requests.
+
 ### Refusals when administering a tenant {#tenant-administration-refusals}
 
 A tenant's own administrators manage its members, invitations and roles through user-management's

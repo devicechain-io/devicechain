@@ -41,7 +41,7 @@ func TestPostgresTenantTokenExactLiveRetry(t *testing.T) {
 				require.NoError(t, db.Exec(legacyTenantInsert, "ACME", tier).Error)
 			}
 			require.NoError(t, schema.NewTenantTokenMigration().Migrate(db))
-			_, err := e.s.CreateTenant(t.Context(), TenantInput{Token: "acme", TierToken: "it-silver"})
+			_, err := e.s.CreateTenant(t.Context(), TenantInput{Token: new("acme"), TierToken: "it-silver"})
 			require.True(t, conflict.Is(err), "exact live retry returned %v", err)
 			require.True(t, rdb.IsUniqueViolation(db.Exec(legacyTenantInsert, "acme", tier).Error))
 		})
@@ -92,7 +92,7 @@ func TestPostgresTenantTokenRetirement(t *testing.T) {
 	}
 	check := func(token string) {
 		t.Helper()
-		_, err := e.s.CreateTenant(ctx, TenantInput{Token: token, TierToken: "it-silver"})
+		_, err := e.s.CreateTenant(ctx, TenantInput{Token: new(token), TierToken: "it-silver"})
 		require.ErrorIs(t, err, ErrTenantTokenReserved)
 		require.False(t, conflict.Is(err))
 		require.Equal(t, "TENANT_DELETED", err.(interface{ Extensions() map[string]any }).Extensions()["code"])
@@ -124,7 +124,7 @@ func TestPostgresTenantTokenRace(t *testing.T) {
 			results := make(chan error, 2)
 			for _, token := range []string{"race", other} {
 				go func() {
-					_, err := e.s.CreateTenant(concurrencytest.Context(t.Context(), false), TenantInput{Token: token, TierToken: "it-silver"})
+					_, err := e.s.CreateTenant(concurrencytest.Context(t.Context(), false), TenantInput{Token: new(token), TierToken: "it-silver"})
 					results <- err
 				}()
 			}
@@ -136,6 +136,13 @@ func TestPostgresTenantTokenRace(t *testing.T) {
 			require.NoError(t, a)
 			require.Error(t, b)
 			require.Equal(t, other == "race", conflict.Is(b), "only an exact active duplicate is idempotent")
+			if other != "race" {
+				var coded interface{ Extensions() map[string]any }
+				require.ErrorAs(t, b, &coded)
+				require.Equal(t, "TENANT_TOKEN_CASE_MISMATCH", coded.Extensions()["code"])
+				require.ErrorContains(t, b, "different capitalization")
+				require.NotContains(t, b.Error(), "SQLSTATE")
+			}
 		})
 	}
 }
@@ -167,15 +174,15 @@ func TestPostgresPausedFilesystemPurge(t *testing.T) {
 				_, err := purge.NewObject(fs, e.s.iam).Erase(ctx, "acme", rec.Epoch)
 				require.NoError(t, err)
 				completePurgeOf(t, e.s, "acme", 0)
-				input := TenantInput{Token: "acme", Name: "Acme", TierToken: "it-silver"}
+				input := TenantInput{Token: new("acme"), Name: "Acme", TierToken: "it-silver"}
 				_, err = e.s.CreateTenant(ctx, input)
 				if mode == "protected" {
 					require.ErrorIs(t, err, ErrTenantTokenReserved)
-					input.Token = "acme-2"
+					input.Token = new("acme-2")
 					_, err = e.s.CreateTenant(ctx, input)
 				}
 				require.NoError(t, err)
-				marker, err = fs.Put(ctx, blob.Key{Tenant: input.Token, Purpose: "artifacts", ID: "marker"}, strings.NewReader("new"), blob.PutOptions{})
+				marker, err = fs.Put(ctx, blob.Key{Tenant: *input.Token, Purpose: "artifacts", ID: "marker"}, strings.NewReader("new"), blob.PutOptions{})
 				require.NoError(t, err)
 				_, err = fs.Stat(ctx, marker)
 				require.NoError(t, err)

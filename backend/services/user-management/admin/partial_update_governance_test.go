@@ -47,7 +47,7 @@ func TestClearingAnOverrideResolvesToTheTierThenThePlatformDefault(t *testing.T)
 	require.NoError(t, err)
 
 	_, err = s.CreateTenant(ctx, TenantInput{
-		Token: "acme-co", TierToken: "gold-fixture",
+		Token: new("acme-co"), TierToken: "gold-fixture",
 		GovernanceOverrides: GovernanceOverrides{
 			IngestReadingsPerSecond: fptr(50),
 			IngestBurst:             iptr(60),
@@ -143,7 +143,7 @@ func TestAZeroOverrideIsStillRefusedOnUpdate(t *testing.T) {
 	_, err := s.CreateTenantTier(ctx, TierInput{Token: "gold-fixture"})
 	require.NoError(t, err)
 	_, err = s.CreateTenant(ctx, TenantInput{
-		Token: "acme-co", TierToken: "gold-fixture",
+		Token: new("acme-co"), TierToken: "gold-fixture",
 		GovernanceOverrides: GovernanceOverrides{IngestReadingsPerSecond: fptr(50)},
 	})
 	require.NoError(t, err)

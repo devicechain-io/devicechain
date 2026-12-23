@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 // DeviceScopeAnchors returns, for each named device that exists, the anchors a record about
@@ -45,26 +46,32 @@ func (api *Api) DeviceScopeAnchors(ctx context.Context, tokens []string) (map[st
 	if err := rdb.FindByKeys(api.passDB(ctx), &devices, "token", tokens); err != nil {
 		return nil, err
 	}
-	out := make(map[string][]string, len(devices))
-	if len(devices) == 0 {
-		return out, nil
-	}
 	tokenOf := make(map[uint]string, len(devices))
 	ids := make([]uint, 0, len(devices))
 	for _, d := range devices {
 		tokenOf[d.ID] = d.Token
 		ids = append(ids, d.ID)
-		out[d.Token] = []string{}
+	}
+	return deviceScopeAnchorsFor(api.passDB(ctx), ids, tokenOf)
+}
+
+func deviceScopeAnchorsFor(db *gorm.DB, ids []uint, tokenOf map[uint]string) (map[string][]string, error) {
+	out := make(map[string][]string, len(tokenOf))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	for _, token := range tokenOf {
+		out[token] = []string{}
 	}
 	rels := make([]EntityRelationship, 0)
-	tracked := api.passDB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", true)
-	if err := rdb.FindByKeys(api.passDB(ctx).
+	tracked := db.Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", true)
+	if err := rdb.FindByKeys(db.
 		Where("source_type = ?", string(entity.TypeDevice)).
 		Where("relationship_type_id IN (?)", tracked).
 		Order("entity_relationships.id ASC"), &rels, "source_id", ids); err != nil {
 		return nil, err
 	}
-	groups, err := accessGroupAnchors(api.passDB(ctx), ids)
+	groups, err := accessGroupAnchors(db, ids)
 	if err != nil {
 		return nil, err
 	}

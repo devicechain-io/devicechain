@@ -956,6 +956,14 @@ El token de un grupo eliminado queda retirado igual que el de un cliente, porque
 miembros y estos registros nombran al grupo por su token. `createEntityGroup` con un token retirado
 responde `INVALID_VALUE`.
 
+### Creación de tenants {#creating-tenants}
+
+En la API de administración de la instancia, omite `createTenant.request.token` o envía null para generar un UUIDv4.
+Cada solicitud de este tipo puede crear un tenant distinto. Si el cliente puede reintentar, genera y guarda su
+propio UUID antes de la primera solicitud y vuelve a enviar el mismo valor. Un duplicado exacto de un ID vigente devuelve
+`CONFLICT`. Una variante con otras mayúsculas o minúsculas devuelve `TENANT_TOKEN_CASE_MISMATCH`. Un ID retirado devuelve
+`TENANT_DELETED`. Usa un ID explícito mientras los pods de versiones anteriores sigan atendiendo solicitudes.
+
 ### Rechazos al administrar un tenant {#tenant-administration-refusals}
 
 Los administradores de un tenant gestionan sus miembros, invitaciones y roles a través de la API de
