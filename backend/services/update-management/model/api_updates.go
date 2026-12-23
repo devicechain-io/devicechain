@@ -96,37 +96,58 @@ const DisabledCacheTTL = 5 * time.Second
 // still full, the answer is simply not remembered (the next message asks again).
 const maxDisabledCache = 50_000
 
+// A cached miss may be retried twice if its tenant and token are invalidated.
+const deviceLookupAttempts = 3
+
 type disabledEntry struct {
 	facts DeviceFacts
 	found bool
 	at    time.Time
 }
 
+type pendingDeviceLookups struct{ count int }
+
 // disabledCache remembers existence, incarnation, creation time and quarantine per tenant/device.
 // Successful answers are kept for DisabledCacheTTL; a failed lookup is never kept.
 type disabledCache struct {
-	mu sync.Mutex
-	m  map[string]disabledEntry
-	// A cache-wide epoch bounds invalidation bookkeeping even for unseen devices.
-	epoch uint64
+	mu      sync.Mutex
+	m       map[string]disabledEntry
+	pending map[string]*pendingDeviceLookups
 }
 
-func (c *disabledCache) get(key string, now time.Time) (facts DeviceFacts, found, ok bool, generation uint64) {
+// get returns cached facts or registers an in-flight lookup under the same lock.
+func (c *disabledCache) get(key string, now time.Time) (DeviceFacts, bool, *pendingDeviceLookups) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, hit := c.m[key]
-	if !hit || now.Sub(e.at) >= DisabledCacheTTL || now.Before(e.at) {
-		return DeviceFacts{}, false, false, c.epoch
+	if hit && now.Sub(e.at) < DisabledCacheTTL && !now.Before(e.at) {
+		return e.facts, e.found, nil
 	}
-	return e.facts, e.found, true, c.epoch
+	if c.pending == nil {
+		c.pending = make(map[string]*pendingDeviceLookups)
+	}
+	lookup := c.pending[key]
+	if lookup == nil {
+		lookup = &pendingDeviceLookups{}
+		c.pending[key] = lookup
+	}
+	lookup.count++
+	return DeviceFacts{}, false, lookup
 }
 
-func (c *disabledCache) put(key string, facts DeviceFacts, found bool, now time.Time, generation uint64) {
+// finishLookup rejects results overtaken by forget, even when there was no entry to evict.
+func (c *disabledCache) finishLookup(key string, lookup *pendingDeviceLookups, facts DeviceFacts, found bool, now time.Time, err error) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Any forget fences earlier lookups, conservatively including other keys.
-	if c.epoch != generation {
-		return
+	if c.pending[key] != lookup {
+		return false
+	}
+	lookup.count--
+	if lookup.count == 0 {
+		delete(c.pending, key)
+	}
+	if err != nil {
+		return true
 	}
 	if c.m == nil {
 		c.m = map[string]disabledEntry{}
@@ -138,16 +159,17 @@ func (c *disabledCache) put(key string, facts DeviceFacts, found bool, now time.
 			}
 		}
 		if len(c.m) >= maxDisabledCache {
-			return
+			return true
 		}
 	}
 	c.m[key] = disabledEntry{facts: facts, found: found, at: now}
+	return true
 }
 
 func (c *disabledCache) forget(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.epoch++
+	delete(c.pending, key)
 	delete(c.m, key)
 }
 
@@ -211,20 +233,28 @@ func (api *Api) checkDevice(ctx context.Context, deviceToken string, cached bool
 	}
 	key := tenant + "/" + deviceToken
 	var facts DeviceFacts
-	var found, hit bool
-	var generation uint64
-	if cached {
-		facts, found, hit, generation = api.disabled.get(key, api.now())
-	}
-	if !hit {
+	var found bool
+	for attempt := 1; ; attempt++ {
+		var lookup *pendingDeviceLookups
+		if cached {
+			facts, found, lookup = api.disabled.get(key, api.now())
+			if lookup == nil {
+				break
+			}
+		}
 		var err error
 		facts, found, err = api.Devices.DeviceOf(ctx, tenant, deviceToken)
+		current := !cached || api.disabled.finishLookup(key, lookup, facts, found, api.now(), err)
+		if err == nil && !current {
+			if attempt < deviceLookupAttempts {
+				continue
+			}
+			err = errors.New("device changed during lookup")
+		}
 		if err != nil {
 			return DeviceFacts{}, false, fmt.Errorf("checking device %q: %w", deviceToken, err)
 		}
-		if cached {
-			api.disabled.put(key, facts, found, api.now(), generation)
-		}
+		break
 	}
 	if found && facts.Disabled {
 		return facts, found, ErrDeviceDisabled
