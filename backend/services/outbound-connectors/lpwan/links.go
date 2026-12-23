@@ -146,6 +146,10 @@ func (l *StoreLinks) resolve(ctx context.Context, tenant, integration string) (c
 	}
 	v := matches[0].version
 
+	// A changed draft or credential outage must not mask a permanently invalid published link.
+	if err := connectorspec.ValidateConfig(v.Type, v.Config); err != nil {
+		return connectorspec.LoRaWANDownlinkTarget{}, fmt.Errorf("%w: %w", ErrBadLink, err)
+	}
 	var secret string
 	got, err := l.secrets.ResolveConnectorSecret(tctx, v)
 	switch {

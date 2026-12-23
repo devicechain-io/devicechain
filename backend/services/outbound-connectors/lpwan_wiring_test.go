@@ -42,7 +42,7 @@ func TestTheLpwanAdapterFailsClosedWithoutWhatItNeeds(t *testing.T) {
 			mut(&i)
 			ms := &core.Microservice{FunctionalArea: "outbound-connectors"}
 			peers := svcclient.NewPeers(i, ms.FunctionalArea)
-			a, f, err := buildLpwan(nil, i, peers, nil)
+			a, f, err := buildLpwan(nil, i, peers, nil, nil)
 			require.Error(t, err)
 			require.Nil(t, a)
 			require.Nil(t, f)

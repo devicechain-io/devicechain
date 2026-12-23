@@ -385,7 +385,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | `authPrefix` | 默认 `"Bearer "`；显式 `""` 表示直接发送密钥。最多 32 个字符，不能包含控制字符。 |
 | 连接器密钥 | 必填的 API 凭据，加密存储且只能写入。头值 = `authPrefix + secret`。 |
 
-webhook 不接受 `applicationId`。原生服务器类型不接受 webhook 专用字段。自定义头不能设置 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie` 或配置的 `authHeader`（不区分大小写）。`authHeader` 必须是 HTTP token，且不能为 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Cookie` 或 `Set-Cookie`。头值不能包含控制字符。使用 `contentType` 选择格式。
+webhook 不接受 `applicationId`。原生服务器类型不接受 webhook 专用字段。`headers` 和 `authHeader` 均不能使用 `Proxy-Authorization` 或以 `X-DC-` 开头的名称（不区分大小写）。自定义头不能设置 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Authorization`、`Cookie`、`Set-Cookie` 或配置的 `authHeader`（不区分大小写）。`authHeader` 必须是 HTTP token，且不能为 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Cookie` 或 `Set-Cookie`。头值不能包含控制字符。使用 `contentType` 选择格式。
 
 | 占位符 | 值 |
 | --- | --- |
