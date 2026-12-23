@@ -29,6 +29,24 @@ import (
 // tests keep writing across DDL commits and deliberately interrupt one.
 func upgradeStep(t *testing.T, areaName, id string) (*gorm.DB, *gormigrate.Migration) {
 	t.Helper()
+	for _, a := range areas {
+		if a.name != areaName {
+			continue
+		}
+		for i, m := range a.migrations {
+			if m.ID == id {
+				db, apply := newUpgradeDatabase(t, areaName)
+				require.NoError(t, apply(t.Context(), a.migrations[:i]))
+				return db, m
+			}
+		}
+	}
+	t.Fatalf("missing %s migration %s", areaName, id)
+	return nil, nil
+}
+
+func newUpgradeDatabase(t *testing.T, areaName string) (*gorm.DB, func(context.Context, []*gormigrate.Migration) error) {
+	t.Helper()
 	host, port := os.Getenv("DC_IT_PGHOST"), 5432
 	if host == "" {
 		host = "127.0.0.1"
@@ -46,24 +64,13 @@ func upgradeStep(t *testing.T, areaName, id string) (*gorm.DB, *gormigrate.Migra
 		defer closeDatabase(admin)
 		require.NoError(t, admin.Exec("DROP DATABASE "+name+" WITH (FORCE)").Error)
 	})
-	for _, a := range areas {
-		if a.name != areaName {
-			continue
-		}
-		for i, m := range a.migrations {
-			if m.ID != id {
-				continue
-			}
-			require.NoError(t, migrateSome(t.Context(), areaName, a.migrations[:i], host, port, "postgres", "postgres", name))
-			dsn := fmt.Sprintf(`host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable search_path='"%s"'`, host, port, name, areaName)
-			db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-			require.NoError(t, err)
-			t.Cleanup(func() { closeDatabase(db) })
-			return db.WithContext(t.Context()), m
-		}
+	dsn := fmt.Sprintf(`host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable search_path='"%s"'`, host, port, name, areaName)
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	t.Cleanup(func() { closeDatabase(db) })
+	return db.WithContext(t.Context()), func(ctx context.Context, migrations []*gormigrate.Migration) error {
+		return migrateSome(ctx, areaName, migrations, host, port, "postgres", "postgres", name)
 	}
-	t.Fatalf("missing %s migration %s", areaName, id)
-	return nil, nil
 }
 
 type writerSample struct {
@@ -565,7 +572,7 @@ func TestUpgradePriorUnitEveryCommit(t *testing.T) {
 	require.NoError(t, held.Exec("SELECT pg_advisory_xact_lock(725411)").Error)
 	done := make(chan error, 1)
 	go func() { done <- interruptCommit(t, db, m, 2) }()
-	waitForBackfill(t, held)
+	waitForBackfill(t, held, 5*time.Second)
 	require.NoError(t, held.Exec(`UPDATE device_credentials SET enabled=false WHERE id=511;
  UPDATE ref_credentials SET enabled=false WHERE id=511;`+originalPriorUpdates).Error)
 	require.NoError(t, held.Commit().Error)
@@ -615,7 +622,7 @@ func TestUpgradePriorUnitBackfill(t *testing.T) {
 			ctx := rdb.WithMigrationLockBudget(t.Context(), 500*time.Millisecond)
 			done := make(chan error, 1)
 			go func() { done <- m.Migrate(db.WithContext(ctx)) }()
-			pid := waitForBackfill(t, held)
+			pid := waitForBackfill(t, held, 5*time.Second)
 			wantAttempts, wantFlags := 2, 2
 			switch schedule {
 			case "disable":
@@ -728,12 +735,12 @@ func TestUpgradeCredentialReaders(t *testing.T) {
 	}
 }
 
-func waitForBackfill(t *testing.T, held *gorm.DB) int {
+func waitForBackfill(t *testing.T, held *gorm.DB, timeout time.Duration) int {
 	t.Helper()
 	var pid int
 	require.Eventually(t, func() bool {
 		return held.Raw(`SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=725411
  AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Row().Scan(&pid) == nil
-	}, 5*time.Second, 10*time.Millisecond)
+	}, timeout, 10*time.Millisecond)
 	return pid
 }

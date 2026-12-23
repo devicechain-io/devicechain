@@ -450,7 +450,7 @@ witness_test() {
       done
       ;;
     *'^TestUpgrade(UnderOldWriters'*)
-      for suffix in UnderOldWriters CredentialReaders LostCommit PriorUnitEveryCommit PriorUnitBackfill; do
+      for suffix in UnderOldWriters CredentialReaders LostCommit PriorUnitEveryCommit PriorUnitBackfill PriorUnitBudget; do
         echo "--- PASS: TestUpgrade$suffix (0.01s)"
       done
       ;;
