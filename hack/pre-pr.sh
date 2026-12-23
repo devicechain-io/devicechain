@@ -71,6 +71,7 @@ index-helper-callers|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdb
 rejection-code-labels|data-access|go|^backend/services/command-delivery/|^backend/core/.*\.go$|^hack/check-rejection-code-labels\.sh$
 partial-update-guards|data-access|go|^backend/.*\.go$|\.(graphql|graphqls)$|^hack/check-partial-update-guards\.sh$
 core-repo-scanners|go (backend/core): core/test *_repo_test.go|go|^(backend|deploy)/.*\.go$|^backend/.*/go\.mod$|^go\.work$
+service-scanners|go (backend/services): repo-wide scan tests that live inside a service module|go|^backend/.*\.go$|^hack/pre-pr\.sh$
 mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend/.*\.go$
 served-codes|go (backend/core): userclient lists every served refusal code|go|^backend/(core|services)/.*\.go$
 apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
@@ -342,6 +343,31 @@ run_core_repo_scanners() {
   names="$(sed -n -E 's/^func (Test[A-Za-z0-9_]+)\(t \*testing\.T\).*/\1/p' backend/core/test/*_repo_test.go | sort -u | paste -sd'|' -)"
   [ -n "$names" ] || { echo "found no Test functions in backend/core/test/*_repo_test.go"; return 1; }
   (cd backend/core && go test -count=1 -timeout 15m -run "^($names)\$" ./test/)
+}
+
+# Repo-wide scan tests that live inside a service module: they walk other services' production Go
+# (a change in update-management can break command-delivery's actuation scan, as #4699 did), so the
+# module's own tests never select them. Run by NAME only; each must print --- PASS, so a rename, a
+# build tag or a -run filter that matches nothing fails here instead of passing with "no tests to
+# run". Add a scanner here when one is written; the scan below finds the ones that walk "../../..".
+run_service_scanners() {
+  local entry dir names out name rc bad=0
+  for entry in \
+    "backend/services/command-delivery|model|TestEveryActuationPathConsultsControlClaims TestAO4EffectEntryPointCoverage TestUnknownCommandSendersNeedReview TestCommandHandoffSiteInventory" \
+    "backend/services/event-sources|processor|TestNothingOutsideTheMarkWritesBrokerAsserted TestNothingOutsideTheMarkWritesTheGatewayOfAnEvent TestNothingOutsideTheIntegrationRouteWritesTheIntegrationMarks TestTheWorkspaceGuardSeesEveryFormOfWrite TestNothingOutsideTheIntegrationPathNamesTheIntegrationUplinkType TestTheIntegrationUplinkGuardSeesEachSpellingAndIgnoresAComment"; do
+    IFS='|' read -r dir pkg names <<<"$entry"
+    rc=0
+    out="$(cd "$dir" && go test -count=1 -timeout 10m -v -run "^($(tr ' ' '|' <<<"$names"))\$" "./$pkg/" 2>&1)" || rc=$?
+    if [ "$rc" != 0 ]; then
+      printf '%s\n' "$out" | tail -40
+      echo "service-scanners: go test failed in $dir/$pkg"
+      return 1
+    fi
+    for name in $names; do
+      grep -q -- "^--- PASS: $name " <<<"$out" || { echo "service-scanners: $name in $dir/$pkg did not run and pass (renamed, skipped or behind a tag?)"; bad=1; }
+    done
+  done
+  [ "$bad" = 0 ]
 }
 
 # The exact self-tests step: GOWORK=off, the four files, against the previous release tag.
