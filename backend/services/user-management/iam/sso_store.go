@@ -50,6 +50,10 @@ var (
 // columns whose zero value would be wrong: an unset session ceiling is the 12 hour default
 // (not "expire immediately"), and an unset email claim is "email".
 func (s *Store) CreateIdpConnection(ctx context.Context, c *IdpConnection) error {
+	return createIdpConnection(s.sys(ctx), c)
+}
+
+func createIdpConnection(db *gorm.DB, c *IdpConnection) error {
 	if !c.Kind.Valid() {
 		return fmt.Errorf("%w: kind must be %q or %q", ErrInvalidIdpConnection, IdpKindTenant, IdpKindInstance)
 	}
@@ -59,7 +63,32 @@ func (s *Store) CreateIdpConnection(ctx context.Context, c *IdpConnection) error
 	if c.EmailClaim == "" {
 		c.EmailClaim = "email"
 	}
-	return s.sys(ctx).Create(c).Error
+	return db.Create(c).Error
+}
+
+// CreateIdpConnectionWithSecret commits the connection, its sealed client secret
+// and the reference together. A public client has no secret to seal.
+func (s *Store) CreateIdpConnectionWithSecret(ctx context.Context, c *IdpConnection, store secrets.SecretStore, secret string) error {
+	if secret == "" {
+		return s.CreateIdpConnection(ctx, c)
+	}
+	if store == nil {
+		return errors.New("no secret store is configured")
+	}
+	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		sealed, err := secrets.BindTx(store, tx)
+		if err != nil {
+			return err
+		}
+		if err := createIdpConnection(tx, c); err != nil {
+			return err
+		}
+		ref := IdpConnectionSecretRef(c.ID)
+		if err := sealed.Put(ctx, ref, []byte(secret)); err != nil {
+			return err
+		}
+		return setIdpClientSecretRef(tx, c, ref.Name)
+	})
 }
 
 var errIdpConflict = rdb.NewStaleWriteError("identity provider connection")
@@ -136,10 +165,14 @@ func idpColumns(db *gorm.DB, c *IdpConnection, fields []string) (map[string]any,
 	return cols, nil
 }
 
-// SetIdpClientSecretRef also runs immediately after Create, before the stored
-// timestamp has been read back. Only the reference belongs to this operation.
+// SetIdpClientSecretRef updates the stored reference for an existing connection.
 func (s *Store) SetIdpClientSecretRef(ctx context.Context, c *IdpConnection, ref string) error {
-	return rdb.UpdateLoaded(s.sys(ctx), c, c.UpdatedAt, map[string]any{"client_secret_ref": ref})
+	return setIdpClientSecretRef(s.sys(ctx), c, ref)
+}
+
+// This also runs immediately after Create, before reading back the stored timestamp.
+func setIdpClientSecretRef(db *gorm.DB, c *IdpConnection, ref string) error {
+	return rdb.UpdateLoaded(db, c, c.UpdatedAt, map[string]any{"client_secret_ref": ref})
 }
 
 // UpdateIdpConnectionFields writes ONLY the named fields (Go field names) of c, so an edit

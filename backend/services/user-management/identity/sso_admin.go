@@ -229,17 +229,8 @@ func (m *Manager) CreateIdpConnection(ctx context.Context, in IdpConnectionInput
 		RequiredClaims: in.RequiredClaims, RequiredAmr: in.RequiredAmr,
 		DiscoverySnapshot: snap, CaBundle: caBundle,
 	}
-	if err := m.iam.CreateIdpConnection(ctx, conn); err != nil {
+	if err := m.iam.CreateIdpConnectionWithSecret(ctx, conn, m.secrets, in.ClientSecret); err != nil {
 		return nil, err
-	}
-	if in.ClientSecret != "" {
-		if err := m.putConnectionSecret(ctx, conn, in.ClientSecret); err != nil {
-			// The row and the secret are one fact; do not leave the half.
-			if derr := m.iam.DeleteIdpConnection(ctx, m.secrets, conn); derr != nil {
-				return nil, errors.Join(err, derr)
-			}
-			return nil, err
-		}
 	}
 	if caBundle != "" {
 		m.recordAuthLabeled(ctx, rdb.AuditOpIdpCaBundleChanged, actor(ctx), "", caAuditLabel(conn.Token, "", caBundle))
