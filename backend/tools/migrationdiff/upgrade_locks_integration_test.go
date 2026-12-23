@@ -29,6 +29,24 @@ import (
 // tests keep writing across DDL commits and deliberately interrupt one.
 func upgradeStep(t *testing.T, areaName, id string) (*gorm.DB, *gormigrate.Migration) {
 	t.Helper()
+	for _, a := range areas {
+		if a.name != areaName {
+			continue
+		}
+		for i, m := range a.migrations {
+			if m.ID == id {
+				db, apply := newUpgradeDatabase(t, areaName)
+				require.NoError(t, apply(t.Context(), a.migrations[:i]))
+				return db, m
+			}
+		}
+	}
+	t.Fatalf("missing %s migration %s", areaName, id)
+	return nil, nil
+}
+
+func newUpgradeDatabase(t *testing.T, areaName string) (*gorm.DB, func(context.Context, []*gormigrate.Migration) error) {
+	t.Helper()
 	host, port := os.Getenv("DC_IT_PGHOST"), 5432
 	if host == "" {
 		host = "127.0.0.1"
@@ -46,24 +64,13 @@ func upgradeStep(t *testing.T, areaName, id string) (*gorm.DB, *gormigrate.Migra
 		defer closeDatabase(admin)
 		require.NoError(t, admin.Exec("DROP DATABASE "+name+" WITH (FORCE)").Error)
 	})
-	for _, a := range areas {
-		if a.name != areaName {
-			continue
-		}
-		for i, m := range a.migrations {
-			if m.ID != id {
-				continue
-			}
-			require.NoError(t, migrateSome(t.Context(), areaName, a.migrations[:i], host, port, "postgres", "postgres", name))
-			dsn := fmt.Sprintf(`host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable search_path='"%s"'`, host, port, name, areaName)
-			db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-			require.NoError(t, err)
-			t.Cleanup(func() { closeDatabase(db) })
-			return db.WithContext(t.Context()), m
-		}
+	dsn := fmt.Sprintf(`host=%s port=%d user=postgres password=postgres dbname=%s sslmode=disable search_path='"%s"'`, host, port, name, areaName)
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	t.Cleanup(func() { closeDatabase(db) })
+	return db.WithContext(t.Context()), func(ctx context.Context, migrations []*gormigrate.Migration) error {
+		return migrateSome(ctx, areaName, migrations, host, port, "postgres", "postgres", name)
 	}
-	t.Fatalf("missing %s migration %s", areaName, id)
-	return nil, nil
 }
 
 type writerSample struct {
@@ -314,43 +321,67 @@ const oldCredentialEdit = `UPDATE device_credentials SET updated_at=clock_timest
 func TestUpgradeUnderOldWriters(t *testing.T) {
 	// A transaction outliving ALL the old attempts, plus a stream of other
 	// writers compatible with that transaction (but not the DDL).
-	for _, tc := range []struct{ name, area, id, seed, holder, write string }{
+	const requestWrite = `INSERT INTO iam_control_activation_requests
+ (tenant_id,incarnation,placement_group,placement_epoch,epoch,revision,request_id,target,
+ expected_revision,expected_effective_revision,request_hash,actor,reason,phase,proof_round,
+ lease_generation,created_at,updated_at)
+ VALUES ('live'||?::int,1,0,0,1,2,'request','SHADOW',0,1,sha256(''), 'a','r','PREPARE',1,0,now(),now())
+ ON CONFLICT (tenant_id,incarnation,request_id) DO UPDATE SET updated_at=clock_timestamp()`
+	const holdWrite = `INSERT INTO control_delivery_holds (tenant_id,incarnation,epoch,binding_hash)
+ VALUES ('live'||?::int,1,1,sha256('')) ON CONFLICT (tenant_id) DO UPDATE SET binding_hash=excluded.binding_hash`
+	const purgeHolds = `DELETE FROM control_delivery_holds WHERE tenant_id='gone'||?::int`
+	for _, tc := range []struct {
+		name, area, id, seed, holder, write string
+		replay                              bool
+	}{
 		{"inventory", "device-management", "20270406000002",
 			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`,
-			oldSwap, oldSwap},
+			oldSwap, oldSwap, false},
 		{"veto", "device-management", "20270412000033",
 			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`,
-			oldSwap, `DELETE FROM device_replacements WHERE tenant_id='gone'||?::int`},
+			oldSwap, `DELETE FROM device_replacements WHERE tenant_id='gone'||?::int`, false},
 		{"prior-renewals", "device-management", "20270407000001",
 			`INSERT INTO devices(id,tenant_id,token) VALUES (1,'old','dev');
     INSERT INTO device_credentials(id,tenant_id,device_id,token,credential_type,credential_id)
     SELECT i,'old',1,'c'||i,'SECRET','id'||i FROM generate_series(1,3) i`,
-			`DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`, `DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`},
+			`DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`, `DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`, false},
 		{"generation", "device-management", "20270414000201",
 			`INSERT INTO devices(id,tenant_id,token) VALUES (1,'old','dev');
  INSERT INTO device_credentials(id,tenant_id,device_id,token,credential_type,credential_id)
  SELECT i,'old',1,'c'||i,'SECRET','id'||i FROM generate_series(1,4) i`,
-			oldCredentialEdit, oldCredentialEdit},
+			oldCredentialEdit, oldCredentialEdit, false},
 		{"prior-credentials", "device-management", "20270407000001",
 			`INSERT INTO devices(id,tenant_id,token) VALUES (1,'old','dev');
     INSERT INTO device_credentials(id,tenant_id,device_id,token,credential_type,credential_id)
     SELECT i,'old',1,'c'||i,'SECRET','id'||i FROM generate_series(1,4) i`,
-			oldCredentialEdit, oldCredentialEdit},
+			oldCredentialEdit, oldCredentialEdit, false},
 		{"prior-replacements", "device-management", "20270407000001",
-			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`, oldSwap, oldSwap},
+			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`, oldSwap, oldSwap, false},
 		{"fleet", "device-management", "20270411000001",
 			`INSERT INTO fleet_operation_lines(id,tenant_id,operation_id,ordinal,posting)
    SELECT i,'old',1,i,'PLANNED' FROM generate_series(1,4) i`,
-			`UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`, `UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`},
+			`UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`, `UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`, false},
 		{"promotion", "automation", "20270405000121",
 			`INSERT INTO intents(id,tenant_id,token,name,owner,lifecycle) SELECT i,'old','i'||i,'draft','author','DRAFT' FROM generate_series(1,4) i`,
-			`UPDATE intents SET draft_digest='edit' WHERE id=?`, `UPDATE intents SET draft_digest=clock_timestamp()::text WHERE id=?`},
+			`UPDATE intents SET draft_digest='edit' WHERE id=?`, `UPDATE intents SET draft_digest=clock_timestamp()::text WHERE id=?`, false},
 		// v1.18 has no boot writer. Its direct-column sweep still DELETEs here.
 		{"publisher", "command-delivery", "20270414000001", "",
-			`DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`, `DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`},
+			`DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`, `DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`, false},
+		// The v1.18 sweep can see requests as soon as the preceding ID commits.
+		// A lost marker also exposes the child and both owners' recovery tables.
+		{"requests", "user-management", "20270405000102", "",
+			`DELETE FROM iam_control_activation_requests WHERE tenant_id='gone'||?::int`, requestWrite, false},
+		{"receipts-replay", "user-management", "20270405000102", "",
+			`DELETE FROM iam_control_activation_receipts WHERE tenant_id='gone'||?::int`, requestWrite, true},
+		{"device-replay", "device-management", "20270410000031", "", purgeHolds, holdWrite, true},
+		{"command-replay", "command-delivery", "20270410000032", "", purgeHolds, holdWrite, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, m := upgradeStep(t, tc.area, tc.id)
+			if tc.replay {
+				// Commit the DDL without gormigrate recording the ID.
+				require.NoError(t, m.Migrate(db))
+			}
 			if tc.seed != "" {
 				require.NoError(t, db.Exec(tc.seed).Error)
 			}
@@ -565,7 +596,7 @@ func TestUpgradePriorUnitEveryCommit(t *testing.T) {
 	require.NoError(t, held.Exec("SELECT pg_advisory_xact_lock(725411)").Error)
 	done := make(chan error, 1)
 	go func() { done <- interruptCommit(t, db, m, 2) }()
-	waitForBackfill(t, held)
+	waitForBackfill(t, held, 5*time.Second)
 	require.NoError(t, held.Exec(`UPDATE device_credentials SET enabled=false WHERE id=511;
  UPDATE ref_credentials SET enabled=false WHERE id=511;`+originalPriorUpdates).Error)
 	require.NoError(t, held.Commit().Error)
@@ -615,7 +646,7 @@ func TestUpgradePriorUnitBackfill(t *testing.T) {
 			ctx := rdb.WithMigrationLockBudget(t.Context(), 500*time.Millisecond)
 			done := make(chan error, 1)
 			go func() { done <- m.Migrate(db.WithContext(ctx)) }()
-			pid := waitForBackfill(t, held)
+			pid := waitForBackfill(t, held, 5*time.Second)
 			wantAttempts, wantFlags := 2, 2
 			switch schedule {
 			case "disable":
@@ -728,12 +759,12 @@ func TestUpgradeCredentialReaders(t *testing.T) {
 	}
 }
 
-func waitForBackfill(t *testing.T, held *gorm.DB) int {
+func waitForBackfill(t *testing.T, held *gorm.DB, timeout time.Duration) int {
 	t.Helper()
 	var pid int
 	require.Eventually(t, func() bool {
 		return held.Raw(`SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=725411
  AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Row().Scan(&pid) == nil
-	}, 5*time.Second, 10*time.Millisecond)
+	}, timeout, 10*time.Millisecond)
 	return pid
 }
