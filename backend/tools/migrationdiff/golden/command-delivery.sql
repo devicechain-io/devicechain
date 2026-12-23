@@ -81,6 +81,8 @@ ALTER TABLE ONLY "command-delivery".command_shadow_publishers
  ADD CONSTRAINT command_shadow_publishers_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_publishers
  ADD CONSTRAINT shadow_publisher_boot FOREIGN KEY (boot_id) REFERENCES "command-delivery".command_shadow_boots(boot_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "command-delivery".command_units
+ ADD CONSTRAINT command_units_pkey PRIMARY KEY (tenant_id, command_id);
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
@@ -979,6 +981,15 @@ CREATE TABLE "command-delivery".command_shadow_publishers (
  process_started_at timestamp with time zone NOT NULL,
  tenant_id character varying(128),
  CONSTRAINT shadow_publisher_instance CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "command-delivery".command_units (
+ tenant_id character varying(128) NOT NULL,
+ command_id bigint NOT NULL,
+ unit_generation bigint,
+ closure_reason character varying(32),
+ closing_operation character varying(36),
+ scope_anchors text[],
+ CONSTRAINT command_units_unit_generation_check CHECK ((unit_generation >= 0))
 );
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,

@@ -6,17 +6,194 @@
 package model
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 
+	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+func TestDirectUnitMigrationPostgres(t *testing.T) {
+	instance := fmt.Sprintf("dcunitwarm%d", time.Now().UnixNano())
+	migration := NewCommandUnitSchema()
+	n := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID })
+	require.Positive(t, n)
+	api := reopenPostgresApi(t, instance, n)
+	ctx := core.WithTenant(t.Context(), "old")
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	pid := func() int {
+		var id int
+		require.NoError(t, api.RDB.DB(ctx).Raw("SELECT pg_backend_pid()").Scan(&id).Error)
+		return id
+	}
+	warm := pid()
+	req := &CommandCreateRequest{Token: "prior", DeviceToken: "dev", Name: "reset"}
+	original, err := api.CreateCommand(ctx, req)
+	require.NoError(t, err)
+	// Warm the token probe, candidate scan and post-claim reload on this backend.
+	pull := func() uint {
+		rows, err := api.PullCommands(ctx, "dev", 1)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, 1, rows[0].Attempt)
+		return rows[0].Command.ID
+	}
+	require.Equal(t, original.ID, pull())
+	next, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "next", DeviceToken: "dev", Name: "reset"})
+	require.NoError(t, err)
+	var warmed int
+	require.NoError(t, api.RDB.DB(ctx).Raw(`SELECT count(*) FROM pg_prepared_statements
+ WHERE statement LIKE 'SELECT * FROM "command-delivery"."commands" WHERE%'`).Scan(&warmed).Error)
+	require.GreaterOrEqual(t, warmed, 3, "token probe, pull scan and reload must be cached")
+	sys := reopenPostgresApi(t, instance, n).RDB.DB(core.WithSystemContext(ctx))
+	reader := sys.Begin()
+	defer reader.Rollback()
+	writer := sys.Begin()
+	defer writer.Rollback()
+	require.NoError(t, reader.Exec(`SELECT * FROM "command-delivery".commands`).Error)
+	result := writer.Exec(`UPDATE "command-delivery".commands SET name=name WHERE id=?`, original.ID)
+	require.NoError(t, result.Error)
+	require.EqualValues(t, 1, result.RowsAffected)
+	// Keep both transactions open across first install and replay.
+	for range 2 {
+		require.NoError(t, migration.Migrate(sys))
+	}
+	replay, err := api.CreateCommand(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, original.ID, replay.ID)
+	require.Equal(t, next.ID, pull())
+	_, err = api.CreateCommand(ctx, &CommandCreateRequest{Token: "after", DeviceToken: "dev", Name: "reset"})
+	require.NoError(t, err)
+	require.Equal(t, warm, pid())
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&CommandUnit{}).Count(&count).Error)
+	require.Zero(t, count)
+	// IF NOT EXISTS alone would silently adopt a different schema.
+	require.NoError(t, sys.Exec(`ALTER TABLE "command-delivery".command_units DROP COLUMN closing_operation`).Error)
+	require.ErrorContains(t, migration.Migrate(sys), "unexpected command recovery catalog for command_units")
+}
+
+// Capture before GORM interpolates timestamps and other bound values.
+type unitSQL struct {
+	logger.Interface
+	queries []string
+}
+
+func (l *unitSQL) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	fc()
+}
+
+func (l *unitSQL) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+	l.queries = append(l.queries, sql)
+	return sql, nil
+}
+
+func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "off"), 5*time.Second)
+	defer cancel()
+	api.EnqueueValidator = &stubValidator{incarnation: 4}
+	lock := api.RDB.DB(core.WithSystemContext(ctx)).Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "command-delivery".unit_admission_gates, "command-delivery".command_units IN ACCESS EXCLUSIVE MODE`).Error)
+	record := &unitSQL{Interface: api.RDB.Database.Logger}
+	api.RDB.Database.Logger = record
+	req := &CommandCreateRequest{Token: "new", DeviceToken: "dev", Name: "reset"}
+	c, err := api.CreateCommand(ctx, req)
+	require.NoError(t, err)
+	replay, err := api.CreateCommand(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, c.ID, replay.ID)
+	// Captured from origin/main 0ca270971 with the same request and validator.
+	want, err := os.ReadFile("testdata/direct-enqueue.sql")
+	require.NoError(t, err)
+	// The file starts with the license header, written as SQL comments.
+	text := strings.ReplaceAll(string(want), "\r\n", "\n")
+	for strings.HasPrefix(text, "--") {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	require.Equal(t, text, strings.Join(record.queries, "\n")+"\n")
+}
+
+func TestDirectUnitStaleScopedPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dcunitscope")
+	tenant := fmt.Sprintf("direct%d", time.Now().UnixNano())
+	ctx := core.WithTenant(t.Context(), tenant)
+	anchors := []string{"customer:mine"}
+	member := auth.WithClaims(ctx, &auth.Claims{Tenant: tenant, ScopeAnchors: anchors})
+	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(*gorm.DB, unitswap.Binding) error { return nil }}
+	v := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant, DeviceID: 4, Anchors: anchors}}
+	// Close after the verifier captured the original unit but before admission.
+	v.beforeReturn = func() {
+		_, err := owner.Close(ctx, b)
+		require.NoError(t, err)
+	}
+	api.Replacement = v
+	req := &CommandCreateRequest{Token: "direct", DeviceToken: "dev", Name: "reset"}
+	_, err := api.CreateCommand(member, req)
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	_, err = owner.Release(ctx, b, 7)
+	require.NoError(t, err)
+	v.beforeReturn = nil
+	api.Replacement = v
+	_, err = api.CreateCommand(member, req)
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	v.Generation = 7
+	api.Replacement = v
+	_, err = api.CreateCommand(member, req)
+	require.NoError(t, err)
+	row := commandRow(t, api, ctx, req.Token)
+	require.EqualValues(t, anchors, row.ScopeAnchors)
+	var binding CommandUnit
+	require.NoError(t, api.RDB.DB(member).Where("command_id = ?", row.ID).Take(&binding).Error)
+	require.True(t, binding.UnitGeneration.Valid)
+	require.EqualValues(t, 7, binding.UnitGeneration.Int64)
+	other := core.WithTenant(t.Context(), "other")
+	var count int64
+	require.NoError(t, api.RDB.DB(other).Model(&CommandUnit{}).Where("command_id = ?", row.ID).Count(&count).Error)
+	require.Zero(t, count)
+	// A real purge of a second tenant must leave this binding alone.
+	system := core.WithSystemContext(ctx)
+	sys := api.RDB.DB(system)
+	peer := fmt.Sprintf("peer%d", row.ID)
+	v.Tenant = peer
+	v.Generation = 0
+	api.Replacement = v
+	_, err = api.CreateCommand(core.WithTenant(t.Context(), peer), req)
+	require.NoError(t, err)
+	require.NoError(t, sys.Model(&CommandUnit{}).Where("tenant_id = ?", peer).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	plan, err := tenantpurge.Classify(system, sys)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = tenantpurge.PlantFence(system, sys, plan, peer, now, now, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(system, sys, plan, peer, now, nil)
+	require.NoError(t, err)
+	require.NoError(t, sys.Model(&CommandUnit{}).Where("tenant_id = ?", peer).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, api.RDB.DB(ctx).Model(&CommandUnit{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Delete(row).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&CommandUnit{}).Count(&count).Error)
+	require.Zero(t, count)
+}
 
 func TestUnitAdmissionPostgres(t *testing.T) {
 	mgr := newPostgresApi(t).RDB

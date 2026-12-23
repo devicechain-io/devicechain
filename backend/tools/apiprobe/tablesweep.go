@@ -427,6 +427,7 @@ var tableSweepExemptions = map[string]string{
 		"replacement can close and drain the outgoing unit's work (the device-replacement row is Withheld). The upgrade drill still " +
 		"writes one against the baseline and reads it back. Remove this entry with the Withheld.",
 	"device-management.unit_replacements":    "Only a qualified replacement can prepare a unit transition. The baseline journal is historical and cannot establish owner acknowledgements. The purge drill covers the outbox.",
+	"command-delivery.command_units":         "Unit binding is disabled for ordinary command writers. The purge drill exercises both tenants.",
 	"command-delivery.unit_admission_gates":  "The command owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
 	"update-management.unit_admission_gates": "The update owner creates this gate during physical unit admission or closure. Neither path is enabled for the baseline seed. The purge drill exercises both tenants.",
 
