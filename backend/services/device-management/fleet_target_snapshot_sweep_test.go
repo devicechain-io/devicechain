@@ -30,7 +30,7 @@ func TestFleetTargetSnapshotSweepServiceLifecycle(t *testing.T) {
 	// here so a SQLite run can also detect losing the one-replica-at-a-time wiring.
 	pass, err := os.ReadFile("model/api_fleet_target_snapshots.go")
 	require.NoError(t, err)
-	require.Contains(t, string(pass), "api.RDB.SingletonPass(ctx, fleetTargetSnapshotSweepLockName, pass)")
+	require.Contains(t, string(pass), "api.runSingletonPass(ctx, fleetTargetSnapshotSweepLockName, pass)")
 }
 
 func TestFleetTargetSnapshotSweepRunsAtStartupAndOnItsInterval(t *testing.T) {

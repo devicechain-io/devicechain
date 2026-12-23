@@ -144,7 +144,7 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 	return holdRetry(retryAttributeTx(ctx, path, func() error {
 		state := &attributeTxState{path: path}
 		attemptCtx := context.WithValue(ctx, attributeTxContextKey{}, state)
-		db := api.RDB.DB(attemptCtx)
+		db := api.passDB(attemptCtx)
 		// A delete waiting behind prepare must see the newly committed outbox row.
 		readsReplacement := path == "delete" && api.Replacement != nil
 		err := db.Transaction(func(tx *gorm.DB) error {

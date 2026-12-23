@@ -194,13 +194,13 @@ const attributeOrphanSweepLockKey int64 = 0x6463_6f72_7068_616e // "dcorphan"
 // heads, with a loose index scan over each table's tenant_id index, so a pass costs one index
 // probe per tenant rather than a scan of the attribute tables.
 func (api *Api) SweepAllDeviceAttributeOrphans(ctx context.Context) error {
-	db := api.RDB.DB(core.WithSystemContext(ctx))
-	if db.Dialector.Name() != "postgres" {
+	if api.RDB.Database.Dialector.Name() != "postgres" {
 		return api.sweepAllDeviceAttributeOrphans(ctx)
 	}
-	// A peer sweeping this pass is still a clean return.
-	_, err := api.RDB.TryAdvisoryLock(ctx, attributeOrphanSweepLockKey, func() error {
-		return api.sweepAllDeviceAttributeOrphans(ctx)
+	// Old pods use the literal key, not a hash of a lock name. Contention
+	// remains a successful no-op for this task.
+	_, err := api.RDB.TryAdvisoryLockSession(ctx, attributeOrphanSweepLockKey, func(db *gorm.DB) error {
+		return api.sweepAllDeviceAttributeOrphans(context.WithValue(ctx, passSessionKey{api}, db))
 	})
 	return err
 }
@@ -226,7 +226,7 @@ func (api *Api) sweepAllDeviceAttributeOrphans(ctx context.Context) error {
 // no row content. On PostgreSQL each table is walked one tenant at a time along an index that
 // leads with tenant_id (a loose index scan); elsewhere it is a plain DISTINCT.
 func (api *Api) attributeOrphanTenants(ctx context.Context) ([]string, error) {
-	db := api.RDB.DB(core.WithSystemContext(ctx))
+	db := api.passDB(core.WithSystemContext(ctx))
 	var tenants []string
 	for _, model := range []any{&EntityAttribute{}, &AttributeGeneration{}} {
 		var found []string
@@ -262,7 +262,7 @@ func (api *Api) SweepDeviceAttributeOrphans(ctx context.Context) error {
 	for _, table := range []string{"entity_attributes", "entity_attribute_generations"} {
 		for {
 			var removed int64
-			db := api.RDB.DB(ctx)
+			db := api.passDB(ctx)
 			err := db.Transaction(func(tx *gorm.DB) error {
 				if err := markAttributeOrphanSweep(tx); err != nil {
 					return err

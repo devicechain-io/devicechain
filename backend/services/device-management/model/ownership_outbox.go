@@ -184,7 +184,7 @@ func (api *Api) DrainOwnershipFacts(ctx context.Context, pageSize int) (Ownershi
 	}
 	tenants := make([]string, 0)
 	// Cross-tenant by necessity: which tenants have queued facts. No row is read here.
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingOwnershipFact{}).
+	if err := api.passDB(core.WithSystemContext(ctx)).Model(&PendingOwnershipFact{}).
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return res, fmt.Errorf("listing tenants with queued ownership facts: %w", err)
 	}
@@ -236,7 +236,7 @@ func (e *ownershipPublishError) Unwrap() error { return e.err }
 // meanwhile stays, and is announced again with the newer state. A device that no longer
 // exists is deleted with no fact — the entity-deleted fact is its last word.
 func (api *Api) drainTenantOwnership(ctx context.Context, pageSize int) (published, removed int, err error) {
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	rows := make([]PendingOwnershipFact, 0, pageSize)
 	if err := db.Order("requested_at").Order("device_id").Limit(pageSize).Find(&rows).Error; err != nil {
 		return 0, 0, fmt.Errorf("reading queued ownership facts: %w", err)
@@ -354,7 +354,7 @@ const ownershipDrainLockName = "device-management-ownership-drain"
 // is applied once — but would publish every queued fact twice.
 func (api *Api) DrainOwnershipFactsLocked(ctx context.Context) error {
 	var res OwnershipDrainResult
-	err := api.RDB.SingletonPass(ctx, ownershipDrainLockName, func() error {
+	err := api.runSingletonPass(ctx, ownershipDrainLockName, func(ctx context.Context) error {
 		var err error
 		res, err = api.DrainOwnershipFacts(ctx, OwnershipDrainPageSize)
 		return err

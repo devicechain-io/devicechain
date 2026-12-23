@@ -244,7 +244,7 @@ func (api *Api) RepairFleetErasure(ctx context.Context) error {
 	if !ok || core.IsSystemContext(ctx) {
 		return errors.New("bulk-change erasure repair requires a tenant context")
 	}
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	after := api.fleetErasureCursor.get(tenant)
 	// The window's last device: the device of the window-th line after the cursor. None means
 	// fewer lines than a window remain, and this pass reads to the end and wraps.

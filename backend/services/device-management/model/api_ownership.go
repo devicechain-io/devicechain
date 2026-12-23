@@ -91,7 +91,7 @@ func (api *Api) ownershipFacts(ctx context.Context, ids []uint, now time.Time) (
 		Token string
 	}
 	devices := make([]deviceRow, 0, len(ids))
-	if err := api.RDB.DB(ctx).Model(&Device{}).Select("id", "token").
+	if err := api.passDB(ctx).Model(&Device{}).Select("id", "token").
 		Where("id IN ?", ids).Order("id").Scan(&devices).Error; err != nil {
 		return nil, err
 	}
@@ -99,10 +99,10 @@ func (api *Api) ownershipFacts(ctx context.Context, ids []uint, now time.Time) (
 		return nil, nil
 	}
 	edges := make([]EntityRelationship, 0)
-	if err := api.RDB.DB(ctx).Model(&EntityRelationship{}).
+	if err := api.passDB(ctx).Model(&EntityRelationship{}).
 		Where("source_type = ? AND source_id IN ?", string(entity.TypeDevice), ids).
 		Where("relationship_type_id IN (?)",
-			api.RDB.DB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", true)).
+			api.passDB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", true)).
 		Find(&edges).Error; err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func (api *Api) ownershipFacts(ctx context.Context, ids []uint, now time.Time) (
 	for _, e := range edges {
 		bySource[e.SourceId] = append(bySource[e.SourceId], e)
 	}
-	groups, err := accessGroupAnchors(api.RDB.DB(ctx), ids)
+	groups, err := accessGroupAnchors(api.passDB(ctx), ids)
 	if err != nil {
 		return nil, err
 	}

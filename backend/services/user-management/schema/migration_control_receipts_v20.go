@@ -6,7 +6,6 @@ package schema
 import (
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -75,40 +74,11 @@ const receiptDecisionV20 = `CREATE UNIQUE INDEX ux_control_epoch_decision
 	WHERE owner = 'user-management' AND kind IN ('RELEASE','ABORT')`
 
 func NewControlReceiptsV20() *gormigrate.Migration {
-	parent := controlReceiptParentV20Snapshot{}.TableName()
-	install := func(tx *gorm.DB) error {
-		return installJournalTable(tx, controlReceiptV20Snapshot{}, receiptTableV20, receiptDecisionV20)
-	}
-	m := journalMigrationV20("20270405000102", func(tx *gorm.DB) error {
+	return journalMigrationV20("20270405000102", func(tx *gorm.DB) error {
+		parent := controlReceiptParentV20Snapshot{}.TableName()
 		if err := tx.Exec("LOCK TABLE " + parent + " IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 			return err
 		}
-		return install(tx)
+		return installJournalTable(tx, controlReceiptV20Snapshot{}, receiptTableV20, receiptDecisionV20)
 	})
-	fenced := m.Migrate
-	m.Migrate = func(db *gorm.DB) error {
-		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() != "postgres" {
-			return fenced(db)
-		}
-		// The preceding ID committed requests. On replay the old purge can
-		// also reach receipts, in child-before-parent order. The catalog
-		// check still takes ACCESS EXCLUSIVE on the child inside this attempt.
-		const prefix = `"user-management".`
-		child := prefix + controlReceiptV20Snapshot{}.TableName()
-		var exists bool
-		if err := db.Raw("SELECT pg_catalog.to_regclass(?) IS NOT NULL", child).Row().Scan(&exists); err != nil {
-			return err
-		}
-		tables := []string{prefix + parent}
-		if exists {
-			tables = []string{child, prefix + parent}
-		}
-		return rdb.AlterBusyTables(db.Statement.Context, db, rdb.ShareRowExclusive, tables, func(tx *gorm.DB) error {
-			if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp; SET LOCAL statement_timeout = '10s'`).Error; err != nil {
-				return err
-			}
-			return install(tx)
-		})
-	}
-	return m
 }

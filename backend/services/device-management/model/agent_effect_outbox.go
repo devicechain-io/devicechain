@@ -78,7 +78,7 @@ func (api *Api) DrainAgentEffects(ctx context.Context, pageSize int) (AgentEffec
 		return res, fmt.Errorf("agent effects page size must be between 1 and %d", AgentEffectsDrainPageSize)
 	}
 	var tenants []string
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&AgentEffectOutbox{}).Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
+	if err := api.passDB(core.WithSystemContext(ctx)).Model(&AgentEffectOutbox{}).Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return res, err
 	}
 	res.Tenants = len(tenants)
@@ -98,11 +98,49 @@ func (api *Api) DrainAgentEffects(ctx context.Context, pageSize int) (AgentEffec
 func (api *Api) drainTenantAgentEffects(ctx context.Context, pageSize int) (published, removed int, err error) {
 	var publishErr error
 	var exhausted []AgentEffectOutbox
+	db := api.passDB(ctx)
+	page := func(q *gorm.DB) *gorm.DB {
+		return q.Where("attempts < ?", MaxAgentEffectAttempts).Order("created_at").Order("id").Limit(pageSize)
+	}
+	// Naming is best effort. Read ahead on this session before taking row
+	// locks so a failed lookup cannot abort the claim transaction. The
+	// locked page alone decides what to send, even if the two pages differ.
+	var candidates []AgentEffectOutbox
+	if err := page(db).Select("payload").Find(&candidates).Error; err != nil {
+		return 0, 0, err
+	}
+	var ids []uint
+	for _, row := range candidates {
+		var event AlarmStateChangeEvent
+		if json.Unmarshal(row.Payload, &event) == nil && alarmNeedsDevice(&event) {
+			ids = append(ids, event.OriginatorId)
+		}
+	}
+	devices := make(map[uint]*Device)
+	if len(ids) > 0 {
+		// The server ends a slow lookup with a statement timeout, which rolls back only
+		// this read. A client-side deadline would instead close the pinned connection and
+		// fail every claim after it, for this tenant and the ones behind it.
+		var found []*Device
+		err := rdb.ReadSnapshotDB(ctx, db, rdb.SnapshotOptions{
+			Timeout:          alarmDeviceLookupTimeout + agentEffectNamingMargin,
+			StatementTimeout: alarmDeviceLookupTimeout,
+		}, func(tx *gorm.DB) (err error) {
+			found, err = rdb.FindByIds[Device](tx.Preload("DeviceType"), ids)
+			return err
+		})
+		if err != nil {
+			log.Warn().Err(err).Msg("Could not name devices on queued agent effects; sending them unnamed")
+		}
+		for _, device := range found {
+			devices[device.ID] = device
+		}
+	}
 	// Claims and deletes share a transaction. Execution only inserts new random IDs, so
 	// the relay never waits on an execution while holding an alarm or proposal lock.
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var rows []AgentEffectOutbox
-		q := tx.Where("attempts < ?", MaxAgentEffectAttempts).Order("created_at").Order("id").Limit(pageSize)
+		q := page(tx)
 		if tx.Dialector.Name() == "postgres" {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		}
@@ -119,7 +157,9 @@ func (api *Api) drainTenantAgentEffects(ctx context.Context, pageSize int) (publ
 				pubErr = fmt.Errorf("unknown agent effect kind %q", row.Kind)
 			}
 			if pubErr == nil {
-				api.describeAlarmDevice(ctx, &event)
+				if device := devices[event.OriginatorId]; device != nil && alarmNeedsDevice(&event) {
+					describeAlarmDevice(&event, device)
+				}
 				pubErr = api.AlarmPublisher.PublishAlarmEventDedup(ctx, &event, row.Id)
 			}
 			if pubErr != nil {
@@ -162,10 +202,14 @@ func (api *Api) drainTenantAgentEffects(ctx context.Context, pageSize int) (publ
 	return
 }
 
+// agentEffectNamingMargin keeps the outer deadline of the naming read clear of its
+// statement timeout, so the server's timeout fires first.
+const agentEffectNamingMargin = 2 * time.Second
+
 const agentEffectsDrainLockName = "device-management-agent-effects-drain"
 
 func (api *Api) DrainAgentEffectsLocked(ctx context.Context) error {
-	return api.RDB.SingletonPass(ctx, agentEffectsDrainLockName, func() error {
+	return api.runSingletonPass(ctx, agentEffectsDrainLockName, func(ctx context.Context) error {
 		_, err := api.DrainAgentEffects(ctx, AgentEffectsDrainPageSize)
 		return err
 	})

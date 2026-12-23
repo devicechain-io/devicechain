@@ -126,7 +126,7 @@ func (api *Api) DrainEntityDeletions(ctx context.Context, pageSize int) (EntityD
 		return res, errors.New("entity deletion drain must not inherit system authority")
 	}
 	tenants := make([]string, 0)
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingEntityDeletion{}).Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
+	if err := api.passDB(core.WithSystemContext(ctx)).Model(&PendingEntityDeletion{}).Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return res, fmt.Errorf("listing tenants with queued deletions: %w", err)
 	}
 	res.Tenants = len(tenants)
@@ -157,7 +157,7 @@ func (e *entityDeletionPublishError) Error() string {
 func (e *entityDeletionPublishError) Unwrap() error { return e.err }
 
 func (api *Api) drainTenantEntityDeletions(ctx context.Context, pageSize int) (int, error) {
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	rows := make([]PendingEntityDeletion, 0, pageSize)
 	if err := db.Order("id ASC").Limit(pageSize).Find(&rows).Error; err != nil {
 		return 0, fmt.Errorf("reading queued deletions: %w", err)
@@ -212,7 +212,7 @@ const entityDeletionDrainLockName = "device-management-entity-deletion-drain"
 // Other replicas skip rather than publish the same queued facts concurrently.
 func (api *Api) DrainEntityDeletionsLocked(ctx context.Context) error {
 	var res EntityDeletionDrainResult
-	err := api.RDB.SingletonPass(ctx, entityDeletionDrainLockName, func() error {
+	err := api.runSingletonPass(ctx, entityDeletionDrainLockName, func(ctx context.Context) error {
 		var err error
 		res, err = api.DrainEntityDeletions(ctx, EntityDeletionDrainPageSize)
 		return err

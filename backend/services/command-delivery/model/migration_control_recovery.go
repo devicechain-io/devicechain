@@ -5,9 +5,7 @@ package model
 
 import (
 	"fmt"
-	"strings"
 
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -67,50 +65,15 @@ func (recoveryHoldSnapshot) ddl() string {
 }
 
 func NewControlRecoverySchema() *gormigrate.Migration {
-	// Match the v1.18 purge's catalog order.
-	tables := []string{
-		writerSchema + "control_activation_aborts",
-		writerSchema + "control_activation_undo",
-		writerSchema + "control_delivery_holds",
-	}
-	install := func(tx *gorm.DB) error {
+	return commandMigrationV20("20270410000032", func(tx *gorm.DB) error {
 		for _, ddl := range []string{recoveryUndoSnapshot{}.ddl(), recoveryAbortSnapshot{}.ddl(), recoveryHoldSnapshot{}.ddl(),
-			"LOCK TABLE " + strings.Join(tables, ", ") + " IN SHARE ROW EXCLUSIVE MODE"} {
+			`LOCK TABLE "command-delivery".control_activation_undo, "command-delivery".control_activation_aborts, "command-delivery".control_delivery_holds IN SHARE ROW EXCLUSIVE MODE`} {
 			if err := tx.Exec(ddl).Error; err != nil {
 				return err
 			}
 		}
 		return CheckControlRecovery(tx)
-	}
-	m := commandMigrationV20("20270410000032", install)
-	fenced := m.Migrate
-	m.Migrate = func(db *gorm.DB) error {
-		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() != "postgres" {
-			return fenced(db)
-		}
-		// The advisory lock serializes creators. Only relations already
-		// visible before this transaction can be busy with a purge.
-		var existing []string
-		for _, table := range tables {
-			var exists bool
-			if err := db.Raw("SELECT pg_catalog.to_regclass(?) IS NOT NULL", table).Row().Scan(&exists); err != nil {
-				return err
-			}
-			if exists {
-				existing = append(existing, table)
-			}
-		}
-		if len(existing) == 0 {
-			return fenced(db)
-		}
-		return rdb.AlterBusyTables(db.Statement.Context, db, rdb.ShareRowExclusive, existing, func(tx *gorm.DB) error {
-			if err := tx.Exec(`SET LOCAL statement_timeout = '10s'`).Error; err != nil {
-				return err
-			}
-			return install(tx)
-		})
-	}
-	return m
+	})
 }
 
 // CheckControlRecovery pins keys, checks, indexes and column shapes on replay

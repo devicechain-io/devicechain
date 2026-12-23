@@ -633,7 +633,7 @@ func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	var active control.Activation
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))

@@ -229,7 +229,7 @@ func (api *Api) runHold(ctx context.Context, group bool, id string, mutate func(
 func (api *Api) runHoldRound(ctx context.Context, group bool, id string, mutate func(*gorm.DB, time.Time, *holdRound) error) (*holdRound, error) {
 	r := &holdRound{api: api, group: group, id: id, mutate: mutate}
 	if attributeClaimsEnabled {
-		if _, nested := api.RDB.DB(ctx).Statement.ConnPool.(gorm.TxCommitter); nested {
+		if _, nested := api.passDB(ctx).Statement.ConnPool.(gorm.TxCommitter); nested {
 			return nil, errControlDeferred
 		}
 	}
@@ -584,7 +584,7 @@ func (api *Api) deliverHold(ctx context.Context, row holdIntent) error {
 	if err != nil || d.Body.Intent != seal.Body || string(d.Body.Kind) != row.Phase || api.holds.gate == nil || api.holds.authority == nil {
 		return errControlDeferred
 	}
-	now, err := controlClaimNow(api.RDB.DB(ctx))
+	now, err := controlClaimNow(api.passDB(ctx))
 	if err != nil {
 		return err
 	}
@@ -606,13 +606,13 @@ func (api *Api) deliverHold(ctx context.Context, row holdIntent) error {
 	if err := api.holds.gate.Reopen(ctx, d); err != nil {
 		return fmt.Errorf("hold %s decision pending delivery: %w", row.RequestID, err)
 	}
-	return api.RDB.DB(ctx).Model(&holdIntent{}).Where("request_id = ? AND decision = ?", row.RequestID, row.Decision).Update("reopened", true).Error
+	return api.passDB(ctx).Model(&holdIntent{}).Where("request_id = ? AND decision = ?", row.RequestID, row.Decision).Update("reopened", true).Error
 }
 
 // A Seal error carries no authority. An optional count is display-only.
 // Expiration cancels the request, never an outstanding CD attempt.
 func (r *holdRound) wait(ctx context.Context, cause error) error {
-	db := r.api.RDB.DB(controlFactContext(ctx))
+	db := r.api.passDB(controlFactContext(ctx))
 	now, err := controlClaimNow(db)
 	if err == nil && (!now.Before(r.seal.ValidUntil) || !now.Before(r.seal.Certificate.ValidUntil)) {
 		if _, err := r.cancel(ctx); err != nil {

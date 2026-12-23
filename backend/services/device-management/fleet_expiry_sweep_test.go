@@ -54,7 +54,7 @@ func TestFleetExpirySweepServiceLifecycle(t *testing.T) {
 	// integration suite. Pin its use here so a SQLite run can also detect losing the HA wiring.
 	sweep, err = os.ReadFile("model/api_fleet_expiry_sweep.go")
 	require.NoError(t, err)
-	require.Contains(t, string(sweep), "api.RDB.SingletonPass(ctx, fleetExpirySweepLockName, pass)")
+	require.Contains(t, string(sweep), "api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)")
 }
 
 func TestFleetExpirySweepIntervalAndShutdown(t *testing.T) {

@@ -164,10 +164,6 @@ func TestAForwardedCapturedPublishIsGoneFromTheStreamAndTheDisk(t *testing.T) {
 
 	publishAsDevice(t, mqttPort, "canary-device", topic, canaryEvent(device, canary))
 
-	// The MQTT PUBACK can arrive before the capture stream stores its copy.
-	eventually(t, 10*time.Second, "the capture stream to hold one publish", func() bool {
-		return captureHeld(t, nc) == 1
-	})
 	// CONTROL: the stored bytes contain the canary while the message is unread.
 	require.EqualValues(t, 1, captureHeld(t, nc))
 	eventually(t, 10*time.Second, "the broker to write the canary to its store files", func() bool {
@@ -311,9 +307,6 @@ func TestACapturedBodyCredentialIsRefusedAndLeavesNothingOnTheBroker(t *testing.
 	reader := captureReader(t, nc, "refusal-consumer")
 	publishAsDevice(t, mqttPort, "refusal-device", topic, credentialCanaryEvent(device, canary))
 
-	eventually(t, 10*time.Second, "the capture stream to hold one publish", func() bool {
-		return captureHeld(t, nc) == 1
-	})
 	require.EqualValues(t, 1, captureHeld(t, nc))
 	eventually(t, 10*time.Second, "the broker to write the secret to its store files", func() bool {
 		return len(storeHolds(t, storeDir, canary)) > 0
