@@ -7,6 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-event-management/model"
 	emtest "github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/entityevent"
@@ -14,9 +19,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-	"strings"
-	"testing"
-	"time"
 )
 
 // stubAck records how many times a message was acked so a test can assert its
@@ -49,15 +51,25 @@ func TestReconciler_DeletesAndAcks(t *testing.T) {
 	assert.Equal(t, 1, ack.acked)
 }
 
-// An unparseable payload is dropped (acked) without a cleanup attempt.
-func TestReconciler_PoisonDropped(t *testing.T) {
+// An unparseable payload reaches the broker recorder without a cleanup attempt.
+func TestReconciler_PoisonLeftUnacked(t *testing.T) {
 	api := new(emtest.MockApi)
 	r := &EntityAnchorReconciler{Api: api}
 	ack := &stubAck{}
 
 	r.handle(context.Background(), messaging.NewConsumedMessage(reconcilerSubject, []byte("not-proto"), 1, nil, ack))
 
-	assert.Equal(t, 1, ack.acked)
+	assert.Zero(t, ack.acked)
+	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestReconciler_MissingCutoffLeftUnacked(t *testing.T) {
+	api := new(emtest.MockApi)
+	r := &EntityAnchorReconciler{Api: api}
+	ack := &stubAck{}
+	r.handle(context.Background(), deletedMsg(t, reconcilerSubject,
+		&entityevent.EntityDeletedEvent{EntityType: entity.TypeDevice, EntityToken: "dev-4"}, messaging.MaxDeliver, ack))
+	assert.Zero(t, ack.acked)
 	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", mock.Anything, mock.Anything, mock.Anything)
 }
 
@@ -92,20 +104,6 @@ func TestReconciler_TransientErrorLeftUnacked(t *testing.T) {
 	assert.Equal(t, 0, ack.acked, "a transient failure below the cap must be left unacked, not acked")
 }
 
-// At the delivery ceiling a persistently failing message is dropped (acked) rather
-// than left unacked forever.
-func TestReconciler_PoisonCeilingDrops(t *testing.T) {
-	api := new(emtest.MockApi)
-	api.Mock.On("DeleteAnchorsForEntity", "customer", "cust-3", mock.Anything).Return(0, errors.New("db down"))
-	r := &EntityAnchorReconciler{Api: api}
-	ack := &stubAck{}
-
-	r.handle(context.Background(), deletedMsg(t, reconcilerSubject,
-		&entityevent.EntityDeletedEvent{EntityType: entity.TypeCustomer, EntityId: 3, EntityToken: "cust-3", DeletedTime: time.Now().UTC()}, messaging.MaxDeliver, ack))
-
-	assert.Equal(t, 1, ack.acked)
-}
-
 func TestDeliveryCapDispositionEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -113,7 +111,8 @@ func TestDeliveryCapDispositionEffects(t *testing.T) {
 		delivered, acks int
 		exhausted       bool
 	}{
-		{"exhausted", errors.New("db down"), messaging.MaxDeliver, 1, true},
+		{"exhausted", errors.New("db down"), messaging.MaxDeliver, 0, true},
+		{"cleanup after commit", model.ErrEntityDeletionCleanupAfterCommit, 1, 1, false},
 		{"erased final", fmt.Errorf("write: %w", rdb.ErrTenantPurged), messaging.MaxDeliver, 1, false},
 		{"erased early", rdb.ErrTenantPurged, 1, 1, false},
 		{"hold released", fmt.Errorf("write: %w", messaging.ErrHoldReleased), messaging.MaxDeliver, 0, false},
@@ -127,7 +126,7 @@ func TestDeliveryCapDispositionEffects(t *testing.T) {
 			ack := &stubAck{}
 			r.handle(context.Background(), deletedMsg(t, reconcilerSubject, &entityevent.EntityDeletedEvent{EntityType: entity.TypeCustomer, EntityToken: "acme", DeletedTime: time.Now()}, tc.delivered, ack))
 			assert.Equal(t, tc.acks, ack.acked)
-			if got := strings.Contains(logs.String(), "Giving up on entity-deleted event after max delivery attempts"); got != tc.exhausted {
+			if got := strings.Contains(logs.String(), "leaving delivery for the broker recorder"); got != tc.exhausted {
 				t.Errorf("exhausted log = %v; logs: %s", got, logs.String())
 			}
 			if tc.err == rdb.ErrTenantPurged || strings.HasPrefix(tc.name, "erased") {

@@ -83,7 +83,8 @@ type EventManagementApi interface {
 	// entity (ADR-044): device deletes match device_token, other entities match
 	// (anchor_type, anchor_token). `before` bounds the delete by platform receipt
 	// time (guards token reuse with buffered telemetry); zero is unbounded (the sweep). Idempotent +
-	// tenant-scoped. Returns rows removed.
+	// tenant-scoped. Returns rows removed. ErrEntityDeletionCleanupAfterCommit
+	// means the watermark committed and the resweep will retry cleanup.
 	DeleteAnchorsForEntity(ctx context.Context, entityType string, entityToken string, before time.Time) (int64, error)
 
 	// DistinctAnchorTenants returns every tenant with event_anchors (cross-tenant;
@@ -702,5 +703,8 @@ func (api *Api) DeleteAnchorsForEntity(ctx context.Context, entityType string, e
 		}
 	}
 	result := anchorCleanupQuery(api.RDB.DB(ctx), entityType, entityToken, before).Delete(&EventAnchor{})
+	if result.Error != nil && !before.IsZero() {
+		return result.RowsAffected, fmt.Errorf("%w: %w", ErrEntityDeletionCleanupAfterCommit, result.Error)
+	}
 	return result.RowsAffected, result.Error
 }
