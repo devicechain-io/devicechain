@@ -29,14 +29,15 @@ import (
 // caller's, so the subject is the tenant's and the fact is never attributed to, or bounded
 // by, the member whose write queued it.
 type DeviceOwnershipWriter struct {
-	writer   messaging.MessageWriter
-	failures prometheus.Counter
+	writer    messaging.MessageWriter
+	failures  prometheus.Counter
+	connected func() bool
 }
 
 // NewDeviceOwnershipWriter builds an ownership-fact publisher over writer, counting every
 // fact it fails to publish on failures (nil disables the count).
-func NewDeviceOwnershipWriter(writer messaging.MessageWriter, failures prometheus.Counter) *DeviceOwnershipWriter {
-	return &DeviceOwnershipWriter{writer: writer, failures: failures}
+func NewDeviceOwnershipWriter(writer messaging.MessageWriter, failures prometheus.Counter, connected func() bool) *DeviceOwnershipWriter {
+	return &DeviceOwnershipWriter{writer: writer, failures: failures, connected: connected}
 }
 
 // PublishDeviceOwnershipChanged marshals and publishes one ownership fact, and reports
@@ -52,7 +53,7 @@ func (w *DeviceOwnershipWriter) PublishDeviceOwnershipChanged(ctx context.Contex
 		log.Warn().Err(err).Str("device", event.DeviceToken).
 			Msg("Unable to publish device ownership-changed event; it stays queued and is published on a later pass")
 		countFactFailure(w.failures)
-		return err
+		return classifyOutboxPublishError(err, w.connected)
 	}
 	return nil
 }

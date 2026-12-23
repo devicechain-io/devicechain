@@ -92,9 +92,7 @@ func TestTheQueueStatementTakesEachDeviceOnceInAscendingId(t *testing.T) {
 	require.Len(t, queuedOwnership(t, api), 3)
 }
 
-// A refused publish ends the pass at once — the broker is shared, so no other tenant's fact
-// is tried against it — and every row stays.
-func TestARefusedPublishEndsThePassBeforeTheNextTenant(t *testing.T) {
+func TestOwnershipDrainIsolatesPublishRejection(t *testing.T) {
 	api, ctx, pub := ownershipFixture(t)
 	pub.api = nil
 	globex := attributeTestTenant("globex")
@@ -107,12 +105,22 @@ func TestARefusedPublishEndsThePassBeforeTheNextTenant(t *testing.T) {
 	assignDozer(t, api, ctx, "acme-mining")
 	require.Len(t, queuedOwnership(t, api), 2)
 
-	pub.fail = errors.New("broker unavailable")
+	pub.fail = ErrOutboxBrokerUnavailable
 	res, err := api.DrainOwnershipFacts(context.Background(), OwnershipDrainPageSize)
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrOutboxBrokerUnavailable)
 	require.Equal(t, 1, pub.attempts, "the pass went on to another tenant after the broker refused a fact")
 	require.Equal(t, 2, res.Tenants)
 	require.Len(t, queuedOwnership(t, api), 2, "a refused fact was dropped")
+
+	pub.fail = errors.New("rejected ownership payload")
+	pub.failDevice = "dozer-01"
+	res, err = api.DrainOwnershipFacts(context.Background(), OwnershipDrainPageSize)
+	require.Equal(t, []string{"globex"}, pub.tenant, "a rejected Acme fact blocked Globex")
+	require.ErrorIs(t, err, core.ErrPassPartial)
+	require.Equal(t, OwnershipDrainResult{Tenants: 2, Failed: 1, Published: 1, Removed: 1}, res)
+	rows := queuedOwnership(t, api)
+	require.Len(t, rows, 1)
+	require.Equal(t, "acme", rows[0].TenantId)
 }
 
 // A publish moves an access scope's pointer, and a rollback moves it back: a device in only

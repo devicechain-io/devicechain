@@ -921,6 +921,10 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// the alarm-event relay retries until the broker acknowledges them. Agent effects
 	// and deletion cascades retain their independent outboxes. Poison is retained in
 	// quarantine for operator repair, without depending on a dead-letter broker write.
+	brokerConnected := func() bool {
+		conn := nmgr.Conn()
+		return conn != nil && conn.IsConnected()
+	}
 	aevents, err := nmgr.NewWriter(streams.AlarmEvents)
 	if err != nil {
 		return err
@@ -929,10 +933,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// Ordinary transitions always enqueue first; this writer serves the durable relays.
 	// Through the setter: on a broker restart this runs again while relay passes may be running.
 	Api.SetAlarmPublisher(processor.NewAlarmEventWriter(AlarmEventsWriter, deadLetters,
-		AlarmEventMetrics).WithConnected(func() bool {
-		conn := nmgr.Conn()
-		return conn != nil && conn.IsConnected()
-	}))
+		AlarmEventMetrics).WithConnected(brokerConnected))
 	Api.SetAlarmEventDeadLetter(newAlarmEventDeadLetter(deadLetters))
 
 	// Add the entity-deleted writer and inject a publisher over it into the shared
@@ -942,7 +943,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	if err != nil {
 		return err
 	}
-	Api.EntityDeletedPublisher = processor.NewEntityDeletedWriter(devents)
+	Api.EntityDeletedPublisher = processor.NewEntityDeletedWriter(devents, brokerConnected)
 
 	// Add the detection-rules-published writer and inject a publisher into the shared
 	// Api (ADR-051 slice 4b-3): PublishDeviceProfile emits the enabled detection rules
@@ -977,7 +978,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	Api.DeviceOwnershipPublisher = processor.NewDeviceOwnershipWriter(ownershippub,
-		FactPublishFails.WithLabelValues(factDeviceOwnership))
+		FactPublishFails.WithLabelValues(factDeviceOwnership), brokerConnected)
 
 	// Add the device-attribute writer and inject a publisher into the shared Api (ADR-051
 	// slice 4c-3): a numeric, platform-set device attribute upsert/delete emits a fact so

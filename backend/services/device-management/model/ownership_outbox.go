@@ -148,6 +148,9 @@ func sourceDevicesOnTx(tx *gorm.DB, cond string, args ...any) ([]uint, error) {
 // lose every queued fact, and one that reported success would hide that none is sent.
 var ErrNoOwnershipPublisher = errors.New("no device ownership publisher is wired; queued ownership facts cannot be published")
 
+// ErrOutboxBrokerUnavailable marks a failure of the shared broker connection.
+var ErrOutboxBrokerUnavailable = errors.New("outbox broker unavailable")
+
 // OwnershipDrainResult is what one drain pass did.
 type OwnershipDrainResult struct {
 	// Tenants is how many tenants had queued facts; Failed how many of them the pass could
@@ -166,11 +169,8 @@ type OwnershipDrainResult struct {
 // predicate is on each of them; a system context is used only to learn which tenants to
 // visit, which no tenant context can answer.
 //
-// Tenants are visited one at a time and a failed one does not stop the others — except for
-// a failed PUBLISH, which ends the pass: the broker is shared, and a broker that has just
-// refused one fact would make every remaining tenant wait out the same timeout. Each tenant
-// gets at most a page, so one tenant's large backlog — a big access group toggled — is
-// announced over several passes without holding up a small change in another tenant.
+// Each tenant gets at most a page. A tenant-local failure leaves its facts queued and
+// allows the next tenant to run. A shared broker outage ends the pass after the first failure.
 func (api *Api) DrainOwnershipFacts(ctx context.Context, pageSize int) (OwnershipDrainResult, error) {
 	var res OwnershipDrainResult
 	if api.DeviceOwnershipPublisher == nil {
@@ -189,32 +189,21 @@ func (api *Api) DrainOwnershipFacts(ctx context.Context, pageSize int) (Ownershi
 		return res, fmt.Errorf("listing tenants with queued ownership facts: %w", err)
 	}
 	res.Tenants = len(tenants)
-	var lastErr error
-	for _, tenant := range tenants {
-		published, removed, err := api.drainTenantOwnership(core.WithTenant(ctx, tenant), pageSize)
+	sweep, err := core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		published, removed, err := api.drainTenantOwnership(ctx, pageSize)
 		res.Published += published
 		res.Removed += removed
-		if err == nil {
-			continue
+		if errors.Is(err, ErrOutboxBrokerUnavailable) {
+			return errors.Join(err, core.ErrStopSweep)
 		}
-		res.Failed++
-		lastErr = err
-		var pubErr *ownershipPublishError
-		if errors.As(err, &pubErr) {
-			return res, err
+		if err != nil {
+			log.Warn().Err(err).Str("tenant", tenant).Msg("Unable to drain a tenant's queued device ownership facts; they stay queued for the next pass")
 		}
-		log.Warn().Err(err).Str("tenant", tenant).Msg("Unable to drain a tenant's queued device ownership facts; they stay queued for the next pass")
-	}
-	return res, core.PassResult(res.Tenants, res.Failed, lastErr)
+		return err
+	})
+	res.Failed = sweep.Failed
+	return res, err
 }
-
-// ownershipPublishError marks a drain failure as the broker's, which ends the pass.
-type ownershipPublishError struct{ err error }
-
-func (e *ownershipPublishError) Error() string {
-	return "publishing a device ownership fact: " + e.err.Error()
-}
-func (e *ownershipPublishError) Unwrap() error { return e.err }
 
 // drainTenantOwnership announces one page of one tenant's queued facts, oldest first.
 //
@@ -270,7 +259,7 @@ func (api *Api) drainTenantOwnership(ctx context.Context, pageSize int) (publish
 		f, exists := byId[r.DeviceId]
 		if exists {
 			if err := api.DeviceOwnershipPublisher.PublishDeviceOwnershipChanged(ctx, f); err != nil {
-				pubErr = &ownershipPublishError{err: err}
+				pubErr = fmt.Errorf("publishing a device ownership fact: %w", err)
 				break
 			}
 			published++
@@ -281,7 +270,7 @@ func (api *Api) drainTenantOwnership(ctx context.Context, pageSize int) (publish
 	if err != nil {
 		// Published but not deleted: the next pass announces the same state again, which
 		// device-state applies as a no-op. Nothing is lost.
-		return published, removed, fmt.Errorf("removing %d published ownership fact(s): %w", len(done), err)
+		return published, removed, errors.Join(pubErr, fmt.Errorf("removing %d published ownership fact(s): %w", len(done), err))
 	}
 	return published, removed, pubErr
 }
