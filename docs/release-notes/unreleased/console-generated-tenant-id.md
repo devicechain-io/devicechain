@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **New tenants get a generated ID.** The console's create-tenant form now asks for a name and a tier. The tenant ID is a generated UUID, shown read-only with a copy button, and the form keeps it until the tenant exists, so a reload or a lost answer resends the same request and never makes a second tenant. The form warns when a tenant with the same name already exists. Existing tenants keep their IDs.
+- **New tenants get a generated ID.** The console generates a UUID and shows it with a copy button. Each tab keeps its own ID and restores all first-submitted settings on reload. After a lost response, retrying with that ID confirms creation if an active tenant matches all the first-submitted settings. If you have since edited the form, the console links to that tenant so you can make your changes there. The same-name warning skips tenants being deleted. Existing tenants keep their IDs.
 
 ## es
 
-- **Los inquilinos nuevos reciben un ID generado.** El formulario de la consola para crear un inquilino ahora pide un nombre y un nivel. El ID del inquilino es un UUID generado, de solo lectura y con un botón de copiar, y el formulario lo conserva hasta que el inquilino existe, así que una recarga o una respuesta perdida reenvía la misma solicitud y nunca crea un segundo inquilino. El formulario avisa cuando ya existe un inquilino con el mismo nombre. Los inquilinos existentes conservan sus ID.
+- **Los inquilinos nuevos reciben un ID generado.** La consola genera un UUID y lo muestra con un botón para copiarlo. Cada pestaña conserva su propio ID y, al recargarse, restaura todos los ajustes del primer envío. Si se pierde la respuesta, reintentar con ese ID confirma la creación si hay un inquilino activo cuyos ajustes coinciden con los del primer envío. Si después editaste el formulario, la consola ofrece un enlace al inquilino para que hagas allí los cambios. El aviso de nombres duplicados omite a los inquilinos en proceso de eliminación. Los inquilinos existentes conservan sus ID.
 
 ## zh-CN
 
-- **新租户使用生成的 ID。** 控制台的创建租户表单现在只需填写名称和层级。租户 ID 是生成的 UUID，以只读方式显示并带有复制按钮；租户创建之前表单会保留它，因此重新加载或答复丢失后重试会发送同一个请求，不会创建第二个租户。已有同名租户时表单会给出提示。现有租户保留其 ID。
+- **新租户使用生成的 ID。** 控制台生成 UUID 并提供复制按钮。每个标签页保留自己的 ID，重新加载时会恢复首次提交的所有设置。如果未收到响应，使用同一 ID 重试时，控制台会在该 ID 对应的租户仍处于正常状态且所有设置均与首次提交一致的情况下确认创建成功。如果你后来修改了表单，控制台会提供该租户的链接，供你在那里进行更改。正在删除的租户不会触发同名提示。现有租户保留其 ID。

@@ -33,13 +33,15 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择 **New tenant**（新建租户）。表单需要填写：
 
-- **Tenant ID**（租户 ID）：租户在整个平台中的 ID。由 DeviceChain 生成（UUID），以只读方式显示并带有复制按钮；无需手动输入，之后不可更改。租户创建之前，表单会保留该 ID，因此重新加载页面或在答复丢失后重试，发送的是同一个请求，不会创建第二个租户。如果该 ID 已被另一个租户使用，表单会提示并且不创建任何内容；如果它曾属于已删除的租户，请开始新的尝试以获得新的 ID。
-- **Name**（名称）：人们看到的名称，必填。如果已有同名租户，表单会给出提示，但仍可创建。
+- **Tenant ID**（租户 ID）是租户在整个平台中的固定标识。DeviceChain 会生成 UUID，并提供复制按钮。重新加载当前标签页会恢复该 ID 和首次提交的所有设置。
+- **Name**（名称）是用户看到的名称，必填。已有同名租户时表单会给出提示，但仍可创建。正在删除的同名租户不会触发提示。
 - **Tier**（层级）：租户所遵循的套餐（参见[层级](#tiers)）。每个租户都有一个层级。
 - **Config (JSON)**（配置，JSON）：可选的自由格式 JSON 对象。
 - 租户自己的限额，见下文[租户的设置](#a-tenants-settings)。留空则继承。
 
 然后选择 **Create tenant**（创建租户）。
+
+如果未收到响应，请在同一标签页中重试，以继续使用同一个 ID。如果该 ID 对应的租户仍处于正常状态，且所有提交的设置都与首次请求一致，控制台会确认创建成功。如果你后来修改了表单，控制台会显示该租户的名称和页面链接，供你在那里进行更改。如果该 ID 属于其他租户或已删除的租户，可选择 **开始新的尝试**来生成新 ID。
 
 <GuideShot id="admin-tenant-new" alt="New tenant 表单。Tenant ID 字段显示生成的 UUID 和复制按钮。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
 
