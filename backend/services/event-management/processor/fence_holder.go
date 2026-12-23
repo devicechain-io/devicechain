@@ -37,7 +37,9 @@ type fenceHolder struct {
 	inflight []pendingEvent
 	counted  int
 	started  sync.Once
-	wake     chan struct{}
+	// goroutines lets a test wait for the holder's goroutines to end after Halt closes.
+	goroutines sync.WaitGroup
+	wake       chan struct{}
 }
 
 func newFenceHolder(w *EventPersistenceWorker) *fenceHolder {
@@ -74,7 +76,11 @@ func (h *fenceHolder) take(ep *EventPersistenceWorker, p pendingEvent) bool {
 	defer h.mu.Unlock()
 	h.held = append(h.held, p)
 	h.syncGauge()
-	h.started.Do(func() { go h.run(); go h.beatLoop() })
+	h.started.Do(func() {
+		h.goroutines.Add(2)
+		go func() { defer h.goroutines.Done(); h.run() }()
+		go func() { defer h.goroutines.Done(); h.beatLoop() }()
+	})
 	select {
 	case h.wake <- struct{}{}:
 	default:

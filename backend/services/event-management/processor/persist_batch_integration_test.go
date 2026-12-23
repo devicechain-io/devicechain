@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
@@ -72,7 +73,10 @@ func (r *pgBatchRig) run(msgs []messaging.Message) {
 	}
 	close(ch)
 	r.ep.Unpersisted = ch
-	r.ep.Process(context.Background())
+	// The registry says a refused tenant is gone: a fence refusal is only settled as erased once
+	// it does, and held otherwise.
+	gone := tenantLifecycleLookup(func(context.Context, string) error { return governance.ErrNoTenantIncarnation })
+	r.ep.Process(context.WithValue(context.Background(), persistenceTenantLookupKey{}, gone))
 }
 
 func (r *pgBatchRig) count(t *testing.T, tenant, device string) int64 {

@@ -70,7 +70,12 @@ func newBatchRig(t *testing.T, maxBatch int) *batchRig {
 	// The fence holder's goroutines stop with the test.
 	halt := make(chan struct{})
 	ep.Halt = halt
-	t.Cleanup(func() { close(halt) })
+	t.Cleanup(func() {
+		close(halt)
+		if ep.fence != nil {
+			ep.fence.goroutines.Wait() // the holder reads global tuning that other tests reset
+		}
+	})
 	// Every test through the rig collects under a Collector, as the processor's writers do.
 	ep.collector = &messaging.Collector{}
 	ep.metrics = NewPersistMetrics(ms)
@@ -1144,8 +1149,8 @@ func TestAHeldEventWhoseRetryFindsTheStoreOutIsNoLongerAFenceConflict(t *testing
 	plantFence(t, r.db, fenceCostTenant)
 	r.run(r.messages(t, 1, fenceCostTenant, true))
 	waitUntil(t, "the event to be held for the fence", func() bool { return r.gauge(t, metricFenceHeld) == 1 })
-	r.api.storeDown.Store(true)
 	r.api.storeErr = &pgconn.PgError{Code: "53100", Message: "No space left on device"}
+	r.api.storeDown.Store(true)
 	liftFence(t, r.db, fenceCostTenant)
 	waitUntil(t, "the store hold to take it", func() bool { return r.gauge(t, metricHeld) == 1 })
 	require.Zero(t, r.gauge(t, metricFenceHeld))
