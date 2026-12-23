@@ -41,8 +41,9 @@ import (
 type countingStore struct {
 	blob.Store
 	opens   atomic.Int64
+	closes  atomic.Int64
 	maxRead atomic.Int64
-	// gate, when set, makes the returned reader block until it is closed (a slow client).
+	// gate, when set, holds OpenRange before it returns the opened reader.
 	gate    chan struct{}
 	started chan struct{}
 	// readDelay, when set, makes every Read of the returned reader take at least that long: a
@@ -63,6 +64,12 @@ func (r *countingReader) Read(p []byte) (int, error) {
 		time.Sleep(d) // never returns early, so d has provably elapsed afterwards
 	}
 	return r.ReadCloser.Read(p)
+}
+
+func (r *countingReader) Close() error {
+	err := r.ReadCloser.Close()
+	r.s.closes.Add(1)
+	return err
 }
 
 func (s *countingStore) OpenRange(ctx context.Context, ref blob.Ref, off, n int64) (io.ReadCloser, blob.Info, error) {
@@ -462,6 +469,58 @@ func TestACapabilityExpires(t *testing.T) {
 	resp, body = get(t, e.rebase(t, forged))
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 	require.NotContains(t, string(body), "expired")
+}
+
+func TestDownloadRechecksGrantAfterBlobOpen(t *testing.T) {
+	ctx := ctxOf("acme")
+	for _, name := range []string{"expired", "cancelled"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 1)
+			e.artifact(t, "acme", "fw-1", content(1000))
+			v, minted := e.grant(t, "acme", "dev-1", "fw-1")
+			e.clock = e.clock.Add(e.api.CapabilityTTL - time.Second)
+			e.store.gate = make(chan struct{})
+			e.store.started = make(chan struct{})
+			release := sync.OnceFunc(func() { close(e.store.gate) })
+			req := httptest.NewRequest(http.MethodGet, e.rebase(t, minted), nil)
+			req.Header.Set("Range", "bytes=0-9")
+			w := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				e.srv.Config.Handler.ServeHTTP(w, req)
+			}()
+			t.Cleanup(func() {
+				release()
+				<-done
+			})
+			select {
+			case <-e.store.started:
+			case <-done:
+				t.Fatalf("request ended before opening the blob: HTTP %d", w.Code)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the download never reached the store")
+			}
+
+			want := "download refused"
+			if name == "expired" {
+				e.clock = e.clock.Add(time.Second)
+				want = "download capability expired; request a new one"
+			} else {
+				_, err := e.api.CancelUpdate(ctx, v.Assignment.Token)
+				require.NoError(t, err)
+			}
+			release()
+			<-done
+
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Equal(t, want+"\n", w.Body.String())
+			require.Empty(t, w.Header().Get("Content-Range"))
+			require.Empty(t, w.Header().Get("ETag"))
+			require.Zero(t, e.store.maxRead.Load(), "the blob must not be read")
+			require.EqualValues(t, 1, e.store.closes.Load(), "the opened blob must be closed")
+		})
+	}
 }
 
 func mustAssignmentToken(t *testing.T, e *env, device string) string {
