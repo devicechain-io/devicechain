@@ -82,6 +82,8 @@ var permanentRejectionCodes = map[string]bool{
 	// function of the detection and action, so a retry re-sends the same colliding token and can
 	// only collide again.
 	"TOKEN_IN_USE": true,
+	// A delayed action carries no physical unit binding.
+	"DEVICE_REPLACED": true,
 	// The request exceeds a size cap command-delivery enforces on the request as written (a rule
 	// may carry a larger payload than a command may). The same rule re-sends the same oversized
 	// request on every redelivery, so retrying only spends the budget and then poison-drops it as
