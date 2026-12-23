@@ -160,29 +160,6 @@ func retainedError(store, tenant string, res tenantpurge.Result) error {
 		"with the same token", kept, store, tenant, describeRetained(res))
 }
 
-// LiftFence stamps this database's standing fence rows for a tenant as completed, in
-// every functional-area schema, so a successor at the released token can write.
-//
-// It re-classifies rather than remembering the plan from Erase, for the reason Erase
-// gives: a plan is a snapshot of the catalog, and this call can be a pass — or a
-// deploy — later than the sweep that planted the fence. A schema added since would
-// otherwise keep a fence nothing lifts.
-func (r *Relational) LiftFence(ctx context.Context, tenant string, at time.Time) error {
-	db := r.handle(ctx)
-	plan, err := tenantpurge.Classify(ctx, db)
-	if err != nil {
-		return fmt.Errorf("classifying %s to lift its fence: %w", r.name, err)
-	}
-	var pre tenantpurge.Precondition
-	if r.pre != nil {
-		pre = r.pre(tenant)
-	}
-	if err := tenantpurge.LiftFence(ctx, db, plan, tenant, at, pre); err != nil {
-		return fmt.Errorf("lifting the fence in %s: %w", r.name, err)
-	}
-	return nil
-}
-
 // handle returns a gorm handle in the system context.
 //
 // The system context is what the fail-closed tenant callback requires for a query that
