@@ -2059,6 +2059,53 @@ it there. Read the two together before reading either as an upgrade defect."
   if [[ "$v20_mode" == continuity ]]; then v20_finish; fi
 }
 
+read_lease_holder() {
+  local ns="$1" lease="$2" observation
+  shift 2
+  # The prefix distinguishes an empty holder from a missing lease with --ignore-not-found.
+  observation="$(k -n "$ns" get "$lease" -o 'jsonpath={"holder="}{.spec.holderIdentity}' "$@")" || return 1
+  [[ -n "$observation" ]] || return 2
+  printf '%s\n' "${observation#holder=}"
+}
+
+wait_for_operator_leader() {
+  local ns="$1" lease="$2" previous="${3:-}" deadline=$((SECONDS + 60))
+  local holder pod phase remaining last="no lease observation"
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if holder="$(read_lease_holder "$ns" "$lease" --ignore-not-found --request-timeout="${remaining}s")"; then
+      if [[ -z "$holder" ]]; then
+        last="$lease has no holder"
+      elif [[ "$holder" == "$previous" ]]; then
+        last="$lease still names the previous holder $holder"
+      else
+        # controller-runtime uses <pod hostname>_<uuid> as its lease identity.
+        pod="${holder%%_*}"
+        last="could not check holder pod $pod before the deadline"
+        (( (remaining = deadline - SECONDS) > 0 )) || break
+        if ! phase="$(k -n "$ns" get pod "$pod" --ignore-not-found --request-timeout="${remaining}s" -o 'jsonpath={.status.phase}')"; then
+          ((SECONDS >= deadline)) || return 1
+          break
+        fi
+        if [[ "$phase" == Running ]]; then
+          printf '%s\n' "$holder"
+          return 0
+        fi
+        last="holder pod $pod phase: ${phase:-missing}"
+      fi
+    elif [[ "$?" == 2 ]]; then
+      last="$lease not found"
+    else
+      ((SECONDS >= deadline)) || return 1
+      last="could not read $lease before the deadline (kubectl error above)"
+      break
+    fi
+    sleep 1
+  done
+  printf 'Timed out after 60s waiting for %s in %s: %s\nOperator pods:\n' "$lease" "$ns" "$last" >&2
+  k -n "$ns" get pods -l control-plane=controller-manager -o wide --request-timeout=5s >&2 || true
+  return 1
+}
+
 install_with_instance_storage_overlap() (
   local crd=instances.core.devicechain.io beta=instances.v1beta1.core.devicechain.io v1=instances.v1.core.devicechain.io
   local storage ns pod deploy=deployment/dc-k8s-controller-manager lease=lease/27be0819.devicechain.io
@@ -2084,9 +2131,10 @@ install_with_instance_storage_overlap() (
   ns="$(operator_namespace)"
   pod="$(instance_storage_etcd_pod)" ||
     fail "the storage flip drill needs a single kind API server and etcd member"
-  leader="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the baseline operator leader"
+  # The baseline install waits for rollout, whose /readyz ping can pass before election.
+  leader="$(wait_for_operator_leader "$ns" "$lease")" || fail "could not establish the baseline operator leader"
   original="$(k get "$beta" "$instance" -o jsonpath='{.spec.imageVersion}')" || fail "could not read the beta Instance"
-  [[ -n "$leader" && -n "$original" ]] || fail "the baseline operator and seeded Instance must be ready for the flip"
+  [[ -n "$original" ]] || fail "the seeded Instance must be ready for the flip"
   record_instance_storage_snapshot "$pod" "$ns" "$work" || fail "could not verify the rig's snapshot"
   k get crd "$crd" -o jsonpath='{.metadata.uid}' >"$pending" || fail "could not record the pending storage flip"
 
@@ -2120,7 +2168,8 @@ install_with_instance_storage_overlap() (
   [[ "$raw" == core.devicechain.io/v1 ]] || fail "a beta write did not persist as v1 (stored as $raw)"
   k wait "$beta/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$probe" ||
     fail "the old leader did not write status through beta after the storage flip"
-  [[ "$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" == "$leader" ]] || fail "the old event was observed after the leader changed"
+  holder="$(read_lease_holder "$ns" "$lease")" || fail "could not check the operator leader after the old event"
+  [[ "$holder" == "$leader" ]] || fail "the old event was observed after the leader changed"
   overlap_uid="$(k get "$beta" "$instance" -o jsonpath='{.metadata.uid}')" || fail "could not read the beta Instance UID"
   [[ -n "$overlap_uid" && "$(k get "$v1" "$instance" -o jsonpath='{.metadata.uid}')" == "$overlap_uid" ]] ||
     fail "the two endpoints did not return the same Instance during the flip"
@@ -2129,13 +2178,7 @@ install_with_instance_storage_overlap() (
   paused=0
   wait "$install_pid" || fail "dcctl install failed after resuming the operator rollout"
   install_pid=
-  holder=
-  for attempt in {1..60}; do
-    holder="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the operator leader"
-    [[ -n "$holder" && "$holder" != "$leader" ]] && break
-    sleep 1
-  done
-  [[ -n "$holder" && "$holder" != "$leader" ]] || fail "the new operator never acquired leadership"
+  wait_for_operator_leader "$ns" "$lease" "$leader" >/dev/null || fail "could not establish the new operator leader"
   k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '{spec:{imageVersion:$version}}')" >/dev/null ||
     fail "could not restore the seeded Instance's requested version through beta"
   probe=""
@@ -10165,8 +10208,58 @@ DCCTL
   note "self-tests ignore a drill's exported settings and never run its dcctl"
 )
 
+selftest_operator_leader() (
+  local kube_context=kind-fixture lease=lease/27be0819.devicechain.io scenario=delayed poll=0 got
+  kubectl() {
+    case "$5 $6" in
+      "get $lease")
+        [[ " $* " == *' --ignore-not-found '* ]] || return 1
+        case "$scenario:$poll" in
+          missing:*|delayed:0) return 0 ;; # kubectl emits nothing on an ignored NotFound
+          delayed:1) printf 'holder=' ;;
+          delayed:2|delayed:3) printf 'holder=stalled-pod_stalled-uuid' ;;
+          handoff:0) printf 'holder=old-pod_old-uuid' ;;
+          forbidden:*) printf 'Error from server (Forbidden): leases are forbidden\n' >&2; return 1 ;;
+          *) printf 'holder=new-pod_new-uuid' ;;
+        esac
+        ;;
+      'get pod')
+        case "$scenario:$poll" in
+          delayed:2) [[ "$7" == stalled-pod ]] ;;
+          delayed:3) [[ "$7" == stalled-pod ]] && printf Pending ;;
+          handoff:0) [[ "$7" == old-pod ]] && printf Running ;;
+          connection:*) printf 'Unable to connect to the server: connection refused\n' >&2; return 1 ;;
+          *) [[ "$7" == new-pod ]] && printf Running ;;
+        esac
+        ;;
+      'get pods') printf 'operator-fixture  0/1  CrashLoopBackOff\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  sleep() {
+    [[ "$1" == 1 ]] || fail "expected one-second leader polls"
+    poll=$((poll + 1))
+    case "$scenario" in missing|forbidden|connection) SECONDS=$((SECONDS + 60)) ;; esac
+  }
+  got="$(wait_for_operator_leader fixture "$lease")" && [[ "$got" == new-pod_new-uuid ]] ||
+    fail "delayed lease did not yield the running holder"
+  scenario=handoff
+  got="$(wait_for_operator_leader fixture "$lease" old-pod_old-uuid)" && [[ "$got" == new-pod_new-uuid ]] ||
+    fail "leader handoff did not yield the new running holder"
+  scenario=missing
+  if got="$(wait_for_operator_leader fixture "$lease" 2>&1)"; then fail "accepted a missing lease"; fi
+  [[ "$got" == *'after 60s'* && "$got" == *"$lease not found"* && "$got" == *'operator-fixture  0/1  CrashLoopBackOff'* ]] ||
+    fail "missing lease control lacked the timeout, last error or pod state: $got"
+  for scenario in forbidden connection; do
+    if got="$(wait_for_operator_leader fixture "$lease" 2>&1)"; then fail "accepted a $scenario error"; fi
+    [[ "$got" == *"$scenario"* && "$got" != *'after 60s'* ]] || fail "lost the $scenario error: $got"
+  done
+  note "operator leader wait passed delayed election, handoff, and missing lease and kubectl error controls"
+)
+
 selftest() {
   local bulkroll=0 # Each recorded scenario chooses its own opt-ins.
+  selftest_operator_leader
   selftest_environment
   selftest_images
   selftest_prebuild
@@ -11154,7 +11247,7 @@ if [[ "${1:-}" == selftest && "${2:-}" == images ]]; then
 fi
 
 if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
-  "${2:-}" != v20 && "${2:-}" != v20-shell ) ]]; then
+  "${2:-}" != v20 && "${2:-}" != v20-shell && "${2:-}" != operator-leader ) ]]; then
   select_drill_clis
 fi
 case "${1:-all}" in
@@ -11240,6 +11333,7 @@ selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
   case "${2:-}" in
   "") selftest ;;
+  operator-leader) selftest_operator_leader ;;
   clis) selftest_drill_clis ;;
   prebuild) selftest_prebuild ;;
   claims) selftest_claims ;;
