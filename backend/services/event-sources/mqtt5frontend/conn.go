@@ -83,6 +83,9 @@ func (c *conn) blockReader() func() {
 }
 
 func (c *conn) handle() {
+	if c.s.downlinkModes != nil && c.s.cfg.Instance != "" {
+		defer c.finishDrainWork()
+	}
 	defer c.close()
 	defer func() {
 		if recover() != nil {
@@ -173,9 +176,9 @@ func (c *conn) connect() (time.Duration, bool) {
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "")
 	}
-	s.mu.Lock()
-	c.candidateID = in.ClientID
-	s.mu.Unlock()
+	if code := c.beginConnect(in.ClientID); code != packets.ConnackSuccess {
+		return refuse(code, "")
+	}
 	ctx, cancel := context.WithDeadline(c.ctx, deadline)
 	defer cancel()
 	grant, err := c.authorize(ctx, in.Username, in.Password, in.ClientID)
