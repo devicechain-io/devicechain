@@ -44,6 +44,16 @@ func denyBroker(t *testing.T, withDeny bool) (*natsserver.Server, int) {
 		}
 		perms = fmt.Sprintf(", permissions: { publish: { deny: [%s] } }", strings.Join(quoted, ", "))
 	}
+	return mqttPermissionBroker(t, fmt.Sprintf(`accounts {
+  APP: { jetstream: enabled, users: [
+    {user: dc_service, password: svc%s},
+    {user: dev, password: dev}
+  ] }
+}`, perms))
+}
+
+func mqttPermissionBroker(t *testing.T, config string) (*natsserver.Server, int) {
+	t.Helper()
 	dir := dctest.JetStreamStoreDir(t)
 	conf := filepath.Join(dir, "nats.conf")
 	require.NoError(t, os.WriteFile(conf, []byte(fmt.Sprintf(`
@@ -51,13 +61,8 @@ listen: "127.0.0.1:-1"
 server_name: "deny-test"
 jetstream { store_dir: %q }
 mqtt { listen: "127.0.0.1:-1" }
-accounts {
-  APP: { jetstream: enabled, users: [
-    {user: dc_service, password: svc%s},
-    {user: dev, password: dev}
-  ] }
-}
-`, dir, perms)), 0o600))
+%s
+`, dir, config)), 0o600))
 	opts, err := natsserver.ProcessConfigFile(conf)
 	require.NoError(t, err)
 	opts.NoLog, opts.NoSigs = true, true
