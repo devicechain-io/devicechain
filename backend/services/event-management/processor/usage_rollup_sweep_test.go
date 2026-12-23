@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -32,7 +33,7 @@ func (f *fakeRoller) RollupUsagePass(_ context.Context, _ *gorm.DB, _ time.Time,
 	return 1, nil
 }
 
-func (f *fakeRoller) PruneUsageWorkingTables(_ context.Context, cutoff time.Time) error {
+func (f *fakeRoller) PruneUsageWorkingTables(_ context.Context, _ *gorm.DB, cutoff time.Time) error {
 	f.cutoffs = append(f.cutoffs, cutoff)
 	return nil
 }
@@ -43,7 +44,8 @@ func (l *fakeLock) TryAdvisoryLockSession(_ context.Context, _ int64, fn func(db
 	if l.held {
 		return false, nil
 	}
-	return true, fn(nil)
+	// Only the dialect is needed for WallNow to use the fixture clock.
+	return true, fn(&gorm.DB{Config: &gorm.Config{Dialector: sqlite.Open(":memory:")}})
 }
 
 func sweepAt(r usageRoller, l usageLocker, now time.Time) *UsageRollupSweep {

@@ -328,9 +328,8 @@ var rawSQLAllowList = []siteEntry{
 	{
 		Path: "backend/services/event-management/model/usage.go", Func: "Api.PruneUsageWorkingTables", Count: 2,
 		Why: "deletes the usage rollup's WORKING rows (tenant_usage_hourly, tenant_usage_devices) of every " +
-			"tenant for days older than a cutoff, on purpose and under a system context: retention by time, " +
-			"not a read or write of any one tenant's data. The predicate is the hour/day alone and is bound; " +
-			"the per-tenant record (tenant_usage_daily) is never touched",
+			"tenant under a system context. A day must be behind the retention cutoff and the saved cursor " +
+			"and have all hours final in the instance-wide ledger. The deletes leave the daily record intact",
 	},
 
 	// --- candidates ---

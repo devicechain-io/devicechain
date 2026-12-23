@@ -114,7 +114,9 @@ func TestIntegrationUsageRollupIsExactAndIsolatedPerTenant(t *testing.T) {
 	assert.True(t, span[0].Day.Before(span[2].Day))
 
 	// Pruning the working tables of a day long final leaves its record exactly as it was.
-	require.NoError(t, api.PruneUsageWorkingTables(ctx, day.AddDate(0, 0, 3)))
+	require.NoError(t, db.Exec(`INSERT INTO "event-management".tenant_usage_state (name, next_hour, updated_at)
+		VALUES ('hourly', ?, ?)`, day.AddDate(0, 0, 1), now).Error)
+	require.NoError(t, api.PruneUsageWorkingTables(ctx, db, day.AddDate(0, 0, 3)))
 	var working int64
 	require.NoError(t, db.Raw(`SELECT (SELECT count(*) FROM "event-management".tenant_usage_hourly WHERE hour < ?) +
 		(SELECT count(*) FROM "event-management".tenant_usage_devices WHERE day <= ?::date)`,

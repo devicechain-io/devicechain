@@ -24,7 +24,7 @@ func TestANewRelationshipRedeliveryIsStoredOnceOnPostgres(t *testing.T) {
 	if os.Getenv("DC_IT_PGPORT") == "" && os.Getenv("DC_IT_PGHOST") == "" {
 		t.Skip("set DC_IT_PGPORT or DC_IT_PGHOST to run against Postgres")
 	}
-	mgr := newRelationshipPostgresManager(t)
+	mgr := newEventPostgresManager(t, "embatchtest")
 	api := model.NewApi(mgr)
 	worker := &EventPersistenceWorker{Api: api}
 	tenant := fmt.Sprintf("nr%d", time.Now().UnixNano())
@@ -80,7 +80,7 @@ func TestANewRelationshipRedeliveryIsStoredOnceOnPostgres(t *testing.T) {
 // Use the same Postgres configuration and real migration chain as the redelivery
 // integration rig. This test compiles in the ordinary suite and skips without an
 // explicit database endpoint, so its API calls stay checked even on DB-free runs.
-func newRelationshipPostgresManager(t *testing.T) *rdb.RdbManager {
+func newEventPostgresManager(t *testing.T, instance string) *rdb.RdbManager {
 	t.Helper()
 	env := func(key, fallback string) string {
 		if value := os.Getenv(key); value != "" {
@@ -93,7 +93,6 @@ func newRelationshipPostgresManager(t *testing.T) *rdb.RdbManager {
 		t.Fatalf("DC_IT_PGPORT must be numeric: %v", err)
 	}
 	host, user, pass := env("DC_IT_PGHOST", "localhost"), env("DC_IT_PGUSER", "postgres"), env("DC_IT_PGPASSWORD", "postgres")
-	const instance = "embatchtest"
 	if err := rdbtest.EnsureDatabase(context.Background(), host, port, user, pass, instance, ""); err != nil {
 		t.Fatalf("create the instance database: %v", err)
 	}
