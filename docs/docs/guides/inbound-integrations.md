@@ -387,7 +387,7 @@ For a network server without a native client, publish a `lorawan_downlink` conne
 | `authPrefix` | Default `"Bearer "`; explicit `""` sends the raw secret. At most 32 characters, without control characters. |
 | Connector secret | Required API credential, encrypted and write-only. The auth header value is `authPrefix + secret`. |
 
-`applicationId` is refused for webhook. Webhook-specific fields are refused for native network-server types. Header names must be valid HTTP tokens. Custom headers cannot set `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Content-Type`, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, or the configured `authHeader` (case-insensitive). `authHeader` cannot be a framing, content type, connection or cookie header. Header values cannot contain control characters. Use `contentType` to choose the body format.
+`applicationId` is refused for webhook. Webhook-specific fields are refused for native network-server types. Header names must be valid HTTP tokens. Neither `headers` nor `authHeader` can use `Proxy-Authorization` or a name starting with `X-DC-`, regardless of case. Custom headers cannot set `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Content-Type`, `Authorization`, `Cookie`, `Set-Cookie`, or the configured `authHeader` (case-insensitive). `authHeader` cannot be a framing, content type, connection or cookie header. Header values cannot contain control characters. Use `contentType` to choose the body format.
 
 | Placeholder | Rendered value |
 | --- | --- |

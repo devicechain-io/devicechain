@@ -428,6 +428,13 @@ func (api *Api) PublishConnector(ctx context.Context, token string, label, descr
 			return err
 		}
 
+		// Older drafts may predate the downlink webhook header rules.
+		if conn.Type == connectorspec.LoRaWANDownlinkType {
+			if err := connectorspec.ValidateConfig(conn.Type, conn.Config); err != nil {
+				return err
+			}
+		}
+
 		// Next version = max existing + 1 for this connector (tenant-confined already, both
 		// because conn was loaded tenant-scoped and via the scope callback here).
 		var maxVersion int32
@@ -479,6 +486,11 @@ func (api *Api) RollbackConnector(ctx context.Context, token string, version int
 		return nil, err
 	}
 
+	if snapshot.Type == connectorspec.LoRaWANDownlinkType {
+		if err := connectorspec.ValidateConfig(snapshot.Type, snapshot.Config); err != nil {
+			return nil, err
+		}
+	}
 	if err := credbinding.Guard("connector", token, connectorspec.Binding(conn.Type, conn.Config), connectorspec.Binding(snapshot.Type, snapshot.Config), false, func() (bool, error) {
 		ref, err := ConnectorSecretRef(ctx, conn.ID)
 		if err != nil {

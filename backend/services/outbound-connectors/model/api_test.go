@@ -582,6 +582,19 @@ func TestDeleteConnectorRemovesVersionPublishedJustBeforeParentDelete(t *testing
 	require.Zero(t, count, "a publish that won the parent lock must not leave an orphan")
 }
 
+func TestLegacyWebhookHeaderCannotBePublishedOrRestored(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	raw := []byte(`{"networkServer":"webhook","baseUrl":"https://ns.example.com","integration":"cs1","urlTemplate":"/{{devEui}}","authHeader":"X-DC-Service"}`)
+	c := &Connector{TokenReference: rdb.TokenReference{Token: "link"}, Type: connectorspec.LoRaWANDownlinkType, Config: raw}
+	require.NoError(t, api.RDB.DB(ctx).Create(c).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(&ConnectorVersion{ConnectorID: c.ID, Version: 1, Type: c.Type, Config: raw}).Error)
+	_, err := api.PublishConnector(ctx, c.Token, nil, nil, "author", nil)
+	require.ErrorIs(t, err, connectorspec.ErrWebhookHeader)
+	_, err = api.RollbackConnector(ctx, c.Token, 1)
+	require.ErrorIs(t, err, connectorspec.ErrWebhookHeader)
+}
+
 // TestCreateConnectorRejectsUnknownType fails closed on a type outside the vocabulary.
 func TestCreateConnectorRejectsUnknownType(t *testing.T) {
 	api := newTestApi(t)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadencode"
 
@@ -150,7 +151,15 @@ func (c *counts) Count(r string) {
 
 func (c *counts) get(r string) int { c.mu.Lock(); defer c.mu.Unlock(); return c.m[r] }
 
+type letterWriter struct{ messages []messaging.Message }
+
+func (w *letterWriter) WriteMessages(_ context.Context, messages ...messaging.Message) error {
+	w.messages = append(w.messages, messages...)
+	return nil
+}
+
 type rig struct {
+	letters letterWriter
 	a       *Adapter
 	resp    *respWriter
 	claim   *fakeClaimer
@@ -174,6 +183,7 @@ func newRig(t *testing.T, mut func(*Options)) *rig {
 	}
 	opts := Options{Workers: 1, ReadPacer: core.NewReadPacer(nil, "test"), Now: func() time.Time { return r.now },
 		ResponseAttempts: 1, ResponseBackoff: time.Millisecond}
+	opts.DeadLetters = deadletter.NewProducer(&core.Microservice{FunctionalArea: "outbound-connectors"}).NewSink(&r.letters)
 	if mut != nil {
 		mut(&opts)
 	}

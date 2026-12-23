@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -125,6 +126,8 @@ type Metrics interface{ Count(result string) }
 
 // Options are the adapter's tuning and optional collaborators.
 type Options struct {
+	// DeadLetters records commands refused for a forbidden webhook header. Required.
+	DeadLetters *deadletter.Sink
 	// Workers is the number of concurrent downlinks. At least 1.
 	Workers int
 	// Rate, when set, charges one outbound call per downlink to the tenant's egress ceiling. A
@@ -182,8 +185,8 @@ type Adapter struct {
 func New(reader messaging.MessageReader, responses cmddownlink.ResponseWriter, claimer cmddownlink.DispatchConfirmer, links Links,
 	devices Devices, sender Enqueuer, metrics Metrics, opts Options) *Adapter {
 	if reader == nil || responses == nil || claimer == nil || links == nil || devices == nil || sender == nil ||
-		opts.ReadPacer == nil {
-		panic("lpwan: New needs a reader, response writer, claimer, links, devices, sender and read pacer")
+		opts.ReadPacer == nil || opts.DeadLetters == nil {
+		panic("lpwan: New needs a reader, response writer, claimer, links, devices, sender, read pacer and dead-letter sink")
 	}
 	if opts.Workers < 1 {
 		opts.Workers = 1
@@ -392,6 +395,9 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 		a.refuse(msg, j, ResultRefusedNoLink, ReasonAmbiguousLink,
 			"more than one lorawan_downlink connector names this device's integration; keep one")
 		return
+	case errors.Is(err, connectorspec.ErrWebhookHeader):
+		a.refuseWebhookHeader(ctx, msg, j)
+		return
 	case errors.Is(err, ErrBadLink):
 		a.refuse(msg, j, ResultRefusedNoLink, ReasonLinkUnreadable,
 			"the network-server link for this device's integration is not usable: "+clipText(err.Error()))
@@ -541,6 +547,10 @@ func (a *Adapter) handle(ctx context.Context, msg messaging.Message) {
 }
 
 func (a *Adapter) finishEnqueue(ctx context.Context, msg messaging.Message, j *job, params Params, integration, pendEUI, deviceRef, queueID string, err error) {
+	if errors.Is(err, errWebhookHeader) {
+		a.refuseWebhookHeader(ctx, msg, j)
+		return
+	}
 	if errors.Is(err, errEnqueueExpired) {
 		a.refuse(msg, j, ResultRefusedExpired, ReasonExpired, errEnqueueExpired.Error())
 		return
@@ -605,9 +615,20 @@ func (a *Adapter) awaitAck(ctx context.Context, msg messaging.Message, j *job, i
 	ack(msg)
 }
 
-// refuse answers a command UNSENT before any claim, quoting the envelope's own nonce, and acks.
-// If the answer cannot be published nothing was sealed: the message stays unacked and is refused
-// again on redelivery.
+func (a *Adapter) refuseWebhookHeader(ctx context.Context, msg messaging.Message, j *job) {
+	// Keep tenant-supplied header names and values out of both records.
+	text := connectorspec.ErrWebhookHeader.Error()
+	if err := a.opts.DeadLetters.WriteFor(core.WithTenant(ctx, j.tenant), msg, deadletter.Envelope{
+		Reason: deadletter.ReasonUnprocessable, Summary: text, Reference: j.token,
+		OccurredAt: a.opts.Now().UTC(), Payload: msg.Value,
+	}); err != nil {
+		// The sink has retried and counted the loss. Still answer the command.
+		log.Error().Err(err).Str("command", j.token).Msg("Could not dead-letter a refused LoRaWAN webhook command.")
+	}
+	a.refuse(msg, j, ResultRefusedNoLink, ReasonLinkUnreadable, text)
+}
+
+// refuse answers UNSENT with the current dispatch nonce and acks only after publication.
 func (a *Adapter) refuse(msg messaging.Message, j *job, result string, reason Reason, text string) {
 	a.count(result)
 	a.finish(msg, j, cmddownlink.ResponseEnvelope{
