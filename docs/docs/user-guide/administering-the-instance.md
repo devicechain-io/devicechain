@@ -64,6 +64,8 @@ attempt** generates a new ID.
 
 <GuideShot id="admin-tenant-new" alt="The New tenant form. The Tenant ID field shows a generated UUID with a copy button. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
 
+With an operator identity that has `tenant:write`, run `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"` and select the instance with `--instance` or `--server`. The CLI saves the name, tier and generated UUIDv4 before sending. Use `--id` to supply an ID. After a lost answer, repeat the target and sign-in flags with `dcctl tenant create --resume` to resend the same request. A conflict stays unresolved unless `tenant:read` confirms an enabled, active tenant with that ID, name and tier. Duplicate names are allowed and trigger a warning when visible.
+
 ### A tenant's page
 
 Open a tenant to edit it. Its page shows the name with the token beside it, the tier and status

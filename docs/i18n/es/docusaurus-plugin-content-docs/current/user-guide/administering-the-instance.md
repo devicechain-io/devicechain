@@ -69,6 +69,8 @@ inquilino o a uno eliminado, **Iniciar un nuevo intento** genera un ID nuevo.
 
 <GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo ID del inquilino muestra un UUID generado con un botón de copiar. Debajo están Nombre, un selector de nivel vacío, Configuración (JSON), la tasa y la ráfaga de ingesta, la tasa y la ráfaga de salida, todas con el valor predeterminado, y la casilla de enrutamiento externo de IA sin marcar." />
 
+Con una identidad de operador que tenga `tenant:write`, ejecuta `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"` y selecciona la instancia con `--instance` o `--server`. La CLI guarda el nombre, el nivel y el UUIDv4 generado antes de enviar la solicitud. Usa `--id` para proporcionar un ID. Si se pierde la respuesta, repite las opciones de destino y de inicio de sesión con `dcctl tenant create --resume` para reenviar la misma solicitud. Un conflicto queda sin resolver salvo que `tenant:read` confirme un inquilino habilitado y activo con ese ID, nombre y nivel. Se permiten los nombres duplicados y se muestra un aviso cuando son visibles.
+
 ### La página de un inquilino
 
 Abre un inquilino para editarlo. Su página muestra el nombre con el token al lado, las insignias de
