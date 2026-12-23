@@ -206,10 +206,10 @@ cancelled, and it stops at the same line, `SENT`. See
 
 When a device is [disabled](./device-credentials.md#disabling-a-device), the commands already
 queued for it are **held**: they move to `HELD`, are not published, and are not cancelled. When
-the device is enabled they are released and go out, oldest first, provided the device is
-connected: one that is still offline when it is enabled keeps them `HELD` until it reconnects, as
-any offline device does. While they wait they still lapse at their own `expiresAt`, as `EXPIRED`. This hold ends only when the device is enabled,
-which is what separates it from a command held for a device that is merely offline.
+the device is enabled and connected, the commands can go out. If the device is still offline
+when enabled, the commands stay `HELD` until it reconnects. While they wait they still lapse at
+their own `expiresAt`, as `EXPIRED`. This hold ends only when the device is enabled, which is
+what separates it from a command held for a device that is merely offline.
 
 To see what is held, ask for the device's hold. `heldCount` is every command the device still
 has that has not been sent (`QUEUED`, `HELD` or `PARKED`), and is `0` for an enabled device:
@@ -293,9 +293,8 @@ claim. Given a device token, it returns the commands still waiting for that devi
 `PARKED`, minus anything already past its expiry horizon — **oldest first**, bounded by `limit`.
 An absent or non-positive `limit` gives 32, and 1000 is the ceiling.
 
-The ordering is the point of the query. A firmware update's write has to reach the device
-before its execute, so a backlog drained in any other order does not merely arrive late — it
-runs the rollout backwards.
+For commands that must run in sequence, [wait for each result before sending the next
+command](../concepts/commands.md#delivery-order).
 
 `command:read` does not open this query, and an application has no use for it anyway. To see
 what a device has waiting, use the [`commands` query](#follow-it-to-an-outcome) with

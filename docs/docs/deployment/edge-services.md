@@ -513,7 +513,7 @@ proxy). It must be a path that keeps every datagram of a session going to the on
 | `ingestRateLimit.readingsPerSecond` | `1000` | Per-tenant sustained ingest ceiling, counted in readings (decoded samples), and in Notify messages before decode. Unset or zero falls back to this default, never to unlimited; a negative value is refused at startup. |
 | `ingestRateLimit.burst` | `2000` | Burst allowance for the above. |
 | `downlink.timeoutSeconds` | `10` | Bounds one command exchange to a device. On expiry the command is reported failed rather than left hanging. Raise it for slow cellular sleepers. |
-| `downlink.concurrency` | `16` | Cross-device command parallelism. A device's own commands always run in order regardless of this value. |
+| `downlink.concurrency` | `16` | Cross-device command parallelism. The LwM2M adapter handles one command at a time per device. |
 
 ## Sparkplug operations {#sparkplug-what-an-operator-must-know}
 
@@ -1013,7 +1013,7 @@ Prefix: `devicechain_lwm2mingest_`.
 | `commands_failed_total` / `commands_not_served_total` | Downlink commands that did not land. |
 | `command_live_claim_errors_total` | Commands **not carried out** because command-delivery could not confirm them. Each command is confirmed with command-delivery immediately before it reaches the device, and without that confirmation it is never sent. A sustained rate means no LwM2M command is reaching its device: **this is the one to alert on.** The commands are retried, not lost. |
 | `commands_stale_dispatch_total` | Deliveries discarded because the platform had already re-armed or re-sent the command. **Not a fault**: each one is a duplicate actuation that did not happen. Expect it to rise after an outage or a failover. |
-| `commands_overflow_parked_total{reason}` | Commands set aside in command-delivery instead of being sent straight away, and delivered in order moments later. `full`: the device's queue was full, so the device is slow to answer. `offline`: it had no live connection. `bind`: it had just connected and its waiting commands had not been delivered yet; **expect a spike after a failover**, when every device reconnects at once. `unconfirmed`: a command ahead of it could not be confirmed. |
+| `commands_overflow_parked_total{reason}` | Commands set aside in command-delivery for later delivery. `full`: the device's queue was full, so the device is slow to answer. `offline`: it had no live connection. `bind`: it had just connected and its waiting commands had not been delivered yet; **expect a spike after a failover**, when every device reconnects at once. `unconfirmed`: a command ahead of it could not be confirmed. |
 | `command_overflow_blocked_total` | Times the adapter had to wait because it could not set commands aside fast enough. It rises only while command-delivery is slow or unreachable, and then every LwM2M command waits. |
 | `command_drain_turns_total` | Drain turns run, each delivering at most 4 of one device's set-aside commands. A rising rate while `commands_overflow_parked_total` stays flat means backlogs are being worked off. |
 

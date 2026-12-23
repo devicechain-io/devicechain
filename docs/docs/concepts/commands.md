@@ -72,7 +72,7 @@ These states mean the command is not finished yet:
   reached a device. See [Registered is not the same as reachable](#parked-commands). On
   [LwM2M](./lwm2m.md), a command can also be `PARKED` while its device is connected: when the
   device's queue is full, when it has just reconnected, or when a command ahead of it could not be
-  confirmed. Such a command is delivered in order moments later, without waiting for a wake.
+  confirmed. Such a command can be delivered moments later, without waiting for a wake.
 
 These states are terminal. Nothing moves out of a terminal state.
 
@@ -176,9 +176,9 @@ platform's to deliver on the device's next wake. Because the platform still hold
 
 `PARKED` does not always mean the device is asleep. The LwM2M adapter also hands a command back
 while the device is still connected, when that device's queue is full, when the device has just
-reconnected and its waiting commands go first, or when a command ahead of it could not be confirmed
-with command-delivery. Those commands record `PARKED` too, and are delivered to the connected device
-in order a few at a time, moments later, not on its next wake.
+reconnected and has commands waiting, or when a command ahead of it could not be confirmed
+with command-delivery. Those commands record `PARKED` too. The connected device can receive them
+a few at a time without waiting for another wake.
 
 ### When the platform loses track of a command {#stranded-commands}
 
@@ -361,15 +361,18 @@ cannot be told apart after the fact.
 Each device receives commands on a topic scoped to that device alone, and is authorized for that
 topic only. A device cannot observe commands addressed to any other device in its tenant.
 
-### Delivery order is not execution order {#delivery-order}
+### Delivery order {#delivery-order}
 
-The platform delivers one device's commands in the order you enqueued them. Whether the device
-*executes* them in that order is up to the device. A device that handles commands one at a time
-does. A device that runs several handlers at once does not, except for commands it has grouped
-together: the .NET SDK's `MaxConcurrentCommands` setting, for example, gives up execution order
-between commands unless they share a lane. A sequence whose order is its meaning, such as writing a
-firmware image and then executing it, has to be grouped on the device, because the platform cannot
-make a device that runs two commands at once run them one after the other.
+DeviceChain usually sends commands for a device in the order it accepted them. Commands can go
+out in a different order if an earlier send fails and is retried, if commands are created at the
+same time, or if the device starts a new HTTP poll before the previous one finishes. The order can
+also change after a command is held, waits for a maintenance window to open, or waits for the
+device to wake.
+
+A device that runs several handlers at once can also execute commands out of order, even when
+they arrive in order: the .NET SDK's `MaxConcurrentCommands` setting does this, except within a lane.
+
+If order matters, wait for the first command's result before sending the next.
 
 ## Maintenance windows {#maintenance-windows}
 

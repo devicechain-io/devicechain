@@ -165,7 +165,7 @@ Its data, credentials and configuration are kept. A disabled device has a **Disa
 its page and in the device list.
 
 When commands are being held, the device's **Commands** tab shows how many, for example
-"2 queued commands held while this device is disabled". They go out, oldest first, when you
+"2 queued commands held while this device is disabled". They can go out after you
 enable the device, or lapse at their own expiry time. If they should never be sent, choose
 **Cancel all**. A command that was already sent cannot be recalled.
 

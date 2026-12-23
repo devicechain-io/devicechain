@@ -278,7 +278,7 @@ title: 指标参考
 | --- | --- |
 | `bad_requests_total` | 格式错误的 /rd 请求（例如没有位置的注册项请求）。 |
 | `coap_requests_total{code}` | 由 L0 健康探针处理的传输层 CoAP 请求，按响应码区分。/rd 注册结果由注册/更新/注销/过期计数器计量。 |
-| `command_drain_claim_errors_total` | 因无法与指令投递确立所有权而未分发的积压指令（失败即关闭；稍后按顺序重试）。 |
+| `command_drain_claim_errors_total` | 因无法与指令投递确立所有权而未分发的积压指令（失败即关闭；稍后重试）。 |
 | `command_drain_claims_lost_total` | 被另一个分发器或投递扫描先领取，因此此次排空没有分发的积压指令：避免了一次重复驱动，不是故障。 |
 | `command_drain_errors_total` | 失败的排空获取；设备保持在线期间，短暂延迟后重试。 |
 | `command_park_errors_total` | 无法投递且无法交还给指令投递的指令；保持未确认以便重投递时重试，并一直停留在 SENT，直到某次成功。 |
@@ -286,7 +286,7 @@ title: 指标参考
 | `command_park_skipped_total` | 因没有接入暂存器，或投递信封没有携带分发 nonce 而未被交还的无法投递指令；它们保持 SENT 并等到 TTL。 |
 | `command_response_publish_failures_total` | 本地重试后仍无法发布到 command-responses 的指令结果（操作已执行，因此指令不会被重投递；它将 TIMEOUT）。 |
 | `commands_attempted_total{op}` | 分发到在线设备的 LwM2M 指令（= 成功 + 失败），按操作区分。 |
-| `commands_drained_total` | 由一次排空按从旧到新的顺序分发到在线设备的积压（被扣留或暂存）指令。 |
+| `commands_drained_total` | 由一次排空分发到在线设备的积压（被扣留或暂存）指令。 |
 | `commands_poison_total` | 因无法处理而丢弃的指令（主题中没有可解析的租户，或信封无法解码）。 |
 | `commands_served_offline_total` | 发给此适配器所服务设备、但没有在线连接的指令：暂存在指令投递中并在设备下次唤醒时排空，或在设备始终不唤醒时于 TTL 处 EXPIRED。 |
 | `commands_succeeded_total{op}` | 设备以 2.xx 确认的 LwM2M 指令，按操作区分。 |
