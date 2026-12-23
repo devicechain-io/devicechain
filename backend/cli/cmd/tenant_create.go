@@ -164,7 +164,17 @@ func runTenantCreate(cmd *cobra.Command, _ []string) error {
 		err = fmt.Errorf("create response did not confirm the submitted ID")
 	}
 	if err != nil {
-		return fmt.Errorf("tenant creation unresolved for ID %q (saved at %s; use --resume): %w", attempt.ID, path, err)
+		return tenantCreateFailure(attempt, path, resume, err, func() (bool, error) {
+			if err := readRegistry(); err != nil {
+				return false, err
+			}
+			for _, row := range roster.Tenants {
+				if row.Token == attempt.ID {
+					return true, nil
+				}
+			}
+			return false, nil
+		}, func() error { return os.Remove(path) })
 	}
 	if output == "json" {
 		err = json.NewEncoder(cmd.OutOrStdout()).Encode(attempt)
@@ -175,4 +185,50 @@ func runTenantCreate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	return os.Remove(path)
+}
+
+// Sign-in problems are not an answer to the create request itself: the identity was not
+// accepted, or needs a second factor, before the request was judged.
+var signInCodes = map[string]bool{
+	"UNAUTHENTICATED": true, "MFA_CHALLENGE": true, "MFA_CHALLENGE_EXPIRED": true, "MFA_ENROLLMENT_REQUIRED": true,
+	"MFA_REQUIRED": true, "SECOND_FACTOR_REQUIRED": true, "STEP_UP_REQUIRED": true, "THROTTLED": true,
+}
+
+// tenantCreateFailure says what became of the saved attempt, and removes it when nothing
+// was created and resending the same request could never succeed. A lost answer, a
+// failure that cannot be told from one, and a refusal on a resume where the ID may exist
+// all keep it, because the next run must resend the same ID.
+func tenantCreateFailure(attempt tenantAttempt, path string, resume bool, err error,
+	idExists func() (bool, error), remove func() error) error {
+	var gqlErr *userclient.GraphQLError
+	refused := errors.As(err, &gqlErr) && len(gqlErr.Codes) > 0
+	signIn := userclient.IsUnauthorized(err)
+	if refused {
+		for _, code := range gqlErr.Codes {
+			if code == "" {
+				refused = false
+			}
+			if signInCodes[code] {
+				refused, signIn = false, true
+			}
+		}
+	}
+	switch {
+	case signIn && resume:
+		return fmt.Errorf("could not sign in, so nothing was sent (saved attempt kept at %s; fix the sign-in and use --resume): %w", path, err)
+	case signIn:
+		return errors.Join(fmt.Errorf("could not sign in, so nothing was created (saved attempt removed): %w", err), remove())
+	case !refused:
+		return fmt.Errorf("tenant creation unresolved for ID %q (saved attempt kept at %s; use --resume): %w", attempt.ID, path, err)
+	case !resume:
+		return errors.Join(fmt.Errorf("the server refused the request, so no tenant was created (saved attempt removed; run again with corrected flags): %w", err), remove())
+	}
+	exists, lookupErr := idExists()
+	switch {
+	case lookupErr != nil:
+		return fmt.Errorf("the server refused the request, but the registry could not be read to confirm that ID %q does not exist (saved attempt kept at %s; use --resume): %w", attempt.ID, path, err)
+	case exists:
+		return fmt.Errorf("the server refused the request, but a tenant with ID %q exists (saved attempt kept at %s): %w", attempt.ID, path, err)
+	}
+	return errors.Join(fmt.Errorf("the server refused the request and ID %q does not exist, so nothing was created (saved attempt removed): %w", attempt.ID, err), remove())
 }
