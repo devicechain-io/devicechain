@@ -10,7 +10,7 @@ import (
 )
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
-	ID: "20270420000101",
+	ID: "20270420000203",
 	Migrate: func(db *gorm.DB) error {
 		return rdb.AlterBusyTable(db.Statement.Context, db, `"device-management".unit_replacements`, func(tx *gorm.DB) error {
 			return tx.Exec(`ALTER TABLE "device-management".unit_replacements
