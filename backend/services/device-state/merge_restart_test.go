@@ -217,14 +217,15 @@ func TestFinalMergeSurvivesRestart(t *testing.T) {
 				return tenantDB.Where("name = ?", "temperature").Limit(1).Find(&row).Error == nil && row.Value.Valid && row.Value.Float64 == 21.5
 			}, 8*time.Second, 20*time.Millisecond, "repair did not retry and project the quiet device's last reading")
 			require.Eventually(t, func() bool {
-				info, err := js.ConsumerInfo(capture, recorder)
-				return err == nil && info.Delivered.Consumer >= 2 && info.NumAckPending == 0
+				info, err := js.ConsumerInfo(capture, recorder+"_retry")
+				return err == nil && info.Delivered.Consumer >= 2 && info.NumAckPending == 0 && info.NumPending == 0
 			}, 8*time.Second, 20*time.Millisecond, "the failed repair was not redelivered and settled")
 			if !first {
 				// The durable notice may outlive its retained source. Inject that notice
-				// into the real recorder with a sequence the source no longer holds.
+				// into the real recorder with a sequence the source no longer holds. It is a new
+				// sequence because the retry copy of a repeated one is absorbed by its dedup id.
 				require.NoError(t, js.DeleteMsg(stream, 1))
-				body := fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.max_deliver","stream":%q,"consumer":%q,"stream_seq":1,"deliveries":5}`, stream, durable)
+				body := fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.max_deliver","stream":%q,"consumer":%q,"stream_seq":2,"deliveries":5,"timestamp":%q}`, stream, durable, time.Now().UTC().Format(time.RFC3339Nano))
 				_, err := js.Publish(messaging.AdvisorySubject(stream, durable), body)
 				require.NoError(t, err)
 				name := prometheus.BuildFQName(core.METRICS_NAMESPACE, ms.MetricsSubsystem(), "max_delivery_records_total")

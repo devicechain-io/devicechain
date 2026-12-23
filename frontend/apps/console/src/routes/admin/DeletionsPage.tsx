@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/ui/badge';
+import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
 import {
   DataTable,
@@ -56,10 +57,8 @@ const FILTER_ARG: Record<Filter, boolean | undefined> = {
  * Every tenant deletion on this instance (ADR-077).
  *
  * 🔴 IT IS AN INSTANCE-LEVEL PAGE AND NOT A TAB ON A TENANT, and the reason is structural
- * rather than a layout preference: a COMPLETED deletion has no tenant. Completion removes
- * the tenant row — that removal IS the token release — so the record outlives the page it
- * would otherwise have lived on, and the moment a deletion finishes it would disappear from
- * the only place showing it.
+ * rather than a layout preference: completion removes the tenant row and its page.
+ * The deletion record outlives the page and carries the retired ID and epoch.
  *
  * That also makes this the auditor's page. "Prove this customer's data was erased" is
  * answered by a completed record and its per-store lines, which is exactly the artifact
@@ -118,7 +117,7 @@ export default function DeletionsPage() {
         <>
           <DataTable>
             <DataTableHead>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
+              <DataTableHeaderCell>{t('tenantIdLabel')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('deletionsColRequested')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('deletionsColStatus')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('deletionColErased')}</DataTableHeaderCell>
@@ -126,9 +125,7 @@ export default function DeletionsPage() {
             </DataTableHead>
             <DataTableBody>
               {deletions.map((d) => (
-                // Keyed on (token, epoch), never token alone: a token is released on
-                // completion and reused, so one token carries several records and a
-                // token-keyed list would collapse a predecessor into its successor.
+                // An ID can still have several historical deletions from before retirement.
                 <DeletionRow key={`${d.token}|${d.epoch}`} deletion={d} />
               ))}
             </DataTableBody>
@@ -154,9 +151,7 @@ function DeletionRow({ deletion }: { deletion: AdminTenantDeletion }) {
 
   return (
     <DataTableRow>
-      {/* The token, and deliberately never a NAME. The record does not store one, so that
-          the erasure's own evidence is not the last place the customer's details live. */}
-      <DataTableCell className="font-mono text-xs">{deletion.token}</DataTableCell>
+      <DataTableCell><CopyToken value={deletion.token} /></DataTableCell>
       <DataTableCell className="whitespace-nowrap text-muted-foreground">
         {formatTime(deletion.epoch)}
       </DataTableCell>

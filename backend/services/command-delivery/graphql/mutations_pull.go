@@ -64,7 +64,7 @@ func (r *SchemaResolver) AcknowledgeCommandDelivery(ctx context.Context, args st
 	switch {
 	case err == nil && ok:
 		return pullRecorded, nil
-	case err == nil:
+	case err == nil, errors.Is(err, model.ErrCommandNotAnswerable):
 		return pullNotAwaiting, nil
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return pullNotFound, nil

@@ -302,6 +302,19 @@ func TestNoGrantNamesAnotherInstance(t *testing.T) {
 	}
 }
 
+func TestRecorderRetryPublishIsScopedToItsArea(t *testing.T) {
+	all := allAreaPermissions(t)
+	for _, recorder := range streams.RecorderAreas() {
+		subject := messaging.RecorderRetrySubject(permInstance, recorder)
+		brokerAdvisory := messaging.AdvisorySubject(messaging.StreamName(permInstance, streams.DeadLetters),
+			messaging.DurableName(permInstance, recorder, streams.DeadLetters))
+		for area, p := range all {
+			require.Equal(t, area == recorder, p.publishes(subject), "%s publishing to %s", area, subject)
+			require.False(t, p.publishes(brokerAdvisory))
+		}
+	}
+}
+
 // 🔑 Only a stream's declared writers can publish into it. This is the forgery property: a
 // subject a platform reader consumes can be written only by an area the catalog names.
 func TestOnlyDeclaredWritersCanPublishIntoAStream(t *testing.T) {

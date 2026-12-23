@@ -22,6 +22,8 @@ import {
   type SsoLinkRequest,
 } from '@/lib/api/identity-providers';
 import { useQuery } from '@/lib/hooks/use-query';
+import { listTenants } from '@/lib/api/admin';
+import { tenantOption } from '../tenants/TenantName';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -51,6 +53,8 @@ export function LinkRequestsPanel() {
   const { t } = useTranslation('identityProviders');
   const [version, reload] = useReload();
   const { data, loading, error } = useQuery(listSsoLinkRequests, [version]);
+  const { data: tenants } = useQuery(listTenants, [version]);
+  const labels = new Map(tenants?.map((tenant) => [tenant.token, tenantOption(tenant).label]));
   const [actionError, setActionError] = useState<string | null>(null);
 
   // useQuery keeps the previous rows while a re-read is in flight, so a row that was just
@@ -83,6 +87,7 @@ export function LinkRequestsPanel() {
               <LinkRequestRow
                 key={r.id}
                 request={r}
+                manualMemberships={r.manualMemberships.map((id) => labels.get(id) ?? id)}
                 disabled={reading}
                 onError={setActionError}
                 onDone={() => {
@@ -100,11 +105,13 @@ export function LinkRequestsPanel() {
 
 function LinkRequestRow({
   request: r,
+  manualMemberships,
   disabled,
   onError,
   onDone,
 }: {
   request: SsoLinkRequest;
+  manualMemberships: string[];
   disabled: boolean;
   onError: (message: string) => void;
   onDone: () => void;
@@ -179,7 +186,7 @@ function LinkRequestRow({
         {hasManual ? (
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">
-              {t('manualMembershipsHint', { tenants: r.manualMemberships.join(', ') })}
+              {t('manualMembershipsHint', { tenants: manualMemberships.join(', ') })}
             </p>
             <SegmentedControl
               ariaLabel={t('dispositionLabel')}

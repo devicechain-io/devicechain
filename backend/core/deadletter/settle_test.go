@@ -49,13 +49,13 @@ func (w *settleWriter) WriteMessages(ctx context.Context, msgs ...messaging.Mess
 func TestSettle(t *testing.T) {
 	boom := errors.New("store unavailable")
 	for _, tc := range []struct {
-		name                        string
-		attempts                    int
-		err                         error
-		nilSink, failWrite, deleted bool
-		max                         int
-		want                        messaging.Disposition
-		ack, writes                 int
+		name                                  string
+		attempts                              int
+		err                                   error
+		nilSink, failWrite, deleted, shutdown bool
+		max                                   int
+		want                                  messaging.Disposition
+		ack, writes                           int
 	}{
 		{name: "retry", attempts: 1, err: boom, want: messaging.Retry},
 		{name: "exhausted whole", attempts: messaging.MaxDeliver, err: boom, want: messaging.Exhausted, ack: 1, writes: 1},
@@ -65,6 +65,10 @@ func TestSettle(t *testing.T) {
 		{name: "hold final", attempts: messaging.MaxDeliver, err: fmt.Errorf("wrapped: %w", messaging.ErrHoldReleased), want: messaging.Retry},
 		{name: "erased final", attempts: messaging.MaxDeliver, err: fmt.Errorf("wrapped: %w", rdb.ErrTenantPurged), want: messaging.TenantErased, ack: 1},
 		{name: "erased early", attempts: 1, err: rdb.ErrTenantPurged, want: messaging.TenantErased, ack: 1},
+		// The caller's context is done (shutdown just before the handler ran): the failure says
+		// nothing about the message, so it is neither lettered nor acked and the broker's
+		// recorder settles it at the delivery cap.
+		{name: "shutdown final", attempts: messaging.MaxDeliver, err: boom, shutdown: true, want: messaging.Retry},
 		{name: "suppressed", attempts: messaging.MaxDeliver, err: boom, deleted: true, want: messaging.Exhausted, ack: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,7 +97,13 @@ func TestSettle(t *testing.T) {
 			msg := messaging.NewConsumedMessage("test.acme.raise-alarm", payload, tc.attempts, nil, a).
 				WithOrigin(messaging.Origin{Suffix: streams.RaiseAlarm, Stream: "s", Consumer: "c", Seq: 42}).WithCorrelationID("corr")
 			before := time.Now().UTC()
-			d, lettered := sink.Settle(core.WithTenant(context.Background(), "acme"), msg, tc.err, deadletter.Exhausted{Summary: "summary", Reference: "ref", MaxPayload: tc.max})
+			ctx := core.WithTenant(context.Background(), "acme")
+			if tc.shutdown {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			d, lettered := sink.Settle(ctx, msg, tc.err, deadletter.Exhausted{Summary: "summary", Reference: "ref", MaxPayload: tc.max})
 			if d != tc.want || a.calls != tc.ack || len(w.got) != tc.writes || lettered != ((tc.writes > 0 && !tc.failWrite) || tc.deleted) {
 				t.Fatalf("disposition=%v ack=%d writes=%d lettered=%v", d, a.calls, len(w.got), lettered)
 			}

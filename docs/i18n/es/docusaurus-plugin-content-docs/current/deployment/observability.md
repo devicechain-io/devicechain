@@ -1030,6 +1030,8 @@ con `dcctl dead-letters list`). El stream es una cola de trabajo: un aviso regis
 así que en una instancia sana está vacío. El contador
 `devicechain_<área>_max_delivery_records_total{stream,outcome}` dice qué se hizo con cada aviso.
 
+El grabador traslada cada aviso a un segundo consumidor sin límite de entregas antes de confirmar el primero, de modo que una caída de la base de datos o del bróker mientras se escribe un mensaje fallido deja el aviso en espera y se reintenta hasta que el mensaje se escribe. El grabador ya no tiene un último intento. El resultado `lost` se conserva en el contador y los pods nuevos ya no lo generan; los pods de la versión anterior aún pueden generarlo mientras se despliega una actualización.
+
 Hay un consumidor que es una excepción, y está declarado como tal: el motor de detección de
 `event-processing` lee `resolved-events` desde su propio punto de control guardado. Confirma un
 evento solo cuando un punto de control lo cubre, y tras un reinicio vuelve a leer el stream desde

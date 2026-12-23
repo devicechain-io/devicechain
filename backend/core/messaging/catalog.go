@@ -130,6 +130,9 @@ func (nmgr *NatsManager) undeclared(role, suffix string, declared []string) erro
 func DeclaredDurables(instanceId, suffix string, r streams.Reader) []string {
 	switch r.Mode {
 	case streams.ReadDurable:
+		if suffix == streams.MaxDeliveries {
+			return []string{DurableName(instanceId, r.Area, suffix), recorderRetryDurable(instanceId, r.Area)}
+		}
 		if streams.ShapeOf(suffix) == streams.ShapeDeviceEvents {
 			return []string{CaptureDurableName(instanceId, r.Area, suffix), DurableName(instanceId, r.Area, suffix)}
 		}

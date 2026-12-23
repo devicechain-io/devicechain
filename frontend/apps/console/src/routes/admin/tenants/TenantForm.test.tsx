@@ -459,6 +459,28 @@ describe('creating a tenant', () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it('judges a conflict against the corrected request after the server refused the first one', async () => {
+    const onDone = vi.fn();
+    render(<MemoryRouter><TenantForm onDone={onDone} /></MemoryRouter>);
+    await fillAndPick();
+    const id = shownId();
+    gqlMock.mockRejectedValueOnce(refusal('VALIDATION_FAILED'));
+    await clickCreate();
+    await screen.findByText('refused');
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'FixedCo' } });
+    gqlMock.mockRejectedValueOnce(new Error('network down'));
+    await clickCreate();
+    await screen.findByText('network down');
+
+    registryHas([tenant({ ...CLEARED, token: id, name: 'FixedCo' })]);
+    gqlMock.mockRejectedValueOnce(refusal('CONFLICT'));
+    await clickCreate();
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('button', { name: 'Start a new attempt' })).toBeNull();
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
   it.each([
     ['a differing limit', { heldCommandCeiling: 42 }],
     ['a tenant being deleted', { purgeState: 'purging' }],

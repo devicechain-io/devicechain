@@ -22,6 +22,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -60,6 +62,7 @@ var (
 	// Return directly so even v1.18 dcctl can render its fixed TENANT_DELETED message.
 	ErrTenantTokenReserved = refuse("TENANT_DELETED", "this token is permanently reserved because it was used by a deleted tenant. "+
 		"Choose another token for the new tenant. The display name can stay the same")
+	errTenantTokenCaseMismatch = refuse("TENANT_TOKEN_CASE_MISMATCH", "A tenant uses this token with different capitalization. Choose another token.")
 )
 
 // RoleInput is the data to create a role (ADR-008 RBAC / ADR-033). Scope is
@@ -387,7 +390,7 @@ func (g GovernanceOverrides) applyTo(t *iam.Tenant) {
 
 // TenantInput is the data to create a tenant.
 type TenantInput struct {
-	Token string
+	Token *string
 	Name  string
 	// TierToken names the tier this tenant is packaged at (ADR-065 decision 3).
 	// REQUIRED: every tenant has a tier, so there is no unset state and nothing to
@@ -573,7 +576,13 @@ func validateBoundedOverride(field string, v *int, max int, because string) erro
 
 // CreateTenant registers a new tenant (enabled by default) at the named tier.
 func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant, error) {
-	if in.Token == "" {
+	var token string
+	if in.Token == nil {
+		token = uuid.NewString()
+	} else {
+		token = *in.Token
+	}
+	if token == "" {
 		return nil, fmt.Errorf("token is required")
 	}
 	if err := in.validate(); err != nil {
@@ -589,7 +598,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 	// duplicate-key error, which is deliberate — that IS an already-exists: the unique
 	// index's violation is answered as CONFLICT at the GraphQL boundary, which is what
 	// makes a re-create idempotent for dcctl.
-	existing, lookupErr := s.iam.TenantByToken(ctx, in.Token)
+	existing, lookupErr := s.iam.TenantByToken(ctx, token)
 	switch {
 	case lookupErr == nil && existing.PurgeState.Deleted():
 		return nil, ErrTenantTokenReserved
@@ -602,7 +611,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		return nil, err
 	}
 	t := &iam.Tenant{
-		Token: in.Token, Enabled: true, Config: in.Config, TierID: tier.ID,
+		Token: token, Enabled: true, Config: in.Config, TierID: tier.ID,
 		NamedEntity:       rdb.NamedEntity{Name: rdb.NullStrOf(&in.Name)},
 		AiExternalEnabled: in.AiExternalEnabled,
 	}
@@ -611,17 +620,24 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		if rdb.SQLState(err) == schema.TenantTokenRetiredState {
 			return nil, ErrTenantTokenReserved
 		}
+		// The existing trigger raises the case collision with the default RAISE
+		// EXCEPTION state, so only its primary message names it; other trigger
+		// refusals keep their meaning.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Message == errTenantTokenCaseMismatch.Error() {
+			return nil, errTenantTokenCaseMismatch
+		}
 		// A deletion that landed between the lookup above and this insert leaves the
 		// reserved row to collide with, and that collision must not read as an
 		// already-exists either: re-read, and answer the reservation.
 		if conflict.Is(err) {
-			if again, lerr := s.iam.TenantByToken(ctx, in.Token); lerr == nil && again.PurgeState.Deleted() {
+			if again, lerr := s.iam.TenantByToken(ctx, token); lerr == nil && again.PurgeState.Deleted() {
 				return nil, ErrTenantTokenReserved
 			}
 		}
 		return nil, err
 	}
-	return s.iam.TenantByToken(ctx, in.Token)
+	return s.iam.TenantByToken(ctx, token)
 }
 
 // resolveTier maps a tier token to its row, rejecting an empty or unknown tier.

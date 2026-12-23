@@ -218,7 +218,7 @@ function NavGroup({
         tooltip={t(node.labelKey)}
       >
         <node.icon />
-        <span>{t(node.labelKey)}</span>
+        <span className="min-w-0 truncate">{t(node.labelKey)}</span>
         <ChevronRight
           className={cn(
             'ml-auto transition-transform group-data-[collapsible=icon]:hidden',

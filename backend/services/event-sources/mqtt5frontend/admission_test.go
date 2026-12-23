@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -142,6 +145,51 @@ func TestTopicLengthsCheckedOnWire(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestTenantUUIDFitsMQTTWire(t *testing.T) {
+	const tenant = "f54b4dc4-d007-4ea6-b541-8c60653c63dd"
+	instance := strings.Repeat("i", core.MaxInstanceIdLen)
+	device := strings.Repeat("d", core.MaxTokenLen)
+	gateway := strings.Repeat("g", core.MaxTokenLen)
+
+	for _, tc := range []struct {
+		name, subject string
+		bytes         int
+	}{
+		{"direct", messaging.DeviceEventsSubject(instance, tenant, device), 231},
+		{"gateway", messaging.GatewayEventsSubject(instance, tenant, gateway, device), 369},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			topic := messaging.SubjectToMqttTopic(tc.subject)
+			require.Len(t, topic, tc.bytes)
+			_, err := checkPacketBody(packets.PUBLISH, 0, append(mqttString(nil, topic), 0))
+			require.NoError(t, err)
+			subject, err := TopicToSubject(topic)
+			require.NoError(t, err)
+			require.Equal(t, tc.subject, subject)
+		})
+	}
+
+	t.Run("connect", func(t *testing.T) {
+		clientID, err := messaging.DeviceClientID(instance, tenant, device)
+		require.NoError(t, err)
+		require.Len(t, clientID, 216)
+		username := tenant + ":" + strings.Repeat("c", credential.MaxAccessTokenBytes)
+		require.Len(t, username, 293)
+
+		cp := packets.NewControlPacket(packets.CONNECT)
+		connect := cp.Content.(*packets.Connect)
+		connect.ClientID, connect.UsernameFlag, connect.Username = clientID, true, username
+		var wire bytes.Buffer
+		_, err = cp.WriteTo(&wire)
+		require.NoError(t, err)
+		got, err := readPacket(bufio.NewReader(&wire), DefaultConfig().MaxPacketSize)
+		require.NoError(t, err)
+		decoded := got.Content.(*packets.Connect)
+		require.Equal(t, clientID, decoded.ClientID)
+		require.Equal(t, username, decoded.Username)
+	})
 }
 
 func TestOversizedTopicDisconnectReason(t *testing.T) {

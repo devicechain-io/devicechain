@@ -59,10 +59,9 @@ const (
 	CodeInvalidInvitation = "INVALID_INVITATION"
 )
 
-// TenantRefusal is a tenant-plane refusal carrying its own wire code. The policy refusals
-// (every code but INVALID_INVITATION) are also auth.ErrForbidden to errors.Is, so a caller
-// that already handles a refusal handles these, and a resolver that wraps one by mistake
-// still answers FORBIDDEN rather than a bare message.
+// TenantRefusal is a tenant refusal carrying its own wire code. Policy refusals
+// match auth.ErrForbidden through errors.Is, so a resolver that wraps one still
+// answers FORBIDDEN.
 type TenantRefusal struct {
 	code string
 	msg  string
@@ -79,7 +78,12 @@ func (e *TenantRefusal) Extensions() map[string]any { return map[string]any{"cod
 
 // Is makes a policy refusal an auth.ErrForbidden.
 func (e *TenantRefusal) Is(target error) bool {
-	return target == auth.ErrForbidden && e.code != CodeInvalidInvitation
+	switch e.code {
+	case CodeEscalation, CodeSelfModification, CodeLastAdmin, CodeManagedByIdp, CodeReadOnly, CodeInvitationPassword:
+		return target == auth.ErrForbidden
+	default:
+		return false
+	}
 }
 
 func refuse(code, format string, args ...any) *TenantRefusal {
