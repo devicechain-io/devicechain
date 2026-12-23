@@ -223,6 +223,13 @@ func (c *CredentialCache) readStarted() (gen uint64, at time.Time) {
 	return c.gen, c.now()
 }
 
+// generation reports the current eviction generation, for retryCacheFill to compare.
+func (c *CredentialCache) generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
 // fill stores a credential that has JUST PASSED evaluateCredential and credentialDevice,
 // read by a database read that started at readAt with generation gen, unless:
 //
@@ -240,14 +247,16 @@ func (c *CredentialCache) readStarted() (gen uint64, at time.Time) {
 //
 // Storing sweeps expired entries from the least recently used end, and then evicts for
 // capacity, as core's in-process cache does.
-func (c *CredentialCache) fill(key credentialKey, presentedType string, cred *DeviceCredential, gen uint64, readAt time.Time) {
-	if cred == nil || cred.Device == nil || !cred.Enabled || cred.CredentialType != presentedType {
-		return
-	}
+// The result reports whether the generation still matches, even if the row is too large
+// or too old to cache. A changed generation invalidates the caller's read as well.
+func (c *CredentialCache) fill(key credentialKey, presentedType string, cred *DeviceCredential, gen uint64, readAt time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if gen != c.gen {
-		return
+		return false
+	}
+	if cred == nil || cred.Device == nil || !cred.Enabled || cred.CredentialType != presentedType {
+		return true
 	}
 	now := c.now()
 	expires := readAt.Add(c.ttl)
@@ -256,7 +265,7 @@ func (c *CredentialCache) fill(key credentialKey, presentedType string, cred *De
 	}
 	defer c.report()
 	if !now.Before(expires) {
-		return
+		return true
 	}
 	e := &credentialEntry{
 		key: key,
@@ -276,7 +285,7 @@ func (c *CredentialCache) fill(key credentialKey, presentedType string, cred *De
 	e.cred.TenantId = cred.TenantId
 	e.size = credentialEntrySize(e)
 	if e.size > c.maxBytes {
-		return
+		return true
 	}
 	c.byKey[key] = c.order.PushFront(e)
 	c.byDevice[e.dev] = append(c.byDevice[e.dev], key)
@@ -287,6 +296,7 @@ func (c *CredentialCache) fill(key credentialKey, presentedType string, cred *De
 	for back := c.order.Back(); back != nil && !now.Before(back.Value.(*credentialEntry).expires); back = c.order.Back() {
 		c.removeLocked(back, "expired")
 	}
+	return true
 }
 
 // EvictDevices drops every entry of tenant filed under any of deviceIds, on this replica

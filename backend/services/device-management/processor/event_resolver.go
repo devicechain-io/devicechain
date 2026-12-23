@@ -1328,7 +1328,11 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 		}
 		if presented != nil {
 			device, err := rez.Api.AuthenticateDevice(ctx, presented, time.Now())
-			if err != nil {
+			switch {
+			case err == nil:
+			case errors.Is(err, model.ErrCredentialReadInvalidated):
+				return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_ApiCallFailed), err
+			default:
 				return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated), err
 			}
 			if unrez.Device != "" && unrez.Device != device.Token {

@@ -123,7 +123,12 @@ func (f ccFixture) mustAuthenticate(t *testing.T, p *PresentedCredential, wantRe
 func TestARepeatedAuthenticationWithinTheTTLRunsNoStatement(t *testing.T) {
 	f := newCredentialCacheFixture(t)
 	f.mustAuthenticate(t, basic("cred-1", "s3cret-0123456789"), 1, "first check")
+	miss := len(f.stmts.taken())
 	f.mustAuthenticate(t, basic("cred-1", "s3cret-0123456789"), 0, "second check at t0")
+	hit := len(f.stmts.taken())
+	t.Logf("SQL queries: cold miss=%d, warm hit=%d", miss, hit)
+	require.Equal(t, 1, miss)
+	require.Zero(t, hit)
 	f.clock.set(f.t0.Add(4 * time.Second))
 	f.mustAuthenticate(t, basic("cred-1", "s3cret-0123456789"), 0, "check at t0+4s")
 	f.clock.set(f.t0.Add(CredentialCacheTTL))
@@ -366,9 +371,8 @@ func blockCredentialRead(t *testing.T, f ccFixture) (reading, release chan struc
 	return reading, release
 }
 
-// A read that was in flight when the credential changed does not put what it read back:
-// the next check reads the database again.
-func TestAnEvictionDuringALookupIsNotUndone(t *testing.T) {
+// If an eviction leaves the credential valid, the fresh read can still fill the cache.
+func TestAnEvictionDuringALookupRetries(t *testing.T) {
 	f := newCredentialCacheFixture(t)
 	reading, release := blockCredentialRead(t, f)
 	done := make(chan error, 1)
@@ -380,7 +384,61 @@ func TestAnEvictionDuringALookupIsNotUndone(t *testing.T) {
 	f.cache.EvictDevices("acme", []uint{f.devId})
 	close(release)
 	require.NoError(t, <-done)
-	f.mustAuthenticate(t, basic("cred-1", "s3cret-0123456789"), 1, "the check after the in-flight read")
+	require.Equal(t, 2, f.credentialReads(), "the original authentication must read again")
+	f.mustAuthenticate(t, basic("cred-1", "s3cret-0123456789"), 0, "the fresh read filled the cache")
+}
+
+func TestCredentialRevokedDuringCacheMissIsRefused(t *testing.T) {
+	f := newCredentialCacheFixture(t)
+	reads := 0
+	revoking := false
+	queries := f.api.RDB.Database.Callback().Query()
+	const callback = "test:revoke-credential-during-authentication"
+	require.NoError(t, queries.After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "device_credentials" || revoking {
+			return
+		}
+		reads++
+		if reads != 1 {
+			return
+		}
+		require.NoError(t, tx.Error)
+		require.EqualValues(t, 1, tx.RowsAffected, "the miss must read the enabled credential before revocation")
+		revoking = true
+		_, err := f.api.UpdateDeviceCredential(f.ctx, "c-1", &DeviceCredentialUpdateRequest{
+			Enabled: dcgraphql.OptionalBoolOf(false),
+		})
+		require.NoError(t, err)
+		revoking = false
+	}))
+	t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
+
+	device, err := f.capi.AuthenticateDevice(f.ctx, basic("cred-1", "s3cret-0123456789"), f.t0)
+	require.ErrorIs(t, err, ErrCredentialNotResolved, "a credential revoked during the read must be refused")
+	require.Nil(t, device)
+	require.Equal(t, 2, reads, "one retry must see the revocation")
+	entries, _ := f.cache.len()
+	require.Zero(t, entries)
+}
+
+func TestCredentialCacheMissStopsAfterTwoInvalidatedReads(t *testing.T) {
+	f := newCredentialCacheFixture(t)
+	queries := f.api.RDB.Database.Callback().Query()
+	const callback = "test:invalidate-every-credential-read"
+	require.NoError(t, queries.After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "device_credentials" {
+			f.cache.EvictDevices("acme", []uint{f.devId})
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
+
+	device, err, reads := f.check(basic("cred-1", "s3cret-0123456789"))
+	require.ErrorIs(t, err, ErrCredentialReadInvalidated)
+	require.False(t, IsCredentialRefusal(err))
+	require.Nil(t, device)
+	require.Equal(t, 2, reads)
+	entries, _ := f.cache.len()
+	require.Zero(t, entries)
 }
 
 // The TTL counts from when the read STARTED: a read that took 2 s keeps its entry to
