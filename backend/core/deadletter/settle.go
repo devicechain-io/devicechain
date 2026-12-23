@@ -18,12 +18,15 @@ type Exhausted struct {
 	Summary    string
 	Reference  string
 	MaxPayload int // 0 = whole payload; positive values keep the first N bytes.
+	// LeaveUnacked lets the broker recorder recover work even after an immediate letter.
+	LeaveUnacked bool
 }
 
 // Settle leaves Retry untouched (never nak), acks TenantErased without a letter,
 // and writes an exhausted letter before acking. If that write fails, it leaves
 // the message unacked for the broker's max-delivery recorder.
-// A nil sink acks without a letter. err must be non-nil, as for messaging.Dispose.
+// LeaveUnacked defers the exhausted ack even when the letter succeeds or the sink is nil.
+// By default a nil sink acks without a letter. err must be non-nil, as for messaging.Dispose.
 // ctx must carry the tenant. A failed write is already counted by the sink.
 // lettered reports WriteFor success, including intentional tenant-gate suppression,
 // preserving callers' existing success-counter semantics.
@@ -51,7 +54,9 @@ func (s *Sink) Settle(ctx context.Context, msg messaging.Message, err error, x E
 		}
 		lettered = true
 	}
-	msg.Ack()
+	if d != messaging.Exhausted || !x.LeaveUnacked {
+		msg.Ack()
+	}
 	return d, lettered
 }
 

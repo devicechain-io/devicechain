@@ -17,6 +17,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-update-management/model"
+	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
@@ -27,13 +29,19 @@ type deletionCall struct {
 	deleted       time.Time
 }
 type fakeDeletionApi struct {
-	calls []deletionCall
-	err   error
+	calls, receipts []deletionCall
+	err             error
 }
 
 func (f *fakeDeletionApi) DeviceDeleted(ctx context.Context, token string, incarnation uint64, deleted time.Time) error {
 	tenant, _ := core.TenantFromContext(ctx)
 	f.calls = append(f.calls, deletionCall{tenant, token, incarnation, deleted})
+	return f.err
+}
+
+func (f *fakeDeletionApi) RecordDeviceDeletion(ctx context.Context, token string, incarnation uint64, deleted time.Time) error {
+	tenant, _ := core.TenantFromContext(ctx)
+	f.receipts = append(f.receipts, deletionCall{tenant, token, incarnation, deleted})
 	return f.err
 }
 
@@ -46,6 +54,10 @@ func TestDeletionConsumerUsesSubjectTenantAndDeviceIdentity(t *testing.T) {
 		EntityType: entity.TypeDevice, EntityId: 17, EntityToken: "dev-1", DeletedTime: deleted,
 	})
 	require.NoError(t, err)
+	d := messaging.MaxDelivery{Original: &nats.RawStreamMsg{Subject: "inst.acme.entity-deleted", Data: payload}}
+	require.NoError(t, c.RecoverDeletion(t.Context(), d))
+	require.Equal(t, []deletionCall{{"acme", "dev-1", 17, deleted}}, api.receipts)
+	require.Empty(t, api.calls, "the recorder must not run inline cleanup")
 	ack := &ackRecorder{}
 	c.handle(context.Background(), messaging.NewConsumedMessage("inst.acme.entity-deleted", payload, 1, nil, ack))
 	require.Equal(t, 1, ack.acks)
@@ -84,8 +96,9 @@ func TestDeletionConsumerUsesTheSharedFailureDisposition(t *testing.T) {
 		noSink        bool
 		acks, letters int
 	}{
-		{"exhausted", errors.New("write failed"), false, 1, 1},
-		{"no sink", errors.New("write failed"), true, 1, 0},
+		{"cleanup exhausted", &model.DeletionCleanupError{Err: errors.New("write failed")}, false, 1, 1},
+		{"receipt exhausted", errors.New("receipt write failed"), false, 0, 1},
+		{"no sink", &model.DeletionCleanupError{Err: errors.New("write failed")}, true, 1, 0},
 		{"erased", rdb.ErrTenantPurged, false, 1, 0},
 		{"hold released", messaging.ErrHoldReleased, false, 0, 0},
 	} {

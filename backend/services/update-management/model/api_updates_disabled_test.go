@@ -176,6 +176,17 @@ func TestDeviceFactsAndInvalidationAreTenantScoped(t *testing.T) {
 	}
 }
 
+func TestDeletionInvalidatesDeviceFactsEvenWhenReceiptFails(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	_, _, err := e.api.deviceGate(ctx, "dev-1")
+	require.NoError(t, err)
+	require.NoError(t, e.api.RDB.Database.Migrator().DropTable(&deviceDeletionWork{}))
+	require.Error(t, e.api.DeviceDeleted(ctx, "dev-1", 1, e.clock))
+	_, _, pending := e.api.disabled.get("acme/dev-1", e.clock)
+	require.NotNil(t, pending, "receipt failure must leave the cache invalidated")
+}
+
 // The disabled answer is remembered for DisabledCacheTTL and no longer, both ways, and a failed
 // lookup is never remembered.
 func TestTheDisabledAnswerIsCachedForTheTTLAndErrorsAreNot(t *testing.T) {
