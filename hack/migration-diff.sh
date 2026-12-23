@@ -817,10 +817,12 @@ free_job_schedulers() {
 q=(psql -h 127.0.0.1 -U postgres -X -v ON_ERROR_STOP=1 -Atq)
 dbs="$("${q[@]}" -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")"
 while read -r db; do
-  "${q[@]}" -d "$db" -c "SELECT _timescaledb_functions.stop_background_workers() FROM pg_extension WHERE extname = 'timescaledb'" </dev/null >/dev/null
+  # Without the extension the function does not exist, and naming it is an error.
+  has="$("${q[@]}" -d "$db" -c "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'" </dev/null)"
+  [ "$has" = 0 ] || "${q[@]}" -d "$db" -c "SELECT _timescaledb_functions.stop_background_workers()" </dev/null >/dev/null
 done <<< "$dbs"
 used="$("${q[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'TimescaleDB Background Worker Scheduler'")"
-echo "==> Job schedulers still running after $(wc -l <<< "$dbs") databases were stopped: $used"
+echo "==> Job schedulers still running, over $(wc -l <<< "$dbs") databases: $used"
 EOS
 }
 
