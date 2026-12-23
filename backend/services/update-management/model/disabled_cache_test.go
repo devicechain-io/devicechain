@@ -4,10 +4,10 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -43,17 +43,16 @@ func TestDisabledCacheInvalidationBookkeepingIsBounded(t *testing.T) {
 	require.Empty(t, c.m, "forget must not retain facts for unseen devices")
 }
 
-func TestDisabledCacheForgetFencesOtherInFlightKeys(t *testing.T) {
-	var c disabledCache
-	now := time.Now()
-	_, _, _, before := c.get("acme/dev-1", now)
-	c.forget("other/dev-2")
-	c.put("acme/dev-1", DeviceFacts{Incarnation: 17}, true, now, before)
-	_, _, hit, after := c.get("acme/dev-1", now)
-	require.False(t, hit, "any forget must fence an earlier lookup")
-	c.put("acme/dev-1", DeviceFacts{Incarnation: 23}, true, now, after)
-	facts, found, hit, _ := c.get("acme/dev-1", now)
-	require.True(t, hit, "a lookup begun after forget must be cached")
-	require.True(t, found)
-	require.Equal(t, uint64(23), facts.Incarnation)
+func TestUnrelatedRosterChurnDoesNotRetryInventoryLookup(t *testing.T) {
+	e := newUpdateEnv(t)
+	other := tenantCtx("globex")
+	e.api.Devices = deviceLookupFunc(func(ctx context.Context, tenant, device string) (DeviceFacts, bool, error) {
+		for range 1_000 {
+			require.NoError(t, e.api.DeviceRosterChanged(other, device, false))
+			require.NoError(t, e.api.DeviceRosterChanged(ctx, "dev-2", false))
+		}
+		return e.devices.DeviceOf(ctx, tenant, device)
+	})
+	e.mustApply(t, "acme", "dev-1", inventoryOf("firmware", "1.0.0", ""), VerdictUnknownAssignment)
+	require.Equal(t, 1, e.devices.lookups)
 }
