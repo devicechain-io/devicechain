@@ -68,7 +68,12 @@ func (b FleetOperationCountBuckets) pauseReason(op *FleetOperation) string {
 func fleetDriveWork(db *gorm.DB, op *FleetOperation) (post, finish bool, err error) {
 	if op.TargetKind != fleetTargetKindSnapshot {
 		remains, err := fleetPlannedRemains(db, op.ID)
-		return remains, !remains, err
+		if err != nil || remains || !fleetOTAExplicit(op) {
+			return remains, !remains, err
+		}
+		var ids []uint
+		err = fleetOTAPendingLines(db, op.ID).Limit(1).Pluck("id", &ids).Error
+		return false, len(ids) == 0, err
 	}
 	if !op.ActiveWave.Valid || op.ActiveWave.Int32 < 0 {
 		return false, false, errFleetWaveState

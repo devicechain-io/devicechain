@@ -24,7 +24,7 @@ func TestBulkChangeOTAVisibility(t *testing.T) {
 	calls := 0
 	api.OTAEligibility = func(context.Context, string) (model.FleetOTAArtifact, []string, error) {
 		calls++
-		return model.FleetOTAArtifact{ArtifactID: "9", ArtifactToken: "fw", Component: "firmware", Digest: "sha256:" + strings.Repeat("b", 64), MinimumTrust: "SIGNED"}, []string{"prof"}, nil
+		return model.FleetOTAArtifact{ArtifactID: "9", ArtifactToken: "fw", Component: "firmware", Digest: "sha256:" + strings.Repeat("b", 64), MinimumTrust: "SIGNED", SignerToken: "signer"}, []string{"prof"}, nil
 	}
 	require.False(t, ledger.Executable("ota.assign"))
 	for _, query := range []string{fleetWirePlan, fleetWireCreate} {

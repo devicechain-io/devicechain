@@ -119,10 +119,26 @@ func fleetMonitoredScope(db *gorm.DB) *gorm.DB {
 }
 
 func (api *Api) fleetExecutableScope(db *gorm.DB) *gorm.DB {
+	scope := "(" + fleetDrivableSQL + ")"
 	if api.snapshotActivated() {
-		return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)")
+		scope += " OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)"
 	}
-	return fleetDrivableScope(db)
+	if api.OTAHandoff != nil {
+		scope += " OR (" + fleetOTASQL + ")"
+	}
+	return db.Where("(" + scope + ")")
+}
+
+const fleetOTASQL = "kind = '" + FleetKindOTAAssign + "' AND driver_protocol = 4 AND target_kind = '" + fleetTargetKindDeviceList + "'"
+
+func (api *Api) fleetDriverScope(db *gorm.DB) *gorm.DB {
+	db = api.fleetExecutableScope(db)
+	if api.OTAHandoff == nil {
+		return db.Where("dispatch = ?", FleetDispatchRunning)
+	}
+	lines := fleetSettlementTable(db, "FleetOperationLine")
+	return db.Where("(dispatch = ? OR (("+fleetOTASQL+") AND dispatch IN ('PAUSED','ABORTED') AND EXISTS (SELECT 1 FROM "+
+		lines+" l WHERE l.tenant_id = fleet_operations.tenant_id AND l.operation_id = fleet_operations.id AND "+fleetOTAPendingSQL+")))", FleetDispatchRunning)
 }
 
 // The snapshot planner can expire and remove its own config.set plans.

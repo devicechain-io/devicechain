@@ -161,6 +161,10 @@ func TestOTAReceiptHoldsForApprovedTrustAndRefusesReplacement(t *testing.T) {
 	_, err = e.api.AssignWithOTAReceipt(ctx, req)
 	require.ErrorIs(t, err, ErrOTASignedArtifactRequired)
 	replacement := sign("second")
+	_, err = e.api.AssignWithOTAReceipt(ctx, req)
+	require.ErrorIs(t, err, ErrOTASignedArtifactRequired)
+	req = otaRequest(t, ctx, e.api, "dev-1", "fw-1")
+	req.LineID++
 	decision, err := e.api.AssignWithOTAReceipt(ctx, req)
 	require.NoError(t, err)
 	view, err := e.api.AssignmentByToken(ctx, decision.AssignmentToken)

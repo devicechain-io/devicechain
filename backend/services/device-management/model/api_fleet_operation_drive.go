@@ -99,8 +99,8 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		return res, nil
 	}
 	op := &FleetOperation{}
-	err := api.RDB.DB(ctx).Scopes(api.fleetExecutableScope).
-		Where("token = ? AND dispatch = ?", token, FleetDispatchRunning).First(op).Error
+	err := api.RDB.DB(ctx).Scopes(api.fleetDriverScope).
+		Where("token = ?", token).First(op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return res, nil
 	}
@@ -119,6 +119,12 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		}
 		api.touchFleetRuntime(ctx, op, &posted, &res.Hold)
 	}()
+
+	if fleetOTAExplicit(op) {
+		if err := api.retryFleetOTA(ctx, op, caps, mode, res); err != nil || op.Dispatch != FleetDispatchRunning {
+			return res, err
+		}
+	}
 
 	// 0. A timed-out control caller needs a chance to win the fence on retry.
 	// An abandoned marker expires; PostgreSQL never consults the process clock.
@@ -750,11 +756,11 @@ func (api *Api) finishDriven(ctx context.Context, res *FleetDriveResult, op *Fle
 			decision = event
 			return changes, event, err
 		}
-		remains, err := fleetPlannedRemains(tx, cur.ID)
+		_, finish, err := fleetDriveWork(tx, cur)
 		if err != nil {
 			return nil, nil, err
 		}
-		if remains {
+		if !finish {
 			return nil, nil, illegal(cur, "dispatched while lines remain")
 		}
 		var posted int64
