@@ -197,6 +197,75 @@ func TestRecoveredCampaignClaimsPreserveCommittedBatch(t *testing.T) {
 	}
 }
 
+func TestCampaignRetryRecoversRefusedElement(t *testing.T) {
+	for _, scenario := range []string{"interrupted-write", "legacy-link"} {
+		t.Run(scenario, func(t *testing.T) {
+			api := newCampaignTestApi(t)
+			ctx := tenantCtx()
+			const deviceCount = 5
+			key := fireIntoACeiling(t, api, deviceCount)
+			refused, err := api.CampaignElements(ctx, "nightly", key, string(ElementRefused), 0, 0)
+			require.NoError(t, err)
+			require.Len(t, refused, 1)
+			el := refused[0].Element
+			retryToken := el.BatchToken.String + "-r1"
+			api.DefaultHeldCommandCeiling = 10000
+
+			switch scenario {
+			case "interrupted-write":
+				lost := errors.New("replica died while reviving refused element")
+				linkAttempted := false
+				// The old code commits the link, then fails its separate status write.
+				// With both fields in one write, the same fault must leave neither changed.
+				updates := api.RDB.Database.Callback().Update()
+				require.NoError(t, updates.Before("gorm:update").Register("test:lost-retry-status", func(tx *gorm.DB) {
+					set, ok := tx.Statement.Dest.(map[string]any)
+					if !ok || tx.Statement.Table != "campaign_elements" {
+						return
+					}
+					linkAttempted = linkAttempted || set["retry_batch_token"] == retryToken
+					if linkAttempted && set["status"] == string(ElementDispatched) {
+						tx.AddError(lost)
+					}
+				}))
+				_, err = api.RetryCampaignFailed(ctx, "nightly", key, false)
+				require.NoError(t, updates.Remove("test:lost-retry-status"))
+				require.ErrorIs(t, err, lost)
+				stillRefused := elementOf(t, api, "nightly", el.DeviceToken)
+				if stillRefused.RetryBatchToken.Valid || stillRefused.Status != string(ElementRefused) {
+					t.Errorf("failed write left link %v and status %s, want an unlinked REFUSED element", stillRefused.RetryBatchToken, stillRefused.Status)
+				}
+			case "legacy-link":
+				res, err := api.RetryCampaignFailed(ctx, "nightly", key, false)
+				require.NoError(t, err)
+				require.Equal(t, []string{retryToken}, res.Batches)
+				// Recreate the row left by an older replica after its link-only write.
+				require.NoError(t, api.RDB.DB(ctx).Model(&CampaignElement{}).Where("id = ?", el.ID).
+					Updates(map[string]any{"status": el.Status, "reason": el.Reason}).Error)
+			}
+			require.Equal(t, 1, commandsFor(t, api, el.DeviceToken), "the retry batch already committed")
+
+			for restart := 1; restart <= 2; restart++ {
+				api = NewApi(api.RDB)
+				res, err := api.RetryCampaignFailed(ctx, "nightly", key, false)
+				require.NoError(t, err)
+				require.Zero(t, res.Retried)
+				require.Equal(t, 1, commandsFor(t, api, el.DeviceToken))
+				got := elementOf(t, api, "nightly", el.DeviceToken)
+				if got.RetryBatchToken.String != retryToken || got.Status != string(ElementDispatched) || got.Reason.Valid {
+					t.Errorf("restart %d left link %v, status %s and reason %v, want %s and DISPATCHED with no reason",
+						restart, got.RetryBatchToken, got.Status, got.Reason, retryToken)
+				}
+				counts, err := api.CampaignCycleSummary(ctx, "nightly", key)
+				require.NoError(t, err)
+				if counts.Refused != 0 || counts.Dispatched != deviceCount {
+					t.Errorf("restart %d summary = %+v, want %d dispatched and zero refused", restart, counts, deviceCount)
+				}
+			}
+		})
+	}
+}
+
 func TestRecoveredCampaignMembershipSettleChecksForConcurrentBatch(t *testing.T) {
 	for _, unavailable := range []bool{false, true} {
 		t.Run(map[bool]string{false: "removed", true: "unavailable"}[unavailable], func(t *testing.T) {
