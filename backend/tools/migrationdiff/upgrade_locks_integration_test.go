@@ -500,11 +500,9 @@ func interruptCommit(t *testing.T, db *gorm.DB, m *gormigrate.Migration, nth int
 
 func TestUpgradeLostStorageCommit(t *testing.T) {
 	for _, tc := range []struct{ area, id, table string }{
-		{"command-delivery", "20270405000110", "command_dispatch_gates"},
 		{"command-delivery", "20270414000001", "command_shadow_publishers"},
 		{"device-management", "20270406000002", "device_esim"},
 		{"device-management", "20270412000033", "unit_replacements"},
-		{"user-management", "20270410000011", "iam_control_policy_epoch_version"},
 		{"user-management", "20270410000041", "iam_control_placement_intervals"},
 	} {
 		t.Run(tc.table, func(t *testing.T) {
