@@ -5,6 +5,8 @@ package rdb
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -618,6 +620,10 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 	if err != nil || !acquired {
 		return false, err
 	}
+	// cancelled is set when the pass failed with its context done. The driver may then have
+	// broken the pinned session itself, and a session that is already gone has released its
+	// lock on the server, so a cleanup that finds it gone is not a lost lock.
+	var cancelled bool
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -632,6 +638,8 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 			discardConn(conn)
 		}
 		switch {
+		case err != nil && cancelled && (errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone)):
+			// The cancellation ended the session; the lock went with it.
 		case err != nil:
 			advisorySessionCleanupFailures.WithLabelValues(advisoryCleanupError).Inc()
 			log.Warn().Err(err).Msg("Could not confirm advisory session cleanup. Discarded the connection.")
@@ -643,7 +651,17 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 
 	pinned := rdb.Database.Session(&gorm.Session{NewDB: true, Context: ctx})
 	pinned.Statement.ConnPool = conn
-	return true, fn(pinned)
+	err = fn(pinned)
+	if err != nil && ctx.Err() != nil {
+		// With the context done, the driver reports a statement it never sent as a bad
+		// connection, and database/sql closes the pinned session instead of retrying on
+		// another one. Say it was a cancellation, and keep what the driver said.
+		cancelled = true
+		if !errors.Is(err, ctx.Err()) {
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+	}
+	return true, err
 }
 
 // Start component.

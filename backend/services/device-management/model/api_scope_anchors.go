@@ -42,7 +42,7 @@ import (
 // More than rdb.MaxLookupKeys tokens is refused with LIMIT_EXCEEDED.
 func (api *Api) DeviceScopeAnchors(ctx context.Context, tokens []string) (map[string][]string, error) {
 	devices := make([]*Device, 0)
-	if err := rdb.FindByKeys(api.RDB.DB(ctx), &devices, "token", tokens); err != nil {
+	if err := rdb.FindByKeys(api.passDB(ctx), &devices, "token", tokens); err != nil {
 		return nil, err
 	}
 	out := make(map[string][]string, len(devices))
@@ -57,14 +57,14 @@ func (api *Api) DeviceScopeAnchors(ctx context.Context, tokens []string) (map[st
 		out[d.Token] = []string{}
 	}
 	rels := make([]EntityRelationship, 0)
-	tracked := api.RDB.DB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", true)
-	if err := rdb.FindByKeys(api.RDB.DB(ctx).
+	tracked := api.passDB(ctx).Model(&EntityRelationshipType{}).Select("id").Where("tracked = ?", true)
+	if err := rdb.FindByKeys(api.passDB(ctx).
 		Where("source_type = ?", string(entity.TypeDevice)).
 		Where("relationship_type_id IN (?)", tracked).
 		Order("entity_relationships.id ASC"), &rels, "source_id", ids); err != nil {
 		return nil, err
 	}
-	groups, err := accessGroupAnchors(api.RDB.DB(ctx), ids)
+	groups, err := accessGroupAnchors(api.passDB(ctx), ids)
 	if err != nil {
 		return nil, err
 	}

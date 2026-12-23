@@ -214,7 +214,7 @@ func controlClaimNow(db *gorm.DB) (time.Time, error) {
 func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *gorm.DB, now time.Time) error) error {
 	state := &controlClaimTxState{families: map[string]bool{}}
 	txCtx := context.WithValue(ctx, controlClaimTxKey{}, state)
-	db := api.RDB.DB(txCtx)
+	db := api.passDB(txCtx)
 	err := db.Transaction(func(tx *gorm.DB) error {
 		fact := tx.WithContext(controlFactContext(txCtx))
 		if err := fleetSetLockTimeout(fact, controlClaimLockTimeout); err != nil {

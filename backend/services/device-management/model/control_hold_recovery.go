@@ -19,7 +19,7 @@ import (
 // Recovery can replay a decision or abandon an expired seal. It never
 // manufactures caller authority to commit a pending change.
 func (api *Api) recoverHold(ctx context.Context, cancelID string, purge bool) error {
-	db := api.RDB.DB(controlFactContext(ctx))
+	db := api.passDB(controlFactContext(ctx))
 	row, err := outstandingHold(db)
 	if err != nil {
 		return err
@@ -153,7 +153,7 @@ func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
 const holdRetention = MaxControlHoldDuration + 24*time.Hour
 
 func (api *Api) pruneHolds(ctx context.Context) error {
-	db := api.RDB.DB(controlFactContext(ctx))
+	db := api.passDB(controlFactContext(ctx))
 	now, err := controlClaimNow(db)
 	if err != nil {
 		return err

@@ -162,7 +162,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 
 func (api *Api) fleetOperationByToken(ctx context.Context, token string) (*FleetOperation, error) {
 	var op FleetOperation
-	err := api.RDB.DB(ctx).Where("token = ?", token).First(&op).Error
+	err := api.passDB(ctx).Where("token = ?", token).First(&op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}

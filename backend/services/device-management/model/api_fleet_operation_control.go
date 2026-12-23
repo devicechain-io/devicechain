@@ -213,7 +213,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
 	// capture exactly the value written, so completion cannot clear a newer caller.
-	db := api.RDB.DB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	db := api.passDB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
 	var request FleetOperationRuntime
 	written := db.Model(&request).Where("operation_id = ?", head.ID).
 		Clauses(clause.Returning{Columns: []clause.Column{{Name: "control_requested_at"}}}).
@@ -304,7 +304,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		// context, outlives that request, and has its own bounded database wait.
 		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		clean := api.RDB.DB(clearCtx).Session(&gorm.Session{SkipDefaultTransaction: true})
+		clean := api.passDB(clearCtx).Session(&gorm.Session{SkipDefaultTransaction: true})
 		// A start or resume begins a new execution epoch, and a hold an earlier epoch left is not
 		// this one's. It is cleared BEFORE the marker, while the marker still holds every driver
 		// pass off, so no pass can see the new epoch with the old hold. The dependency auto-pause
@@ -943,7 +943,7 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 	if core.IsSystemContext(ctx) {
 		return 0, errors.New("bulk-change expiry must not inherit system authority")
 	}
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	if tenant, ok := core.TenantFromContext(ctx); ok {
 		if err := rdb.ReadFenceIfEnforced(ctx, db, tenant); errors.Is(err, rdb.ErrTenantPurged) {
 			return 0, nil // the purge erases these rows; expiring them would only be in its way

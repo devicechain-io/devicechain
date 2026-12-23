@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -33,7 +34,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 	}
 	var failures []error
 	var after uint
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	operations := db.Statement.Quote(db.NamingStrategy.TableName("FleetOperation"))
 	lines := db.Statement.Quote(db.NamingStrategy.TableName("FleetOperationLine"))
 	postedLines := db.Model(&FleetOperationLine{}).Select("1").
@@ -59,7 +60,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 			after = hint.ID
 			var counts fleetRowCounts
 			aborted := false
-			err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			err := api.passDB(ctx).Transaction(func(tx *gorm.DB) error {
 				counts, aborted = fleetRowCounts{}, false
 				if err := fleetSetLockTimeout(tx, fleetFenceWait); err != nil {
 					return err
@@ -313,8 +314,9 @@ type fleetMaintenanceCursor struct {
 func (api *Api) MaintainFleetOperations(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	pass := func() error {
-		tenants, err := api.RDB.TenantsWith(ctx, &FleetOperation{})
+	pass := func(ctx context.Context) error {
+		store := &rdb.RdbManager{Database: api.passDB(ctx)}
+		tenants, err := store.TenantsWith(ctx, &FleetOperation{})
 		if err != nil {
 			return err
 		}
@@ -333,7 +335,7 @@ func (api *Api) MaintainFleetOperations(ctx context.Context) error {
 			api.fleetMaintenanceCursor.after = tenant
 			api.fleetMaintenanceCursor.Unlock()
 			repairErr := api.RepairFleetErasure(tctx)
-			now, err := fleetMaintenanceNow(api.RDB.DB(tctx))
+			now, err := fleetMaintenanceNow(api.passDB(tctx))
 			if err != nil {
 				return errors.Join(repairErr, err)
 			}
@@ -341,8 +343,5 @@ func (api *Api) MaintainFleetOperations(ctx context.Context) error {
 		})
 		return err
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass()
-	}
-	return api.RDB.SingletonPass(ctx, "device-management-bulk-change-maintenance", pass)
+	return api.runSingletonPass(ctx, "device-management-bulk-change-maintenance", pass)
 }

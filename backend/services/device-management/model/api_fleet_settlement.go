@@ -404,7 +404,7 @@ func (api *Api) settleFleetLines(ctx context.Context, fast, due bool) (int64, er
 	if !ok || tenant == "" {
 		return 0, fmt.Errorf("bulk change settlement requires a tenant")
 	}
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	var total int64
 	var after, upTo uint
 	cursor := &api.fleetSettlementDeadlineCursor
@@ -732,10 +732,10 @@ func (api *Api) RunFleetSettlement(ctx context.Context, fast, due bool) error {
 // SweepFleetSettlement runs at startup and every five minutes. It scans every
 // tenant, including CLOSED operations and uncaptured state tails.
 func (api *Api) SweepFleetSettlement(ctx context.Context) error {
-	pass := func() error {
+	pass := func(ctx context.Context) error {
 		var tenants []string
 		// System context lists tenant IDs only; each tenant's sweep runs under core.WithTenant.
-		err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Scopes(fleetConfigSettlementScope).Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error
+		err := api.passDB(core.WithSystemContext(ctx)).Model(&FleetOperation{}).Scopes(fleetConfigSettlementScope).Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error
 		if err != nil {
 			return err
 		}
@@ -753,10 +753,7 @@ func (api *Api) SweepFleetSettlement(ctx context.Context) error {
 		}
 		return core.PassResult(len(tenants), failed, last)
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass()
-	}
-	return api.RDB.SingletonPass(ctx, "device-management-bulk-change-settlement-sweep", pass)
+	return api.runSingletonPass(ctx, "device-management-bulk-change-settlement-sweep", pass)
 }
 
 // fleetSettled is one settlement written by a pass, counted once its transaction commits.

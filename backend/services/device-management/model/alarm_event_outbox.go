@@ -124,7 +124,11 @@ func (api *Api) drainAlarmEvents(ctx context.Context, pageSize int, observe bool
 	if ctx.Err() != nil {
 		cancel()
 	}
-	sys := api.RDB.DB(core.WithSystemContext(base))
+	// Carry only the pinned session into the fresh relay context.
+	if session, ok := ctx.Value(passSessionKey{api}).(*gorm.DB); ok {
+		base = context.WithValue(base, passSessionKey{api}, session)
+	}
+	sys := api.passDB(core.WithSystemContext(base))
 	var tenants []string
 	// Cross-tenant discovery of tenant IDs only, and only of tenants with a row to publish: a
 	// tenant whose rows are all quarantined is not visited again.
@@ -167,7 +171,7 @@ func (e *alarmEventPublishError) Error() string { return "publishing alarm event
 func (e *alarmEventPublishError) Unwrap() error { return e.err }
 
 func (api *Api) drainTenantAlarmEvents(ctx context.Context, pub AlarmEventPublisher, pageSize int) (int, int, int, error) {
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	var rows []PendingAlarmEvent
 	if err := db.Where("quarantined_at IS NULL").Order("id").Limit(pageSize).Find(&rows).Error; err != nil {
 		return 0, 0, 0, err
@@ -245,21 +249,16 @@ func (api *Api) DrainAlarmEventsLocked(ctx context.Context) error {
 	return api.drainAlarmEventsLocked(ctx, true)
 }
 
-// drainAlarmEventsLocked runs a pass under the advisory lock. The lock is held on its own
-// session while the pass works on pooled connections, as the deletion outbox's is: if that
-// session is lost mid-pass (a terminated backend, a failover), another replica can take the lock
-// and publish while this pass finishes its page. Delivery is at least once either way, and in
-// that window two passes can publish one tenant's events out of id order.
+// A lost session prevents acknowledgement in the database. A page already
+// read can still publish, so delivery remains at least once across takeover.
 func (api *Api) drainAlarmEventsLocked(ctx context.Context, observe bool) error {
 	if observe {
 		api.observeAlarmEvents(ctx)
 	}
-	pass := func() error { _, err := api.drainAlarmEvents(ctx, AlarmEventDrainPageSize, false); return err }
-	// SQLite, the unit-test engine, has no pg_try_advisory_lock and runs in one process.
-	if api.RDB.DB(ctx).Dialector.Name() != "postgres" {
-		return pass()
-	}
-	return api.RDB.SingletonPass(ctx, alarmEventDrainLockName, pass)
+	return api.runSingletonPass(ctx, alarmEventDrainLockName, func(ctx context.Context) error {
+		_, err := api.drainAlarmEvents(ctx, AlarmEventDrainPageSize, false)
+		return err
+	})
 }
 
 // observeAlarmEvents runs on every replica, outside the singleton pass.
