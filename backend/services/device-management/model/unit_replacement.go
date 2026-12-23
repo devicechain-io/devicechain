@@ -109,8 +109,17 @@ func refuseQualifiedUnit(tx *gorm.DB, deviceID, generation uint) error {
 	return nil
 }
 
-// CheckConnectUnit is called only after proof of the password or token.
-// It is independent of ConnectReplacement, the best-effort report address.
+// ConnectUnit is the transient admission snapshot carried on a connect's credential copy.
+// Checked distinguishes generation zero from the legacy path, which has no snapshot.
+type ConnectUnit struct {
+	Generation uint
+	Prior      bool
+	Pending    bool
+	Checked    bool
+}
+
+// CheckConnectUnit is called only after proof of the password or token. MQTT
+// grants use the resulting snapshot, including the prepared-operation fence.
 func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 	if api.Replacement == nil {
 		return nil
@@ -119,7 +128,7 @@ func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 	return err
 }
 
-// Read the matched credential and owner, stamp, mark and qualification in
+// Read the matched credential and owner, generation, qualification and fence in
 // one statement. Renewal also needs the generation for historical units.
 // Like lockedGeneration include all journal rows. Adding zero keeps MAX
 // from walking the primary key backwards for a never-replaced device.
@@ -134,16 +143,19 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 		Group("tenant_id, device_id")
 	qualified := db.Model(&UnitReplacement{}).Select("1").
 		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation = latest.generation")
+	pending := db.Model(&UnitReplacement{}).Select("1").
+		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation IS NULL")
 	var row struct {
 		DeviceCredential
 		UnitGeneration uint
 		Qualified      bool
+		Pending        bool
 	}
 	result := db.Raw(`SELECT matched.prior_unit, matched.replacement_generation,
- COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified
+ COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified, EXISTS (?) AS pending
  FROM (?) AS matched LEFT JOIN (?) AS latest
  ON latest.tenant_id = matched.tenant_id AND latest.device_id = matched.device_id`,
-		qualified, matched, latest).Scan(&row)
+		qualified, pending, matched, latest).Scan(&row)
 	if result.Error != nil {
 		return 0, result.Error
 	}
@@ -153,6 +165,7 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 	if row.Qualified && !currentCredential(&row.DeviceCredential, row.UnitGeneration) {
 		return 0, ErrCredentialNotResolved
 	}
+	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true}
 	return row.UnitGeneration, nil
 }
 
