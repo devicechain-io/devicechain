@@ -86,6 +86,12 @@ func TestInstanceDatabaseV2PauseTimescale(t *testing.T) {
 	require.NoError(t, conn.QueryRow(ctx, "SELECT add_job('pause_test_job', '1 day', initial_start => now() + interval '1 day')").Scan(&on))
 	require.NoError(t, conn.QueryRow(ctx, "SELECT add_job('pause_test_job', '1 day', scheduled => false)").Scan(&off))
 
+	// The launcher gives a new database its scheduler only while a worker slot is free, and
+	// retries as much as a minute later. Ask for it here, so that a full server fails by name.
+	var started bool
+	require.NoError(t, conn.QueryRow(ctx, "SELECT _timescaledb_functions.start_background_workers()").Scan(&started))
+	require.True(t, started, "no background worker slot is free for the job scheduler")
+
 	run := pauseTestSQL(conn)
 	db := pauseDatabases{run, run}
 	ids, err := db.primaries(ctx, [2]string{})
@@ -100,7 +106,7 @@ func TestInstanceDatabaseV2PauseTimescale(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var exists bool
 		return conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'renamed-pause-worker')").Scan(&exists) == nil && exists
-	}, 20*time.Second, 100*time.Millisecond)
+	}, 90*time.Second, 100*time.Millisecond, "TimescaleDB never started the job")
 	require.ErrorContains(t, waitPauseJobs(ctx, run, 50*time.Millisecond), "drain")
 	p, _, _ := pauseFixture(t)
 	require.NoError(t, p.setPauseJobs(ctx, run, record, false))
