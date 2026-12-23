@@ -231,18 +231,20 @@ func (api *Api) CalculatedEvents(ctx context.Context, req CalculatedEventsReques
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	// Ordered by sample, then name and row identity, so a sample's rows are adjacent and a key
-	// a sample holds twice (two readings of one batch at one instant) resolves the same way on
-	// every read: the first row by payload id.
-	// The device's CURRENT incarnation only: a token deleted and created again keeps the
-	// deleted device's readings stored, and a preview of them would describe another device.
-	// The same deadline as every other event read: the bound below adds a subquery over the
-	// device's stored events, which the request's time window does not limit.
-	ctx, cancel, bound := boundEventRead(ctx, nil)
-	defer cancel()
+	// Drain the database rows within the event read deadline. The snapshot is
+	// released before the GraphQL handler can send the result to the client.
+	return readDeviceEvents(ctx, api, &req.DeviceToken, nil, func(ctx context.Context) (*CalculatedEventsResult, error) {
+		return api.readCalculatedEvents(ctx, req, keys, formula, env, types)
+	})
+}
+
+func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRequest, keys []string,
+	formula *calcfield.Formula, env *calcfield.Env, types map[string]calcfield.Type) (*CalculatedEventsResult, error) {
+	// Ordered by sample, then name and row identity. For duplicate readings of
+	// a key in one sample, the first payload ID wins.
 	incarnation, err := api.deviceIncarnationBound(ctx, &req.DeviceToken)
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	query := api.RDB.DB(ctx).Model(&MeasurementEvent{}).
 		Select("event_id, occurred_time, name, value").
@@ -252,7 +254,7 @@ func (api *Api) CalculatedEvents(ctx context.Context, req CalculatedEventsReques
 		Order("occurred_time ASC, event_id ASC, name ASC, payload_id ASC").
 		Rows()
 	if err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -266,7 +268,7 @@ func (api *Api) CalculatedEvents(ctx context.Context, req CalculatedEventsReques
 	for rows.Next() {
 		var row storedInputRow
 		if err := rows.Scan(&row.EventId, &row.OccurredTime, &row.Name, &row.Value); err != nil {
-			return nil, boundedReadError(ctx, err, bound)
+			return nil, err
 		}
 		if cur == nil || !row.OccurredTime.Equal(cur.OccurredTime) || !bytes.Equal(row.EventId, cur.EventId) {
 			if cur != nil {
@@ -284,7 +286,7 @@ func (api *Api) CalculatedEvents(ctx context.Context, req CalculatedEventsReques
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, boundedReadError(ctx, err, bound)
+		return nil, err
 	}
 	if cur != nil {
 		ev.finish()
