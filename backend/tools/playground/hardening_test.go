@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -68,80 +67,35 @@ func TestACancelledCommandDoesNotWaitOnItsChild(t *testing.T) {
 
 func ledgerPlatform(t *testing.T) (*fakePlatform, *Driver) {
 	t.Helper()
-	p := newPlatform()
+	p := newPlatform(t)
 	d := p.driver(cfg3())
-	d.Days = NewDayLedger(filepath.Join(t.TempDir(), "days.json"))
 	return p, d
 }
 
-// 🔴 Codex's finding, reproduced. A destroy that fails every night leaves its slot's tenant
-// alive; three days later the slot is current again, `sim create` is idempotent against
-// the surviving tenant, and the "reset" would keep what a visitor left. The ledger notices.
-func TestASlotThatFailedToDestroyIsRefusedWhenItComesRound(t *testing.T) {
+// Repeated destroy failures leave the live set bounded across restarts.
+func TestFailedCleanupNeverAddsAnotherDay(t *testing.T) {
 	p, d := ledgerPlatform(t)
 	ctx := context.Background()
-	stale := SimName("sitepulse", Slot(at(0, 3).Add(5*time.Minute), cfg3()))
+	p.now = at(0, 3)
+	plan, err := d.Rotate(ctx, p.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := plan.Create[0]
 	p.failOn["sim destroy "+stale] = true
-	for day := 0; day < 3; day++ {
-		p.now = at(day, 3).Add(5 * time.Minute)
-		if _, err := d.Rotate(ctx, p.now); err != nil {
-			t.Fatalf("day %d: %v", day, err)
+	for day := 1; day < 12; day++ {
+		p.now = at(day, 3)
+		d = p.driver(cfg3())
+		if _, err := d.Rotate(ctx, p.now); err == nil || !strings.Contains(err.Error(), stale) {
+			t.Fatalf("day %d did not report the blocked delete: %v", day, err)
 		}
-		if day == 0 {
-			p.tenants[stale]["visitor-edit"] = true
-		}
-	}
-	p.now = at(3, 3).Add(5 * time.Minute)
-	_, err := d.Rotate(ctx, p.now)
-	if err == nil || !strings.Contains(err.Error(), "still holds the tenant of playground day") {
-		t.Fatalf("slot a came round holding day 0's tenant and was reused: %v", err)
-	}
-	if !p.tenants[stale]["visitor-edit"] {
-		t.Fatal("the fake lost the visitor's edit, so this test shows nothing")
-	}
-}
-
-// Codex's second round: refusing and telling the maintainer to destroy it by hand left the
-// ledger entry behind, so the slot stayed refused after the destroy. The driver now destroys
-// the stale tenant itself, forgets it, and the slot is usable, and fresh, once the platform
-// releases the token.
-func TestAStaleSlotIsDestroyedAndComesBackFreshAfterTheHold(t *testing.T) {
-	p, d := ledgerPlatform(t)
-	ctx := context.Background()
-	stale := SimName("sitepulse", Slot(at(0, 3).Add(5*time.Minute), cfg3()))
-	p.failOn["sim destroy "+stale] = true
-	for day := 0; day < 3; day++ {
-		p.now = at(day, 3).Add(5 * time.Minute)
-		if _, err := d.Rotate(ctx, p.now); err != nil {
-			t.Fatalf("day %d: %v", day, err)
-		}
-		if day == 0 {
-			p.tenants[stale]["visitor-edit"] = true
+		if len(p.tenants) != 1 || p.tenants[stale] == nil {
+			t.Fatalf("day %d accumulated tenants: %v", day, p.tenants)
 		}
 	}
-	delete(p.failOn, "sim destroy "+stale) // whatever blocked the delete is gone
-
-	p.now = at(3, 3).Add(5 * time.Minute)
-	if _, err := d.Rotate(ctx, p.now); err == nil || !strings.Contains(err.Error(), "has been destroyed now") {
-		t.Fatalf("the stale slot was not destroyed and reported: %v", err)
-	}
-	if _, still := p.tenants[stale]; still {
-		t.Fatal("the stale tenant survived the driver's own destroy")
-	}
-	if _, ok, _ := d.Days.Get(stale); ok {
-		t.Fatal("the ledger still names the destroyed sim, so the slot would stay refused")
-	}
-
-	p.now = at(3, 4) // inside the token hold: the create is refused, loudly
-	if _, err := d.Rotate(ctx, p.now); err == nil {
-		t.Fatal("a create inside the token hold was accepted")
-	}
-	p.now = at(3, 16) // hold over, same playground day
+	delete(p.failOn, "sim destroy "+stale)
 	if _, err := d.Rotate(ctx, p.now); err != nil {
-		t.Fatalf("the slot did not heal after the hold: %v", err)
-	}
-	if got := p.tenants[stale]; len(got) != 1 || !got["seed"] {
-		t.Fatalf("the healed slot is not the seed: %v", got)
+		t.Fatalf("retry after removing the delete blocker: %v", err)
 	}
 }
 
@@ -154,32 +108,9 @@ func TestTheDayIsRecordedBeforeTheCreate(t *testing.T) {
 	if _, err := d.Rotate(context.Background(), p.now); err == nil {
 		t.Fatal("expected the create to fail")
 	}
-	name := SimName("sitepulse", Slot(p.now, d.Cfg))
+	name := SimName("sitepulse", Day(p.now, d.Cfg.ResetHour))
 	if day, ok, _ := d.Days.Get(name); !ok || day != Day(p.now, d.Cfg.ResetHour) {
 		t.Fatalf("the day was not recorded ahead of the create: %v %v", day, ok)
-	}
-}
-
-// The control for the test above: with no ledger, the same nights end in a "successful"
-// rotation that keeps the visitor's edit. That is the defect, and it is why the test above
-// is not vacuous.
-func TestWithoutTheLedgerAStaleSlotIsSilentlyReused(t *testing.T) {
-	p := newPlatform()
-	d := p.driver(cfg3())
-	ctx := context.Background()
-	stale := SimName("sitepulse", Slot(at(0, 3).Add(5*time.Minute), cfg3()))
-	p.failOn["sim destroy "+stale] = true
-	for day := 0; day < 4; day++ {
-		p.now = at(day, 3).Add(5 * time.Minute)
-		if _, err := d.Rotate(ctx, p.now); err != nil {
-			t.Fatalf("day %d: %v", day, err)
-		}
-		if day == 0 {
-			p.tenants[stale]["visitor-edit"] = true
-		}
-	}
-	if !p.tenants[stale]["visitor-edit"] {
-		t.Fatal("expected the stale tenant to survive the unprotected rotation")
 	}
 }
 
@@ -194,8 +125,9 @@ func TestARestartInsideTheDayIsNotStale(t *testing.T) {
 	}
 }
 
-func TestADestroyedSlotCanBeUsedAgainAfterItsHold(t *testing.T) {
+func TestRotationsWithPermanentlyRetiredTokens(t *testing.T) {
 	p, d := ledgerPlatform(t)
+	p.permanent = true
 	ctx := context.Background()
 	for day := 0; day < 7; day++ {
 		p.now = at(day, 3).Add(5 * time.Minute)
@@ -222,8 +154,7 @@ func TestAnUnreadableLedgerIsNotTrustedAsEmpty(t *testing.T) {
 func TestAnEntryForAVanishedSimIsDropped(t *testing.T) {
 	p, d := ledgerPlatform(t)
 	p.now = at(1, 12)
-	plan := PlanRotation(p.now, d.Cfg)
-	gone := plan.Destroy[0]
+	gone := PlanRotation(at(0, 12), d.Cfg).Create[0]
 	if err := d.Days.Set(gone, 99); err != nil {
 		t.Fatal(err)
 	}
