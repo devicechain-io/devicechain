@@ -257,6 +257,18 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	}
 	admissible := withoutRefused(targets.deviceTokens, refusals)
 
+	// A retry copies a command decided for specific devices, not for whoever holds their tokens
+	// now. A replaced device is refused like any other, so one of them obeys allowPartial and
+	// does not block the rest of the fleet.
+	if retry != nil {
+		replaced, err := api.replacedRetryTargets(ctx, retry, admissible, incarnations)
+		if err != nil {
+			return nil, err
+		}
+		refusals = append(refusals, replaced...)
+		admissible = withoutRefused(admissible, replaced)
+	}
+
 	// The maintenance-window gate, over the devices the vocabulary gate let through. A device
 	// whose window opens only after the command expires is REFUSED like any other (and so
 	// obeys allowPartial); one whose window is merely closed is admitted with a hold that

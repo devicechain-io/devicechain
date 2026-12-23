@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"gorm.io/gorm"
 
@@ -258,6 +259,49 @@ func (api *Api) checkRetryEligibility(db *gorm.DB, plan *retryPlan, devices []st
 		"%d of %d named devices cannot be retried", len(bad), len(devices))
 }
 
+// replacedRetryTargets refuses the devices whose token no longer names the device the original
+// batch was sent to: deleted since, and its token taken by another device once the quarantine
+// ended. current is what device-management answered for this retry (api.validateBatchTargets).
+//
+// A command row that recorded its device's id must match the current one exactly, and an id
+// device-management did not return is a mismatch: the device cannot be shown to be the same. A
+// target with no recorded id (refused by the original, or written before ids were recorded) is
+// judged by the deletion record instead, by the time rule deletedCovers uses for such rows.
+//
+// It needs no lock. The recorded id never changes, and the retry's own commands are stamped with
+// current, so a deletion that lands after this read is caught by deletedCovers at their claim.
+func (api *Api) replacedRetryTargets(ctx context.Context, plan *retryPlan, devices []string,
+	current map[string]uint64) ([]BatchDeviceRefusal, error) {
+	var refusals []BatchDeviceRefusal
+	for chunk := range slices.Chunk(devices, retryLookupChunk) {
+		var rows []Command
+		if err := api.RDB.DB(ctx).Select("device_token", "device_incarnation").
+			Where("batch_id = ? AND device_token IN ? AND device_incarnation IS NOT NULL", plan.original.ID, chunk).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		recorded := make(map[string]uint64, len(rows))
+		for _, row := range rows {
+			recorded[row.DeviceToken] = uint64(row.DeviceIncarnation.Int64)
+		}
+		var gone []string
+		if err := api.RDB.DB(ctx).Model(&DeviceGate{}).
+			Where("device_token IN ? AND deleted_through >= ?", chunk, plan.original.CreatedAt.UTC()).
+			Pluck("device_token", &gone).Error; err != nil {
+			return nil, err
+		}
+		for _, device := range chunk {
+			id, known := recorded[device]
+			if known && id == current[device] || !known && !slices.Contains(gone, device) {
+				continue
+			}
+			refusals = append(refusals, BatchDeviceRefusal{DeviceToken: device, Code: RejectRetryNotEligible,
+				Reason: "this token no longer names the device the original batch was sent to"})
+		}
+	}
+	return refusals, nil
+}
+
 // maxRetryFamily bounds the retry-family walk. A family is a root batch plus every retry beneath
 // it, built by hand one retry at a time, so a real one is a handful of batches; the bound exists
 // so a pathological lineage costs a refusal-free but bounded read rather than an unbounded one.
@@ -334,7 +378,8 @@ func retryPrecedence(code RejectionCode) int {
 
 // completeRefusals returns the devices the original refused and whose refusal the record holds
 // in full: the stored sample for a code covers every device the exact count says was refused for
-// it. Anything from a truncated code is absent, because the record cannot vouch for membership.
+// it. Anything from a truncated code is absent, because the record cannot vouch for membership,
+// and so is a device a retry refused as replaced.
 func completeRefusals(original *CommandBatch) (map[string]bool, error) {
 	out := make(map[string]bool)
 	if original.Refusals == nil || original.RefusalCounts == nil {
@@ -357,6 +402,11 @@ func completeRefusals(original *CommandBatch) (map[string]bool, error) {
 		held[r.Code]++
 	}
 	for _, r := range sample {
+		// A retry refused this device because its token had been reused. The batch was never
+		// meant for the token's new owner, so retrying the retry must not reach it either.
+		if r.Code == RejectRetryNotEligible {
+			continue
+		}
 		if held[r.Code] == total[r.Code] {
 			out[r.DeviceToken] = true
 		}

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 )
 
@@ -37,6 +39,7 @@ func newRetryFixture(t *testing.T) *retryFixture {
 
 	payload := `{"delay":5}`
 	tokens := deviceTokens(6)
+	gate.incarnations = identitiesOf(tokens)
 	original, err := api.CreateCommandBatch(ctx, &CommandBatchCreateRequest{
 		Token: "fleet-reboot", Name: "reboot", Payload: &payload, DeviceTokens: &tokens, AllowPartial: true,
 	})
@@ -68,6 +71,15 @@ func newRetryFixture(t *testing.T) *retryFixture {
 	return f
 }
 
+// identitiesOf is the answer of a device-management where every token names a live device.
+func identitiesOf(tokens []string) map[string]uint64 {
+	ids := make(map[string]uint64, len(tokens))
+	for i, token := range tokens {
+		ids[token] = uint64(i + 1)
+	}
+	return ids
+}
+
 func (f *retryFixture) retry(token string, include bool, partial bool, devices ...string) (*CommandBatch, error) {
 	return f.api.RetryCommandBatch(f.ctx, &CommandBatchRetryRequest{
 		Token: token, Of: f.original.Token, DeviceTokens: devices,
@@ -93,6 +105,79 @@ func wantCode(t *testing.T, err error, want RejectionCode) *BatchRejected {
 	}
 	t.Fatalf("err = %v, want a %s rejection", err, want)
 	return nil
+}
+
+// After the quarantine, device-management permits a deleted device's token again and validation
+// succeeds for its new owner. A retry must not hand that owner the original's command.
+func TestRetryRejectsTokenReuseAfterQuarantine(t *testing.T) {
+	f := newRetryFixture(t)
+	const device = "pump-0002" // NOT_DELIVERED
+	_, err := f.api.CancelDeletedDeviceCommands(f.ctx, device, f.gate.incarnations[device], time.Now())
+	require.NoError(t, err)
+	f.gate.incarnations[device] = 42
+
+	_, err = f.retry("retry-reused", true, false, "pump-0001", device)
+	br := wantCode(t, err, RejectBatchPartialRefused)
+	require.Len(t, br.Refusals, 1)
+	require.Equal(t, device, br.Refusals[0].DeviceToken)
+	require.Equal(t, RejectRetryNotEligible, br.Refusals[0].Code)
+
+	// allowPartial still reaches the devices that are the same ones.
+	partial, err := f.retry("retry-reused", true, true, "pump-0001", device)
+	require.NoError(t, err)
+	require.Equal(t, 1, partial.Accepted)
+	sent := commandsOf(t, f.api, f.ctx, partial.Token)
+	require.Len(t, sent, 1)
+	require.Equal(t, "pump-0001", sent[0].DeviceToken)
+
+	// The retry's own record must not make the new owner a member of it.
+	_, err = f.api.RetryCommandBatch(f.ctx, &CommandBatchRetryRequest{
+		Token: "retry-again", Of: partial.Token, DeviceTokens: []string{device}, IncludeUnknown: true, AllowPartial: true,
+	})
+	wantCode(t, err, RejectRetryNotAMember)
+}
+
+// An identity device-management did not return cannot be shown to be the original's.
+func TestRetryRejectsAnUnverifiableDevice(t *testing.T) {
+	f := newRetryFixture(t)
+	delete(f.gate.incarnations, "pump-0002")
+	_, err := f.retry("retry-unknown", false, false, "pump-0002")
+	br := wantCode(t, err, RejectBatchPartialRefused)
+	require.Equal(t, RejectRetryNotEligible, br.Refusals[0].Code)
+}
+
+// A target with no recorded id is judged by whether its token was deleted since the original.
+func TestRetryWithoutARecordedIdentityUsesTheDeletionRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, device string
+		deleted      time.Duration // from the original's creation; zero means never
+		refused      bool
+	}{
+		{"refused by the original, then replaced", "pump-0005", time.Hour, true},
+		{"refused by the original, deleted before it", "pump-0005", -time.Hour, false},
+		{"refused by the original, never deleted", "pump-0005", 0, false},
+		{"older command, then replaced", "pump-0002", time.Hour, true},
+		{"older command, never deleted", "pump-0002", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRetryFixture(t)
+			delete(f.gate.refuse, "pump-0005")
+			require.NoError(t, f.api.RDB.DB(f.ctx).Model(&Command{}).Where("batch_id = ?", f.original.ID).
+				Update("device_incarnation", nil).Error)
+			if tc.deleted != 0 {
+				_, err := f.api.CancelDeletedDeviceCommands(f.ctx, tc.device, 0, f.original.CreatedAt.Add(tc.deleted))
+				require.NoError(t, err)
+			}
+			retry, err := f.retry("retry-legacy", false, false, tc.device)
+			if !tc.refused {
+				require.NoError(t, err)
+				require.Equal(t, 1, retry.Accepted)
+				return
+			}
+			br := wantCode(t, err, RejectBatchPartialRefused)
+			require.Equal(t, RejectRetryNotEligible, br.Refusals[0].Code)
+		})
+	}
 }
 
 func TestARetryCopiesTheCommandAndLinksToTheOriginal(t *testing.T) {
