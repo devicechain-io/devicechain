@@ -28,11 +28,12 @@ type fakeAck struct{ acked bool }
 func (a *fakeAck) Ack() error { a.acked = true; return nil }
 
 type respWriter struct {
-	mu      sync.Mutex
-	writes  []string
-	devices []string
-	envs    []cmddownlink.ResponseEnvelope
-	fail    error
+	mu            sync.Mutex
+	writes        []string
+	devices       []string
+	envs          []cmddownlink.ResponseEnvelope
+	attemptNonces []string
+	fail          error
 	// onWrite runs inside a publish, before it is recorded (a test hook).
 	onWrite func()
 }
@@ -46,18 +47,18 @@ func (w *respWriter) WriteToDevice(_ context.Context, device string, msgs ...mes
 	for _, m := range msgs {
 		w.writes = append(w.writes, string(m.Value))
 	}
-	if w.fail != nil {
-		return w.fail
-	}
 	for _, m := range msgs {
 		var e cmddownlink.ResponseEnvelope
 		if err := json.Unmarshal(m.Value, &e); err != nil {
 			return err
 		}
-		w.devices = append(w.devices, device)
-		w.envs = append(w.envs, e)
+		w.attemptNonces = append(w.attemptNonces, e.DispatchNonce)
+		if w.fail == nil {
+			w.devices = append(w.devices, device)
+			w.envs = append(w.envs, e)
+		}
 	}
-	return nil
+	return w.fail
 }
 
 type fakeClaimer struct {

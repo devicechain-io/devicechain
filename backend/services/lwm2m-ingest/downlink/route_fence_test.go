@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ type routeCD struct {
 	payload   string
 	calls     []string
 	afterMark func()
+	onConfirm func()
 	onRotate  func(string)
 	confirm   string
 }
@@ -100,15 +102,20 @@ func (cd *routeCD) Query(_ context.Context, target, tenant, query string, vars m
 		if cd.onRotate != nil {
 			cd.onRotate(previous)
 		}
+		if cd.onConfirm != nil {
+			cd.onConfirm()
+		}
 	}
 	return nil
 }
 
 type routeDevice struct {
-	peer           *handoffqual.Peer
-	addr           string
-	silent         atomic.Bool
-	nonConfirmable atomic.Bool
+	peer   *handoffqual.Peer
+	addr   string
+	silent atomic.Bool
+
+	mu    sync.Mutex
+	types []message.Type
 }
 
 // Capture at a separate UDP endpoint, before answering, including every GET.
@@ -122,7 +129,9 @@ func newRouteDevice(t *testing.T, site handoffqual.Site, received func(string)) 
 	device := &routeDevice{peer: peer, addr: l.LocalAddr().String()}
 	router := mux.NewRouter()
 	router.DefaultHandleFunc(func(w mux.ResponseWriter, r *mux.Message) {
-		device.nonConfirmable.Store(r.Type() == message.NonConfirmable)
+		device.mu.Lock()
+		device.types = append(device.types, r.Type())
+		device.mu.Unlock()
 		path, err := r.Path()
 		if err != nil {
 			t.Error(err)
@@ -222,7 +231,10 @@ func TestUnknownOutcomeFence(t *testing.T) {
 	answers := d.responses.(*fakePublisher).responses()
 	require.Len(t, answers, 1)
 	require.Equal(t, reachUnanswered, answers[0].Reach)
-	require.True(t, dev.nonConfirmable.Load(), "go-coap must not retransmit the unanswered write")
+	dev.mu.Lock()
+	types := append([]message.Type(nil), dev.types...)
+	dev.mu.Unlock()
+	require.Equal(t, []message.Type{message.NonConfirmable}, types, "go-coap must not retransmit the unanswered write")
 	// If the outcome never reached CD, its stranded pass can re-arm the row.
 	dev.silent.Store(false)
 	cd.status = statusParked
@@ -275,41 +287,99 @@ func TestFenceBetweenDeviceInfoGETs(t *testing.T) {
 
 // Refusal is per operation. On an open route all five GETs must reach
 // the peer, in order, and only the last nonce can settle the command.
-func TestDeviceInfoConfirmations(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		fenced, wake bool
-		want         []string
+func TestCommandSendConformance(t *testing.T) {
+	type observation struct {
+		rpc     string
+		answers []responseEnvelope
+	}
+	var gets []handoffqual.Frame
+	for _, path := range []string{"/3/0/0", "/3/0/1", "/3/0/2", "/3/0/3", "/3/0/9"} {
+		gets = append(gets, handoffqual.Fingerprint("GET "+path, 0, nil))
+	}
+	answer := func(nonce string) []responseEnvelope {
+		return []responseEnvelope{{CommandToken: "cmd", Success: true, DispatchNonce: nonce,
+			Payload: strptr(`{"batteryLevel":42,"firmwareVersion":"42","manufacturer":"42","missing":[],"modelNumber":"42","serialNumber":"42"}`)}}
+	}
+	// Off-path expectations pinned at 04967d92a. This adapter does no local SQL.
+	for _, row := range []struct {
+		site  handoffqual.Site
+		cases []handoffqual.BoundaryCase[observation]
 	}{
-		{"shadow-live", false, false, []string{"confirm broker"}},
-		{"shadow-wake", false, true, []string{"pending", "mark"}},
-		{"live", true, false, []string{"confirm broker", "confirm n1", "confirm n2", "confirm n3", "confirm n4"}},
-		{"wake", true, true, []string{"pending", "mark", "confirm n2", "confirm n3", "confirm n4", "confirm n5", "confirm n6"}},
+		{handoffqual.LwM2MLive, []handoffqual.BoundaryCase[observation]{
+			{Name: "off", Wire: gets, Want: observation{"confirm broker", answer("n1")}},
+			{Name: "open", Wire: gets, Want: observation{"confirm broker,confirm n1,confirm n2,confirm n3,confirm n4", answer("n5")}},
+			{Name: "stale", Want: observation{rpc: "confirm broker"}},
+			{Name: "echo", Want: observation{rpc: "confirm broker"}},
+			{Name: "lost", Want: observation{rpc: "confirm broker,confirm broker"}},
+			{Name: "recording-fails", Wire: gets, Want: observation{rpc: "confirm broker,confirm n1,confirm n2,confirm n3,confirm n4,confirm broker"}},
+			{Name: "replacement", Want: observation{rpc: "confirm broker"}},
+			{Name: "close-between-gets", Wire: gets[:1], Want: observation{rpc: "confirm broker,confirm n1"}},
+		}},
+		{handoffqual.LwM2MWake, []handoffqual.BoundaryCase[observation]{
+			{Name: "off", Wire: gets, Want: observation{"pending,mark", answer("n2")}},
+			{Name: "open", Wire: gets, Want: observation{"pending,mark,confirm n2,confirm n3,confirm n4,confirm n5,confirm n6", answer("n7")}},
+			{Name: "stale", Want: observation{rpc: "pending,mark,confirm n2"}},
+			{Name: "echo", Want: observation{rpc: "pending,mark,confirm n2"}},
+			{Name: "lost", Want: observation{rpc: "pending,mark,confirm n2,pending"}},
+			{Name: "recording-fails", Wire: gets, Want: observation{rpc: "pending,mark,confirm n2,confirm n3,confirm n4,confirm n5,confirm n6,pending"}},
+			{Name: "replacement", Want: observation{rpc: "pending,mark,confirm n2"}},
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cd := &routeCD{t: t, status: "SENT", nonce: "broker", name: CommandReadDeviceInfo}
-			site := handoffqual.LwM2MLive
-			if tc.wake {
-				site, cd.status = handoffqual.LwM2MWake, statusParked
-			}
-			dev := newRouteDevice(t, site, nil)
-			d := dev.newPod(cd, tc.fenced)
-			if tc.wake {
-				require.False(t, d.drain(t.Context(), drainJob{"t", "device"}).failed)
-			} else {
-				d.dispatch(t.Context(), cd.live("broker"))
-			}
-			var want []handoffqual.Frame
-			for _, path := range []string{"/3/0/0", "/3/0/1", "/3/0/2", "/3/0/3", "/3/0/9"} {
-				want = append(want, handoffqual.Fingerprint("GET "+path, 0, nil))
-			}
-			dev.check(t, want...)
-			require.Equal(t, tc.want, cd.calls)
-			responses := d.responses.(*fakePublisher).responses()
-			require.Len(t, responses, 1)
-			require.True(t, responses[0].Success)
-			require.Equal(t, cd.nonce, responses[0].DispatchNonce)
-			require.Equal(t, tc.fenced, dev.nonConfirmable.Load())
+		t.Run(string(row.site), func(t *testing.T) {
+			handoffqual.RunBoundary(t, row.site, row.cases, func(t *testing.T, mode string) (handoffqual.WireWindow, observation) {
+				cd := &routeCD{t: t, status: "SENT", nonce: "broker", name: CommandReadDeviceInfo, confirm: mode}
+				if row.site == handoffqual.LwM2MWake {
+					cd.status = statusParked
+				}
+				dev := newRouteDevice(t, row.site, func(string) { cd.fenced.Store(mode == "close-between-gets") })
+				d := dev.newPod(cd, mode != "off")
+				publisher := d.responses.(*fakePublisher)
+				publisher.fail = mode == "recording-fails"
+				if mode == "replacement" {
+					cd.onConfirm = func() {
+						conn, _ := dev.pod(cd).conns.Lookup("t", "device")
+						d.conns.(*ConnTable).Bind("t", "device", "id", 2, conn)
+					}
+				}
+				run := func(d *Dispatcher) {
+					if row.site == handoffqual.LwM2MWake {
+						result := d.drain(t.Context(), drainJob{"t", "device"})
+						if mode == "off" || mode == "open" {
+							require.False(t, result.failed, "wake drain should succeed")
+						}
+					} else {
+						d.dispatch(t.Context(), cd.live("broker"))
+					}
+				}
+				run(d)
+				answers := append([]responseEnvelope(nil), publisher.responses()...)
+				if mode == "recording-fails" {
+					nonce := "n5"
+					if row.site == handoffqual.LwM2MWake {
+						nonce = "n7"
+					}
+					require.Equal(t, []string{nonce, nonce, nonce}, publisher.attemptNonces)
+				}
+				if mode == "lost" || mode == "recording-fails" {
+					cd.confirm = ""
+					restarted := dev.pod(cd)
+					run(restarted)
+					require.Empty(t, restarted.responses.(*fakePublisher).attemptNonces)
+				}
+				wire, err := dev.peer.Read()
+				require.NoError(t, err)
+				wantType := message.NonConfirmable
+				if mode == "off" {
+					wantType = message.Confirmable
+				}
+				dev.mu.Lock()
+				defer dev.mu.Unlock()
+				require.Len(t, dev.types, len(wire.Frames))
+				for i, typ := range dev.types {
+					require.Equal(t, wantType, typ, "%s (datagram %d)", wire.Frames[i].Route, i+1)
+				}
+				return wire, observation{strings.Join(cd.calls, ","), answers}
+			})
 		})
 	}
 }

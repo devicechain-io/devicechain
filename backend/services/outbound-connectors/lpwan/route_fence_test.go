@@ -82,7 +82,7 @@ func (p *downlinkPeer) ClaimDispatch(_ context.Context, tenant, token, nonce str
 func (p *downlinkPeer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	body, _ := io.ReadAll(req.Body)
 	p.mu.Lock()
-	p.wire = append(p.wire, wireDownlink{p.current, req.Method, req.URL.Path, string(body), req.ProtoMajor})
+	p.wire = append(p.wire, wireDownlink{p.current, req.Method, req.URL.RequestURI(), string(body), req.ProtoMajor})
 	if p.immediate {
 		p.acted++
 	} else {
