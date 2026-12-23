@@ -41,8 +41,8 @@ type dashboardTimeRange struct {
 type dashboardCanvas struct {
 	Grid        dashboardGrid  `json:"grid"`
 	Sizing      string         `json:"sizing"`
-	Breakpoints map[string]int `json:"breakpoints"`
 	Depth       string         `json:"depth,omitempty"`
+	Breakpoints map[string]int `json:"breakpoints"`
 }
 
 // dashboardGrid mirrors CanvasGrid: the authored column count, the smallest cell the board

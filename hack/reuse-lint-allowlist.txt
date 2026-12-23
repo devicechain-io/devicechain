@@ -541,7 +541,6 @@ unbounded-in-list backend/services/event-management/model/calculated_events.go A
 unbounded-in-list backend/services/event-management/model/replay_coverage.go liveReplicaDeclares 1
 unbounded-in-list backend/services/update-management/model/api_signers.go Api.SignaturesOf 1
 unbounded-in-list backend/services/update-management/model/api_signers.go Api.fillTrust 1
-unbounded-in-list backend/services/update-management/model/api_updates.go Api.SweepDeadlines 1
 unbounded-in-list backend/services/user-management/iam/agent_policy.go Store.ApproverCandidates 1
 unbounded-in-list backend/services/user-management/iam/sso_session_store.go Store.CountEnabledConnectionsServing 1
 unbounded-in-list backend/services/user-management/iam/sso_store.go Store.ListIdpRoleMappings 1

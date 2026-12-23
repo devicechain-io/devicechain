@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
 
@@ -363,6 +364,118 @@ func TestEventScopeCacheOnlyAnswersForCurrentVersion(t *testing.T) {
 			require.Empty(t, fresh.Results)
 		})
 	}
+}
+
+func TestEventScopeFillOvertakenByRelationshipRemoval(t *testing.T) {
+	capi, kv, ctx, id := newCachedApiForTest(t)
+	capi.Api.CacheEvictor = capi
+	versioned := WithEventScopeVersion(ctx, "initial")
+	editDuringFill(t, capi.RDB.Database, func(before *[]EntityRelationship) error {
+		// Another fill can have published this version before the edit. The
+		// relationship eviction and the version check protect different keys.
+		cache := capi.caches.RelationshipsBySource
+		storeScopeCache(versioned, cache, relationshipsBySourceKey("acme", id),
+			EntityRelationshipSearchResults{Results: *before}, cache.Generation())
+		_, err := capi.Api.RemoveEntityRelationship(ctx, "rel1")
+		return err
+	})
+
+	result, err := capi.TrackedRelationshipsForDevice(versioned, id)
+	require.NoError(t, err)
+	require.Empty(t, result.Results, "the in-flight scope lookup must see the committed removal")
+	require.Equal(t, 2, kv.Puts)
+}
+
+func TestScopeCacheFillStopsUnderContinuousInvalidation(t *testing.T) {
+	kv := msgtest.NewMemoryKV()
+	cache := kv.NewCache()
+	key := heldKey{readScopedGroups, "acme"}
+	var fills singleflight.Group
+	reads := 0
+	value, err := loadScopeCache(t.Context(), &fills, cache, key, func(v *int) *int { return v }, func() (*int, error) {
+		reads++
+		if reads > 2 {
+			return nil, errors.New("read exceeded the retry limit")
+		}
+		latest := reads
+		return &latest, cache.Delete(t.Context(), key.key)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, reads)
+	require.NotNil(t, value)
+	require.Equal(t, 2, *value, "the caller must receive the last read")
+	require.Zero(t, kv.Puts, "an invalidated read must never be cached")
+}
+
+func TestVersionedScopeRereadPreservesCurrentEntry(t *testing.T) {
+	kv := msgtest.NewMemoryKV()
+	cache := kv.NewCache()
+	var fills singleflight.Group
+	key := heldKey{readScopedGroups, "acme"}
+	old := WithEventScopeVersion(t.Context(), "old")
+	current := WithEventScopeVersion(t.Context(), "current")
+	require.NoError(t, cache.Set(t.Context(), key.key, false))
+	reads := 0
+	value, err := loadScopeCache(old, &fills, cache, key, cloneBool, func() (*bool, error) {
+		reads++
+		if reads == 1 {
+			require.NoError(t, cache.Delete(old, "other"))
+			storeScopeCache(current, cache, key.key, true, cache.Generation())
+		}
+		scoped := reads > 1
+		return &scoped, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, reads)
+	require.NotNil(t, value)
+	require.True(t, *value)
+	entry, _ := readScopeEntry[bool](current, kv.NewCache(), key.key, "current", false)
+	require.NotNil(t, entry, "the reread overwrote the entry for the current graph version")
+	require.True(t, entry.Value)
+}
+
+func TestFiftyScopeWaitersShareTheCurrentGenerationLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := msgtest.NewMemoryKV().NewCache()
+		var fills singleflight.Group
+		key := heldKey{readScopedGroups, "acme"}
+		ctx := t.Context()
+		old := WithEventScopeVersion(ctx, "v1")
+		first, second := make(chan struct{}), make(chan struct{})
+		var reads atomic.Int32
+		load := func() (*bool, error) {
+			n := reads.Add(1)
+			switch n {
+			case 1:
+				<-first
+			case 2:
+				<-second
+			}
+			scoped := n > 1
+			return &scoped, nil
+		}
+		results := make(chan bool, 51)
+		read := func(ctx context.Context) {
+			value, err := loadScopeCache(ctx, &fills, cache, key, cloneBool, load)
+			results <- err == nil && value != nil && *value
+		}
+		for range 50 {
+			go read(old)
+		}
+		synctest.Wait()
+		invalidateErr := cache.Delete(ctx, "other")
+		// An ordinary miss owns the new-generation flight when the old flight retries.
+		go read(ctx)
+		synctest.Wait()
+		close(first)
+		synctest.Wait()
+		close(second)
+		for range 51 {
+			require.True(t, <-results)
+		}
+		require.NoError(t, invalidateErr)
+		require.EqualValues(t, 2, reads.Load(), "one unrelated invalidation costs one shared SQL load")
+	})
 }
 
 func TestEventScopeKeysKeepTheTenantPurgePrefix(t *testing.T) {

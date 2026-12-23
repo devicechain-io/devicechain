@@ -85,7 +85,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 		nats.RetryOnFailedConnect(true),
 		nats.UserInfo(IdentityLoginUser, password),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-			log.Warn().Str("area", area).Err(redactNatsParseError(err)).
+			log.Warn().Str("area", area).Err(SanitizeNATSError(err)).
 				Msg("Disconnected from the NATS identity account; retrying until the outage limit. Sign-in state is unavailable until it returns")
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
@@ -97,7 +97,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 			if requested.Load() {
 				return
 			}
-			cause := redactNatsParseError(nc.LastError())
+			cause := SanitizeNATSError(nc.LastError())
 			if cause == nil {
 				cause = errors.New("the client reported no error")
 			}
@@ -120,7 +120,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 	watch := nmgr.publisherWatch("identity", requested)
 	nc, err := nats.Connect(identityURLs, append(opts, watch.option)...)
 	if err != nil {
-		return redactNatsParseError(err)
+		return SanitizeNATSError(err)
 	}
 	address := natsBrokerAddresses(brokerURLs)
 	if err := waitForConnected(ctx, nc, nmgr.connectWaitOrDefault()); err != nil {
@@ -129,7 +129,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 			return err
 		}
 		if last := nc.LastError(); last != nil {
-			err = fmt.Errorf("%w (last connection error: %w)", err, redactNatsParseError(last))
+			err = fmt.Errorf("%w (last connection error: %w)", err, SanitizeNATSError(last))
 		}
 		return fmt.Errorf("%w: the identity account at %s: %w", ErrBrokerUnreachable, address, err)
 	}
@@ -137,19 +137,19 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.
 	js, err := nc.JetStream()
 	if err != nil {
 		closeConn(nc, requested)
-		return err
+		return SanitizeNATSError(err)
 	}
 	// The login can exist while the account has no JetStream (a broker built without it), which
 	// would surface later as a bucket that cannot be created. Ask now, so the start fails naming it.
 	if _, err := js.AccountInfo(nats.Context(ctx)); err != nil {
 		closeConn(nc, requested)
-		return fmt.Errorf("messaging: the identity account at %s has no usable JetStream: %w", address, redactNatsParseError(err))
+		return fmt.Errorf("messaging: the identity account at %s has no usable JetStream: %w", address, SanitizeNATSError(err))
 	}
 	// The broker sends the bound account in INFO before replying to JetStream requests.
-	if account := nc.RemoteAccount(); account != IdentityAccountName {
+	if nc.RemoteAccount() != IdentityAccountName {
 		closeConn(nc, requested)
-		return fmt.Errorf("messaging: the identity connection at %s expected account %q, broker reported %q",
-			address, IdentityAccountName, account)
+		return fmt.Errorf("messaging: the identity connection at %s could not verify the expected account %q",
+			address, IdentityAccountName)
 	}
 	nmgr.identity = &identityLink{nc: nc, js: js, requested: requested}
 	log.Info().Str("account", IdentityAccountName).Msg("Connected to the NATS identity account")

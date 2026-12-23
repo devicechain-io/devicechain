@@ -63,6 +63,8 @@ ALTER TABLE ONLY "command-delivery".command_control_verdicts
  ADD CONSTRAINT command_control_verdicts_pkey PRIMARY KEY (tenant_id, placement_epoch, incarnation, command_id);
 ALTER TABLE ONLY "command-delivery".command_delivery_migrations
  ADD CONSTRAINT command_delivery_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "command-delivery".command_dispatch_attempts
+ ADD CONSTRAINT command_dispatch_attempts_pkey PRIMARY KEY (tenant_id, command_id, dispatch_nonce);
 ALTER TABLE ONLY "command-delivery".command_dispatch_gates
  ADD CONSTRAINT command_dispatch_gates_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
@@ -880,6 +882,16 @@ CREATE TABLE "command-delivery".command_control_verdicts (
 );
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL
+);
+CREATE TABLE "command-delivery".command_dispatch_attempts (
+ tenant_id character varying(128) NOT NULL,
+ command_id bigint NOT NULL,
+ dispatch_nonce text NOT NULL,
+ route text NOT NULL,
+ provenance text NOT NULL,
+ recovery_only boolean DEFAULT false NOT NULL,
+ CONSTRAINT attempt_nonce CHECK ((dispatch_nonce <> ''::text)),
+ CONSTRAINT attempt_route CHECK ((route = 'lwm2m'::text))
 );
 CREATE TABLE "command-delivery".command_dispatch_gates (
  tenant_id character varying(128) NOT NULL,

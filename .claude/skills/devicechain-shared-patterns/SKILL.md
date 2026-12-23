@@ -59,6 +59,7 @@ How to choose:
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
+| report a broker connection error without disclosing credentials | `messaging.SanitizeNATSError` | `backend/core/messaging` |
 | restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
@@ -176,6 +177,14 @@ How to choose:
 - **Example:** backend/services/device-management/processor/desired_publisher.go messaging.WriteTracked returns the first possible sending socket
 - **Not for:** pushes whose outcome nothing settles, or reserved command handoffs
 - **Tags:** NATS, desired configuration, SHADOW, settlement
+
+### report a broker connection error without disclosing credentials
+
+- **Use:** `messaging.SanitizeNATSError` (`backend/core/messaging`)
+- **Replaces:** returning or logging raw NATS client errors
+- **Example:** backend/services/event-sources/presence_wiring.go SanitizeNATSError protects disconnect logs
+- **Not for:** classifying a broker error before reporting it
+- **Tags:** NATS, credentials, diagnostics
 
 ### expire unsent tenant messages waiting in a local publish queue
 

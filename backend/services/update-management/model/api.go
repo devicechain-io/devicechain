@@ -143,7 +143,8 @@ type Api struct {
 	// Clock is the time source; nil means time.Now. A seam for deadline and expiry tests.
 	Clock func() time.Time
 
-	keys capabilityKeys
+	keys          capabilityKeys
+	deadlineSweep deadlineSweepState
 
 	// disabled caches the device-disabled answer behind the device-facing operations (see DisabledCacheTTL).
 	disabled disabledCache

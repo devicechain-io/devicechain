@@ -31,7 +31,7 @@ func commandRow(t *testing.T, api *Api, ctx context.Context, token string) *Comm
 func sentWithNonce(t *testing.T, api *Api, ctx context.Context, token string) (uint, string) {
 	t.Helper()
 	id := seedWithStatus(t, api, ctx, token, CommandQueued)
-	nonce, claimed, err := api.MarkSent(ctx, id)
+	nonce, claimed, err := api.MarkSent(WithLwM2MBroker(ctx), id)
 	if err != nil || !claimed {
 		t.Fatalf("MarkSent %s: claimed=%v err=%v", token, claimed, err)
 	}
@@ -140,7 +140,7 @@ func TestStrandedParkQuotingTheScannedNonceLosesToAConfirm(t *testing.T) {
 		t.Fatalf("ConfirmDispatch: won=%v err=%v", won, err)
 	}
 
-	_, parked, err := api.ParkClaim(ctx, "raced", scanned[0].DispatchNonce.String)
+	_, parked, err := api.ParkStranded(ctx, scanned[0])
 	if err != nil {
 		t.Fatalf("ParkClaim: %v", err)
 	}

@@ -200,6 +200,10 @@ func (f *fakeApi) StrandedSentCommands(_ context.Context, cursor model.StrandedC
 	return page, model.StrandedCursor{SentTime: last.SentTime.Time, ID: last.ID}, nil
 }
 
+func (f *fakeApi) ParkStranded(ctx context.Context, cmd *model.Command) (model.CommandStatus, bool, error) {
+	return f.ParkClaim(ctx, cmd.Token, cmd.DispatchNonce.String)
+}
+
 // ParkClaim answers with the status the row landed on as well as whether it moved.
 // parkLandsOn lets a test stage the CANCELLED branch — the one a caller cannot derive and
 // must be told about.

@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,10 +25,12 @@ import (
 	"helm.sh/helm/v3/pkg/storage/driver"
 	coord "k8s.io/api/coordination/v1"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
 	kt "k8s.io/client-go/testing"
 )
 
@@ -342,17 +345,110 @@ func TestProviderSuccessorRechecksLease(t *testing.T) {
 
 type replacingObserverDriver struct {
 	driver.Driver
-	replace func(*release.Release)
+	replace  func(*release.Release)
+	skip     int
+	queryErr error
+	onCreate func() error
+}
+
+func (d *replacingObserverDriver) Create(name string, rel *release.Release) error {
+	if err := d.Driver.Create(name, rel); err != nil || d.onCreate == nil {
+		return err
+	}
+	return d.onCreate()
 }
 
 func (d *replacingObserverDriver) Query(labels map[string]string) ([]*release.Release, error) {
 	history, err := d.Driver.Query(labels)
+	if d.skip > 0 {
+		d.skip--
+		return history, err
+	}
+	if d.queryErr != nil {
+		return nil, d.queryErr
+	}
 	if err == nil && d.replace != nil {
 		replacement := *history[0]
 		d.replace(&replacement)
 		d.replace = nil
 	}
 	return history, err
+}
+
+func TestObserverRetryPrunesHistory(t *testing.T) {
+	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v2.0.0", Digest: testOperatorDigest}
+	opts := FleetManagerInstallOptions{Namespace: "fleet"}
+	cfg := fleetTestConfig()
+	install := func(ctx context.Context) error {
+		return installFleetManager(ctx, cfg, fakeFleetCluster{}, testFleetChart(t, img.Tag), img, opts, io.Discard)
+	}
+	require.NoError(t, install(t.Context()))
+	first, err := cfg.Releases.Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	for version := 2; version <= helmMaxHistory; version++ {
+		failed := *first
+		failed.Version, failed.Info = version, &release.Info{Status: release.StatusFailed}
+		require.NoError(t, cfg.Releases.Create(&failed))
+	}
+	queryErr := errors.New("API server refused the history read")
+	original := cfg.Releases.Driver
+	cfg.Releases.Driver = &replacingObserverDriver{Driver: original, skip: 4, queryErr: queryErr}
+	require.ErrorIs(t, install(t.Context()), queryErr) // The fifth query is Helm's prune read.
+	var out bytes.Buffer
+	err = withFleetObserverClaim(t.Context(), fake.NewClientset(), "mgmt", opts.Namespace, false, &out,
+		func(work context.Context, claim *fleetObserverClaim) error {
+			cfg.Releases.Driver = &replacingObserverDriver{Driver: original, onCreate: func() error {
+				claim.setLost(ErrClaimLost) // Helm has just created the pending revision.
+				return work.Err()
+			}}
+			return install(work)
+		})
+	require.ErrorIs(t, err, ErrClaimLost)
+	require.Contains(t, out.String(), "helm history devicechain-fleet")
+	history, err := cfg.Releases.History(FleetManagerReleaseName)
+	require.NoError(t, err)
+	require.Len(t, history, helmMaxHistory)
+	_, err = cfg.Releases.Get(FleetManagerReleaseName, 2)
+	require.ErrorIs(t, err, driver.ErrReleaseNotFound)
+	last, err := cfg.Releases.Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	require.Equal(t, helmMaxHistory+1, last.Version)
+	require.Equal(t, release.StatusDeployed, last.Info.Status)
+}
+
+func denyObserverAction(a kt.Action) (bool, runtime.Object, error) {
+	return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", errors.New("denied"))
+}
+
+func TestObserverRenewalForbiddenBeforeHelm(t *testing.T) {
+	typed := fake.NewClientset()
+	typed.PrependReactor("update", "leases", denyObserverAction)
+	err := withFleetObserverClaim(t.Context(), typed, "mgmt", "fleet", false, io.Discard, func(context.Context, *fleetObserverClaim) error {
+		return errors.New("Helm was called before a successful renewal")
+	})
+	require.True(t, apierrors.IsForbidden(err), "%v", err)
+}
+
+func TestObserverWithoutOperatorNamespace(t *testing.T) {
+	ctx, cfg, typed := t.Context(), fleetTestConfig(), fake.NewClientset()
+	typed.PrependReactor("create", "namespaces", denyObserverAction)
+	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v2.0.0", Digest: testOperatorDigest}
+	install := func(work context.Context, _ *fleetObserverClaim) error {
+		return installFleetManager(work, cfg, fakeFleetCluster{}, testFleetChart(t, img.Tag), img, FleetManagerInstallOptions{Namespace: DefaultFleetManagerNamespace}, io.Discard)
+	}
+	require.NoError(t, install(ctx, nil))
+	var out bytes.Buffer
+	require.NoError(t, withFleetObserverClaim(ctx, typed, "mgmt", DefaultFleetManagerNamespace, false, &out, install))
+	last, err := cfg.Releases.Last(FleetManagerReleaseName)
+	require.NoError(t, err)
+	require.Equal(t, 2, last.Version)
+	for range 2 {
+		require.NoError(t, withFleetObserverClaim(ctx, typed, "mgmt", DefaultFleetManagerNamespace, false, &out, func(work context.Context, _ *fleetObserverClaim) error {
+			return uninstallFleetManager(work, cfg, fakeFleetCluster{}, DefaultFleetManagerNamespace, false, &out)
+		}))
+	}
+	require.Contains(t, out.String(), "Proceeding without a dcctl claim")
+	require.Contains(t, out.String(), "nothing to uninstall")
 }
 
 func TestObserverDispatchRechecksRevisionAndChart(t *testing.T) {
@@ -391,6 +487,9 @@ func TestObserverDispatchRechecksRevisionAndChart(t *testing.T) {
 						rel.Chart.Metadata.Name = "foreign"
 						require.NoError(t, cfg.Releases.Update(rel))
 					}
+				}
+				if change == "chart" {
+					d.skip = 1 // Replace after the final recheck read, before Helm reads history.
 				}
 				cfg.Releases.Driver = d
 				if verb == "upgrade" {

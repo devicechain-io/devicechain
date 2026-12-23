@@ -80,7 +80,9 @@ const (
 
 	// annotationClaimInstance records which instance the holder is working on.
 	// Reporting only — the lock is not keyed by it.
-	annotationClaimInstance = "core.devicechain.io/instance"
+	annotationClaimInstance  = "core.devicechain.io/instance"
+	annotationClaimOperation = "core.devicechain.io/claim-operation"
+	observerClaimOperation   = "fleet-observer"
 )
 
 // ErrClaimLost is what a fenced run reports once the claim is no longer its own.
@@ -157,9 +159,9 @@ type ClaimHeldError struct {
 	// and therefore needs to pass it explicitly to every verb that acts on it.
 	KubeContext string
 	Renewed     time.Time
-	// LooksStale is the cheap, skew-dependent read, used only to choose which
-	// sentence to print.
+	// LooksStale is a skew-dependent hint. Takeover needs a full observation window.
 	LooksStale bool
+	observer   bool
 }
 
 func (e *ClaimHeldError) Error() string {
@@ -191,6 +193,9 @@ func (e *ClaimHeldError) Error() string {
 				"\n  Reclaim asks for the holder identity to be typed back; it is:\n\n    %s",
 				pid, operatorValue(e.Holder))
 		}
+		if e.observer {
+			msg += ". For a fleet observer claim you can also rerun dcctl fleet-manager install or uninstall"
+		}
 		return msg
 	}
 	return fmt.Sprintf(
@@ -205,21 +210,24 @@ func (e *ClaimHeldError) Error() string {
 // success and one AlreadyExists, decided by the API server. Everything after that
 // is about reporting the refusal usefully, not about deciding it.
 //
-// 🔴 An existing Lease is NEVER taken implicitly, however stale it looks. Acting
-// on an inference about a process on a machine we cannot see is exactly the
-// outcome a claim exists to prevent — two appliers, one cluster, neither aware of
-// the other. Reclaim is a separate, explicit act with a stronger test.
+// Other operations use explicit reclaim. Observer commands may also take over
+// abandoned claims marked as observer operations.
 func AcquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance, kubeContext string) (*Claim, error) {
-	return acquireClaim(ctx, client, ns, instance, kubeContext, nil)
+	return acquireClaim(ctx, client, ns, instance, kubeContext, nil, nil)
 }
 
-func acquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance, kubeContext string, checkCluster func(context.Context) error) (*Claim, error) {
+func acquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance, kubeContext string,
+	checkCluster func(context.Context) error, observerWait func(context.Context, time.Duration) error) (*Claim, error) {
 	holder, err := newHolderIdentity()
 	if err != nil {
 		return nil, err
 	}
 	secs := int32(claimLeaseDuration / time.Second)
 	now := metav1.NewMicroTime(time.Now())
+	annotations := map[string]string{annotationClaimInstance: instance}
+	if observerWait != nil {
+		annotations[annotationClaimOperation] = observerClaimOperation
+	}
 
 	if checkCluster != nil {
 		if err := checkCluster(ctx); err != nil {
@@ -230,7 +238,7 @@ func acquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        claimLeaseName,
 			Namespace:   ns,
-			Annotations: map[string]string{annotationClaimInstance: instance},
+			Annotations: annotations,
 		},
 		Spec: coordinationv1.LeaseSpec{
 			HolderIdentity:       &holder,
@@ -267,7 +275,23 @@ func acquireClaim(ctx context.Context, client kubernetes.Interface, ns, instance
 		}
 		return nil, fmt.Errorf("reading the cluster lock: %w", gerr)
 	}
-	return nil, heldError(existing, kubeContext)
+	held := heldError(existing, kubeContext)
+	if observerWait == nil || !held.observer || !held.LooksStale {
+		return nil, held
+	}
+	abandoned, watched, err := confirmAbandoned(ctx, client, ns, observerWait)
+	if err != nil {
+		return nil, fmt.Errorf("checking the fleet observer claim: %w", err)
+	}
+	if !abandoned || watched.UID != existing.UID || ptrString(watched.Spec.HolderIdentity) != held.Holder ||
+		watched.Annotations[annotationClaimOperation] != observerClaimOperation {
+		return nil, held
+	}
+	transferClaim(watched, holder)
+	if _, err := client.CoordinationV1().Leases(ns).Update(ctx, watched, metav1.UpdateOptions{}); err != nil {
+		return nil, fmt.Errorf("taking over the fleet observer claim: %w", err)
+	}
+	return startClaim(client, ns, instance, holder, checkCluster), nil
 }
 
 func heldError(l *coordinationv1.Lease, kubeContext string) *ClaimHeldError {
@@ -276,6 +300,7 @@ func heldError(l *coordinationv1.Lease, kubeContext string) *ClaimHeldError {
 		Holder:      ptrString(l.Spec.HolderIdentity),
 		Instance:    l.Annotations[annotationClaimInstance],
 		LooksStale:  looksStale(l, time.Now()),
+		observer:    l.Annotations[annotationClaimOperation] == observerClaimOperation,
 	}
 	if l.Spec.RenewTime != nil {
 		e.Renewed = l.Spec.RenewTime.Time
@@ -283,11 +308,11 @@ func heldError(l *coordinationv1.Lease, kubeContext string) *ClaimHeldError {
 	return e
 }
 
-// looksStale is the cheap read, and it is ONLY ever used to choose wording.
+// looksStale is a cheap hint for what to say and whether to start watching a lease.
 //
 // 🔴 It compares a timestamp written by another machine's clock against this
 // one's, so it is wrong by exactly the skew between them — and the dangerous
-// direction is the one that calls a live holder dead. Nothing acts on it.
+// direction is the one that calls a live holder dead. Takeover requires independent evidence.
 // confirmAbandoned is what decides.
 func looksStale(l *coordinationv1.Lease, now time.Time) bool {
 	if l.Spec.RenewTime == nil {
@@ -320,7 +345,7 @@ func ptrString(s *string) string {
 // and read by the reclaimer, so any comparison between them is wrong by the skew
 // between the two, and the dangerous direction — declaring a live holder dead —
 // is the one a laptop with a drifting clock produces for free. That is why the
-// cheap check is confined to choosing an error message and this is what decides.
+// cheap check cannot decide a takeover. This observation is required.
 //
 // It is still not a proof of death: a process stopped (SIGSTOP, a closed lid, a
 // suspended VM) for longer than the window also fails to renew. Nothing a second
@@ -421,7 +446,12 @@ func (c *Claim) renewLoop() {
 // while a reclaimer correctly and honestly concludes it is gone — the one
 // interleaving where both sides follow the rules and both are wrong.
 func (c *Claim) renewOnce() error {
-	ctx, cancel := context.WithTimeout(context.Background(), claimRenewInterval)
+	return c.renew(context.Background(), false)
+}
+
+// renew can require a successful update rather than tolerating failures within the lease window.
+func (c *Claim) renew(ctx context.Context, requireUpdate bool) error {
+	ctx, cancel := context.WithTimeout(ctx, claimRenewInterval)
 	defer cancel()
 
 	leases := c.client.CoordinationV1().Leases(c.ns)
@@ -432,6 +462,9 @@ func (c *Claim) renewOnce() error {
 			// recreates its own Lease on NotFound is a second holder the moment
 			// somebody else has already taken it.
 			return fmt.Errorf("%w: the cluster lock was deleted", ErrClaimLost)
+		}
+		if requireUpdate {
+			return err
 		}
 		return c.staleness()
 	}
@@ -450,6 +483,9 @@ func (c *Claim) renewOnce() error {
 		}
 	}
 	if _, err := leases.Update(ctx, cur, metav1.UpdateOptions{}); err != nil {
+		if requireUpdate {
+			return err
+		}
 		return c.staleness()
 	}
 
@@ -709,10 +745,14 @@ func (c *Claim) ReleaseHeld(ctx context.Context) error {
 	return err
 }
 
-// release reports whether this run still held the lease when it gave it back.
-func (c *Claim) release(ctx context.Context) (held bool, err error) {
+func (c *Claim) stopRenewing() {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
+}
+
+// release reports whether this run still held the lease when it gave it back.
+func (c *Claim) release(ctx context.Context) (held bool, err error) {
+	c.stopRenewing()
 
 	// 🔴 DETACHED FROM THE CALLER'S CANCELLATION, AND DONE HERE SO EVERY CALLER
 	// GETS IT. Ctrl+C is the case where giving the lock back matters most, and it
@@ -838,17 +878,8 @@ func reclaim(ctx context.Context, client kubernetes.Interface, dyn dynamic.Inter
 		return nil, err
 	}
 	instance := existing.Annotations[annotationClaimInstance]
-	secs := int32(claimLeaseDuration / time.Second)
-	now := metav1.NewMicroTime(time.Now())
-	existing.Spec.HolderIdentity = &holder
-	existing.Spec.LeaseDurationSeconds = &secs
-	existing.Spec.AcquireTime = &now
-	existing.Spec.RenewTime = &now
-	if existing.Spec.LeaseTransitions == nil {
-		var zero int32
-		existing.Spec.LeaseTransitions = &zero
-	}
-	*existing.Spec.LeaseTransitions++
+	delete(existing.Annotations, annotationClaimOperation)
+	transferClaim(existing, holder)
 
 	if err := RefuseForPendingOperation(ctx, dyn, "", "a lock reclaim"); err != nil {
 		return nil, err
@@ -861,6 +892,19 @@ func reclaim(ctx context.Context, client kubernetes.Interface, dyn dynamic.Inter
 		return nil, fmt.Errorf("reclaiming the cluster lock: %w", err)
 	}
 	return newClaim(client, ns, instance, holder), nil
+}
+
+func transferClaim(lease *coordinationv1.Lease, holder string) {
+	secs := int32(claimLeaseDuration / time.Second)
+	now := metav1.NewMicroTime(time.Now())
+	if lease.Spec.LeaseTransitions == nil {
+		lease.Spec.LeaseTransitions = new(int32)
+	}
+	*lease.Spec.LeaseTransitions++
+	lease.Spec.HolderIdentity = &holder
+	lease.Spec.LeaseDurationSeconds = &secs
+	lease.Spec.AcquireTime = &now
+	lease.Spec.RenewTime = &now
 }
 
 // PeekClaim reports the current lock without taking it — used by the reclaim

@@ -421,7 +421,7 @@ func newEvidenceApi(t *testing.T, dmURL string) *model.Api {
 	require.NoError(t, err)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(&model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}))
+	require.NoError(t, db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}))
 	for _, m := range []any{&model.Command{}, &model.CommandBatch{}} {
 		require.NoError(t, rdb.CreateTenantTokenIndex(db, m))
 	}

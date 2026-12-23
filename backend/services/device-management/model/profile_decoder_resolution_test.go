@@ -409,8 +409,8 @@ func TestAColdBurstOverABucketHitDecodesTheEntryOnce(t *testing.T) {
 	}
 }
 
-// A fill that began before a publish is the superseded version. An event that arrives after the
-// publish must not be handed it by joining the fill in flight.
+// An event arriving after a publish gets the new version immediately. An overtaken
+// fill retries so the event that started it also gets the new version.
 func TestAFillBeforeAPublishIsNotHandedToAnEventAfterIt(t *testing.T) {
 	r := decoderRig(t)
 	r.capi.dropProfileResolution(r.ctx, partialUpdateTenant, r.typeId)
@@ -418,21 +418,26 @@ func TestAFillBeforeAPublishIsNotHandedToAnEventAfterIt(t *testing.T) {
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 	var claimed atomic.Bool
+	var loads atomic.Int32
+	profileResolutionLoadHook = func() { loads.Add(1) }
 	decodePlanBuildHook = func() {
 		if claimed.CompareAndSwap(false, true) { // only the first compile is held
 			close(entered)
 			<-proceed
 		}
 	}
-	defer func() { decodePlanBuildHook = nil }()
+	defer func() {
+		profileResolutionLoadHook = nil
+		decodePlanBuildHook = nil
+	}()
 
-	var stale ProfileResolution
+	var overtaken ProfileResolution
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		var err error
-		stale, err = r.capi.ProfileResolutionByDeviceType(r.ctx, r.typeId)
+		overtaken, err = r.capi.ProfileResolutionByDeviceType(r.ctx, r.typeId)
 		assert.NoError(t, err)
 	}()
 	<-entered // the fill has read version 2 and is compiling
@@ -463,7 +468,8 @@ func TestAFillBeforeAPublishIsNotHandedToAnEventAfterIt(t *testing.T) {
 
 	close(proceed)
 	wg.Wait()
-	assert.Equal(t, "p@2", stale.Scope().ProfileVersionToken, "the control: the fill in flight did read version 2")
+	assert.Equal(t, "p@3", overtaken.Scope().ProfileVersionToken, "the in-flight fill must see the committed publish")
+	assert.EqualValues(t, 2, loads.Load(), "the overtaken fill must reuse the completed current-generation load")
 
 	// The superseded fill must not have been stored over the new one.
 	again, err := r.capi.ProfileResolutionByDeviceType(r.ctx, r.typeId)

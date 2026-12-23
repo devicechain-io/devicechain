@@ -5,8 +5,13 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"math"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 // AnchorRef is an entity reference held by event_anchors: a type + stable per-tenant
@@ -92,4 +97,71 @@ func (api *Api) DistinctAnchorDeviceTokensAfter(ctx context.Context, after strin
 		refs = append(refs, AnchorRef{Type: string(entity.TypeDevice), Token: token})
 	}
 	return refs, nil
+}
+
+const anchorSweepKey = "occurred_time, event_id, anchor_type, anchor_token"
+
+// AnchorKeyPageSize bounds the row read and its four-bind-per-key delete.
+const AnchorKeyPageSize = rdb.KeyBatchSize
+
+// AnchorKeysForSweep pins one page of tenant-local row identities in key order.
+// A device ref matches both source and target, as in anchorCleanupQuery.
+func (api *Api) AnchorKeysForSweep(ctx context.Context, refs []AnchorRef, after *EventAnchor) ([]EventAnchor, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if len(refs) > anchorRefPageSize {
+		return nil, fmt.Errorf("anchor sweep page has %d refs, limit %d", len(refs), anchorRefPageSize)
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, fmt.Errorf("anchor sweep key page needs a tenant context")
+	}
+	targets := make([][]any, len(refs))
+	devices := make([]string, len(refs))
+	var deviceCount int
+	for i, ref := range refs {
+		targets[i] = []any{ref.Type, ref.Token}
+		if ref.Type == string(entity.TypeDevice) {
+			devices[deviceCount] = ref.Token
+			deviceCount++
+		}
+	}
+	// Match the rows first, as a subquery with a LIMIT so the planner cannot fold the ordering into it.
+	// No index leads with device_token, and with the ORDER BY folded in, the planner walks the tenant's
+	// whole unique index in key order, reading every live row to find a few (about 80 times the reads
+	// of a plain scan on 400,000 rows over 18 chunks). Matching first costs one pass over the tenant's
+	// rows, as the entity-deleted delete does; the ordered page is cut from the matches.
+	match := api.RDB.DB(ctx).Session(&gorm.Session{NewDB: true}).Model(&EventAnchor{}).
+		Select("tenant_id, "+anchorSweepKey+", device_token").Where("tenant_id = ?", tenant)
+	if deviceCount == 0 {
+		match = match.Where("(anchor_type, anchor_token) IN ?", targets)
+	} else {
+		match = match.Where("((anchor_type, anchor_token) IN ? OR device_token IN ?)", targets, devices[:deviceCount])
+	}
+	if after != nil {
+		// The plain time bound also lets TimescaleDB exclude earlier chunks.
+		match = match.Where("occurred_time >= ? AND ("+anchorSweepKey+") > (?, ?, ?, ?)",
+			after.OccurredTime, after.OccurredTime, after.EventId, after.AnchorType, after.AnchorToken)
+	}
+	var rows []EventAnchor
+	err := api.RDB.DB(ctx).Model(&EventAnchor{}).Table("(?) AS matched", match.Limit(math.MaxInt32)).
+		Select(anchorSweepKey + ", device_token").Order(anchorSweepKey).Limit(AnchorKeyPageSize).Find(&rows).Error
+	return rows, err
+}
+
+// DeleteObservedAnchors removes only the given page of identities within the tenant.
+func (api *Api) DeleteObservedAnchors(ctx context.Context, rows []EventAnchor) (int64, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	if len(rows) > AnchorKeyPageSize {
+		return 0, fmt.Errorf("anchor delete page has %d rows, limit %d", len(rows), AnchorKeyPageSize)
+	}
+	keys := make([][]any, len(rows))
+	for i, row := range rows {
+		keys[i] = []any{row.OccurredTime, row.EventId, row.AnchorType, row.AnchorToken}
+	}
+	result := api.RDB.DB(ctx).Where("("+anchorSweepKey+") IN ?", keys).Delete(&EventAnchor{})
+	return result.RowsAffected, result.Error
 }

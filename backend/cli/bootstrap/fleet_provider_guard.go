@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/release"
@@ -29,7 +30,17 @@ import (
 // its storage and resource clients, including calls using Background.
 type observerTransport struct {
 	http.RoundTripper
-	ctx context.Context
+	ctx   context.Context
+	claim *fleetObserverClaim
+}
+
+type fleetObserverClaim struct {
+	*Claim
+	firstWrite sync.Once
+	firstErr   error
+	mu         sync.Mutex
+	inFlight   int
+	uncertain  bool
 }
 type observerBody struct {
 	io.ReadCloser
@@ -44,13 +55,37 @@ func (t observerTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	ctx, cancel := context.WithCancel(req.Context())
 	stop := context.AfterFunc(t.ctx, cancel)
 	done := func() { stop(); cancel() }
-	resp, err := t.RoundTripper.RoundTrip(req.WithContext(ctx))
+	send := t.RoundTripper.RoundTrip
+	if t.claim != nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
+		send = t.write
+	}
+	resp, err := send(req.WithContext(ctx))
 	if err != nil {
 		done()
 		return nil, err
 	}
 	resp.Body = observerBody{resp.Body, done}
 	return resp, nil
+}
+
+func (t observerTransport) write(req *http.Request) (*http.Response, error) {
+	// Check at the first mutation. Once Helm starts writing, let it finish
+	// under its usual time limits so claim loss cannot strand a pending revision.
+	t.claim.firstWrite.Do(func() { t.claim.firstErr = t.claim.ConfirmHeld(req.Context()) })
+	if t.claim.firstErr != nil {
+		return nil, t.claim.firstErr
+	}
+	t.claim.mu.Lock()
+	t.claim.inFlight++
+	t.claim.mu.Unlock()
+
+	resp, err := t.RoundTripper.RoundTrip(req)
+	t.claim.mu.Lock()
+	t.claim.inFlight--
+	// A transport failure or a server error may hide a committed mutation.
+	t.claim.uncertain = t.claim.uncertain || err != nil || resp.StatusCode >= http.StatusInternalServerError
+	t.claim.mu.Unlock()
+	return resp, err
 }
 
 func instanceOwned(name string, labels map[string]string) bool {
@@ -204,7 +239,7 @@ func readObserver(ctx context.Context, cluster fleetClusterState, cfg *action.Co
 	var op providerOperation
 	history, err := cfg.Releases.History(FleetManagerReleaseName)
 	if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
-		return snapshot, op, errors.New("cannot verify devicechain-fleet Helm history")
+		return snapshot, op, fmt.Errorf("cannot verify devicechain-fleet Helm history: %w", err)
 	}
 	// A first, client-only dry run needs no access to namespace ConfigMaps.
 	if !dryRun || len(history) > 0 {
@@ -260,14 +295,55 @@ func guardObserver(ctx context.Context, cluster fleetClusterState, cfg *action.C
 	return snapshot, nil
 }
 
-// A concurrent writer can still win between this read and Helm's own read.
+var errObserverChanged = errors.New("devicechain-fleet release changed before Helm operation")
+
 func recheckObserver(ctx context.Context, cluster fleetClusterState, cfg *action.Configuration, ns string, expected observerSnapshot, dryRun bool) error {
 	now, _, err := readObserver(ctx, cluster, cfg, ns, dryRun)
 	if err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(now, expected) {
-		return errors.New("devicechain-fleet release changed before Helm operation")
+		return errObserverChanged
 	}
 	return nil
+}
+
+// Pin the reads Helm uses to choose its target. A failed latest revision can
+// make Helm query the deployed predecessor separately, and pruning reads history again.
+func pinObserver(cfg *action.Configuration, expected observerSnapshot) *action.Configuration {
+	pinned, releases := *cfg, *cfg.Releases
+	releases.Driver = observerHistory{releases.Driver, expected.revisions}
+	pinned.Releases = &releases
+	return &pinned
+}
+
+type observerHistory struct {
+	driver.Driver
+	revisions map[int]*release.Release
+}
+
+func (h observerHistory) Query(labels map[string]string) ([]*release.Release, error) {
+	expected := make(map[int]*release.Release, len(h.revisions))
+	for version, rel := range h.revisions {
+		if status := labels["status"]; status == "" || status == string(rel.Info.Status) {
+			expected[version] = rel
+		}
+	}
+	history, err := h.Driver.Query(labels)
+	if err != nil {
+		if errors.Is(err, driver.ErrReleaseNotFound) && len(expected) != 0 {
+			return nil, errObserverChanged
+		}
+		return nil, err
+	}
+	for _, rel := range history {
+		if !reflect.DeepEqual(rel, expected[rel.Version]) {
+			return nil, errObserverChanged
+		}
+		delete(expected, rel.Version)
+	}
+	if len(expected) != 0 {
+		return nil, errObserverChanged
+	}
+	return history, nil
 }

@@ -128,7 +128,7 @@ describe('the sim dashboard fixtures', () => {
   // side's manifest/disk equality and by the named tests below failing to read a file
   // that moved.
   it('are exactly the boards this file knows about', () => {
-    expect(fixtureTokens()).toEqual([BUILDINGPULSE, CAMPUSPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
+    expect(fixtureTokens()).toEqual(['ap-dashboard', BUILDINGPULSE, CAMPUSPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
   });
 
   it('parse without throwing', () => {
@@ -553,5 +553,28 @@ describe('the campus energy board', () => {
     board.widgets.find((w) => w.id === 'cp-electricity')!.options.compareTooo = 'previousPeriod';
     expect(validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`))
       .toContain('cp-electricity:compareTooo');
+  });
+});
+
+describe('the airpulse board', () => {
+  it('selects the same station to compare the last simulated day with demo limits', () => {
+    const board = parsed('ap-dashboard');
+    const widget = (id: string) => board.widgets.find((w) => w.id === id);
+    expect(board.canvas.depth).toBe('solid');
+    expect(board.slots?.station?.type).toBe('device');
+    for (const id of ['ap-map', 'ap-ranking', 'ap-alarms']) {
+      expect(widget(id)?.options?.selectionTarget).toBe('station');
+    }
+    expect(widget('ap-ranking')?.options).toMatchObject({ sortBy: 'air_score', sortDescending: true, pageSize: 12 });
+    expect(widget('ap-alarms')?.options?.viewerFilters).toBe(true);
+    expect(widget('ap-reporting')?.options).toMatchObject({ stat: 'count', fleetMaxAgeSeconds: 60 });
+    expect(widget('ap-score')?.options).toMatchObject({ showBandLabel: true });
+    expect(board.timeRange?.defaultSeconds).toBe(24 * 60);
+    for (const [metric, value] of Object.entries({ ozone: 120, no2: 100, pm25: 25, pm10: 50 })) {
+      const chart = widget(`ap-history-${metric}`);
+      expect(chart?.datasource).toMatchObject({ kind: 'slot', slot: 'station', measurements: [metric] });
+      expect(chart?.options).toMatchObject({ groupBy: 'device', unit: 'µg/m³', thresholds: [{ value }] });
+      expect(chart?.options?.windowSeconds).toBeUndefined();
+    }
   });
 });
