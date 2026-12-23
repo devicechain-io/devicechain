@@ -22,6 +22,8 @@ package foo
 `
 
 const goodSrc = "package foo\n\ntype Widget struct{}\n\nfunc (w *Widget) Open() {}\n\nfunc Batch() {}\n"
+const goodPractice = "Use [`foo.Batch`](core/PATTERNS.md#batch-the-widgets).\n" +
+	"See [`foo.Widget.Open`](core/foo/foo.go) and [`foo_test.TestOpen`](core/foo/foo_test.go).\n"
 
 func write(t *testing.T, root, rel, content string) {
 	t.Helper()
@@ -39,7 +41,9 @@ func tree(t *testing.T) string {
 	root := t.TempDir()
 	write(t, root, "backend/core/foo/doc.go", goodDoc)
 	write(t, root, "backend/core/foo/foo.go", goodSrc)
+	write(t, root, "backend/core/foo/foo_test.go", "package foo_test\n\nfunc TestOpen(t *testing.T) {}\n")
 	write(t, root, "backend/services/svc/use.go", "package svc\n")
+	write(t, root, practicesPath, goodPractice)
 	return root
 }
 
@@ -105,6 +109,20 @@ func TestStaleSkillIsRed(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(root, skillPath))
 	write(t, root, skillPath, string(b)+"\nextra\n")
 	wantFinding(t, verify(t, root), skillPath+" is stale")
+}
+
+func TestStalePracticeReferencesAreRed(t *testing.T) {
+	root := tree(t)
+	regenerate(t, root)
+	write(t, root, practicesPath, "[`foo.Batch`](core/PATTERNS.md#old-anchor)\n"+
+		"[`foo.Widget.Close`](core/foo/foo.go)\n[`foo.Widget`](core/foo/foo.go)\n"+
+		"[`foo_test.TestMissing`](core/foo/foo_test.go)\n`foo.Unlinked`\n")
+	got := verify(t, root)
+	wantFinding(t, got, `old-anchor does not list "foo.Batch"`)
+	wantFinding(t, got, `does not declare function "foo.Widget.Close"`)
+	wantFinding(t, got, `does not declare function "foo.Widget"`)
+	wantFinding(t, got, `does not declare function "foo_test.TestMissing"`)
+	wantFinding(t, got, `link "foo.Unlinked"`)
 }
 
 func TestBlockChangeWithoutRegenerateIsRed(t *testing.T) {

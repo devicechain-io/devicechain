@@ -177,7 +177,8 @@ _legacy/                      archived pre-migration SiteWhere code — NOT in t
 
 ## Shared patterns — check before you write a helper
 
-Before writing a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
+Read the matching practice in [backend/PRACTICES.md](backend/PRACTICES.md) before you choose or write a
+helper. For a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
 [`backend/core/PATTERNS.md`](backend/core/PATTERNS.md): SQL `IN` lists and batch lookups, row locking,
 consistent reads, stale writes, the database clock, per-tenant sweeps, Postgres error classification. The
 project skill `devicechain-shared-patterns` (`.claude/skills/`) carries the same catalog and loads on those tasks.

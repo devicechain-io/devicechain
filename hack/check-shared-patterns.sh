@@ -11,6 +11,7 @@
 #   - either generated file is stale or missing;
 #   - a block does not parse, names a symbol its package does not declare, or points at an
 #     Example file that does not exist;
+#   - a function reference in backend/PRACTICES.md does not match its catalog entry or Go declaration;
 #   - a backend/core package that exports a helper function has neither a block nor a
 #     `Pattern-exempt: <reason>` marker (the packages that predate the rule are listed in
 #     hack/shared-patterns-baseline.txt, which only shrinks; a line that no longer applies fails too).
@@ -32,7 +33,7 @@ case "${1:-}" in
   --self-test)
     # The negative controls are Go tests that build a throwaway tree, plant one defect each
     # (stale catalog, stale skill, an unlisted package, a bad symbol, a missing example, a
-    # stale baseline line, ...) and require the finding that names it.
+    # stale baseline line, stale practice reference, ...) and require the finding that names it.
     go test -count=1 -timeout 10m ./...
     ;;
   "")
