@@ -1265,9 +1265,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+Notices of exhausted deliveries are awaiting acknowledgement
 
-**What it means and what to do.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**What it means and what to do.** ‹stream› has had pending notices for 15 minutes. ‹value› remain. Check service health and recorder logs. A repair may have failed even if the dead letter exists. Delete a notice only after confirming that the consumer was retired and no recording or repair is pending.
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 

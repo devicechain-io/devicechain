@@ -617,11 +617,8 @@ spec:
             summary: "A service held a message past its acknowledgement window, so it was redelivered"
             description: "The reader for durable {{`{{ $labels.durable }}`}} held a message longer than the broker waits for an acknowledgement, so the broker handed it out again. stage=worker: a send was still running when that happened, so the message may have been sent twice -- look for a slow or unresponsive destination behind this service. stage=buffer: the reader dropped a message it had fetched but not yet handed to a worker, and the broker's redelivery is handled instead; nothing was sent twice, but the service is not keeping up."
         - alert: MaxDeliveryRecordsWaiting
-          # The max-delivery capture is a WORK QUEUE: a recorder acks each advisory once it
-          # has dead-lettered (or deliberately skipped) the message it names, and the ack
-          # deletes it. So the stream's message count is exactly the abandoned deliveries no
-          # recorder has written down yet, and on a healthy instance it drains to zero within
-          # seconds. `max`, not `sum`: every pod that ensures the stream samples the same count.
+          # The work queue retains unacked advisories even when a letter was written
+          # but its repair failed. Every pod samples the same count, so use max.
           #
           # 🔴 `[a-z0-9]+`, NOT `.+` -- the reasoning is on DeadLetterWriteLost in
           # prometheusrule-dead-letter.yaml.
@@ -632,8 +629,12 @@ spec:
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#maxdeliveryrecordswaiting"
-            summary: "Messages that ran out of delivery attempts are waiting to be recorded"
-            description: "{{`{{ $value }}`}} notice(s) of messages whose every delivery attempt ran out have been waiting on {{`{{ $labels.stream }}`}} for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream."
+            summary: "Notices of exhausted deliveries are awaiting acknowledgement"
+            description: "{{`{{ $labels.stream }}`}} has had pending notices for 15 minutes. {{`{{ $value }}`}} remain. Check service health and recorder logs. A repair may have failed even if the dead letter exists. Delete a notice only after confirming that the consumer was retired and no recording or repair is pending."
+            # runbook_summary_es: Hay avisos de entregas agotadas pendientes de confirmación
+            # runbook_description_es: El flujo ‹stream› lleva 15 minutos con avisos pendientes. Quedan ‹value›. Comprueba el estado de los servicios y los registros del grabador. La reparación puede haber fallado aunque ya exista el mensaje en la cola de mensajes fallidos. Elimina un aviso solo tras confirmar que el consumidor se ha retirado y que no queda nada por registrar ni reparar.
+            # runbook_summary_zh-CN: 投递次数耗尽的通知仍待确认
+            # runbook_description_zh-CN: 流 ‹stream› 已连续 15 分钟有待确认的通知，当前剩余 ‹value› 条。请检查各服务的运行状况和记录器日志。即使已写入死信，修复操作也可能失败。只有确认消费者已停用且没有待记录或待修复的工作后，才能删除该通知。
         # A consumer declared REPLAY-COVERED ran out of deliveries. Such a consumer acks a
         # message only once its own checkpoint covers it, and after a restart re-reads the
         # stream from that checkpoint, so the broker giving up on a delivery loses nothing and
