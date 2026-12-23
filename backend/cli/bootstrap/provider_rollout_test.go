@@ -478,7 +478,7 @@ func (f *rolloutFixture) judge(want string) {
 		require.NotContains(t, err.Error(), "https://")
 		for i, target := range r.routes {
 			live, e := f.d.Resource(target.gvr).Namespace("fleet").Get(t.Context(), target.name, metav1.GetOptions{})
-			if f.bad == "lost" && i == 1 {
+			if f.bad == "lost" {
 				require.NoError(t, e)
 				continue
 			}

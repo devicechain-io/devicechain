@@ -439,7 +439,16 @@ func TestProviderRotateAbort(t *testing.T) {
 				g := newAbortRig(t, credential)
 				g.drive(stop)
 				require.Contains(t, []string{"staging", "draining"}, g.state().Rotation.Step)
+				db, e := g.f.k.CoreV1().Secrets("fleet").Get(t.Context(), "fleet-db", metav1.GetOptions{})
+				require.NoError(t, e)
+				db.ResourceVersion = "2"
+				require.NoError(t, g.f.k.Tracker().Update(secretsResource, db, "fleet"))
+				before := len(g.f.writes)
 				require.NoError(t, g.abort())
+				if stop == "staging" {
+					require.NotContains(t, g.f.writes[before:], "update "+providerService)
+					require.NotContains(t, g.f.writes[before:], "update "+identityService)
+				}
 				require.NoError(t, g.judgeAborted())
 				// The proof ran before the abort was recorded, in the same held run.
 				i := strings.Index(strings.Join(g.events, ","), "receipt aborting")
@@ -855,7 +864,7 @@ func TestProviderRotateAbortLiveTrust(t *testing.T) {
 	require.ErrorContains(t, x.inputs(ctx), "BackendTLSPolicy")
 }
 
-// Every abort restarts the console, whose startup refreshes the external
+// An abort can restart the console, whose startup refreshes the external
 // issuer. An abort of any credential, not only trust, refuses before its
 // first write while that issuer fails, and finishes once it answers again.
 func TestProviderRotateAbortExternalIssuerOutage(t *testing.T) {
