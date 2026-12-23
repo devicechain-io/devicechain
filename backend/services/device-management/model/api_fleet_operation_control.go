@@ -185,9 +185,9 @@ func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error
 // the transition not yet applied; it returns the changes and the event to append.
 // Only an explicit pause may touch a newer protocol: it changes no lines.
 //
-// now is the database's clock, read in this transaction once the row lock is held, and it is the
-// only time a transition may stamp or compare with: every replica, the driver and the executor's
-// STALLED rule read these stamps against clock_timestamp(), so this process's clock never enters.
+// now is the database's clock, read in this transaction once the row lock is held. It supplies the
+// transition's stamps and initial checks. Every replica, the driver and the executor's STALLED
+// rule read these stamps against clock_timestamp().
 func (api *Api) fleetControl(ctx context.Context, token, transition string, fn func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error), startDigest ...string) (*FleetOperation, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
@@ -276,6 +276,15 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 				return err
 			}
 		}
+		// Admission and the writes above can wait past expiry. Recheck before commit
+		// so an expired start rolls back its approval, dispatch change and event together.
+		if transition == fleetEventStart && op.ExpiresAt.Valid {
+			finishedAt, err := fleetDBNow(tx)
+			if err != nil {
+				return err
+			}
+			return checkFleetStartExpiry(&op, finishedAt)
+		}
 		return nil
 	})
 	if err == nil && enteredDispatch != "" {
@@ -359,8 +368,8 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		if contractDigest != op.ContractDigest {
 			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
 		}
-		if op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
-			return nil, nil, fleetErr(FleetCodeExpired, "the operation expired before it was started")
+		if err := checkFleetStartExpiry(op, now); err != nil {
+			return nil, nil, err
 		}
 		if err := fleetActivationCheck(tx); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
@@ -399,6 +408,13 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		return changes, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
 			ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true}}, nil
 	}, contractDigest)
+}
+
+func checkFleetStartExpiry(op *FleetOperation, now time.Time) error {
+	if op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
+		return fleetErr(FleetCodeExpired, "the operation expired before it was started")
+	}
+	return nil
 }
 
 func (api *Api) fleetApproveContract(tx *gorm.DB, op *FleetOperation, by FleetApprover, now time.Time) error {
