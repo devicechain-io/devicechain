@@ -25,13 +25,16 @@ type Owner struct {
 	Boot   j.OwnerBoot
 	Table  partition.Table
 	issuer ed25519.PrivateKey
+	// lastDeadline is the deadline of the previous Bind. A coarse clock (Windows ticks are far
+	// longer than a bind) would otherwise give two binds one statement.
+	lastDeadline time.Time
 }
 
 func New(t testing.TB, boot j.OwnerBoot) *Owner {
 	t.Helper()
 	issuer := ed25519.NewKeyFromSeed(make([]byte, 32))
 	process, boot := j.NewOwnerForTest(t, boot, issuer)
-	return &Owner{process, boot, partition.NewTable(1), issuer}
+	return &Owner{process, boot, partition.NewTable(1), issuer, time.Time{}}
 }
 
 func (o *Owner) Mirror() partition.Table { return o.Table }
@@ -70,7 +73,12 @@ func (o *Owner) Bind(t testing.TB, ctx context.Context, op *j.OwnerOperation) co
 	if op.DeviceErasureEpoch != nil {
 		floors.Device = *op.DeviceErasureEpoch
 	}
-	op.Continuity = o.Statement(t, op.ActivationProof, &floors, time.Now().UTC().Add(j.ContinuityLifetime))
+	deadline := time.Now().UTC().Add(j.ContinuityLifetime)
+	if !deadline.After(o.lastDeadline) {
+		deadline = o.lastDeadline.Add(time.Nanosecond)
+	}
+	o.lastDeadline = deadline
+	op.Continuity = o.Statement(t, op.ActivationProof, &floors, deadline)
 	return o.WithPlacement(ctx, op.Boot, o.Mirror, op.Continuity)
 }
 
