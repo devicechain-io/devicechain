@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -57,7 +58,7 @@ func newPurgeTestServiceDB(t *testing.T) (*Service, *gorm.DB) {
 
 func createTenant(t *testing.T, s *Service, token string) {
 	t.Helper()
-	_, err := s.CreateTenant(context.Background(), TenantInput{Token: token, TierToken: iam.TierSilverToken})
+	_, err := s.CreateTenant(context.Background(), TenantInput{Token: new(token), TierToken: iam.TierSilverToken})
 	require.NoError(t, err)
 }
 
@@ -113,12 +114,12 @@ func TestCreateTenantRefusesAReservedToken(t *testing.T) {
 	_, err := s.DeleteTenant(ctx, "acme")
 	require.NoError(t, err)
 
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
 
 	// The negative control: an unrelated token is unaffected, so the refusal is about
 	// this token's history and not a service that has stopped creating tenants.
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme-2", TierToken: iam.TierSilverToken})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme-2"), TierToken: iam.TierSilverToken})
 	require.NoError(t, err)
 }
 
@@ -141,8 +142,9 @@ func TestTenantTokenReservedIsNotAConflict(t *testing.T) {
 	_, err := s.DeleteTenant(ctx, "acme")
 	require.NoError(t, err)
 
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
+	require.NotErrorIs(t, err, auth.ErrForbidden)
 	require.False(t, conflict.Is(err), "the reservation refusal is a conflict: %v", err)
 
 	msg := strings.ToLower(ErrTenantTokenReserved.Error())
@@ -178,7 +180,7 @@ func TestCreateTenantRacingADeletionIsAnsweredAsTheReservation(t *testing.T) {
 	}))
 	t.Cleanup(func() { _ = db.Callback().Create().Remove(name) })
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.True(t, fired, "the insert never ran, so the race was never exercised")
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
 	require.False(t, conflict.Is(err), "the raced reservation reads as a conflict: %v", err)
@@ -192,7 +194,7 @@ func TestCreateTenantStillCollidesOnAnActiveToken(t *testing.T) {
 	ctx := context.Background()
 	createTenant(t, s, "acme")
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrTenantTokenReserved,
 		"an active duplicate is an already-exists, not a reservation")
@@ -313,7 +315,7 @@ func checkPurgingTenantPinsTier(t *testing.T, s *Service) {
 	ctx := context.Background()
 	const tier = "purge-only"
 	require.NoError(t, s.iam.CreateTenantTier(ctx, &iam.TenantTier{Token: tier}))
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "purge-me", TierToken: tier})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("purge-me"), TierToken: tier})
 	require.NoError(t, err)
 	_, err = s.DeleteTenantTier(ctx, tier)
 	require.ErrorIs(t, err, ErrTierInUse)

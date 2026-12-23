@@ -188,7 +188,7 @@ func TestPostgresPurgeEpochLegacyNormalAndResume(t *testing.T) {
 	require.NotNil(t, done.CompletedAt)
 	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&fence).Error)
 	require.NotNil(t, fence.CompletedAt)
-	_, err = resumed.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierSilverToken})
+	_, err = resumed.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
 }
 

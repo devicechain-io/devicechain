@@ -683,3 +683,58 @@ func TestReplacementKnownEnrollmentPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, b.Replacement.ID, found.unitGeneration)
 }
+
+func TestCommandUnitSnapshotAcrossReplacementPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	f.api.Replacement = testBoundary{}
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	defer cancel()
+	d := seedReplacementDevice(t, f.api, ctx, "snapshot")
+	kind := seedRelType(t, f.api, ctx, f.tenant, "tracked", true)
+	edge := seedEdge(t, f.api, ctx, f.tenant, "assigned", d.ID, kind, "customer", "old")
+	var generation uint
+	queries := f.mgr.Database.Callback().Query()
+	const hook = "test:replace-after-unit-read"
+	require.NoError(t, queries.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]unitDevice); !ok || generation != 0 {
+			return
+		}
+		swap, err := f.api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now())
+		require.NoError(t, err)
+		generation = swap.Replacement.ID
+		require.NoError(t, f.mgr.DB(ctx).Model(edge).Update("target_token", "new").Error)
+	}))
+	t.Cleanup(func() { require.NoError(t, queries.Remove(hook)) })
+	before, err := f.api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
+	require.NoError(t, err)
+	require.Positive(t, generation)
+	require.Equal(t, unitswap.ResolvedUnit{Tenant: f.tenant, DeviceID: d.ID, Anchors: []string{"customer:old"}}, *before[0].Unit)
+	after, err := f.api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
+	require.NoError(t, err)
+	require.Equal(t, unitswap.ResolvedUnit{Tenant: f.tenant, DeviceID: d.ID, Generation: generation, Anchors: []string{"customer:new"}}, *after[0].Unit)
+}
+
+func TestCommandUnitBatchStatementBudgetPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	f.api.Replacement = testBoundary{}
+	tokens := make([]string, 1000)
+	types := make([]DeviceType, len(tokens))
+	devices := make([]Device, len(tokens))
+	for i := range tokens {
+		tokens[i] = fmt.Sprintf("budget-%d", i)
+		types[i].Token = tokens[i]
+	}
+	require.NoError(t, f.mgr.DB(f.ctx).CreateInBatches(&types, 100).Error)
+	for i, dt := range types {
+		devices[i].Token, devices[i].DeviceTypeId = tokens[i], dt.ID
+	}
+	require.NoError(t, f.mgr.DB(f.ctx).CreateInBatches(&devices, 100).Error)
+	counter := countQueries(t, f.api)
+	for _, size := range []int{1, len(tokens)} {
+		counter.reset()
+		rows, err := f.api.CommandUnits(f.ctx, tokens[:size], "reboot", nil)
+		require.NoError(t, err)
+		require.Len(t, rows, size)
+		require.Equal(t, 4, len(counter.taken()), "queries for %d targets", size)
+	}
+}
