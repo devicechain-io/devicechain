@@ -48,15 +48,33 @@ func (w *AlarmEventWriter) PublishAlarmEventDedup(ctx context.Context, event *mo
 	}
 	err = w.writer.WriteMessages(ctx, messaging.Message{Value: payload, DedupID: dedupID})
 	if err != nil {
+		err = classifyOutboxPublishError(err, w.connected)
 		var timeout net.Error
-		if (w.connected != nil && !w.connected()) ||
+		if errors.Is(err, model.ErrOutboxBrokerUnavailable) ||
 			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) ||
-			errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrConnectionClosed) ||
-			errors.Is(err, nats.ErrDisconnected) || errors.Is(err, nats.ErrConnectionReconnecting) ||
+			errors.Is(err, nats.ErrNoResponders) ||
 			errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse) ||
 			(errors.As(err, &timeout) && timeout.Timeout()) {
 			return fmt.Errorf("%w: %w", model.ErrAlarmEventBrokerUnavailable, err)
 		}
+	}
+	return err
+}
+
+// classifyOutboxPublishError marks evidence that the shared broker is unavailable: the connection
+// is down, or it is up but the stream does not answer (a timeout, no responders, no stream
+// response, as with JetStream that has no leader). Every tenant would wait out the same timeout
+// in one pass, so those stop the pass after one attempt. Only a refusal of that one message,
+// such as an oversized payload, is tenant-local.
+func classifyOutboxPublishError(err error, connected func() bool) error {
+	var timeout net.Error
+	if (connected != nil && !connected()) || errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrDisconnected) || errors.Is(err, nats.ErrConnectionReconnecting) ||
+		errors.Is(err, nats.ErrReconnectBufExceeded) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout) ||
+		errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrNoStreamResponse) ||
+		errors.Is(err, jetstream.ErrNoStreamResponse) || (errors.As(err, &timeout) && timeout.Timeout()) {
+		return fmt.Errorf("%w: %w", model.ErrOutboxBrokerUnavailable, err)
 	}
 	return err
 }

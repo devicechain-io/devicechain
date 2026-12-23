@@ -113,7 +113,7 @@ type EntityDeletionDrainResult struct{ Tenants, Failed, Published int }
 
 // DrainEntityDeletions publishes a page per tenant in insertion order. The sole cross-tenant
 // read lists tenants; every fact read and delete runs under its own tenant. A tenant-local
-// storage failure allows other tenants to proceed; a shared broker failure ends the pass.
+// failure allows other tenants to proceed; a shared broker outage ends the pass.
 func (api *Api) DrainEntityDeletions(ctx context.Context, pageSize int) (EntityDeletionDrainResult, error) {
 	var res EntityDeletionDrainResult
 	if api.EntityDeletedPublisher == nil {
@@ -130,31 +130,20 @@ func (api *Api) DrainEntityDeletions(ctx context.Context, pageSize int) (EntityD
 		return res, fmt.Errorf("listing tenants with queued deletions: %w", err)
 	}
 	res.Tenants = len(tenants)
-	var lastErr error
-	for _, tenant := range tenants {
-		published, err := api.drainTenantEntityDeletions(core.WithTenant(ctx, tenant), pageSize)
+	sweep, err := core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		published, err := api.drainTenantEntityDeletions(ctx, pageSize)
 		res.Published += published
-		if err == nil {
-			continue
+		if errors.Is(err, ErrOutboxBrokerUnavailable) {
+			return errors.Join(err, core.ErrStopSweep)
 		}
-		res.Failed++
-		lastErr = err
-		var pubErr *entityDeletionPublishError
-		if errors.As(err, &pubErr) {
-			return res, err
+		if err != nil {
+			log.Warn().Err(err).Str("tenant", tenant).Msg("Unable to drain queued entity deletions; they stay queued for the next pass")
 		}
-		log.Warn().Err(err).Str("tenant", tenant).Msg("Unable to drain queued entity deletions; they stay queued for the next pass")
-	}
-	return res, core.PassResult(res.Tenants, res.Failed, lastErr)
+		return err
+	})
+	res.Failed = sweep.Failed
+	return res, err
 }
-
-// entityDeletionPublishError marks a shared broker failure that ends the whole pass.
-type entityDeletionPublishError struct{ err error }
-
-func (e *entityDeletionPublishError) Error() string {
-	return "publishing an entity deletion: " + e.err.Error()
-}
-func (e *entityDeletionPublishError) Unwrap() error { return e.err }
 
 func (api *Api) drainTenantEntityDeletions(ctx context.Context, pageSize int) (int, error) {
 	db := api.passDB(ctx)
@@ -183,13 +172,13 @@ rowLoop:
 				break rowLoop
 			}
 			if err := api.AlarmPublisher.PublishAlarmEventDedup(ctx, alarm, fmt.Sprintf("entity-deletion-%s-%d-alarm-%d", row.TenantId, row.ID, i)); err != nil {
-				pubErr = &entityDeletionPublishError{err: err}
+				pubErr = fmt.Errorf("publishing an alarm clear for an entity deletion: %w", err)
 				break rowLoop
 			}
 		}
 		event := &entityevent.EntityDeletedEvent{EntityType: entity.Type(row.EntityType), EntityId: row.EntityId, EntityToken: row.EntityToken, DeletedTime: row.DeletedTime}
 		if err := api.EntityDeletedPublisher.PublishEntityDeleted(ctx, event); err != nil {
-			pubErr = &entityDeletionPublishError{err: err}
+			pubErr = fmt.Errorf("publishing an entity deletion: %w", err)
 			break // Later facts in this tenant must never overtake this one.
 		}
 		done = append(done, row.ID)
