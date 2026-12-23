@@ -129,6 +129,52 @@ func TestSchemaRequiresLiveTests(t *testing.T) {
 	}
 }
 
+func TestPostgresStageFailureReport(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const state = "PostgreSQL container state: status=running OOMKilled=false exit_code=0"
+	const crash = "PostgreSQL crashed during this stage; the migrations are not judged"
+	const noCrash = "PostgreSQL restart evidence: none found in the server log"
+	const fatal = "2026-12-23 01:02:03.004 UTC [42] FATAL:  the database system is in recovery mode\n"
+	crashLog := strings.Repeat(fatal, 70) +
+		"2026-12-23 01:02:03.005 UTC [1] LOG:  server process (PID 37) was terminated by signal 11: Segmentation fault\n" +
+		"2026-12-23 01:02:03.005 UTC [1] DETAIL:  Failed process was running: SELECT 'postgresql://fixture'\n" +
+		"2026-12-23 01:02:03.005 UTC [37] STATEMENT:  ALTER ROLE fixture PASSWORD\n\t'fixture-verifier'\n" +
+		"2026-12-23 01:02:03.005 UTC [1] LOG:  statement: SELECT 'fixture-verifier'\n" +
+		"2026-12-23 01:02:03.006 UTC [1] LOG:  all server processes terminated; reinitializing\n" + strings.Repeat(fatal, 120)
+	for _, tc := range []struct{ name, schema, log, verdict string }{
+		{"clean", "clean", "2026-12-23 01:02:03.004 UTC [1] LOG:  database system is ready to accept connections\n", ""},
+		{"stage failure", "purge", fatal, noCrash},
+		{"backend crash", "purge", crashLog, crash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "schema")
+			cmd.Env = append(cmd.Environ(), "SCHEMA_FIXTURE="+tc.schema, "PG_FAILURE_LOG="+tc.log)
+			out, err := cmd.CombinedOutput()
+			log := string(out)
+			if tc.verdict == "" {
+				if err != nil || strings.Contains(log, state) || strings.Contains(log, crash) || strings.Contains(log, noCrash) {
+					t.Fatalf("successful stage emitted diagnostics: %v\n%s", err, log)
+				}
+				return
+			}
+			exit, ok := err.(*exec.ExitError)
+			_, report, found := strings.Cut(log, state)
+			if !ok || exit.ExitCode() != 1 || !found || !strings.Contains(report, tc.verdict) ||
+				!strings.Contains(report, "start PostgreSQL cleanup") {
+				t.Fatalf("expected failure diagnostics before cleanup: %v\n%s", err, log)
+			}
+			if tc.verdict == crash && (!strings.Contains(report, "terminated by signal 11: Segmentation fault") ||
+				strings.Contains(report, "STATEMENT:") || strings.Contains(report, "fixture-verifier") ||
+				strings.Contains(report, "postgresql://") || strings.Count(report, "FATAL:") > 58) {
+				t.Fatalf("expected a bounded, filtered crash window:\n%s", report)
+			}
+		})
+	}
+}
+
 func TestMigrationVerifyRequiresPlannedPostgresMajor(t *testing.T) {
 	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
 	if err != nil {
@@ -406,6 +452,8 @@ docker() {
     pull|run|rm) return 0 ;;
     exec) if [[ "$*" == *'SHOW server_version_num'* ]]; then printf '%s\n' "${SERVER_VERSION_FIXTURE-160000}"; fi ;;
     port) printf '127.0.0.1:49153\n' ;;
+    inspect) [[ "$*" == *OOMKilled* ]] && echo 'status=running OOMKilled=false exit_code=0' ;;
+    logs) [[ -v PG_FAILURE_LOG ]] && printf '%s' "$PG_FAILURE_LOG" >&2 ;;
     *) return 1 ;;
   esac
 }
