@@ -5,20 +5,26 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
-	coveredRoot  = "backend/core"
-	baselinePath = "hack/shared-patterns-baseline.txt"
+	coveredRoot   = "backend/core"
+	baselinePath  = "hack/shared-patterns-baseline.txt"
+	practicesPath = "backend/PRACTICES.md"
 )
 
 // Verify returns every way the tree disagrees with the catalog contract. An empty result
 // means the blocks parse and resolve, every covered package that exports a helper says
-// something about it, and the two generated files are what the blocks produce.
+// something about it, the two generated files match, and practice references resolve.
 func Verify(root string, pkgs []*Package) []string {
 	var out []string
 	add := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
@@ -78,6 +84,7 @@ func Verify(root string, pkgs []*Package) []string {
 
 	{
 		blocks := allBlocks(pkgs)
+		out = append(out, checkPracticeReferences(root, blocks)...)
 		for _, g := range []struct{ path, want string }{{catalogPath, renderCatalog(blocks)}, {skillPath, renderSkill(blocks)}} {
 			got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(g.path)))
 			if err != nil || strings.ReplaceAll(string(got), "\r\n", "\n") != g.want {
@@ -86,6 +93,79 @@ func Verify(root string, pkgs []*Package) []string {
 		}
 	}
 	return out
+}
+
+// PRACTICES.md uses inline code for function names. Each name links to a catalog entry
+// or to the Go file declaring it. Bare names fail so a typo cannot bypass validation.
+var practiceReference = regexp.MustCompile(`\[\x60([^\x60\r\n]+)\x60\]\(([^)\s]+)\)|\x60([^\x60\r\n]+)\x60`)
+
+func checkPracticeReferences(root string, blocks []Block) []string {
+	doc, err := os.ReadFile(filepath.Join(root, practicesPath))
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", practicesPath, err)}
+	}
+	refs := practiceReference.FindAllStringSubmatch(string(doc), -1)
+	if len(refs) == 0 {
+		return []string{practicesPath + ": no function references found"}
+	}
+	entries := make(map[string]map[string]bool)
+	for _, b := range blocks {
+		anchor := strings.Map(func(r rune) rune {
+			switch {
+			case r == ' ':
+				return '-'
+			case unicode.IsLetter(r) || unicode.IsNumber(r) || r == '-' || r == '_':
+				return unicode.ToLower(r)
+			default:
+				return -1
+			}
+		}, b.Need)
+		target := "core/PATTERNS.md#" + anchor
+		entries[target] = make(map[string]bool)
+		for _, symbol := range b.Use {
+			entries[target][b.Pkg+"."+symbol] = true
+		}
+	}
+	var out []string
+	for _, ref := range refs {
+		name, target, bare := ref[1], ref[2], ref[3]
+		switch {
+		case bare != "":
+			out = append(out, fmt.Sprintf("%s: link %q to its catalog entry or Go declaration", practicesPath, bare))
+		case strings.HasPrefix(target, "core/PATTERNS.md#"):
+			if !entries[target][name] {
+				out = append(out, fmt.Sprintf("%s: %s does not list %q", practicesPath, target, name))
+			}
+		case filepath.IsLocal(target) && strings.HasSuffix(target, ".go"):
+			if err := checkPracticeFunction(filepath.Join(root, "backend", target), name); err != nil {
+				out = append(out, fmt.Sprintf("%s: %s: %v", practicesPath, target, err))
+			}
+		default:
+			out = append(out, fmt.Sprintf("%s: invalid function link %q for %q", practicesPath, target, name))
+		}
+	}
+	return out
+}
+
+func checkPracticeFunction(path, name string) error {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return err
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		qualifier := file.Name.Name + "."
+		if fn.Recv != nil {
+			qualifier += recvName(fn.Recv) + "."
+		}
+		if qualifier+fn.Name.Name == name {
+			return nil
+		}
+	}
+	return fmt.Errorf("does not declare function %q", name)
 }
 
 // Write regenerates both files.

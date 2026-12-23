@@ -91,7 +91,7 @@ chart-render-tests|go (backend/cli / bootstrap): tests that render the chart, wi
 helm|helm: helm lint + a render with a throwaway root key|helm openssl|^deploy/helm/
 shellcheck|actions: shellcheck every tracked script, refuse early-closing pipes|shellcheck git|\.sh$|^hack/shellcheck\.sh$
 credential-compare|http-routing: no secret compare outside core/credential (credguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/credguard/|^hack/check-credential-compare\.sh$
-shared-patterns|http-routing: shared-helper catalog (PATTERNS.md + skill) current|go|^backend/.*\.go$|^backend/tools/patterns/|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
+shared-patterns|http-routing: shared-helper catalog and practice references current|go|^backend/.*\.go$|^backend/tools/patterns/|^backend/(PRACTICES\.md|core/PATTERNS\.md)$|^\.claude/skills/devicechain-shared-patterns/|^hack/(check-shared-patterns\.sh|shared-patterns-baseline\.txt)$
 reuse-helpers|http-routing: no re-invented duration / sleep-sync / IN-list helper in new code|go|^backend/.*\.go$|^backend/tools/patterns/|^hack/(check-reuse-helpers\.sh|reuse-lint-allowlist\.txt)$
 default-servemux|http-routing: no registration on http.DefaultServeMux (muxguard)|go|^(backend|deploy)/.*\.go$|^backend/tools/muxguard/|^hack/check-default-servemux\.sh$
 lifecycle-phase|http-routing: nothing constructed in the wrong lifecycle phase, every Start has a Stop (phaseguard)|go|^backend/.*\.go$|^backend/tools/phaseguard/|^hack/check-lifecycle-phase\.sh$
