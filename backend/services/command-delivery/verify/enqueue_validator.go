@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 )
@@ -151,4 +152,16 @@ func (v *EnqueueValidator) ValidateEnqueue(ctx context.Context, deviceToken stri
 		return anchors, incarnation, &model.EnqueueRejected{Code: code, Reason: reason}
 	}
 	return anchors, incarnation, nil
+}
+
+func (v *EnqueueValidator) ValidateUnitEnqueue(ctx context.Context, token, key string, payload []byte) (unitswap.ResolvedUnit, error) {
+	rows, err := v.readCommandUnits(ctx, []string{token}, key, payload, v.client.QueryOnBehalfOfScopedCaller)
+	if err != nil {
+		return unitswap.ResolvedUnit{}, err
+	}
+	row := rows[token]
+	if !*row.Allowed {
+		return row.resolved, &model.EnqueueRejected{Code: row.Code, Reason: row.Reason}
+	}
+	return row.resolved, nil
 }

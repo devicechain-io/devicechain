@@ -6,8 +6,10 @@ package verify
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 )
 
 const enqueueDeviceIdentities = `query($deviceTokens: [String!]!) {
@@ -36,4 +38,27 @@ func readEnqueueIdentities(ctx context.Context, tokens []string, query func(cont
 		ids[token] = identity.ID
 	}
 	return ids, nil
+}
+
+// commandTargetUnit receives explicit identity fields from the owner snapshot.
+type commandTargetUnit struct {
+	Tenant     string
+	DeviceID   string
+	Generation string
+	Anchors    []string
+}
+
+func (u *commandTargetUnit) resolve(tenant string) (unitswap.ResolvedUnit, error) {
+	if u == nil || u.Tenant != tenant || u.Anchors == nil {
+		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+	}
+	id, err := deviceidentity.ParseID(u.DeviceID)
+	if err != nil {
+		return unitswap.ResolvedUnit{}, err
+	}
+	generation, err := strconv.ParseUint(u.Generation, 10, min(strconv.IntSize, 63))
+	if err != nil || uint64(uint(id)) != id {
+		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+	}
+	return unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: u.Anchors}, nil
 }
