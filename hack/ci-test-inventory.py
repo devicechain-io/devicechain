@@ -137,18 +137,40 @@ def dm_shard(shard, packages, required):
 
 
 ARTIFACT = re.compile(r"integration-receipt-(?P<run>[0-9]+)-(?P<job>integration(?:-pg17)?)-(?P<index>[0-9]+)-(?P<attempt>[0-9]+)")
+DM_DIR = "backend/services/device-management"
 
 
-def verify_integration(root, pg16, pg17):
+def plan_integration_pg17(full, pg16, *, event, ref, base):
+    """Validate the selected plan against independent workspace discovery and event scope."""
+    if not isinstance(full, list) or not isinstance(pg16, list):
+        raise ValueError("integration plans must be arrays")
+    full_device = [leg for leg in full if leg["modules"] == DM_DIR]
+    if not full_device:
+        raise ValueError("workspace integration plan has no device-management legs")
+    device = [leg for leg in pg16 if leg["modules"] == DM_DIR]
+    # Selection adds cache_group. The device shards and their other fields must remain intact.
+    ungrouped = [{k: v for k, v in leg.items() if k != "cache_group"} for leg in pg16]
+    if device and [leg for leg in ungrouped if leg["modules"] == DM_DIR] != full_device:
+        raise ValueError("PostgreSQL 16 integration plan omits or changes device-management shards")
+    policy = runpy.run_path(str(Path(__file__).with_name("ci-postgres-scope.py")))
+    scope = policy["postgres_scope"](event, ref, base)
+    if scope == "cache-warm":
+        if pg16:
+            raise ValueError("main cache warm-up must plan no integration legs")
+        return []
+    if scope == "full" and ungrouped != full:
+        raise ValueError(f"{event} requires the full PostgreSQL 16 integration plan")
+    return [] if scope == "main-pr" else device
+
+
+def verify_integration(root, full, pg16, pg17, **scope):
     """Require evidence for each planned assignment, even if the matrix reports success."""
-    # Both majors run the same device-management assignments. Compare them even when
-    # the PG17 plan is empty, so dropping the whole PG17 matrix cannot look intentional.
-    if pg17 != [leg for leg in pg16 if leg["modules"] == "backend/services/device-management"]:
-        raise ValueError("PostgreSQL 17 integration plan differs from the device-management plan")
+    if pg17 != plan_integration_pg17(full, pg16, **scope):
+        raise ValueError("PostgreSQL 17 integration plan differs from the required plan")
     expected = [(job, leg["name"], leg["modules"], leg.get("shard", ""))
                 for job, plan in (("integration", pg16), ("integration-pg17", pg17)) for leg in plan]
-    if not expected or len(expected) != len(set(expected)):
-        raise ValueError("empty or duplicate integration assignments")
+    if len(expected) != len(set(expected)):
+        raise ValueError("duplicate integration assignments")
     # download-artifact puts each artifact in its own directory named after it, EXCEPT when the
     # pattern matches exactly one artifact: that one is extracted straight into the path
     # (actions/download-artifact `artifacts.length === 1`). A PR that selects a single
@@ -167,6 +189,8 @@ def verify_integration(root, pg16, pg17):
             named = ARTIFACT.fullmatch(path.parent.name)
             if not named or (run and named["run"] != run):
                 raise ValueError(f"integration receipt from another run or an unknown artifact: {path.parent.name}")
+            if named["job"] != key[0]:
+                raise ValueError(f"integration receipt job does not match its artifact: {key}")
             attempt = int(named["attempt"])
         if type(data["tests"]) is not int or data["tests"] < 1:
             raise ValueError(f"integration receipt ran no tests: {key}")
@@ -180,7 +204,10 @@ def verify_integration(root, pg16, pg17):
     extra = sorted(found - set(expected))
     if missing or extra:
         raise ValueError(f"integration receipts: missing={missing}, unexpected={extra}")
-    print(f"ok: all {len(expected)} planned integration legs ran tests and passed")
+    if expected:
+        print(f"ok: all {len(expected)} planned integration legs ran tests and passed")
+    else:
+        print("ok: this run planned no integration tests")
 
 
 def perf(package, base, expected):
@@ -232,13 +259,20 @@ if __name__ == "__main__":
         integration(sys.argv[2:], {tuple(line.split()) for line in sys.stdin})
     elif sys.argv[1] == "dm-shard":
         dm_shard(sys.argv[2], sys.argv[3:], {tuple(line.split()) for line in sys.stdin})
-    elif sys.argv[1] == "verify-integration":
+    elif sys.argv[1] in {"plan-integration-pg17", "verify-integration"}:
         try:
-            verify_integration(Path(sys.argv[2]), json.loads(os.environ["INTEGRATION_PLAN"]),
-                               json.loads(os.environ["INTEGRATION_PG17_PLAN"]))
+            full = json.loads(os.environ["INTEGRATION_ALL"])
+            pg16 = json.loads(os.environ["INTEGRATION_PLAN"])
+            scope = dict(event=os.environ["GITHUB_EVENT_NAME"], ref=os.environ["GITHUB_REF"],
+                         base=os.environ.get("GITHUB_BASE_REF", ""))
+            if sys.argv[1] == "plan-integration-pg17":
+                print(json.dumps(plan_integration_pg17(full, pg16, **scope), separators=(",", ":")))
+            else:
+                verify_integration(Path(sys.argv[2]), full, pg16,
+                                   json.loads(os.environ["INTEGRATION_PG17_PLAN"]), **scope)
         except (KeyError, TypeError, ValueError, OSError) as error:
             sys.exit(f"::error::{error}")
     elif sys.argv[1] == "perf":
         perf(sys.argv[2], sys.argv[3], sys.argv[4:])
     else:
-        sys.exit("expected integration, dm-shard, verify-integration, perf, passes or routes")
+        sys.exit("expected integration, dm-shard, plan-integration-pg17, verify-integration, perf, passes or routes")

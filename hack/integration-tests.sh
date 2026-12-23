@@ -1022,12 +1022,14 @@ if [ "$audit" = false ]; then
 fi
 
 NAME=dc-integration-tests
+pg_container=${DC_IT_PG_CONTAINER:-}
 # The SAME digest-pinned image hack/migration-diff.sh uses. Pinned rather than tracking
 # `latest-pg16` because a moving tag can change what this gate means without a commit, and
 # identical to migration-diff's so the two gates never disagree about which server they mean.
 IMAGE=${DC_IT_IMAGE:-timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9}
 
 if [ "$CONTAINER" = "1" ]; then
+  pg_container=$NAME
   docker rm -f "$NAME" >/dev/null 2>&1
   # The password is "postgres" everywhere. hack/migration-diff.sh starts its server with it and
   # core/rdb's and migrationdiff's suites hardcode it; event-management's alone DEFAULTS to
@@ -1074,6 +1076,21 @@ if [ "$CONTAINER" = "1" ]; then
     docker rm -f "$NAME" >/dev/null 2>&1
   done
   [ "$ready" = 1 ] || { echo "postgres never became ready"; exit 1; }
+fi
+
+# Both CI matrices verify the server after startup and before running any tests.
+if [ -n "${DC_IT_EXPECT_PG_MAJOR:-}" ]; then
+  if [ -z "$pg_container" ] ||
+     ! server_version="$(docker exec "$pg_container" psql -h 127.0.0.1 -U postgres -d postgres -X -tAc 'SHOW server_version_num')"; then
+    echo "::error::could not query the PostgreSQL $DC_IT_EXPECT_PG_MAJOR integration server version" >&2
+    exit 1
+  fi
+  server_version=${server_version%$'\r'}
+  if [[ ! "$server_version" =~ ^[0-9]{5,}$ || "${server_version:0:-4}" != "$DC_IT_EXPECT_PG_MAJOR" ]]; then
+    echo "::error::expected PostgreSQL $DC_IT_EXPECT_PG_MAJOR, got server_version_num=$server_version" >&2
+    exit 1
+  fi
+  echo "Verified integration server PostgreSQL $DC_IT_EXPECT_PG_MAJOR (server_version_num=$server_version)"
 fi
 
 export DC_IT_PGPORT="${DC_IT_PGPORT:-5432}"
