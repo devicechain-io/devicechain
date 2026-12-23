@@ -622,3 +622,24 @@ func TestCommandUsageWindow(t *testing.T) {
 		})
 	}
 }
+
+// Every area file must be wired into the registry.
+func TestTableSweepExemptionFiles(t *testing.T) {
+	files, err := filepath.Glob("tablesweep_area_*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(tableSweepExemptionsByArea))
+	for area := range tableSweepExemptionsByArea {
+		want["tablesweep_area_"+strings.ReplaceAll(area, "-", "_")+".go"] = true
+	}
+	for _, file := range files {
+		if !want[file] {
+			t.Errorf("unknown or duplicate registry file %s", file)
+		}
+		delete(want, file)
+	}
+	for file := range want {
+		t.Errorf("missing registry file %s", file)
+	}
+}
