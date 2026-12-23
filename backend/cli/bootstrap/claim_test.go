@@ -253,6 +253,10 @@ func TestTheRefusalReportsStalenessWithoutAssertingTheHolderIsDead(t *testing.T)
 	}
 
 	stale := held.Error()
+	held.observer = true
+	if msg := held.Error(); !strings.Contains(msg, "dcctl instances reclaim --kube-context "+testKubeContext) {
+		t.Errorf("the stale observer refusal does not name instances reclaim: %s", msg)
+	}
 	ordinary := (&ClaimHeldError{
 		Instance: held.Instance, Holder: held.Holder, Renewed: time.Now(),
 	}).Error()
