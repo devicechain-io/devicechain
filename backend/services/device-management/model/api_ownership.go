@@ -73,7 +73,7 @@ func (api *Api) deviceScopeAnchors(ctx context.Context, deviceId uint) (rdb.Anch
 func (api *Api) deviceScopeAnchorsOnTx(db *gorm.DB, id uint) (rdb.Anchors, error) {
 	tracked, source := true, string(entity.TypeDevice)
 	var edges []EntityRelationship
-	filters := api.entityRelationshipFilters(db.Statement.Context, EntityRelationshipSearchCriteria{SourceType: &source, SourceId: &id, Tracked: &tracked})
+	filters := entityRelationshipFilters(EntityRelationshipSearchCriteria{SourceType: &source, SourceId: &id, Tracked: &tracked})
 	if err := filters(db).Find(&edges).Error; err != nil {
 		return nil, err
 	}

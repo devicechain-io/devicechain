@@ -191,8 +191,12 @@ func (api *Api) createAlarmFromContributors(ctx context.Context, deviceId uint,
 	// before the row exists so a failed read leaves no unstamped alarm behind — the edge
 	// stays unacked and the redelivery stamps it. An unstamped alarm would be invisible to
 	// the customer who owns the device, which fails closed but is still wrong.
-	anchors, err := api.deviceScopeAnchors(ctx, deviceId)
-	if err != nil {
+	var anchors rdb.Anchors
+	if err := rdb.ReadSnapshotDB(ctx, api.RDB.DB(ctx), rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
+		var err error
+		anchors, err = api.deviceScopeAnchorsOnTx(tx, deviceId)
+		return err
+	}); err != nil {
 		return err
 	}
 	created := &Alarm{
