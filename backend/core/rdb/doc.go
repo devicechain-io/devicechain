@@ -46,6 +46,13 @@
 // Not for: random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 // Tags: keyset pagination, cursor, lookahead, live window
 //
+// Pattern: discover tenants with rows matching a sweep's work filter
+// Use: RdbManager.TenantsWithMatching, RdbManager.TenantsWith
+// Replaces: hand-written system-scope distinct tenant queries, or scanning every tenant's historical rows when only a subset needs work
+// Example: backend/services/device-management/model/tenant_row_sweep.go api.RDB.TenantsWithMatching(ctx, model, filter)
+// Not for: reading work across tenants or writing rows under system authority; use ForEachTenant to visit the returned IDs
+// Tags: tenant sweep, distinct tenant IDs, work discovery
+//
 // Pattern: hold a PostgreSQL session advisory lock across a job
 // Use: RdbManager.WithAdvisoryLock, RdbManager.SingletonPass, RdbManager.SingletonPassSession, RdbManager.TryAdvisoryLock, RdbManager.TryAdvisoryLockSession
 // Replaces: borrowing a connection and issuing session lock SQL without confirming release before pool reuse

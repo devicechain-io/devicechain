@@ -40,7 +40,7 @@ import (
 // in one file routinely carry methods of the same name.
 var sanctionedSystemContexts = map[string][]string{
 	// Lists only tenant IDs across the model; work remains scoped to each tenant.
-	"backend/core/rdb/tenant_sweep.go":           {"RdbManager.TenantsWith"},
+	"backend/core/rdb/tenant_sweep.go":           {"RdbManager.TenantsWithMatching"},
 	"backend/core/rdb/audit.go":                  {"RdbManager.RecordAuthEventLabeled"},
 	"backend/core/rdb/rdb.go":                    {"RdbManager.ExecuteInitialize"},
 	"backend/core/secrets/selftest.go":           {"SelfTest"},
@@ -143,8 +143,6 @@ var sanctionedSystemContexts = map[string][]string{
 	},
 	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingCertificateKicks"},
 	"backend/services/device-management/model/api_x509_revocation_markers.go": {"Api.tenantsOwingMarkers"},
-	// The agent-proposal reaper: one conditional update that can only move overdue PROPOSED rows to EXPIRED.
-	"backend/services/device-management/model/api_agent_proposals.go": {"Api.ExpireAgentProposals"},
 	// command-delivery's agent-command-proposal reaper (the same expiry, stop-only) and the ruled
 	// 30-day retention purge: one bounded DELETE of proposals decided more than 30 days ago,
 	// never a PROPOSED one; neither reads a row back nor writes anything but that.

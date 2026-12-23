@@ -195,13 +195,10 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 		},
 		{
 			Path: "backend/services/device-management/model/position_classify.go", Func: "Api.ClassifyUnclassifiedAlarms", Count: 1,
-			Why: "the alarm position classifier's periodic pass, which spans tenants on purpose: it classifies every " +
-				"alarm whose position_derived is NULL (what a replica older than the column writes during a rolling " +
-				"upgrade, or a stale false the alarm_position_stale trigger re-opened) for every tenant, under no caller. It writes only alarms.position_derived and the contributor version it judged (position_classified_version), only on NULL rows, " +
-				"and reads device_profiles, detection_rules and device_profile_versions solely through joins that " +
-				"equate p.tenant_id with the alarm's own tenant_id, so a rule is resolved only within its alarm's " +
-				"tenant. The statement is one package constant (classifyAlarmsSQL), the same text the migration " +
-				"runs (TestClassifierMatchesTheMigration).",
+			Why: "classifies one page of alarms in the current tenant: the classifier constant plus a literal " +
+				"WHERE binding a.tenant_id and the page's IDs. It only writes NULL verdicts and stamps the " +
+				"contributor version it judged. Its rule lookups are tied to a.tenant_id. The base statement " +
+				"matches the migration (TestClassifierMatchesTheMigration).",
 		},
 		{
 			Path: "backend/services/device-management/model/position_classify.go", Func: "Api.classifyAlarm", Count: 1,
