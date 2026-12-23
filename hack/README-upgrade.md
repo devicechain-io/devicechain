@@ -274,6 +274,32 @@ reports before running `bash hack/bulk-change-roll-rig.sh down`. Store
 `DC_UPGRADE_WORK` privately because it also contains administrator fixture
 receipts and broker configuration captures.
 
+## Paused v1.18 to v2.0 MQTT count
+
+Run `hack/upgrade-rig.sh selftest pause-count` to replay the ACK-to-row controls offline.
+The sender and judge can also be called independently by the live rig.
+
+```bash
+go build -o "$work/pause-send" ./hack/lib/upgrade-pause-send.go
+"$work/pause-send" -broker "127.0.0.1:$forward_port" -ca "$ca_file" -server-name "$broker_dns" \
+  -instance "$instance_id" -tenant "$tenant" -device "$device" \
+  -password-file "$password_file" -evidence "$evidence"
+hack/upgrade-rig.sh pause-count "$evidence" "$evidence/stored.tsv"
+```
+
+Use a dedicated telemetry device whose MQTT credential ID is its device token. Give the sender a
+fresh local evidence directory with a `window` file containing `before`. Start it after broker
+preparation. Update the file by atomic rename to `during` when paused and to `after` when services
+restart. Each window needs a PUBACK for a publish that starts and finishes in that window. A
+publish spanning a transition is still counted against storage. Stop the sender with SIGTERM and
+wait for its exit before reading the ledgers. A qualification run requires a successful sender exit.
+
+The sender writes `acked.tsv` and `unacked.tsv` with ID, window and Unix time in milliseconds. After
+catch-up, use the rig's TimescaleDB query path to export **all** event rows for the run's dedicated
+tenant and device, grouped by `alt_id` with `count(*)`. Supply tab-separated ID and count with no
+header. A query derived from the ACK IDs would hide extra rows. Rows for attempts with no observed
+PUBACK appear in the unacknowledged report with their counts.
+
 ## ingress-nginx to Gateway to v2.0 handoff rig
 
 `hack/gateway-handoff-rig.sh` rehearses the published move from ingress-nginx to the Gateway, and the v1.18 to
