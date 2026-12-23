@@ -1588,7 +1588,13 @@ func (api *Api) lockedLiveBatch(ctx context.Context) *gorm.DB {
 }
 
 func (api *Api) releasableClaim(ctx context.Context, where string, args []any) *gorm.DB {
-	q := api.RDB.DB(ctx).Model(&Command{}).
+	return api.releasable(api.RDB.DB(ctx), where, args)
+}
+
+// releasable is releasableClaim on the caller's transaction.
+func (api *Api) releasable(db *gorm.DB, where string, args []any) *gorm.DB {
+	ctx := db.Statement.Context
+	q := db.Model(&Command{}).
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where("(batch_id IS NULL OR EXISTS (?))", api.lockedLiveBatch(ctx))
@@ -2107,48 +2113,58 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	if err != nil || won {
 		return next, won, err
 	}
-	// Rotation already checks cancellation. Settle a cancelled batch only when
-	// the rotation loses, using the original nonce to identify the dispatch.
-	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
-	if err != nil || stopped {
-		return "", false, err
-	}
-	if err := api.settleRefusedConfirm(ctx, where, args); err != nil {
-		return "", false, err
-	}
-	// The settlement waits on a cancel still committing and then refuses the row.
-	// Settle it now rather than leave it SENT for the stranded pass.
+	// Rotation already checks cancellation, and waits on a cancel still committing.
+	// Settle a cancelled batch only when the rotation loses, using the original
+	// nonce to identify the dispatch.
 	if _, err := api.stopCancelledBatchCommand(ctx, where, args); err != nil {
 		return "", false, err
 	}
 	return "", false, nil
 }
 
-// settleRefusedConfirm is the second half of a refused confirm: it takes the row out of SENT if,
-// and only if, it is still on the quoted dispatch and is no longer eligible to start. A disabled
-// device's command goes to HELD, as the sweep would have held it, and enabling the device releases
-// it. One that expired or whose window closed goes to PARKED. Every other reason a rotation can
-// match nothing leaves the row alone, because each already has an owner: a stale nonce means the
-// row has moved on (answered, re-armed, re-claimed), and a called-off batch is the stranded pass's
-// to land on CANCELLED — so the batch predicate is carried here too, or a cancel committing between
-// the brake write and this one would leave a called-off command PARKED and claimable.
+// settleRefusedConfirm decides a confirmation once its row is locked, and reports whether the quoted
+// dispatch may start. One that may not leaves SENT in the same transaction: a disabled device's
+// command goes to HELD, as the sweep would have held it, and enabling the device releases it; one
+// that expired or whose window closed goes to PARKED.
 //
-// The conditions are the exact negation of eligibleNow's, written from the same helpers rather than
-// spelled again, so a refusal here can never disagree with the claims. sent_time is cleared and the
-// nonce kept, as ParkClaim does: a redelivered copy of the envelope quoting it is refused by the
-// confirm's status = 'SENT'.
-func (api *Api) settleRefusedConfirm(ctx context.Context, where string, args []any) error {
-	settle := func(to CommandStatus, refused string, refusedArgs ...any) error {
-		return api.releasableClaim(ctx, where, args).Where(refused, refusedArgs...).
-			Updates(map[string]any{"status": to.String(), "sent_time": sql.NullTime{}}).Error
+// 🔴 THE REFUSAL AND ITS SETTLEMENT ARE ONE DECISION. Decided apart, a device disabled for the
+// refusal and enabled for the settlement left the command SENT with no transport acting on it, and
+// the enable releases only HELD rows. An enable that commits after this decision finds the command
+// HELD, or the hold reconciler does.
+//
+// Every other reason a rotation can match nothing leaves the row alone, because each already has
+// an owner: a stale nonce means the row has moved on (answered, re-armed, re-claimed), and a
+// called-off batch's command lands on CANCELLED. The batch is therefore locked here before the
+// command, in the order a cancellation takes them. A command the device has acknowledged is left
+// alone too, as ParkClaim leaves it: it must not become claimable again. sent_time is cleared and
+// the nonce kept, as ParkClaim does: a redelivered copy of the envelope quoting it is refused by
+// the confirm's status = 'SENT'.
+func (api *Api) settleRefusedConfirm(tx *gorm.DB, where string, args []any) (bool, error) {
+	ctx := tx.Statement.Context
+	var ids []uint
+	err := api.releasable(tx, where, args).
+		Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Pluck("id", &ids).Error
+	if err != nil || len(ids) != 1 {
+		return false, err
 	}
-	if err := settle(CommandHeld, "(tenant_id, device_token) IN (?)", api.disabledDevices(ctx)); err != nil {
-		return err
+	// A new statement: the locking read decided what it matched before it waited.
+	var now struct{ Disabled, Startable bool }
+	started, startedArgs := startableNow(tx)
+	err = tx.Model(&Command{}).Where("id = ?", ids[0]).
+		Select("(tenant_id, device_token) IN (?) AS disabled, "+started+" AS startable",
+			append([]any{api.disabledDevices(ctx)}, startedArgs...)...).Take(&now).Error
+	if err != nil {
+		return false, err
 	}
-	now := rdb.WallNowExpr(api.RDB.DB(ctx), time.Now)
-	liveSQL, liveArgs := liveWhere(now)
-	heldSQL, heldArgs := dispatchableNowWhere(now)
-	return settle(CommandParked, "NOT ("+liveSQL+" AND "+heldSQL+")", append(liveArgs, heldArgs...)...)
+	to := CommandParked
+	switch {
+	case now.Disabled:
+		to = CommandHeld
+	case now.Startable:
+		return true, nil
+	}
+	return false, tx.Model(&Command{Model: gorm.Model{ID: ids[0]}}).Where("id = ? AND delivered_time IS NULL", ids[0]).
+		Updates(map[string]any{"status": to.String(), "sent_time": sql.NullTime{}}).Error
 }
 
 type rotationReceipt struct {
@@ -2177,6 +2193,7 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 		// A killed tenant's agent command must not be actuated even from an envelope already out.
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
 	capture.row = append([]any{where}, args...)
+	capture.settle = func(tx *gorm.DB) (bool, error) { return api.settleRefusedConfirm(tx, where, args) }
 	won, err := api.applyDispatch(claim, map[string]any{
 		"dispatch_nonce": sql.NullString{String: next, Valid: true},
 	}, capture)

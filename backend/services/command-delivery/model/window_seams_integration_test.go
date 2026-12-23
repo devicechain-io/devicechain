@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func itEnv(key, fallback string) string {
@@ -187,6 +189,103 @@ WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&wai
 	}
 }
 
+// The device is disabled when the transport confirms and enabled again before the refused command
+// is settled. The command must end where the enable, or the hold reconciler, can find it.
+func TestPostgresARefusedConfirmSurvivesAnEnable(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchwait")
+	ctx := core.WithTenant(t.Context(), "refused-then-enabled")
+	id := seedWithStatus(t, api, ctx, "cmd", CommandQueued)
+	nonce, won, err := api.MarkSent(ctx, id)
+	require.NoError(t, err)
+	require.True(t, won)
+	_, err = api.SetDeviceDisabled(ctx, "d", true)
+	require.NoError(t, err)
+
+	enabled := false
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("enable", func(tx *gorm.DB) {
+		set, _ := tx.Statement.Dest.(map[string]any)
+		if status := set["status"]; !enabled && (status == CommandHeld.String() || status == CommandParked.String()) {
+			enabled = true
+			_, gateErr := api.SetDeviceDisabled(ctx, "d", false)
+			assert.NoError(t, gateErr)
+		}
+	}))
+	_, won, err = api.ConfirmDispatch(ctx, "cmd", nonce)
+	require.NoError(t, err)
+	require.False(t, won)
+	require.True(t, enabled, "the device was never enabled during the settlement")
+	require.Equal(t, CommandHeld.String(), commandRow(t, api, ctx, "cmd").Status)
+	released, err := api.ReleaseHeldForDevice(ctx, "d")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, released)
+	_, won, err = api.MarkSent(ctx, id)
+	require.NoError(t, err)
+	require.True(t, won, "the command was not sent after the enable")
+}
+
+// A device that acknowledged the command has it. A refused confirm must not make it claimable.
+func TestPostgresARefusedConfirmKeepsADeliveredCommand(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchwait")
+	for _, reason := range []string{"disabled", "expired"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx := core.WithTenant(t.Context(), "delivered-"+reason)
+			id := seedWithStatus(t, api, ctx, "cmd", CommandQueued)
+			nonce, won, err := api.MarkSent(ctx, id)
+			require.NoError(t, err)
+			require.True(t, won)
+			set := map[string]any{"delivered_time": time.Now()}
+			if reason == "expired" {
+				set["expires_at"] = time.Now().Add(-time.Minute)
+			} else {
+				_, err = api.SetDeviceDisabled(ctx, "d", true)
+				require.NoError(t, err)
+			}
+			require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", id).Updates(set).Error)
+			_, won, err = api.ConfirmDispatch(ctx, "cmd", nonce)
+			require.NoError(t, err)
+			require.False(t, won)
+			after := commandRow(t, api, ctx, "cmd")
+			require.Equal(t, CommandSent.String(), after.Status)
+			require.True(t, after.SentTime.Valid)
+		})
+	}
+}
+
+// A pull that already took one command must answer with it, even when another command of the
+// device expired after the pull read it and is locked by someone else.
+func TestPostgresPullDoesNotWaitForAnIneligibleCommand(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchwait")
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "pull-ineligible"), 5*time.Second)
+	defer cancel()
+	seedWithStatus(t, api, ctx, "first", CommandQueued)
+	second := seedWithStatus(t, api, ctx, "second", CommandQueued)
+	holder := api.RDB.DB(core.WithTenant(t.Context(), "pull-ineligible")).Begin()
+	defer holder.Rollback()
+	rows, err := api.pullCommands(ctx, "d", 2, false, func(ctx context.Context, c *Command) (*Command, error) {
+		if c.ID == second {
+			require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", second).
+				Update("expires_at", time.Now().Add(-time.Minute)).Error)
+			_, lockErr := rdb.LockPinned[Command](holder, second, "UPDATE")
+			require.NoError(t, lockErr)
+		}
+		return api.claimForPull(ctx, c, "d")
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "first", rows[0].Command.Token)
+	require.Equal(t, CommandQueued.String(), commandRow(t, api, ctx, "second").Status)
+}
+
+// Expiry and the window are judged at one reading of the database's clock.
+func TestPostgresAClaimReadsTheClockOnce(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchwait")
+	ctx := core.WithTenant(t.Context(), "clock")
+	query := api.RDB.Database.ToSQL(func(tx *gorm.DB) *gorm.DB {
+		return api.eligibleNow(tx.WithContext(ctx).Model(&Command{})).Find(&[]Command{})
+	})
+	require.Equal(t, 1, strings.Count(query, "clock_timestamp()"), query)
+}
+
 func TestPostgresDrainReadExcludesADisabledDevice(t *testing.T) {
 	api := newPostgresApi(t)
 	a, b := core.WithTenant(context.Background(), "A"), core.WithTenant(context.Background(), "B")
@@ -250,7 +349,8 @@ func TestPostgresParkRefusesACalledOffBatch(t *testing.T) {
 	_, err = api.CancelCommandBatch(ctx, batch)
 	require.NoError(t, err)
 
-	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-pg", nonce}))
+	_, err = api.settleRefusedConfirm(api.RDB.DB(ctx), "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-pg", nonce})
+	require.NoError(t, err)
 	assert.Equal(t, CommandSent.String(), commandRow(t, api, ctx, "cmd-pump-pg").Status,
 		"a called-off batch's command was parked, which makes it claimable again")
 }

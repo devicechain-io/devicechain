@@ -145,12 +145,14 @@ func TestParkOutsideWindowLeavesAnAdmittedRowSent(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "A")
 	nonce := sentInsideWindow(t, api, ctx, "open")
 
-	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"open", nonce}))
+	_, err := api.settleRefusedConfirm(api.RDB.DB(ctx), "token = ? AND dispatch_nonce = ?", []any{"open", nonce})
+	require.NoError(t, err)
 	assert.Equal(t, CommandSent.String(), commandRow(t, api, ctx, "open").Status,
 		"a row inside its window was parked")
 
 	closeWindow(t, api, ctx, "open")
-	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"open", nonce}))
+	_, err = api.settleRefusedConfirm(api.RDB.DB(ctx), "token = ? AND dispatch_nonce = ?", []any{"open", nonce})
+	require.NoError(t, err)
 	assert.Equal(t, CommandParked.String(), commandRow(t, api, ctx, "open").Status,
 		"control: the same row is parked once its window has closed")
 }
@@ -169,7 +171,8 @@ func TestParkOutsideWindowLeavesACalledOffBatchsCommandSent(t *testing.T) {
 	_, err = api.CancelCommandBatch(ctx, batch)
 	require.NoError(t, err)
 
-	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-w", nonce}))
+	_, err = api.settleRefusedConfirm(api.RDB.DB(ctx), "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-w", nonce})
+	require.NoError(t, err)
 	assert.Equal(t, CommandSent.String(), commandRow(t, api, ctx, "cmd-pump-w").Status,
 		"a called-off batch's command was parked, which makes it claimable again")
 }
