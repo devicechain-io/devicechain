@@ -378,6 +378,19 @@ func TestUpgradeUnderOldWriters(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, m := upgradeStep(t, tc.area, tc.id)
+			if tc.name == "publisher" {
+				// Observe the CREATE itself, independent of disk or runner speed.
+				require.NoError(t, db.Exec(`CREATE FUNCTION check_publisher_create_lock() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted
+ AND relation='"command-delivery".command_shadow_boots'::regclass
+ AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')) THEN
+   RAISE EXCEPTION 'publisher CREATE holds a writer-blocking lock on command_shadow_boots';
+ END IF;
+END $$;
+CREATE EVENT TRIGGER check_publisher_create_lock ON ddl_command_end
+ WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION check_publisher_create_lock()`).Error)
+			}
 			if tc.replay {
 				// Commit the DDL without gormigrate recording the ID.
 				require.NoError(t, m.Migrate(db))
@@ -413,6 +426,7 @@ type interruptPool struct {
 	*sql.DB
 	remaining int
 	guarded   int
+	staging   bool
 }
 type interruptTx struct {
 	*sql.Tx
@@ -430,12 +444,19 @@ func (p *interruptPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.
 func (p *interruptPool) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
 	r, err := p.DB.ExecContext(ctx, q, args...)
 	if err == nil && strings.HasPrefix(q, "CREATE TABLE") {
-		err = errAfterCommit
+		if !p.staging {
+			err = errAfterCommit
+		}
+		p.staging = false
 	}
 	return r, err
 }
 
 func (tx interruptTx) Commit() error {
+	if tx.pool.staging {
+		tx.pool.staging = false
+		return tx.Tx.Commit()
+	}
 	// A replayable DDL commit must have drained vacuum and acquired
 	// the requested mode. Only the backfill commits without DDL locks.
 	var locks int
@@ -469,8 +490,32 @@ func interruptCommit(t *testing.T, db *gorm.DB, m *gormigrate.Migration, nth int
 	if m.ID == "20270407000001" {
 		guarded = 3
 	}
-	interrupted.Statement.ConnPool = &interruptPool{pool, nth, guarded}
+	if m.ID == "20270414000001" {
+		guarded = 2
+	}
+	staging := m.ID == "20270406000002" || m.ID == "20270412000033" || m.ID == "20270414000001"
+	interrupted.Statement.ConnPool = &interruptPool{pool, nth, guarded, staging}
 	return m.Migrate(interrupted)
+}
+
+func TestUpgradeLostStorageCommit(t *testing.T) {
+	for _, tc := range []struct{ area, id, table string }{
+		{"command-delivery", "20270414000001", "command_shadow_publishers"},
+		{"device-management", "20270406000002", "device_esim"},
+		{"device-management", "20270412000033", "unit_replacements"},
+		{"user-management", "20270410000041", "iam_control_placement_intervals"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			db, m := upgradeStep(t, tc.area, tc.id)
+			pool, err := db.DB()
+			require.NoError(t, err)
+			interrupted := db.WithContext(t.Context())
+			interrupted.Statement.ConnPool = &interruptPool{DB: pool, remaining: 1}
+			require.ErrorIs(t, m.Migrate(interrupted), errAfterCommit)
+			require.True(t, db.Migrator().HasTable(tc.table))
+			require.NoError(t, m.Migrate(db))
+		})
+	}
 }
 
 func TestUpgradeLostCommit(t *testing.T) {

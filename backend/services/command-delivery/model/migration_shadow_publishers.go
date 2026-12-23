@@ -36,31 +36,40 @@ func NewShadowPublishersSchema() *gormigrate.Migration {
 			if db.Dialector.Name() != "postgres" {
 				return nil
 			}
-			// The foreign key needs the parent even on an empty child. An old
-			// tenant purge takes ROW EXCLUSIVE here even if it deletes no rows.
-			if db.Migrator().HasTable(&shadowPublisherSnapshot{}) {
-				// Replay only checks and rearms the child. Never wait for it
-				// with the parent locked.
-				return rdb.AlterBusyTable(db.Statement.Context, db, `"command-delivery".command_shadow_publishers`, installShadowPublishers)
+			const child = `"command-delivery".command_shadow_publishers`
+			table := &shadowPublisherSnapshot{}
+			if !db.Migrator().HasTable(table) {
+				if err := db.Migrator().CreateTable(table); err != nil {
+					return err
+				}
 			}
-			return rdb.AlterBusyTable(db.Statement.Context, db, `"command-delivery".command_shadow_boots`, installShadowPublishers)
+			var linked bool
+			if err := db.Raw(`SELECT EXISTS (SELECT FROM pg_constraint
+ WHERE conrelid=?::regclass AND conname='shadow_publisher_boot')`, child).Row().Scan(&linked); err != nil {
+				return err
+			}
+			if linked {
+				return rdb.AlterBusyTable(db.Statement.Context, db, child, installShadowPublishers)
+			}
+			// Before the FK exists, the v1.18 purge sees two independent
+			// tenant_id tables and visits boots before publishers.
+			return rdb.AlterBusyTables(db.Statement.Context, db, rdb.ShareRowExclusive,
+				[]string{`"command-delivery".command_shadow_boots`, child}, func(tx *gorm.DB) error {
+					if err := tx.Exec(shadowPublisherBootFK).Error; err != nil {
+						return err
+					}
+					return installShadowPublishers(tx)
+				})
 		},
 		Rollback: func(*gorm.DB) error { return errors.New("command activation proofs must survive rollback") },
 	}
 }
 
-func installShadowPublishers(tx *gorm.DB) error {
-	table := &shadowPublisherSnapshot{}
-	if !tx.Migrator().HasTable(table) {
-		if err := tx.Migrator().CreateTable(table); err != nil {
-			return err
-		}
-		if err := tx.Exec(`ALTER TABLE "command-delivery".command_shadow_publishers
+const shadowPublisherBootFK = `ALTER TABLE "command-delivery".command_shadow_publishers
  ADD CONSTRAINT shadow_publisher_boot FOREIGN KEY (boot_id)
- REFERENCES "command-delivery".command_shadow_boots(boot_id) ON DELETE CASCADE`).Error; err != nil {
-			return err
-		}
-	}
+ REFERENCES "command-delivery".command_shadow_boots(boot_id) ON DELETE CASCADE`
+
+func installShadowPublishers(tx *gorm.DB) error {
 	var ok bool
 	if err := tx.Raw(`SELECT
  (SELECT string_agg(a.attname||':'||format_type(a.atttypid,a.atttypmod)||

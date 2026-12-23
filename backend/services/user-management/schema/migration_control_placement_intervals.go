@@ -138,10 +138,14 @@ const overrideGuardTrigger = `CREATE OR REPLACE TRIGGER guard_control_placement_
 // guards every placement writer against moving one. Every statement is re-runnable.
 func NewControlPlacementIntervals() *gormigrate.Migration {
 	const placementID = "20270410000041"
+	create := func(tx *gorm.DB) error {
+		if err := tx.Exec(placementIntervalTable).Error; err != nil {
+			return err
+		}
+		return tx.Exec(placementIntervalIndexes).Error
+	}
 	install := func(tx *gorm.DB) error {
 		for _, stmt := range []string{
-			placementIntervalTable,
-			placementIntervalIndexes,
 			`CREATE OR REPLACE FUNCTION "user-management".guard_control_placement_assignment()
 				RETURNS trigger LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
 				AS $$` + assignmentGuardBody + `$$`,
@@ -177,6 +181,9 @@ func NewControlPlacementIntervals() *gormigrate.Migration {
 	}
 	// The provider runs its whole chain inside the lease transaction.
 	migration := journalMigrationV20(placementID, func(tx *gorm.DB) error {
+		if err := create(tx); err != nil {
+			return err
+		}
 		if err := tx.Exec("LOCK TABLE iam_tenant_vpartition_overrides, iam_vpartition_assignments IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 			return err
 		}
@@ -186,6 +193,14 @@ func NewControlPlacementIntervals() *gormigrate.Migration {
 	migration.Migrate = func(db *gorm.DB) error {
 		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() == "sqlite" {
 			return fenced(db)
+		}
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp`).Error; err != nil {
+				return err
+			}
+			return create(tx)
+		}); err != nil {
+			return err
 		}
 		// Publish both guards together. Replace triggers in place so readers
 		// need not drain for DROP TRIGGER, even on a lost-marker replay.
