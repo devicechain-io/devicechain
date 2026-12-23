@@ -242,6 +242,8 @@ clúster que acabas de perder. Reconstruye cada instancia con `--restore-root-ke
 
 **2. Reconstruye la instancia con su clave raíz**, y con sus datos de eventos.
 
+Antes de ejecutar bootstrap, mantén en cero las cargas de la instancia y pausa los escritores externos y los clientes del agente de mensajes, incluidos los consumidores de repetición. `dcctl` espera a los dos servidores primarios y comprueba los bloqueos por eliminación de inquilinos antes de iniciar Helm. Si la restauración queda detenida, resuelve el problema indicado o recupera un par coherente de bases de datos que respete las eliminaciones. Luego vuelve a ejecutar `dcctl bootstrap`. La comprobación también se ejecuta al reintentar sin las opciones de restauración.
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \

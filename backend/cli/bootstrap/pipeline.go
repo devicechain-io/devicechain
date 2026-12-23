@@ -520,6 +520,11 @@ func (p Pipeline) Run(ctx context.Context, st *State) error {
 	total := len(p.Steps)
 	run, c := runFrom(ctx), out(ctx)
 	for i, step := range p.Steps {
+		if step.ID == installflow.StepBootstrapHelm {
+			if err := checkRestoreFences(ctx, st); err != nil {
+				return err
+			}
+		}
 		if err := run.enterPipelineStep(step.Name); err != nil {
 			return err
 		}

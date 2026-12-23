@@ -223,6 +223,8 @@ each instance with `--restore-root-key` in step 2.
 
 **2. Rebuild the instance with its root key**, and with its event data.
 
+Before bootstrapping, keep instance workloads at zero and pause external writers and broker clients, including replay consumers. `dcctl` waits for both database primaries and checks tenant deletion fences before starting Helm. If the restore is held, address the problem or recover a consistent database pair that honors the deletions, then rerun `dcctl bootstrap`. The check also runs on retries without restore flags.
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \
