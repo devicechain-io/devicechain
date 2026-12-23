@@ -58,8 +58,12 @@ func startBroker(t *testing.T) *natsserver.Server {
 
 func newRecorderRig(t *testing.T, srv *natsserver.Server, suffixes ...string) *recorderRig {
 	t.Helper()
+	return startRecorderRig(t, srv, fmt.Sprintf("rec-area-%d", recorderAreaSeq.Add(1)), suffixes...)
+}
+
+func startRecorderRig(t *testing.T, srv *natsserver.Server, area string, suffixes ...string) *recorderRig {
+	t.Helper()
 	addr := srv.Addr().(*net.TCPAddr)
-	area := fmt.Sprintf("rec-area-%d", recorderAreaSeq.Add(1))
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: area, Readiness: core.NewReadinessGate()}
 	ms.InstanceConfiguration.Infrastructure.Nats = config.NatsConfiguration{Hostname: addr.IP.String(), Port: uint32(addr.Port)}
 	ms.Readiness.MarkReadyWithoutAuthSurface()
@@ -231,6 +235,107 @@ func TestHandledFinalDeliveryWritesOneLetter(t *testing.T) {
 	require.Equal(t, ReasonExhausted, letters[0].Reason)
 	require.Equal(t, KindDetectionAction, letters[0].Kind)
 	require.Empty(t, rig.held(streams.MaxDeliveries), "an acked message produced a max-delivery advisory")
+}
+
+// A writer can fail before publishing or lose the reply to a committed publish.
+type unconfirmedLetterWriter struct {
+	Writer
+	attempts int
+}
+
+func (w *unconfirmedLetterWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
+	w.attempts++
+	if w.Writer != nil {
+		if err := w.Writer.WriteMessages(ctx, msgs...); err != nil {
+			return err
+		}
+	}
+	return errors.New("write confirmation unavailable")
+}
+
+func TestSettleLeavesUnwrittenLetterForRecorder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed bool
+		want      Reason
+	}{
+		{name: "unwritten_esim_report", want: ReasonNoOutcome},
+		{name: "lost_publish_reply", committed: true, want: ReasonExhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const suffix = streams.DeviceReports
+			const subject = "test.acme.device-reports.dev-1"
+			const eid, iccid = "89049032123451234512345678901235", "8947010000123456784"
+			const body = `{"v":1,"kind":"esim.inventory","credentials":{"eid":"` + eid +
+				`","iccid":"` + iccid + `","activeProfile":"fixture-profile","connectivityProvider":"fixture-provider"}}`
+			srv := dctest.StartJetStream(t)
+			rig := newRecorderRig(t, srv, suffix)
+			original, err := rig.js.Publish(subject, []byte(body))
+			require.NoError(t, err)
+			final := rig.deliverAll(rig.readers[0])
+			originID := OriginID(final)
+
+			w := &unconfirmedLetterWriter{}
+			if tc.committed {
+				w.Writer, err = rig.nmgr.NewWriter(streams.DeadLetters)
+				require.NoError(t, err)
+			}
+			// The eSIM report handler clears its payload copy before settling.
+			final.Value = nil
+			d, lettered := rig.p.NewSink(w).Settle(core.WithTenant(t.Context(), "acme"), final,
+				errors.New("applying report failed"), Exhausted{Summary: "report failed"})
+			require.Equal(t, messaging.Exhausted, d)
+			require.False(t, lettered)
+			require.Equal(t, 3, w.attempts)
+			require.Equal(t, 1.0, lostCount(t, rig.reg, rig.area))
+			if tc.committed {
+				require.Len(t, rig.letters(), 1, "the publish must commit before its reply is lost")
+			} else {
+				require.Empty(t, rig.letters())
+			}
+
+			// Restart the worker against the same durable on the retained broker.
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			require.NoError(t, rig.nmgr.Stop(ctx))
+			rig = startRecorderRig(t, srv, rig.area, suffix)
+			stream, durable := messaging.StreamName("test", suffix), messaging.DurableName("test", rig.area, suffix)
+			later, err := rig.js.Publish(subject, []byte(`{"v":1,"kind":"sync"}`))
+			require.NoError(t, err)
+			next, err := rig.readers[0].ReadMessage(ctx)
+			require.NoError(t, err)
+			require.Equal(t, later.Sequence, next.Origin().Seq)
+			require.Equal(t, 1, next.NumDelivered)
+			require.NoError(t, next.Ack())
+			rig.keepPulling(rig.readers[0])
+
+			eventually(t, 8*time.Second, "the source durable's pending acks to clear", func() bool {
+				info, err := rig.js.ConsumerInfo(stream, durable)
+				require.NoError(t, err)
+				return info.NumAckPending == 0
+			})
+			eventually(t, 8*time.Second, "one recorder outcome", func() bool {
+				return rig.records(suffix, string(messaging.MaxDeliveryLettered)) == 1
+			})
+			held := rig.held(streams.DeadLetters)
+			require.Len(t, held, 1)
+			require.Equal(t, originID, held[0].Header.Get(nats.MsgIdHdr))
+			letter, err := Unmarshal(held[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, letter.Reason)
+			require.Equal(t, original.Sequence, letter.Sequence)
+			require.Equal(t, messaging.MaxDeliver, letter.Attempts)
+			if tc.committed {
+				require.Empty(t, letter.Payload)
+			} else {
+				require.Contains(t, string(letter.Payload), `"kind":"esim.inventory"`)
+			}
+			for _, value := range []string{eid, iccid, "fixture-profile", "fixture-provider"} {
+				require.NotContains(t, string(held[0].Data), value)
+				require.NotContains(t, string(letter.Payload), value)
+			}
+		})
+	}
 }
 
 // GUARD: kills "the arm writes with Write instead of WriteFor" (no dedup id, so a second

@@ -18,13 +18,11 @@ type Exhausted struct {
 	Summary    string
 	Reference  string
 	MaxPayload int // 0 = whole payload; positive values keep the first N bytes.
-	// Lost is the message of the error line logged when the letter cannot be written, so each
-	// consumer keeps its own searchable LOST sentence. Empty uses a generic one.
-	Lost string
 }
 
 // Settle leaves Retry untouched (never nak), acks TenantErased without a letter,
-// and writes an exhausted letter before acking, even if the write fails.
+// and writes an exhausted letter before acking. If that write fails, it leaves
+// the message unacked for the broker's max-delivery recorder.
 // A nil sink acks without a letter. err must be non-nil, as for messaging.Dispose.
 // ctx must carry the tenant. A failed write is already counted by the sink.
 // lettered reports WriteFor success, including intentional tenant-gate suppression,
@@ -47,14 +45,11 @@ func (s *Sink) Settle(ctx context.Context, msg messaging.Message, err error, x E
 			if logger.GetLevel() == zerolog.Disabled {
 				logger = &log.Logger
 			}
-			lost := x.Lost
-			if lost == "" {
-				lost = "LOST message: it could be neither applied nor dead-lettered."
-			}
-			logger.Error().Err(werr).Str("subject", msg.Subject).Str("reference", x.Reference).Msg(lost)
-		} else {
-			lettered = true
+			logger.Error().Err(werr).Str("subject", msg.Subject).Str("reference", x.Reference).
+				Msg("Dead-letter write failed. The message was left unacknowledged for the recorder.")
+			return d, false
 		}
+		lettered = true
 	}
 	msg.Ack()
 	return d, lettered
