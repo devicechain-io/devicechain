@@ -313,12 +313,7 @@ func assertDelayedOwnershipIgnored(t *testing.T, api *model.Api, ctx context.Con
 	})
 	require.NoError(t, err)
 	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
-	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
-		return messaging.MaxDeliveryLettered, nil
-	})
-	outcome, err := recoverFact(t.Context(), d)
-	require.NoError(t, err)
-	require.Equal(t, messaging.MaxDeliveryLettered, outcome)
+	require.NoError(t, op.RecoverOwnership(t.Context(), d))
 	require.Equal(t, before, snapshot())
 }
 
@@ -326,30 +321,21 @@ func TestOwnershipRecovery(t *testing.T) {
 	transient := errors.New("write failed")
 	for _, tc := range []struct {
 		name       string
-		outcome    messaging.MaxDeliveryOutcome
-		recordErr  error
 		applyErr   error
 		final      bool
 		change     func(*messaging.MaxDelivery)
 		wantWrites int
 		wantErr    error
 	}{
-		{name: "lettered", outcome: messaging.MaxDeliveryLettered, wantWrites: 1},
-		{name: "letter lost", outcome: messaging.MaxDeliveryLost, final: true, wantWrites: 1},
-		{name: "recorder retry", recordErr: transient, wantErr: transient},
-		{name: "deleted", outcome: messaging.MaxDeliveryTenantDeleted},
-		{name: "unattributable", outcome: messaging.MaxDeliveryUnattributable},
-		{name: "retry", outcome: messaging.MaxDeliveryLettered, applyErr: transient, wantWrites: 1, wantErr: transient},
-		{name: "final", outcome: messaging.MaxDeliveryLettered, final: true, applyErr: transient, wantWrites: 1, wantErr: transient},
-		{name: "lost and failed", outcome: messaging.MaxDeliveryLost, final: true, applyErr: transient, wantWrites: 1, wantErr: transient},
-		{name: "purged during write", outcome: messaging.MaxDeliveryLettered, applyErr: fmt.Errorf("write: %w", rdb.ErrTenantPurged), wantWrites: 1},
-		{name: "other stream", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Suffix = streams.EntityDeleted }},
-		{name: "other instance", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Original.Subject = "other.acme.device-ownership" }},
-		{name: "other subject", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Original.Subject += ".extra" }},
-		{name: "malformed", outcome: messaging.MaxDeliveryLettered, change: func(d *messaging.MaxDelivery) { d.Original.Data = []byte{0xff} }},
-		{name: "incarnation above bigint", outcome: messaging.MaxDeliveryLettered, final: true, applyErr: transient,
+		{name: "lettered", wantWrites: 1},
+		{name: "retry", applyErr: transient, wantWrites: 1, wantErr: transient},
+		{name: "final", final: true, applyErr: transient, wantWrites: 1, wantErr: transient},
+		{name: "purged during write", applyErr: fmt.Errorf("write: %w", rdb.ErrTenantPurged), wantWrites: 1},
+		{name: "other instance", change: func(d *messaging.MaxDelivery) { d.Original.Subject = "other.acme.device-ownership" }},
+		{name: "other subject", change: func(d *messaging.MaxDelivery) { d.Original.Subject += ".extra" }},
+		{name: "malformed", change: func(d *messaging.MaxDelivery) { d.Original.Data = []byte{0xff} }},
+		{name: "incarnation above bigint", final: true, applyErr: transient,
 			change: func(d *messaging.MaxDelivery) { d.Original.Data = oversizedFact(t) }},
-		{name: "missing", outcome: messaging.MaxDeliveryGone, change: func(d *messaging.MaxDelivery) { d.Original = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := abandonedFact(t)
@@ -359,15 +345,7 @@ func TestOwnershipRecovery(t *testing.T) {
 			}
 			api := &recordingApplier{err: tc.applyErr}
 			op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
-			records := 0
-			recoverFact := op.RecoverDeliveries(func(_ context.Context, got messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
-				records++
-				require.Equal(t, d, got)
-				require.Zero(t, api.calls)
-				return tc.outcome, tc.recordErr
-			})
-			outcome, err := recoverFact(t.Context(), d)
-			require.Equal(t, 1, records)
+			err := op.RecoverOwnership(t.Context(), d)
 			require.Equal(t, tc.wantWrites, api.calls)
 			if api.calls > 0 {
 				require.Equal(t, "acme", api.tenant)
@@ -377,11 +355,6 @@ func TestOwnershipRecovery(t *testing.T) {
 				require.Equal(t, time.Date(2026, 10, 16, 9, 1, 0, 0, time.UTC), api.changed)
 			}
 			require.ErrorIs(t, err, tc.wantErr)
-			if tc.wantErr != nil {
-				require.Empty(t, outcome)
-			} else {
-				require.Equal(t, tc.outcome, outcome)
-			}
 		})
 	}
 }
@@ -395,23 +368,13 @@ func TestOwnershipRecoveryHoldsFinalAdvisory(t *testing.T) {
 	stopped, stop := context.WithCancel(t.Context())
 	stop() // The ownership reader may already have stopped before the recorder.
 	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{}), procCtx: stopped}
-	records := 0
-	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
-		records++
-		return messaging.MaxDeliveryLettered, nil
-	})
-	outcome, err := recoverFact(t.Context(), d)
-	require.NoError(t, err)
-	require.Equal(t, messaging.MaxDeliveryLettered, outcome)
+	require.NoError(t, op.RecoverOwnership(t.Context(), d))
 	require.Equal(t, int32(3), api.calls.Load())
 	require.Positive(t, ack.Progress.Load())
 	require.Zero(t, ack.Acked.Load())
-	require.Equal(t, 1, records)
 
 	api.calls.Store(0)
-	outcome, err = recoverFact(stopped, d)
-	require.ErrorIs(t, err, storehold.ErrReleased)
-	require.Empty(t, outcome)
+	require.ErrorIs(t, op.RecoverOwnership(stopped, d), storehold.ErrReleased)
 	require.Zero(t, ack.Acked.Load())
 }
 
@@ -434,10 +397,9 @@ func TestOwnershipRecoveryProtectsFirstWrite(t *testing.T) {
 	d.Advisory, d.Final = msg, true
 	api := &slowOwnershipWrite{progress: ack}
 	op := &OwnershipProcessor{Microservice: &core.Microservice{InstanceId: "instance1"}, Api: api, Hold: holdFor(&holdtest.Store{})}
-	recoverFact := op.RecoverDeliveries(func(context.Context, messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
-		return messaging.MaxDeliveryLettered, nil
-	})
-	_, err := recoverFact(t.Context(), d)
-	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, msg.InProgress())
+	require.NoError(t, op.RecoverOwnership(ctx, d))
 	require.True(t, api.started, "the ACK window was already running before the first store call")
 }

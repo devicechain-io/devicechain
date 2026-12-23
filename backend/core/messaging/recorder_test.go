@@ -522,3 +522,51 @@ func TestAFinalDeliveryKeptInProgressIsNotExhausted(t *testing.T) {
 	require.Empty(t, rec.all(), "an acked final delivery is not recorded")
 	require.Zero(t, captureHeld(t, nmgr))
 }
+
+func TestRecoverFinal(t *testing.T) {
+	for _, tc := range []struct {
+		outcome              MaxDeliveryOutcome
+		recordErr, repairErr error
+		missing, wantRepair  bool
+	}{
+		{outcome: MaxDeliveryLettered, wantRepair: true},
+		{outcome: MaxDeliveryLost, wantRepair: true},
+		{outcome: MaxDeliveryLost, repairErr: context.Canceled, wantRepair: true},
+		{outcome: MaxDeliveryLettered, recordErr: context.Canceled},
+		{outcome: MaxDeliveryLettered, missing: true},
+		{outcome: MaxDeliveryGone, missing: true},
+		{outcome: MaxDeliveryTenantDeleted}, {outcome: MaxDeliveryUnattributable},
+		{outcome: MaxDeliveryNotLettered}, {outcome: MaxDeliveryReplayCovered}, {outcome: maxDeliveryMalformed},
+	} {
+		ack := &progressAck{}
+		d := MaxDelivery{Suffix: streams.DeviceOwnership, Final: true,
+			Advisory: NewConsumedMessage("advisory", nil, MaxDeliver, nil, ack)}
+		if !tc.missing {
+			d.Original = &nats.RawStreamMsg{}
+		}
+		recorded, repaired := false, false
+		record := func(context.Context, MaxDelivery) (MaxDeliveryOutcome, error) {
+			recorded = true
+			return tc.outcome, tc.recordErr
+		}
+		repair := func(ctx context.Context, d MaxDelivery) error {
+			repaired = true
+			require.True(t, recorded)
+			_, bounded := ctx.Deadline()
+			require.True(t, bounded)
+			require.Positive(t, ack.progress, "the first store call must have a fresh ACK window")
+			require.Error(t, d.Advisory.Ack())
+			require.Zero(t, ack.acks, "advisory acknowledged before storage")
+			return tc.repairErr
+		}
+		run := withFinalRepairs(record, map[string]func(context.Context, MaxDelivery) error{d.Suffix: repair})
+		outcome, err := run(t.Context(), d)
+		if tc.recordErr != nil {
+			require.ErrorIs(t, err, tc.recordErr)
+		} else {
+			require.ErrorIs(t, err, tc.repairErr)
+		}
+		require.Equal(t, tc.outcome, outcome)
+		require.Equal(t, tc.wantRepair, repaired, "outcome %q", tc.outcome)
+	}
+}

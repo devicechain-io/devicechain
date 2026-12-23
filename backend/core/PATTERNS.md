@@ -32,6 +32,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
+| repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
 | restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
@@ -157,6 +158,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/event-sources/processor/decode_worker.go messaging.PublishQueueExpired(raw.queuedAt)
 - **Not for:** durable redelivery, event timestamps or acknowledgement deadlines
 - **Tags:** NATS, MQTT, outage, queue, monotonic, wall clock
+
+### repair work abandoned on the last delivery
+
+- **Use:** `messaging.NatsManager.RecoverFinal` (`backend/core/messaging`)
+- **Replaces:** wrapping the dead-letter recorder and repeating its outcome checks in each service
+- **Example:** backend/services/device-state/main.go n.RecoverFinal(streams.DeviceOwnership, OwnershipProcessor.RecoverOwnership)
+- **Not for:** replay-covered readers or effects that cannot safely repeat
+- **Tags:** JetStream, advisory, exhaustion, recovery
 
 ### look up rows by a caller-supplied list of tokens or ids
 

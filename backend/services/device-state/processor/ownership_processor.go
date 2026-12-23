@@ -183,41 +183,25 @@ func (op *OwnershipProcessor) handle(ctx context.Context, msg messaging.Message)
 	_ = msg.Ack()
 }
 
-// RecoverDeliveries retries an abandoned ownership fact under its original
-// tenant. Both lettered and lost passed the recorder's subject and deletion
-// checks before the letter write. Incarnation and change-time guards make replay safe
-// even if the original write committed and only its ack was lost.
-func (op *OwnershipProcessor) RecoverDeliveries(record messaging.MaxDeliveryFunc) messaging.MaxDeliveryFunc {
-	return func(ctx context.Context, d messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
-		outcome, err := record(ctx, d)
-		if err != nil || d.Suffix != streams.DeviceOwnership || d.Original == nil ||
-			(outcome != messaging.MaxDeliveryLettered && outcome != messaging.MaxDeliveryLost) {
-			return outcome, err
-		}
-		tctx, tenant, ok := messaging.TenantContextFromSubject(ctx, d.Original.Subject)
-		if !ok || d.Original.Subject != messaging.ScopedSubject(op.Microservice.InstanceId, tenant, streams.DeviceOwnership) {
-			return outcome, nil
-		}
-		fact, err := dmproto.UnmarshalDeviceOwnershipChangedEvent(d.Original.Data)
-		if err != nil || !applicableFact(fact) {
-			return outcome, nil
-		}
-		// The recorder serves every stream serially. Give even the first
-		// write a deadline and refresh its ACK window before entering the
-		// store. Longer outages are covered by the independent live sweep.
-		hold, cancel := context.WithTimeout(tctx, 3*time.Second)
-		defer cancel()
-		_ = d.Advisory.InProgress()
-		err = op.Hold.RunCtx(hold, hold, []messaging.Message{d.Advisory}, func(c context.Context) error {
-			_, err := op.Api.ApplyDeviceOwnership(c, fact.DeviceToken, fact.Anchors, fact.ChangedTime, fact.DeviceIncarnation)
-			return err
-		})
-		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
-			// Even on the final delivery, keep the advisory visible on the queue.
-			return "", err
-		}
-		return outcome, nil
+// RecoverOwnership replays under the original tenant. Incarnation and change
+// time guard against both duplicates and older facts arriving after newer ones.
+func (op *OwnershipProcessor) RecoverOwnership(ctx context.Context, d messaging.MaxDelivery) error {
+	tctx, tenant, ok := messaging.TenantContextFromSubject(ctx, d.Original.Subject)
+	if !ok || d.Original.Subject != messaging.ScopedSubject(op.Microservice.InstanceId, tenant, streams.DeviceOwnership) {
+		return nil
 	}
+	fact, err := dmproto.UnmarshalDeviceOwnershipChangedEvent(d.Original.Data)
+	if err != nil || !applicableFact(fact) {
+		return nil
+	}
+	err = op.Hold.RunCtx(tctx, tctx, []messaging.Message{d.Advisory}, func(c context.Context) error {
+		_, err := op.Api.ApplyDeviceOwnership(c, fact.DeviceToken, fact.Anchors, fact.ChangedTime, fact.DeviceIncarnation)
+		return err
+	})
+	if errors.Is(err, rdb.ErrTenantPurged) {
+		return nil
+	}
+	return err
 }
 
 var _ OwnershipApplier = (*model.Api)(nil)
