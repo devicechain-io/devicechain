@@ -193,7 +193,7 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 			byToken[device.Token] = device
 			tokenOf[device.ID] = device.Token
 			ids = append(ids, device.ID)
-			if !device.IsDisabled() {
+			if !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
 				types = append(types, device.DeviceTypeId)
 			}
 		}
