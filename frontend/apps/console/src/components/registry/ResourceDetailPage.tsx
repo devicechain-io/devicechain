@@ -75,7 +75,12 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
     )
       return;
     try {
-      await resource.remove(token);
+      // A delete the server declined (false, no error) leaves the row in place.
+      if ((await resource.remove(token)) === false) {
+        toast(t('common:notDeletedToast', { token }), 'error');
+        reload();
+        return;
+      }
       toast(e('DeletedToast', { token }));
       navigate(resource.basePath);
     } catch (err) {

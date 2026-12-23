@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -338,9 +339,8 @@ func (api *Api) UpdateNotificationPolicy(ctx context.Context, token string,
 		return nil, err
 	}
 
-	// Re-read by the token ARGUMENT, the only thing that names the row: the response must
-	// carry the stored updatedAt (see above) and the stored rule set.
-	reloaded, err := api.NotificationPoliciesByToken(ctx, []string{token})
+	// Serve the stored version and rules of the policy we wrote, even if its token was reused.
+	reloaded, err := api.NotificationPoliciesById(ctx, []uint{policy.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -458,16 +458,30 @@ func (api *Api) DeleteNotificationPolicy(ctx context.Context, token string) (boo
 	if len(matches) == 0 {
 		return false, nil
 	}
+	id := matches[0].ID
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Unscoped().Where("policy_id = ?", matches[0].ID).Delete(&NotificationRule{}).Error; err != nil {
+		// Keep the lock order used by older deletes. A lost parent rolls back both child deletes.
+		if err := tx.Unscoped().Where("policy_id = ?", id).Delete(&NotificationRule{}).Error; err != nil {
 			return err
 		}
 		// A deleted policy pages nobody, including about what its quiet hours were holding.
-		if err := tx.Where("policy_id = ?", matches[0].ID).Delete(&NotificationDeferral{}).Error; err != nil {
+		if err := tx.Where("policy_id = ?", id).Delete(&NotificationDeferral{}).Error; err != nil {
 			return err
 		}
-		return tx.Unscoped().Where("token = ?", token).Delete(&NotificationPolicy{}).Error
+		target := tx.Select("id", "token").Where("token = ?", token)
+		policy, err := rdb.LockPinned[NotificationPolicy](target, id, "UPDATE")
+		if err != nil {
+			return err
+		}
+		result := tx.Unscoped().Delete(policy)
+		if result.Error == nil && result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return result.Error
 	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -476,9 +490,9 @@ func (api *Api) DeleteNotificationPolicy(ctx context.Context, token string) (boo
 
 // countRulesForChannel counts routing rules that reference the channel id. It is
 // tenant-scoped by the query callback, so it only sees the caller's own rules.
-func (api *Api) countRulesForChannel(ctx context.Context, channelId uint) (int64, error) {
+func countRulesForChannel(tx *gorm.DB, channelId uint) (int64, error) {
 	var n int64
-	err := api.RDB.DB(ctx).Model(&NotificationRule{}).Where("channel_id = ?", channelId).Count(&n).Error
+	err := tx.Model(&NotificationRule{}).Where("channel_id = ?", channelId).Count(&n).Error
 	return n, err
 }
 

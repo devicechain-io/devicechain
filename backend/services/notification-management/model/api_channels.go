@@ -278,7 +278,7 @@ func (api *Api) RenameNotificationChannel(ctx context.Context, token string,
 		return nil, err
 	}
 	// Served as stored: the other columns are the current ones, not the earlier read's.
-	stored, err := api.NotificationChannelsByToken(ctx, []string{newToken})
+	stored, err := api.NotificationChannelsById(ctx, []uint{renamed.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -422,16 +422,8 @@ func (api *Api) NotificationChannels(ctx context.Context,
 	return &NotificationChannelSearchResults{Results: results, Pagination: pag}, nil
 }
 
-// DeleteNotificationChannel hard-deletes a channel by token. It fails closed if
-// the channel is still referenced by a routing rule (ErrChannelInUse) rather than
-// leaving a rule pointing at a missing channel.
-//
-// The reference count and the delete are separate statements (there is no DB
-// foreign key on notification_rules.channel_id by design), so a rule created
-// against this channel in the narrow window between them would be left dangling.
-// That is acceptable pre-GA: the schema makes a rule's channel nullable and reads
-// preload it, so a dangling rule renders channel:null rather than erroring, and the
-// N.C dispatcher must already tolerate a rule whose channel resolves to nothing.
+// DeleteNotificationChannel pins the resolved channel before checking its routing rules.
+// Rule writes do not take this lock, so a rule can still be added after the reference check.
 func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bool, error) {
 	matches, err := api.NotificationChannelsByToken(ctx, []string{token})
 	if err != nil {
@@ -440,16 +432,30 @@ func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bo
 	if len(matches) == 0 {
 		return false, nil
 	}
-	refs, err := api.countRulesForChannel(ctx, matches[0].ID)
-	if err != nil {
+	id := matches[0].ID
+	var deleted bool
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		target := tx.Select("id", "token").Where("token = ?", token)
+		channel, err := rdb.LockPinned[NotificationChannel](target, id, "UPDATE")
+		if err != nil {
+			return err
+		}
+		refs, err := countRulesForChannel(tx, id)
+		if err != nil {
+			return err
+		}
+		if refs > 0 {
+			return ErrChannelInUse
+		}
+		result := tx.Unscoped().Delete(channel)
+		deleted = result.RowsAffected > 0
+		return result.Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil || !deleted {
 		return false, err
-	}
-	if refs > 0 {
-		return false, ErrChannelInUse
-	}
-	result := api.RDB.DB(ctx).Unscoped().Where("token = ?", token).Delete(&NotificationChannel{})
-	if result.Error != nil {
-		return false, result.Error
 	}
 	// Remove the channel's delivery secret so a deleted channel leaves no orphaned
 	// secret (Delete is idempotent, so a channel that never had one is a no-op). The
@@ -457,7 +463,7 @@ func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bo
 	// unreachable) secret must not report the channel as undeleted: log and continue.
 	// The orphaned ciphertext is benign — ids are never recycled, so it can never be
 	// resolved by a future channel.
-	ref, err := ChannelSecretRef(ctx, matches[0].ID)
+	ref, err := ChannelSecretRef(ctx, id)
 	if err != nil {
 		return false, err
 	}
@@ -467,10 +473,10 @@ func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bo
 	}
 	// The signing keys go the same way; both slots, idempotent, same reasoning.
 	if tenant, ok := core.TenantFromContext(ctx); ok {
-		if err := api.channelKeyring().Delete(ctx, tenant, ChannelSigningBase(matches[0].ID)); err != nil {
+		if err := api.channelKeyring().Delete(ctx, tenant, ChannelSigningBase(id)); err != nil {
 			log.Warn().Err(err).Str("token", token).
 				Msg("Deleted channel but failed to remove its signing secrets (orphaned ciphertext)")
 		}
 	}
-	return result.RowsAffected > 0, nil
+	return true, nil
 }

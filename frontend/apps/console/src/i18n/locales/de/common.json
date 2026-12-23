@@ -94,6 +94,7 @@
   "membersTab": "Mitglieder",
   "moreTab": "Mehr",
   "noMatches": "Keine Treffer.",
+  "notDeletedToast": "„{{token}}“ wurde nicht gelöscht. Möglicherweise wurde es geändert; die Ansicht wurde aktualisiert.",
   "moreMatches_one": "{{count}} weiterer Treffer – tippen Sie weiter, um einzugrenzen.",
   "moreMatches_other": "{{count}} weitere Treffer – tippen Sie weiter, um einzugrenzen.",
   "paginationNext": "Weiter",
