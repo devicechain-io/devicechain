@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -21,7 +22,11 @@ type singletonLockSanction struct {
 	Reason string
 }
 
-// singletonLockSitesUnder enumerates selector references, including parenthesised
+// Session locks need confirmed cleanup. Transaction locks end with the
+// transaction and are deliberately outside the ledger.
+var sessionLockSQL = regexp.MustCompile(`(?i)\bpg_(?:(?:try_)?advisory_lock(?:_shared)?|advisory_unlock(?:_shared|_all)?)\b`)
+
+// singletonLockSitesUnder enumerates session lock SQL and selector references, including parenthesised
 // calls and method values, with closures attributed to their enclosing declaration.
 // The primitive's implementation package and test fixtures are excluded.
 func singletonLockSitesUnder(root string) ([]singletonLockSite, error) {
@@ -57,6 +62,14 @@ func singletonLockSitesUnder(root string) ([]singletonLockSite, error) {
 				name = funcSiteName(fn)
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
+				if expr, ok := n.(ast.Expr); ok {
+					if sql, ok := foldString(expr, nil, nil, nil); ok {
+						for _, lock := range sessionLockSQL.FindAllString(sql, -1) {
+							sites = append(sites, singletonLockSite{rel, name, strings.ToLower(lock)})
+						}
+						return false // already counted both halves of a constant concatenation
+					}
+				}
 				sel, ok := n.(*ast.SelectorExpr)
 				if ok && (sel.Sel.Name == "TryAdvisoryLock" || sel.Sel.Name == "TryAdvisoryLockSession") {
 					sites = append(sites, singletonLockSite{rel, name, sel.Sel.Name})

@@ -353,7 +353,7 @@ func TestDesiredQueuePreservesSendBudget(t *testing.T) {
 			m.device.desiredMu.Lock()
 			defer m.device.desiredMu.Unlock()
 			turn := m.device.desired[subject]
-			return turn != nil && turn.users == i+1
+			return turn != nil && turn.queue.Len() == i+1
 		}, time.Second, time.Millisecond)
 	}
 	ctx, cancel := context.WithCancel(orderedCtx())
@@ -378,14 +378,146 @@ func TestDesiredQueuePreservesSendBudget(t *testing.T) {
 
 // Answer synchronous requests on the synctest clock, respecting the actual
 // request deadline so spending the send budget in the queue fails the test.
-func (j *latencyJetStream) PublishMsg(_ *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+func (j *latencyJetStream) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	ctx := opts[0].(nats.ContextOpt)
+	if string(msg.Data) == "stuck" {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(j.latency):
 		return &nats.PubAck{Stream: "desired"}, nil
 	}
+}
+
+func TestDesiredSharedTurnFIFO(t *testing.T) {
+	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	m.device.js = &latencyJetStream{latency: time.Second}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		// One device never gets a PubAck. The other has two matching
+		// offers, then a cancel that a later matching offer must not pass.
+		var wg sync.WaitGroup
+		for _, tc := range []struct {
+			device, body string
+			want         time.Duration
+		}{
+			{"fan", "stuck", publishWait},
+			{"pump", "assign", time.Second},
+			{"pump", "assign", time.Second},
+			{"pump", "cancel", 2 * time.Second},
+			{"pump", "assign", 3 * time.Second},
+		} {
+			wg.Go(func() {
+				err := w.WriteToDevice(orderedCtx(), tc.device, Message{Value: []byte(tc.body)})
+				var wantErr error
+				if tc.body == "stuck" {
+					wantErr = nats.ErrTimeout
+				}
+				if elapsed := time.Since(start); elapsed != tc.want || err != wantErr {
+					t.Errorf("%s %s finished at %v (%v), want %v (%v)", tc.device, tc.body, elapsed, err, tc.want, wantErr)
+				}
+			})
+			synctest.Wait()
+		}
+		wg.Wait()
+	})
+	require.Empty(t, m.device.desired)
+}
+
+func TestParallelOTAOffers(t *testing.T) {
+	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	const ack = 4 * time.Second
+	const components = 8
+	m.device.js = &latencyJetStream{latency: ack}
+	for _, second := range []string{"fan", "pump"} {
+		t.Run("pump-"+second, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				done := make(chan time.Duration, 2)
+				// Sync and enable each send a serial list before reading again.
+				for _, device := range []string{"pump", second} {
+					go func() {
+						ctx := orderedCtx()
+						for i := range components {
+							msg := Message{Value: []byte(fmt.Sprintf("component-%d", i))}
+							if err := w.WriteToDevice(ctx, device, msg); err != nil {
+								t.Errorf("%s: %v", device, err)
+							}
+						}
+						done <- time.Since(start)
+					}()
+					synctest.Wait()
+				}
+				first, last := <-done, <-done
+				t.Logf("eight offers per reader, 4s PubAck: %v and %v", first, last)
+				require.Equal(t, components*ack, first)
+				require.Equal(t, components*ack, last)
+				require.Empty(t, m.device.desired)
+			})
+		})
+	}
+}
+
+// A holder that never gets its PubAck releases the turn at the publish timeout,
+// and the next offer to the same device then goes through.
+func TestDesiredStuckHolderHandsTurnOn(t *testing.T) {
+	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	m.device.js = &latencyJetStream{latency: time.Second}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var wg sync.WaitGroup
+		for _, tc := range []struct {
+			body string
+			want time.Duration
+			err  error
+		}{
+			{"stuck", publishWait, nats.ErrTimeout},
+			{"assign", publishWait + time.Second, nil},
+		} {
+			wg.Go(func() {
+				err := w.WriteToDevice(orderedCtx(), "pump", Message{Value: []byte(tc.body)})
+				if elapsed := time.Since(start); elapsed != tc.want || err != tc.err {
+					t.Errorf("%s finished at %v (%v), want %v (%v)", tc.body, elapsed, err, tc.want, tc.err)
+				}
+			})
+			synctest.Wait()
+		}
+		wg.Wait()
+	})
+	require.Empty(t, m.device.desired)
+}
+
+// The turn is keyed by tenant as well as device: a stuck holder in one tenant
+// leaves a device of the same name in another tenant alone.
+func TestDesiredTurnIsPerTenant(t *testing.T) {
+	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	m.device.js = &latencyJetStream{latency: time.Second}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var wg sync.WaitGroup
+		for _, tc := range []struct {
+			tenant, body string
+			want         time.Duration
+			err          error
+		}{
+			{orderedTenant, "stuck", publishWait, nats.ErrTimeout},
+			{"other-tenant", "assign", time.Second, nil},
+		} {
+			wg.Go(func() {
+				ctx := core.WithTenant(context.Background(), tc.tenant)
+				err := w.WriteToDevice(ctx, "pump", Message{Value: []byte(tc.body)})
+				if elapsed := time.Since(start); elapsed != tc.want || err != tc.err {
+					t.Errorf("%s/%s finished at %v (%v), want %v (%v)", tc.tenant, tc.body, elapsed, err, tc.want, tc.err)
+				}
+			})
+			synctest.Wait()
+		}
+		wg.Wait()
+	})
+	require.Empty(t, m.device.desired)
 }
 
 func TestDesiredContentionBoundsSerialConsumers(t *testing.T) {
@@ -429,16 +561,22 @@ func TestDesiredContentionBoundsSerialConsumers(t *testing.T) {
 		time.Sleep(5 * time.Second) // sleep-ok: reach the bypass on the synctest clock
 		synctest.Wait()
 		subject := DeviceScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.DeviceDesired, "pump")
+		// The turn is written under desiredMu by the writers still running.
+		m.device.desiredMu.Lock()
 		turn := m.device.desired[subject]
 		require.NotNil(t, turn)
-		if turn.users != 1 {
-			t.Errorf("after five seconds the second consumer still waits behind the holder (%d users)", turn.users)
-		}
-		require.False(t, turn.sem.TryAcquire(1), "bypass released the sync reader's turn")
+		queued, front := turn.queue.Len(), turn.queue.Front().Value.(*desiredGroup).offer
+		m.device.desiredMu.Unlock()
+		require.Equal(t, 1, queued, "after five seconds the second consumer still waits behind the holder")
+		require.Equal(t, "sync-0", front, "bypass released the sync reader's turn")
 		require.NoError(t, <-assignment)
 		first, last := <-handled, <-handled
 		require.Less(t, first, last, "the other tenant must pass before both offers finish")
 		require.LessOrEqual(t, last, components*(ack+5*time.Second))
-		require.Empty(t, m.device.desired)
+		synctest.Wait()
+		m.device.desiredMu.Lock()
+		idle := len(m.device.desired)
+		m.device.desiredMu.Unlock()
+		require.Zero(t, idle)
 	})
 }
