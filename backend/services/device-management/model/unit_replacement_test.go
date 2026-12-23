@@ -116,3 +116,21 @@ func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceReplacement{}).Count(&count).Error)
 	require.EqualValues(t, 1, count)
 }
+
+func TestCommandUnitSnapshot(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "dozer")
+	for _, id := range []uint{0, 17, 39} {
+		if id != 0 {
+			require.NoError(t, api.RDB.DB(ctx).Create(&DeviceReplacement{ID: id, DeviceId: d.ID, RetiredCredentialTokens: []byte("[]")}).Error)
+		}
+		unit, err := api.CommandUnit(ctx, d.Token)
+		require.NoError(t, err)
+		require.Equal(t, "acme", unit.Tenant)
+		require.Equal(t, d.ID, unit.DeviceID)
+		require.Equal(t, id, unit.Generation)
+	}
+	api.Replacement = nil
+	_, err := api.CommandUnit(ctx, d.Token)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+}

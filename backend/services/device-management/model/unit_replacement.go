@@ -159,6 +159,33 @@ func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {
 		Select("COALESCE(MAX(id), 0)").Where("device_id = " + owner)
 }
 
+// CommandUnit binds current ownership to the same incarnation and journal
+// head. Neither a cached device nor the address on a report proves either.
+func (api *Api) CommandUnit(ctx context.Context, token string) (*unitswap.ResolvedUnit, error) {
+	if api.Replacement == nil {
+		return nil, unitswap.ErrUnavailable
+	}
+	var unit *unitswap.ResolvedUnit
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
+		var d unitDevice
+		err := tx.Model(&Device{}).Select("devices.tenant_id, devices.id, (?) AS unit_generation",
+			unitGenerationQuery(tx, "devices.id")).Where("token = ?", token).Take(&d).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		anchors, err := api.deviceScopeAnchorsOnTx(tx, d.ID)
+		if err != nil {
+			return err
+		}
+		unit = &unitswap.ResolvedUnit{Tenant: d.TenantId, DeviceID: d.ID, Generation: d.UnitGeneration, Anchors: anchors}
+		return nil
+	})
+	return unit, err
+}
+
 func deviceUnit(db *gorm.DB, token string) (*unitDevice, error) {
 	var d unitDevice
 	err := db.Model(&Device{}).Select("devices.*, (?) AS unit_generation", unitGenerationQuery(db, "devices.id")).

@@ -29,6 +29,7 @@ type seededLocation struct {
 func tenantRowCounts() []seededLocation {
 	return []seededLocation{
 		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
+		{"command-delivery.command_units", `"command-delivery".command_units`, "tenant_id = ?", 1},
 		{"command-delivery.control_activation_identities", `"command-delivery".control_activation_identities`, "tenant_id = ?", 1},
 		{"device-management.unit_replacements", `"device-management".unit_replacements`, "tenant_id = ?", 1},
 		{"command-delivery.unit_admission_gates", `"command-delivery".unit_admission_gates`, "tenant_id = ?", 1},

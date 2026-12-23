@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -214,6 +215,11 @@ type Api struct {
 	// EnqueueValidator, when set, gates CreateCommand on the target device existing
 	// and on the command matching the device profile's published vocabulary.
 	EnqueueValidator CommandEnqueueValidator
+	// Replacement is deliberately unwired until all writers and owners are
+	// qualified. When set, it also performs the ordinary enqueue validation.
+	Replacement interface {
+		ValidateUnitEnqueue(context.Context, string, string, []byte) (unitswap.ResolvedUnit, error)
+	}
 	// DeviceAnchors, when set, answers which devices a member limited to part of the tenant
 	// owns (ADR-081). Nil refuses every scoped read that needs it — there is no other way to
 	// tell — and changes nothing for an unscoped caller.
@@ -543,14 +549,18 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	var incarnation uint64
 	// Whether the gate below answered that the device exists: past it, with a validator wired,
 	// it did. Evidence may be stamped without asking only for such a device.
-	confirmed := api.EnqueueValidator != nil
-	if api.EnqueueValidator != nil {
-		owned, id, err := api.EnqueueValidator.ValidateEnqueue(ctx, request.DeviceToken, request.Name, payloadBytes(request.Payload))
-		anchors = owned
-		incarnation = id
+	var unit unitswap.ResolvedUnit
+	confirmed := api.EnqueueValidator != nil || api.Replacement != nil
+	if confirmed {
+		if api.Replacement != nil {
+			unit, err = api.Replacement.ValidateUnitEnqueue(ctx, request.DeviceToken, request.Name, payloadBytes(request.Payload))
+			anchors, incarnation = unit.Anchors, uint64(unit.DeviceID)
+		} else {
+			anchors, incarnation, err = api.EnqueueValidator.ValidateEnqueue(ctx, request.DeviceToken, request.Name, payloadBytes(request.Payload))
+		}
 		var verdict *EnqueueRejected
 		isVerdict := errors.As(err, &verdict)
-		if (err == nil || isVerdict) && !inScope(scope, owned) {
+		if (err == nil || isVerdict) && !inScope(scope, anchors) {
 			return nil, rejected(RejectDeviceNotFound, "cannot enqueue command: device %q does not exist", request.DeviceToken)
 		}
 		switch {
@@ -677,6 +687,11 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// TOKEN_IN_USE.
 	var conflicted bool
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if api.Replacement != nil {
+			if err := unitswap.AdmitResolved(tx, unit); err != nil {
+				return err
+			}
+		}
 		if err := api.checkUndeliveredCeiling(ctx, tx); err != nil {
 			return err
 		}
@@ -696,9 +711,17 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 			return result.Error
 		}
 		conflicted = result.RowsAffected == 0
+		if !conflicted && api.Replacement != nil {
+			return tx.Create(&CommandUnit{
+				TenantId: unit.Tenant, CommandID: created.ID, ScopeAnchors: created.ScopeAnchors,
+				UnitGeneration: sql.NullInt64{Int64: int64(unit.Generation), Valid: true},
+			}).Error
+		}
 		return nil
 	}, api.activationTx(api.RDB.DB(ctx))...)
-	if err != nil && scope.IsScoped() && !isCodedRefusal(err) {
+	// A concurrent winner can commit and the unit can close before we
+	// reach the gate. Re-probe that token just as for a scoped conflict.
+	if err != nil && (scope.IsScoped() || api.Replacement != nil && errors.Is(err, unitswap.ErrBlocked)) && !isCodedRefusal(err) {
 		taken, probeErr := api.tokenTaken(ctx, request.Token)
 		if probeErr != nil || !taken {
 			return nil, err

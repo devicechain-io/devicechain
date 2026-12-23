@@ -158,6 +158,7 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		VALUES (?, ?, 0, 0, 1, 1, 'drill', 'SHADOW', 1, 'user-management', 'RELEASE', 'store',
 		        sha256('census'), sha256('decision'), 'decision', now(), now())`, tenant, base)
 
+	mustExec(t, db, `INSERT INTO "command-delivery".command_units (tenant_id,command_id,unit_generation) VALUES (?,?,0)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "device-management".unit_replacements
  (tenant_id,operation,device_id,expected,actor,prepared_at) VALUES (?,gen_random_uuid(),?,0,'operator',now())`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)
