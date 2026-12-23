@@ -4,7 +4,6 @@
 package schema
 
 import (
-	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -47,40 +46,72 @@ func NewControlPolicyV20() *gormigrate.Migration {
 		if err := tx.Exec("LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE").Error; err != nil {
 			return err
 		}
-		return installPolicyV20(tx)
+		if err := installPolicyV20(tx); err != nil {
+			return err
+		}
+		return validatePolicyV20(tx)
 	})
 	return &gormigrate.Migration{ID: id, Rollback: fenced.Rollback, Migrate: func(db *gorm.DB) error {
 		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() == "sqlite" {
 			return fenced.Migrate(db)
 		}
-		return rdb.AlterBusyTables(db.Statement.Context, db, rdb.AccessExclusive,
+		if err := rdb.AlterBusyTables(db.Statement.Context, db, rdb.AccessExclusive,
 			[]string{`"user-management".` + table}, func(tx *gorm.DB) error {
 				if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp`).Error; err != nil {
 					return err
 				}
 				return installPolicyV20(tx)
-			})
+			}); err != nil {
+			return err
+		}
+		// NOT VALID already checks new writes. Release ACCESS EXCLUSIVE
+		// before scanning history so v1.18 writers can keep appending.
+		return db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp`).Error; err != nil {
+				return err
+			}
+			// Bound only the wait for the table lock (SHARE UPDATE EXCLUSIVE), which sits
+			// outside the shared budget. There is no statement timeout: the history scan
+			// that follows must be allowed to finish. A timeout fails the migration
+			// before any change, and a replay validates again.
+			if err := tx.Exec(policyValidateLockTimeout).Error; err != nil {
+				return err
+			}
+			return validatePolicyV20(tx)
+		})
 	}}
 }
 
+// policyValidateLockTimeout limits how long validation waits for its table lock.
+const policyValidateLockTimeout = "SET LOCAL lock_timeout = '5s'"
+
+const finalPolicyV20 = policyTableV20 + policyModeV20 + "))"
+
 func installPolicyV20(tx *gorm.DB) error {
 	table := controlPolicyRevisionV20Snapshot{}.TableName()
-	final := policyTableV20 + policyModeV20 + "))"
-	match, err := journalMatches(tx, table, final)
+	match, err := journalMatches(tx, table, finalPolicyV20)
 	if err != nil || match {
 		return err
 	}
-	match, err = journalMatches(tx, table, policyTableV20+"requested IN ('INHERIT','SHADOW')))")
+	const predecessor = policyTableV20 + "requested IN ('INHERIT','SHADOW')))"
+	const stage = `ALTER TABLE iam_control_admission_policy_revisions
+		DROP CONSTRAINT iam_control_admission_policy_revisions_requested_check,
+		ADD CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (` + policyModeV20 + ") NOT VALID"
+	match, err = journalMatches(tx, table, predecessor)
 	if err != nil {
 		return err
 	}
-	if !match {
-		return errors.New("unexpected iam_control_admission_policy_revisions predecessor")
+	if match {
+		return tx.Exec(stage).Error
 	}
+	// A crash between commits leaves exactly this unvalidated check.
+	return verifyJournalTable(tx, table, predecessor, stage)
+}
+
+func validatePolicyV20(tx *gorm.DB) error {
 	if err := tx.Exec(`ALTER TABLE iam_control_admission_policy_revisions
-			DROP CONSTRAINT iam_control_admission_policy_revisions_requested_check,
-			ADD CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (` + policyModeV20 + ")").Error; err != nil {
+		VALIDATE CONSTRAINT iam_control_admission_policy_revisions_requested_check`).Error; err != nil {
 		return err
 	}
-	return verifyJournalTable(tx, table, final)
+	return verifyJournalTable(tx, controlPolicyRevisionV20Snapshot{}.TableName(), finalPolicyV20)
 }

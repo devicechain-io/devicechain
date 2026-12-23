@@ -37,6 +37,7 @@ var rawSQLAllowList = []siteEntry{
 	// so a second statement cannot inherit a reviewed exception.
 	{"backend/core/controljournal/migration_guard_arm_v118.go", "ArmGuardV118", 1, "frozen v1.18.0 trigger callback shared by both owners"},
 	{umMigration + "control_policy_v20.go", "NewControlPolicyV20", 1, providerFence},
+	{umMigration + "control_policy_v20.go", "<package-level>", 1, "bound only the lock wait of the validation step that follows the budgeted install"},
 	{umMigration + "control_policy_epoch.go", "NewControlPolicyEpochGuard", 1, providerFence},
 	{dmMigration + "device_credential_prior_unit.go", "NewDeviceCredentialPriorUnitSchema", 1, "row wait in the separate three-attempt backfill"},
 	{dmMigration + "control_writer_admission.go", "<package-level>", 3, "runtime writer and floor functions"},
