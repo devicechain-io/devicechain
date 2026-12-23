@@ -314,43 +314,67 @@ const oldCredentialEdit = `UPDATE device_credentials SET updated_at=clock_timest
 func TestUpgradeUnderOldWriters(t *testing.T) {
 	// A transaction outliving ALL the old attempts, plus a stream of other
 	// writers compatible with that transaction (but not the DDL).
-	for _, tc := range []struct{ name, area, id, seed, holder, write string }{
+	const requestWrite = `INSERT INTO iam_control_activation_requests
+ (tenant_id,incarnation,placement_group,placement_epoch,epoch,revision,request_id,target,
+ expected_revision,expected_effective_revision,request_hash,actor,reason,phase,proof_round,
+ lease_generation,created_at,updated_at)
+ VALUES ('live'||?::int,1,0,0,1,2,'request','SHADOW',0,1,sha256(''), 'a','r','PREPARE',1,0,now(),now())
+ ON CONFLICT (tenant_id,incarnation,request_id) DO UPDATE SET updated_at=clock_timestamp()`
+	const holdWrite = `INSERT INTO control_delivery_holds (tenant_id,incarnation,epoch,binding_hash)
+ VALUES ('live'||?::int,1,1,sha256('')) ON CONFLICT (tenant_id) DO UPDATE SET binding_hash=excluded.binding_hash`
+	const purgeHolds = `DELETE FROM control_delivery_holds WHERE tenant_id='gone'||?::int`
+	for _, tc := range []struct {
+		name, area, id, seed, holder, write string
+		replay                              bool
+	}{
 		{"inventory", "device-management", "20270406000002",
 			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`,
-			oldSwap, oldSwap},
+			oldSwap, oldSwap, false},
 		{"veto", "device-management", "20270412000033",
 			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`,
-			oldSwap, `DELETE FROM device_replacements WHERE tenant_id='gone'||?::int`},
+			oldSwap, `DELETE FROM device_replacements WHERE tenant_id='gone'||?::int`, false},
 		{"prior-renewals", "device-management", "20270407000001",
 			`INSERT INTO devices(id,tenant_id,token) VALUES (1,'old','dev');
     INSERT INTO device_credentials(id,tenant_id,device_id,token,credential_type,credential_id)
     SELECT i,'old',1,'c'||i,'SECRET','id'||i FROM generate_series(1,3) i`,
-			`DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`, `DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`},
+			`DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`, `DELETE FROM device_certificate_renewals WHERE tenant_id='gone'||?::int`, false},
 		{"generation", "device-management", "20270414000201",
 			`INSERT INTO devices(id,tenant_id,token) VALUES (1,'old','dev');
  INSERT INTO device_credentials(id,tenant_id,device_id,token,credential_type,credential_id)
  SELECT i,'old',1,'c'||i,'SECRET','id'||i FROM generate_series(1,4) i`,
-			oldCredentialEdit, oldCredentialEdit},
+			oldCredentialEdit, oldCredentialEdit, false},
 		{"prior-credentials", "device-management", "20270407000001",
 			`INSERT INTO devices(id,tenant_id,token) VALUES (1,'old','dev');
     INSERT INTO device_credentials(id,tenant_id,device_id,token,credential_type,credential_id)
     SELECT i,'old',1,'c'||i,'SECRET','id'||i FROM generate_series(1,4) i`,
-			oldCredentialEdit, oldCredentialEdit},
+			oldCredentialEdit, oldCredentialEdit, false},
 		{"prior-replacements", "device-management", "20270407000001",
-			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`, oldSwap, oldSwap},
+			`INSERT INTO devices(id,tenant_id,token) SELECT i,'old','dev'||i FROM generate_series(1,4) i`, oldSwap, oldSwap, false},
 		{"fleet", "device-management", "20270411000001",
 			`INSERT INTO fleet_operation_lines(id,tenant_id,operation_id,ordinal,posting)
    SELECT i,'old',1,i,'PLANNED' FROM generate_series(1,4) i`,
-			`UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`, `UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`},
+			`UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`, `UPDATE fleet_operation_lines SET attempts=attempts+1 WHERE id=?`, false},
 		{"promotion", "automation", "20270405000121",
 			`INSERT INTO intents(id,tenant_id,token,name,owner,lifecycle) SELECT i,'old','i'||i,'draft','author','DRAFT' FROM generate_series(1,4) i`,
-			`UPDATE intents SET draft_digest='edit' WHERE id=?`, `UPDATE intents SET draft_digest=clock_timestamp()::text WHERE id=?`},
+			`UPDATE intents SET draft_digest='edit' WHERE id=?`, `UPDATE intents SET draft_digest=clock_timestamp()::text WHERE id=?`, false},
 		// v1.18 has no boot writer. Its direct-column sweep still DELETEs here.
 		{"publisher", "command-delivery", "20270414000001", "",
-			`DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`, `DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`},
+			`DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`, `DELETE FROM command_shadow_boots WHERE tenant_id='gone'||?::int`, false},
+		// The v1.18 sweep can see requests as soon as the preceding ID commits.
+		// A lost marker also exposes the child and both owners' recovery tables.
+		{"requests", "user-management", "20270405000102", "",
+			`DELETE FROM iam_control_activation_requests WHERE tenant_id='gone'||?::int`, requestWrite, false},
+		{"receipts-replay", "user-management", "20270405000102", "",
+			`DELETE FROM iam_control_activation_receipts WHERE tenant_id='gone'||?::int`, requestWrite, true},
+		{"device-replay", "device-management", "20270410000031", "", purgeHolds, holdWrite, true},
+		{"command-replay", "command-delivery", "20270410000032", "", purgeHolds, holdWrite, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, m := upgradeStep(t, tc.area, tc.id)
+			if tc.replay {
+				// Commit the DDL without gormigrate recording the ID.
+				require.NoError(t, m.Migrate(db))
+			}
 			if tc.seed != "" {
 				require.NoError(t, db.Exec(tc.seed).Error)
 			}
