@@ -655,27 +655,15 @@ func TestTheRelationalStorePlantsItsFenceWhenItSweeps(t *testing.T) {
 			"its writes for this tenant were never stopped while the sweep ran", a.name)
 	}
 
-	// 🔴 AND BOTH ENDS CARRY THE PRECONDITION, which a mutation showed nothing pinned. A
-	// lift misdirected at a live token takes down the fence protecting a purge that is
-	// still running; the guard that stops it is a parameter, and a parameter passed as nil
-	// looks exactly like one passed correctly at every call site.
+	// 🔴 THE PLANT CARRIES THE PRECONDITION, which a mutation showed nothing pinned. A plant
+	// misdirected at a live token fences a tenant that is still running; the guard that stops
+	// it is a parameter, and a parameter passed as nil looks exactly like one passed correctly
+	// at every call site.
 	refused := errors.New("that token names a live tenant")
 	guarded := purge.NewRelational("rdb", drillDatabase{db},
 		func(string) tenantpurge.Precondition { return func(*gorm.DB) error { return refused } })
-	require.ErrorIs(t, guarded.LiftFence(ctx, fenced, time.Now().UTC()), refused,
-		"the store lifted a fence over a refusing precondition")
 	if _, err := guarded.Erase(ctx, fenced, time.Now().UTC()); !errors.Is(err, refused) {
 		t.Fatalf("the store planted over a refusing precondition: %v", err)
-	}
-
-	// And the store lifts what it planted, through the same wiring.
-	require.NoError(t, store.LiftFence(ctx, fenced, time.Now().UTC()))
-	for _, a := range areas {
-		var open int64
-		require.NoError(t, db.Raw(fmt.Sprintf(
-			`SELECT count(*) FROM %q.%s WHERE token = ? AND completed_at IS NULL`,
-			a.name, rdb.FenceTable), fenced).Row().Scan(&open))
-		assert.Zerof(t, open, "%s's fence outlived the store's own lift", a.name)
 	}
 }
 

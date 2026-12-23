@@ -97,7 +97,7 @@ type metrics struct {
 	// than completed (the token hold follows). A withdrawn and re-established claim counts twice.
 	erased   prometheus.Counter
 	failures prometheus.Counter
-	// duration is cut -> token release. It includes the token hold, so it is bounded below
+	// duration is cut -> completion. It includes the token hold, so it is bounded below
 	// by it. clean is cut -> the moment the last store went clean, which is the erasure
 	// itself without the deliberate waits, and is the figure an erasure commitment is about.
 	duration *prometheus.HistogramVec
@@ -116,11 +116,11 @@ func newMetrics(ms *core.Microservice, tokenHold time.Duration) *metrics {
 		eraseSeconds: ms.NewHistogramVec("tenant_purge_store_erase_duration_seconds",
 			"How long one store's erase call took, by store", []string{"store"}, eraseBuckets),
 		completed: ms.NewCounter("tenant_purge_completed_total",
-			"Tenant deletions completed: every store clean, settled and held, fences lifted, token retired"),
+			"Completed tenant deletions. Every store is clean, settlement and quarantine have elapsed, and write fences remain standing"),
 		erased: ms.NewCounter("tenant_purge_erased_total",
 			"Tenant erasure claims established: every storage system clean and settled, before the token hold elapses. A claim withdrawn because a store reported data again and later re-established counts again"),
 		failures: ms.NewCounter("tenant_purge_failures_total",
-			"Times the coordinator could not carry one tenant's deletion through a pass (a ledger read or write, an unlifted fence, a refused interlock); "+
+			"Times the coordinator could not carry one tenant's deletion through a pass (a ledger read or write, a refused interlock); "+
 				"the deletion is retried on the next pass, so this counts attempts, not abandoned deletions"),
 		duration: ms.NewHistogramVec("tenant_purge_duration_seconds",
 			"Seconds from a tenant's deletion to its completion, observed once per completed deletion. Includes the token hold.",

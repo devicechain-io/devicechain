@@ -374,8 +374,8 @@ transaction as the write it refuses.
 
 This is what makes the guarantee an erasure rather than a cleanup: reclaimed rows cannot come back to
 stay, even if everything that was supposed to stop the traffic earlier failed. A late write is swept
-again, and the deletion does not complete until the writes have stopped. The refusal is lifted only
-when the deletion completes. No new tenant can take the retired token afterwards.
+again, and the deletion does not complete until the writes have stopped. Both databases keep
+refusing writes for the retired token after the deletion completes.
 
 A refused write is not retried. A service that meets the refusal while handling a message from a
 stream acknowledges the message on the delivery it arrived on and records nothing about it: no dead

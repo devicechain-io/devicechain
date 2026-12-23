@@ -411,8 +411,8 @@ rechaza.
 Esto es lo que convierte la garantía en un borrado y no en una limpieza: las filas recuperadas no
 pueden volver para quedarse, aunque haya fallado todo lo que debía detener el tráfico antes. Una
 escritura tardía se barre de nuevo, y la eliminación no se completa hasta que las escrituras han
-cesado. El rechazo se levanta únicamente cuando la eliminación se completa. Después, ningún inquilino
-nuevo puede usar el identificador retirado.
+cesado. Ambas bases de datos siguen rechazando las escrituras con el identificador retirado después
+de que se completa la eliminación.
 
 Una escritura rechazada no se reintenta. Un servicio que se encuentra con el rechazo al tratar un
 mensaje de un flujo reconoce el mensaje en la misma entrega en que llegó y no registra nada sobre

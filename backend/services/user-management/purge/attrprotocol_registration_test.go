@@ -10,7 +10,7 @@ import (
 )
 
 // The purge executor must mark its sweep transaction for the device attribute writer protocol
-// (LiftFence deletes no attribute row and needs no mark). A later release refuses an unmarked
+// (a fence write deletes no attribute row and needs no mark). A later release refuses an unmarked
 // write of a device's attribute rows, so a purge that forgot would fail closed there; this pins
 // the call here, where no test runs that Postgres guard. It must register before the sweep.
 func TestRelationalRegistersTheAttributeProtocolOnEverySweep(t *testing.T) {

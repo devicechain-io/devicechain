@@ -220,11 +220,12 @@ func TestPurgeTwoSlotsCompletes(t *testing.T) {
 	require.Equal(t, []string{"acme", "acme"}, engine.tenants())
 	var fence rdb.PurgedTenant
 	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&fence).Error)
-	require.NotNil(t, fence.CompletedAt)
-	var lifted int
+	// Completion leaves the fences standing: the token is retired for good, in both databases.
+	require.Nil(t, fence.CompletedAt)
+	var standing int
 	require.NoError(t, ts.Raw(`SELECT count(*) FROM "event-management".purged_tenants
-		WHERE token = 'acme' AND completed_at IS NOT NULL`).Scan(&lifted).Error)
-	require.Equal(t, 1, lifted)
+		WHERE token = 'acme' AND completed_at IS NULL`).Scan(&standing).Error)
+	require.Equal(t, 1, standing)
 }
 
 func TestPurgeTwoSlotsCancellationAndLegacyPeer(t *testing.T) {
