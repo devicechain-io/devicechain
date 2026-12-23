@@ -36,6 +36,7 @@ type OTAArtifactIdentity struct {
 	Digest        string
 	Component     string
 	MinimumTrust  string
+	SignerToken   string
 }
 
 // OTAAssignmentRequest names the exact device incarnation and artifact the caller approved.
@@ -84,6 +85,32 @@ func (r *otaAssignmentReceipt) replay(req OTAAssignmentRequest) (OTAAssignmentDe
 	return r.OTAAssignmentDecision, nil
 }
 
+// FleetOTAHandoff adapts the fleet peer contract to the receipt store. A lookup
+// has no effect even when the receipt has never been written.
+func (api *Api) FleetOTAHandoff(ctx context.Context, in ota.FleetHandoff, send bool) (*ota.FleetReceipt, error) {
+	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return nil, core.ErrNoTenant
+	}
+	req := OTAAssignmentRequest{
+		OTAReceiptKey: OTAReceiptKey{SourceInstance: in.SourceInstance, OperationID: in.OperationID, LineID: in.LineID},
+		DeviceToken:   in.DeviceToken, DeviceIncarnation: in.DeviceIncarnation,
+		OTAArtifactIdentity: OTAArtifactIdentity{ArtifactID: in.ArtifactID, ArtifactToken: in.ArtifactToken,
+			Digest: in.Digest, Component: in.Component, MinimumTrust: in.MinimumTrust, SignerToken: in.SignerToken},
+	}
+	if send {
+		decision, err := api.AssignWithOTAReceipt(ctx, req)
+		receipt := ota.FleetReceipt(decision)
+		return &receipt, err
+	}
+	row, err := req.OTAReceiptKey.read(api.RDB.DB(ctx))
+	if err != nil || row == nil {
+		return nil, err
+	}
+	decision, err := row.replay(req)
+	receipt := ota.FleetReceipt(decision)
+	return &receipt, err
+}
+
 // AssignWithOTAReceipt is the dormant receiver for a committed fleet handoff. Each key gets one
 // durable decision even if the caller loses the reply or the attempt subsequently finishes.
 func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentRequest) (OTAAssignmentDecision, error) {
@@ -108,6 +135,18 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		return prior.replay(req)
 	}
 
+	if req.MinimumTrust == TrustSigned && core.ValidateToken(req.SignerToken) != nil ||
+		req.MinimumTrust == TrustUnverified && req.SignerToken != "" {
+		return OTAAssignmentDecision{}, refuse(CodeInvalidAssignment, "invalid approved OTA signer")
+	}
+	issuers := api.issuers()
+	var scope issuerScope
+	if issuers.enabled {
+		scope, _, err = issuers.readScope(db, tenant)
+		if err != nil {
+			return OTAAssignmentDecision{}, err
+		}
+	}
 	var decision OTAAssignmentDecision
 	var created *UpdateAssignmentView
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -134,6 +173,9 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 			return err
 		}
 		if err := api.requireUpdatePlane(); err != nil {
+			return err
+		}
+		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
 			return err
 		}
 		// A refusal can follow a supersede CAS, and a PostgreSQL conflict aborts
@@ -168,7 +210,7 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		return OTAAssignmentDecision{}, err
 	}
 	if created != nil {
-		api.publishCurrentAssignment(ctx, created, issuerScope{})
+		api.publishCurrentAssignment(ctx, created, scope)
 	}
 	return decision, nil
 }
@@ -217,7 +259,7 @@ func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, tenant string, r
 	if req.MinimumTrust == TrustSigned {
 		mode = assignmentCreateSigned
 	}
-	return api.assignInTx(ctx, tx, req.DeviceToken, artifact, facts, mode)
+	return api.assignInTx(ctx, tx, req.DeviceToken, artifact, facts, mode, req.SignerToken)
 }
 
 // OTAAssignmentEligibility reads the artifact contract and compatible profiles for preview.
@@ -227,9 +269,17 @@ func (api *Api) OTAAssignmentEligibility(ctx context.Context, artifactToken stri
 		return OTAArtifactIdentity{}, nil, core.ErrNoTenant
 	}
 	var artifact *Artifact
-	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, _ *gorm.DB) error {
+	var signer string
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
 		var err error
 		artifact, err = api.ArtifactByToken(ctx, artifactToken)
+		if err != nil || artifact == nil || artifact.Trust != TrustSigned {
+			return err
+		}
+		pin, err := api.selectSignature(tx, artifact, false)
+		if pin != nil {
+			signer = pin.Signer.Token
+		}
 		return err
 	})
 	if err != nil {
@@ -247,7 +297,7 @@ func (api *Api) OTAAssignmentEligibility(ctx context.Context, artifactToken stri
 	}
 	return OTAArtifactIdentity{
 		ArtifactID: artifact.ID, ArtifactToken: artifact.Token, Digest: artifact.Digest,
-		Component: artifact.Component, MinimumTrust: artifact.Trust,
+		Component: artifact.Component, MinimumTrust: artifact.Trust, SignerToken: signer,
 	}, profiles, nil
 }
 

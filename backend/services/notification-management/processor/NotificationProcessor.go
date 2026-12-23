@@ -438,11 +438,11 @@ func (np *NotificationProcessor) dispatchOne(ctx context.Context, msg messaging.
 				x.Summary = "an alarm event carried a type this service does not recognise, so nobody was paged about it"
 			}
 			// A failed letter write leaves the message unacked for the max-delivery recorder.
-			_, lettered := np.dead.Settle(msgctx, msg, err, x)
+			d, lettered := np.dead.Settle(msgctx, msg, err, x)
 			if lettered && np.deadLettered != nil {
 				np.deadLettered.Inc()
 			}
-			if lettered || np.dead == nil {
+			if lettered || (np.dead == nil && d == messaging.Exhausted) {
 				done(core.ResultFailed)
 			} else {
 				done(core.ResultRetry)

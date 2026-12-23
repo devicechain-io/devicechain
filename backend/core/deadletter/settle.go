@@ -33,6 +33,7 @@ type Exhausted struct {
 // the message unacked for the broker's max-delivery recorder.
 // LeaveUnacked defers the exhausted ack even when the letter succeeds or the sink is nil.
 // By default a nil sink acks without a letter. err must be non-nil, as for messaging.Dispose.
+// A done ctx on the final delivery is left alone (Retry, unacked) rather than lettered or acked.
 // ctx must carry the tenant. A failed write is already counted by the sink.
 // lettered reports WriteFor success, including intentional tenant-gate suppression,
 // preserving callers' existing success-counter semantics.
@@ -40,6 +41,12 @@ func (s *Sink) Settle(ctx context.Context, msg messaging.Message, err error, x E
 	d = messaging.Dispose(msg, err)
 	if d == messaging.Retry {
 		return d, false
+	}
+	// A done context on the final delivery is shutdown (or a deadline) arriving just before the
+	// handler ran, not a verdict on the message: its failure is the context's. Neither letter nor
+	// ack it. Unacked, it is Retry's outcome, and the broker's max-delivery recorder settles it.
+	if d == messaging.Exhausted && ctx.Err() != nil {
+		return messaging.Retry, false
 	}
 	if d == messaging.Exhausted && s != nil {
 		payload := msg.Value

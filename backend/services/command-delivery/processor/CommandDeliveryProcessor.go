@@ -1293,11 +1293,11 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 				x.Summary = "the response could not be recorded and has no usable dispatch nonce"
 			}
 			// A failed letter write leaves the answer unacked for the max-delivery recorder.
-			_, lettered := cproc.dead.Settle(tenantCtx, msg, err, x)
+			d, lettered := cproc.dead.Settle(tenantCtx, msg, err, x)
 			if lettered {
 				incr(cproc.ResponsesDeadLettered, 1)
 			}
-			if lettered || cproc.dead == nil {
+			if lettered || (cproc.dead == nil && d == messaging.Exhausted) {
 				done(core.ResultFailed)
 			} else {
 				done(core.ResultRetry)

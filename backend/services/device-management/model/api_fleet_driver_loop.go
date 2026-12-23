@@ -95,10 +95,9 @@ func (api *Api) fleetDriverCandidates(ctx context.Context) ([]fleetDriverCandida
 	state.Lock()
 	defer state.Unlock()
 	db := api.RDB.DB(core.WithSystemContext(ctx))
-	running := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).
+	running := db.Model(&FleetOperation{}).Scopes(api.fleetDriverScope).
 		Select("fleet_operations.tenant_id, token, row_number() OVER (PARTITION BY fleet_operations.tenant_id ORDER BY runtime.driver_seen_at NULLS FIRST, fleet_operations.id) AS tenant_rank").
-		Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id").
-		Where("dispatch = ?", FleetDispatchRunning)
+		Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
 	var candidates []fleetDriverCandidate
 	// The outer query is literal SQL over the ranked subquery, which the model builds (and scopes).
 	err := db.Raw("SELECT tenant_id, token FROM (?) AS runnable ORDER BY tenant_rank, CASE WHEN tenant_id > ? THEN 0 ELSE 1 END, tenant_id LIMIT ?",

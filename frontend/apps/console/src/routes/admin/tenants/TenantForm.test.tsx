@@ -6,6 +6,7 @@
 import '@/i18n/config';
 import { GraphQLRequestError } from '@devicechain/client';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { gqlMock, IDENTITY } = vi.hoisted(() => ({
@@ -48,7 +49,7 @@ function tenant(overrides: Partial<AdminTenant> = {}): AdminTenant {
     token: 'acme',
     name: 'Acme Corp',
     enabled: true,
-    purgeState: 'NONE',
+    purgeState: 'active',
     purgeEpoch: null,
     ssoEnforced: false,
     mfaRequired: false,
@@ -81,7 +82,7 @@ function tenant(overrides: Partial<AdminTenant> = {}): AdminTenant {
 // from the schema so adding a governance override requires a new expectation.
 type UnchangedTierRequest = Record<Exclude<keyof AdminTenantUpdateRequest, 'tierToken' | 'expectedRevision'>, unknown>;
 // Clearing a populated form should send every null and the explicit consent revoke.
-const CLEARED: UnchangedTierRequest = {
+const CLEARED = {
   name: null,
   config: null,
   ingestReadingsPerSecond: null,
@@ -100,7 +101,7 @@ const CLEARED: UnchangedTierRequest = {
   geoFencePositionCeiling: null,
   geoFenceCeiling: null,
   geoFencePositionBudget: null,
-};
+} satisfies UnchangedTierRequest;
 
 /** The mutation requests actually sent — the tier picker's query is not one. */
 function requests(): Record<string, unknown>[] {
@@ -113,6 +114,7 @@ function requests(): Record<string, unknown>[] {
 afterEach(cleanup);
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   gqlMock.mockReset();
   gqlMock.mockImplementation(() =>
     Promise.resolve({
@@ -380,6 +382,37 @@ describe('creating a tenant', () => {
     expect(shownId()).toBe(id);
   });
 
+  it('uses different IDs in two tabs', () => {
+    const first = render(<TenantForm onDone={vi.fn()} />);
+    const firstId = shownId();
+    first.unmount();
+    // Model a new tab with empty session storage and the same shared local storage.
+    window.sessionStorage.clear();
+    render(<TenantForm onDone={vi.fn()} />);
+    expect(shownId()).not.toBe(firstId);
+  });
+
+  it('restores the sent limit and AI consent on reload', async () => {
+    const first = render(<TenantForm onDone={vi.fn()} />);
+    await fillAndPick();
+    fireEvent.change(screen.getByLabelText('Held command ceiling'), { target: { value: '42' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    gqlMock.mockRejectedValueOnce(new Error('network down'));
+    const sent = await clickCreate();
+    await screen.findByText('network down');
+    fireEvent.change(screen.getByLabelText('Held command ceiling'), { target: { value: '84' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    gqlMock.mockRejectedValueOnce(new Error('still offline'));
+    await clickCreate();
+    await screen.findByText('still offline');
+    first.unmount();
+
+    render(<TenantForm onDone={vi.fn()} />);
+    expect(screen.getByLabelText('Held command ceiling')).toHaveProperty('value', '42');
+    expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true');
+    expect(await clickCreate()).toEqual(sent);
+  });
+
   it('resends the same request when the answer was lost, so one tenant exists', async () => {
     render(<TenantForm onDone={vi.fn()} />);
     await fillAndPick();
@@ -398,11 +431,47 @@ describe('creating a tenant', () => {
     render(<TenantForm onDone={onDone} />);
     await fillAndPick();
     const id = shownId();
-    registryHas([tenant({ token: id, name: 'NewCo', tier: TIER })]);
+    registryHas([tenant({ ...CLEARED, token: id, name: 'NewCo' })]);
     gqlMock.mockRejectedValueOnce(refusal('CONFLICT'));
     await clickCreate();
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
-    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it('links to the tenant created before a lost answer and never offers a second ID after an edit', async () => {
+    const onDone = vi.fn();
+    render(<MemoryRouter><TenantForm onDone={onDone} /></MemoryRouter>);
+    await fillAndPick();
+    const id = shownId();
+    gqlMock.mockRejectedValueOnce(new Error('network down'));
+    await clickCreate();
+    await screen.findByText('network down');
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'EditedCo' } });
+    registryHas([tenant({ ...CLEARED, token: id, name: 'NewCo' })]);
+    gqlMock.mockRejectedValueOnce(refusal('CONFLICT'));
+    expect(await clickCreate()).toMatchObject({ token: id, name: 'EditedCo' });
+    await screen.findByText('NewCo was already created with the settings first submitted. Open it to make your changes.');
+    expect(screen.getByRole('link', { name: 'Open tenant' }).getAttribute('href')).toBe(`/admin/tenants/${id}`);
+    expect(screen.queryByRole('button', { name: 'Start a new attempt' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Create tenant' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(shownId()).toBe(id);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a differing limit', { heldCommandCeiling: 42 }],
+    ['a tenant being deleted', { purgeState: 'purging' }],
+  ])('does not claim success for %s', async (_case, difference) => {
+    const onDone = vi.fn();
+    render(<TenantForm onDone={onDone} />);
+    await fillAndPick();
+    const id = shownId();
+    registryHas([tenant({ ...CLEARED, token: id, name: 'NewCo', ...difference })]);
+    gqlMock.mockRejectedValueOnce(refusal('CONFLICT'));
+    await clickCreate();
+    await screen.findByRole('button', { name: 'Start a new attempt' });
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it('reports a conflict that is not ours with the id, and replaces nothing', async () => {
@@ -452,13 +521,15 @@ describe('creating a tenant', () => {
     expect(shownId()).toMatch(UUID);
   });
 
-  it('warns about a tenant with the same name but still lets the operator create', async () => {
-    registryHas([tenant({ name: 'NewCo' })]);
+  it('warns about an active namesake and ignores a namesake being deleted', async () => {
+    registryHas([tenant({ name: 'NewCo' }), tenant({ name: 'DeletingCo', purgeState: 'purging' })]);
     render(<TenantForm onDone={vi.fn()} />);
     await fillAndPick('  NewCo ');
     await screen.findByText(/A tenant with this name already exists/);
     const save = await screen.findByRole('button', { name: 'Create tenant' });
     expect((save as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'DeletingCo' } });
+    expect(screen.queryByText(/A tenant with this name already exists/)).toBeNull();
   });
 });
 

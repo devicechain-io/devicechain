@@ -720,6 +720,17 @@ func (tr *SessionTracker) MarkRebirthPendingRestorable(group, node string) (undo
 	}
 }
 
+// rebirthGeneration is the BIRTH table generation the node holds now, 0 for a node with no session.
+// A guarded rebirth is recorded against it and refused if it has moved by the publish.
+func (tr *SessionTracker) rebirthGeneration(target CommandTarget) uint64 {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if s := tr.sessions[nodeKey{target.Group, target.Node}]; s != nil {
+		return s.birthGen
+	}
+	return 0
+}
+
 // MarkCommandedRebirth records that an operator's command asked a node to rebirth, so the NBIRTH
 // that answers it (the same bdSeq, seq back at 0) is taken as the answer it is: the seq baseline is
 // re-adopted and the metric table rebuilt, instead of the birth being skipped as a QoS-1

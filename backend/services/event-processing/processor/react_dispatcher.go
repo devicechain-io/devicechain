@@ -519,7 +519,7 @@ func (rd *ReactDispatcher) dispatch(msg messaging.Message, behind func() int) {
 		// A letter that cannot be written leaves the message unacked for the max-delivery recorder,
 		// which keeps retrying until the letter is stored; it is acked only once it is. A nil sink
 		// is a TEST shape: main fails startup if it cannot create the stream.
-		_, lettered := rd.dead.Settle(tctx, msg, errors.New(undispatchedDetail(res)), deadletter.Exhausted{
+		d, lettered := rd.dead.Settle(tctx, msg, errors.New(undispatchedDetail(res)), deadletter.Exhausted{
 			Summary: "a detection fired and one or more of its authored actions could not be " +
 				"dispatched after every delivery attempt",
 			Reference: ev.RuleID,
@@ -527,7 +527,7 @@ func (rd *ReactDispatcher) dispatch(msg messaging.Message, behind func() int) {
 		if lettered {
 			rd.metrics.recordDeadLettered()
 		}
-		if lettered || rd.dead == nil {
+		if lettered || (rd.dead == nil && d == messaging.Exhausted) {
 			rd.metrics.recordPoisonDropped()
 		}
 		return

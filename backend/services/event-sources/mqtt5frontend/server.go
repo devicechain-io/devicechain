@@ -108,6 +108,7 @@ type Server struct {
 	mu              sync.Mutex
 	sessions        map[string]*conn
 	sockets         map[*conn]struct{}
+	drainWork       map[*conn]string // identified sockets, including those still unwinding after unregister
 	unauthenticated int
 	tenantBudgets   map[string]*tenantBudget
 	subscriptions   int
@@ -450,7 +451,7 @@ func (s *Server) Close() {
 func (s *Server) register(c *conn, clientID string) byte {
 	s.mu.Lock()
 	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil ||
-		(s.nc != nil && !s.routeReadyLocked()) || !c.admissionCurrent() {
+		(s.nc != nil && !s.routeReadyLocked()) || !c.admissionCurrent() || s.tenantDraining(s.drainWork[c]) {
 		s.mu.Unlock()
 		return packets.ConnackServerUnavailable
 	}
@@ -458,7 +459,16 @@ func (s *Server) register(c *conn, clientID string) byte {
 	if s.cfg.Instance != "" {
 		// The responder binds the client ID to the authenticated device; hold the grant to it
 		// here as well, so no grant can take over a session that names another tenant.
-		if parts, err := messaging.ParseDeviceClientIDFor(s.cfg.Instance, clientID); err != nil || parts.Tenant != c.grant.Tenant {
+		tenant := s.drainWork[c]
+		if tenant == "" {
+			parts, err := messaging.ParseDeviceClientIDFor(s.cfg.Instance, clientID)
+			if err != nil {
+				s.mu.Unlock()
+				return packets.ConnackNotAuthorized
+			}
+			tenant = parts.Tenant
+		}
+		if tenant != c.grant.Tenant {
 			s.mu.Unlock()
 			return packets.ConnackNotAuthorized
 		}

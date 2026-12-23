@@ -66,8 +66,10 @@ type downlinkModes struct {
 	base  context.Context
 	reads singleflight.Group
 
-	mu    sync.Mutex
-	known map[string]downlinkMode
+	mu      sync.Mutex
+	known   map[string]downlinkMode
+	sealed  map[string]time.Time // completion horizon for the local monotonic wait
+	pending map[string]struct{}  // an ask can outlive the socket that needed it
 }
 
 type downlinkMode struct {
@@ -83,22 +85,45 @@ func (m *downlinkModes) shadow(ctx context.Context, tenant string) (time.Time, b
 	}
 	m.mu.Lock()
 	answer, ok := m.known[tenant]
+	_, sealed := m.sealed[tenant]
 	m.mu.Unlock()
-	if !ok || !time.Now().Before(answer.until) {
-		select {
-		case <-ctx.Done():
-			return time.Time{}, false
-		case result := <-m.reads.DoChan(tenant, func() (any, error) { return m.ask(tenant) }):
-			if result.Err != nil {
-				return time.Time{}, false
-			}
-			answer = result.Val.(downlinkMode)
-		}
+	if sealed {
+		return time.Time{}, false
 	}
-	return answer.until, answer.mode == control.ModeShadow && time.Now().Before(answer.until)
+	if ok && time.Now().Before(answer.until) {
+		return answer.until, answer.mode == control.ModeShadow
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, false
+	case result := <-m.reads.DoChan(tenant, func() (any, error) { return m.ask(tenant) }):
+		if result.Err != nil {
+			return time.Time{}, false
+		}
+		answer = result.Val.(downlinkMode)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, sealed = m.sealed[tenant]
+	return answer.until, !sealed && answer.mode == control.ModeShadow && time.Now().Before(answer.until)
 }
 
 func (m *downlinkModes) ask(tenant string) (downlinkMode, error) {
+	m.mu.Lock()
+	if _, sealed := m.sealed[tenant]; sealed {
+		m.mu.Unlock()
+		return downlinkMode{}, errModeUnavailable
+	}
+	if m.pending == nil {
+		m.pending = make(map[string]struct{})
+	}
+	m.pending[tenant] = struct{}{}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.pending, tenant)
+		m.mu.Unlock()
+	}()
 	until := time.Now().Add(messaging.MQTT5DownlinkPolicyLease)
 	ctx, cancel := context.WithDeadline(m.base, until)
 	defer cancel()
@@ -109,6 +134,9 @@ func (m *downlinkModes) ask(tenant string) (downlinkMode, error) {
 	answer := downlinkMode{mode: mode, until: until}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, sealed := m.sealed[tenant]; sealed {
+		return downlinkMode{}, errModeUnavailable
+	}
 	if m.known == nil {
 		m.known = make(map[string]downlinkMode)
 	}

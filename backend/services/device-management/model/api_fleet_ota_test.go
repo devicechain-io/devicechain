@@ -32,7 +32,7 @@ func otaRequest(tokens ...string) *FleetOperationCreateRequest {
 }
 
 func otaArtifact() FleetOTAArtifact {
-	return FleetOTAArtifact{"72", "fw", "sha256:" + strings.Repeat("a", 64), "firmware", ota.TrustSigned}
+	return FleetOTAArtifact{"72", "fw", "sha256:" + strings.Repeat("a", 64), "firmware", ota.TrustSigned, "signer"}
 }
 
 func otaFixture(t *testing.T) (*Api, context.Context) {
@@ -69,6 +69,7 @@ func TestFleetOTAPreview(t *testing.T) {
 	require.Contains(t, plan.ContractBody, `"artifactId":"72"`)
 	require.Contains(t, plan.ContractBody, `"maxInFlight":2`)
 	require.Contains(t, plan.ContractBody, otaArtifact().Digest)
+	require.Contains(t, plan.ContractBody, `"signerToken":"signer"`)
 	digest, err := ledger.Digest(json.RawMessage(plan.ContractBody))
 	require.NoError(t, err)
 	require.Equal(t, digest, plan.ContractDigest)
@@ -80,7 +81,7 @@ func TestFleetOTAPreview(t *testing.T) {
 	api.OTAEligibility = func(context.Context, string) (FleetOTAArtifact, []string, error) {
 		return artifact, []string{"prof"}, nil
 	}
-	artifact.MinimumTrust = ota.TrustUnverified
+	artifact.MinimumTrust, artifact.SignerToken = ota.TrustUnverified, ""
 	next, err := api.PlanFleetOperation(ctx, r)
 	require.NoError(t, err)
 	require.Equal(t, plan.RequestDigest, next.RequestDigest)
