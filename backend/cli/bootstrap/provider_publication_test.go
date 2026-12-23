@@ -61,7 +61,7 @@ func TestProviderSliceCompleteness(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, check(), "EndpointSlice", "terminating but still Ready")
 	second.Endpoints[0].Conditions.Terminating = nil
-	f.k.PrependReactor("list", "endpointslices", func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "list", "endpointslices", func(kt.Action) (bool, runtime.Object, error) {
 		return true, &discovery.EndpointSliceList{ListMeta: metav1.ListMeta{Continue: "more"}, Items: []discovery.EndpointSlice{*first, *second}}, nil
 	})
 	require.ErrorContains(t, check(), "EndpointSlice", "all expected pods on an incomplete page")
@@ -240,7 +240,7 @@ func TestProviderRecheckKeepsALiveConsole(t *testing.T) {
 		f.judge("")
 		writes := len(f.writes)
 		reads := 0
-		f.k.PrependReactor("get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&f.k.Fake, "get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
 			if a.(kt.GetAction).GetName() != providerService {
 				return false, nil, nil
 			}
@@ -600,7 +600,7 @@ func TestProviderWithdrawalBeforePreflight(t *testing.T) {
 	require.NoError(t, err)
 	delete(ns.Annotations, providerPolicyAttestation)
 	require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
-	f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("storage offline")
 	})
 	setPinTestStamp(t, "v2.0.0", "")
@@ -643,13 +643,12 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 				require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
 				f.cut = 0
 				ctx := t.Context()
-				chain := f.k.ReactionChain
 				require.NoError(t, f.r.fence.claim.ReleaseChecked(ctx))
 				ns, err := f.k.CoreV1().Namespaces().Get(ctx, "fleet", metav1.GetOptions{})
 				require.NoError(t, err)
 				delete(ns.Annotations, providerPolicyAttestation)
 				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
-				f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
+				restoreStorage := prependFakeReactor(&f.k.Fake, "list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
 					return true, nil, errors.New("storage offline")
 				})
 				o := h.o
@@ -675,7 +674,7 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 					require.ErrorContains(t, err, "NetworkPolicy enforcement")
 				}
 				// With the prerequisites back, the same request must still finish.
-				f.k.ReactionChain = chain
+				restoreStorage()
 				ns.Annotations[providerPolicyAttestation] = "true"
 				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
 				for _, target := range f.r.routes {
@@ -769,7 +768,7 @@ func TestProviderCrashBeforeWithdrawalIntent(t *testing.T) {
 	require.NoError(t, h.run(t))
 	f := newRolloutFixture(t, h)
 	f.bad = "last"
-	f.k.PrependReactor("update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
+	restore := prependFakeReactor(&f.k.Fake, "update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
 		cm := a.(kt.UpdateAction).GetObject().(*v1.ConfigMap)
 		var receipt providerReceipt
 		require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &receipt))
@@ -779,7 +778,7 @@ func TestProviderCrashBeforeWithdrawalIntent(t *testing.T) {
 		return false, nil, nil
 	})
 	require.PanicsWithValue(t, "verification failed before intent", func() { _ = f.run() })
-	f.k.ReactionChain = f.k.ReactionChain[1:]
+	restore()
 	require.Equal(t, "publishing", f.r.fence.lifecycle.state.Operation.Phase)
 	require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
 	for _, target := range f.r.routes {

@@ -146,7 +146,7 @@ func TestProviderSecretReplay(t *testing.T) {
 		require.NoError(t, s.offline.acquire(ctx, "management"))
 		releaseOnCleanup(t, s.offline.claim)
 		writes := 0
-		k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 			writes++
 			if writes == stop {
 				return true, nil, errors.New("interrupted")
@@ -238,7 +238,7 @@ func TestProviderRetryBeforeIntent(t *testing.T) {
 	require.NoError(t, s.offline.acquire(ctx, "management"))
 	releaseOnCleanup(t, s.offline.claim)
 	fail := true
-	k.PrependReactor("create", "secrets", func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&k.Fake, "create", "secrets", func(kt.Action) (bool, runtime.Object, error) {
 		if fail {
 			fail = false
 			return true, nil, errors.New("interrupted before intent")

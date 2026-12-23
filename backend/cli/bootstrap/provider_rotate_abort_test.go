@@ -107,7 +107,7 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 	// Count staged Secret creations and every Secret deletion as writes, so a
 	// cut can land after each. A delete honours its preconditions as the API
 	// server does.
-	f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		s := a.(kt.CreateAction).GetObject().(*v1.Secret)
 		if strings.HasPrefix(s.Name, "sh.helm.") {
 			return false, nil, nil
@@ -123,7 +123,7 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		g.wrote("create " + s.Name)
 		return true, s, nil
 	})
-	f.k.PrependReactor("delete", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "delete", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		name := a.(kt.DeleteAction).GetName()
 		pre := a.(kt.DeleteAction).GetDeleteOptions().Preconditions
 		require.NotNil(t, pre, "Secret/%s deleted without preconditions", name)
@@ -145,7 +145,7 @@ func newAbortRig(t *testing.T, credential string) *abortRig {
 		g.wrote("delete " + name)
 		return true, nil, nil
 	})
-	f.k.PrependReactor("update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
 		cm := a.(kt.UpdateAction).GetObject().(*v1.ConfigMap)
 		var s providerReceipt
 		require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &s))

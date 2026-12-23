@@ -315,7 +315,7 @@ func TestUpgradeClaimRefusesLossAndUnconfirmedLeaseBeforeFirstWrite(t *testing.T
 				if fault == "lost" {
 					return typed.CoordinationV1().Leases(testClaimNS).Delete(ctx, claimLeaseName, metav1.DeleteOptions{})
 				}
-				typed.PrependReactor("get", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				prependFakeReactor(&typed.Fake, "get", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
 					return true, nil, unavailable
 				})
 				return nil
@@ -379,7 +379,7 @@ func TestInstanceStorageFencesFinalizationOnUnconfirmedLease(t *testing.T) {
 			}
 			t.Cleanup(func() { claim.Release(context.Background()) })
 			unavailable := errors.New("Lease read unavailable")
-			typed.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			prependFakeReactor(&typed.Fake, "get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, unavailable
 			})
 			st := &State{Claim: claim, UnfinishedBootstrap: true}

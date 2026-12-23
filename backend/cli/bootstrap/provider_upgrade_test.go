@@ -397,7 +397,7 @@ func TestProviderUpgradeWaitsForEachRoll(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			f.k.PrependReactor("get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+			prependFakeReactor(&f.k.Fake, "get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
 				name := a.(kt.GetAction).GetName()
 				if name != identityService || held == 0 {
 					return false, nil, nil
@@ -669,7 +669,7 @@ func TestProviderRevisionUpdatePreservesPreconditions(t *testing.T) {
 	require.NotEmpty(t, expected.UID)
 	require.NotEmpty(t, expected.ResourceVersion)
 	var sent *v1.Secret
-	f.k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		sent = a.(kt.UpdateAction).GetObject().(*v1.Secret).DeepCopy()
 		return true, sent, nil
 	})
