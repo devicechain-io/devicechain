@@ -451,6 +451,11 @@ func (s *Store) CatalogueRoleByScopeToken(ctx context.Context, scope RoleScope, 
 	return &r, nil
 }
 
+// LockCatalogueRole pins a previously resolved catalogue role until the transaction ends.
+func (s *Store) LockCatalogueRole(ctx context.Context, role Role, strength string) (*Role, error) {
+	return rdb.LockPinned[Role](s.sys(ctx).Where("scope = ? AND token = ? AND tenant_id IS NULL", role.Scope, role.Token), role.ID, strength)
+}
+
 // ListCatalogueRoles returns the operator's role catalogue, optionally filtered to a single
 // scope, ordered by scope then token for a stable listing. Roles a tenant owns are not in
 // it (ADR-081).
