@@ -15,6 +15,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
+| confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
@@ -49,6 +50,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/cli/bootstrap/declarationcas.go updateInstanceMetadata(...) wrapping retryInstanceCAS(ctx, instanceCAS{...})
 - **Not for:** writes to anything other than the Instance
 - **Tags:** dcctl, instance, compare and set, resourceVersion, retry on conflict
+
+### confirm a live dispatch for one transport attempt
+
+- **Use:** `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` (`backend/core/cmddownlink`)
+- **Replaces:** adapter checks for nonce rotation and single use of the winning confirmation
+- **Example:** backend/services/outbound-connectors/lpwan/adapter.go Adapter.handle confirms a prepared enqueue before Send
+- **Not for:** signed reservations, SHADOW claims or retries of outcome recording
+- **Tags:** commands, dispatch, nonce, confirmation
 
 ### send and recover a reserved command handoff
 

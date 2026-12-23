@@ -194,13 +194,14 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 	}
 	out := make([]*PulledCommand, 0, limit)
 	partial := func(err error) ([]*PulledCommand, error) {
-		if !scanBacklog || len(out) == 0 {
+		if len(out) == 0 || (!scanBacklog && !routeExclusionEnabled) {
 			return nil, err
 		}
 		// The wire discards data on error. These attempts already committed.
 		log.Error().Err(err).Msg("Returning a partial pull after a command claim error")
 		return out, nil
 	}
+	var pin pullSelection
 	budget := PullResponseBudget
 	var after uint
 	for {
@@ -218,7 +219,17 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 			query = query.Where("id > ? AND id <= ?", after, last)
 		}
 		candidates := make([]*Command, 0, scan)
-		if err := query.Order("id ASC").Limit(scan).Find(&candidates).Error; err != nil {
+		query = query.Order("id ASC").Limit(scan)
+		claimCtx := ctx
+		if routeExclusionEnabled {
+			if err := api.selectPullPage(query, &candidates, &pin); err != nil {
+				return partial(err)
+			}
+			if api.afterPullSelection != nil && len(candidates) != 0 {
+				api.afterPullSelection()
+			}
+			claimCtx = context.WithValue(ctx, pullSelectionKey{}, pin)
+		} else if err := query.Find(&candidates).Error; err != nil {
 			return partial(err)
 		}
 		for _, c := range candidates {
@@ -241,7 +252,7 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 			if cost > budget {
 				return out, nil
 			}
-			claimed, err := claim(ctx, c)
+			claimed, err := claim(claimCtx, c)
 			// A refusal or deferral belongs to this candidate. Earlier winners
 			// have already spent an attempt and must reach the device.
 			var refused *EnqueueRejected
@@ -331,7 +342,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)
-	if api.checksControl() {
+	if api.checksControl() || routeExclusionEnabled {
 		// Read the winning row in the claim transaction. A separate reload
 		// could fail after spending the device's last attempt.
 		claim = claim.Clauses(clause.Returning{})
@@ -358,7 +369,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		route = "PULL_RECLAIM"
 	}
 	api.journalDispatch(ctx, c, c.Status, c.DispatchNonce, nonce, route, capture)
-	if api.checksControl() {
+	if api.checksControl() || routeExclusionEnabled {
 		return &claimed, nil
 	}
 	return api.loadCommand(ctx, c.ID)

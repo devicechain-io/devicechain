@@ -20,12 +20,13 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// The two command routes command-delivery owns. A caller holding command:claim takes a
+// The command routes command-delivery owns. A caller holding command:claim takes a
 // command (markCommandSent) or confirms a published one (confirmCommandDispatch) and sends
 // it itself, so no count in this service can show it has arrived. Excluding such a route
 // for a tenant means refusing the operation for that tenant, and showing that every
 // command it handed out before the refusal has settled.
 const (
+	RouteHTTPPull               = "HTTP_PULL"
 	RouteMarkCommandSent        = "MARK_COMMAND_SENT"
 	RouteConfirmCommandDispatch = "CONFIRM_COMMAND_DISPATCH"
 
@@ -35,7 +36,39 @@ const (
 )
 
 func commandRoute(route string) bool {
-	return route == RouteMarkCommandSent || route == RouteConfirmCommandDispatch
+	return route == RouteHTTPPull || route == RouteMarkCommandSent || route == RouteConfirmCommandDispatch
+}
+
+// HTTP_PULL has the same lifecycle in its own table. The original table
+// and its catalog check admit exactly the first two command routes.
+//
+// The columns repeat CommandRouteExclusion's (and must stay identical) rather
+// than alias the type: the tenant-table scan reads field names, and an alias
+// has none. The route code converts between the two.
+type httpPullExclusion struct {
+	TenantId       string `gorm:"primaryKey;size:128"`
+	Route          string `gorm:"primaryKey;size:64"`
+	State          string `gorm:"size:16;not null"`
+	Generation     int64  `gorm:"not null"`
+	PlacementGroup int64  `gorm:"not null"`
+	PlacementEpoch int64  `gorm:"not null"`
+	ErasureEpoch   int64  `gorm:"not null"`
+	ClosingAt      time.Time
+	ClosedAt       *time.Time
+	ReopenedAt     *time.Time
+	EvidenceDigest []byte
+	Actor          string `gorm:"size:256;not null"`
+	Reason         string `gorm:"size:1024;not null"`
+}
+
+func (httpPullExclusion) TableName() string { return "control_http_pull_exclusions" }
+func (httpPullExclusion) AuditExempt() bool { return true }
+
+func routeRecords(tx *gorm.DB, route string) *gorm.DB {
+	if route == RouteHTTPPull {
+		return tx.Model(&httpPullExclusion{})
+	}
+	return tx.Model(&CommandRouteExclusion{})
 }
 
 // routeExclusionEnabled is whether this build closes command routes. It is the enforcement
@@ -173,32 +206,41 @@ func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
 // fenceLegacyRoute is the claim's side, inside its transaction and before its UPDATE. The lock
 // and the read wait at most routeFenceTimeout; the claim's own UPDATE then waits as it always
 // did.
-func fenceLegacyRoute(tx *gorm.DB, route string) error {
+func fenceLegacyRoute(tx *gorm.DB, route string, generation *int64) error {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok || tenant == "" || core.IsSystemContext(tx.Statement.Context) || !commandRoute(route) {
 		return errControlDeferred
 	}
-	var previous string
-	if err := tx.Raw(routeFenceTimeoutRead).Row().Scan(&previous); err != nil {
-		return err
+	if tx.Dialector.Name() == "postgres" {
+		var previous string
+		if err := tx.Raw(routeFenceTimeoutRead).Row().Scan(&previous); err != nil {
+			return err
+		}
+		if err := tx.Exec(routeFenceTimeoutSet, routeFenceTimeout).Error; err != nil {
+			return err
+		}
+		if err := lockRoute(tx, tenant, route, false); err != nil {
+			return routeFenceError(err)
+		}
+		if err := readOpenRoute(tx, tenant, route, generation); err != nil {
+			return routeFenceError(err)
+		}
+		return tx.Exec(routeFenceTimeoutRestore, previous).Error
 	}
-	if err := tx.Exec(routeFenceTimeoutSet, routeFenceTimeout).Error; err != nil {
-		return err
+	// Single-connection SQLite fixtures exercise the read, never lock semantics.
+	return readOpenRoute(tx, tenant, route, generation)
+}
+
+func readOpenRoute(tx *gorm.DB, tenant, route string, generation *int64) error {
+	var row CommandRouteExclusion
+	result := routeRecords(tx, route).Where("tenant_id = ? AND route = ?", tenant, route).Limit(1).Find(&row)
+	if result.Error != nil {
+		return result.Error
 	}
-	if err := lockRoute(tx, tenant, route, false); err != nil {
-		return routeFenceError(err)
-	}
-	var closed int64
-	if err := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND state <> ?", tenant, route, RouteOpen).
-		Count(&closed).Error; err != nil {
-		return routeFenceError(err)
-	}
-	if err := tx.Exec(routeFenceTimeoutRestore, previous).Error; err != nil {
-		return err
-	}
-	if closed != 0 {
+	if result.RowsAffected != 0 && (row.State != RouteOpen || row.Generation <= 0) {
 		return ErrCommandRouteExcluded
 	}
+	*generation = row.Generation
 	return nil
 }
 
@@ -253,7 +295,11 @@ func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 		if err := tx.Exec(`LOCK TABLE "command-delivery".purged_tenants IN SHARE MODE`).Error; err != nil {
 			return err
 		}
-		if err := CheckControlRouteExclusions(tx); err != nil {
+		check := CheckControlRouteExclusions
+		if route == RouteHTTPPull {
+			check = checkHTTPPullExclusions
+		}
+		if err := check(tx); err != nil {
 			return errors.Join(errControlDeferred, err)
 		}
 		now, err := rdb.WallNow(tx, time.Now)
@@ -265,10 +311,10 @@ func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 			return err
 		}
 		key := dispatchEpoch(tenant, placement, inc)
-		if !key.known || !placement.Known {
+		if !key.historyKnown() {
 			return errControlDeferred
 		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND route = ?", tenant, route).
+		if err := routeRecords(tx, route).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND route = ?", tenant, route).
 			Limit(1).Find(&row).Error; err != nil {
 			return err
 		}
@@ -304,9 +350,9 @@ func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason stri
 			ClosingAt: now, Actor: actor, Reason: reason}
 		if row.TenantId == "" {
 			*row = next
-			return tx.Create(row).Error
+			return routeRecords(tx, route).Create(row).Error
 		}
-		result := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND generation = ?",
+		result := routeRecords(tx, route).Where("tenant_id = ? AND route = ? AND generation = ?",
 			key.tenant, route, row.Generation).Select("*").Updates(&next)
 		if result.Error != nil || result.RowsAffected != 1 {
 			return errors.Join(errControlDeferred, result.Error)
@@ -316,7 +362,8 @@ func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason stri
 	})
 }
 
-// SettleCommandRoute finishes a closure once no command of the tenant is SENT. A caller
+// SettleCommandRoute finishes HTTP_PULL once no visible pull attempts
+// remain on SENT commands. For the other routes it needs no SENT command. A caller
 // that took a command through the route holds it while it is SENT, and the refusal keeps
 // any new one from being taken through it. The count is tenant-wide, though: the broker and
 // HTTP pull keep sending, and nothing here can tell their SENT commands from the route's,
@@ -333,18 +380,29 @@ func (api *Api) SettleCommandRoute(ctx context.Context, route string) (CommandRo
 		if row.TenantId == "" || row.State == RouteOpen || !row.boundTo(key) {
 			return errControlDeferred
 		}
+		if route == RouteHTTPPull {
+			n, err := outstandingPullAttempts(tx, key.tenant)
+			if err != nil {
+				return err
+			}
+			if n != 0 {
+				return &PullDrainingError{Attempts: n}
+			}
+		}
 		if row.State == RouteClosed {
 			// A record that no longer matches its digest is no evidence; say so rather than
 			// report a settled closure readiness will refuse.
 			return row.verifyClosed()
 		}
-		var sent int64
-		if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", key.tenant, CommandSent.String()).
-			Count(&sent).Error; err != nil {
-			return err
-		}
-		if sent != 0 {
-			return &RouteDrainingError{Sent: sent}
+		if route != RouteHTTPPull {
+			var sent int64
+			if err := tx.Model(&Command{}).Where("tenant_id = ? AND status = ?", key.tenant, CommandSent.String()).
+				Count(&sent).Error; err != nil {
+				return err
+			}
+			if sent != 0 {
+				return &RouteDrainingError{Sent: sent}
+			}
 		}
 		next := *row
 		next.State, next.ClosedAt = RouteClosed, &now
@@ -353,7 +411,7 @@ func (api *Api) SettleCommandRoute(ctx context.Context, route string) (CommandRo
 			return err
 		}
 		next.EvidenceDigest = digest
-		result := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND generation = ? AND state = ?",
+		result := routeRecords(tx, route).Where("tenant_id = ? AND route = ? AND generation = ? AND state = ?",
 			key.tenant, route, row.Generation, RouteClosing).
 			Updates(map[string]any{"state": RouteClosed, "closed_at": now, "evidence_digest": digest})
 		if result.Error != nil || result.RowsAffected != 1 {
@@ -401,7 +459,7 @@ func (api *Api) ReopenCommandRoute(ctx context.Context, route, actor, reason str
 		if fenced {
 			return ErrCommandRouteFenced
 		}
-		result := tx.Model(&CommandRouteExclusion{}).Where("tenant_id = ? AND route = ? AND generation = ? AND state = ?",
+		result := routeRecords(tx, route).Where("tenant_id = ? AND route = ? AND generation = ? AND state = ?",
 			key.tenant, route, row.Generation, row.State).
 			Updates(map[string]any{"state": RouteOpen, "reopened_at": now, "actor": actor, "reason": reason})
 		if result.Error != nil || result.RowsAffected != 1 {

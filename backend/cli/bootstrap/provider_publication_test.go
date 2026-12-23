@@ -362,12 +362,12 @@ func TestProviderDelayedCreation(t *testing.T) {
 	require.NoError(t, <-committed)
 	require.ErrorContains(t, err, "acknowledgement lost")
 	// Only a recorded UID permits deletion. Waiting for the late route is what lets the error name
-	// it, so the operator learns that it is public. The acknowledged issuer route is closed.
+	// it, so the operator learns that it is public. Both routes stay for operator review.
 	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
 	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
 	require.NoError(t, err)
 	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
-	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+	require.NoError(t, err, "deleted the peer of an unacknowledged route")
 	// Once the operator has closed it, the same request finishes.
 	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
 	f.d.ReactionChain = f.d.ReactionChain[1:]
@@ -407,11 +407,7 @@ func TestProviderRouteOwnership(t *testing.T) {
 			require.EqualValues(t, "replacement", saved.GetUID())
 			other := f.r.routes[1-i]
 			_, e = f.d.Tracker().Get(other.gvr, "fleet", other.name)
-			if i == 0 {
-				require.NoError(t, e)
-			} else {
-				require.True(t, apierrors.IsNotFound(e))
-			}
+			require.NoError(t, e, "deleted the peer of an ambiguous route")
 		})
 	}
 }
@@ -607,12 +603,8 @@ func TestProviderWithdrawalBeforePreflight(t *testing.T) {
 	f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("storage offline")
 	})
-	f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
-		t.Fatal("withdrawal depended on Helm or database credentials")
-		return false, nil, nil
-	})
 	setPinTestStamp(t, "v2.0.0", "")
-	o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: h.o.Request}}
+	o := h.o
 	retry := func() error {
 		return installProvider(ctx, o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
 	}
@@ -660,11 +652,7 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 				f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
 					return true, nil, errors.New("storage offline")
 				})
-				f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
-					t.Fatal("recovery required Helm or database credentials")
-					return false, nil, nil
-				})
-				o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: h.o.Request}}
+				o := h.o
 				synctest.Test(t, func(t *testing.T) {
 					err = installProvider(t.Context(), o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
 				})
@@ -674,6 +662,8 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 					if write == "create "+target.name {
 						require.NoError(t, e, "deleted route without durable acknowledgement")
 						require.ErrorContains(t, err, "API audit logs")
+					} else if write == "create "+consoleRoute {
+						require.NoError(t, e, "deleted peer without proving both UIDs")
 					} else if completed {
 						require.NoError(t, e, "withdrew verified installation")
 					} else {
@@ -741,6 +731,36 @@ func TestProviderPolicyLossBeforeWithdrawal(t *testing.T) {
 	for _, target := range f.r.routes {
 		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
 		require.True(t, apierrors.IsNotFound(err), "%s still public", target.name)
+	}
+}
+
+func TestProviderWithdrawalMissingInput(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, name := range []string{"fleet-provider-operator", "fleet-tls"} {
+		t.Run(name, func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.afterOpen = func() { panic("both routes acknowledged") }
+			require.PanicsWithValue(t, "both routes acknowledged", func() { _ = f.run() })
+			require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+			require.NoError(t, f.k.Tracker().Delete(secretsResource, "fleet", name))
+			synctest.Test(t, func(t *testing.T) {
+				f.k.PrependReactor("get", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+					if a.(kt.GetAction).GetName() == name {
+						return true, nil, errors.New("read denied")
+					}
+					return false, nil, nil
+				})
+				require.ErrorContains(t, h.o.recoverPublication(t.Context(), f.r.c, h.p), name)
+				require.NoError(t, f.r.exposure(t.Context(), 2))
+				f.k.ReactionChain = f.k.ReactionChain[1:]
+				require.NoError(t, h.o.recoverPublication(t.Context(), f.r.c, h.p))
+			})
+			for _, target := range f.r.routes {
+				_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+				require.True(t, apierrors.IsNotFound(err), "%s still public", target.name)
+			}
+		})
 	}
 }
 

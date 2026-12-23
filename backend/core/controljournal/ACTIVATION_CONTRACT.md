@@ -35,6 +35,7 @@ every ID already on `main`.
 | 20270413000100 | device-management | durable route exclusion records |
 | 20270415000001 | command-delivery | external grant history |
 | 20270415000001 | update-management | issuer boot registry, fences, idle receipts and work tickets (supersedes the 2D reservation above) |
+| 20270416000001 | command-delivery | HTTP_PULL claim closure |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -935,14 +936,50 @@ publishes, keyed by the source a device already reported through, so
 deleting the inbound integration leaves it. Each needs a fence at its own
 send boundary before it can be closed.
 
-HTTP_PULL's record covers the device types, not a poll already under way: a
-poll that passed its channel check can still claim from command-delivery
-after the type left the channel and the route settled. Nor does it cover the
-served `pullCommands` mutation, which checks `command:claim` and goes straight
-to command-delivery's claim path without asking the device's channel. Both
-are command-delivery's, so before enforcement HTTP_PULL is reported excluded
-only with evidence from that claim boundary as well, and until then the
-device types alone are not relied on.
+HTTP_PULL needs both device-management's device type exclusion and
+command-delivery's claim fence. A poll may already have passed the channel
+check. The served `pullCommands` mutation checks only `command:claim`.
+With route enforcement enabled, command-delivery takes the shared route
+lock for each page, then again for each conditional claim or reclaim.
+The winning UPDATE repeats selection under that lock. It rejects a changed
+closure generation, placement or completed purge epoch. The lock is never
+held over the response. The companion table `control_http_pull_exclusions`
+has the same close, settle and reopen protocol as the two routes above.
+
+Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT
+pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
+Even CLOSED is diagnostic only. Terminal status cannot recall an earlier
+response. Response receipts, composite evidence in user-management, and
+stage pins through release are still required. A v1.18 writer can still
+claim and reclaim during closure without recording exposure. Writer
+admission and a continuous qualified census must exclude such writers,
+and a period of unqualified grants cannot establish clean history.
+
+When the fence is enabled, a later claim error returns earlier winners
+even without a backlog scan. With enforcement off, a pull without a scan
+still discards a partial answer on error and the committed attempts stand.
+
+A stale binding or a digest that does not match gives UNKNOWN. An attempt
+count that is not positive on a SENT pull command is an error, never zero:
+settlement refuses it, the readiness scan fails, and the route cannot reach
+CLOSED. Three things this closure does not cover, all owed before the route
+can be reported excluded:
+
+* **A parked attempt is still answerable.** CLOSED counts attempts on SENT
+  commands only. A dual-stack device whose latest presence is LwM2M can have
+  its unacknowledged pull command parked by the stranded-command pass. A
+  PARKED command keeps its dispatch nonce and a response can still be
+  recorded against it, yet it drops out of the count. Count every
+  nonterminal pull attempt that can still be answered.
+* **No writer-admission coverage.** `control_http_pull_exclusions` is not in
+  the writer-admission guard's table list, so a writer that is not admitted
+  could change it without being refused. Cover it before the interlock floor
+  is raised.
+* **Reserved pulls skip the selection comparison.** The draft reservation
+  path takes the route lock for its claim, but its request carries no
+  closure generation, so it does not compare the generation the page was
+  selected under. Qualify that site, or carry the generation in the
+  request, before the reserved pull is enabled.
 
 DESIRED_CONFIGURATION's settlement proves the fence covered every delivery,
 not that each delivery left this process. A publish that times out returns
@@ -1025,7 +1062,7 @@ Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
-* Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
+* Prove the HTTP_PULL response drain and require both owners’ evidence (see Command routes).
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Require the coordinator checks in the [owner transport table](#owner-transport-enablement-blockers) before allowing an abort.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
@@ -1039,13 +1076,15 @@ Also before enforcement is switched on:
 ## OTA issuer fence: storage in place, enablement blockers
 
 update-management ships the issuer fence storage (registry, fences, receipts, work tickets) with
-enforcement compiled off. Nothing serving calls it, and a startup test pins that startup writes no
-issuer row. These items must close before enforcement is switched on. None of them can occur while
-it is off.
+enforcement compiled off. Only the direct assignment path calls it: its write transaction asks for
+admission and its publication after commit takes a reservation. With enforcement off both return
+before any statement or lock, and trace tests pin the statements of a direct assignment, a rollout
+step and a cancel. A startup test pins that startup writes no issuer row. These items must close
+before enforcement is switched on. None of them can occur while it is off.
 
 | Blocker | What goes wrong | Needed |
 | --- | --- | --- |
 | Purge and reuse erase proof of live work | A purge deletes the fence, receipts and tickets of a tenant. A holder that took a ticket before the purge can still mint, publish or stream after the tenant is reused, while the reused tenant reaches QUIESCED with zero tickets. After a backward clock step a later purge can carry a lower wall-clock epoch than an earlier one, and the completed-floor lookup then picks the older, higher epoch. | A non-reusable incarnation supplied by the owner protocol, and external work joined or revoked before a purge forgets it. |
 | Restart loses the monotonic witness | The drain wait needs the process-local monotonic clock as well as the database clock. A restart of the witness holder loses it, and a fresh observation starts a full wait. The monotonic part cannot be serialized (a stored `time.Time` falls back to wall time). The ten-second allowance also assumes bounded minting and redemption clocks. | Qualify takeover and restart with a real clock step, and bound the allowance. |
-| 6d2 and 6d3 (admission and tickets) | The existing tables carry basic admission and tickets. Direct writes, receipts and rollout effects are not yet guarded in their own write transactions. Publication after commit, sync publication and grant or mint delivery have no reservation. Downloads need admission before headers (HEAD and Range included) and cancellation and join until the stream ends. A work row has no durable placement epoch, no recoverable effect identity or outcome, and `finish` is not idempotent after a lost reply. | A guard in every effect transaction, a fresh reservation for each post-commit effect, and additional storage (or a proven external source) for recovery. |
+| 6d2 and 6d3 (admission and tickets) | The existing tables carry basic admission and tickets. Receipts and rollout effects are not yet guarded in their own write transactions. Their publication carries no pinned scope, so with enforcement on it is refused and the assignment stays committed; sync publication refuses the same way, and nothing can repair that delivery. Cancel publication, grant and mint delivery have no reservation. Downloads need admission before headers (HEAD and Range included) and cancellation and join until the stream ends. A work row has no durable placement epoch, no recoverable effect identity or outcome, and `finish` is not idempotent after a lost reply. | A guard in every effect transaction, a fresh reservation for each post-commit effect, and additional storage (or a proven external source) for recovery. |
 | 7d (owner protocol) | There is no authenticated boot enrolment or retirement, no complete shard and legacy coverage, no signed decision and readback evidence, and no active-fence record that lets an authorized ABORT or SHADOW return preserve history. The binding rejects a different operation, admission counts every historical fence row, a replacement after COMMITTED blocks RELEASE and readback while `close` refuses to refresh it, and the owner protocol has no OTA boot, floor or required phase receipt. | Durable enrolment and retirement, signed evidence, and an active-fence record. |

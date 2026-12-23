@@ -18,7 +18,7 @@ var sanctionedAdvisoryTryLockCallers = map[singletonLockSite]singletonLockSancti
 	{"backend/services/device-management/model/api_attribute_orphans.go", "Api.SweepAllDeviceAttributeOrphans", "TryAdvisoryLock"}: {1, "fixed v1.18 key and clean skip"},
 	{"backend/services/event-management/processor/backfill/tail.go", "TailSweeper.refreshWithLock", "TryAdvisoryLockSession"}:      {1, "per-window lock inside the loop, not a whole pass"},
 	{"backend/services/event-management/processor/usage_rollup_sweep.go", "UsageRollupSweep.RunOnce", "TryAdvisoryLockSession"}:    {1, "injected session-lock seam"},
-	{"backend/services/user-management/purge/coordinator.go", "NewCoordinator", "TryAdvisoryLock"}:                                 {1, "injected coordinator lock seam"},
+	{"backend/services/user-management/purge/coordinator.go", "NewCoordinator", "TryAdvisoryLockSession"}:                          {1, "injected coordinator lock seam"},
 }
 
 func TestAdvisoryTryLockCallersAreSanctioned(t *testing.T) {

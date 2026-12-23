@@ -71,7 +71,7 @@ func TestTheInstallRecordIsJudgedAgainUnderTheLock(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "changed while this upgrade was starting") {
 		t.Fatalf("an install that rewrote the record under the plan was not refused: %v", err)
 	}
-	if err := markInstallApplying(ctx, c, testClusterUID, "v9.9.9", installClock, nil); err != nil {
+	if _, err := markInstallApplying(ctx, c, &State{ClusterUID: testClusterUID, DcctlVersion: "v9.9.9"}, clusterArchiveState{}, installClock); err != nil {
 		t.Fatal(err)
 	}
 	if err := recheckInstallRecord(ctx, c, st, "dcctl install kind"); err == nil {

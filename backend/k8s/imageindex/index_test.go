@@ -27,6 +27,22 @@ func digestOf(raw []byte) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
 }
 
+func TestNodeChildDigest(t *testing.T) {
+	children := []PlatformImage{{Platform: "linux/amd64", Digest: dg('a')}, {Platform: "linux/arm64/v8", Digest: dg('b')}}
+	for _, tc := range []struct{ platform, want string }{
+		{"linux/amd64", dg('a')},
+		{"linux/arm64", dg('b')},
+		{"linux/arm64/v8", ""},
+		{"windows/arm64", ""},
+		{"linux", ""},
+		{"", ""},
+	} {
+		if got := NodeChildDigest(children, tc.platform); got != tc.want {
+			t.Errorf("node platform %q got child %q, want %q", tc.platform, got, tc.want)
+		}
+	}
+}
+
 func TestValidateRefusesInvalidIndexes(t *testing.T) {
 	amd64 := child(ociManifest, dg('a'), "amd64")
 	arm64 := child(ociManifest, dg('b'), "arm64")

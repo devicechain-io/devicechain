@@ -178,6 +178,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing purge progress witness", "purge-two-slots", "missing PostgreSQL 16 pass for TestPurgeTwoSlotsCompletes"},
 		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
 		{"missing orphan sweep witness", "orphan-sweep", "missing PostgreSQL 16 pass for TestAttributeOrphanSweepRunsOnOneReplicaPostgres"},
 		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
@@ -467,6 +468,10 @@ witness_test() {
     *'^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres'*)
       echo "--- PASS: TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres (0.01s)"
       ;;
+    *'^TestPurgeTwoSlots'*)
+      if [[ "$WORKER_PLANT" == purge-two-slots ]]; then omit=TestPurgeTwoSlotsCompletes; fi
+      witness_passes purge-two-slots "$omit"
+      ;;
     *'^TestProviderRuntimePostgres'*)
       echo "--- PASS: TestProviderRuntimePostgres (0.01s)"
       ;;
@@ -489,10 +494,8 @@ witness_test() {
       witness_passes attribute-orphan-sweep "$omit"
       ;;
     *'^TestClaimsV20OTA'*)
-      for suffix in CloseAndStart Replacement PurgeAndReuse StaleIssuer Migration Quiescence Dormant Admission; do
-        if [[ "$WORKER_PLANT" == claims-ota && "$suffix" == Replacement ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20OTA${suffix}Postgres (0.01s)"
-      done
+      if [[ "$WORKER_PLANT" == claims-ota ]]; then omit=TestClaimsV20OTAReplacementPostgres; fi
+      witness_passes claims-update-management "$omit"
       ;;
     *'ClaimsV20CD'*)
       case "$WORKER_PLANT" in
@@ -544,6 +547,9 @@ witness_test() {
       ;;
     *'^TestResolveProviderCredentialPairPG'*)
       echo "--- PASS: TestResolveProviderCredentialPairPG (0.01s)"
+      ;;
+    *'^TestChannelPair'*)
+      witness_passes notification-channel-pair ""
       ;;
     *) return 99 ;;
   esac

@@ -208,21 +208,10 @@ func (e containerEvidence) runningTag(node string, platformOf func(string) strin
 		return ""
 	}
 	// Only a verified child needs a Node read and a retry if that read fails.
-	for _, child := range children {
-		if child.Digest == digest && osArch(child.Platform) == platformOf(node) {
-			return tag
-		}
+	if imageindex.ContainsChild(children, digest) && imageindex.NodeChildDigest(children, platformOf(node)) == digest {
+		return tag
 	}
 	return ""
-}
-
-// osArch drops a platform's variant: the release index lists one child per os/arch.
-func osArch(platform string) string {
-	parts := strings.SplitN(platform, "/", 3)
-	if len(parts) < 2 {
-		return platform
-	}
-	return parts[0] + "/" + parts[1]
 }
 
 // legacyRunningTag is the observation every Pod without an index record still gets.

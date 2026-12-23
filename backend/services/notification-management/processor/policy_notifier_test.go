@@ -13,7 +13,6 @@ import (
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-notification-management/model"
 	"gorm.io/datatypes"
 )
@@ -276,59 +275,45 @@ func TestPlanEscalation(t *testing.T) {
 	}
 }
 
-// fakeSecretStore is a minimal SecretStore for exercising the dispatcher's secret
-// resolution: Resolve returns value/ErrSecretNotFound/err per its fields.
+// fakeSecretStore keeps the planned channel and supplies its test credential.
 type fakeSecretStore struct {
 	value string
-	found bool
 	err   error
 }
 
-func (f *fakeSecretStore) Put(context.Context, secrets.SecretRef, []byte) error    { return nil }
-func (f *fakeSecretStore) Rotate(context.Context, secrets.SecretRef, []byte) error { return nil }
-func (f *fakeSecretStore) Delete(context.Context, secrets.SecretRef) error         { return nil }
-func (f *fakeSecretStore) Exists(context.Context, secrets.SecretRef) (bool, error) {
-	return f.found, nil
+func (f *fakeSecretStore) ResolveDeliveryChannel(_ context.Context, ch *model.NotificationChannel) (*model.NotificationChannel, []byte, error) {
+	return ch, []byte(f.value), f.err
 }
 
-func (f *fakeSecretStore) Resolve(context.Context, secrets.SecretRef) ([]byte, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	if !f.found {
-		return nil, secrets.ErrSecretNotFound
-	}
-	return []byte(f.value), nil
-}
-
-// resolveChannelSecret returns the stored value, maps "no secret" to an empty string
+// resolveChannel returns the stored value, maps "no secret" to an empty string
 // (so a secretless channel still delivers), propagates a real store error (so the
 // caller can treat it as a transient delivery failure), and fails closed with no
 // tenant in context.
 func TestResolveChannelSecret(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "A")
+	channel := enabledChannel("sink", model.ChannelTypeSMTP)
 
 	// A stored secret round-trips.
-	n := &PolicyNotifier{store: &fakeSecretStore{value: "sekret", found: true}}
-	if v, err := n.resolveChannelSecret(ctx, 7); err != nil || v != "sekret" {
-		t.Fatalf("resolve found: v=%q err=%v", v, err)
+	n := &PolicyNotifier{store: &fakeSecretStore{value: "sekret"}}
+	if _, v, err := n.resolveChannel(ctx, channel); err != nil || v != "sekret" {
+		t.Fatalf("resolve found: err=%v", err)
 	}
 
 	// No secret stored → empty string, not an error.
 	n = &PolicyNotifier{store: &fakeSecretStore{}}
-	if v, err := n.resolveChannelSecret(ctx, 7); err != nil || v != "" {
-		t.Fatalf("resolve not-found: v=%q err=%v", v, err)
+	if _, v, err := n.resolveChannel(ctx, channel); err != nil || v != "" {
+		t.Fatalf("resolve not-found: err=%v", err)
 	}
 
 	// A genuine store error is propagated (caller treats it as transient).
 	n = &PolicyNotifier{store: &fakeSecretStore{err: errors.New("boom")}}
-	if _, err := n.resolveChannelSecret(ctx, 7); err == nil {
+	if _, _, err := n.resolveChannel(ctx, channel); err == nil {
 		t.Fatal("expected store error to propagate")
 	}
 
 	// No tenant in context fails closed (never a cross-tenant resolve).
-	n = &PolicyNotifier{store: &fakeSecretStore{value: "x", found: true}}
-	if _, err := n.resolveChannelSecret(context.Background(), 7); err == nil {
+	n = &PolicyNotifier{store: &model.Api{}}
+	if _, _, err := n.resolveChannel(context.Background(), channel); err == nil {
 		t.Fatal("expected fail-closed with no tenant")
 	}
 }

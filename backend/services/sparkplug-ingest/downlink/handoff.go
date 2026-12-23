@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -55,10 +56,12 @@ type dispatchAttempt struct {
 }
 
 func (d *Dispatcher) dispatchAvailable(tenant string) bool {
-	if d.handoffs == nil && !control.Enforced {
+	// CD checks the tenant's activation and route in the claim transaction.
+	// A configured reservation path must never fall back to a legacy claim.
+	if d.handoffs == nil {
 		return true
 	}
-	if d.handoffs != nil && d.handoffs.client != nil && d.handoffs.proofs != nil {
+	if d.handoffs.client != nil && d.handoffs.proofs != nil {
 		return true
 	}
 	log.Error().Str("tenant", tenant).Msg("Sparkplug dispatch requires the authenticated reservation client.")
@@ -66,20 +69,60 @@ func (d *Dispatcher) dispatchAvailable(tenant string) bool {
 }
 
 func (d *Dispatcher) claimLive(ctx context.Context, j *job) (string, bool, error) {
-	if d.handoffs == nil {
-		return d.claimer.ClaimDispatch(ctx, j.tenant, j.token, j.nonce)
-	}
-	if j.nonce == "" {
+	if (d.handoffs != nil || d.fenceClaims) && j.nonce == "" {
 		return "", false, errors.New("live Sparkplug dispatch has no broker nonce")
 	}
-	return d.reserveHandoff(ctx, j, handoff.SiteSparkplugLive)
+	if d.handoffs != nil {
+		return d.reserveHandoff(ctx, j, handoff.SiteSparkplugLive)
+	}
+	next, won, err := d.claimer.ClaimDispatch(ctx, j.tenant, j.token, j.nonce)
+	if !d.fenceClaims || err != nil || !won {
+		return next, won, err
+	}
+	if next == "" || next == j.nonce {
+		return "", false, errors.New("Sparkplug confirmation did not rotate the dispatch nonce")
+	}
+	j.shadow = &shadowPermit{job: j, nonce: next}
+	return next, true, nil
 }
 
 func (d *Dispatcher) claimWake(ctx context.Context, j *job) (string, bool, error) {
-	if d.handoffs == nil {
-		return d.claimer.Claim(ctx, j.tenant, j.token)
+	if d.handoffs != nil {
+		return d.reserveHandoff(ctx, j, handoff.SiteSparkplugWake)
 	}
-	return d.reserveHandoff(ctx, j, handoff.SiteSparkplugWake)
+	mark, won, err := d.claimer.Claim(ctx, j.tenant, j.token)
+	if !d.fenceClaims || err != nil || !won {
+		return mark, won, err
+	}
+	// The listing has no prior nonce. Rotate the mark through the same
+	// tenant-fenced confirmation as live, including if CD closed meanwhile.
+	j.nonce = mark
+	return d.claimLive(ctx, j)
+}
+
+// A SHADOW confirmation covers one wire attempt. It cannot stand in for
+// BeginSend on an activated tenant. Never start after the awaiting record
+// would already have timed out, even if the KV write stalled.
+type shadowPermit struct {
+	job     *job
+	nonce   string
+	startBy time.Time
+	used    atomic.Bool
+}
+
+func (p *shadowPermit) Consume(send func(time.Time) error) error {
+	if !p.used.CompareAndSwap(false, true) || p.job.nonce != p.nonce || p.startBy.IsZero() {
+		return host.ErrCommandAuthorization
+	}
+	if !p.job.stillLocated() {
+		return host.ErrSessionDown
+	}
+	return send(p.startBy)
+}
+
+func (j *job) stillLocated() bool {
+	target, ok := j.src.Locate(j.device)
+	return ok && target == j.target
 }
 
 func (d *Dispatcher) reserveHandoff(ctx context.Context, j *job, site handoff.Site) (string, bool, error) {
@@ -128,7 +171,7 @@ func (d *Dispatcher) beginHandoff(ctx context.Context, j *job, w host.CommandWir
 		return nil, err
 	}
 	// A token can be remapped while the awaiting record is being written.
-	if target, ok := j.src.Locate(j.device); !ok || target != j.target {
+	if !j.stillLocated() {
 		return nil, host.ErrSessionDown
 	}
 	digest, err := hex.DecodeString(w.SHA256)
@@ -169,7 +212,7 @@ type sparkplugPermit struct {
 
 func (p sparkplugPermit) Consume(send func(startBy time.Time) error) error {
 	return p.SendOnce.Consume(func(startBy time.Time) error {
-		if target, ok := p.job.src.Locate(p.job.device); !ok || target != p.job.target {
+		if !p.job.stillLocated() {
 			return host.ErrSessionDown
 		}
 		if p.startBy.Before(startBy) {

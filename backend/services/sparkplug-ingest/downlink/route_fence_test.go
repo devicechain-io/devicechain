@@ -5,6 +5,7 @@ package downlink
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/devicechain-io/dc-sparkplug-ingest/host"
@@ -60,6 +62,7 @@ func (cd *fenceCD) lastNonce(token string) string {
 
 func (cd *fenceCD) Query(_ context.Context, _, tenant, query string, vars map[string]any, out any) error {
 	var field string
+	var stale bool
 	defer func() {
 		if field == "" {
 			cd.log.add("unexpected CD request: %s %v", query, vars)
@@ -76,17 +79,25 @@ func (cd *fenceCD) Query(_ context.Context, _, tenant, query string, vars map[st
 	case `mutation($token: String!, $dispatchNonce: String!) {
   confirmCommandDispatch(token: $token, dispatchNonce: $dispatchNonce)
 }`:
-		if len(vars) != 2 || vars["dispatchNonce"] != "env-nonce" {
-			return errors.New("missing envelope nonce")
+		prior := cd.lastNonce(fmt.Sprint(vars["token"]))
+		if prior == "" {
+			prior = "env-nonce"
 		}
+		if len(vars) != 2 || vars["dispatchNonce"] == nil || vars["dispatchNonce"] == "" {
+			return errors.New("missing current nonce")
+		}
+		stale = vars["dispatchNonce"] != prior
 		field = "confirmCommandDispatch"
 	default:
 		return errors.New("unexpected CD operation")
 	}
-	closed := cd.closed.Load()
+	closed := cd.closed.Load() || tenant == "excluded"
 	cd.log.add("%s:%s:%s:closed=%t", tenant, field, vars["token"], closed)
 	if closed {
 		return errors.New("command route excluded")
+	}
+	if stale {
+		return nil // null confirmation
 	}
 	return json.Unmarshal([]byte(fmt.Sprintf(`{"%s":"%s"}`, field, cd.rotate(fmt.Sprint(vars["token"])))), out)
 }
@@ -416,4 +427,199 @@ func TestSparkplugWakeReservationPredatingFence(t *testing.T) {
 	stored, err := b.store.List(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, stored.Entries, "refused command still armed")
+}
+
+// Pin main's protobuf bytes independently of the encoder, allowing only
+// the publish timestamp to vary. CD's SQL counts for these exact mutations
+// are pinned by TestExternalHistoryDormantQueryCount.
+func TestSparkplugShadowBroker(t *testing.T) {
+	for _, fenced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enforcing=%t", fenced), func(t *testing.T) {
+			b := newFenceBroker(t)
+			wake := b.capture(handoffqual.SparkplugWake, devT)
+			live := b.capture(handoffqual.SparkplugLive, nodeT)
+			p := b.pod("leader")
+			require.Equal(t, control.Enforced, p.d.fenceClaims)
+			p.d.fenceClaims = fenced
+			p.fetcher.rows = []cmddownlink.DrainCommand{{Token: "wake", Name: CommandWrite, Payload: []byte(writeCmd("Run", true)), Status: "PARKED"}}
+			ctx, stop := p.start()
+			b.birth(p, false)
+			require.Eventually(t, func() bool { return p.result(ResultPublished) == 1 }, confirmWait, 5*time.Millisecond)
+			w := b.awaiting("wake")
+			waitMQTT(t, b.edge.Publish("spBv1.0/plant-a/DDATA/node-3/pump-1", 1, false, encodeP(t, &sppb.Payload{
+				Seq: proto.Uint64(2), Metrics: []*sppb.Payload_Metric{{Alias: proto.Uint64(50), Value: &sppb.Payload_Metric_BooleanValue{BooleanValue: true}}},
+			})))
+			p.responseTo(t, "wake") // join the DDATA before replacing the table
+			ack := p.liveIn(ctx, "live", CommandRebirth, "", nil)
+			require.EqualValues(t, 1, ack.acks.Load())
+			l := b.awaiting("live")
+			waitMQTT(t, b.edge.Publish("spBv1.0/plant-a/NBIRTH/node-3", 1, false, encodeP(t, &sppb.Payload{
+				Seq: proto.Uint64(0), Metrics: []*sppb.Payload_Metric{{Name: proto.String("bdSeq"), Value: &sppb.Payload_Metric_LongValue{LongValue: 7}}},
+			})))
+			for _, record := range []Awaiting{w, l} {
+				answer := p.responseTo(t, record.Command)
+				assert.True(t, answer.env.Success)
+				assert.Empty(t, answer.env.Reach)
+				assert.Nil(t, answer.env.Error)
+				assert.Equal(t, record.Nonce, answer.env.DispatchNonce)
+				assert.Equal(t, record.Wire.SHA256, evidenceOf(t, answer).Wire.SHA256)
+			}
+			stop()
+			want := []string{"acme:markCommandSent:wake:closed=false"}
+			if fenced {
+				want = append(want, "acme:confirmCommandDispatch:wake:closed=false")
+				require.NotEqual(t, "won-wake-1", w.Nonce)
+			}
+			assert.Equal(t, append(want, "acme:confirmCommandDispatch:live:closed=false"), b.cd.log.all())
+			assert.Equal(t, 1, p.log.count("fetch:pump-1"))
+			assert.False(t, p.log.has("park:"))
+			digest := func(a Awaiting, m *sppb.Payload_Metric) string {
+				m.Datatype = proto.Uint32(dtBoolean)
+				m.Value = &sppb.Payload_Metric_BooleanValue{BooleanValue: true}
+				body, err := proto.Marshal(&sppb.Payload{Timestamp: proto.Uint64(uint64(a.PublishedAt.UnixMilli())), Metrics: []*sppb.Payload_Metric{m}})
+				require.NoError(t, err)
+				sum := fmt.Sprintf("%x", sha256.Sum256(body))
+				assert.Equal(t, sum, a.Wire.SHA256)
+				return sum
+			}
+			wake(digest(w, &sppb.Payload_Metric{Alias: proto.Uint64(50)}))
+			live(digest(l, &sppb.Payload_Metric{Name: proto.String("Node Control/Rebirth")}))
+		})
+	}
+}
+
+func TestSparkplugShadowTenantIsolation(t *testing.T) {
+	r := newRig(t)
+	other := newSource(r.log, "excluded").born("pump-1", devT).declare(devT, "Setpoint", dtInt8)
+	cd := &fenceCD{}
+	r.d = New(nil, r.responses, r.fetcher, cmddownlink.NewClaimer(cd, "cd"), r.parker, r.store,
+		[]Source{r.src, other}, Metrics{Commands: r.commands}, Options{})
+	r.d.fenceClaims = true
+	body := writeCmd("Setpoint", 5)
+	r.fetcher.rows = []cmddownlink.DrainCommand{{Token: "backlog", Name: CommandWrite, Payload: []byte(body), Status: "HELD"}}
+	for _, tenant := range []string{"excluded", "acme"} {
+		r.d.drain(t.Context(), deviceKey{tenant, "pump-1"})
+		r.live(tenant, "pump-1", "live", CommandWrite, body, nil)
+	}
+	require.Empty(t, other.published())
+	require.Len(t, r.src.published(), 2)
+	assert.Equal(t, []string{
+		"excluded:markCommandSent:backlog:closed=true",
+		"excluded:confirmCommandDispatch:live:closed=true",
+		"acme:markCommandSent:backlog:closed=false",
+		"acme:confirmCommandDispatch:backlog:closed=false",
+		"acme:confirmCommandDispatch:live:closed=false",
+	}, cd.log.all())
+}
+
+func TestSparkplugShadowNeedsRotation(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		for _, fault := range []string{"echo", "empty", "missing prior", "lost", "ambiguous"} {
+			t.Run(fmt.Sprintf("wake=%t/%s", wake, fault), func(t *testing.T) {
+				r := newRig(t)
+				r.d.fenceClaims = true
+				body := writeCmd("Setpoint", 5)
+				w, _ := r.msg("acme", "pump-1", "c", CommandWrite, body, nil)
+				switch fault {
+				case "echo":
+					r.claimer.liveNonce = w.env.DispatchNonce
+					if wake {
+						r.claimer.liveNonce = r.claimer.drainNonce
+					}
+				case "empty":
+					r.claimer.liveNonce = ""
+				case "missing prior":
+					w.env.DispatchNonce, r.claimer.drainNonce = "", ""
+				case "lost":
+					r.claimer.liveWon = false
+				case "ambiguous":
+					r.claimer.liveErr = errReplyLost
+				}
+				if wake {
+					r.fetcher.rows = []cmddownlink.DrainCommand{{Token: "c", Name: CommandWrite, Payload: []byte(body), Status: "PARKED"}}
+					r.d.drain(t.Context(), deviceKey{"acme", "pump-1"})
+				} else {
+					r.d.live(t.Context(), w)
+				}
+				assert.Empty(t, r.src.published())
+				assert.Empty(t, r.responses.all())
+				assert.False(t, r.log.has("kvput:"))
+				assert.False(t, r.log.has("park:"))
+				assert.Equal(t, fault != "missing prior", r.log.has("claim:"))
+			})
+		}
+	}
+}
+
+func TestSparkplugShadowTableMoved(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		r := newRig(t)
+		r.d.fenceClaims = true
+		r.src.moves = 1
+		r.src.afterHook = func() {
+			r.claimer.liveNonce = "second"
+			r.claimer.liveWon = !refuse
+		}
+		r.live("acme", "pump-1", "c", CommandWrite, writeCmd("Setpoint", 5), nil)
+		assert.Equal(t, 1, r.log.count("claim:c:claim-nonce"))
+		a, ok := r.store.get(AwaitingKey("acme", "c"))
+		require.Equal(t, !refuse, ok)
+		if refuse {
+			require.Empty(t, r.src.published())
+			require.Equal(t, 1, r.result(ResultClaimLost))
+			continue
+		}
+		require.Len(t, r.src.published(), 1)
+		assert.Equal(t, "second", a.Nonce)
+		assert.Equal(t, 2, r.log.count("kvput:"))
+		assert.Less(t, r.log.index("kvdel:"), r.log.index("claim:c:claim-nonce"))
+	}
+}
+
+func TestSparkplugShadowOneAttempt(t *testing.T) {
+	r := newRig(t)
+	r.d.fenceClaims = true
+	j := &job{tenant: "acme", device: "pump-1", token: "c", nonce: "env-nonce", src: r.src, target: devT}
+	nonce, won, err := r.d.claimLive(t.Context(), j)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotNil(t, j.shadow)
+	j.nonce = nonce
+	j.shadow.startBy = time.Now().Add(time.Minute)
+	var attempts atomic.Int32
+	write := func(time.Time) error {
+		attempts.Add(1)
+		return errReplyLost
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() { _ = j.shadow.Consume(write) })
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, attempts.Load())
+}
+
+// A valid rotation is insufficient if the device token moves during the KV
+// write. Check that both routes actually pass the permit to the Host.
+func TestSparkplugShadowRemappedDuringRecord(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		r := newRig(t)
+		r.d.fenceClaims = true
+		body := writeCmd("Setpoint", 5)
+		r.src.afterHook = func() {
+			a, ok := r.store.get(AwaitingKey("acme", "c"))
+			require.True(t, ok)
+			require.Equal(t, "claim-nonce", a.Nonce)
+			r.src.born("pump-1", nodeT)
+		}
+		if wake {
+			r.fetcher.rows = []cmddownlink.DrainCommand{{Token: "c", Name: CommandWrite, Payload: []byte(body), Status: "PARKED"}}
+			r.d.drain(t.Context(), deviceKey{"acme", "pump-1"})
+		} else {
+			r.live("acme", "pump-1", "c", CommandWrite, body, nil)
+		}
+		assert.Empty(t, r.src.published())
+		assert.Zero(t, r.store.len())
+		assert.Equal(t, 1, r.log.count("park:c:claim-nonce"))
+	}
 }

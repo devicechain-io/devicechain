@@ -51,6 +51,30 @@ type PlatformImage struct {
 	Digest   string
 }
 
+// ChildDigest selects a child from a validated index. An os/arch also matches
+// its variant because validation admits only one child per os/arch.
+func ChildDigest(children []PlatformImage, platform string) string {
+	for _, child := range children {
+		if child.Platform == platform || strings.HasPrefix(child.Platform, platform+"/") {
+			return child.Digest
+		}
+	}
+	return ""
+}
+
+// NodeChildDigest accepts only the node's os/arch, since NodeInfo carries no variant.
+func NodeChildDigest(children []PlatformImage, platform string) string {
+	if strings.Count(platform, "/") != 1 {
+		return ""
+	}
+	return ChildDigest(children, platform)
+}
+
+// ContainsChild reports whether the digest is a child of the validated index.
+func ContainsChild(children []PlatformImage, digest string) bool {
+	return slices.ContainsFunc(children, func(child PlatformImage) bool { return child.Digest == digest })
+}
+
 // ValidateRelease checks the same release record at publication and during Pod observation.
 func ValidateRelease(raw []byte, digest string) ([]PlatformImage, error) {
 	return Validate(raw, digest, map[string]bool{"linux/amd64": true, "linux/arm64": true}, false)

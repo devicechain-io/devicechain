@@ -1,0 +1,39 @@
+SELECT * FROM "device-management"."device_types" WHERE "device_types"."id" = $1$ AND "device_types"."tenant_id" = $2$ AND "device_types"."deleted_at" IS NULL
+SELECT * FROM "device-management"."devices" WHERE token IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT device_esim.* FROM "device-management"."devices" JOIN device_esim ON device_esim.tenant_id = devices.tenant_id AND device_esim.device_id = devices.id WHERE devices.id IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT * FROM "device-management"."device_types" WHERE "device_types"."id" = $1$ AND "device_types"."tenant_id" = $2$ AND "device_types"."deleted_at" IS NULL
+SELECT * FROM "device-management"."devices" WHERE token IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT device_esim.* FROM "device-management"."devices" JOIN device_esim ON device_esim.tenant_id = devices.tenant_id AND device_esim.device_id = devices.id WHERE devices.id IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT * FROM "device-management"."device_types" WHERE "device_types"."id" = $1$ AND "device_types"."tenant_id" = $2$ AND "device_types"."deleted_at" IS NULL
+SELECT * FROM "device-management"."devices" WHERE token IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT device_esim.* FROM "device-management"."devices" JOIN device_esim ON device_esim.tenant_id = devices.tenant_id AND device_esim.device_id = devices.id WHERE devices.id IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT "device-management".dc_entity_attr_lock('device', $1$)
+SELECT set_config('devicechain.attr_protocol', '1', true), set_config('devicechain.attr_device', CAST(CAST($1$ AS bigint) AS text), true)
+SELECT * FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$ ORDER BY "devices"."id" LIMIT $3$ FOR UPDATE
+SELECT count(*) FROM "device-management"."devices" WHERE gateway_id = $1$ AND "devices"."tenant_id" = $2$
+SELECT "tenant_id" FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$
+SELECT DISTINCT "source_id" FROM "device-management"."entity_relationships" WHERE source_type = $1$ AND (target_type = $2$ AND target_id = $3$) AND "entity_relationships"."tenant_id" = $4$ AND "entity_relationships"."deleted_at" IS NULL
+SELECT * FROM "device-management"."entity_relationships" WHERE ((source_type = $1$ AND source_id = $2$) OR (target_type = $3$ AND target_id = $4$)) AND "entity_relationships"."tenant_id" = $5$ ORDER BY id ASC FOR UPDATE
+SELECT * FROM "device-management"."entity_attributes" WHERE (entity_type = $1$ AND entity_id = $2$) AND "entity_attributes"."tenant_id" = $3$
+DELETE FROM "entity_attribute_generations" WHERE device_id = $1$ AND "entity_attribute_generations"."tenant_id" = $2$
+DELETE FROM "device-management"."alarms" WHERE (originator_type = $1$ AND originator_id = $2$) AND "alarms"."tenant_id" = $3$ RETURNING *
+DELETE FROM "device-management"."entity_group_memberships" WHERE (entity_type = $1$ AND entity_id = $2$) AND "entity_group_memberships"."tenant_id" = $3$
+SELECT "id" FROM "device-management"."device_credentials" WHERE device_id = $1$ AND "device_credentials"."tenant_id" = $2$ ORDER BY id FOR UPDATE NOWAIT
+SELECT current_setting('lock_timeout')
+SELECT set_config('lock_timeout', $1$, true)
+ WHERE current_setting('lock_timeout')::interval = interval '0'
+    OR current_setting('lock_timeout')::interval > $2$::interval
+DELETE FROM "device-management"."device_credentials" WHERE device_id = $1$ AND "device_credentials"."tenant_id" = $2$ RETURNING "tenant_id","device_id"
+SELECT set_config('lock_timeout', $1$, true)
+DELETE FROM "device_esim" WHERE device_id = $1$ AND "device_esim"."tenant_id" = $2$
+DELETE FROM "device-management"."device_replacements" WHERE device_id = $1$ AND "device_replacements"."tenant_id" = $2$
+DELETE FROM "device-management"."device_aliases" WHERE device_id = $1$ AND "device_aliases"."tenant_id" = $2$
+DELETE FROM "device-management"."device_configuration_reports" WHERE device_id = $1$ AND "device_configuration_reports"."tenant_id" = $2$
+DELETE FROM "device-management"."device_configuration_revisions" WHERE device_id = $1$ AND "device_configuration_revisions"."tenant_id" = $2$
+DELETE FROM "device-management"."device_configuration_states" WHERE device_id = $1$ AND "device_configuration_states"."tenant_id" = $2$
+SELECT "id" FROM "fleet_operation_lines" WHERE (target_id = $1$ AND redacted_at IS NULL) AND "fleet_operation_lines"."tenant_id" = $2$ ORDER BY id LIMIT $3$ FOR UPDATE
+SELECT "id" FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$ FOR UPDATE
+INSERT INTO "device-management"."audit_events" ("occurred_time","tenant_id","category","actor","table_name","operation","entity_pk","entity_label","rows_affected","client_id","session_id","on_behalf_of","proposal") VALUES ($1$,$2$,$3$,$4$,$5$,$6$,$7$,$8$,$9$,$10$,$11$,$12$,$13$) RETURNING "id"
+DELETE FROM "device-management"."devices" WHERE token = $1$ AND (id = $2$ AND tenant_id = $3$) AND "devices"."tenant_id" = $4$
+SELECT * FROM "device-management"."purged_tenants" WHERE completed_at IS NULL AND token IN ($1$) LIMIT $2$
+INSERT INTO "device-management"."pending_entity_deletions" ("cascade","tenant_id","entity_type","entity_id","entity_token","deleted_time") VALUES ($1$,$2$,$3$,$4$,$5$,$6$) RETURNING "id"

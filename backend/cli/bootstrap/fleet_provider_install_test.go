@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dcctl/releasemanifest"
 	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -156,6 +157,12 @@ func providerInstallReady(t *testing.T, dry bool) providerInstallCluster {
 	t.Helper()
 	c := providerInstallFixture(t, true, dry)
 	k := c.typed.(*fake.Clientset)
+	if !dry {
+		allowExecutorReviews(k, func(r *authorizationv1.SelfSubjectAccessReview) bool {
+			a := r.Spec.ResourceAttributes
+			return a != nil && a.Verb == "get" && a.Group == "" && a.Resource == "nodes" && a.Namespace == "" && a.Name == ""
+		})
+	}
 	k.Resources = []*metav1.APIResourceList{
 		{GroupVersion: "networking.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "networkpolicies", Namespaced: true, Kind: "NetworkPolicy"}}},
 		{GroupVersion: gatewayGVR.GroupVersion().String(), APIResources: []metav1.APIResource{{Name: "tlsroutes", Namespaced: true, Kind: "TLSRoute"}}},

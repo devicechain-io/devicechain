@@ -205,6 +205,13 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 				}
 				return err
 			}
+			// Prepare takes the same device row. Once it wins, leave the
+			// device intact until both owners have acknowledged release.
+			if api.Replacement != nil {
+				if err := requireReleased(tx, id); err != nil {
+					return err
+				}
+			}
 		}
 		// Fence even an empty group before the first edge scan. The tenant read
 		// below rechecks existence without moving the family or row lock up.
