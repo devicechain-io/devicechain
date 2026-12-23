@@ -1381,8 +1381,8 @@ tests:
               stream: devicechain_max-deliveries
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#maxdeliveryrecordswaiting"
-              summary: "Messages that ran out of delivery attempts are waiting to be recorded"
-              description: "2 notice(s) of messages whose every delivery attempt ran out have been waiting on devicechain_max-deliveries for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream."
+              summary: "Notices of exhausted deliveries are awaiting acknowledgement"
+              description: "devicechain_max-deliveries has had pending notices for 15 minutes. 2 remain. Check service health and recorder logs. A repair may have failed even if the dead letter exists. Delete a notice only after confirming that the consumer was retired and no recording or repair is pending."
 
   # ------------------------------------------------------------------
   # 🔴 A healthy instance: the capture exists and is empty, and a busy
