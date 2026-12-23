@@ -4,13 +4,92 @@
 package model
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"golang.org/x/sync/singleflight"
 )
+
+type cacheLoadResult[T any] struct {
+	value  T
+	reread sync.Once
+	done   chan struct{}
+	fresh  *cacheLoadResult[T]
+}
+
+// The old flight's waiters share one reread even when it fails or has no
+// cacheable result. The reread itself joins the ordinary current flight.
+func retryCacheFill[T any](ctx context.Context, generation func() uint64,
+	fill func(uint64, bool) (*cacheLoadResult[T], error)) (T, error) {
+	gen := generation()
+	first, err := fill(gen, false)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	if current := generation(); current != gen && ctx.Err() == nil {
+		leader := false
+		first.reread.Do(func() {
+			first.done = make(chan struct{})
+			leader = true
+		})
+		if leader {
+			fresh, readErr := fill(current, true)
+			if readErr == nil {
+				first.fresh = fresh
+			}
+			close(first.done)
+		}
+		select {
+		case <-first.done:
+			if first.fresh != nil {
+				return first.fresh.value, nil
+			}
+		case <-ctx.Done():
+		}
+	}
+	return first.value, nil
+}
+
+func joinCacheLoad[T any](ctx context.Context, fills *singleflight.Group, key string,
+	retryCanceledLeader bool, load func() (T, error)) (*cacheLoadResult[T], error) {
+	fill := func() (any, error) {
+		value, err := load()
+		if err != nil && ctx.Err() != nil {
+			err = errors.Join(err, ctx.Err())
+		}
+		return &cacheLoadResult[T]{value: value}, err
+	}
+	out, err, shared := joinCacheFlight(ctx, fills, key, fill)
+	// A live waiter can retry an ended leader. A database error is shared with
+	// every joiner, and an invalidation reread gets just one attempt.
+	for attempt := 0; retryCanceledLeader && attempt < 3 && shared && ctx.Err() == nil &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)); attempt++ {
+		out, err, shared = joinCacheFlight(ctx, fills, key, fill)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out.(*cacheLoadResult[T]), nil
+}
+
+// Each caller can stop waiting under its own context. The load keeps the context
+// of the caller that started it, and singleflight keeps only loads in progress.
+func joinCacheFlight(ctx context.Context, fills *singleflight.Group, key string,
+	fn func() (any, error)) (any, error, bool) {
+	select {
+	case r := <-fills.DoChan(key, fn):
+		return r.Val, r.Err, r.Shared
+	case <-ctx.Done():
+		return nil, ctx.Err(), false
+	}
+}
 
 // Each cache name is its entry in the core kv inventory, which is what selects
 // the bucket's disk ceiling (ADR-023). Naming them here rather than repeating the

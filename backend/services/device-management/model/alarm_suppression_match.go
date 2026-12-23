@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/entity"
@@ -16,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -134,8 +137,9 @@ func suppressionScopeIntersects(anchors []string, current map[string]bool) bool 
 }
 
 type suppressionCacheEntry struct {
-	loaded  time.Time
-	fillSeq uint64
+	loaded     time.Time
+	fillSeq    uint64
+	generation uint64
 	// revisions are the (ID, version) pairs of the rows the windows were compiled from, ordered by
 	// ID. The pairs distinguish replacements with the same count and version sum. The probe covers
 	// up to 500 live windows per tenant plus windows that ended in the last ten minutes.
@@ -157,7 +161,8 @@ type suppressionCache struct {
 	// generation advances on every invalidation. A fill stores its answer only if no invalidation
 	// happened since it began, so a lookup that read the database before a local write can never
 	// put back what that write invalidated.
-	generation uint64
+	generation atomic.Uint64
+	fills      singleflight.Group
 	// fillSeq orders overlapping fills even when a peer write causes no local invalidation.
 	fillSeq uint64
 	tenants map[string]suppressionCacheEntry
@@ -168,14 +173,30 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 	if err != nil {
 		return nil, err
 	}
+	cache := &api.suppressionCache
+	return retryCacheFill(ctx, cache.generation.Load, func(gen uint64, retry bool) (*cacheLoadResult[[]compiledWindow], error) {
+		key := tenant + "|" + strconv.FormatUint(gen, 10)
+		return joinCacheLoad(ctx, &cache.fills, key, !retry, func() ([]compiledWindow, error) {
+			return api.suppressionWindowsOnce(ctx, tenant, gen, retry)
+		})
+	})
+}
+
+func (api *Api) suppressionWindowsOnce(ctx context.Context, tenant string, generation uint64, retry bool) ([]compiledWindow, error) {
 	now := time.Now()
 	api.suppressionCache.Lock()
 	cached, found := api.suppressionCache.tenants[tenant]
-	generation := api.suppressionCache.generation
 	api.suppressionCache.fillSeq++
 	fillSeq := api.suppressionCache.fillSeq
 	api.suppressionCache.Unlock()
 	found = found && now.Sub(cached.loaded) < 5*time.Second
+	if retry {
+		// Another waiter may already have filled the current generation.
+		if found && cached.generation == generation {
+			return cached.windows, nil
+		}
+		found = false
+	}
 	// An empty result skips the probe for five seconds. A window created on a
 	// peer may be missed during that interval, failing toward paging.
 	if found && len(cached.revisions) == 0 {
@@ -201,7 +222,7 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 	}
 	api.suppressionCache.Lock()
 	defer api.suppressionCache.Unlock()
-	if api.suppressionCache.generation != generation {
+	if api.suppressionCache.generation.Load() != generation {
 		// Invalidated while this fill read the database: its answer may predate the write.
 		return compiled, nil
 	}
@@ -219,7 +240,7 @@ func (api *Api) suppressionWindows(ctx context.Context) ([]compiledWindow, error
 		}
 	}
 	api.suppressionCache.tenants[tenant] = suppressionCacheEntry{
-		loaded: now, fillSeq: fillSeq, revisions: revisions, windows: compiled,
+		loaded: now, fillSeq: fillSeq, generation: generation, revisions: revisions, windows: compiled,
 	}
 	return compiled, nil
 }
