@@ -109,6 +109,16 @@ func (api *MockApi) DistinctAnchorDeviceTokensAfter(ctx context.Context, after s
 	return args.Get(0).([]emmodel.AnchorRef), args.Error(1)
 }
 
+func (api *MockApi) AnchorKeysForSweep(ctx context.Context, refs []emmodel.AnchorRef, after *emmodel.EventAnchor) ([]emmodel.EventAnchor, error) {
+	args := api.Mock.Called(refs, after)
+	return args.Get(0).([]emmodel.EventAnchor), args.Error(1)
+}
+
+func (api *MockApi) DeleteObservedAnchors(ctx context.Context, rows []emmodel.EventAnchor) (int64, error) {
+	args := api.Mock.Called(rows)
+	return int64(args.Int(0)), args.Error(1)
+}
+
 func (api *MockApi) RecordDeviceTokenHeld(ctx context.Context, token string, since time.Time) error {
 	args := api.Mock.Called(token, since)
 	return args.Error(0)

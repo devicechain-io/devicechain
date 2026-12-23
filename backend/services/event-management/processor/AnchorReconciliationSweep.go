@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,9 +166,8 @@ func (s *AnchorReconciliationSweep) repairTenantHolders(ctx, tctx context.Contex
 // OUTBOUND query at 500 and left the read that filled it unbounded, so the cap sat on
 // the one part that was never going to be the problem.
 //
-// Now a page is the unit of everything: read at most one page, ask about exactly those
-// refs, delete the orphans among them, forget them, advance the cursor. Peak memory is a
-// function of the page size and nothing else.
+// Resolve each ref page first. Only absent refs need row reads, and each key page
+// is rechecked before deleting its pinned identities.
 //
 // 🔴 ON FAILING SAFE, WHICH NOW MEANS SOMETHING SLIGHTLY DIFFERENT. An unreachable
 // device-management still aborts the tenant rather than treating every ref as absent —
@@ -186,9 +186,7 @@ func (s *AnchorReconciliationSweep) sweepTenant(ctx context.Context, tenant stri
 	// 🔑 A REF IN BOTH SOURCES IS EXAMINED TWICE, ON PURPOSE. A device is an anchor
 	// source, and for a tracked device→device relationship it is a target as well, so
 	// the two pages overlap. Collapsing that overlap is exactly what the old in-memory
-	// map bought, and it is not worth buying back: it costs one extra entry in one
-	// existence query and one DELETE that matches nothing, against holding the whole
-	// tenant in memory in order to know.
+	// map bought, and it is not worth buying back: it keeps each walk independently bounded.
 	var lastType, lastToken, lastDevice string
 	var targets, devices cursorWatch
 	walks := []struct {
@@ -243,9 +241,8 @@ func (s *AnchorReconciliationSweep) sweepTenant(ctx context.Context, tenant stri
 			if err != nil {
 				// Two of the three outcomes END the tenant, and only one is accumulated.
 				// An unresolved page means the next one cannot be trusted either; a
-				// cancelled context means the pass is over. A failed DELETE is the only
-				// one worth carrying on from — the next ref's deletion is independent of
-				// it — and it still surfaces, so the pass cannot report itself complete.
+				// cancelled context means the pass is over. Anchor read and delete errors
+				// still surface, but do not stop the next independent ref page.
 				if errors.Is(err, errUnresolved) || ctx.Err() != nil {
 					return err
 				}
@@ -316,48 +313,75 @@ func strictlyAfter(prev, key []string) bool {
 	return false
 }
 
-// reconcilePage resolves one page of refs and deletes the anchors of those that no
-// longer exist. It returns how many anchors it removed, and an error wrapping
-// errUnresolved if the existence query itself failed.
-//
-// A ref that could not be DELETED is an orphan still present, so it is returned as an
-// error and counts as work the pass did not do — without that, a sweep that reached
-// every tenant and deleted nothing would report itself complete.
+// reconcilePage resolves one ref page and deletes bounded pages of confirmed orphan keys.
 func (s *AnchorReconciliationSweep) reconcilePage(ctx, tctx context.Context,
 	tenant string, refs []emmodel.AnchorRef) (int64, error) {
-	select {
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	absent, err := s.absentAnchorRefs(ctx, tenant, refs)
+	if err != nil {
+		return 0, err
 	}
 
-	existing := make(map[string]bool, len(refs))
-	if err := s.resolveChunk(ctx, tenant, refs, existing); err != nil {
-		// Fail safe: never delete when we cannot confirm existence.
-		log.Warn().Err(err).Str("tenant", tenant).
-			Msg("Anchor sweep: device-management unreachable; skipping tenant")
-		return 0, fmt.Errorf("%w: %v", errUnresolved, err)
-	}
-
+	var after *emmodel.EventAnchor
 	var removed int64
 	var deleteErr error
-	for _, r := range refs {
-		if existing[refKey(r.Type, r.Token)] {
-			continue
-		}
-		// Unbounded (zero time): the sweep deletes only refs that resolve to NO entity
-		// at all, so every matching anchor is a true orphan regardless of when its event
-		// occurred (ADR-044 decision-4 amendment).
-		n, err := s.Api.DeleteAnchorsForEntity(tctx, r.Type, r.Token, time.Time{})
+	for len(absent) > 0 {
+		rows, err := s.Api.AnchorKeysForSweep(tctx, absent, after)
 		if err != nil {
-			log.Error().Err(err).Str("tenant", tenant).Str("type", r.Type).Str("token", r.Token).
-				Msg("Anchor sweep: delete failed")
-			deleteErr = err
-			continue
+			return removed, fmt.Errorf("pinning anchors: %w", err)
 		}
-		removed += n
+		if len(rows) == 0 {
+			break
+		}
+		last := rows[len(rows)-1]
+		after = &last
+		full := len(rows) == emmodel.AnchorKeyPageSize
+
+		absent, err = s.absentAnchorRefs(ctx, tenant, absent)
+		if err != nil {
+			return removed, err
+		}
+		confirmed := make(map[emmodel.AnchorRef]bool, len(absent))
+		for _, ref := range absent {
+			confirmed[ref] = true
+		}
+		orphans := slices.DeleteFunc(rows, func(row emmodel.EventAnchor) bool {
+			target := emmodel.AnchorRef{Type: row.AnchorType, Token: row.AnchorToken}
+			source := emmodel.AnchorRef{Type: string(entity.TypeDevice), Token: row.DeviceToken}
+			return !confirmed[target] && !confirmed[source]
+		})
+		if len(orphans) > 0 {
+			n, err := s.Api.DeleteObservedAnchors(tctx, orphans)
+			if err != nil {
+				log.Error().Err(err).Str("tenant", tenant).Msg("Anchor sweep: delete failed")
+				deleteErr = err
+			} else {
+				removed += n
+			}
+		}
+		if !full {
+			break
+		}
 	}
 	return removed, deleteErr
+}
+
+func (s *AnchorReconciliationSweep) absentAnchorRefs(ctx context.Context, tenant string, refs []emmodel.AnchorRef) ([]emmodel.AnchorRef, error) {
+	existing := make(map[string]bool, len(refs))
+	if err := s.resolveChunk(ctx, tenant, refs, existing); err != nil {
+		log.Warn().Err(err).Str("tenant", tenant).
+			Msg("Anchor sweep: device-management unreachable; skipping tenant")
+		return nil, fmt.Errorf("%w: %v", errUnresolved, err)
+	}
+	absent := make([]emmodel.AnchorRef, 0, len(refs))
+	for _, ref := range refs {
+		if !existing[refKey(ref.Type, ref.Token)] {
+			absent = append(absent, ref)
+		}
+	}
+	return absent, nil
 }
 
 func refKey(t string, token string) string { return t + "|" + token }

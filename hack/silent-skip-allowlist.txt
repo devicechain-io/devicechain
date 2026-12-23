@@ -139,6 +139,7 @@ github.com/devicechain-io/dc-device-management/processor TestCalloutThrottlesPas
 github.com/devicechain-io/dc-microservice/rdb TestPageSliceTotalsAndEndpointsSaturate # On 32-bit hosts a 3,000,000,000-element slice does not fit the platform int.
 github.com/devicechain-io/dc-event-management/model TestIntegrationDeviceReadsKeepOneGeneration # Requires the TimescaleDB fixture supplied by hack/integration-tests.sh.
 github.com/devicechain-io/dc-event-management/processor TestANewRelationshipRedeliveryIsStoredOnceOnPostgres # Opt-in DC_IT_PGPORT/DC_IT_PGHOST Postgres suite; hack/integration-tests.sh exports both and runs it.
+github.com/devicechain-io/dc-event-management/processor TestPostgresSweepAnchorPinning # Requires the PostgreSQL endpoint supplied by hack/integration-tests.sh.
 github.com/devicechain-io/dc-event-management/processor TestUsageSweepKeepsAll24HoursAfterDowntime # Requires the TimescaleDB fixture supplied by hack/integration-tests.sh.
 github.com/devicechain-io/dc-event-management/processor TestUsageSweepIgnoresFastApplicationClock # Requires the TimescaleDB fixture supplied by hack/integration-tests.sh.
 github.com/devicechain-io/dc-event-management/processor TestUsageSweepIgnoresFastDatabaseClock # Requires the TimescaleDB fixture supplied by hack/integration-tests.sh.

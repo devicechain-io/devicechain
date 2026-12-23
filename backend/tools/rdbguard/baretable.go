@@ -16,6 +16,13 @@ var bareTableAllowList = []siteEntry{
 			"tenant_id, effect_id and attempt to the candidate command. Discovery returns only " +
 			"tenant and command IDs. Command details are loaded under each owning tenant's context.",
 	},
+	{
+		Path: "backend/services/event-management/model/anchor_sweep.go", Func: "Api.AnchorKeysForSweep", Count: 1,
+		Why: "The key page matches rows in a subquery aliased matched and orders the few matches outside it, " +
+			"which avoids a walk of the whole tenant index. The inner statement is built from the EventAnchor model and " +
+			"carries tenant_id = ? itself; the outer statement is the same model, so the tenant-scope callback also " +
+			"scopes it. Neither names a table other than the model's own and the fixed alias.",
+	},
 }
 
 // BareTableAllowKeys lists the function sites that a strict scan must exercise.

@@ -78,13 +78,15 @@ func TestSweep_DeletesOrphansOnly(t *testing.T) {
 		{Type: "device", Token: "device-1"}, // exists
 	}, nil)
 	api.Mock.On("DistinctAnchorDeviceTokensAfter", "device-1").Return([]emmodel.AnchorRef{}, nil)
-	api.Mock.On("DeleteAnchorsForEntity", "customer", "cust-999", mock.Anything).Return(3, nil)
+	old := []emmodel.EventAnchor{{AnchorType: "customer", AnchorToken: "cust-999"}}
+	api.Mock.On("AnchorKeysForSweep", []emmodel.AnchorRef{{Type: "customer", Token: "cust-999"}}, (*emmodel.EventAnchor)(nil)).Return(old, nil)
+	api.Mock.On("DeleteObservedAnchors", old).Return(1, nil).Once()
 
 	sweep := sweepHarness(t, api, map[string]bool{"device|device-1": true}, false)
 	sweep.runOnce(context.Background())
 
-	api.Mock.AssertCalled(t, "DeleteAnchorsForEntity", "customer", "cust-999", mock.Anything)
-	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", "device", "device-1", mock.Anything)
+	api.Mock.AssertExpectations(t)
+	api.Mock.AssertNumberOfCalls(t, "DeleteObservedAnchors", 1)
 }
 
 // FAIL SAFE: if device-management can't be reached, the sweep must delete NOTHING —
@@ -100,7 +102,7 @@ func TestSweep_FailsSafeOnResolveError(t *testing.T) {
 	sweep := sweepHarness(t, api, nil, true /* outage */)
 	sweep.runOnce(context.Background())
 
-	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", mock.Anything, mock.Anything, mock.Anything)
+	api.Mock.AssertNotCalled(t, "DeleteObservedAnchors", mock.Anything)
 }
 
 // mintOnly builds a mint stub + a config pointing svcclient at it.
@@ -183,7 +185,7 @@ func TestSweep_WalksATenantInPagesAndAsksAboutOnePageAtATime(t *testing.T) {
 		t.Fatalf("expected one existence query per page of 3, got request sizes %v", perRequest)
 	}
 	api.Mock.AssertExpectations(t)
-	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", mock.Anything, mock.Anything, mock.Anything) // all exist
+	api.Mock.AssertNotCalled(t, "DeleteObservedAnchors", mock.Anything) // all exist
 }
 
 // TestSweep_ReconciledPagesSurviveALaterPageFailing pins the one behaviour the paged
@@ -197,8 +199,8 @@ func TestSweep_WalksATenantInPagesAndAsksAboutOnePageAtATime(t *testing.T) {
 func TestSweep_ReconciledPagesSurviveALaterPageFailing(t *testing.T) {
 	var requests int32
 	dm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The first page resolves; everything after it is an outage.
-		if atomic.AddInt32(&requests, 1) > 1 {
+		// Both checks of the first page resolve; everything after it is an outage.
+		if atomic.AddInt32(&requests, 1) > 2 {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
 		}
@@ -215,17 +217,19 @@ func TestSweep_ReconciledPagesSurviveALaterPageFailing(t *testing.T) {
 	api.Mock.On("DistinctAnchorTargetsAfter", "customer", "cust-001").Return([]emmodel.AnchorRef{
 		{Type: "customer", Token: "cust-002"},
 	}, nil)
-	api.Mock.On("DeleteAnchorsForEntity", "customer", "cust-001", mock.Anything).Return(1, nil)
+	first := []emmodel.EventAnchor{{AnchorType: "customer", AnchorToken: "cust-001"}}
+	api.Mock.On("AnchorKeysForSweep", []emmodel.AnchorRef{{Type: "customer", Token: "cust-001"}}, (*emmodel.EventAnchor)(nil)).Return(first, nil)
+	api.Mock.On("DeleteObservedAnchors", first).Return(1, nil).Once()
 
 	client := svcclient.New(mintOnly(t), "shh", "event-management", []string{string(auth.DeviceRead)})
 	sweep := &AnchorReconciliationSweep{Api: api, client: client, dmURL: dm.URL}
 	sweep.runOnce(context.Background())
 
 	// The first page's orphan was deleted and stays deleted...
-	api.Mock.AssertCalled(t, "DeleteAnchorsForEntity", "customer", "cust-001", mock.Anything)
+	api.Mock.AssertExpectations(t)
 	// ...and the page that could not be resolved deleted nothing, which is the half that
 	// would be a data-loss bug if it ever stopped holding.
-	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", "customer", "cust-002", mock.Anything)
+	api.Mock.AssertNumberOfCalls(t, "DeleteObservedAnchors", 1)
 }
 
 // TestSweep_RefusesAPageThatDidNotAdvanceTheCursorInsteadOfSpinning covers the failure
@@ -279,7 +283,7 @@ func TestSweep_EmptyTenantNoop(t *testing.T) {
 	sweep := sweepHarness(t, api, nil, false)
 	sweep.runOnce(context.Background())
 
-	api.Mock.AssertNotCalled(t, "DeleteAnchorsForEntity", mock.Anything, mock.Anything, mock.Anything)
+	api.Mock.AssertNotCalled(t, "DeleteObservedAnchors", mock.Anything)
 }
 
 // The holder repair asks device-management about the deleted device tokens not yet known to be
