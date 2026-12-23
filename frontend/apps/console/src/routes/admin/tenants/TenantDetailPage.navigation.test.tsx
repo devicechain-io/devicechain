@@ -7,12 +7,12 @@
 // the FIRST tenant's name, tier and governance overrides, and Save wrote them all to the
 // second tenant.
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AdminTenant } from '@/lib/api/admin';
 
-const { updateTenant } = vi.hoisted(() => ({ updateTenant: vi.fn() }));
+const { updateTenant, deleteTenant } = vi.hoisted(() => ({ updateTenant: vi.fn(), deleteTenant: vi.fn() }));
 
 const TIER = { token: 'gold', name: 'Gold', color: '#d4af37' };
 function tenant(token: string, name: string): AdminTenant {
@@ -22,7 +22,7 @@ function tenant(token: string, name: string): AdminTenant {
     token,
     name,
     enabled: true,
-    purgeState: 'NONE',
+    purgeState: 'active',
     purgeEpoch: null,
     ssoEnforced: false,
     mfaRequired: false,
@@ -56,6 +56,7 @@ vi.mock('@/lib/api/admin', async (importOriginal) => {
     ...actual,
     listTenants: () => Promise.resolve([tenant('acme', 'Acme Corp'), tenant('globex', 'Globex Inc')]),
     listTenantTiers: () => Promise.resolve([TIER]),
+    deleteTenant,
     updateTenant: (...args: unknown[]) => {
       updateTenant(...args);
       return Promise.resolve(tenant('globex', 'Globex Plus'));
@@ -113,5 +114,25 @@ describe('TenantDetailPage across a direct tenant-to-tenant navigation', () => {
     fireEvent.click(save);
     await waitFor(() => expect(updateTenant).toHaveBeenCalledTimes(1));
     expect(updateTenant).toHaveBeenCalledWith('globex', { expectedRevision: 'rev-globex', name: 'Globex Plus' });
+  });
+
+  it('confirms deletion with the tenant name and ID before sending that ID', async () => {
+    deleteTenant.mockResolvedValue(true);
+    render(
+      <MemoryRouter initialEntries={['/admin/tenants/acme']}>
+        <ConfirmProvider>
+          <Routes>
+            <Route path="/admin/tenants/:token" element={<TenantDetailPage />} />
+            <Route path="/admin/tenants" element={null} />
+          </Routes>
+        </ConfirmProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Delete “Acme Corp” (tenant ID acme)?');
+    expect(deleteTenant).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(deleteTenant).toHaveBeenCalledWith('acme'));
   });
 });

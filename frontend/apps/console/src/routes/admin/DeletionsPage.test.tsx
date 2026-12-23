@@ -10,6 +10,7 @@ import { cleanup, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n/config';
+import { formatTime } from '@/lib/utils';
 import { never, pageOf, renderListPage } from '@/test/list-page';
 
 const h = vi.hoisted(() => ({ list: vi.fn() }));
@@ -68,11 +69,12 @@ describe('DeletionsPage', () => {
     expect(screen.queryByRole('table')).toBeNull();
   });
 
-  it('lists a record with its token, completion and erased row count', async () => {
+  it('lists a completed deletion with its copyable ID and epoch', async () => {
     h.list.mockResolvedValue(pageOf([record()]));
     renderListPage(<DeletionsPage />);
-    const cell = await screen.findByText('acme');
-    const row = cell.closest('tr') as HTMLElement;
+    const chip = await screen.findByRole('button', { name: i18n.t('common:copyAria', { value: 'acme' }) });
+    const row = chip.closest('tr') as HTMLElement;
+    expect(row.textContent).toContain(formatTime(record().epoch));
     expect(row.textContent).toContain(t('tenants:deletionsStatusComplete'));
     expect(row.textContent).toContain('7');
   });
