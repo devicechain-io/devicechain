@@ -1265,9 +1265,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+Hay avisos de entregas agotadas pendientes de confirmación
 
-**Qué significa y qué hacer.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**Qué significa y qué hacer.** El flujo ‹stream› lleva 15 minutos con avisos pendientes. Quedan ‹value›. Comprueba el estado de los servicios y los registros del grabador. La reparación puede haber fallado aunque ya exista el mensaje en la cola de mensajes fallidos. Elimina un aviso solo tras confirmar que el consumidor se ha retirado y que no queda nada por registrar ni reparar.
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 

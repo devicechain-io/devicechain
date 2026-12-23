@@ -1265,9 +1265,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+投递次数耗尽的通知仍待确认
 
-**含义与处理方式.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**含义与处理方式.** 流 ‹stream› 已连续 15 分钟有待确认的通知，当前剩余 ‹value› 条。请检查各服务的运行状况和记录器日志。即使已写入死信，修复操作也可能失败。只有确认消费者已停用且没有待记录或待修复的工作后，才能删除该通知。
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 
