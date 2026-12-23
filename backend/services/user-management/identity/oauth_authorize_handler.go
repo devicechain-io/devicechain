@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -564,7 +565,9 @@ func renderAuthorizeConsentFor(w http.ResponseWriter, r *http.Request, svc Autho
 	}
 	offered := make([]MembershipInfo, 0, len(ident.Memberships))
 	for _, m := range ident.Memberships {
-		if m.canChooseTenant() {
+		// A superuser keeps the choice of a tenant they hold a membership in even when it is
+		// disabled or being deleted (break-glass, by ID; its name is not shown).
+		if m.canChooseTenant() || (ident.Superuser && !m.SsoRequired && core.ValidateToken(m.Tenant) == nil) {
 			offered = append(offered, m)
 		}
 	}
@@ -626,7 +629,7 @@ button.secondary{background:#334155}
 .scopes li{font-size:.85rem}
 .muted{color:#94a3b8;font-size:.8rem}
 .row{display:flex;gap:.5rem}
-.tenant-choices{border:0;padding:0;margin:0;min-width:0}
+.tenant-choices{border:0;padding:0;margin:0;min-width:0;max-height:16rem;overflow-y:auto}
 .tenant-choice{display:flex;align-items:flex-start;gap:.5rem;color:inherit;font-size:1rem;overflow-wrap:anywhere}
 .tenant-id{display:block}
 </style>`

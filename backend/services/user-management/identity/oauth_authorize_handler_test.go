@@ -6,6 +6,8 @@ package identity
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"github.com/devicechain-io/dc-microservice/core"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -336,6 +338,73 @@ func TestAuthorizeSuperuserTenantChoices(t *testing.T) {
 	require.Contains(t, page.Body.String(), "No tenants are available for this sign-in.")
 	require.NotContains(t, page.Body.String(), "Other tenant")
 	require.NotContains(t, page.Body.String(), `name="tenant_override"`)
+}
+
+func TestAuthorizeSuperuserTenantListIsBounded(t *testing.T) {
+	e := newSessionEnv(t)
+	ctx := t.Context()
+	const email, password = "operator@example.com", "operator-pw"
+	e.createMember(t, email, password)
+	require.NoError(t, e.store.EnsureRole(ctx, iam.ScopeSystem, iam.SuperuserRoleToken, "Superuser", []string{"*"}))
+	_, err := e.admin.SetSystemRoles(ctx, email, []string{iam.SuperuserRoleToken})
+	require.NoError(t, err)
+	form := authorizeForm("login", url.Values{"email": {email}, "password": {password}})
+	svc := realAuthorize{e.m}
+	// The sessionEnv already holds one tenant, acme.
+	for i := 1; i < authorizeTenantListMax; i++ {
+		e.seedTenant(t, fmt.Sprintf("bulk-%03d", i))
+	}
+	page := postAuthorize(svc, form)
+	consentOK(t, page)
+	require.Equal(t, authorizeTenantListMax, strings.Count(page.Body.String(), `name="tenant" value="`))
+
+	e.seedTenant(t, "one-too-many")
+	page = postAuthorize(svc, form)
+	consentOK(t, page)
+	require.NotContains(t, page.Body.String(), `name="tenant" value="`, "above the cap there is no list")
+	require.Contains(t, page.Body.String(), `<input id="tenant-id" type="text" name="tenant" required>`)
+	require.Contains(t, page.Body.String(), "overflow-y:auto")
+}
+
+func TestAuthorizeLiveTenantChoicesReadOnlyTokenAndName(t *testing.T) {
+	e := newSessionEnv(t)
+	ctx := t.Context()
+	e.seedTenant(t, "gone")
+	gone := e.nameTenant(t, "gone", "Gone")
+	require.NoError(t, e.store.SetTenantEnabled(ctx, gone, false))
+	e.nameTenant(t, "acme", "Acme")
+	rows, err := e.store.LiveTenantChoices(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "acme", rows[0].Token)
+	require.Equal(t, "Acme", rows[0].Name.String)
+	require.Zero(t, rows[0].TierID, "no tier, config or logo is read")
+	require.Empty(t, rows[0].BrandingLogo)
+}
+
+func TestAuthorizeInvitedSuperuserKeepsAMembershipInADisabledTenantByID(t *testing.T) {
+	e := newSessionEnv(t)
+	ctx := t.Context()
+	const email, password = "operator@example.com", "operator-pw"
+	e.createMember(t, email, password)
+	require.NoError(t, e.store.EnsureRole(ctx, iam.ScopeSystem, iam.SuperuserRoleToken, "Superuser", []string{"*"}))
+	_, err := e.admin.SetSystemRoles(ctx, email, []string{iam.SuperuserRoleToken})
+	require.NoError(t, err)
+	e.seedTenant(t, "paused")
+	_, err = e.admin.AddMembership(ctx, email, "paused", nil)
+	require.NoError(t, err)
+	paused := e.nameTenant(t, "paused", "Paused Works")
+	require.NoError(t, e.store.SetTenantEnabled(ctx, paused, false))
+	id, err := e.store.IdentityByEmail(ctx, email)
+	require.NoError(t, err)
+	require.NoError(t, e.store.UpdateIdentityFields(ctx, id, map[string]any{"password_from_invitation": true}))
+	require.NoError(t, e.db().WithContext(core.WithSystemContext(ctx)).Model(&iam.Membership{}).
+		Where("identity_id = ? AND tenant_id = ?", id.ID, "paused").Update("admits_invited_password", true).Error)
+
+	page := postAuthorize(realAuthorize{e.m}, authorizeForm("login", url.Values{"email": {email}, "password": {password}}))
+	consentOK(t, page)
+	require.Contains(t, page.Body.String(), `name="tenant" value="paused"`)
+	require.NotContains(t, page.Body.String(), "Paused Works", "the name of a tenant not available stays undisclosed")
 }
 
 func TestAuthorize_LoginFailureRerendersLogin(t *testing.T) {

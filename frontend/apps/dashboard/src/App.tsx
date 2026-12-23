@@ -77,7 +77,7 @@ import { listOpenableDashboards, loadDashboard, loadPublishedDashboard, withWidg
 import type { DashboardListItem } from './queries';
 import { MAP_RUNTIME } from './map-runtime';
 import { type DashDensity, type DashPalette, type DashTheme, parseDashParams } from './params';
-import { LOGIN, type Membership, REFRESH, SELECT_TENANT, TENANT_BASEMAP, VERIFY_MFA } from './queries';
+import { LOGIN, type Membership, readMembershipNames, REFRESH, SELECT_TENANT, TENANT_BASEMAP, VERIFY_MFA } from './queries';
 import { endServerSession, finishSignOut } from './signOut';
 import {
   SSO_COMPLETE_PATH,
@@ -557,7 +557,7 @@ function SignIn({
         <Card>
           <div style={{ fontSize: 18, fontWeight: 600 }}>{t('signIn:chooseTenant')}</div>
           {error && <ErrorText>{error}</ErrorText>}
-          <TenantChoices memberships={memberships} busy={busy} onSelect={(tenant) => selectTenant(identityToken, tenant)} />
+          <TenantChoices identityToken={identityToken} memberships={memberships} busy={busy} onSelect={(tenant) => selectTenant(identityToken, tenant)} />
           <LocaleSwitcher />
         </Card>
       </Centered>
@@ -734,7 +734,7 @@ function SsoComplete() {
         {busy && !error && <div>{t('signIn:ssoCompleting')}</div>}
         {error && <ErrorText>{error}</ErrorText>}
         {identityToken && !error && (
-          <TenantChoices memberships={memberships} busy={busy} onSelect={(tenant) => void selectTenant(identityToken, tenant)} />
+          <TenantChoices identityToken={identityToken} memberships={memberships} busy={busy} onSelect={(tenant) => void selectTenant(identityToken, tenant)} />
         )}
         {error && <HeaderButton onClick={leaveSsoReturn}>{t('signIn:ssoBack')}</HeaderButton>}
         <LocaleSwitcher />
@@ -744,19 +744,36 @@ function SsoComplete() {
 }
 
 function TenantChoices({
+  identityToken,
   memberships,
   busy,
   onSelect,
 }: {
+  identityToken: string;
   memberships: Membership[];
   busy: boolean;
   onSelect: (tenant: string) => void;
 }) {
   const { t } = useTranslation();
+  // The list is usable at once with IDs; the one best-effort read adds names when it answers,
+  // and only overlays labels, so it never replaces the list or touches a choice in progress.
+  // A sole membership is entered at once and asks for nothing.
+  const [names, setNames] = useState<Record<string, string>>({});
+  const wanted = memberships.length > 1;
+  useEffect(() => {
+    if (!wanted) return;
+    let current = true;
+    void readMembershipNames(identityToken).then((found) => {
+      if (current) setNames(found);
+    });
+    return () => {
+      current = false;
+    };
+  }, [wanted, identityToken]);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       {memberships.map((m) => {
-        const name = m.tenantName?.trim();
+        const name = names[m.tenant]?.trim();
         const label = name || m.tenant;
         return (
           <HeaderButton key={m.tenant} disabled={busy || m.ssoRequired} onClick={() => onSelect(m.tenant)}>

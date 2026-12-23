@@ -36,6 +36,7 @@ const sdl = (service: string) =>
 const servedBy: Record<string, string> = {
   LOGIN: 'user-management',
   VERIFY_MFA: 'user-management',
+  IDENTITY_MEMBERSHIP_NAMES: 'user-management',
   SELECT_TENANT: 'user-management',
   REFRESH: 'user-management',
   BEGIN_SSO: 'user-management',

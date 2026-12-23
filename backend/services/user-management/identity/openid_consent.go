@@ -20,7 +20,7 @@ const consentCookie = "__Host-dc-provider-consent"
 // No SSO resume, tenant selection or identity bearer on the provider endpoint.
 // Only the initial request is a navigation. All subsequent forms post to UM.
 func (m *providerIssuer) acceptStep(r *http.Request, values url.Values) bool {
-	if values.Has(authorizeResumeParam) || values.Has("error") || values.Has("tenant") || values.Has("identity_token") {
+	if values.Has(authorizeResumeParam) || values.Has("error") || values.Has("tenant") || values.Has("tenant_override") || values.Has("identity_token") {
 		return false
 	}
 	for key, v := range values {

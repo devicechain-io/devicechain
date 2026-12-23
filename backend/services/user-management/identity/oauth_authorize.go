@@ -206,9 +206,16 @@ func (m *Manager) RecordAuthorizeResource(client *iam.OAuthClient, rc ResourceCh
 	m.resourcePolicy().recordAs(GrantAuthorizationCode, client.ClientId, "", false, rc)
 }
 
+// authorizeTenantListMax is the most tenants the consent page lists for an unrestricted
+// superuser; above it the page offers only the Tenant ID field.
+const authorizeTenantListMax = 100
+
 // AuthorizeSuperuserTenants lists live tenants for an unrestricted break-glass sign-in.
 // A password set by invitation keeps the membership roster already projected at sign-in.
 func (m *Manager) AuthorizeSuperuserTenants(ctx context.Context, identityToken string) (choices []MembershipInfo, unrestricted bool, err error) {
+	if m.providerOnly {
+		return nil, false, errInstanceOnly
+	}
 	subject, err := m.IdentitySubject(identityToken)
 	if err != nil {
 		return nil, false, err
@@ -236,11 +243,15 @@ func (m *Manager) AuthorizeSuperuserTenants(ctx context.Context, identityToken s
 		} else if id.PasswordFromInvitation {
 			return nil
 		}
-		tenants, err := m.iam.ListTenants(ctx)
+		tenants, err := m.iam.LiveTenantChoices(ctx, authorizeTenantListMax+1)
 		if err != nil {
 			return err
 		}
 		unrestricted = true
+		if len(tenants) > authorizeTenantListMax {
+			// Too many to choose from on a page: the Tenant ID field stays, the list does not.
+			return nil
+		}
 		for i := range tenants {
 			tenant := &tenants[i]
 			info := MembershipInfo{Tenant: tenant.Token}

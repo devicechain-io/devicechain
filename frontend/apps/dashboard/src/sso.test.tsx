@@ -20,22 +20,26 @@ vi.mock('@devicechain/client', async (orig) => ({
 
 import App from './App';
 import i18n from './i18n/config';
-import { BEGIN_SSO, COMPLETE_SSO, LOGIN, SELECT_TENANT, VERIFY_MFA, type Membership } from './queries';
+import { BEGIN_SSO, COMPLETE_SSO, IDENTITY_MEMBERSHIP_NAMES, LOGIN, SELECT_TENANT, VERIFY_MFA, type Membership } from './queries';
 import { SSO_COMPLETE_PATH, resetSsoStateForTests } from './sso';
 
 const t = (key: string) => i18n.t(key);
 const PENDING = 'dc-dash-sso-verifier';
 const HANDOFF = 'dc-dash-sso-session';
-const tenants = [
+const tenants = ['acme-east', 'acme-west', 'unnamed'].map((tenant) => ({ tenant, roles: [], ssoRequired: false }));
+const NAMES = { identityMemberships: [
   { tenant: 'acme-east', tenantName: 'Acme' },
   { tenant: 'acme-west', tenantName: 'Acme' },
   { tenant: 'unnamed', tenantName: null },
-].map((m) => ({ ...m, roles: [], ssoRequired: false }));
+] };
 
-it('requests tenant names for password, MFA, and SSO sign-ins', () => {
+// Sign-in keeps working against a user-management pod of the previous release, which refuses
+// any document selecting a field it does not serve: no sign-in document asks for names.
+it('does not select tenantName in the sign-in documents', () => {
   for (const doc of [LOGIN, VERIFY_MFA, COMPLETE_SSO]) {
-    expect(String(doc)).toMatch(/memberships\s*\{[^}]*\btenantName\b/);
+    expect(String(doc)).not.toContain('tenantName');
   }
+  expect(String(IDENTITY_MEMBERSHIP_NAMES)).toContain('tenantName');
 });
 
 function landOn(path: string) {
@@ -46,7 +50,8 @@ function landOn(path: string) {
 function serve(handlers: Partial<Record<'begin' | 'complete' | 'select', (vars: any) => unknown>>) {
   h.gql.mockImplementation(async (_area: string, doc: unknown, vars: unknown) => {
     const pick =
-      doc === BEGIN_SSO ? handlers.begin : doc === COMPLETE_SSO ? handlers.complete : doc === SELECT_TENANT ? handlers.select : undefined;
+      doc === BEGIN_SSO ? handlers.begin : doc === COMPLETE_SSO ? handlers.complete : doc === SELECT_TENANT ? handlers.select
+        : doc === IDENTITY_MEMBERSHIP_NAMES ? () => NAMES : undefined;
     if (!pick) throw new Error('unexpected document');
     return pick(vars);
   });
@@ -124,8 +129,9 @@ describe('beginning a single sign-on', () => {
   // A password sign-in: login lists the tenants (an SSO-requiring one marked) and the
   // server refuses selectTenant into a marked one with extensions.code SSO_REQUIRED.
   const SSO_REQUIRED = new GraphQLRequestError('x', 200, [{ message: 'x', extensions: { code: 'SSO_REQUIRED' } }]);
-  const passwordSignIn = (memberships: Omit<Membership, 'roles'>[], select: () => unknown) => {
+  const passwordSignIn = (memberships: Omit<Membership, 'roles'>[], select: () => unknown, names: () => unknown = () => NAMES) => {
     h.gql.mockImplementation(async (_area: string, doc: unknown) => {
+      if (doc === IDENTITY_MEMBERSHIP_NAMES) return names();
       if (doc === LOGIN) return { login: { identityToken: 'id', memberships: memberships.map((m) => ({ ...m, roles: [] })) } };
       if (doc === SELECT_TENANT) return select();
       throw new Error('unexpected document');
@@ -136,8 +142,9 @@ describe('beginning a single sign-on', () => {
   };
   const selectCalls = () => h.gql.mock.calls.filter((c) => c[1] === SELECT_TENANT).length;
 
-  it('shows duplicate names with distinct IDs and submits the chosen password tenant ID', async () => {
+  it('lists IDs, adds names when the one read answers, and submits the chosen password tenant ID', async () => {
     passwordSignIn(tenants, () => ({ selectTenant: { accessToken: 'a.b.c', refreshToken: 'r' } }));
+    expect(await screen.findByRole('button', { name: 'unnamed' })).toBeTruthy();
     await screen.findByRole('button', { name: 'Acme acme-east' });
     const west = screen.getByRole('button', { name: 'Acme acme-west' });
     expect(west.lastElementChild?.lastElementChild?.textContent).toBe('acme-west');
@@ -146,6 +153,22 @@ describe('beginning a single sign-on', () => {
     expect(h.gql).toHaveBeenCalledWith('user-management', SELECT_TENANT,
       { identityToken: 'id', tenant: 'acme-west' }, { anonymous: true });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Acme acme-west' })).toBeNull());
+  });
+
+  it('leaves a usable list of IDs when the names read is refused', async () => {
+    passwordSignIn(tenants, () => ({ selectTenant: { accessToken: 'a.b.c', refreshToken: 'r' } }), () => {
+      throw new Error('Cannot query field "tenantName"');
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'acme-west' }));
+    expect(h.gql).toHaveBeenCalledWith('user-management', SELECT_TENANT,
+      { identityToken: 'id', tenant: 'acme-west' }, { anonymous: true });
+    expect(screen.queryByRole('button', { name: 'Acme acme-west' })).toBeNull();
+  });
+
+  it('does not ask for names for a sole membership', async () => {
+    passwordSignIn([{ tenant: 'acme', ssoRequired: false }], () => ({ selectTenant: { accessToken: 'a.b.c', refreshToken: 'r' } }));
+    await waitFor(() => expect(selectCalls()).toBe(1));
+    expect(h.gql.mock.calls.some((c) => c[1] === IDENTITY_MEMBERSHIP_NAMES)).toBe(false);
   });
 
   it('explains a selectTenant refusal from a single-sign-on tenant', async () => {
