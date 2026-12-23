@@ -40,14 +40,27 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 		return nil
 	}
 	op := s.Operation
-	if op.Kind != "install" && op.Kind != "uninstall" || op.Request != o.Request || (op.Kind == "uninstall") != (o.Operation == "uninstall") {
-		return fmt.Errorf("namespace %s: %w", o.Namespace, s.conflict())
-	}
-	if p.validate(o.Namespace) != nil || op.Target != p.digest() || s.Cluster != p.ClusterUID || s.Namespace != p.Namespace {
-		return fmt.Errorf("plan does not match open provider %s request %s in namespace %s", op.Kind, op.Request, o.Namespace)
-	}
-	if s.NamespaceUID == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" {
-		return errReceipt
+	// Uninstall can close an interrupted install whose routes were both
+	// acknowledged, even when the installer lost node access, under a request
+	// of its own. It cannot take over the open install request, and no plan of
+	// the install is available to it. A route without an acknowledged UID is
+	// never guessed at.
+	w := op.Withdrawal
+	rescue := o.Operation == "uninstall" && op.Kind != "uninstall" && w != nil && w.UID[0] != "" && w.UID[1] != ""
+	if rescue {
+		if s.Namespace != o.Namespace || s.NamespaceUID == "" || s.Cluster == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" || op.Target == "" {
+			return errReceipt
+		}
+	} else {
+		if op.Kind != "install" && op.Kind != "uninstall" || op.Request != o.Request || (op.Kind == "uninstall") != (o.Operation == "uninstall") {
+			return fmt.Errorf("namespace %s: %w", o.Namespace, s.conflict())
+		}
+		if p.validate(o.Namespace) != nil || op.Target != p.digest() || s.Cluster != p.ClusterUID || s.Namespace != p.Namespace {
+			return fmt.Errorf("plan does not match open provider %s request %s in namespace %s", op.Kind, op.Request, o.Namespace)
+		}
+		if s.NamespaceUID == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" {
+			return errReceipt
+		}
 	}
 	if o.Operation != "uninstall" {
 		if err := c.requireNodeAccess(ctx); err != nil {
@@ -61,7 +74,10 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f.claim.cancelWorkOnLoss(cancel)
-	err := l.closePublication(work, c.dyn, op.Withdrawal)
+	err := l.closePublication(work, c.dyn, w)
+	if rescue {
+		err = errors.Join(err, s.conflict())
+	}
 	if releaseErr := f.claim.ReleaseHeld(context.WithoutCancel(ctx)); releaseErr != nil {
 		return errors.Join(err, errors.New("provider cluster lease lost or release unverified"))
 	}
