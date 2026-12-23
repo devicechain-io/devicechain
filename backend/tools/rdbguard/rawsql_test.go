@@ -6,6 +6,7 @@ package rdbguard
 import (
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -638,5 +639,31 @@ func bare(db DB) error {
 	}
 	if want := map[string]int{"migration_new.go": 3, "migration_short.go": 3}; !maps.Equal(refused, want) {
 		t.Fatalf("refused %v, want %v: %v", refused, want, res.Findings)
+	}
+}
+
+// Every area file must be wired into the registry.
+func TestRawAllowListFiles(t *testing.T) {
+	files, err := filepath.Glob("rawsql_allow_area_*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(rawAllowAreas))
+	for _, fragment := range rawAllowAreas {
+		dir, err := os.Stat(filepath.Join("..", "..", "..", fragment.prefix))
+		if err != nil || !dir.IsDir() {
+			t.Errorf("unknown raw allow-list area %q", fragment.prefix)
+		}
+		area := path.Base(fragment.prefix)
+		want["rawsql_allow_area_"+strings.ReplaceAll(area, "-", "_")+".go"] = true
+	}
+	for _, file := range files {
+		if !want[file] {
+			t.Errorf("unknown or duplicate registry file %s", file)
+		}
+		delete(want, file)
+	}
+	for file := range want {
+		t.Errorf("missing registry file %s", file)
 	}
 }
