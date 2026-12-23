@@ -3482,7 +3482,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 		// wins the race to give up a connection a stalled write had already closed is
 		// still that write's doing.
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
-			rec := log.Warn().Str("area", area).Err(err).Str("server", redactedNatsURL(nmgr.lastConnectedServer()))
+			rec := log.Warn().Str("area", area).Err(SanitizeNATSError(err)).Str("server", redactedNatsURL(nmgr.lastConnectedServer()))
 			switch {
 			case nmgr.writeStalled.Swap(false):
 				nmgr.metrics.countDeadConnection(deadByWrite)
@@ -3517,7 +3517,6 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 			nmgr.writeStalled.Store(false) // see writeStalled
 			nmgr.connectedServer.Store(nc.ConnectedUrl())
 			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
-				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Connected to NATS")
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
@@ -3526,7 +3525,6 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 			nmgr.aff().noteReconnect()
 			nmgr.runReconnectHooks()
 			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
-				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Reconnected to NATS. Durable consumers resume from their last ack; " +
 					"anything the client had buffered while disconnected has been flushed")
 		}),
@@ -3556,7 +3554,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 				log.Info().Str("area", area).Msg("NATS connection closed during shutdown")
 				return
 			}
-			cause := redactNatsParseError(nc.LastError())
+			cause := SanitizeNATSError(nc.LastError())
 			if cause == nil {
 				cause = errors.New("the client reported no error")
 			}
@@ -3663,7 +3661,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	watch := nmgr.publisherWatch("main", requested)
 	nc, err := nats.Connect(brokerURLs, append(opts, watch.option)...)
 	if err != nil {
-		return redactNatsParseError(err)
+		return SanitizeNATSError(err)
 	}
 	// 🔴 nats.Connect HAS NOT NECESSARILY CONNECTED YET.
 	//
@@ -3720,7 +3718,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 			last = *p
 		}
 		if last != nil {
-			err = fmt.Errorf("%w (last connection error: %w)", err, redactNatsParseError(last))
+			err = fmt.Errorf("%w (last connection error: %w)", err, SanitizeNATSError(last))
 		}
 		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, natsBrokerAddresses(brokerURLs), err)
 	}
@@ -3728,7 +3726,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	js, err := nc.JetStream()
 	if err != nil {
 		closeConn(nc, requested)
-		return err
+		return SanitizeNATSError(err)
 	}
 	nmgr.nc = nc
 	nmgr.closeRequested = requested
@@ -3792,6 +3790,8 @@ func (nmgr *NatsManager) connectWaitOrDefault() time.Duration {
 // elapses, or ctx is cancelled. It polls rather than using a handler because the
 // connection may ALREADY be connected by the time we get here — the common case —
 // and a handler-based wait would miss the event that already happened.
+// Startup close handlers report permanent failure immediately. Waiting until
+// the original deadline keeps a close from advancing the kubelet's backoff.
 //
 // The poll sleeps in a select rather than a time.Sleep, which is the whole of what
 // makes ctx observable here: a bare sleep would still have to run out its 100ms and,
