@@ -168,8 +168,13 @@ def inspect(jobs):
         if job.get("continue-on-error", False) is not False:
             raise ValueError(f"unreviewed continue-on-error: {name}")
     # A tolerated step could hide a failed integration test or workspace audit.
-    for name in ("integration", "integration-pg17"):
-        for step in jobs[name].get("steps", []):
+    for name, output in (("integration", "integration"), ("integration-pg17", "integration_device_pg17")):
+        job = jobs[name]
+        plan = f"needs.discover.outputs.{output}"
+        if (job.get("needs") != "discover" or job.get("if") != f"{plan} != '[]'"
+                or job.get("strategy", {}).get("matrix") != {"leg": "${{ fromJson(" + plan + ") }}"}):
+            raise ValueError(f"{name} must schedule every planned leg")
+        for step in job.get("steps", []):
             if step.get("continue-on-error", False) is not False:
                 raise ValueError(f"{name} steps must block ci-complete")
     for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
@@ -216,9 +221,9 @@ def inspect(jobs):
                                                   "Verify split Go coverage", "Verify full race coverage"]:
         raise ValueError("expected ci-complete job, integration, split Go and full-race verdicts")
     step, integration, split, race = verdicts
-    integration_if = "needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'"
-    if (integration.get("if") != integration_if or integration.get("continue-on-error", False) is not False
-            or integration.get("env") != {"INTEGRATION_PLAN": "${{ needs.discover.outputs.integration }}",
+    if ("if" in integration or integration.get("continue-on-error", False) is not False
+            or integration.get("env") != {"INTEGRATION_ALL": "${{ needs.discover.outputs.integration_all }}",
+                                          "INTEGRATION_PLAN": "${{ needs.discover.outputs.integration }}",
                                           "INTEGRATION_PG17_PLAN": "${{ needs.discover.outputs.integration_device_pg17 }}"}
             or integration["run"] != 'python3 -I hack/ci-test-inventory.py verify-integration "$RUNNER_TEMP/integration-evidence"'):
         raise ValueError("ci-complete must verify every planned integration leg's receipt")
@@ -299,6 +304,9 @@ def exercise(script, *, report=False):
         ("PG17 result missing", "integration-pg17", None, {"draft": "false"}, False),
         ("integration planned skip", "integration", "skipped", {"draft": "false", "integration": "[]"}, True),
         ("integration unexpected skip", "integration", "skipped", {"draft": "false", "integration": "[{}]"}, False),
+        ("PG17 planned skip", "integration-pg17", "skipped", {"draft": "false", "integration_device_pg17": "[]"}, True),
+        ("planned PG17 job skipped", "integration-pg17", "skipped", {"draft": "false", "integration_device_pg17": "[{}]"}, False),
+        ("planned PG17 job cancelled", "integration-pg17", "cancelled", {"draft": "false", "integration_device_pg17": "[{}]"}, False),
         ("reported PG17 failure", "integration-pg17", "failure", {"draft": "false"}, False),
         ("missing migration receipts", "migrations-complete", "failure", {"draft": "false", "migrations": "true"}, False),
         ("migration receipts cancelled", "migrations-complete", "cancelled", {"draft": "false", "migrations": "true"}, False),
@@ -404,6 +412,13 @@ def self_test():
         ("tolerated upstream failure", lambda j, g: j["go"].update({"continue-on-error": True})),
         ("conditional tolerance", lambda j, g: j["go"].update({"continue-on-error": "${{ matrix.experimental }}"})),
         ("unguarded PostgreSQL 17 integration shards", lambda j, g: g["needs"].remove("integration-pg17")),
+        ("merge build drops PostgreSQL 17 integration", lambda j, g: j["integration-pg17"].update(
+            {"if": j["integration-pg17"]["if"] + " && github.event_name != 'merge_group'"})),
+        ("skipped PG17 integration counted as passed", lambda j, g: g["steps"][1].update(
+            run=g["steps"][1]["run"].replace('[ "$result" = success ] && continue',
+                'if [[ "$result" == success || ( "$job" == integration-pg17 && "$result" == skipped ) ]]; then continue; fi'))),
+        ("conditional integration verification", lambda j, g: next(
+            s for s in g["steps"] if s.get("name") == "Verify integration coverage").update({"if": "false"})),
         ("tolerated PostgreSQL 17 integration job", lambda j, g: j["integration-pg17"].update({"continue-on-error": True})),
         ("no-op integration verification", lambda j, g: next(
             s for s in g["steps"] if s.get("name") == "Verify integration coverage").update(run="true")),

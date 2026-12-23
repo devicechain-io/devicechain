@@ -108,15 +108,17 @@ class IntegrationReceipts(unittest.TestCase):
     def receipt(self, leg, job="integration", tests=3):
         return json.dumps(dict(job=job, name=leg["name"], modules=leg["modules"], shard=leg["shard"], tests=tests))
 
-    def check(self, files, plan, pg17=()):
+    def check(self, files, plan, pg17=(), *, full=None, event="pull_request", base="release-1.20",
+              ref="refs/heads/main"):
         """files: {relative path: receipt text}. Raises ValueError when the evidence is refused."""
-        pg17 = list(pg17)
+        if full is None:
+            full = [leg for leg in plan if leg["modules"] == guard["DM_DIR"]] or [self.leg("dm", guard["DM_DIR"], "rest")]
         with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, GITHUB_RUN_ID=self.RUN):
             for rel, text in files.items():
                 path = Path(work, rel)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
-            guard["verify_integration"](Path(work), plan, pg17)
+            guard["verify_integration"](Path(work), full, plan, list(pg17), event=event, ref=ref, base=base)
 
     def name(self, index=0, attempt=1, run=None, job="integration"):
         return f"integration-receipt-{run or self.RUN}-{job}-{index}-{attempt}/integration-receipt.json"
@@ -171,6 +173,8 @@ class IntegrationReceipts(unittest.TestCase):
         leg = self.leg()
         with self.assertRaisesRegex(ValueError, "missing"):
             self.check({"integration-receipt.json": self.receipt(leg, job="integration-pg17")}, [leg])
+        with self.assertRaisesRegex(ValueError, "job does not match"):
+            self.check({self.name(job="integration-pg17"): self.receipt(leg)}, [leg])
 
     def test_empty_receipt(self):
         leg = self.leg()
@@ -192,12 +196,33 @@ class IntegrationReceipts(unittest.TestCase):
             self.check({"integration-receipt.json": self.receipt(leg), self.name(): self.receipt(leg)}, [leg])
 
     def test_pg17_leg_needs_its_own_receipt(self):
-        dm = self.leg("dm", "backend/services/device-management")
+        dm = self.leg("dm", guard["DM_DIR"], "rest")
         files = {self.name(0): self.receipt(dm), self.name(0, job="integration-pg17"): self.receipt(dm, "integration-pg17")}
         self.check(files, [dm], [dm])
         del files[self.name(0, job="integration-pg17")]
         with self.assertRaisesRegex(ValueError, "missing"):
             self.check(files, [dm], [dm])
+
+    def test_event_scope(self):
+        dm = self.leg("dm", guard["DM_DIR"], "rest")
+        full = [dm, self.leg()]
+        selected = [leg | {"cache_group": "group"} for leg in full]
+        pg16_receipts = {self.name(i): self.receipt(leg) for i, leg in enumerate(full)}
+        all_receipts = pg16_receipts | {self.name(job="integration-pg17"): self.receipt(dm, "integration-pg17")}
+        self.check(pg16_receipts, selected, full=full, base="main")
+        self.check({}, [], full=full, event="push", base="")
+        self.check({}, [], full=full, base="main")  # PR diff reached no integration suites.
+        for event in ("merge_group", "schedule", "workflow_dispatch", "pull_request"):
+            with self.subTest(event=event):
+                self.check(all_receipts, selected, [selected[0]], full=full, event=event)
+                with self.assertRaisesRegex(ValueError, "PostgreSQL 17 integration plan"):
+                    self.check(pg16_receipts, selected, full=full, event=event)
+        for plan in ([], selected[:1], selected[1:]):
+            with self.assertRaisesRegex(ValueError, "full PostgreSQL 16 integration plan"):
+                self.check({}, plan, full=full, event="merge_group", base="")
+        for event, base in (("pull_request", ""), ("unknown", "main")):
+            with self.assertRaisesRegex(ValueError, "no PostgreSQL policy"):
+                self.check({}, [], full=full, event=event, base=base)
 
 
 def workflow(name):
