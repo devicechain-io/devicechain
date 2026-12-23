@@ -255,7 +255,7 @@ func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
 	api.Replacement = v
 
 	// A replacement commits after preparation captured generation zero.
-	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	b := unitswap.Binding{Tenant: tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 4, Next: 9, Operation: uuid.NewString()}
 	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(*gorm.DB, unitswap.Binding) error { return nil }}
 	v.beforeReturn = func() {
 		_, err := owner.Close(ctx, b)
