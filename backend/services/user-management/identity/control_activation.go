@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,8 +17,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
+	dispatchidentity "github.com/devicechain-io/dc-microservice/handoff/identity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"gorm.io/gorm"
 )
@@ -102,6 +106,111 @@ func (s *ActivationSigner) Sign(ctx context.Context, purpose controljournal.Acti
 		return nil, err
 	}
 	return evidence, nil
+}
+
+// DispatchScope names one tenant incarnation and direction of a handoff.
+type DispatchScope struct {
+	Tenant      string
+	Incarnation uint
+	Operation   handoff.Operation
+	Audience    string
+}
+
+type DispatchCredentialRequest struct {
+	DispatchScope
+	Producer         handoff.Producer
+	ProcessStartedAt time.Time
+}
+
+// DispatchGrant is the issuing server's authorization for one scope and one
+// currently registered process. Resolve Boot and ProcessStartedAt from live
+// registration and the scope from owner policy. Only Endorsement may come from
+// the caller. Verification pins it to the independently resolved boot.
+type DispatchGrant struct {
+	DispatchScope
+	Boot             controljournal.OwnerBoot
+	ProcessStartedAt time.Time
+	Endorsement      []byte
+	ValidUntil       time.Time
+}
+
+var errDispatchIssuance = errors.New("could not issue dispatch credential")
+
+// IssueDispatchCredential runs after live owner review. It only uses an
+// existing activation key, and only returns public certificate material. The
+// local certifier uses the instance signing key and the trusted cluster key.
+func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer string, clusterKey *rsa.PublicKey, projection string, req DispatchCredentialRequest, grant DispatchGrant) (handoff.Certification, error) {
+	if m.providerOnly {
+		return handoff.Certification{}, errInstanceOnly
+	}
+	tenantToken, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) || tenantToken != grant.Tenant ||
+		req.Tenant != grant.Tenant || req.Incarnation != grant.Incarnation ||
+		req.Operation != grant.Operation || req.Audience != grant.Audience ||
+		grant.ProcessStartedAt.IsZero() || !req.ProcessStartedAt.Equal(grant.ProcessStartedAt) {
+		return handoff.Certification{}, dispatchidentity.ErrWorkload
+	}
+	m.mu.RLock()
+	certifier := dispatchidentity.Certifier{Issuer: m.issuerName, Key: m.activeKey, ClusterIssuer: clusterIssuer, ClusterKey: clusterKey}
+	m.mu.RUnlock()
+	signer := NewActivationSigner(m.db, m.secrets)
+	db := m.db.DB(ctx)
+	var credential handoff.Certification
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := actiongate.SetExecutionTimeouts(tx, activationKeyLockWait, activationKeyStatement); err != nil {
+			return err
+		}
+		tenant, err := rdb.LockPinned[iam.Tenant](tx, grant.Incarnation, "SHARE")
+		if err != nil {
+			return err
+		}
+		if tenant.Token != grant.Tenant {
+			return dispatchidentity.ErrWorkload
+		}
+		var lifecycle dispatchidentity.Lifecycle
+		switch {
+		case tenant.PurgeState == iam.PurgePurging:
+			lifecycle = dispatchidentity.TenantPurging
+		case tenant.Enabled && tenant.PurgeState == iam.PurgeActive:
+			lifecycle = dispatchidentity.TenantActive
+		default:
+			return dispatchidentity.ErrWorkload
+		}
+		owner, err := controljournal.VerifyOwnerEndorsement(grant.Boot, grant.Endorsement, signer.CollectorKeys(tx).Live, time.Now())
+		if err != nil {
+			return dispatchidentity.ErrWorkload
+		}
+		boot := owner.Boot
+		producer := handoff.Producer{Workload: boot.Area, Release: boot.Release, PodUID: boot.PodUID,
+			BootID: boot.KeyID, KeyID: dispatchidentity.BootKeyID(owner.PublicKey)}
+		if req.Producer != producer {
+			return dispatchidentity.ErrWorkload
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		if grant.ProcessStartedAt.After(now) {
+			return dispatchidentity.ErrWorkload
+		}
+		expires := owner.ValidUntil
+		if grant.ValidUntil.Before(expires) {
+			expires = grant.ValidUntil
+		}
+		credential, err = certifier.Certify(projection, dispatchidentity.Grant{
+			Namespace: boot.Namespace, ServiceAccount: boot.ServiceAccount, AccountUID: boot.AccountUID, PodName: boot.PodName,
+			Producer: producer, PublicKey: owner.PublicKey, Tenant: tenant.Token, Incarnation: tenant.ID,
+			Lifecycle: lifecycle, Operation: grant.Operation, Audience: grant.Audience, ValidUntil: expires,
+		}, now)
+		return err
+	})
+	if errors.Is(err, dispatchidentity.ErrWorkload) || errors.Is(err, gorm.ErrRecordNotFound) {
+		return handoff.Certification{}, dispatchidentity.ErrWorkload
+	}
+	if err != nil {
+		return handoff.Certification{}, errDispatchIssuance
+	}
+	return credential, nil
 }
 
 // WithContinuitySigner closes the key snapshot before issue takes any
