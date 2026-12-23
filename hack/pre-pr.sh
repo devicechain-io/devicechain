@@ -111,7 +111,8 @@ unity-metas|sim-traffic, demo-platform, demo-hud, towerpulse-model, harborpulse-
 docs-alert-coverage|docs: every shipped alert is named in every locale|git|^deploy/helm/|^docs/|^hack/check-docs-alert-coverage\.sh$
 transport-matrix|docs: transport capability matrix cells match the conformance results|git|^docs/|^hack/check-transport-matrix\.sh$
 dependabot-modules|self-tests: Dependabot covers every workspace module|git|^\.github/dependabot\.yml$|^go\.work$|/go\.mod$|^hack/check-dependabot-modules\.sh$
-go-mod-tidy|go: every module's go.mod and go.sum tidy on their own (all modules, so a dependent of a changed module is judged)|go|/go\.(mod|sum)$|^go\.work$|^hack/check-go-mod-tidy\.sh$
+go-mod-tidy|go: every module's go.mod and go.sum tidy on their own (all modules, so a dependent of a changed module is judged)|go|/go\.(mod|sum)$|^go\.work$|^hack/check-go-mod-tidy\.sh$|^<go-imports-changed>$
+license-headers|license: SPDX header on every source file (addlicense, one ignore list shared with CI)|addlicense|^(backend|sdks|demos|examples)/|^hack/(check-license-headers\.sh|license-header\.txt)$
 evidence-pack-workflow|self-tests: evidence-pack workflow properties|git|^\.github/workflows/evidence-pack\.yml$|^hack/check-evidence-pack-workflow\.sh$
 oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go yaml|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
 profile-workloads|helm: the workloads each profile renders|helm|^deploy/helm/|^hack/(check-profile-workloads\.sh|testdata/profile-workloads\.txt)$
@@ -199,7 +200,22 @@ collect_changed() { # <base ref>; prints the file list, or fails when git cannot
     git diff --name-only "$mb" HEAD
     git diff --name-only HEAD
     git ls-files --others --exclude-standard
+    go_imports_changed "$mb" && echo '<go-imports-changed>'
   } | sort -u
+}
+
+# Did the branch add, drop or alter a Go import, or add a Go file? A new import in a shared module
+# (backend/core) leaves the go.mod of a DEPENDENT module stale without touching it, and no path
+# regex sees that. Cheaper than running tidy on every .go edit: only an import-shaped line (a
+# bare quoted path, with or without an alias) in the diff, or a new .go file, selects it.
+go_imports_changed() { # <merge base>
+  local lines added untracked
+  lines="$(git diff -U0 "$1" -- '*.go')" || return 1
+  grep -Eq '^[-+][[:space:]]*(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"[^"]+"[[:space:]]*$' <<<"$lines" && return 0
+  added="$(git diff --name-only --diff-filter=A "$1" -- '*.go')" || return 1
+  [ -n "$added" ] && return 0
+  untracked="$(git ls-files --others --exclude-standard -- '*.go')" || return 1
+  [ -n "$untracked" ]
 }
 
 # ---------------------------------------------------------------------------------------
@@ -215,6 +231,18 @@ find_actionlint() {
     ACTIONLINT="$(go env GOPATH)/bin/actionlint.exe"
   fi
   [ -n "$ACTIONLINT" ]
+}
+
+# addlicense on PATH, or in GOPATH/bin (put on PATH for the check, which only runs the binary).
+find_addlicense() {
+  local bin
+  command -v addlicense >/dev/null 2>&1 && return 0
+  command -v go >/dev/null 2>&1 || return 1
+  bin="$(go env GOPATH 2>/dev/null)/bin"
+  for f in "$bin/addlicense" "$bin/addlicense.exe"; do
+    [ -x "$f" ] && { export PATH="$bin:$PATH"; return 0; }
+  done
+  return 1
 }
 
 find_python() { # <module to import>
@@ -266,6 +294,8 @@ unmet() { # <needs...>; stdout is the skip reason, a hard prerequisite failure g
           git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1 \
             || { echo "no release tag reachable (git fetch --tags, or set DC_BASELINE_TAG)"; return; }
         fi ;;
+      addlicense)
+        find_addlicense || { echo "addlicense is not installed (go install github.com/google/addlicense@$(hack/check-license-headers.sh --version))"; return; } ;;
       actionlint)
         if is_windows; then
           command -v docker >/dev/null 2>&1 || { echo "Docker with Linux containers is required for actionlint on Windows; CI runs this check"; return; }
@@ -537,6 +567,10 @@ run_transport_matrix() {
 run_go_mod_tidy() {
   selftest_if_changed '^hack/check-go-mod-tidy\.sh$' hack/check-go-mod-tidy.sh --self-test
   hack/check-go-mod-tidy.sh
+}
+run_license_headers() {
+  selftest_if_changed '^hack/check-license-headers\.sh$' hack/check-license-headers.sh --self-test
+  hack/check-license-headers.sh
 }
 run_dependabot_modules() {
   selftest_if_changed '^hack/check-dependabot-modules\.sh$' hack/check-dependabot-modules.sh --self-test
