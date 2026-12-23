@@ -561,14 +561,22 @@ func TestDesiredContentionBoundsSerialConsumers(t *testing.T) {
 		time.Sleep(5 * time.Second) // sleep-ok: reach the bypass on the synctest clock
 		synctest.Wait()
 		subject := DeviceScopedSubject(m.Microservice.InstanceId, orderedTenant, streams.DeviceDesired, "pump")
+		// The turn is written under desiredMu by the writers still running.
+		m.device.desiredMu.Lock()
 		turn := m.device.desired[subject]
 		require.NotNil(t, turn)
-		require.Equal(t, 1, turn.queue.Len(), "after five seconds the second consumer still waits behind the holder")
-		require.Equal(t, "sync-0", turn.queue.Front().Value.(*desiredGroup).offer, "bypass released the sync reader's turn")
+		queued, front := turn.queue.Len(), turn.queue.Front().Value.(*desiredGroup).offer
+		m.device.desiredMu.Unlock()
+		require.Equal(t, 1, queued, "after five seconds the second consumer still waits behind the holder")
+		require.Equal(t, "sync-0", front, "bypass released the sync reader's turn")
 		require.NoError(t, <-assignment)
 		first, last := <-handled, <-handled
 		require.Less(t, first, last, "the other tenant must pass before both offers finish")
 		require.LessOrEqual(t, last, components*(ack+5*time.Second))
-		require.Empty(t, m.device.desired)
+		synctest.Wait()
+		m.device.desiredMu.Lock()
+		idle := len(m.device.desired)
+		m.device.desiredMu.Unlock()
+		require.Zero(t, idle)
 	})
 }
