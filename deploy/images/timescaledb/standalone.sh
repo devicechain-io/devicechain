@@ -52,6 +52,7 @@ export PGDATA=/tmp/pgdata
   --auth-local=trust --auth-host=trust >/dev/null
 {
   echo "listen_addresses = '*'"
+  echo "max_prepared_transactions = 10"
   # TimescaleDB MUST be preloaded at postmaster start. It registers a custom WAL
   # resource manager, so a server that comes up without it cannot decode its own
   # WAL records -- which is the same mechanism that makes cnpg#10840 fatal for
@@ -59,6 +60,9 @@ export PGDATA=/tmp/pgdata
   echo "shared_preload_libraries = 'timescaledb'"
   # Do not phone home from a throwaway CI container.
   echo "timescaledb.telemetry_level = off"
+  # One scheduler worker per database, and the test stages create more than the default 16.
+  echo "timescaledb.max_background_workers = 64"
+  echo "max_worker_processes = 128"
 } >> "$PGDATA/postgresql.conf"
 echo "host all all all trust" >> "$PGDATA/pg_hba.conf"
 

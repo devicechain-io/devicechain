@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -44,6 +43,8 @@ type pauseSetting struct {
 type pauseRecord struct {
 	Phase     string
 	Workloads map[string]pauseSetting // spec field/name, distinguishing Deployment and CronJob
+	Servers   [2]string
+	Jobs      map[int32]bool
 }
 
 type v2Pause struct {
@@ -101,7 +102,7 @@ func (p v2Pause) workloads(ctx context.Context, ns string) ([]pauseWorkload, err
 // existing upgrade claim and passes the admitted entry's UID. A killed run need
 // only regain that claim and call again, including when an update reply was lost.
 func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName string, entryUID types.UID,
-	restore bool, relational, events *pgx.Conn,
+	restore bool, kubeContext string,
 ) error {
 	api := p.kube.CoreV1().ConfigMaps(entryNS)
 	entry, err := api.Get(ctx, entryName, metav1.GetOptions{})
@@ -137,8 +138,8 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 		})
 	}
 	switch record.Phase {
-	case "", "stopping", "stopped":
-		if restore && record.Phase == "" {
+	case "", "preparing", "stopping", "stopped":
+		if restore && record.Workloads == nil {
 			return nil
 		}
 	case "restoring":
@@ -158,9 +159,9 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 		if err := save("restoring"); err != nil {
 			return err
 		}
-		return p.restore(ctx, instance, ns, workloads, record, events, save)
+		return p.restore(ctx, instance, ns, workloads, record, kubeContext, save)
 	}
-	if record.Phase == "" {
+	if record.Workloads == nil {
 		record.Workloads = make(map[string]pauseSetting, len(workloads))
 		for _, w := range workloads {
 			record.Workloads[w.key()] = pauseSetting{w.obj.GetUID(), w.value}
@@ -169,7 +170,36 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 	if err := p.waitPausePods(ctx, ns, record.Workloads, false); err != nil {
 		return err
 	}
+	db, err := p.databases(ctx, instance, kubeContext)
+	if err != nil {
+		return err
+	}
+	servers, err := db.primaries(ctx, record.Servers)
+	if err != nil {
+		return err
+	}
+	if record.Servers == [2]string{} {
+		if err := db.sessions(ctx, instance, true); err != nil {
+			return err
+		}
+		if err := waitPauseJobs(ctx, db[1], 10*time.Second); err != nil {
+			return err
+		}
+		state, err := pauseJobs(ctx, db[1])
+		if err != nil {
+			return err
+		}
+		record.Servers, record.Jobs = servers, state.Jobs
+	}
 	if err := save("stopping"); err != nil {
+		return err
+	}
+	// A job launched since preflight can be cancelled by disable. Its schedule
+	// runs it again after restore. Park first, then wait for workers to exit.
+	if err := p.setPauseJobs(ctx, db[1], record, false); err != nil {
+		return err
+	}
+	if err := waitPauseJobs(ctx, db[1], pauseWait); err != nil {
 		return err
 	}
 	for _, w := range workloads {
@@ -186,14 +216,8 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 		if err := p.waitPausePods(ctx, ns, record.Workloads, true); err != nil {
 			return err
 		}
-		if relational == events {
-			return fmt.Errorf("v2 pause requires separate relational and event store census connections")
-		}
-		if err := provePauseSessions(ctx, relational, instance); err != nil {
-			return fmt.Errorf("relational proof: %w", err)
-		}
-		if err := provePauseSessions(ctx, events, instance, dbRoleUsername); err != nil {
-			return fmt.Errorf("event store proof: %w", err)
+		if err := db.prove(ctx, instance, record); err != nil {
+			return err
 		}
 	}
 	return save("stopped")
@@ -253,7 +277,7 @@ func (p v2Pause) setPauseWorkload(ctx context.Context, w pauseWorkload, value in
 }
 
 func (p v2Pause) restore(ctx context.Context, instance, ns string, workloads []pauseWorkload,
-	record pauseRecord, events *pgx.Conn, save func(string) error,
+	record pauseRecord, kubeContext string, save func(string) error,
 ) error {
 	slices.Reverse(workloads)
 	var failures []error
@@ -278,8 +302,19 @@ func (p v2Pause) restore(ctx context.Context, instance, ns string, workloads []p
 		})
 		failures = append(failures, err)
 	}
+	var db pauseDatabases
+	var dbErr error
+	if len(record.Jobs) > 0 {
+		db, dbErr = p.databases(ctx, instance, kubeContext)
+		if dbErr == nil {
+			failures = append(failures, p.setPauseJobs(ctx, db[1], record, true))
+		}
+	}
 	restoreField("suspend")
-	if err := errors.Join(append(failures, readback(ctx, false))...); err != nil {
+	if len(record.Jobs) > 0 && dbErr == nil {
+		dbErr = db.restoredJobs(ctx, record)
+	}
+	if err := errors.Join(append(failures, readback(ctx, false), dbErr)...); err != nil {
 		return err
 	}
 	return save("")
@@ -429,40 +464,4 @@ func pauseJobCondition(job batchv1.Job, types ...batchv1.JobConditionType) bool 
 	return slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
 		return c.Status == corev1.ConditionTrue && slices.Contains(types, c.Type)
 	})
-}
-
-func provePauseSessions(ctx context.Context, conn *pgx.Conn, instance string, extraRoles ...string) error {
-	if conn == nil || conn.PgConn().TxStatus() != 'I' {
-		return fmt.Errorf("v2 pause requires a PostgreSQL census outside a transaction")
-	}
-	var visible bool
-	if err := conn.QueryRow(ctx, `SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
-		AND EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, instance).Scan(&visible); err != nil {
-		return err
-	}
-	if !visible {
-		return fmt.Errorf("v2 pause PostgreSQL census requires pg_read_all_stats and database %q", instance)
-	}
-	roles := append(append(areaLoginNames(instance), instance), extraRoles...)
-	var role, app, addr string
-	var pid int32
-	err := conn.QueryRow(ctx, `
-		SELECT coalesce(usename, ''), coalesce(application_name, ''), coalesce(client_addr::text, 'local'), pid
-		FROM pg_stat_activity
-		WHERE pid <> pg_backend_pid() AND backend_type IN ('client backend', 'walsender')
-		  AND (datname = $1 OR usename = ANY($2))
-		UNION ALL SELECT owner, 'prepared transaction ' || gid, 'local', 0
-		FROM pg_prepared_xacts WHERE database = $1 OR owner = ANY($2)
-		ORDER BY pid LIMIT 1`, instance, roles).Scan(&role, &app, &addr, &pid)
-	if err == pgx.ErrNoRows {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	kind := "workload session"
-	if !slices.Contains(roles, role) {
-		kind = "unknown client"
-	}
-	return fmt.Errorf("v2 pause %s: role %q, application %q, address %s, pid %d", kind, role, app, addr, pid)
 }

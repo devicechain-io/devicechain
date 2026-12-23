@@ -299,10 +299,14 @@ case "$LAUNCH" in
       phase end "image pull"
     fi
     phase start "PostgreSQL readiness"
+    # Every database made from template1 has TimescaleDB and holds one scheduler worker. The
+    # stages leave more of them than the default limit of 16, and past it a new database's
+    # jobs never start, which the v2 pause test needs.
     docker run -d --name "$CONTAINER" \
       -e POSTGRES_PASSWORD="$PASSWORD" \
       -p "$PUBLISH" \
-      "$IMAGE" >/dev/null
+      "$IMAGE" -c max_prepared_transactions=10 \
+      -c timescaledb.max_background_workers=64 -c max_worker_processes=128 >/dev/null
 
     # Discover the host port Docker actually bound (the ephemeral one, or the pinned one).
     # `docker port <c> 5432/tcp` prints e.g. "127.0.0.1:49153"; take the port after the colon.
