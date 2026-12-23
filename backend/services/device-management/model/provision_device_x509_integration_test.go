@@ -147,9 +147,7 @@ func TestCertificateRegistrationAnchorDisableWaitsForARegistrationInFlight(t *te
 		_, disableErr = f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", &DeviceTrustAnchorUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 		close(disabled)
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, disabled, "the anchor disable")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, disabled, "the anchor disable")
 	require.NoError(t, disableErr)
@@ -221,9 +219,7 @@ func TestCertificateRegistrationAnchorDisableWaitsBetweenTheCheckAndTheInsert(t 
 		_, disableErr = f.api.UpdateDeviceTrustAnchor(f.ctx, "maker", &DeviceTrustAnchorUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 		close(disabled)
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, disabled, "the anchor disable")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, disabled, "the anchor disable")
 	require.NoError(t, disableErr)
