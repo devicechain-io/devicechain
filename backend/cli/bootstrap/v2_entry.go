@@ -115,6 +115,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	}
 	publishedV2 := isV2Release(rel.Chart.Metadata.AppVersion) && isV2Release(rel.Chart.Metadata.Version)
 	st.bridgeWriters = nil
+	st.majorPause = false
 	if st.ImageVersion != DefaultImageVersion {
 		return nil, fmt.Errorf("v2 entry requires the release images for this dcctl build (%s)", DefaultImageVersion)
 	}
@@ -191,6 +192,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	if !installing && slices.Contains(areas, "device-management") {
 		st.bridgeWriters = &bridgeWriterCheck{typed: typed}
 	}
+	st.majorPause = !installing // Only the v1.18 to v2.0 hop can reach here.
 	if resume || installing {
 		return nil, nil
 	}

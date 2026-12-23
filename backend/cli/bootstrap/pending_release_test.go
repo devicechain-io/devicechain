@@ -687,6 +687,7 @@ func testPendingDuringTheUpgradeLock(t *testing.T, planned bool,
 		t.Fatal(err)
 	}
 	runBridgeUpgradeToEntry(t, dyn, typed, st)
+	stubMajorPauseProbe(t, nil)
 	store, err := helmActionConfigFor("")
 	if err != nil {
 		t.Fatal(err)
