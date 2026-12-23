@@ -164,6 +164,15 @@ jobs:
               "${expected[@]}" \
               TestSettlementSustainsFiveHundredPerSecondOnPostgres/scalar \
               TestSettlementSustainsFiveHundredPerSecondOnPostgres/keyed
+      - name: Prior-unit backfill writer budget
+        working-directory: backend/tools/migrationdiff
+        run: |
+          set -o pipefail
+          expected=(TestUpgradePriorUnitWriterBudget)
+          python3 "$GITHUB_WORKSPACE/hack/ci-test-inventory.py" perf github.com/devicechain-io/dc-migrationdiff integration "${expected[@]}"
+          go test -tags 'integration perf' -count=1 -p 1 -timeout 30m -json \
+            -run '^TestUpgradePriorUnitWriterBudget$' . | tee "$RUNNER_TEMP/prior-unit.json" |
+            "$GITHUB_WORKSPACE/hack/check-perf-count.sh" "${expected[@]}"
       - name: Upload the raw test events
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

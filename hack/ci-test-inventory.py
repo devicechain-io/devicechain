@@ -20,6 +20,7 @@ def routes(files):
         "backend/core/payloaddecode": "perf",
         "backend/core/messaging": "perf",
         "backend/services/device-management/model": "integration && perf",
+        "backend/tools/migrationdiff": "integration && perf",
     }
     if not files:
         raise ValueError("empty perf inventory")

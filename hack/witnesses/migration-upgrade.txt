@@ -4,5 +4,6 @@
 TestUpgradeCredentialReaders
 TestUpgradeLostCommit
 TestUpgradePriorUnitBackfill
+TestUpgradePriorUnitBudget
 TestUpgradePriorUnitEveryCommit
 TestUpgradeUnderOldWriters
