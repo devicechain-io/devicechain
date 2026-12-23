@@ -47,10 +47,14 @@ eliminación con la fecha en que empezó, hasta que la eliminación termina.
 
 Elige **Nuevo inquilino**. El formulario pide:
 
-- **Token**: el identificador del inquilino en toda la plataforma. Se genera a partir del nombre con
-  la [máscara de token](../concepts/system-settings.md#token-masks) de la instancia, que aparece bajo
-  el campo, y el botón de al lado genera otro. No se puede cambiar después.
-- **Nombre**: un nombre para mostrar.
+- **ID del inquilino**: el identificador del inquilino en toda la plataforma. DeviceChain lo genera
+  (un UUID) y lo muestra de solo lectura con un botón de copiar; nunca lo escribes y no se puede
+  cambiar después. El formulario lo conserva hasta que se crea el inquilino, así que recargar la
+  página o reintentar tras una respuesta perdida envía la misma solicitud y nunca crea un segundo
+  inquilino. Si ese ID resulta estar en uso por otro inquilino, el formulario lo indica y no crea
+  nada; si perteneció a un inquilino eliminado, inicia un nuevo intento para obtener un ID nuevo.
+- **Nombre**: lo que ven las personas. Es obligatorio. Si ya existe un inquilino con el mismo
+  nombre, el formulario te avisa, pero aún puedes crearlo.
 - **Nivel**: el empaquetado al que se sujeta el inquilino (consulta [Niveles](#tiers)). Todo
   inquilino tiene uno.
 - **Configuración (JSON)**: un objeto JSON libre y opcional.
@@ -59,7 +63,7 @@ Elige **Nuevo inquilino**. El formulario pide:
 
 Después elige **Crear inquilino**.
 
-<GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo Token muestra la máscara {slug} con un botón para regenerarla y la pista del patrón. Debajo están Nombre, un selector de nivel vacío, Configuración (JSON), la tasa y la ráfaga de ingesta, la tasa y la ráfaga de salida, todas con el valor predeterminado, y la casilla de enrutamiento externo de IA sin marcar." />
+<GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo ID del inquilino muestra un UUID generado con un botón de copiar. Debajo están Nombre, un selector de nivel vacío, Configuración (JSON), la tasa y la ráfaga de ingesta, la tasa y la ráfaga de salida, todas con el valor predeterminado, y la casilla de enrutamiento externo de IA sin marcar." />
 
 ### La página de un inquilino
 

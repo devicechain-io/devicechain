@@ -44,10 +44,14 @@ deletion started, until the deletion finishes.
 
 Choose **New tenant**. The form asks for:
 
-- **Token**: the tenant's id across the platform. It is generated from the name using the
-  instance's [token mask](/concepts/system-settings#token-masks), shown under the field, and the
-  button beside it generates another. It cannot be changed later.
-- **Name**: a display name.
+- **Tenant ID**: the tenant's id across the platform. DeviceChain generates it (a UUID) and shows it
+  read-only with a copy button; you never type it, and it cannot be changed later. The form keeps
+  it until the tenant is created, so reloading the page or retrying after a lost answer sends the
+  same request and never makes a second tenant. If that id turns out to be in use by another
+  tenant, the form says so and creates nothing; if it belonged to a deleted tenant, start a new
+  attempt to get a new id.
+- **Name**: what people see. It is required. If a tenant with the same name exists the form
+  warns you, but you can still create it.
 - **Tier**: the packaging the tenant is held to (see [Tiers](#tiers)). Every tenant has one.
 - **Config (JSON)**: an optional freeform JSON object.
 - The tenant's own limits, described under [Settings](#a-tenants-settings) below. Leave them blank
@@ -55,7 +59,7 @@ Choose **New tenant**. The form asks for:
 
 Then choose **Create tenant**.
 
-<GuideShot id="admin-tenant-new" alt="The New tenant form. The Token field shows the mask {slug} with a regenerate button and the hint Pattern: {slug}. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
+<GuideShot id="admin-tenant-new" alt="The New tenant form. The Tenant ID field shows a generated UUID with a copy button. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
 
 ### A tenant's page
 
