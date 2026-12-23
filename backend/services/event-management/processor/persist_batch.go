@@ -383,8 +383,9 @@ func (ep *EventPersistenceWorker) dispose(p pendingEvent, err error) {
 	// is consulted on purpose. The budget is for a message that is the problem; here the
 	// store is, and acking-and-reporting an event on its fifth delivery because the disk was
 	// full for five minutes throws away data the platform already acknowledged.
-	// A failed retry also leaves an earlier fence conflict unresolved.
-	if p.fenceConflict || (!errors.Is(err, ErrDeterministic) && ep.outage(p.ctx, err)) {
+	if !errors.Is(err, ErrDeterministic) && ep.outage(p.ctx, err) {
+		// Whatever fence conflict it was held for, the store is what failed now.
+		p.fenceConflict = false
 		ep.hold(p, err)
 		return
 	}

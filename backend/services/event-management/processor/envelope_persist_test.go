@@ -147,21 +147,19 @@ func TestFencedLiveEnvelopeSettlesOnlyAfterItsMembersCommit(t *testing.T) {
 	r := newBatchRig(t, 16)
 	r.lookup = func(context.Context, string) error { return nil }
 	plantFence(t, r.db, fenceCostTenant)
-	halt := make(chan struct{})
-	r.ep.Halt = halt
 	done := r.runAsync([]messaging.Message{
 		envelopeOf(t, r.acks, 0, fenceCostTenant, 77, messaging.MaxDeliver, envelopeEvents(3)...),
 	})
-	t.Cleanup(func() { close(halt); r.finishWithin(t, done) })
+	t.Cleanup(func() { r.finishWithin(t, done) })
 	waitUntil(t, "the envelope members to be held", func() bool { return r.gauge(t, metricFenceHeld) == 3 })
 	require.Empty(t, r.acks.acked())
 	require.Empty(t, r.reported())
 	liftFence(t, r.db, fenceCostTenant)
-	r.finishWithin(t, done)
+	waitUntil(t, "the envelope to be acknowledged", func() bool { return len(r.acks.acked()) == 1 })
+	waitUntil(t, "the held gauge to clear", func() bool { return r.gauge(t, metricFenceHeld) == 0 })
 	require.EqualValues(t, 3, tenantEvents(t, r.db, fenceCostTenant))
 	require.Equal(t, map[int]int{0: 1}, r.acks.acked())
 	require.Empty(t, r.reported())
-	require.Zero(t, r.gauge(t, metricFenceHeld))
 }
 
 // An envelope no reader can open is poison: reported once, acknowledged, and costs the others

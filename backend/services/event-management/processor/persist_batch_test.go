@@ -67,6 +67,10 @@ func newBatchRig(t *testing.T, maxBatch int) *batchRig {
 	ms.UseMetricsRegistry(r.reg)
 	ep.Api = api
 	ep.MaxBatch = maxBatch
+	// The fence holder's goroutines stop with the test.
+	halt := make(chan struct{})
+	ep.Halt = halt
+	t.Cleanup(func() { close(halt) })
 	// Every test through the rig collects under a Collector, as the processor's writers do.
 	ep.collector = &messaging.Collector{}
 	ep.metrics = NewPersistMetrics(ms)
@@ -507,11 +511,13 @@ func TestFenceRefusalChecksLifecycleAfterRollback(t *testing.T) {
 			require.Zero(t, tenantEvents(t, r.db, "fenced"))
 			require.Empty(t, r.reported())
 			if tc.hold {
-				require.Len(t, r.ep.held, 2)
+				r.ep.fence.mu.Lock()
+				require.Len(t, r.ep.fence.held, 2)
+				r.ep.fence.mu.Unlock()
 				require.Equal(t, map[int]int{1: 1}, r.acks.acked())
 				require.Zero(t, r.metric(t, metricMessages, "result", core.ResultErased))
 			} else {
-				require.Empty(t, r.ep.held)
+				require.Nil(t, r.ep.fence)
 				require.Equal(t, map[int]int{0: 1, 1: 1, 2: 1}, r.acks.acked())
 				require.EqualValues(t, 2, r.metric(t, metricMessages, "result", core.ResultErased))
 			}
@@ -1069,4 +1075,82 @@ func TestANewRelationshipDoesNotRollBackItsBatchMates(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ONE TENANT'S FENCE CONFLICT MUST NOT STOP THE WRITERS. More conflict batches for tenant A than
+// there are writers: the writer used to hold each batch itself and block until it cleared, so
+// tenant B's events behind them were never collected. They are held by the processor's holder
+// instead, and B is stored meanwhile.
+func TestAFenceConflictNeverStopsAnotherTenantsWrites(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 4)
+	r.lookup = func(context.Context, string) error { return nil } // active tenant: held
+	plantFence(t, r.db, "tenant-a")
+	var msgs []messaging.Message
+	for i := 0; i < 12; i++ { // three batches of A, with one writer
+		msgs = append(msgs, consumed(t, r.acks, i, "tenant-a", 1, batchEvent(i, true, batchT0)))
+	}
+	for i := 12; i < 16; i++ {
+		msgs = append(msgs, consumed(t, r.acks, i, fenceCostTenant, 1, batchEvent(i, true, batchT0)))
+	}
+	done := r.runAsync(msgs)
+	r.finishWithin(t, done)
+	require.EqualValues(t, 4, tenantEvents(t, r.db, fenceCostTenant), "the healthy tenant was stored")
+	require.Equal(t, map[int]int{12: 1, 13: 1, 14: 1, 15: 1}, r.acks.acked())
+	require.EqualValues(t, 12, r.gauge(t, metricFenceHeld))
+	require.Zero(t, r.gauge(t, metricHeld))
+}
+
+// A conflict that ends in a deterministic failure is reported and acknowledged, and the alert
+// clears: the event was held for the fence but is poison once the fence lifts.
+func TestAHeldEventThatFailsDeterministicallyAfterTheFenceLiftsIsReported(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 4)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.api.failAnchorsFor = "dev-0" // refused as a class-22 error once the fence stops refusing first
+	r.run(r.messages(t, 1, fenceCostTenant, true))
+	waitUntil(t, "the event to be held", func() bool { return r.gauge(t, metricFenceHeld) == 1 })
+	require.Empty(t, r.acks.acked())
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "the poison event to be settled", func() bool { return len(r.reported()) == 1 })
+	waitUntil(t, "the alert to clear", func() bool { return r.gauge(t, metricFenceHeld) == 0 })
+	require.Equal(t, map[int]int{0: 1}, r.acks.acked())
+	require.Equal(t, uint(resolvedevent.FailureReason_Invalid), r.reported()[0].reason)
+}
+
+// Past the cap an event is reported to failed-events and acknowledged once that report is
+// durable; it is never held without bound and never acked without a record.
+func TestAnEventPastTheFenceCapIsReportedThenAcknowledged(t *testing.T) {
+	fastProbes(t)
+	old := maxFenceHeld
+	maxFenceHeld = 2
+	t.Cleanup(func() { maxFenceHeld = old })
+	r := newBatchRig(t, 8)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 5, fenceCostTenant, true))
+	require.EqualValues(t, 2, r.gauge(t, metricFenceHeld))
+	require.Len(t, r.reported(), 3, "the three past the cap are recorded")
+	require.Len(t, r.acks.acked(), 3, "and acknowledged after their report")
+}
+
+// When a retry of a fenced event fails only because the store is out, it is no longer a fence
+// conflict: the conflict gauge clears, the store hold takes it, and it is stored on recovery.
+func TestAHeldEventWhoseRetryFindsTheStoreOutIsNoLongerAFenceConflict(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 4)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 1, fenceCostTenant, true))
+	waitUntil(t, "the event to be held for the fence", func() bool { return r.gauge(t, metricFenceHeld) == 1 })
+	r.api.storeDown.Store(true)
+	r.api.storeErr = &pgconn.PgError{Code: "53100", Message: "No space left on device"}
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "the store hold to take it", func() bool { return r.gauge(t, metricHeld) == 1 })
+	require.Zero(t, r.gauge(t, metricFenceHeld))
+	r.api.storeDown.Store(false)
+	waitUntil(t, "the event to be stored", func() bool { return len(r.acks.acked()) == 1 })
+	waitUntil(t, "the store hold to clear", func() bool { return r.gauge(t, metricHeld) == 0 })
+	require.Empty(t, r.reported())
 }

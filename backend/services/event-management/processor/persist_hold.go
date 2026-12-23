@@ -108,8 +108,9 @@ func (ep *EventPersistenceWorker) settleFenced(p pendingEvent, err error, erased
 		p.done(core.ResultErased)
 		return
 	}
-	p.fenceConflict = true
-	ep.hold(p, err)
+	if !ep.fenceHolder().take(ep, p) {
+		ep.reportFenceOverflow(p, err)
+	}
 }
 
 // holder is this worker's storehold.Holder, built on first use because the worker is also
@@ -144,10 +145,11 @@ func (ep *EventPersistenceWorker) outage(ctx context.Context, err error) bool {
 	return ep.holder().OutageSince(ctx, err, ep.writeStart)
 }
 
-// hold keeps p unacked and takes it out of the batch flow; settleHeld writes it again.
-func (ep *EventPersistenceWorker) hold(p pendingEvent, err error) {
-	// The message's duration/in-flight record is settled now (as a retry), once: it is
-	// written again later but is not a new in-flight message.
+// prepareHeld settles p's in-flight record once, as a retry (it is written again later but is
+// not a new in-flight message), tracks when its acknowledgement starts, and tells the broker it
+// is in progress at once, because it may already have waited most of an AckWait in the channel
+// or the fetch buffer.
+func (ep *EventPersistenceWorker) prepareHeld(p *pendingEvent) {
 	p.done(core.ResultRetry)
 	p.done = func(string) {}
 	if p.acking == nil {
@@ -155,16 +157,18 @@ func (ep *EventPersistenceWorker) hold(p pendingEvent, err error) {
 		p.acking = acking
 		p.msg = p.msg.WithAckCallback(func() { acking.Store(true) })
 	}
+	ep.beat(p, p.progressAt.IsZero())
+}
+
+// hold keeps p unacked and takes it out of the batch flow; settleHeld writes it again. It is for
+// a store that cannot take writes at all.
+func (ep *EventPersistenceWorker) hold(p pendingEvent, err error) {
 	if len(ep.held) == 0 && ep.holdStart.IsZero() {
 		ep.holdStart = time.Now()
-		if !p.fenceConflict {
-			log.Warn().Err(err).Int("worker", ep.WorkerId).
-				Msg("Event store cannot take writes; holding events (unacked, not counting against their delivery budget) until it recovers")
-		}
+		log.Warn().Err(err).Int("worker", ep.WorkerId).
+			Msg("Event store cannot take writes; holding events (unacked, not counting against their delivery budget) until it recovers")
 	}
-	// Told at once, not at the next tick: it may already have waited most of an AckWait in
-	// the channel or the fetch buffer.
-	ep.beat(&p, p.progressAt.IsZero())
+	ep.prepareHeld(&p)
 	ep.held = append(ep.held, p)
 }
 
@@ -183,33 +187,22 @@ func (ep *EventPersistenceWorker) beatAll() {
 
 // syncHeldGauge moves the held gauge by the NET change since it was last set, so it never
 // reads 0 in the middle of a probe.
-func (ep *EventPersistenceWorker) syncHeldGauge(previousConflicts int) int {
-	conflicts := 0
-	for _, p := range ep.held {
-		if p.fenceConflict {
-			conflicts++
-		}
-	}
-	outages := len(ep.held) - conflicts
-	if d := outages - ep.counted; d != 0 {
+func (ep *EventPersistenceWorker) syncHeldGauge() {
+	if d := len(ep.held) - ep.counted; d != 0 {
 		ep.metrics.holding(d)
-		ep.counted = outages
+		ep.counted = len(ep.held)
 	}
-	if d := conflicts - previousConflicts; d != 0 && ep.metrics != nil && ep.metrics.fenceHeld != nil {
-		ep.metrics.fenceHeld.Add(float64(d))
-	}
-	return conflicts
 }
 
 // settleHeld blocks until every hold is resolved or Halt closes.
 // Only the worker's own goroutine calls it, so held needs no lock.
 func (ep *EventPersistenceWorker) settleHeld(ctx context.Context) {
-	conflicts := ep.syncHeldGauge(0)
+	ep.syncHeldGauge()
 	wait := holdTuning.ProbeMin
 	for len(ep.held) > 0 {
 		if !ep.waitHeld(storehold.Jitter(wait)) {
 			ep.releaseHeld()
-			ep.syncHeldGauge(conflicts)
+			ep.syncHeldGauge()
 			return
 		}
 		ep.beatAll()
@@ -223,7 +216,7 @@ func (ep *EventPersistenceWorker) settleHeld(ctx context.Context) {
 		before := len(batch)
 		ep.retryHeld(ctx, batch)
 		ep.beatAll()
-		conflicts = ep.syncHeldGauge(conflicts)
+		ep.syncHeldGauge()
 		switch {
 		case len(ep.held) == 0:
 			log.Info().Int("worker", ep.WorkerId).Int("events", before).Dur("heldFor", time.Since(ep.holdStart)).

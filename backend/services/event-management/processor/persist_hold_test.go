@@ -371,7 +371,7 @@ func TestFenceConflictKeepsBeatingDuringSlowRetryAndReleasesOnHalt(t *testing.T)
 	plantFence(t, r.db, fenceCostTenant)
 	halt, entered, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	stop := sync.OnceFunc(func() { close(halt); close(release) })
-	r.ep.Halt = halt
+	r.ep.Halt = halt // replaces the rig's: this test ends the hold itself
 	calls := 0
 	r.lookup = func(ctx context.Context, _ string) error {
 		calls++
@@ -409,9 +409,9 @@ func TestFenceConflictKeepsBeatingDuringSlowRetryAndReleasesOnHalt(t *testing.T)
 	require.Zero(t, r.gauge(t, metricHeld))
 	stop()
 	r.finishWithin(t, done)
+	waitUntil(t, "the release to clear the gauge", func() bool { return r.gauge(t, metricFenceHeld) == 0 })
 	require.Empty(t, r.acks.acked())
 	require.Empty(t, r.reported())
-	require.Zero(t, r.gauge(t, metricFenceHeld))
 }
 
 // THE HEARTBEAT: a held message is told it is in progress AT ONCE, then whenever a third of

@@ -264,6 +264,11 @@ func WithPersistenceTenantPeer(peer svcclient.Seam) ProcessorOption {
 	}
 }
 
+// TenantLookupConfigured reports whether the post-refusal tenant lifecycle read reaches the writers.
+func (eproc *EventPersistenceProcessor) TenantLookupConfigured() bool {
+	return eproc.tenantLookup != nil
+}
+
 // WithPersistence sizes the writers from the service's configuration. Without it the
 // processor runs the configuration's defaults.
 func WithPersistence(cfg emconfig.PersistenceConfiguration) ProcessorOption {
@@ -468,6 +473,7 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 	eproc.workers = make([]*EventPersistenceWorker, 0, eproc.persistence.Writers)
 	// Workers drain in-flight persistence after the cancelable read context ends.
 	workerCtx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, eproc.tenantLookup)
+	var fence *fenceHolder
 	for w := 1; w <= eproc.persistence.Writers; w++ {
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
@@ -477,6 +483,10 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 		resolver.Linger = eproc.persistence.Linger()
 		resolver.Halt = eproc.procCtx.Done()
 		resolver.collector = &eproc.collector
+		if fence == nil {
+			fence = newFenceHolder(resolver)
+		}
+		resolver.fence = fence
 		eproc.workers = append(eproc.workers, resolver)
 		eproc.workerWG.Add(1)
 		go func(r *EventPersistenceWorker) {
