@@ -161,11 +161,71 @@ write_report() {
 }
 
 fleetpg_counts=''
+postgres_ready=''
+
+postgres_failure_excerpt() {
+  # Fleet tests enable SQL/debug logging. Verifiers can appear in STATEMENT,
+  # DETAIL (including the crashing query), CONTEXT and multiline continuations.
+  # Copy only PostgreSQL lifecycle messages with fixed text or numeric fields.
+  LC_ALL=C awk '
+    {
+      sub(/\r$/, "")
+      message = $0
+      sub(/^[0-9-]+ [0-9:.]+ (UTC|GMT|[+-][0-9:]+) \[[0-9]+\] /, "", message)
+      prefix = substr($0, 1, length($0) - length(message))
+      crash = match(message, /^LOG: +(server process \(PID [0-9]+\) was terminated by signal [0-9]+(: (Segmentation fault|Killed|Aborted|Bus error))?|database system was interrupted|all server processes terminated; reinitializing)/)
+      if (crash) {
+        line = prefix substr(message, 1, RLENGTH)
+      } else if (message ~ /^LOG: +(terminating any other active server processes|automatic recovery in progress|database system is ready to accept (read-only )?connections)$/ ||
+                 message ~ /^FATAL: +the database system is (starting up|in recovery mode|shutting down)$/) {
+        line = prefix message
+      } else {
+        line = ""
+      }
+
+      # Keep the final 60 raw lines, or a 60-line window through 20 lines
+      # after the last crash marker. Recovery errors can push the crash far back.
+      slot = NR % 60
+      recent[slot] = line
+      if (crash) {
+        anchor = NR
+        for (i = 0; i < 60; i++) excerpt[i] = recent[i]
+      } else if (anchor && NR <= anchor + 20) {
+        excerpt[slot] = line
+      }
+    }
+    END {
+      if (anchor) print "PostgreSQL crashed during this stage; the migrations are not judged"
+      else print "PostgreSQL restart evidence: none found in the server log"
+      print "PostgreSQL server log (up to 60 lines; potentially sensitive messages omitted):"
+      end = anchor && NR > anchor + 20 ? anchor + 20 : NR
+      for (i = (end > 60 ? end - 59 : 1); i <= end; i++) {
+        line = anchor ? excerpt[i % 60] : recent[i % 60]
+        if (line != "") print line
+      }
+    }
+  '
+}
+
+report_postgres_failure() {
+  local state excerpt
+  state="$(docker inspect --format 'status={{.State.Status}} OOMKilled={{.State.OOMKilled}} exit_code={{.State.ExitCode}}' "$CONTAINER" 2>/dev/null)" || state='unavailable'
+  printf 'PostgreSQL container state: %s\n' "$state"
+  if excerpt="$(docker logs "$CONTAINER" 2>&1 | postgres_failure_excerpt)"; then
+    printf '%s\n' "$excerpt"
+  else
+    echo 'PostgreSQL server log unavailable; restart status unknown'
+  fi
+}
+
 cleanup() {
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 }
 finish() {
   local rc="$1"
+  if (( rc != 0 )) && [[ -n "$postgres_ready" ]]; then
+    report_postgres_failure >&2 || true
+  fi
   phase start "PostgreSQL cleanup"
   cleanup
   phase end "PostgreSQL cleanup"
@@ -272,6 +332,7 @@ case "$LAUNCH" in
     exit 2
     ;;
 esac
+postgres_ready=1
 phase end "PostgreSQL readiness"
 
 if [[ "$MODE" == verify ]]; then
