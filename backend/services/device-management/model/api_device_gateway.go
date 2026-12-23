@@ -264,9 +264,7 @@ func (api *Api) deviceChildrenOf(ctx context.Context, gatewayId uint, pagination
 // is committing at this moment is either seen by the count or blocked until the delete is done
 // (and then finds no gateway).
 func refuseDeleteOfGateway(tx *gorm.DB, id uint) error {
-	var locked Device
-	if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ?", id).First(&locked).Error; err != nil {
+	if _, err := rdb.LockPinned[Device](tx.Unscoped(), id, "UPDATE"); err != nil {
 		return err
 	}
 	var children int64

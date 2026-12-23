@@ -50,7 +50,10 @@ func TestIntegrationScopedAfterTheCountIsRefusedByTheForeignKey(t *testing.T) {
 		Token: "chirp-1", Type: string(IntegrationChirpStackV4), Enabled: true, DeviceTypeTokens: []string{"dt"}})
 	require.NoError(t, err)
 
-	_, err = api.hardDeleteByToken(ctx, &DeviceType{}, "dt")
+	target, err := api.DeviceTypesByToken(ctx, []string{"dt"})
+	require.NoError(t, err)
+	require.Len(t, target, 1)
+	err = api.RDB.DB(ctx).Unscoped().Delete(target[0]).Error
 	require.Error(t, err, "the database let a scoped device type go")
 	answered := inUseOn(err, "device type \"dt\" is still referenced")
 	require.ErrorIs(t, answered, ErrEntityInUse)

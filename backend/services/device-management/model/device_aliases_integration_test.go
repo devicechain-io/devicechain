@@ -90,13 +90,13 @@ func TestOnlyOneDeviceWinsAnAliasUnderConcurrentCreates(t *testing.T) {
 func TestAliasAndSightingForeignKeysCascade(t *testing.T) {
 	api, ctx := newPostgresIntegrationApi(t)
 	withIntegrationChecker(t, api)
-	_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "d-1", DeviceTypeToken: "dt",
+	device, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "d-1", DeviceTypeToken: "dt",
 		Aliases: &[]DeviceAliasInput{{Scheme: "lorawan.deveui", Value: "70B3D57ED0000001"}}})
 	require.NoError(t, err)
 
 	// Hard-delete the row directly, bypassing DeleteDevice's explicit alias statement: the
 	// database alone must free the alias.
-	_, err = api.hardDeleteByToken(ctx, &Device{}, "d-1")
+	err = api.RDB.DB(ctx).Unscoped().Delete(device).Error
 	require.NoError(t, err)
 	var n int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceAlias{}).Count(&n).Error)
