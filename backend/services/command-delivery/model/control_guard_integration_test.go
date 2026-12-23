@@ -35,6 +35,8 @@ func bridgeMigrations(t testing.TB) int {
 
 func TestPostgresDispatchGuardShadowRollAndReplay(t *testing.T) {
 	api := postgresApiThrough(t, "dcdispatchguardroll", bridgeMigrations(t))
+	// This schema stops before the dispatch attempt table, which every claim now reads.
+	require.NoError(t, api.RDB.Database.AutoMigrate(&CommandDispatchAttempt{}))
 	ctx := context.Background()
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)

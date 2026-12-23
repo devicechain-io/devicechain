@@ -62,7 +62,7 @@ func newCampaignTestApi(t *testing.T) *Api {
 	if err := rdb.RegisterTokenGrammar(db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&Command{}, &CommandBatch{}, &DeviceGate{}, &DeviceGateSync{},
+	if err := db.AutoMigrate(&CommandDispatchAttempt{}, &Command{}, &CommandBatch{}, &DeviceGate{}, &DeviceGateSync{},
 		&Campaign{}, &CampaignCycle{}, &CampaignElement{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

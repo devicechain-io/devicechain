@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestScanFindsOnlyRowsPastTheHorizon(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "A")
 
 	id := seedWithStatus(t, api, ctx, "in-flight", CommandQueued)
-	if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+	if _, claimed, err := api.MarkSent(WithLwM2MBroker(ctx), id); err != nil || !claimed {
 		t.Fatalf("MarkSent: claimed=%v err=%v", claimed, err)
 	}
 
@@ -112,7 +113,7 @@ func TestScanIgnoresRowsThatAreNotSent(t *testing.T) {
 
 	for _, status := range []CommandStatus{CommandQueued, CommandHeld, CommandParked, CommandTimeout} {
 		id := seedWithStatus(t, api, ctx, "cmd-"+status.String(), CommandQueued)
-		if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+		if _, claimed, err := api.MarkSent(WithLwM2MBroker(ctx), id); err != nil || !claimed {
 			t.Fatalf("MarkSent: claimed=%v err=%v", claimed, err)
 		}
 		// Age it first, so the only reason it can be excluded is its status.
@@ -151,7 +152,7 @@ func TestScanCursorAdvancesPastRowsItCannotMove(t *testing.T) {
 	ids := make([]uint, 0, 4)
 	for _, token := range []string{"a", "b", "c", "d"} {
 		id := seedWithStatus(t, api, ctx, token, CommandQueued)
-		if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+		if _, claimed, err := api.MarkSent(WithLwM2MBroker(ctx), id); err != nil || !claimed {
 			t.Fatalf("MarkSent %s: claimed=%v err=%v", token, claimed, err)
 		}
 		// Identical sent_time for all four: the tie the compound cursor has to break.
@@ -217,7 +218,7 @@ func TestScanOrdersOnSentTimeThenId(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "A")
 
 	id := seedWithStatus(t, api, ctx, "one", CommandQueued)
-	if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+	if _, claimed, err := api.MarkSent(WithLwM2MBroker(ctx), id); err != nil || !claimed {
 		t.Fatalf("MarkSent: claimed=%v err=%v", claimed, err)
 	}
 	backdateSentTime(t, api, ctx, id, time.Hour)
@@ -262,7 +263,7 @@ func TestScanRestartsWhenTheWalkRunsOut(t *testing.T) {
 	ctx := core.WithTenant(context.Background(), "A")
 
 	id := seedWithStatus(t, api, ctx, "only", CommandQueued)
-	if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+	if _, claimed, err := api.MarkSent(WithLwM2MBroker(ctx), id); err != nil || !claimed {
 		t.Fatalf("MarkSent: claimed=%v err=%v", claimed, err)
 	}
 	backdateSentTime(t, api, ctx, id, time.Hour)
@@ -277,5 +278,33 @@ func TestScanRestartsWhenTheWalkRunsOut(t *testing.T) {
 	if !next.AtStart() {
 		t.Fatalf("a short page answered cursor %+v; it must answer the zero cursor so the next "+
 			"pass restarts the walk instead of reading past the end forever", next)
+	}
+}
+
+// The route filter must not widen the scan: the page and its cursor are bounded before it.
+// With only the newest row LwM2M, a page of two declined rows returns nothing but moves the
+// cursor, and the next page reaches the match. A filter inside the paged query would instead
+// return the match at once, reading past every declined row in one pass.
+func TestScanBoundsThePageBeforeTheRouteFilter(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(context.Background(), "A")
+	for i, age := range []time.Duration{3 * time.Hour, 2 * time.Hour} {
+		id := seedWithStatus(t, api, ctx, fmt.Sprintf("mqtt-%d", i), CommandQueued)
+		if _, claimed, err := api.MarkSent(ctx, id); err != nil || !claimed {
+			t.Fatalf("MarkSent: claimed=%v err=%v", claimed, err)
+		}
+		backdateSentTime(t, api, ctx, id, age)
+	}
+	lw, _ := sentWithNonce(t, api, ctx, "lwm2m")
+	backdateSentTime(t, api, ctx, lw, time.Hour)
+
+	horizon := time.Now().Add(-10 * time.Minute)
+	found, next, err := api.StrandedSentCommands(ctx, StrandedCursor{}, horizon, 2)
+	if err != nil || len(found) != 0 || next.AtStart() {
+		t.Fatalf("first page: found=%v cursor=%+v err=%v; want no rows and an advanced cursor", tokensOf(found), next, err)
+	}
+	found, next, err = api.StrandedSentCommands(ctx, next, horizon, 2)
+	if err != nil || len(found) != 1 || found[0].Token != "lwm2m" || !next.AtStart() {
+		t.Fatalf("second page: found=%v cursor=%+v err=%v; want the LwM2M row and a restarted walk", tokensOf(found), next, err)
 	}
 }

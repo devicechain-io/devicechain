@@ -32,6 +32,8 @@ func TestDirectUnitMigrationPostgres(t *testing.T) {
 	n := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID })
 	require.Positive(t, n)
 	api := reopenPostgresApi(t, instance, n)
+	// This schema stops before the dispatch attempt table, which every claim now reads.
+	require.NoError(t, api.RDB.Database.AutoMigrate(&CommandDispatchAttempt{}))
 	ctx := core.WithTenant(t.Context(), "old")
 	pool, err := api.RDB.Database.DB()
 	require.NoError(t, err)

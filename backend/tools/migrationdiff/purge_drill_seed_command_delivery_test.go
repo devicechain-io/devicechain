@@ -15,6 +15,8 @@ import (
 func seedTenantCommandDelivery(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
 	mustExec(t, db, `INSERT INTO "command-delivery".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_attempts
+        (tenant_id,command_id,dispatch_nonce,route,provenance) VALUES (?,?,'same','lwm2m','wake')`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_gates
         VALUES (?, ?, 0, 0, 0, 0, 1, 1, 1, 'OPEN', '', 0, 0, 0, NULL)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_reservations

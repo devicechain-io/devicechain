@@ -233,7 +233,9 @@ type dispatchClaimKey struct{}
 
 type dispatchCapture struct {
 	// row names the one command a claim is for: a condition on its id or token, and its values.
-	row         []any
+	row                  []any
+	provenance, previous string
+
 	admission   *controljournal.Row
 	placement   rdb.EvidencePlacement
 	incarnation *rdb.TenantIncarnation
@@ -260,11 +262,11 @@ func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context
 
 // Include only the receipt inputs in the existing winning UPDATE's result.
 func (c dispatchCapture) returning(q *gorm.DB) *gorm.DB {
-	if c.incarnation == nil {
+	if c.incarnation == nil && c.provenance == "" {
 		return q
 	}
 	return q.Clauses(clause.Returning{Columns: []clause.Column{
-		{Name: "id"}, {Name: "created_at"}, {Name: "token"}, {Name: "device_token"}, {Name: "name"},
+		{Name: "id"}, {Name: "tenant_id"}, {Name: "created_at"}, {Name: "token"}, {Name: "device_token"}, {Name: "name"},
 		{Name: "origin_class"}, {Name: "control_kind"}, {Name: "control_writer"}, {Name: "batch_id"},
 	}})
 }
@@ -367,7 +369,8 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		route = RouteHTTPPull
 	}
 	fenced := routeExclusionEnabled && route != "" && (q.Dialector.Name() == "postgres" || route == RouteHTTPPull)
-	if !api.checksControl() && !external && !fenced {
+	// A claim that records its route cannot take the one-statement path.
+	if !api.checksControl() && !external && !fenced && capture.provenance == "" {
 		return api.claimRow(q, updates, capture)
 	}
 	opts := api.activationTx(q)
@@ -453,6 +456,11 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		}
 		result := claim.Updates(stampSent(updates))
 		won = result.RowsAffected == 1
+		if won && result.Error == nil && capture.provenance != "" {
+			if err := capture.recordAttempt(tx, claim.Statement.Model.(*Command), updates["dispatch_nonce"].(sql.NullString).String); err != nil {
+				return err
+			}
+		}
 		if external && won && result.Error == nil {
 			return api.recordExternalGrant(tx, capture)
 		}

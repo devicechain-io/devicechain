@@ -28,6 +28,7 @@ var tableSweepExemptionsCommandDelivery = tableSweepArea{
 		"command-delivery.control_activation_releases":    "command activation is not served. The owner migration and purge drill cover this private release history.",
 		"command-delivery.control_writer_admission":       "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
 		"command-delivery.control_writer_generations":     "instance-wide writer login registrations with an enforced NULL tenant marker. Nothing registers one yet; the purge drill seeds one and checks that it survives.",
+		"command-delivery.command_dispatch_attempts":      "Only an LwM2M broker or wake claim records a dispatch attempt, and the baseline seed sends no LwM2M command. The two-tenant PostgreSQL purge witness (TestPurgeDrillErasesOneTenantAndLeavesTheOther) seeds this table for both tenants.",
 		"command-delivery.command_units":                  "Unit binding is disabled for ordinary command writers. The purge drill exercises both tenants.",
 		"command-delivery.control_http_pull_exclusions":   "HTTP pull closure is dormant while enforcement is compiled off. The purge drill seeds this table.",
 		"command-delivery.control_activation_stages": "a tenant's prepared activation stamp in command-delivery. " +
