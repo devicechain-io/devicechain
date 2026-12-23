@@ -113,6 +113,95 @@ The signature does not name the instance. A database restored under another name
 
 `iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
 
+## Route-bound proofs (7a, no service caller)
+
+The signature envelope remains version 1. A route-bound round uses a
+version 2 `RouteProof` containing the exact version 1 manifest, its SHA-256
+and the three-area writer hash. The round's `CensusHash` is SHA-256 of
+`devicechain/control-activation/census/v2`, one zero byte, the writer hash
+and the manifest hash, in that order. Both hashes are 32 raw bytes. The
+stored CENSUS signs the receipt columns and that proof. The issued
+`RouteContinuity` signs the proof alongside placement. `RouteOperation`
+signs the manifest hash, a fresh nonce and the complete owner operation
+including the signed continuity. Its answer covers the exact signed request.
+Renewing deadlines, nonces and live placement observations leaves the
+manifest unchanged. Never substitute the live generation for the pin.
+
+`RouteRequirements` is the complete ordered list for all nine public
+codes. Use exactly one component per listed route, part and owner, in
+that order. Every component binds a positive generation and evidence
+digest plus the admission generation and qualified roster digest.
+Only include verified, positive evidence. A digest alone cannot prove
+who participated, continuous admission, a drain or prohibited startup.
+Do not hash expiring envelopes or diagnostics into these digests.
+
+* HTTP_PULL requires independent device type and command claim closures,
+  with responses clear at the claim generation. Desired configuration
+  requires publisher clearance at the device closure generation.
+* MQTT5 requires the lease closure plus listener drain and policy
+  verification at that generation on the same admitted listener roster.
+* Command-delivery owns both command closures and all three adapters.
+  Each adapter requires the same CLEAN history generation and digest,
+  both command closures and its own qualified sender roster. Inventory
+  counts from device-management qualify none of them.
+* OTA requires update-management's positive readiness to fence and a
+  verified issuer floor, even when zero. This does not establish idle or
+  expiry. The old floor challenge covers only the two original owners.
+  Without independent issuer discovery the manifest cannot be established.
+
+### Readers during overlap
+
+| Reader | Document without a manifest | Route-bound document |
+| --- | --- | --- |
+| `Authenticate` for CENSUS and `PinnedFloors` (both pod versions) | Accept the exact signed floor pair only. An earlier bare receipt fails. | Refuse |
+| `PinnedRoutes` | Refuse, even with both legacy floors | Verify signature, columns, combined hash, manifest and original scope |
+| Legacy continuity, floor challenge, owner and delivery readers | Keep their original checks and purposes | Refuse the new statement or request |
+| `VerifyRouteContinuity`, `VerifyRouteOperation`, route receipt verification | Refuse | Require the exact current statement or request and its proof |
+| Other stored observations, ABORT and RELEASE | Original signatures and shapes remain readable | Same shapes bind the combined census hash. Require the matching route CENSUS separately. |
+
+A signature check alone does not select a format. Unknown fields, versions,
+duplicate keys and noncanonical encodings fail the route readers. Never
+retry a rejected route document with the legacy reader. The coordinator
+still produces only the old format. An old UM pod cannot authenticate a
+new CENSUS. A new pod can read old history but cannot use it as route
+proof. Keep issuance blocked during mixed participation. An older open
+epoch with no independently provable pins stays fenced.
+
+Before enabling, persist and compare owner pins under ordered route locks
+through release, verify the issuer and its uninterrupted drain, and check
+the frozen proof on takeover, delivery holds and return. Discovery needs
+a pre-manifest challenge before the floors are known. Never infer floors
+from a default struct. Match only outstanding challenges and consume each
+once. Keep both durable holds after committed loss even if a later scan
+looks clean.
+
+### Enablement blockers (route-bound proofs)
+
+None of these affects a running system while enforcement is compiled off and
+nothing calls the route protocol. Each must be closed before it is enabled.
+
+* **Operation deadline.** A route operation may not outlive the placement
+  statement it carries: `RouteOperation` refuses an operation deadline past
+  the placement deadline, because only the operation deadline is persisted.
+  Owners still compare both deadlines against their database clock.
+* **Frozen round.** `VerifyRouteOperation` compares only the manifest hash.
+  A different signed epoch, round or writer inventory with the same manifest
+  passes that comparison. An owner must compare the complete expected
+  `ActivationProof`, including the combined `CensusHash`, before applying.
+* **LoRaWAN (6a).** Shared CLEAN history alone misses LoRaWAN's cross-placement
+  exposure and the non-broker reservation vetoes. Qualifying that component
+  must keep both checks.
+* **OTA (7d).** The manifest already carries an issuer floor. OTA still needs
+  its own operation format, or an extension of the boot area, floor matching
+  and the ABORTED and ACK vocabulary. Today's validators and SQL exclude those
+  outcomes.
+* **SHADOW return (7e).** A fresh return to SHADOW cannot require all 14
+  positive components once an exclusion is lost. It needs a separate recovery
+  proof that references the frozen ENFORCE evidence. An ABORT before CENSUS
+  needs an explicit path of its own.
+* **Component digests (7b-7c).** The manifest encoding can stay. Define what
+  each component digest covers before any two services rely on it.
+
 ## Owner enrolment
 
 Each device-management and command-delivery process makes an Ed25519 key at start and keeps it only in memory. No table holds it. With the optional census and a release catalogue, the process enrols that key every 30 seconds over TLS 1.3 on port 8444. Where a NetworkPolicy is enabled and enforced, only those two areas can reach it. Everywhere else any pod can dial it, so the listener limits connections and requests per source address and in total, and refuses what it can before it reads the registry or asks Kubernetes. Its projected token has an audience of its own.
@@ -903,7 +992,21 @@ carry uplinks only. `SettleDeviceRoute` therefore refuses MQTT5 with
 plus `MQTT5DoorClockSkew`, and readiness counts no devices for a CLOSED MQTT5
 route. A CLOSED record is judged by its own two times and not by the clock, by
 a repeated settle and by readiness alike: one whose `ClosedAt` is short of that
-wait is no evidence, and one that waited stays closed if the clock moves back. Three things this record cannot see, all owed before enforcement:
+wait is no evidence, and one that waited stays closed if the clock moves back.
+
+A CONNECT is fenced at both ends in a build that can enforce. Device-management
+takes the same route fence before it grants a session (`CheckMQTT5Session`).
+A grant it issued just before the closure can still be waiting in the listener,
+or come from a pod that does not fence, so the listener needs its own current
+SHADOW answer after authorization: it checks that answer again under the lock
+that registers the session, and no successful CONNACK is written past it. A
+session therefore opens only while an answer given before `ClosingAt` holds,
+which is inside the wait that settling already takes. Sessions opened before
+the closure stay connected until their next downlink or their grant's expiry;
+they get no downlink, but nothing here ends or counts them. Ending them, and a
+signed report from every listener that none is left, is owed before enforcement.
+
+Three things this record cannot see, all owed before enforcement:
 
 * **The bound is conditional on the database clock.** Settling compares two readings of the PostgreSQL wall clock, while the lease runs on the listener's monotonic clock. A constant offset between them cancels out, but a forward step of the database clock during the wait, or a rate difference beyond the allowance, satisfies `ClosingAt` plus the wait while a listener can still write. `MQTT5DoorClockSkew` bounds request deadlines between listener and responder; it says nothing about elapsed time. Before CLOSED counts as proof, either demonstrate the bound for the deployment (a database clock that is slewed, never stepped, and checked) or replace it with listener drain acknowledgements bound to the closure's generation.
 * A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.

@@ -158,7 +158,12 @@ func (h *installHarness) run(t *testing.T) error {
 
 func (h *installHarness) noWrites(t *testing.T) {
 	t.Helper()
-	for _, a := range h.k.Actions() {
+	assertNoProviderWrites(t, h.k.Actions())
+}
+
+func assertNoProviderWrites(t *testing.T, actions []kt.Action) {
+	t.Helper()
+	for _, a := range actions {
 		// SelfSubjectReview is a non-persisting authentication query.
 		if a.GetResource().Resource != "selfsubjectreviews" {
 			require.Contains(t, []string{"get", "list"}, a.GetVerb(), a.GetResource().Resource)

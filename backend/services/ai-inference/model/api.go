@@ -233,18 +233,24 @@ func (api *Api) CreateAIProvider(ctx context.Context, request *AIProviderCreateR
 		Params:   params,
 		Enabled:  request.Enabled,
 	}
-	if err := api.sys(ctx).Create(created).Error; err != nil {
-		return nil, err
-	}
-	// Seal the key under the provider's handle. The row is written first so its
-	// immutable id (the secret's stable key) exists.
-	if err := applyProviderSecret(ctx, api.Secrets, created.ID, request.Secret); err != nil {
-		// Roll the row back (best effort) so the create is atomic from the caller's
-		// view — otherwise a retry would collide on the now-existing token.
-		if delErr := api.sys(ctx).Unscoped().Delete(created).Error; delErr != nil {
-			log.Warn().Err(delErr).Str("token", request.Token).
-				Msg("Failed to roll back provider row after secret write failure; provider may exist without a key")
+	// Allocate the immutable key handle without exposing an editable provider
+	// until its key is saved. A failed create must never delete a committed row.
+	err = api.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		store, err := secrets.BindTx(api.Secrets, tx)
+		if err != nil {
+			return err
 		}
+		if err := tx.Create(created).Error; err != nil {
+			return err
+		}
+		// A new destination must not inherit a key already at this handle.
+		if err := guardProviderSecret(ctx, store, created, credbinding.New("AI provider"),
+			providerBinding(created.Kind, created.Endpoint), request.Secret != nil); err != nil {
+			return err
+		}
+		return applyProviderSecret(ctx, store, created.ID, request.Secret)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return created, nil
@@ -312,7 +318,7 @@ func (api *Api) UpdateAIProvider(ctx context.Context, token string, request *AIP
 		return nil, err
 	}
 	beforeBinding, afterBinding := providerBinding(current.Kind, current.Endpoint), providerBinding(kind, endpoint)
-	if err := credbinding.Guard("AI provider", token, beforeBinding, afterBinding, request.Secret.Set, func() (bool, error) { return api.Secrets.Exists(ctx, AIProviderSecretRef(current.ID)) }); err != nil {
+	if err := guardProviderSecret(ctx, api.Secrets, current, beforeBinding, afterBinding, request.Secret.Set); err != nil {
 		return nil, err
 	}
 	name := request.Name.ApplyToNullString(current.Name)
@@ -535,10 +541,16 @@ func updatedSecret(field dcgraphql.OptionalString) *string {
 	return field.Value
 }
 
+func guardProviderSecret(ctx context.Context, store secrets.SecretStore, p *AIProvider, before, after credbinding.Binding, named bool) error {
+	return credbinding.Guard("AI provider", p.Token, before, after, named, func() (bool, error) {
+		return store.Exists(ctx, AIProviderSecretRef(p.ID))
+	})
+}
+
 // applyProviderSecret writes the provider's API key to the store to match the
 // request: a non-empty value is sealed (Put), an explicit empty string clears it
-// (Delete, idempotent). A nil secret is a caller decision made above (preserve) and
-// never reaches here. Keyed by the provider's immutable id, instance-scoped. The
+// (Delete, idempotent). A nil secret leaves the store alone. Keyed by the
+// provider's immutable id, instance-scoped. The
 // request ctx is threaded through (not context.Background) so the operator's claims
 // reach the audit journal for this — the most sensitive mutation in the service; the
 // store overrides to the system lane for an instance-scoped ref, so no tenant leaks.
@@ -555,8 +567,14 @@ func applyProviderSecret(ctx context.Context, store secrets.SecretStore, id uint
 
 // AIProvidersByToken looks up providers by their current tokens.
 func (api *Api) AIProvidersByToken(ctx context.Context, tokens []string) ([]*AIProvider, error) {
+	return FindAIProvidersByToken(api.sys(ctx), tokens)
+}
+
+// FindAIProvidersByToken also accepts the operator's inference snapshot.
+// AIProvider is instance-wide, so the lookup requires no tenant predicate.
+func FindAIProvidersByToken(db *gorm.DB, tokens []string) ([]*AIProvider, error) {
 	found := make([]*AIProvider, 0)
-	if err := rdb.FindByKeys(api.sys(ctx), &found, "token", tokens); err != nil {
+	if err := rdb.FindByKeys(db, &found, "token", tokens); err != nil {
 		return nil, err
 	}
 	return found, nil

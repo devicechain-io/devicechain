@@ -49,6 +49,11 @@ func (o ProviderInstallOptions) recoverPublication(ctx context.Context, c provid
 	if s.NamespaceUID == "" || s.Release != FleetManagerReleaseName || s.ReservationUID == "" || s.Revision < 1 || s.RevisionUID == "" {
 		return errReceipt
 	}
+	if o.Operation != "uninstall" {
+		if err := c.requireNodeAccess(ctx); err != nil {
+			return err
+		}
+	}
 	f.uid, f.lifecycle = s.Cluster, l
 	if err := f.acquireSettled(ctx, o.Context); err != nil {
 		return err

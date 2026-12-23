@@ -4,14 +4,19 @@
 package processor
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
+	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
@@ -24,7 +29,7 @@ import (
 type CommandDispositionWriter interface {
 	// MarkResponseLost drives a command to its terminal FAILED state because the
 	// device's answer to it was dead-lettered, reporting whether THIS call moved it.
-	MarkResponseLost(ctx context.Context, token string) (bool, error)
+	MarkResponseLost(ctx context.Context, lost model.LostResponse) (bool, error)
 }
 
 // DeadLetterWriteback closes the loop between a dead letter and the record it is about.
@@ -96,17 +101,8 @@ type DeadLetterWriteback struct {
 type WritebackMetrics struct {
 	// settled counts commands this consumer drove to a terminal state.
 	settled prometheus.Counter
-	// notAnswerable counts letters whose command was not in a state a response could
-	// settle. It is a normal outcome, not an error: the write is predicated on
-	// answerableStatusStrings(), so a letter that misses is a no-op by design.
-	//
-	// 🔑 IT IS TWO OUTCOMES, NOT ONE, AND THE NAME HAS TO ADMIT THAT. The predicate misses
-	// both a command that has already reached a terminal outcome some other way AND one
-	// that has gone BACK to being live — ReleaseClaim returning it to QUEUED, or a hold —
-	// which is a race this consumer LOST rather than work that finished. Calling the
-	// second "already finished" would report a command the platform still intends to
-	// deliver as one that is over, on the counter an operator would reach for to ask
-	// whether the write-back is doing anything.
+	// notAnswerable includes stale or unprovable dispatches as well as
+	// commands that have left the answerable states.
 	notAnswerable prometheus.Counter
 	// notOurs counts letters for other kinds of work. Every producer shares one stream,
 	// so most of what arrives here belongs to somebody else.
@@ -125,10 +121,7 @@ type WritebackMetrics struct {
 	// a body that is not an envelope, or an envelope naming no command. They are ACKED,
 	// because no redelivery makes a malformed message parse.
 	unreadable prometheus.Counter
-	// stranded counts letters that exhausted every delivery attempt without the
-	// disposition being written. Those commands keep the wrong story — in flight until
-	// their TTL, then TIMEOUT, blaming a device that answered — which is exactly what this
-	// consumer exists to correct, so it is counted apart from every other failure here.
+	// stranded includes legacy truncation that destroyed the dispatch evidence.
 	stranded prometheus.Counter
 }
 
@@ -146,11 +139,8 @@ func NewWritebackMetrics(ms *core.Microservice) *WritebackMetrics {
 				"dead-lettered, so a command whose response the platform lost stops reading "+
 				"as though it were still in flight."),
 		notAnswerable: ms.NewCounter("command_response_lost_not_answerable_total",
-			"Dead-lettered responses whose command was not in a state a response could settle: "+
-				"it had already reached a terminal outcome some other way, or it has gone back "+
-				"to being live (re-dispatched or held) since the answer was lost. Nothing is "+
-				"written in either case — a late dead letter must not overwrite an outcome that "+
-				"really happened, nor fail a command the platform still intends to deliver."),
+			"Responses that did not match a SENT or PARKED command, its device and its dispatch nonce, "+
+				"including legacy responses without a nonce."),
 		notOurs: ms.NewCounter("command_dead_letters_not_ours_total",
 			"Dead letters read from the shared stream that describe some other kind of work. "+
 				"Acked and ignored — every producer writes to one stream."),
@@ -165,9 +155,8 @@ func NewWritebackMetrics(ms *core.Microservice) *WritebackMetrics {
 				"not an envelope, or an envelope naming no command. Acked and counted rather "+
 				"than retried, because no redelivery makes a malformed message parse."),
 		stranded: ms.NewCounter("command_response_lost_unsettled_total",
-			"Dead-lettered responses that exhausted every delivery attempt without their "+
-				"command's disposition being written. Those commands read as in flight until "+
-				"their TTL and then lapse to TIMEOUT, blaming a device that did answer."),
+			"Dead-lettered responses left unsettled after write retries ran out or a legacy "+
+				"diagnostic was truncated. Check the dead letter before attributing a timeout to the device."),
 	}
 }
 
@@ -339,7 +328,7 @@ func (w *DeadLetterWriteback) Handle(msg messaging.Message) {
 	// 🔴 SETTLING A DECLINED LETTER STAMPS FAILED ON A LIVE COMMAND. A response to a command
 	// that had been returned to the queue is recorded as ReasonUnprocessable; by the time
 	// this consumer reads it the sweep may have re-dispatched that command, so the row is
-	// SENT again and DOES match MarkResponseLost's predicate. The write lands, the command
+	// SENT again and matches the status predicate. The write lands, the command
 	// reads FAILED, and the device's real answer to the new dispatch then arrives on a
 	// terminal row and is dropped as late. Recording that the platform declined to write
 	// must not become the platform writing.
@@ -355,20 +344,45 @@ func (w *DeadLetterWriteback) Handle(msg messaging.Message) {
 		w.ack(msg)
 		return
 	}
-	if e.Reference == "" {
-		log.Warn().Str("subject", msg.Subject).
-			Msg("Dropping a dead-lettered command response that names no command; there is " +
-				"nothing to settle.")
+	// Only the original broker subject identifies the responding device.
+	responder, scoped := messaging.ParseDeviceFromScopedSubject(e.Subject, messaging.SubjectCommandResponses)
+	originalTenant, _ := messaging.ParseTenantFromSubject(e.Subject)
+	if !scoped || originalTenant != tenant || strings.TrimSpace(e.Reference) == "" {
+		log.Warn().Str("subject", msg.Subject).Msg("Cannot bind the dead letter to a command and device.")
 		w.unreadable.Inc()
 		w.ack(msg)
 		return
 	}
-	// The tenant comes from the SUBJECT, which is what scoped the letter, and it has to:
-	// the commands table is tenant-scoped, so a write without a tenant in context is
-	// refused by the scope callback rather than running unscoped.
+	nonce := e.DispatchNonce
+	if nonce == "" {
+		// v1.18 carried the nonce only in the redacted body.
+		response, truncated, err := legacyResponse(e.Payload)
+		if truncated && (response.CommandToken != e.Reference || response.DispatchNonce == "") {
+			log.Error().Str("tenant", tenant).Str("command", e.Reference).Uint64("sequence", e.Sequence).
+				Msg("Cannot settle a lost response from a truncated dead letter. Check the original response.")
+			w.stranded.Inc()
+			w.ack(msg)
+			return
+		}
+		if err != nil || response.CommandToken != e.Reference {
+			log.Warn().Str("subject", msg.Subject).Msg("Cannot bind the dead letter to its original response.")
+			w.unreadable.Inc()
+			w.ack(msg)
+			return
+		}
+		nonce = response.DispatchNonce
+		if nonce == "" {
+			log.Warn().Str("tenant", tenant).Str("command", e.Reference).
+				Msg("Lost response has no dispatch nonce. Leaving the command unchanged.")
+			w.notAnswerable.Inc()
+			w.ack(msg)
+			return
+		}
+	}
+	lost := model.LostResponse{Token: e.Reference, Responder: responder, DispatchNonce: nonce}
 	var settled bool
 	err = w.Hold.RunCtx(w.procCtx, tenantCtx, []messaging.Message{msg}, func(c context.Context) (e2 error) {
-		settled, e2 = w.api.MarkResponseLost(c, e.Reference)
+		settled, e2 = w.api.MarkResponseLost(c, lost)
 		return e2
 	})
 	if err != nil {
@@ -410,7 +424,7 @@ func (w *DeadLetterWriteback) Handle(msg messaging.Message) {
 				"is FAILED, with the reason on the record.")
 		w.settled.Inc()
 	} else {
-		// Not settled, and the two reasons for that are deliberately counted together:
+		// All predicate misses are counted together:
 		// see notAnswerable. Distinguishing them would take a second read of the row,
 		// which is a database round trip bought to label a no-op.
 		w.notAnswerable.Inc()
@@ -423,5 +437,40 @@ func (w *DeadLetterWriteback) Handle(msg messaging.Message) {
 func (w *DeadLetterWriteback) ack(msg messaging.Message) {
 	if err := msg.Ack(); err != nil {
 		log.Warn().Err(err).Msg("Failed to ack a dead letter; a redelivery settles it idempotently.")
+	}
+}
+
+// legacyResponse reads the identity from the body of a letter that has no DispatchNonce,
+// and reports whether that body was truncated.
+//
+// A truncated body is not JSON, but it is a prefix of what payloadredact encoded: one object
+// with unique, sorted keys. A top-level member that is complete before the cut is therefore
+// the value the device sent, and only those are returned. commandToken and dispatchNonce sort
+// before the fields that grow (error, payload), so they usually survive.
+func legacyResponse(body []byte) (r responseEnvelope, truncated bool, err error) {
+	if len(body) <= payloadredact.DiagnosticMaxBytes {
+		err = json.Unmarshal(body, &r)
+		return r, false, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return r, true, nil
+	}
+	for {
+		key, err := dec.Token()
+		if err != nil {
+			return r, true, nil
+		}
+		var value any
+		if dec.Decode(&value) != nil {
+			return r, true, nil
+		}
+		text, _ := value.(string)
+		switch key {
+		case "commandToken":
+			r.CommandToken = text
+		case "dispatchNonce":
+			r.DispatchNonce = text
+		}
 	}
 }

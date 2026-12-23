@@ -341,7 +341,8 @@ the API audit log. Never force a rollback or delete a pending Helm revision.
 Repeat the install command with the same request, plan, trust and credential
 files. Never switch to standalone bootstrap or resume for an install request.
 
-If publication or withdrawal was interrupted, a live retry with the original
+If publication or withdrawal was interrupted, a live retry first checks
+cluster-wide permission to get nodes. With permission, retrying the original
 context, namespace and request deletes acknowledged routes under the Lease
 after matching the plan and before checking credentials, images, storage or database access.
 This applies even if Helm marked the revision deployed just before the

@@ -110,6 +110,19 @@ func deployProvider(ctx context.Context, o ProviderInstallOptions, p providerPla
 	return r.deploy(ctx, out, steps)
 }
 
+// Replacement pods can land on any node, even if the current pods report
+// only index digests. Check the caller before taking the lease, and again
+// under the lease in rotation and upgrade preflight.
+func (c providerInstallCluster) requireNodeAccess(ctx context.Context) error {
+	review := executorResourceReview("get", "", "nodes", "", "")
+	review.Resource.Version = "v1"
+	check := executorAccessRequirement{Description: "provider image verification", Alternatives: [][]executorReview{{review}}}
+	if err := reviewAccessRequirements(ctx, c.typed, []executorAccessRequirement{check}); err != nil {
+		return errors.New("provider image verification requires cluster-wide permission to get nodes. Check the dcctl identity and its SelfSubjectAccessReview access")
+	}
+	return nil
+}
+
 func (r *providerRollout) deploy(ctx context.Context, out io.Writer, steps providerInstallSteps) error {
 	o, p, c := r.o, r.p, r.c
 	if err := r.inspect(ctx); err != nil {
@@ -317,6 +330,12 @@ func (r *providerRollout) until(ctx context.Context, check func(context.Context)
 			return false, err
 		}
 		e := check(ctx)
+		if nodeReadFailed(e) {
+			if contradicted(last) {
+				return false, errors.Join(last, e)
+			}
+			return false, e
+		}
 		// Keep the first contradiction. A later poll that did not get as
 		// far does not take it back. Only a complete check does.
 		if !contradicted(last) {
@@ -324,7 +343,7 @@ func (r *providerRollout) until(ctx context.Context, check func(context.Context)
 		}
 		return e == nil, nil
 	})
-	if err != nil && last != nil {
+	if err != nil && last != nil && !nodeReadFailed(err) {
 		return last
 	}
 	return err

@@ -5,12 +5,12 @@ package model
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -101,12 +101,13 @@ func (api *Api) ResolveModelForFunction(ctx context.Context, tierToken, function
 	// A grant may be revoked before an off-menu assignment is written. At
 	// READ COMMITTED the two reads could then authorize a choice that never
 	// existed on the menu. Keep all reads on one snapshot, including fallback.
+	// During inference this joins the snapshot that also reads the key.
 	var provider *AIProvider
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
 		var err error
 		provider, err = resolveModel(tx, tierToken, function)
 		return err
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	})
 	if err != nil {
 		return nil, err
 	}

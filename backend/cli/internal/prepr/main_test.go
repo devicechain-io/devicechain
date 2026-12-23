@@ -187,8 +187,8 @@ func TestCIGateWindowsJQ(t *testing.T) {
 	// Exercise the real fixture launcher with a native-jq stand-in. The
 	// ordinary guard self-test runs the complete workflow verdict with real jq.
 	source := strings.ReplaceAll(string(guard), "\r\n", "\n")
-	_, body, found := strings.Cut(source, "def exercise(script):\n")
-	body, _, ended := strings.Cut(body, "\ndef self_test():")
+	_, body, found := strings.Cut(source, "def run_verdict(bash, script, env, cwd):\n")
+	body, _, ended := strings.Cut(body, "\ndef exercise(")
 	if !found || !ended {
 		t.Fatal("cannot locate ci-complete fixture launcher")
 	}
@@ -197,33 +197,16 @@ func TestCIGateWindowsJQ(t *testing.T) {
 		t.Fatal(err)
 	}
 	probe := `
-import json
 import os
 import subprocess
 from types import SimpleNamespace
 
 bash = os.environ["TEST_BASH"]
-jobs = {"discover": {}, "go": {}}
 os = SimpleNamespace(name="nt", environ=os.environ)
-real_run = subprocess.run
-
-class Checked(Exception):
-    pass
-
-def run(*args, **kwargs):
-    result = real_run(*args, **kwargs)
-    if result.returncode:
-        raise RuntimeError("Bash read a carriage return from jq: " + repr(result.stdout))
-    raise Checked
-
-subprocess.run = run
-` + "\ndef exercise(script):\n" + body + `
-try:
-    exercise('test "$(jq -r test)" = go\n')
-except Checked:
-    pass
-else:
-    raise RuntimeError("the fixture did not execute Bash")
+` + "\ndef run_verdict(bash, script, env, cwd):\n" + body + `
+result = run_verdict(bash, 'test "$(jq -r test)" = go\n', os.environ, None)
+if result.returncode:
+    raise RuntimeError("Bash read a carriage return from jq: " + repr(result.stdout))
 `
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
