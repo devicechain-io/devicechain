@@ -251,7 +251,7 @@ func (api *Api) invalidateSuppressionWindows(ctx context.Context) {
 		return
 	}
 	api.suppressionCache.Lock()
-	api.suppressionCache.generation++
+	api.suppressionCache.generation.Add(1)
 	delete(api.suppressionCache.tenants, tenant)
 	api.suppressionCache.Unlock()
 }

@@ -651,7 +651,7 @@ jobs:
         name: Pack the built target
         id: pack_target
         if: github.job == 'target' || (github.job == 'drill' && env.UPGRADE_LAYOUT == 'standard' && env.DC_UPGRADE_MODE == 'data' && env.DC_UPGRADE_IMAGES == 'build')
-        run: docker cp kind-registry:/var/lib/registry/docker - > "$RUNNER_TEMP/registry.tar"
+        run: hack/upgrade-rig.sh export-target > "$RUNNER_TEMP/registry.tar"
 
       - &upload_target
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

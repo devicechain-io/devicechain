@@ -216,6 +216,7 @@ READERS = [
         "hack/stamped-candidate.sh",
         "hack/upgrade-rig.sh",
         "hack/lib/sso-stub-idp.sh",
+        "hack/lib/rig-registry.sh",
         "hack/lib/instance-storage-receipt.sh",
         "hack/lib/upgrade-v118.sh",
         "hack/lib/bulk-change-roll.sh",

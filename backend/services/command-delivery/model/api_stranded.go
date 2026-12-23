@@ -73,16 +73,22 @@ func (api *Api) TryStrandedLock(ctx context.Context, fn func() error) (bool, err
 // states the intent that the comparison merely implies, so the refactor above reads as
 // the contradiction it is. TestScanIgnoresRowsThatWereNeverDispatched pins it.
 //
-// 🔑 THE CURSOR IS MANDATORY HERE FOR A SHARPER REASON THAN IN THE HOLD RECONCILER. Many
-// eligible rows will be DECLINED by the reconciler's transport gate rather than acted on
-// — on an MQTT-heavy instance, nearly all of them — and a declined row stays exactly as
-// eligible as it was. A plain LIMIT with no cursor would therefore re-read the same
-// page of undeclinable MQTT rows on every pass, forever, and never reach the LwM2M rows
-// behind them. The reconciler would run, report work, and be a permanent no-op.
+// 🔑 THE CANDIDATE PAGE AND ITS CURSOR ARE BOUNDED BEFORE THE ROUTE FILTER. The page is the
+// first `limit` aged SENT rows after the cursor, in index order, whatever their route; the
+// cursor moves to the last of them. Only then are the rows whose current attempt is an
+// LwM2M one kept. Filtering inside the paged query would let sparse matches make one pass
+// examine the entire eligible range and return a short page, which resets the cursor and
+// repeats that work on the next tick. A route that is no longer current is still refused
+// by ParkStranded, which checks the exact row.
 func (api *Api) StrandedSentCommands(ctx context.Context, cursor StrandedCursor,
 	olderThan time.Time, limit int) ([]*Command, StrandedCursor, error) {
-	found := make([]*Command, 0)
-	q := api.RDB.DB(ctx).
+	// One statement: the route test is a selected column of the bounded page, so it costs
+	// at most `limit` probes and cannot widen the scan.
+	var page []struct {
+		Command
+		RouteOK bool `gorm:"column:route_ok"`
+	}
+	q := api.RDB.DB(ctx).Model(&Command{}).Select("commands.*, "+recoverable+" AS route_ok").
 		Where("status = ? AND sent_time IS NOT NULL AND sent_time < ?", CommandSent.String(), olderThan)
 	q = api.withoutOutstanding(ctx, q)
 	if !cursor.AtStart() {
@@ -92,7 +98,7 @@ func (api *Api) StrandedSentCommands(ctx context.Context, cursor StrandedCursor,
 		q = q.Where("(sent_time > ? OR (sent_time = ? AND id > ?))",
 			cursor.SentTime, cursor.SentTime, cursor.ID)
 	}
-	result := q.Order("sent_time ASC, id ASC").Limit(limit).Find(&found)
+	result := q.Order("sent_time ASC, id ASC").Limit(limit).Find(&page)
 	if result.Error != nil {
 		return nil, StrandedCursor{}, result.Error
 	}
@@ -100,9 +106,16 @@ func (api *Api) StrandedSentCommands(ctx context.Context, cursor StrandedCursor,
 	// Answering the last row instead would leave the cursor parked past the end, and
 	// every subsequent pass would read nothing at all — a reconciler that quietly stops
 	// reconciling. This mirrors HeldCommands, deliberately.
-	if len(found) < limit {
-		return found, StrandedCursor{}, nil
+	next := StrandedCursor{}
+	if len(page) >= limit {
+		last := page[len(page)-1]
+		next = StrandedCursor{SentTime: last.SentTime.Time, ID: last.ID}
 	}
-	last := found[len(found)-1]
-	return found, StrandedCursor{SentTime: last.SentTime.Time, ID: last.ID}, nil
+	found := make([]*Command, 0, len(page))
+	for i := range page {
+		if page[i].RouteOK {
+			found = append(found, &page[i].Command)
+		}
+	}
+	return found, next, nil
 }

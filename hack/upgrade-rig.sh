@@ -510,13 +510,6 @@ superuser_password() {
 api_server="${DC_UPGRADE_HOST:-localhost}:18081"
 api_scheme="http"
 
-# The local registry. The name is fixed by the containerd mirror in the kind
-# config, and it is the SAME container dcctl and deploy/local use — shared on
-# purpose, so a developer box runs one registry rather than three.
-registry="localhost:5000"
-registry_container="kind-registry"
-kind_network="kind"
-
 # 🔴 PINNED BY DIGEST, and the tag is kept beside it only so a reader can see the
 # version. `registry:3` is not a version — it is a name Docker Hub can repoint, so
 # an unpinned tag is a third-party dependency that moves under a release with no
@@ -530,13 +523,8 @@ kind_network="kind"
 # the drill reproducible, makes an upstream repush a diff rather than a silent
 # behaviour change, and lets a cache satisfy the pull by content.
 #
-# dcctl and deploy/local start this SAME container, so both pin the same reference
-# (backend/cli/bootstrap/steps.go). Whichever runs first is the
-# one that decides what is running; they must not disagree.
-#
-# hack/check-image-pins.sh enforces the shape. To move the pin: resolve the digest
-# from the tag you want (`crane digest registry:<version>`) and write both.
-registry_image="registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2"
+# shellcheck source=hack/lib/rig-registry.sh
+source "$repo_root/hack/lib/rig-registry.sh"
 
 # The registry the release pipeline publishes to. Read as a constant here rather
 # than pulled from the chart: this is the registry an OPERATOR pulls from, and the
@@ -1274,45 +1262,14 @@ tofu_default() {
   ' "$file"
 }
 
-# ensure_registry starts the local registry the NEW images are published to.
-#
-# dcctl creates this itself on its --build path, but this rig's baseline install
-# uses PUBLISHED images and so never takes that path — the registry has to exist
-# before the upgrade regardless, and creating it here means the failure to create
-# it lands before an hour of cluster time rather than after.
-ensure_registry() {
-  local running port
-  # Derived, never written twice. The port appears in three places that must
-  # agree — this publish, the image references the chart is given, and the
-  # containerd mirror in the kind config — and two of them are out of reach from
-  # here, so at least the two that are in reach come from one value.
-  port="${registry##*:}"
-  running="$(docker inspect -f '{{.State.Running}}' "$registry_container" 2>/dev/null || true)"
-  if [[ "$running" != "true" ]]; then
-    say "starting the local registry container $registry_container"
-    docker rm -f "$registry_container" >/dev/null 2>&1 || true
-    # Pulled by digest through the Docker Hub mirror fallback; the helper prints the
-    # reference to run (a local tag if a mirror served it).
-    local run_image
-    run_image="$("$repo_root/hack/docker-pull.sh" "$registry_image")" ||
-      fail "could not pull $registry_image from Docker Hub or any mirror"
-    docker run -d --restart=always -p "127.0.0.1:$port:5000" \
-      --name "$registry_container" "$run_image" >/dev/null
-  fi
-  # Idempotent: ignore "already exists in network".
-  docker network connect "$kind_network" "$registry_container" >/dev/null 2>&1 || true
-}
-
 create_cluster() {
-  if grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)"; then
-    if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
-      fail "snapshot roll requires a fresh kind cluster, found $cluster"
-    fi
-    say "kind cluster $cluster already exists; reusing it"
-    return
-  fi
+  rig_registry_prepare "$cluster"
   say "creating kind cluster $cluster"
-  kind create cluster --name "$cluster" --config "$kind_config" --wait 120s
+  if [[ "$upgrade_images" == build ]]; then
+    sed "s/kind-registry:5000/$cluster-registry:5000/" "$kind_config"
+  else
+    sed '/registry.mirrors."localhost:5000"/,+1d' "$kind_config"
+  fi | kind create cluster --name "$cluster" --config - --wait 120s --retain
 }
 
 # wait_for_api blocks until the ingress actually routes to a live backend.
@@ -1570,8 +1527,8 @@ verify_prebuild() {
   for image in "${images[@]}"; do
     status="$(curl -sSI --max-time 15 -o /dev/null -w '%{http_code}' \
       -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-      "http://$registry/v2/$image/manifests/$tag")" && [[ "$status" == 200 ]] ||
-      fail "missing target image $registry/$image:$tag"
+      "http://$rig_registry_host/v2/$image/manifests/$tag")" && [[ "$status" == 200 ]] ||
+      fail "missing target image $rig_registry_host/$image:$tag"
   done
 }
 
@@ -1643,7 +1600,6 @@ image_census() {
 cmd_up() {
   local mode="${1:-}" host="${DC_UPGRADE_HOST:-localhost}"
   local area area_args=() baseline_cluster_flags=(--compact)
-  local cluster_pid=""
 
   if [[ "$mode" == --tokceil ]]; then
     # tokceil-rig supplies its private kind cluster, caller profile and fixture values.
@@ -1658,9 +1614,9 @@ cmd_up() {
     extract_baseline
     build_baseline_dcctl
     pin_baseline_charts
-    ensure_registry
   else
     need_all
+    create_cluster
     mkdir -p "$work"
     chmod 700 "$work"
     # The marker from a previous session must not certify this one. See ran_file. The
@@ -1670,23 +1626,17 @@ cmd_up() {
     # Fresh even for two local drills of the same baseline in the same work directory.
     openssl rand -hex 16 >"$work/claims-session"
     rm -rf "${work:?}/reviewroll"
-    if [[ "${UPGRADE_LAYOUT:-}" == queue ]]; then
-      # The kind node does not use either binary. Start it while they compile.
-      create_cluster &
-      cluster_pid=$!
+    if [[ "$upgrade_images" == build ]]; then
+      rig_registry_start "$cluster" "$repo_root"
+      rig_registry_attach "$cluster"
+      rig_registry_load "$cluster"
     fi
     build_apiprobe
     extract_baseline
     build_baseline_dcctl
-    if [[ -n "$cluster_pid" ]]; then
-      wait "$cluster_pid" || fail "could not create the upgrade cluster"
-    else
-      create_cluster
-    fi
-    if [[ "$release_target_cli" == 0 ]]; then ensure_registry; fi
     if ko_required && [[ -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
       # A separate process group lets baseline failure stop the whole build.
-      REGISTRY="$registry" TAG="$DC_UPGRADE_PREBUILD" \
+      REGISTRY="$rig_registry_host" TAG="$DC_UPGRADE_PREBUILD" \
         setsid nice -n 10 "$repo_root/deploy/local/build-images.sh" >"$work/target-build.log" 2>&1 &
       prebuild_pid=$!
       trap stop_prebuild EXIT
@@ -1870,7 +1820,8 @@ resolve_upgrade_target() {
     # first shows up.
     note "the pull is anonymous — every package for $target_tag must be public"
   else
-    target_registry="$registry"
+    rig_registry_load "$cluster"
+    target_registry="$rig_registry_ref"
     if [[ -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
       target_tag="$DC_UPGRADE_PREBUILD"
       [[ -s "$work/prebuilt-tag" && "$(<"$work/prebuilt-tag")" == "$target_tag" ]] ||
@@ -1880,7 +1831,7 @@ resolve_upgrade_target() {
     fi
     target_tag="head-$(date -u +%Y%m%d%H%M%S)"
     say "building the working tree's images → $target_registry (tag $target_tag)"
-    REGISTRY="$target_registry" TAG="$target_tag" "$repo_root/deploy/local/build-images.sh"
+    REGISTRY="$rig_registry_host" TAG="$target_tag" "$repo_root/deploy/local/build-images.sh"
   fi
 }
 
@@ -10129,7 +10080,7 @@ selftest_prebuild() (
   cat > "$tmp/deploy/local/build-images.sh" <<'BUILD'
 #!/usr/bin/env bash
 set -eu
-[[ "$TAG" == head-1 && "$REGISTRY" == localhost:5000 ]]
+[[ "$TAG" == head-1 && "$REGISTRY" == localhost:53123 ]]
 trap 'touch "$fixture/stopped"; exit 1' TERM
 touch "$fixture/building"
 for _ in {1..200}; do
@@ -10149,7 +10100,9 @@ BUILD
   extract_baseline() { :; }
   build_baseline_dcctl() { :; }
   create_cluster() { :; }
-  ensure_registry() { :; }
+  rig_registry_start() { :; }
+  rig_registry_load() { rig_registry_host=localhost:53123; }
+  rig_registry_attach() { :; }
   rig_areas() { echo test; }
   pin_baseline_charts() { :; }
   choose_cluster_target() { :; }
@@ -11219,9 +11172,12 @@ destroy_rig_instance() {
     warn "dcctl destroy of instance $instance exited $? (an instance the baseline built may be refused); deleting the cluster anyway"
 }
 
-cmd_down() {
-  need kind
+cmd_down() (
   need docker
+  local registry
+  registry="$(rig_registry_owned "$cluster")"
+  trap 'rig_registry_remove "$cluster" "$registry" || exit 1' EXIT
+  need kind
   need kubectl
   need jq
   destroy_rig_instance
@@ -11231,13 +11187,7 @@ cmd_down() {
     rm -rf "${work:?}"
   fi
   remove_instance_state "$instance"
-  # The registry container is deliberately LEFT RUNNING. It is the same
-  # kind-registry that dcctl's --build path uses, so
-  # removing it here would break a developer's own cluster to tidy up after this
-  # one. Its images are the cost: `docker rm -f kind-registry` reclaims them.
-  note "$registry_container is left running — it is shared with dcctl and deploy/local."
-  note "Remove it with 'docker rm -f $registry_container' to reclaim this run's images."
-}
+)
 
 # shellcheck source=hack/lib/upgrade-v118.sh
 source "$repo_root/hack/lib/upgrade-v118.sh"
@@ -11310,12 +11260,15 @@ recreate) cmd_recreate ;;
 images) cmd_images "${2:?baseline or target}" ;;
 build-target)
   need ko
-  ensure_registry
-  REGISTRY="$registry" TAG="${DC_UPGRADE_PREBUILD:?}" "$repo_root/deploy/local/build-images.sh"
+  rig_registry_start "$cluster" "$repo_root"
+  rig_registry_load "$cluster"
+  REGISTRY="$rig_registry_host" TAG="${DC_UPGRADE_PREBUILD:?}" "$repo_root/deploy/local/build-images.sh"
   verify_prebuild "$DC_UPGRADE_PREBUILD"
   ;;
+export-target) rig_registry_export "$cluster" ;;
 import-target)
-  docker cp - "$registry_container:/var/lib/registry/" <"${2:?registry archive}"
+  rig_registry_load "$cluster"
+  rig_registry_import "$cluster" <"${2:?registry archive}"
   verify_prebuild "${DC_UPGRADE_PREBUILD:?}"
   printf '%s\n' "$DC_UPGRADE_PREBUILD" >"$work/prebuilt-tag"
   ;;

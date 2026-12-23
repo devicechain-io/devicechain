@@ -524,8 +524,9 @@ is created again.
 
 Event history can be carried across. The event store holds no ciphertext, so its backups do not
 need the root key. Destroy with `--keep-backups` and bootstrap with `--restore-tsdb-from`, as in
-[Recovering an instance](#recover). History is stored against tenant and device tokens, so it lines
-up with the tenants and devices you create again under the same tokens. Telemetry of a tenant you
+[Recovering an instance](#recover). History is stored against tenant and device tokens. Reconcile the registry and retirement history
+before recreating the original tenants and devices at their former addresses. Keep retired tokens
+reserved and assign fresh tokens to replacement tenants. Telemetry of a tenant you
 do not create again stays in the event store with no tenant row to drive its deletion. Without
 `--keep-backups`, destroy deletes event-store backups kept in the cluster's own object store.
 

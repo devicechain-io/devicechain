@@ -778,6 +778,8 @@ func TestDispatchOutstandingCommandIsLeftAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", a.CommandID).UpdateColumns(map[string]any{
 		"sent_time": time.Now().Add(-time.Hour), "delivery_attempts": DefaultPullMaxAttempts}).Error)
+	// Supply positive route evidence to isolate the outstanding-handoff guard.
+	require.NoError(t, f.db.Create(&CommandDispatchAttempt{CommandID: a.CommandID, DispatchNonce: a.WinningNonce, Route: "lwm2m", Provenance: "broker"}).Error)
 	stranded := func() int {
 		found, _, err := f.API.StrandedSentCommands(f.ctx, StrandedCursor{}, time.Now(), 10)
 		require.NoError(t, err)

@@ -176,7 +176,7 @@ func (g *sysConnGuard) judge(nc *nats.Conn, what string) {
 	if !g.judged.CompareAndSwap(false, true) {
 		return
 	}
-	cause := nc.LastError()
+	cause := messaging.SanitizeNATSError(nc.LastError())
 	if cause == nil {
 		cause = errors.New("the client reported no error")
 	}
@@ -829,7 +829,7 @@ func dialSystemAccount(ctx context.Context, cfg config.NatsConfiguration, wait t
 		// below is what makes the retry mean what this comment says.
 		nats.RetryOnFailedConnect(true),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-			log.Warn().Err(err).Msg("Lost the NATS system-account connection; broker presence is not " +
+			log.Warn().Err(messaging.SanitizeNATSError(err)).Msg("Lost the NATS system-account connection; broker presence is not " +
 				"being observed until it returns. Reconciliation repairs the gap.")
 		}),
 		nats.ReconnectHandler(func(*nats.Conn) {
@@ -852,7 +852,7 @@ func dialSystemAccount(ctx context.Context, cfg config.NatsConfiguration, wait t
 	}
 	conn, err := nats.Connect(url, opts...)
 	if err != nil {
-		return nil, err
+		return nil, messaging.SanitizeNATSError(err)
 	}
 	if err := waitConnected(ctx, conn, wait); err != nil {
 		guard.close(conn)
@@ -918,7 +918,7 @@ func waitConnected(ctx context.Context, nc *nats.Conn, timeout time.Duration) er
 			return nil
 		}
 		if nc.IsClosed() {
-			return fmt.Errorf("the system-account connection was closed: %v", nc.LastError())
+			return fmt.Errorf("the system-account connection was closed: %v", messaging.SanitizeNATSError(nc.LastError()))
 		}
 		if err := ctx.Err(); err != nil {
 			return err

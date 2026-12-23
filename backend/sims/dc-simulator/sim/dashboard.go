@@ -41,6 +41,7 @@ type dashboardTimeRange struct {
 type dashboardCanvas struct {
 	Grid        dashboardGrid  `json:"grid"`
 	Sizing      string         `json:"sizing"`
+	Depth       string         `json:"depth,omitempty"`
 	Breakpoints map[string]int `json:"breakpoints"`
 }
 
@@ -94,6 +95,13 @@ type dashboardWidget struct {
 	Layout     map[string]dashboardPlacement `json:"layout"`
 	Datasource *dashboardDatasource          `json:"datasource,omitempty"`
 	Options    map[string]any                `json:"options,omitempty"`
+	Frame      *dashboardFrame               `json:"frame,omitempty"`
+}
+
+type dashboardFrame struct {
+	Variant   string `json:"variant,omitempty"`
+	Header    string `json:"header,omitempty"`
+	Elevation string `json:"elevation,omitempty"`
 }
 
 // dashboardThreshold is one entry of the `thresholds` widget option: a severity band that

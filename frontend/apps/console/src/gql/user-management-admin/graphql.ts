@@ -150,8 +150,8 @@ export type AdminTenantCreateRequest = {
   tierToken: string;
   /**
    * Unique identifier for the tenant: letters, digits, hyphens and underscores, starting
-   * with a letter or digit, at most 128 characters. It cannot be changed. A token that
-   * belongs to a tenant being deleted is reserved and is refused until that deletion finishes.
+   * with a letter or digit, at most 128 characters. It cannot be changed. Choose a token
+   * never used on this instance, even with different capitalization.
    */
   token: string;
 };
@@ -281,10 +281,7 @@ export type DeletionWait =
    * person; blockedBy says which system and why.
    */
   | 'STORES'
-  /**
-   * Everything is clean and settled, but the deletion is not yet old enough to release the
-   * tenant's token for reuse.
-   */
+  /** The stores are clean and settled. The coordinator is waiting for old device credentials to expire. */
   | 'TOKEN_HOLD';
 
 /** A claim requirement to set on a connection. */

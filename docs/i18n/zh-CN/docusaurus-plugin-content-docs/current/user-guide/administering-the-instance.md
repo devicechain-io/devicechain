@@ -33,15 +33,15 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择 **New tenant**（新建租户）。表单需要填写：
 
-- **Token**（令牌）：租户在整个平台中的 ID。它根据名称，按实例的[令牌掩码](/concepts/system-settings#token-masks)生成，掩码显示在字段下方，旁边的按钮可再生成一个。之后不可更改。
-- **Name**（名称）：显示名称。
+- **Tenant ID**（租户 ID）：租户在整个平台中的 ID。由 DeviceChain 生成（UUID），以只读方式显示并带有复制按钮；无需手动输入，之后不可更改。租户创建之前，表单会保留该 ID，因此重新加载页面或在答复丢失后重试，发送的是同一个请求，不会创建第二个租户。如果该 ID 已被另一个租户使用，表单会提示并且不创建任何内容；如果它曾属于已删除的租户，请开始新的尝试以获得新的 ID。
+- **Name**（名称）：人们看到的名称，必填。如果已有同名租户，表单会给出提示，但仍可创建。
 - **Tier**（层级）：租户所遵循的套餐（参见[层级](#tiers)）。每个租户都有一个层级。
 - **Config (JSON)**（配置，JSON）：可选的自由格式 JSON 对象。
 - 租户自己的限额，见下文[租户的设置](#a-tenants-settings)。留空则继承。
 
 然后选择 **Create tenant**（创建租户）。
 
-<GuideShot id="admin-tenant-new" alt="New tenant 表单。Token 字段显示掩码 {slug} 和重新生成按钮，提示为 Pattern: {slug}。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
+<GuideShot id="admin-tenant-new" alt="New tenant 表单。Tenant ID 字段显示生成的 UUID 和复制按钮。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
 
 ### 租户页面 {#a-tenants-page}
 
@@ -69,15 +69,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 删除租户 {#deleting-a-tenant}
 
-**Delete** 会打开确认框。请仔细阅读：删除无法撤销。租户的登录会立即被吊销，其设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。在此完成之前，租户的令牌保持保留状态。
-
-<GuideShot id="admin-tenant-delete-confirm" alt="acme (sim) 页面上的“Delete tenant”确认框。内容为：Delete sim-acme? Sign-in is revoked immediately and this cannot be undone. 租户的设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。令牌 sim-acme 在此完成之前保持保留，完成后重新可用。有 Cancel 和 Delete 按钮。" />
+**Delete** 会打开确认框。请仔细阅读：删除无法撤销。租户的登录会立即被吊销，其设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。租户的令牌永久停用。
 
 删除进行期间，租户页面不再有 **Disable** 和 **Delete** 按钮以及单点登录面板，同时出现一个 **Deletion**（删除）选项卡。该选项卡以一行状态开头，说明删除正在等待什么。依次为：
 
 1. **Waiting on**（正在等待）：仍保存着租户数据的一个或多个存储系统。
 2. 所有存储系统都报告已清理完毕，删除再多等一小段时间，以确认没有更多数据到达。
-3. 数据回收完成，令牌在重新可用之前处于保留期：默认约 12 小时。
+3. 数据回收完成。删除将在隔离期结束后完成，默认约 12 小时。
 4. 所有检查均已通过，删除将在下一次清扫时完成。
 
 状态下方的表格中，租户有数据的每个存储系统占一行，并显示其状态：
@@ -88,13 +86,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 每行还显示已擦除的记录数和上次检查的时间。**Detail**（详情）列包含存储系统自己的备注。其中一些是很长的内部说明，解释系统有意不处理的内容，例如生命周期很短的登录记录；**Clean** 行上的备注只是脚注，不是需要处理的问题。删除进行期间，该选项卡会自动刷新；如果你刚删除后它是空的，说明第一次检查尚未运行，一分钟内就会开始。
 
-<GuideShot id="admin-tenant-deletion" alt="Harbor View pilot 的页面，令牌 harbor-view-pilot，带有 pilot、Disabled 和 Deleting since 10/14/2026 徽章，没有操作按钮。Deletion 选项卡已打开。状态行写道：Data reclamation is complete. 令牌 harbor-view-pilot 约 12 小时后重新可用。表格列出存储系统，从 blob、broker、detect 和 kv 开始，每个均为 Clean，已擦除 0 条，并带有上次检查时间。kv 行的 Detail 列中有一条很长的技术备注。" />
-
 ### 删除列表 {#the-deletions-list}
 
 **Tenants → Deletions**（租户 → 删除）按从新到旧的顺序列出实例上的所有租户删除。使用 **All**（全部）、**In progress**（进行中）和 **Completed**（已完成）按钮进行过滤。每一行显示令牌、删除的请求时间、状态（附带与该租户 Deletion 选项卡相同的一行摘要）、已擦除的记录数，以及已清理或仍保存数据的存储系统数量。
-
-<GuideShot id="admin-deletions" alt="Tenant deletions 页面，带有 All、In progress 和 Completed 过滤按钮。一行：harbor-view-pilot，请求时间 10/14/2026 4:19:03 PM，状态为 In progress，附注数据回收已完成且令牌约 12 小时后重新可用，已擦除 0 条，6 个系统，全部为 clean。" />
 
 这个列表是长期记录。删除完成后，租户的行和页面都会消失，因此已完成的删除只出现在这里。当有人要求你证明某个客户的数据已被擦除时，请打开它。完整时间线请参阅[租户删除](/deployment/tenant-deletion)。
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/glebarez/sqlite"
@@ -118,4 +119,36 @@ func TestTheRelationshipCacheIsBypassedWithNoTenantInContext(t *testing.T) {
 	require.Error(t, err, "a tenant-scoped read with no tenant must fail closed")
 	require.Equal(t, 0, kv.Gets, "the cache was consulted with no tenant to key it by")
 	require.Equal(t, 0, kv.Puts, "an entry was written with no tenant in the key")
+}
+
+// Run the edit after SQL has read the old row, while the fill is still in flight.
+func editDuringFill[T any](t *testing.T, db *gorm.DB, edit func(T) error) {
+	t.Helper()
+	edited := false
+	const callback = "test:edit_during_fill"
+	require.NoError(t, db.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+		if dest, ok := tx.Statement.Dest.(T); ok && !edited && tx.Error == nil {
+			edited = true
+			_ = tx.AddError(edit(dest))
+		}
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, db.Callback().Query().Remove(callback))
+		require.True(t, edited, "the edit did not overtake the fill")
+	})
+}
+
+func TestDeviceFillOvertakenByDisable(t *testing.T) {
+	f := newDisabledDeviceFixture(t)
+	capi := NewCachedApi(f.api, &Caches{DeviceByToken: msgtest.NewMemoryKV().NewCache()})
+	f.api.CacheEvictor = capi
+	editDuringFill(t, f.api.RDB.Database, func(*[]*Device) error {
+		_, err := f.api.UpdateDevice(f.ctx, "dev", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+		return err
+	})
+
+	rows, err := DevicesByTokenForEvent(f.ctx, capi, []string{"dev"})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].IsDisabled(), "the in-flight lookup must see the committed disable")
 }

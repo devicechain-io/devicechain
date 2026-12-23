@@ -782,18 +782,9 @@ func (sp *StateProcessor) mergeAdmitted(p pendingMerge) {
 }
 
 // dispose applies the platform's failure disposition (messaging.Dispose) to p after a
-// projection write failed with err: settled at once for an erased tenant, redelivered until
-// the finite MaxDeliver cap, then given up on (the projection is reconstructable, so dropping
-// beats looping forever). detail names the write, for the log.
-//
-// 🔑 THIS STATE PROJECTION DELIBERATELY DOES NOT HOLD ON A STORE OUTAGE (core/storehold), unlike
-// the consumers that letter and ack at the cap. It is rebuildable from the event history and
-// the next event for a device restamps it, so a few minutes of outage costs a stale live view
-// that repairs itself, while a hold would stop the reader and let the resolved-events backlog
-// (which event-management already holds) grow behind a cache. The OWNERSHIP consumer in
-// ownership_processor.go is the exception and does hold: a dropped ownership fact leaves a
-// sold device that reports nothing in its old owner's scoped view until it next speaks.
-// Revisit if this projection ever becomes the system of record.
+// projection write failed with err: erased work is settled immediately and
+// other failures get up to MaxDeliver deliveries. A quiet device may never
+// report again, so exhausted readings are handed to the broker recorder.
 func (sp *StateProcessor) dispose(p pendingMerge, err error, detail string) {
 	msg := p.msg
 	switch messaging.Dispose(msg, err) {
@@ -805,14 +796,15 @@ func (sp *StateProcessor) dispose(p pendingMerge, err error, detail string) {
 		msg.Ack()
 		p.done(core.ResultErased)
 	case messaging.Exhausted:
+		if hasReading(p.update) {
+			log.Error().Err(err).Str("correlation", msg.CorrelationID()).
+				Msg("Leaving an exhausted device reading unacknowledged for advisory recovery")
+			p.done(core.ResultRetry)
+			return
+		}
 		log.Error().Err(err).Str("correlation", msg.CorrelationID()).Msg(detail)
 		log.Error().Str("correlation", msg.CorrelationID()).Msg(fmt.Sprintf("Giving up on %s after %d attempts", detail, msg.NumDelivered))
 		msg.Ack()
-		// 🔑 "dropped", NOT "failed". This projection has no dead-letter path and wants
-		// none: it is rebuildable from the event history, so a state change nobody could
-		// apply is discarded rather than kept for inspection. Reporting it as "failed"
-		// would put it in the same bucket as the consumers that DO record what they gave
-		// up on, and an operator counting dead letters would be counting this too.
 		p.done(core.ResultDropped)
 	default:
 		// Transient: leave it UNACKED (do not nak) so AckWait paces redelivery —

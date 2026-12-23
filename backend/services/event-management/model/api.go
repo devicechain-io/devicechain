@@ -94,6 +94,8 @@ type EventManagementApi interface {
 	DistinctAnchorTenants(ctx context.Context) ([]string, error)
 	DistinctAnchorTargetsAfter(ctx context.Context, afterType, afterToken string) ([]AnchorRef, error)
 	DistinctAnchorDeviceTokensAfter(ctx context.Context, after string) ([]AnchorRef, error)
+	AnchorKeysForSweep(ctx context.Context, refs []AnchorRef, after *EventAnchor) ([]EventAnchor, error)
+	DeleteObservedAnchors(ctx context.Context, rows []EventAnchor) (int64, error)
 
 	// RecordDeviceTokenHeld moves forward the instant a live device is known to hold token
 	// (DeviceTokenHolder); the device-roster consumer and the anchor sweep call it. The two
@@ -691,9 +693,7 @@ func (api *Api) CreateEventAnchors(ctx context.Context, db *gorm.DB, anchors []*
 // received after it and must survive a late or replayed deletion fact. This is the
 // existing cleanup policy, not proof of incarnation. A nonzero bound first commits
 // a monotonic watermark and arms its resweep before deleting any anchors.
-// A zero `before` means unbounded: the reconciliation sweep passes
-// it because the sweep only deletes when the token resolves to no entity at all, so
-// every matching anchor is a true orphan.
+// A zero `before` means unbounded. The absence sweep uses DeleteObservedAnchors instead.
 func (api *Api) DeleteAnchorsForEntity(ctx context.Context, entityType string, entityToken string, before time.Time) (int64, error) {
 	if !before.IsZero() {
 		var err error

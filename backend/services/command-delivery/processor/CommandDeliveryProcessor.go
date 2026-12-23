@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/transport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
@@ -893,6 +894,9 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		return err
 	}
 	defer leave()
+	if route.transport == transport.LwM2M {
+		claimCtx = model.WithLwM2MBroker(claimCtx)
+	}
 	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(claimCtx, string(path)), cmd.ID)
 	if err != nil {
 		return err

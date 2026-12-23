@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -14,13 +15,17 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/entityevent"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/rs/zerolog/log"
 )
 
 // DeletionApi is the slice of the API the deletion consumer uses.
 type DeletionApi interface {
 	DeviceDeleted(ctx context.Context, deviceToken string, incarnation uint64, deletedTime time.Time) error
+	RecordDeviceDeletion(ctx context.Context, deviceToken string, incarnation uint64, deletedTime time.Time) error
 }
 
 // DeletionConsumer voids assignments covered by device-management's retained deletion
@@ -89,7 +94,7 @@ func (rc *DeletionConsumer) ExecuteStart(ctx context.Context) error {
 // handle applies one deletion fact and acks it or leaves it unacked for redelivery.
 func (rc *DeletionConsumer) handle(ctx context.Context, msg messaging.Message) {
 	msgctx, ev, err := entityevent.DecodeDeletion(ctx, msg)
-	if err != nil || ev.EntityType != entity.TypeDevice || ev.EntityToken == "" || ev.DeletedTime.IsZero() {
+	if err != nil || !applicableDeletion(ev) {
 		log.Warn().Err(err).Str("subject", msg.Subject).Msg("Entity-deleted fact dropped: it does not decode to a device.")
 		msg.Ack()
 		return
@@ -107,18 +112,40 @@ func (rc *DeletionConsumer) handle(ctx context.Context, msg messaging.Message) {
 	msg.Ack()
 }
 
-// retryOrDrop leaves a transiently failed fact unacked for redelivery. At the cap it
-// tries to dead-letter before acking. An erased tenant is settled where it stands.
+func applicableDeletion(ev *entityevent.EntityDeletedEvent) bool {
+	return ev.EntityType == entity.TypeDevice && ev.EntityToken != "" && !ev.DeletedTime.IsZero()
+}
+
+// RecoverDeletion records the fact from the max-delivery recorder. The sweep owns cleanup.
+func (rc *DeletionConsumer) RecoverDeletion(ctx context.Context, d messaging.MaxDelivery) error {
+	if d.Original == nil {
+		return nil
+	}
+	msg := messaging.Message{Subject: d.Original.Subject, Value: d.Original.Data}
+	ctx, ev, err := entityevent.DecodeDeletion(ctx, msg)
+	tenant, _ := core.TenantFromContext(ctx)
+	if err != nil || !applicableDeletion(ev) || msg.Subject != messaging.ScopedSubject(rc.Microservice.InstanceId, tenant, streams.EntityDeleted) {
+		return nil
+	}
+	err = rc.Api.RecordDeviceDeletion(ctx, ev.EntityToken, uint64(ev.EntityId), ev.DeletedTime)
+	if errors.Is(err, rdb.ErrTenantPurged) {
+		return nil
+	}
+	return err
+}
+
 func (rc *DeletionConsumer) retryOrDrop(ctx context.Context, msg messaging.Message, token string, err error) {
+	var cleanup *model.DeletionCleanupError
 	if rc.dead != nil {
 		ctx = log.With().Str("device", token).Logger().WithContext(ctx)
 	}
 	d := entityevent.SettleDeletion(ctx, msg, err, entityevent.ExhaustionPolicy{
 		Sink: rc.dead,
 		Letter: deadletter.Exhausted{
-			Summary:    "an entity-deleted fact could not be applied after every delivery attempt",
-			Reference:  token,
-			MaxPayload: maxDeadLetterPayload,
+			Summary:      "an entity-deleted fact could not be applied after every delivery attempt",
+			Reference:    token,
+			MaxPayload:   maxDeadLetterPayload,
+			LeaveUnacked: !errors.As(err, &cleanup),
 		},
 		NoLetterReason: "Entity-deleted fact failed past the redelivery cap without a dead-letter sink.",
 	})

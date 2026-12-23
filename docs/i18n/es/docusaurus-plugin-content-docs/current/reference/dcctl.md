@@ -5505,7 +5505,7 @@ dcctl sim create <name> [flags]
   -h, --help[=true|false]            help for create
       --host-header string           Host the instance Gateway routes on, when --server is an address (an IP or localhost) rather than that host; the sim presents it too (default: the instance's recorded host)
       --ingress string               device-plane HTTP ingress base URL (default http(s)://<server>:8081)
-      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse, officepulse, drone-race) (default "devicepulse")
+      --manifest string              built-in scenario to run (devicepulse, buildingpulse, widgetlab, sitepulse, fleetpulse, towerpulse, harborpulse, officepulse, drone-race, airpulse, campuspulse) (default "devicepulse")
       --mqtt-broker string           NATS MQTT gateway a scenario's command far end dials (default: the local cluster's published MQTT port on a loopback --server, else ssl://<server>:1883; set it explicitly for any other topology)
       --mqtt-insecure[=true|false]   skip verification of the MQTT gateway's certificate (defaults ON without --tls, since a local bring-up's gateway cert is self-signed; pass --mqtt-insecure=false to force verification)
       --seed int                     deterministic generation seed for the sim's populations (default 1)
@@ -5557,7 +5557,7 @@ The shared owner address an earlier simulator attached loses its membership here
 never deleted. Anyone else -- including an account that merely carries the sim's tag -- is not
 touched, and the tenant delete will say so.
 
-Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, incluidos los dispositivos, los paneles y la telemetría. Puedes volver a usar el nombre del simulador cuando la purga termine y se libere el token del tenant.
+Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, incluidos los dispositivos, los paneles y la telemetría. Usa un nombre nuevo para el simulador de reemplazo. El token del tenant eliminado queda retirado de forma permanente.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if
@@ -5843,9 +5843,9 @@ established as erased.
 
 "Erased" is the platform's own claim, read from the deletion record: every storage system has
 reported clean and has stayed clean for the settle window. It is not inferred here from an empty
-list of blockers. It comes before the deletion completes, because the tenant's token is then held
-for a further period (12 hours by default) before it can be reused. Use --until complete to wait
-for that release instead.
+list of blockers. It comes before the deletion completes. Completion also waits for the
+quarantine period (12 hours by default). Use --until complete to wait for final confirmation.
+The deleted tenant's token is permanently retired.
 
 -o json prints the deletion record as JSON on stdout (progress and errors go to stderr); the
 exit status is unchanged.
@@ -5853,7 +5853,7 @@ exit status is unchanged.
 With --wait the command polls until the target is reached, and exits non-zero if --timeout passes
 first. A tenant with no deletion record is an error, never a success.
 
-A token can be reused, so the command never reports "the newest record for the token". A tenant
+A token can have multiple deletion records from before the upgrade. A tenant
 that is being deleted is bound to its own deletion (its current epoch); a tenant that is not being
 deleted is an error; and once the tenant is gone, the newest completed deletion of the token is
 reported with its epoch printed. Pass --epoch to bind to one specific deletion regardless.
@@ -5883,7 +5883,7 @@ dcctl tenant-deletion status <token> [flags]
       --interval duration   how often --wait polls (default 10s)
   -o, --output string       output format: table or json (default "table")
       --timeout duration    how long --wait polls before giving up (default 30m0s)
-      --until string        what to wait for and require: erased (data established as gone) or complete (token released) (default "erased")
+      --until string        what to wait for and require: erased (data established as gone) or complete (erasure finalized) (default "erased")
       --wait[=true|false]   poll until the target is reached
 ```
 

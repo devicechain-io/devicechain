@@ -44,6 +44,7 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 		"user-management.iam_tenant_purge_stores":                indirectTable,
 		"user-management.iam_tenant_purges":                      indirectTable,
 		"user-management.iam_tenant_tiers":                       indirectTable,
+		"user-management.iam_tenant_token_reservations":          "Instance-wide token reservations have an enforced NULL tenant marker and survive erasure.",
 		"user-management.iam_tenant_vpartition_overrides":        indirectTable,
 		"user-management.iam_tenants":                            indirectTable,
 		"user-management.iam_vpartition_assignments":             indirectTable,

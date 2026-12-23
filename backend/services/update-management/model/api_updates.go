@@ -827,10 +827,10 @@ func (api *Api) CancelUpdate(ctx context.Context, assignmentToken string) (*Upda
 	if view == nil {
 		return nil, refuse(CodeAssignmentNotFound, "no update assignment with token %q", assignmentToken)
 	}
-	return api.cancelAssignment(ctx, view.Assignment)
+	return api.cancelAssignment(ctx, view.Assignment, true)
 }
 
-func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment) (*UpdateAssignmentView, error) {
+func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment, publish bool) (*UpdateAssignmentView, error) {
 	assignmentToken := asg.Token
 	for range casRetries {
 		view, err := api.AssignmentByToken(ctx, assignmentToken)
@@ -858,7 +858,9 @@ func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment) (*Up
 		if !won {
 			continue
 		}
-		api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token)
+		if publish {
+			api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token)
+		}
 		return api.AssignmentByToken(ctx, assignmentToken)
 	}
 	return nil, fmt.Errorf("update %q changed too often to cancel; try again", assignmentToken)

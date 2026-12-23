@@ -399,16 +399,14 @@ func TestParkLosesToPullAckAfterScan(t *testing.T) {
 		t.Fatalf("pull: got %d, err=%v", len(got), err)
 	}
 	ageSent(t, api, ctx, "cmd-d", time.Hour)
-	page, _, err := api.StrandedSentCommands(ctx, StrandedCursor{}, time.Now(), 1)
-	if err != nil || len(page) != 1 {
-		t.Fatalf("scan: got %d, err=%v", len(page), err)
-	}
+	// A pull never qualifies for recovery. Simulate an old scan already in flight.
+	scanned := commandRow(t, api, ctx, "cmd-d")
 	if ok, err := api.AcknowledgeDelivery(ctx, "cmd-d", "d"); err != nil || !ok {
 		t.Fatalf("ack: ok=%v err=%v", ok, err)
 	}
 	checkPark := func() {
 		t.Helper()
-		landed, moved, err := api.ParkClaim(ctx, page[0].Token, page[0].DispatchNonce.String)
+		landed, moved, err := api.ParkClaim(ctx, scanned.Token, scanned.DispatchNonce.String)
 		if err != nil || moved || landed != "" {
 			t.Fatalf("park after ack: landed=%s moved=%v err=%v", landed, moved, err)
 		}

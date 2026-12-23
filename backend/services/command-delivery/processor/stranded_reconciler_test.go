@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-command-delivery/presence"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -27,6 +28,37 @@ import (
 // production while its tests stayed green. See sparkplugSource for that story.
 const lwm2mSource = "lwm2m"
 
+func TestStrandedRoute(t *testing.T) {
+	api, ctx := realApi(t), gateTenantCtx()
+	service := &auth.Claims{TokenType: auth.TokenTypeService}
+	service.Subject = "lwm2m-ingest"
+	lw := auth.WithClaims(ctx, service)
+	proc := exhaustionProc(api, &failingWriter{})
+	reader := &scriptedReader{states: map[string]presence.State{}}
+	proc.Presence = reader
+	for _, source := range []string{mqttSource, lwm2mSource, "unknown", "sparkplug"} {
+		cmd := queueFor(t, api, source, source)
+		require.NoError(t, proc.deliverCommand(ctx, cmd, pathSweep, routingOf(true, source)))
+		if source == "unknown" {
+			_, won, err := api.ConfirmDispatch(lw, source, loadByToken(t, api, ctx, source).DispatchNonce.String)
+			require.NoError(t, err)
+			require.True(t, won)
+		}
+		reader.states[source] = asserted(false, lwm2mSource)
+	}
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.Command{}).Where("status = ?", "SENT").Update("sent_time", time.Now().Add(-2*StrandedSentGrace)).Error)
+	require.NoError(t, proc.reconcileStrandedPage(t.Context()))
+	for source := range reader.states {
+		_, won, err := api.MarkSentByToken(lw, source)
+		require.NoError(t, err)
+		require.Equal(t, source == lwm2mSource, won, source)
+	}
+	page, _, err := api.StrandedSentCommands(ctx, model.StrandedCursor{}, time.Now().Add(time.Minute), 5)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, lwm2mSource, page[0].Token)
+}
+
 func TestStrandedNeverRearmsAcknowledgedPull(t *testing.T) {
 	api := realApi(t)
 	ctx := gateTenantCtx()
@@ -38,7 +70,7 @@ func TestStrandedNeverRearmsAcknowledgedPull(t *testing.T) {
 	ok, err := api.AcknowledgeDelivery(ctx, "cmd-pull", "pull")
 	require.NoError(t, err)
 	require.True(t, ok)
-	_, claimed, err := api.MarkSentByToken(ctx, "cmd-push")
+	_, claimed, err := api.MarkSent(model.WithLwM2MBroker(ctx), loadByToken(t, api, ctx, "cmd-push").ID)
 	require.NoError(t, err)
 	require.True(t, claimed)
 

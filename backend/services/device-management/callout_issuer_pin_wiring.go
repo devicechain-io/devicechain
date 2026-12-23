@@ -112,7 +112,7 @@ func dialSystemConnection(cfg mscfg.NatsConfiguration, name, user, password stri
 		// refuses certificate connects until the dial lands, which is the intended behaviour.
 		nats.RetryOnFailedConnect(true),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-			log.Warn().Err(err).Str("connection", name).Msg("Lost the NATS system-account connection.")
+			log.Warn().Err(messaging.SanitizeNATSError(err)).Str("connection", name).Msg("Lost the NATS system-account connection.")
 		}),
 		nats.ReconnectHandler(func(*nats.Conn) {
 			log.Info().Str("connection", name).Msg("Reconnected to the NATS system account.")
@@ -129,7 +129,7 @@ func dialSystemConnection(cfg mscfg.NatsConfiguration, name, user, password stri
 	}
 	conn, err := nats.Connect(fmt.Sprintf("nats://%s:%d", cfg.Hostname, cfg.Port), opts...)
 	if err != nil {
-		return nil, fmt.Errorf("dialling the NATS system account for %s: %w", name, err)
+		return nil, fmt.Errorf("dialling the NATS system account for %s: %w", name, messaging.SanitizeNATSError(err))
 	}
 	// Give the first dial a moment so a healthy start does not refuse its first connects, but do
 	// not hold the service up on a broker that is not there.

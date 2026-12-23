@@ -490,7 +490,8 @@ func (api *Api) UpdateIntegration(ctx context.Context, token string, request *In
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	itype := IntegrationType(matches[0].Type)
+	original := matches[0]
+	itype := IntegrationType(original.Type)
 
 	// Everything that can refuse resolves before anything is written.
 	var newScope []*DeviceType
@@ -548,16 +549,19 @@ func (api *Api) UpdateIntegration(ctx context.Context, token string, request *In
 		base.Generic = generic
 		return nil
 	}
-	preview := *matches[0]
+	preview := *original
 	if err := apply(&preview); err != nil {
 		return nil, err
 	}
 
 	var updated *Integration
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockIntegrationByToken(tx, token)
+		locked, err := rdb.LockPinned[Integration](tx, original.ID, "UPDATE")
 		if err != nil {
 			return err
+		}
+		if locked.Token != token {
+			return gorm.ErrRecordNotFound
 		}
 		if err := apply(locked); err != nil {
 			return err

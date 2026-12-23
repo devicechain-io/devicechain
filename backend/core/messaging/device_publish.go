@@ -79,7 +79,7 @@ func (nmgr *NatsManager) devicePublisher() (*deviceLink, error) {
 	opts = append(opts, nats.RetryOnFailedConnect(false), nats.ReconnectBufSize(-1),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			if !link.requested.Load() {
-				log.Warn().Str("area", area).Err(redactNatsParseError(err)).Msg("NATS device publisher disconnected. Reconnecting")
+				log.Warn().Str("area", area).Err(SanitizeNATSError(err)).Msg("NATS device publisher disconnected. Reconnecting")
 			}
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
@@ -89,7 +89,7 @@ func (nmgr *NatsManager) devicePublisher() (*deviceLink, error) {
 		// reconcile. Only a permanent close requires a process restart.
 		nats.ClosedHandler(func(nc *nats.Conn) {
 			if !link.requested.Load() {
-				nmgr.Microservice.MarkNotLive(fmt.Errorf("NATS device publisher closed permanently: %v", redactNatsParseError(nc.LastError())))
+				nmgr.Microservice.MarkNotLive(fmt.Errorf("NATS device publisher closed permanently: %v", SanitizeNATSError(nc.LastError())))
 			}
 		}))
 	go nmgr.dialDevicePublisher(link, nmgr.NatsUrl(), opts)
@@ -120,7 +120,7 @@ func (nmgr *NatsManager) dialDevicePublisher(link *deviceLink, urls string, opts
 			return
 		}
 		link.dialFailed.Store(true)
-		log.Warn().Err(redactNatsParseError(err)).Msg("NATS device publisher dial failed. Retrying")
+		log.Warn().Err(SanitizeNATSError(err)).Msg("NATS device publisher dial failed. Retrying")
 		select {
 		case <-link.stop:
 			return

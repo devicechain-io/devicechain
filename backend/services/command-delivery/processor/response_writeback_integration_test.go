@@ -49,6 +49,7 @@ func TestLostResponseWritebackOnPostgres(t *testing.T) {
 	}
 	defer func() { newRealApi = sqliteApi }()
 
+	t.Run("recovery", TestStrandedRoute)
 	t.Run("replacement command", TestLostResponseBeforeReplacementDispatch)
 	t.Run("original response", TestWritebackRequiresOriginalResponse)
 	t.Run("truncated", TestWritebackTruncatedResponse)
