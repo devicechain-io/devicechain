@@ -213,14 +213,17 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 	}
 	uninstall()
 
-	// A writer that outlasts every attempt. The refusal must leave no table.
+	// A writer that outlasts every attempt. Replay must finish the staged table.
 	stuck, _ := begin()
 	require.NoError(t, oldInsert(stuck, "stuck"))
 	short, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	err := NewShadowPublishersSchema().Migrate(session().WithContext(short))
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.False(t, installed(), "a refused install left its table")
+	require.True(t, installed())
+	var linked bool
+	require.NoError(t, session().Raw(`SELECT EXISTS (SELECT FROM pg_constraint WHERE conname='shadow_publisher_boot')`).Row().Scan(&linked))
+	require.False(t, linked)
 	require.NoError(t, stuck.Rollback().Error)
 
 	// An old purge is halfway through its deletes, and an old insert is open.
@@ -265,7 +268,9 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 
 	// The other order: an old pod inserts while the install holds the table.
 	uninstall()
+	require.NoError(t, session().Migrator().CreateTable(&shadowPublisherSnapshot{}))
 	install, installPID := begin()
+	require.NoError(t, install.Exec(shadowPublisherBootFK).Error)
 	require.NoError(t, installShadowPublishers(install))
 	go func() { done <- oldInsert(session(), "during") }()
 	blockedBy(installPID, "the insert did not wait for the install")

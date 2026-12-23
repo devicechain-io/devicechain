@@ -36,10 +36,12 @@ func NewDeviceESIMSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270406000002",
 		Migrate: func(db *gorm.DB) error {
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				return tx.AutoMigrate(&deviceESIMSnapshot{})
+			}); err != nil {
+				return err
+			}
 			return rdb.AlterBusyTable(db.Statement.Context, db, `"device-management".device_replacements`, func(tx *gorm.DB) error {
-				if err := tx.AutoMigrate(&deviceESIMSnapshot{}); err != nil {
-					return err
-				}
 				if err := tx.Exec(clearESIMAfterReplacement).Error; err != nil {
 					return err
 				}
