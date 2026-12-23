@@ -2657,6 +2657,14 @@ func (nmgr *NatsManager) NewReader(suffix string, opts ...ReaderOption) (Message
 		// gone is the work queue refusing this reader's create beside it (or the broker still
 		// rolling). Failing the start for it is what crashed a pod across a broker roll: leave
 		// the reader unbound instead, and its read loop re-binds with backoff (see ReadMessage).
+		//
+		// The same holds when the delete WAS confirmed but a pod of the earlier build recreated its
+		// filtered durable before this reader's own create: the broker's refusal is the work queue's
+		// own answer (workQueueRefusal), not a fault of this pod, and the next bind deletes the old
+		// name again. Any other error still fails the start.
+		if r.legacyDurable != "" && r.legacyDurable != r.durable && workQueueRefusal(err) {
+			r.legacyUnconfirmed.Store(true)
+		}
 		if !r.legacyUnconfirmed.Load() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) {
 			return nil, err
 		}
@@ -2692,6 +2700,20 @@ func isConsumerGone(err error) bool {
 		errors.Is(err, nats.ErrConsumerNotActive) ||
 		errors.Is(err, nats.ErrNoResponders)
 }
+
+// workQueueRefusal reports the broker's own refusal of a consumer that overlaps another one on a
+// work-queue stream (JSConsumerWQMultipleUnfilteredErr, JSConsumerWQConsumerNotUniqueErr). It is
+// matched by API error code, never by text.
+func workQueueRefusal(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) &&
+		(apiErr.ErrorCode == jsErrWQMultipleUnfiltered || apiErr.ErrorCode == jsErrWQConsumerNotUnique)
+}
+
+const (
+	jsErrWQMultipleUnfiltered nats.ErrorCode = 10099
+	jsErrWQConsumerNotUnique  nats.ErrorCode = 10100
+)
 
 // The bounds on deleting the earlier build's capture durable; see retireLegacyCaptureDurable.
 const (

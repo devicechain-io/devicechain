@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +72,12 @@ type oldPod struct {
 	mu       sync.Mutex
 	rebinds  int
 	refusals int
+	// ready is set once the new reader's durable is confirmed to exist. A re-bind that STARTS
+	// after that must be refused: the work queue forbids it beside the new durable. One that
+	// started earlier may win the race, and the new reader then deletes it again.
+	ready        atomic.Bool
+	lateRebinds  int
+	lateAccepted int
 }
 
 func (p *oldPod) run(stop <-chan struct{}, created time.Time) {
@@ -87,11 +94,18 @@ func (p *oldPod) run(stop <-chan struct{}, created time.Time) {
 		if err != nil && !errors.Is(err, nats.ErrConsumerNotFound) {
 			continue
 		}
+		startedLate := p.ready.Load()
 		bindErr := oldBuildBind(p.js, p.durable)
 		p.mu.Lock()
 		p.rebinds++
 		if bindErr != nil {
 			p.refusals++
+		}
+		if startedLate {
+			p.lateRebinds++
+			if bindErr == nil {
+				p.lateAccepted++
+			}
 		}
 		p.mu.Unlock()
 		if info, err := p.js.ConsumerInfo(captureStreamOn("test"), p.durable); err == nil {
@@ -143,27 +157,33 @@ func TestARollingUpgradeBesideAnOldPodLeavesTheCaptureUnfiltered(t *testing.T) {
 	require.Equal(t, "before", string(msg.Value), "the message stored before the roll was not delivered")
 	require.NoError(t, msg.Ack())
 
+	// The reader is bound and has delivered, so its durable exists. From here the old pod's
+	// re-binds must all be refused.
+	old.ready.Store(true)
 	// Let the old pod notice and re-bind, as its failing fetch would make it do.
-	waitWithin(t, 5*time.Second, "the old pod to re-bind at least once", func() bool {
+	waitWithin(t, 5*time.Second, "the old pod to re-bind at least three times after the new durable exists", func() bool {
 		old.mu.Lock()
 		defer old.mu.Unlock()
-		return old.rebinds >= 1
+		return old.lateRebinds >= 3
 	})
 	time.Sleep(500 * time.Millisecond)
 
 	after, err := nmgr.js.ConsumerInfo(captureStreamOn("test"), reader.durable)
 	require.NoError(t, err)
 	old.mu.Lock()
-	rebinds, refusals := old.rebinds, old.refusals
+	rebinds, refusals, lateRebinds, lateAccepted := old.rebinds, old.refusals, old.lateRebinds, old.lateAccepted
 	old.mu.Unlock()
-	t.Logf("after the roll: durable=%s filterSubject=%q filterSubjects=%v oldRebinds=%d oldRefusals=%d",
-		reader.durable, after.Config.FilterSubject, after.Config.FilterSubjects, rebinds, refusals)
+	t.Logf("after the roll: durable=%s filterSubject=%q filterSubjects=%v oldRebinds=%d oldRefusals=%d lateRebinds=%d lateAccepted=%d",
+		reader.durable, after.Config.FilterSubject, after.Config.FilterSubjects, rebinds, refusals, lateRebinds, lateAccepted)
 	require.Empty(t, after.Config.FilterSubject, "the old pod put a filter back on the new reader's durable")
 	require.Empty(t, after.Config.FilterSubjects, "the old pod put the filter list back on the new reader's durable")
 	if reader.durable != legacy {
 		_, err := js.ConsumerInfo(captureStreamOn("test"), legacy)
 		require.ErrorIs(t, err, nats.ErrConsumerNotFound, "the old pod recreated its filtered durable beside the new one")
-		require.Equal(t, rebinds, refusals, "an old pod's re-bind was accepted")
+		// A re-bind that won the race BEFORE the new durable existed is allowed (the new reader
+		// retires it again, and the checks above show nothing was left behind). One that started
+		// after must be refused.
+		require.Zero(t, lateAccepted, "an old pod's re-bind that started after the new durable existed was accepted")
 	}
 
 	// And the new reader still delivers.
