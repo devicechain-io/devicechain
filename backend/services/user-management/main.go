@@ -26,6 +26,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-user-management/admin"
@@ -246,6 +247,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			}
 			DeadLetterConsumer = deadletters.NewConsumer(Microservice, reader, DeadLetterStore,
 				core.NewNoOpLifecycleCallbacks(), DeadLetterMetrics)
+			DeadLetterConsumer.Hold = storehold.New(Microservice, "dead-letters", storehold.RDBProbe(RdbManager))
 			return DeadLetterConsumer.Initialize(context.Background())
 		})
 	// Built by hand rather than through core/service, so the max-delivery recorder is

@@ -7,27 +7,27 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
 
-// 🔴 THERE IS DELIBERATELY NO IN-PROCESS RETRY HERE, and an earlier version of this file
-// had one. It looked like free insurance — ride out a database blip inside one delivery
-// attempt, spending none of the five — and it does not work at this seam, because the
-// reader FETCHES IN BATCHES whose AckWait timers all start at the fetch. A per-message
-// retry budget multiplies by the batch size: a 45-second budget across a batch of 64 is
-// three quarters of an hour, during which the broker has long since redelivered everything
-// after the first message and the buffered copies are carrying a stale NumDelivered — so
-// the final-attempt decision, which is the one that declares a loss, would be taken on a
-// count that no longer matches the broker's.
+// 🔴 THERE IS DELIBERATELY NO IN-PROCESS RETRY OF AN ORDINARY FAILURE HERE, and an earlier
+// version of this file had one. It does not work at this seam, because the reader FETCHES IN
+// BATCHES whose AckWait timers all start at the fetch: a per-message budget multiplies by the
+// batch size, and the buffered copies would carry a stale NumDelivered, so the final-attempt
+// decision, which declares a loss, would rest on a count that no longer matches the broker's.
 //
-// The delivery attempts are the retry. Five of them, AckWait apart, is about five minutes,
-// which is the real window; anything longer than that is an outage, and an outage is what
-// dead_letters_unstored_total and its alert exist to report.
+// The delivery attempts are the retry for an ordinary failure: five of them, AckWait apart,
+// about five minutes. A database OUTAGE is different and is held (core/storehold): the letter
+// stays unacked and beaten, outside its delivery budget, until the store answers again.
+// dead_letters_unstored_total and its alert report what is left, a letter that failed on its
+// last delivery for a reason that is not an outage.
 
 // Consumer drains the platform's dead-letter stream into the store.
 //
@@ -35,12 +35,10 @@ import (
 // giving up at the redelivery cap is safe BECAUSE the giving-up is recorded; this is where
 // that recording happens, so a give-up here is the failure with nothing behind it.
 //
-// 🔴 "UNACKED FOREVER" IS NOT AVAILABLE, AND AN EARLIER VERSION OF THIS COMMENT CLAIMED IT
-// WAS. Every reader in this platform gets messaging.MaxDeliver (5) — it is pinned in
-// consumerConfig and is not a per-reader option — so declining to ack buys five delivery
-// attempts, not infinite ones, and after the fifth the broker stops redelivering and the
-// letter is stranded on the stream until it ages out. There is no disposition here that
-// makes a long database outage lossless.
+// 🔴 A STORE OUTAGE IS HELD, NOT SPENT. Every reader gets messaging.MaxDeliver (5), pinned in
+// consumerConfig, so declining to ack buys five delivery attempts and no more. The hold keeps
+// the letter's ack window open while the database refuses writes, so an outage does not use
+// them up. What remains below is for failures that are not an outage.
 //
 // What is available is spending those five attempts well, and saying so when they run out:
 //
@@ -74,6 +72,13 @@ type Consumer struct {
 	procCtx    context.Context
 	procCancel context.CancelFunc
 	wg         sync.WaitGroup
+
+	// Hold keeps a letter unacked, outside its delivery budget, while the database cannot
+	// take writes. Nil holds nothing and stores as before (tests assembled by literal).
+	Hold *storehold.Holder
+
+	// record is the store write; a test replaces it. Nil means store.Record.
+	record func(ctx context.Context, tenant string, streamSeq uint64, appendTime time.Time, e deadletter.Envelope) error
 
 	lifecycle core.LifecycleManager
 }
@@ -209,7 +214,13 @@ func (c *Consumer) handle(msg messaging.Message) {
 		c.ack(msg)
 		return
 	}
-	if err := c.store.Record(c.procCtx, tenant, msg.StreamSeq, msg.AppendTime, e); err != nil {
+	record := c.store.Record
+	if c.record != nil {
+		record = c.record
+	}
+	if err := c.Hold.RunCtx(c.procCtx, c.procCtx, []messaging.Message{msg}, func(ctx context.Context) error {
+		return record(ctx, tenant, msg.StreamSeq, msg.AppendTime, e)
+	}); err != nil {
 		switch messaging.Dispose(msg, err) {
 		case messaging.TenantErased:
 			// Unreachable today: the dead-letter table is fence-exempt.

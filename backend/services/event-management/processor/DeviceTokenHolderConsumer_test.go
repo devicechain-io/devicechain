@@ -93,3 +93,16 @@ func TestHolderConsumer_TransientThenExhausted(t *testing.T) {
 		assert.Equalf(t, tc.acked, ack.acked, "delivery %d", tc.delivered)
 	}
 }
+
+// Shutdown ends an attempt without ending the delivery budget: a fact that fails on its last
+// delivery while the service is stopping is left for the next pod, not acked.
+func TestHolderConsumer_FinalDeliveryDuringShutdownIsNotAcked(t *testing.T) {
+	api := new(emtest.MockApi)
+	api.Mock.On("RecordDeviceTokenHeld", "pump-1", mock.Anything).Return(errors.New("db down"))
+	ack := &stubAck{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	(&DeviceTokenHolderConsumer{Api: api}).handle(ctx, rosterMsg(t, rosterSubject,
+		&contract.DeviceRosterEvent{DeviceToken: "pump-1", ExpectedSince: time.Now()}, messaging.MaxDeliver, ack))
+	assert.Equal(t, 0, ack.acked)
+}
