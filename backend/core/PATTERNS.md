@@ -21,9 +21,11 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
 | insert many rows in one transaction | `rdb.CreateChunked`, `rdb.RowsPerInsert`, `rdb.IsStatementTooLarge` | `backend/core/rdb` |
+| keep a standalone JetStream store across worker restarts | `test.StartJetStream` | `backend/core/test` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
+| park a test worker at a selected checkpoint | `handoffqual.Arm`, `handoffqual.ArmCheckpoint`, `handoffqual.Pause.Hit`, `handoffqual.Pause.Wait`, `handoffqual.Pause.Release` | `backend/core/test/handoffqual` |
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
 | prove a failed device publish has left the NATS reconnect buffer | `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` | `backend/core/messaging` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
@@ -33,7 +35,9 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
 | sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
+| start a fresh copy of the current test binary | `test.Subprocess`, `test.RunInSubprocess` | `backend/core/test` |
 | stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
+| test one operation across a process restart | `restarttest.Run`, `restarttest.Operation` | `backend/core/test/restarttest` |
 | track the socket that may have sent a device publish | `messaging.WriteTracked` | `backend/core/messaging` |
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
@@ -249,6 +253,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Not for:** owner migrations or a service already using ModeVerifyOnly, which also waits for the chain
 - **Tags:** migration verification, schema, additive upgrades, runtime grants
 
+### keep a standalone JetStream store across worker restarts
+
+- **Use:** `test.StartJetStream` (`backend/core/test`)
+- **Replaces:** local embedded broker setup and store teardown code
+- **Example:** backend/services/device-management/processor/resolved_envelope_cluster_test.go checks resolved sends against a retained broker stream
+- **Not for:** replicated stream and route fault tests, which use StartJetStreamCluster
+
 ### stop a shared test resource after m.Run without a silent hang
 
 - **Use:** `test.BoundedTeardown`, `test.GuardTeardown` (`backend/core/test`)
@@ -256,6 +267,27 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/event-processing/processor/logsink_test.go dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker)
 - **Not for:** work inside a test (go test's -timeout covers it), a teardown that may legitimately take minutes (raise the limit instead), or abandoning a hung call: expiry only panics with every goroutine stack
 - **Tags:** TestMain, teardown, shutdown, watchdog, goroutine dump, hang, embedded server
+
+### start a fresh copy of the current test binary
+
+- **Use:** `test.Subprocess`, `test.RunInSubprocess` (`backend/core/test`)
+- **Replaces:** hand-built test filters and platform-specific child process launchers
+- **Example:** backend/core/test/restarttest/restart.go re-executes one restart scenario
+- **Not for:** external services with their own fixture launchers
+
+### park a test worker at a selected checkpoint
+
+- **Use:** `handoffqual.Arm`, `handoffqual.ArmCheckpoint`, `handoffqual.Pause.Hit`, `handoffqual.Pause.Wait`, `handoffqual.Pause.Release` (`backend/core/test/handoffqual`)
+- **Replaces:** timed sleeps to guess whether an operation reached a fault boundary
+- **Example:** backend/core/test/restarttest/restart.go waits for the selected checkpoint before killing a child
+- **Not for:** production coordination or a worker that cannot stop on a cancelled Hit
+
+### test one operation across a process restart
+
+- **Use:** `restarttest.Run`, `restarttest.Operation` (`backend/core/test/restarttest`)
+- **Replaces:** per-service crash simulation and subprocess supervision
+- **Example:** backend/services/event-management/processor/persist_restart_test.go interrupts a persistence batch before the broker ack
+- **Not for:** storage server crashes or concurrent owners
 
 ### turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly
 

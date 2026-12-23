@@ -386,7 +386,7 @@ func TestFlagOffStoresTodaysMessagesOnTheBroker(t *testing.T) {
 	t.Cleanup(func() { zerolog.SetGlobalLevel(prev) })
 
 	const events = 200
-	srv := startReadersServer(t)
+	srv := dctest.StartJetStream(t)
 	instance := fmt.Sprintf("envoff%d", time.Now().UnixNano())
 	base := time.Now().Add(-time.Minute)
 	p := startResolvePipeline(t, pipelineSpec{

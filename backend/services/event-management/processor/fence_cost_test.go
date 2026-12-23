@@ -45,6 +45,13 @@ func newFencedPersistenceWorker(t *testing.T) (*EventPersistenceWorker, *gorm.DB
 	t.Helper()
 	counter := rdbtest.NewStatementCounter(rdb.FenceTable)
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: counter})
+	worker := fencedPersistenceWorker(t, db)
+	migratePersistenceDB(t, db)
+	return worker, db, counter
+}
+
+func fencedPersistenceWorker(t *testing.T, db *gorm.DB) *EventPersistenceWorker {
+	t.Helper()
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
@@ -57,6 +64,11 @@ func newFencedPersistenceWorker(t *testing.T) (*EventPersistenceWorker, *gorm.DB
 	if err := rdb.RegisterTenantFence(db); err != nil {
 		t.Fatalf("register erasure fence: %v", err)
 	}
+	return &EventPersistenceWorker{Api: model.NewApi(&rdb.RdbManager{Database: db})}
+}
+
+func migratePersistenceDB(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &rdb.AuditEvent{},
 		&model.Event{}, &model.MeasurementEvent{}, &model.LocationEvent{}, &model.AlertEvent{},
 		&model.StateChangeEvent{}, &model.EventAnchor{}, &model.EntityDeletionWatermark{}); err != nil {
@@ -83,7 +95,6 @@ func newFencedPersistenceWorker(t *testing.T) (*EventPersistenceWorker, *gorm.DB
 			t.Fatalf("create index: %v", err)
 		}
 	}
-	return &EventPersistenceWorker{Api: model.NewApi(&rdb.RdbManager{Database: db})}, db, counter
 }
 
 func sysDB(db *gorm.DB) *gorm.DB {
