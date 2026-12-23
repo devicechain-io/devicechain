@@ -29,7 +29,7 @@ type UpdateReportsApi interface {
 	CurrentUpdates(ctx context.Context, deviceToken string) ([]model.UpdateAssignmentView, error)
 	PublishSyncAnswer(ctx context.Context, deviceToken string, views []model.UpdateAssignmentView) error
 	GrantDownload(ctx context.Context, deviceToken, assignmentToken string) (*model.Grant, error)
-	PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string)
+	PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error
 	PublishGrant(ctx context.Context, deviceToken, assignmentToken string, g *model.Grant) error
 }
 
@@ -436,7 +436,7 @@ func (rc *ReportsConsumer) grant(ctx context.Context, device, assignment string)
 				Msg("A device asked for a download but updates.downloadBaseUrl is not set; no capability can be issued.")
 		}
 		if refusal.Stale {
-			rc.Api.PublishCancelFor(ctx, device, refusal.AttemptToken, assignment)
+			return rc.Api.PublishCancelFor(ctx, device, refusal.AttemptToken, assignment)
 		}
 		return nil
 	case errors.Is(err, model.ErrDeviceDisabled):

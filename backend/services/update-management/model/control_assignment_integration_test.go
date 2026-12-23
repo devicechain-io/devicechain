@@ -70,7 +70,7 @@ func TestClaimsV20OTAAssignmentDormantPostgres(t *testing.T) {
 	require.Zero(t, api.Undelivered.Load())
 	require.Len(t, e.desired.sent, 1)
 	require.Equal(t, 1, strings.Count(logs.String(), "\n"))
-	require.Contains(t, logs.String(), "Unable to publish to a device's desired channel; the device picks the state up at its next sync.")
+	require.Contains(t, logs.String(), "Unable to publish to a device's desired channel.")
 	require.Contains(t, logs.String(), `"kind":"update.assignment"`)
 }
 

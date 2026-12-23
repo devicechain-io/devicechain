@@ -185,7 +185,7 @@ func (api *Api) DeviceRosterChanged(ctx context.Context, deviceToken string, ena
 	if err != nil {
 		return err
 	}
-	return api.PublishSyncAnswer(ctx, deviceToken, views)
+	return api.publishSyncAnswer(ctx, deviceToken, views, false)
 }
 
 // deviceGate checks existence, identity and quarantine through a bounded cache. Assignments
@@ -244,9 +244,7 @@ func assignmentIsForDevice(asg UpdateAssignment, facts DeviceFacts) bool {
 }
 
 // DesiredPublisher puts one encoded message on a device's desired-state channel. The tenant comes
-// from ctx. Delivery is at-most-once and best effort: a message that does not arrive is repaired by
-// the device's next sync, so a failure never fails the write that caused it.
-// A nil error means the broker acknowledged the publication.
+// from ctx. A nil error means the broker acknowledged the publication.
 type DesiredPublisher interface {
 	PublishDesired(ctx context.Context, deviceToken string, body []byte) error
 }
@@ -896,9 +894,9 @@ func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssig
 	api.publishAssignment(ctx, v, scope)
 }
 
-func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, scope issuerScope) {
+func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, scope issuerScope) error {
 	if v.Attempt.CancelRequested || ota.State(v.Attempt.State).Terminal() {
-		return
+		return nil
 	}
 	trust, sig := ota.TrustUnverified, (*ota.AssignmentSignature)(nil)
 	if !v.Assignment.SignatureId.Valid && !api.AllowUnverified {
@@ -908,7 +906,7 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		api.Undelivered.Add(1)
 		log.Warn().Str("assignment", v.Assignment.Token).Str("device", v.Assignment.DeviceToken).
 			Msg("An unsigned update assignment is not delivered: this instance no longer allows unverified artifacts (updates.allowUnverifiedArtifacts).")
-		return
+		return nil
 	}
 	if v.Assignment.SignatureId.Valid {
 		// The assignment was made under a signature. If that signature or its signer cannot be
@@ -919,14 +917,14 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 			api.Undelivered.Add(1)
 			log.Error().Str("assignment", v.Assignment.Token).Int64("signature", v.Assignment.SignatureId.Int64).
 				Msg("An update assignment's pinned signature or signer cannot be read; it is not delivered.")
-			return
+			return nil
 		}
 		alg, err := WireAlgorithm(v.Pin.Signer.Algorithm)
 		if err != nil {
 			api.Undelivered.Add(1)
 			log.Error().Err(err).Str("assignment", v.Assignment.Token).
 				Msg("An update assignment's pinned signer has an unmappable algorithm; it is not delivered.")
-			return
+			return nil
 		}
 		trust = ota.TrustSigned
 		sig = &ota.AssignmentSignature{
@@ -939,13 +937,13 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 	})
 	if err != nil {
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
-		return
+		return nil
 	}
 	// Shared by the post-commit path and every sync answer. Cancellation
 	// stays available while new effects and grants are fenced.
 	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
 		api.Undelivered.Add(1)
-		return
+		return nil
 	}
 	// Admission for the write ended at commit. Reserve again at the last
 	// boundary, after the device and policy rechecks. Callers without a
@@ -954,43 +952,44 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 	work, err := issuers.begin(ctx, api.issuerBoot, scope)
 	if err != nil {
 		api.Undelivered.Add(1)
-		return
+		return nil
 	}
-	ack := api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+	err = api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
 	// Only a synchronous acknowledgement clears the obligation. A failed
 	// send or settlement leaves it blocking idle, even across a restart.
-	if ack && issuers.enabled {
+	if err == nil && issuers.enabled {
 		if err := issuers.finish(ctx, work); err != nil {
 			log.Error().Err(err).Msg("Unable to settle an acknowledged OTA assignment publication.")
 		}
 	}
+	return err
 }
 
-func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string) {
+func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
 	body, err := ota.EncodeUpdateCancel(attemptToken, assignmentToken)
 	if err != nil {
 		log.Error().Err(err).Str("assignment", assignmentToken).Msg("An update cancel could not be framed; it is not delivered.")
-		return
+		return err
 	}
-	api.publish(ctx, deviceToken, body, "update.cancel")
+	return api.publish(ctx, deviceToken, body, "update.cancel")
 }
 
-func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) bool {
+func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) error {
 	if api.Desired == nil {
-		return false
+		return refuse(CodeDeviceChannelUnwired, "the device channel is not available")
 	}
-	if err := api.Desired.PublishDesired(ctx, deviceToken, body); err != nil {
+	err := api.Desired.PublishDesired(ctx, deviceToken, body)
+	if err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Str("kind", kind).
-			Msg("Unable to publish to a device's desired channel; the device picks the state up at its next sync.")
-		return false
+			Msg("Unable to publish to a device's desired channel.")
 	}
-	return true
+	return err
 }
 
 // PublishCancelFor tells a device to drop an assignment the platform no longer holds for it. The
 // attempt may be unknown (empty).
-func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) {
-	api.publishCancel(ctx, deviceToken, attemptToken, assignmentToken)
+func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
+	return api.publishCancel(ctx, deviceToken, attemptToken, assignmentToken)
 }
 
 // ApplyReport folds one update.progress or update.inventory report from a device into its attempt
@@ -1135,30 +1134,34 @@ func (api *Api) inventoryStillCurrent(ctx context.Context, deviceToken string, i
 		Where("observed_at = ? AND source = ? AND version = ? AND digest = ?", observed, InstalledSourceInventory, running.Version, running.Digest)
 }
 
+func terminalAttemptStates() []ota.State {
+	return []ota.State{ota.StateUpdated, ota.StateFailed, ota.StateTimedOut, ota.StateCancelled}
+}
+
 // CurrentUpdates returns the device's current assignments whose attempt is still live, for a sync
 // to answer with. A cancel-requested attempt is included so the device is told again.
 func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]UpdateAssignmentView, error) {
-	var current []UpdateAssignment
-	if err := api.RDB.DB(ctx).Where("device_token = ? AND superseded_at IS NULL", deviceToken).
-		Order("created_at DESC").Limit(MaxComponentsPerSync).Find(&current).Error; err != nil {
+	current := api.RDB.DB(ctx).Model(&UpdateAssignment{}).
+		Joins("JOIN update_attempts ON update_attempts.assignment_id = update_assignments.id AND update_attempts.tenant_id = update_assignments.tenant_id").
+		Where("update_assignments.device_token = ? AND update_assignments.superseded_at IS NULL", deviceToken).
+		Where("update_attempts.state NOT IN ?", terminalAttemptStates())
+	var ids []uint
+	if err := current.Session(&gorm.Session{}).Limit(1).Pluck("update_assignments.id", &ids).Error; err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	if len(current) == 0 {
-		return nil, nil
-	}
-	// Asked only now that there is something to answer with: a sync with nothing to say costs no lookup.
 	facts, found, err := api.deviceGate(ctx, deviceToken)
-	if err != nil {
+	if err != nil || !found {
 		return nil, err
 	}
-	if !found {
-		return nil, nil
-	}
-	owned := current[:0]
-	for _, asg := range current {
-		if assignmentIsForDevice(asg, facts) {
-			owned = append(owned, asg)
-		}
+	// Match assignmentIsForDevice, including the creation-time fence on legacy rows.
+	var owned []UpdateAssignment
+	if err := current.Select("update_assignments.*").
+		Where("((update_assignments.device_incarnation > 0 AND update_assignments.device_incarnation = ?) OR "+
+			"(update_assignments.device_incarnation IS NULL AND ? AND update_assignments.created_at >= ?))",
+			int64(facts.Incarnation), !facts.CreatedAt.IsZero(), facts.CreatedAt).
+		Order("update_assignments.created_at DESC, update_assignments.id DESC").
+		Limit(MaxComponentsPerSync).Find(&owned).Error; err != nil {
+		return nil, err
 	}
 	if len(owned) == 0 {
 		return nil, nil
@@ -1183,23 +1186,32 @@ const MaxComponentsPerSync = 16
 // The desired writer gives each component its own publish budget after
 // waiting up to five seconds for the device turn. Only the caller can cut short the list.
 func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView) error {
+	return api.publishSyncAnswer(ctx, deviceToken, views, true)
+}
+
+func (api *Api) publishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView, retryPublish bool) error {
+	var failed error
 	for i := range views {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		v := &views[i]
+		var err error
 		if v.Attempt.CancelRequested {
-			api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
-			continue
+			err = api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
+		} else {
+			err = api.publishAssignment(ctx, v, issuerScope{})
 		}
-		api.publishAssignment(ctx, v, issuerScope{})
+		if err != nil && retryPublish {
+			failed = err
+		}
 	}
 	// The writer uses a separate timer for a caller deadline. It can
 	// time out on the last component before our Done channel closes.
 	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 		return context.DeadlineExceeded
 	}
-	return ctx.Err()
+	return errors.Join(ctx.Err(), failed)
 }
 
 // Download refusal reasons: a closed vocabulary, used as metric labels and in the consumer's log.
@@ -1291,9 +1303,7 @@ func (api *Api) GrantDownload(ctx context.Context, deviceToken, assignmentToken 
 	return &Grant{URL: DownloadURL(api.DownloadBaseURL, artifact.Token, capability), ExpiresAt: exp}, nil
 }
 
-// PublishGrant puts a minted capability on the device's desired channel. Unlike an assignment or a
-// cancel, a grant is the device's answer to a request it is waiting on, so a failure to publish is
-// returned and the request is retried rather than left for the next sync.
+// PublishGrant sends a minted capability and returns any error to the reports consumer.
 func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken string, g *Grant) error {
 	if api.Desired == nil {
 		return errors.New("the device channel is not available, so a download grant cannot be delivered")

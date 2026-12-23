@@ -17,10 +17,8 @@ import (
 // context and the device token is spliced into the subject by the underlying writer, which
 // validates it.
 //
-// Delivery is best-effort and at-most-once, and deliberately carries no dedup id: a device that
-// syncs again must be sent its current assignment again, and a dedup window would swallow exactly
-// that resend. A message that never reaches the stream is repaired by the device's next sync, which
-// is why the caller logs a failure and does not fail the operation that caused it.
+// No broker dedup ID: a device that syncs again must be able to receive its current assignment
+// again, and a dedup window would swallow that resend.
 type DesiredWriter struct {
 	writer messaging.MessageWriter
 	// failures counts messages this writer could not put on the wire. Nil-safe.

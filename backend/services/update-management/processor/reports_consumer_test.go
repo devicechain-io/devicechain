@@ -78,8 +78,9 @@ func (f *fakeApi) GrantDownload(_ context.Context, device, assignment string) (*
 	return f.grant, f.grantErr
 }
 
-func (f *fakeApi) PublishCancelFor(_ context.Context, device, attempt, assignment string) {
+func (f *fakeApi) PublishCancelFor(_ context.Context, device, attempt, assignment string) error {
 	f.cancels = append(f.cancels, device+"/"+attempt+"/"+assignment)
+	return nil
 }
 
 func (f *fakeApi) PublishGrant(_ context.Context, device, assignment string, g *model.Grant) error {
