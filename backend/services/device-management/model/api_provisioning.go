@@ -461,9 +461,12 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 	// committed in between, and the fleet secret an operator had just shut off would work again.
 	// Registrations hold the same lock, so an edit also never lands mid-registration.
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockProfileByToken(tx, updated.Token)
+		locked, err := rdb.LockPinned[ProvisioningProfile](tx, updated.ID, "UPDATE")
 		if err != nil {
 			return err
+		}
+		if locked.Token != token {
+			return gorm.ErrRecordNotFound
 		}
 		digest, adopted, err := api.adoptLegacyProvisionSecret(tx, locked)
 		if err != nil {
