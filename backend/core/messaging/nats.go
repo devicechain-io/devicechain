@@ -1576,7 +1576,13 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 		// bypass the turn. Both paths capture the barrier at the request.
 		var release func()
 		if w.device != nil && w.suffix == streams.DeviceDesired {
-			release, err = w.device.takeDesiredTurn(ctx, subject)
+			// Sync and enable can offer the same immutable OTA assignment
+			// concurrently. Keep other desired writers strictly serialized.
+			var offer string
+			if w.nmgr.area() == "update-management" {
+				offer = string(msgs[i].Value)
+			}
+			release, err = w.device.takeDesiredTurn(ctx, subject, offer)
 			if err != nil {
 				return err
 			}

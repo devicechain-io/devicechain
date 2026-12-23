@@ -12,6 +12,7 @@
 package messaging
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
-	"golang.org/x/sync/semaphore"
 )
 
 // ErrDevicePublishUnavailable marks a device publish refused before transmission.
@@ -149,47 +149,68 @@ func (nmgr *NatsManager) closeDevicePublisher(ctx context.Context) {
 	}
 }
 
-// A subject includes the tenant and device. Count waiters as well as the
-// holder so a timeout cannot split a queue or leave idle devices in memory.
+// A subject includes the tenant and device. Only consecutive copies of the
+// same OTA offer can share a turn. Joining only the tail keeps a later copy
+// from passing (or starving) a queued cancel. Each copy awaits its own PubAck.
 type desiredTurn struct {
-	sem   *semaphore.Weighted
+	queue list.List // *desiredGroup, front owns the turn
+}
+
+type desiredGroup struct {
+	offer string
+	ready chan struct{}
 	users int
 }
 
-func (l *deviceLink) takeDesiredTurn(ctx context.Context, subject string) (func(), error) {
+func (l *deviceLink) takeDesiredTurn(ctx context.Context, subject, offer string) (func(), error) {
 	until := time.Now().Add(publishWait)
 	l.desiredMu.Lock()
 	turn := l.desired[subject]
 	if turn == nil {
-		turn = &desiredTurn{sem: semaphore.NewWeighted(1)}
+		turn = &desiredTurn{}
 		l.desired[subject] = turn
 	}
-	turn.users++
+	elem := turn.queue.Back()
+	if elem == nil || offer == "" || elem.Value.(*desiredGroup).offer != offer {
+		elem = turn.queue.PushBack(&desiredGroup{offer: offer, ready: make(chan struct{})})
+	}
+	group := elem.Value.(*desiredGroup)
+	group.users++
+	waiting := elem != turn.queue.Front()
 	l.desiredMu.Unlock()
 	leave := func() {
 		l.desiredMu.Lock()
 		defer l.desiredMu.Unlock()
-		turn.users--
-		if turn.users == 0 {
+		group.users--
+		if group.users != 0 {
+			return
+		}
+		head := elem == turn.queue.Front()
+		turn.queue.Remove(elem)
+		if turn.queue.Len() == 0 {
 			delete(l.desired, subject)
+		} else if head {
+			close(turn.queue.Front().Value.(*desiredGroup).ready)
 		}
 	}
 	// Uncontended post-commit writes retain publishContext's cancellation
 	// rule. Only an actual queue wait is interruptible by the caller.
-	if !turn.sem.TryAcquire(1) {
+	if waiting {
 		wait, cancel := context.WithDeadline(ctx, until)
 		defer cancel()
-		if err := turn.sem.Acquire(wait, 1); err != nil {
-			leave()
-			// Ordering is best effort. If only our queue budget expired,
-			// send normally without owning (or releasing) anyone's turn.
-			return nil, ctx.Err()
+		select {
+		case <-group.ready:
+			if wait.Err() == nil {
+				return leave, nil
+			}
+		case <-wait.Done():
 		}
-	}
-	return func() {
-		turn.sem.Release(1)
 		leave()
-	}, nil
+		// Ordering is best effort. If only our queue budget expired,
+		// send normally without owning (or releasing) anyone's turn.
+		return nil, ctx.Err()
+	}
+	return leave, nil
 }
 
 // DeviceConnForTesting returns the actual publisher socket once dialled.
