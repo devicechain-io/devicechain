@@ -96,7 +96,10 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
 	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
-	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommandFromCaller", "", nil},
+	{claimsCD + "model/cause.go", "Api.CreateCommandFromCaller", "CreateCommand", "", nil},
+	{claimsCD + "model/unit_closure.go", "closeReplacedCommands", "write Command", "",
+		&claimsException{1, "Terminalizes existing commands under the closed replacement gate."}},
 	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", nil},
 	{claimsEP + "internal/react/dispatcher.go", "Dispatcher.dispatchAction", "commands.Send", "", nil},
 	{claimsEP + "main.go", "wireReactDispatcher", "NewCommandClient", "", nil},
