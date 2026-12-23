@@ -443,6 +443,7 @@ var Registry = map[string]func(int64, Load) Sim{
 	"towerpulse":        NewTowerpulse,
 	"harborpulse":       NewHarborpulse,
 	"officepulse":       NewOfficepulse,
+	"airpulse":          NewAirpulse,
 	DroneRaceManifestID: newDroneRace,
 }
 
