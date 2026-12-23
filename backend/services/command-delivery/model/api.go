@@ -1060,7 +1060,9 @@ func expiredWhere(now time.Time) (string, []any) {
 
 // liveWhere is expiredWhere's exact complement — see there for the boundary rule and the
 // NULL rule, which are the two places this pair is easy to get subtly wrong.
-func liveWhere(now time.Time) (string, []any) {
+//
+// now is a time.Time, or the expression rdb.WallNowExpr returns.
+func liveWhere(now any) (string, []any) {
 	return "(expires_at IS NULL OR expires_at >= ?)", []any{now}
 }
 
@@ -1334,7 +1336,7 @@ func drainableStatusStrings() []string {
 // race, not an error; the current row is returned. (A deleted row surfaces as
 // loadCommand's not-found.)
 //
-// 🔴 IT REFUSES A DISABLED DEVICE'S COMMAND, IN THE UPDATE ITSELF. A disabled device's queued
+// 🔴 IT REFUSES A DISABLED DEVICE'S COMMAND, IN THE UPDATE ITSELF (applyDispatch). A disabled device's queued
 // commands are held until it is enabled, and the claim is the one point every dispatch path
 // (the sweep, the nudge, the LwM2M wake drain) passes through, so the rule lives here and not in
 // each caller. The sweep also checks before it claims, to hold the command rather than leave it
@@ -1347,23 +1349,16 @@ func drainableStatusStrings() []string {
 // nonce, and the caller must not publish.
 func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	nonce := newDispatchNonce()
-	// Expiry and the dispatch window share one claim instant; the sweep settles refusals.
-	now := time.Now()
-	liveSQL, liveArgs := liveWhere(now)
-	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, capture := api.beginDispatchCapture(ctx, now)
+	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
+	capture.row = []any{"id = ?", id}
 	var cmd Command
 	cmd.ID = id
 	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
-		Where(liveSQL, liveArgs...).
-		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
-		Where(heldSQL, heldArgs...).
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
 	won, err := api.applyDispatch(claim, map[string]any{
 		"status":         CommandSent.String(),
-		"sent_time":      sql.NullTime{Time: now, Valid: true},
 		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
 	}, &capture)
 	if err != nil || !won {
@@ -2018,21 +2013,15 @@ func (api *Api) DrainableCommands(ctx context.Context, deviceToken string, limit
 func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool, error) {
 	ctx = withLegacyRoute(ctx, RouteMarkCommandSent)
 	nonce := newDispatchNonce()
-	now := time.Now()
-	liveSQL, liveArgs := liveWhere(now)
-	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, capture := api.beginDispatchCapture(ctx, now)
+	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
+	capture.row = []any{"token = ?", token}
 	var cmd Command
 	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
-		Where(liveSQL, liveArgs...).
-		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
-		Where(heldSQL, heldArgs...).
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
 	won, err := api.applyDispatch(claim, map[string]any{
 		"status":         CommandSent.String(),
-		"sent_time":      sql.NullTime{Time: now, Valid: true},
 		"dispatch_nonce": sql.NullString{String: nonce, Valid: true},
 	}, &capture)
 	if err != nil || !won {
@@ -2088,12 +2077,14 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 // SENT on a dispatch nobody would ever actuate: rescued by the stranded-SENT pass after its
 // grace only where presence is wired, and otherwise left to reach TIMEOUT at its TTL — "sent and
 // never answered", about a command the device was never sent, which a batch retry then refuses
-// without includeUnknown. It is now parked in the same call (parkOutsideWindow): PARKED is
+// without includeUnknown. It is now parked in the same call (settleRefusedConfirm): PARKED is
 // exactly "dispatched, and it went nowhere", the re-stamp pass rolls it to the next opening like
 // any other waiting row, and the stranded pass has nothing to clean up. Unlike that pass, this
 // park needs no presence to be safe: only a transport that confirms before it actuates calls
 // here, and a refused confirm is that transport's own word that it did not actuate — the one
-// fact the stranded pass has to infer.
+// fact the stranded pass has to infer. A command that expired before the confirm is parked the
+// same way, so the expiry sweep records EXPIRED, and one whose device was disabled is HELD, where
+// enabling the device releases it.
 //
 // Three outcomes, as MarkSentByToken's: (newNonce, true, nil) — confirmed, actuate, and quote
 // newNonce in the response (MarkResponse matches the row's CURRENT nonce, so the old one would
@@ -2122,10 +2113,10 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	if err != nil || stopped {
 		return "", false, err
 	}
-	if err := api.parkOutsideWindow(ctx, where, args); err != nil {
+	if err := api.settleRefusedConfirm(ctx, where, args); err != nil {
 		return "", false, err
 	}
-	// The park waits on a cancel still committing and then refuses the row.
+	// The settlement waits on a cancel still committing and then refuses the row.
 	// Settle it now rather than leave it SENT for the stranded pass.
 	if _, err := api.stopCancelledBatchCommand(ctx, where, args); err != nil {
 		return "", false, err
@@ -2133,26 +2124,31 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	return "", false, nil
 }
 
-// parkOutsideWindow is the second half of a refused confirm: it takes the row SENT -> PARKED if,
-// and only if, it is still on the quoted dispatch and its hold no longer admits a start. Every
-// other reason a rotation can match nothing leaves the row alone, because each already has an
-// owner: a stale nonce means the row has moved on (answered, re-armed, re-claimed), and a
-// called-off batch is the stranded pass's to land on CANCELLED — so the batch predicate is
-// carried here too, or a cancel committing between the brake write and this one would leave a
-// called-off command PARKED and claimable.
+// settleRefusedConfirm is the second half of a refused confirm: it takes the row out of SENT if,
+// and only if, it is still on the quoted dispatch and is no longer eligible to start. A disabled
+// device's command goes to HELD, as the sweep would have held it, and enabling the device releases
+// it. One that expired or whose window closed goes to PARKED. Every other reason a rotation can
+// match nothing leaves the row alone, because each already has an owner: a stale nonce means the
+// row has moved on (answered, re-armed, re-claimed), and a called-off batch is the stranded pass's
+// to land on CANCELLED — so the batch predicate is carried here too, or a cancel committing between
+// the brake write and this one would leave a called-off command PARKED and claimable.
 //
-// The window condition is the exact negation of dispatchableNowWhere, written from it rather than
-// spelled again, so "outside the window" here can never disagree with "inside" on the claims.
-// sent_time is cleared and the nonce kept, as ParkClaim does: a redelivered copy of the envelope
-// quoting it is refused by the confirm's status = 'SENT'.
-func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any) error {
-	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
-	return api.releasableClaim(ctx, where, args).
-		Where("NOT ("+heldSQL+")", heldArgs...).
-		Updates(map[string]any{
-			"status":    CommandParked.String(),
-			"sent_time": sql.NullTime{},
-		}).Error
+// The conditions are the exact negation of eligibleNow's, written from the same helpers rather than
+// spelled again, so a refusal here can never disagree with the claims. sent_time is cleared and the
+// nonce kept, as ParkClaim does: a redelivered copy of the envelope quoting it is refused by the
+// confirm's status = 'SENT'.
+func (api *Api) settleRefusedConfirm(ctx context.Context, where string, args []any) error {
+	settle := func(to CommandStatus, refused string, refusedArgs ...any) error {
+		return api.releasableClaim(ctx, where, args).Where(refused, refusedArgs...).
+			Updates(map[string]any{"status": to.String(), "sent_time": sql.NullTime{}}).Error
+	}
+	if err := settle(CommandHeld, "(tenant_id, device_token) IN (?)", api.disabledDevices(ctx)); err != nil {
+		return err
+	}
+	now := rdb.WallNowExpr(api.RDB.DB(ctx), time.Now)
+	liveSQL, liveArgs := liveWhere(now)
+	heldSQL, heldArgs := dispatchableNowWhere(now)
+	return settle(CommandParked, "NOT ("+liveSQL+" AND "+heldSQL+")", append(liveArgs, heldArgs...)...)
 }
 
 type rotationReceipt struct {
@@ -2164,7 +2160,6 @@ type rotationReceipt struct {
 // decides whether the transport may use the returned nonce.
 func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, receipts ...*rotationReceipt) (string, bool, error) {
 	next := newDispatchNonce()
-	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
 	query := api.RDB.DB(ctx).Model(&Command{})
 	capture := &dispatchCapture{}
 	if len(receipts) != 0 {
@@ -2175,15 +2170,14 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 	claim := query.
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
-		Where(heldSQL, heldArgs...).
 		// A dispatch claimed before its device was deleted is still SENT, so the deletion's
 		// cancel does not reach it; the confirmation is the last point before the transport
 		// acts, and a device re-created at the token must not receive it.
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		// A killed tenant's agent command must not be actuated even from an envelope already out.
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
+	capture.row = append([]any{where}, args...)
 	won, err := api.applyDispatch(claim, map[string]any{
-		"sent_time":      sql.NullTime{Time: time.Now(), Valid: true},
 		"dispatch_nonce": sql.NullString{String: next, Valid: true},
 	}, capture)
 	if err != nil || !won {

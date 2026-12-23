@@ -138,19 +138,19 @@ func TestAStaleConfirmDoesNotParkTheCurrentDispatch(t *testing.T) {
 	assert.Equal(t, nonce, row.DispatchNonce.String)
 }
 
-// parkOutsideWindow parks only a row its window no longer admits. Driven directly, because no
+// settleRefusedConfirm parks only a row its window no longer admits. Driven directly, because no
 // confirm reaches it for an admitted row except through a cancel racing the brake write.
 func TestParkOutsideWindowLeavesAnAdmittedRowSent(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(context.Background(), "A")
 	nonce := sentInsideWindow(t, api, ctx, "open")
 
-	require.NoError(t, api.parkOutsideWindow(ctx, "token = ? AND dispatch_nonce = ?", []any{"open", nonce}))
+	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"open", nonce}))
 	assert.Equal(t, CommandSent.String(), commandRow(t, api, ctx, "open").Status,
 		"a row inside its window was parked")
 
 	closeWindow(t, api, ctx, "open")
-	require.NoError(t, api.parkOutsideWindow(ctx, "token = ? AND dispatch_nonce = ?", []any{"open", nonce}))
+	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"open", nonce}))
 	assert.Equal(t, CommandParked.String(), commandRow(t, api, ctx, "open").Status,
 		"control: the same row is parked once its window has closed")
 }
@@ -169,7 +169,7 @@ func TestParkOutsideWindowLeavesACalledOffBatchsCommandSent(t *testing.T) {
 	_, err = api.CancelCommandBatch(ctx, batch)
 	require.NoError(t, err)
 
-	require.NoError(t, api.parkOutsideWindow(ctx, "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-w", nonce}))
+	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-w", nonce}))
 	assert.Equal(t, CommandSent.String(), commandRow(t, api, ctx, "cmd-pump-w").Status,
 		"a called-off batch's command was parked, which makes it claimable again")
 }

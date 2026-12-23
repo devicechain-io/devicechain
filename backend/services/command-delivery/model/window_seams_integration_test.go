@@ -104,6 +104,89 @@ func pgCommand(t *testing.T, api *Api, ctx context.Context, token, device string
 	return cmd
 }
 
+// A claim or confirmation that waited for its row must decide on what is true after the wait. The
+// lock holder leaves the row unchanged, so PostgreSQL does not evaluate the UPDATE's conditions
+// a second time by itself.
+func TestPostgresDispatchRechecksAfterLock(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchwait")
+	api.PullChannels = pullResolver{pull: map[string]bool{"d": true}}
+	for _, path := range []string{"id", "token", "pull", "confirm", "disable", "confirm-disabled"} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), path), 10*time.Second)
+			defer cancel()
+			id := seedWithStatus(t, api, ctx, "cmd", CommandQueued)
+			var nonce string
+			if path == "confirm" || path == "confirm-disabled" {
+				var won bool
+				var err error
+				nonce, won, err = api.MarkSent(ctx, id)
+				require.NoError(t, err)
+				require.True(t, won)
+			}
+			db := api.RDB.DB(ctx)
+			disable := path == "disable" || path == "confirm-disabled"
+			if !disable {
+				now, err := rdb.WallNow(db, time.Now)
+				require.NoError(t, err)
+				require.NoError(t, db.Model(&Command{}).Where("id = ?", id).Update("expires_at", now.Add(time.Second)).Error)
+			}
+			tx := db.Begin()
+			defer tx.Rollback()
+			before, err := rdb.LockPinned[Command](tx, id, "UPDATE")
+			require.NoError(t, err)
+			done := make(chan struct{})
+			var next string
+			var won bool
+			go func() {
+				defer close(done)
+				switch path {
+				case "token":
+					next, won, err = api.MarkSentByToken(ctx, "cmd")
+				case "pull":
+					var rows []*PulledCommand
+					rows, err = api.PullCommands(ctx, "d", 1)
+					won = len(rows) != 0
+				case "confirm", "confirm-disabled":
+					next, won, err = api.ConfirmDispatch(ctx, "cmd", nonce)
+				default:
+					next, won, err = api.MarkSent(ctx, id)
+				}
+			}()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				return tx.Raw(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting).Error == nil && waiting
+			}, 3*time.Second, 10*time.Millisecond)
+			if disable {
+				_, gateErr := api.SetDeviceDisabled(ctx, "d", true)
+				require.NoError(t, gateErr)
+			} else {
+				now, clockErr := rdb.WallNow(tx, time.Now)
+				require.NoError(t, clockErr)
+				require.True(t, now.Before(before.ExpiresAt.Time), "claim must block before expiry")
+				require.NoError(t, tx.Exec("SELECT pg_sleep_until(?)", before.ExpiresAt.Time).Error)
+			}
+			require.NoError(t, tx.Commit().Error)
+			<-done
+			require.NoError(t, err)
+			require.False(t, won, "ineligible dispatch won after lock wait")
+			require.Empty(t, next)
+			after := commandRow(t, api, ctx, "cmd")
+			want := before.Status
+			switch path {
+			case "confirm":
+				want = CommandParked.String() // the expiry sweep then records EXPIRED, not TIMEOUT
+			case "confirm-disabled":
+				want = CommandHeld.String() // enabling the device releases it
+			}
+			require.Equal(t, want, after.Status)
+			require.False(t, after.SentTime.Valid, "nothing was sent")
+			require.Equal(t, before.DispatchNonce, after.DispatchNonce)
+			require.Equal(t, before.DeliveryAttempts, after.DeliveryAttempts)
+		})
+	}
+}
+
 func TestPostgresDrainReadExcludesADisabledDevice(t *testing.T) {
 	api := newPostgresApi(t)
 	a, b := core.WithTenant(context.Background(), "A"), core.WithTenant(context.Background(), "B")
@@ -167,7 +250,7 @@ func TestPostgresParkRefusesACalledOffBatch(t *testing.T) {
 	_, err = api.CancelCommandBatch(ctx, batch)
 	require.NoError(t, err)
 
-	require.NoError(t, api.parkOutsideWindow(ctx, "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-pg", nonce}))
+	require.NoError(t, api.settleRefusedConfirm(ctx, "token = ? AND dispatch_nonce = ?", []any{"cmd-pump-pg", nonce}))
 	assert.Equal(t, CommandSent.String(), commandRow(t, api, ctx, "cmd-pump-pg").Status,
 		"a called-off batch's command was parked, which makes it claimable again")
 }

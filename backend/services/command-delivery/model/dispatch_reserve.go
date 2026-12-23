@@ -147,9 +147,10 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	ctx = context.WithValue(ctx, dispatchClaimKey{}, p)
 	now := time.Now()
 	ctx, capture := s.API.beginDispatchCapture(ctx, now)
+	capture.row = []any{"id = ?", c.ID}
 	q := s.API.dispatchCandidate(s.API.RDB.DB(ctx), c, now)
 	nonce := newDispatchNonce()
-	updates := map[string]any{"status": CommandSent.String(), "dispatch_nonce": sql.NullString{String: nonce, Valid: true}, "sent_time": sql.NullTime{Time: now, Valid: true}}
+	updates := map[string]any{"status": CommandSent.String(), "dispatch_nonce": sql.NullString{String: nonce, Valid: true}}
 	switch req.Site {
 	case h.SiteHTTPPull:
 		capture.reservedPull = true

@@ -207,7 +207,9 @@ func (api *Api) RepointWindow(ctx context.Context, from, commandKey string, devi
 // case, and for as long as device-management is unreachable otherwise — so the pass would be
 // load-bearing for safety. With it the pass only decides WHEN a row may next go, never
 // WHETHER a row may go between windows.
-func dispatchableNowWhere(now time.Time) (string, []any) {
+//
+// now is a time.Time, or the expression rdb.WallNowExpr returns.
+func dispatchableNowWhere(now any) (string, []any) {
 	return "(dispatch_after IS NULL OR dispatch_after <= ?) AND (dispatch_until IS NULL OR dispatch_until > ?)",
 		[]any{now, now}
 }
