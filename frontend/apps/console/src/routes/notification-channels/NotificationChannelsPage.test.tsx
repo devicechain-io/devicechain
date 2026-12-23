@@ -7,7 +7,7 @@
 // channel is read-only.
 
 import { GraphQLRequestError } from '@devicechain/client';
-import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n/config';
@@ -15,6 +15,7 @@ import { never, pageOf, renderListPage } from '@/test/list-page';
 
 const h = vi.hoisted(() => ({
   list: vi.fn(),
+  remove: vi.fn(),
   claims: { authorities: [] as string[], scopeAnchors: [] as string[] },
 }));
 
@@ -25,6 +26,7 @@ vi.mock('@/lib/api/notifications', async (orig) => ({
   ...(await orig<typeof import('@/lib/api/notifications')>()),
   listNotificationChannelRecords: (...a: unknown[]) => h.list(...a),
   listNotificationChannelTypes: () => Promise.resolve([]),
+  deleteNotificationChannel: (...a: unknown[]) => h.remove(...a),
 }));
 
 import NotificationChannelsPage from './NotificationChannelsPage';
@@ -45,6 +47,7 @@ function row() {
 describe('NotificationChannelsPage', () => {
   beforeEach(() => {
     h.list.mockReset();
+    h.remove.mockReset();
     h.claims = { authorities: ['notification:read', 'notification:write'], scopeAnchors: [] };
   });
   afterEach(cleanup);
@@ -77,7 +80,7 @@ describe('NotificationChannelsPage', () => {
     renderListPage(<NotificationChannelsPage />);
     const rowEl = await screen.findByRole('button', { name: /Ops email/ });
     fireEvent.click(rowEl);
-    expect(await screen.findByText(t('entities:notificationChannelEdit', { token: 'ops-email' }))).toBeTruthy();
+    expect(await screen.findByText(t('entities:notificationChannelEdit', { token: row().token }))).toBeTruthy();
   });
 
   it('offers create and delete to a writer', async () => {
@@ -97,5 +100,17 @@ describe('NotificationChannelsPage', () => {
     expect(screen.queryByRole('button', { name: t('common:delete') })).toBeNull();
     fireEvent.click(rowEl);
     expect(await screen.findByText(t('entities:notificationChannelReadOnly'))).toBeTruthy();
+  });
+  it('says the channel was not deleted, and refreshes the list, when the server answers false', async () => {
+    h.list.mockResolvedValue(pageOf([row()]));
+    h.remove.mockResolvedValue(false);
+    renderListPage(<NotificationChannelsPage />);
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: t('common:delete') }));
+    const buttons = await screen.findAllByRole('button', { name: t('common:delete') });
+    fireEvent.click(buttons[buttons.length - 1]);
+    expect(await screen.findByText(t('common:notDeletedToast', { token: row().token }))).toBeTruthy();
+    expect(screen.queryByText(t('entities:notificationChannelDeletedToast', { token: row().token }))).toBeNull();
+    await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
   });
 });

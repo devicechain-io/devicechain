@@ -93,7 +93,12 @@ export default function NotificationChannelsPage() {
     )
       return;
     try {
-      await deleteNotificationChannel(token);
+      // false, with no error, means the row was not deleted (it changed under the request).
+      if (!(await deleteNotificationChannel(token))) {
+        toast(t('common:notDeletedToast', { token }), 'error');
+        reload();
+        return;
+      }
       toast(t('entities:notificationChannelDeletedToast', { token }));
       if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
       else reload();

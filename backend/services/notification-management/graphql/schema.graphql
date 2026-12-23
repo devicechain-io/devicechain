@@ -731,9 +731,10 @@ type Mutation {
     ): NotificationChannel!
     """
     Permanently deletes a channel and its stored secret. Returns true if a channel was
-    deleted and false if none has the token. Refused, with extensions.code
-    REFERENCE_VIOLATION, while any policy rule still uses the channel. Requires
-    notification:write.
+    deleted and false if it was not: no channel has the token, or the channel the token
+    named was replaced or changed while the request ran (nothing is deleted then; read
+    the channel again). Refused, with extensions.code REFERENCE_VIOLATION, while any
+    policy rule still uses the channel. Requires notification:write.
     """
     deleteNotificationChannel(
         """Token of the channel to delete."""
@@ -821,7 +822,9 @@ type Mutation {
     ): NotificationPolicy!
     """
     Permanently deletes a policy and its rules. Returns true if a policy was deleted and
-    false if none has the token. Requires notification:write.
+    false if it was not: no policy has the token, or the policy the token named was
+    replaced while the request ran (nothing is deleted then, and its rules and deferrals
+    stay in place; read the policy again). Requires notification:write.
     """
     deleteNotificationPolicy(
         """Token of the policy to delete."""

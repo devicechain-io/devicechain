@@ -94,6 +94,7 @@
   "membersTab": "成员",
   "moreTab": "更多",
   "noMatches": "没有匹配项。",
+  "notDeletedToast": "未删除“{{token}}”。它可能已被修改；视图已刷新。",
   "moreMatches_one": "还有 {{count}} 个匹配项——继续输入以缩小范围。",
   "moreMatches_other": "还有 {{count}} 个匹配项——继续输入以缩小范围。",
   "paginationNext": "下一页",

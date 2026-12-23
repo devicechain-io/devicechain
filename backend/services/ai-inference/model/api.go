@@ -91,8 +91,8 @@ func refuseParams(raw *string) error {
 // not a well-formed absolute http(s) URL.
 var ErrInvalidEndpoint = errors.New("provider endpoint must be an absolute http(s) URL")
 
-// ErrConflict is returned by UpdateAIProvider when the caller passes the version it
-// edited (expectedUpdatedAt) and the row has moved on since — a concurrent edit.
+// ErrConflict refuses a rename or a version-guarded update of a provider
+// that has changed since the caller's read.
 //
 // 🔴 DESPITE THE NAME, IT MUST NEVER BECOME A conflict.Error. That type's code, CONFLICT,
 // means "a value that must be unique is already in use", and a client (dcctl among them)
@@ -441,8 +441,8 @@ func (api *Api) RenameAIProvider(ctx context.Context, token string, newToken str
 	}
 
 	// 🔴 THE LOOKUP IS THE FAST PATH; THE UNIQUE INDEX IS THE AUTHORITY. Both are made to
-	// say the same sentence, and the reason is that the transaction does NOT close the
-	// race. At READ COMMITTED a Count that matches nothing takes no lock — there is no
+	// say the same sentence, because the transaction cannot reserve the destination.
+	// At READ COMMITTED a Count that matches nothing takes no lock — there is no
 	// row to lock — so two concurrent renames onto one free token both see it free and
 	// the loser is stopped by the index instead. Without the translation below it would
 	// get the GraphQL boundary's NEUTRAL conflict sentence (with code CONFLICT) rather than
@@ -451,6 +451,13 @@ func (api *Api) RenameAIProvider(ctx context.Context, token string, newToken str
 	// The provider list is INSTANCE-global, so this counts across the whole instance,
 	// matching uix_ai_providers_token's own scope.
 	if err := api.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		locked, err := rdb.LockPinned[AIProvider](tx, current.ID, "NO KEY UPDATE")
+		if err != nil {
+			return err
+		}
+		if locked.Token != current.Token {
+			return ErrConflict
+		}
 		var taken int64
 		if err := tx.Model(&AIProvider{}).Where("token = ?", newToken).Count(&taken).Error; err != nil {
 			return err
@@ -458,23 +465,9 @@ func (api *Api) RenameAIProvider(ctx context.Context, token string, newToken str
 		if taken > 0 {
 			return ErrAIProviderTokenTaken(token, newToken)
 		}
-		// 🔴 ONE COLUMN, NOT THE WHOLE ROW. Saving `current` would rewrite every field
-		// from a copy loaded a moment ago, so a concurrent edit landing in that window
-		// would be silently reverted by a mutation that changes only a name. This
-		// mutation takes no expectedUpdatedAt precondition, so the narrow write is what
-		// bounds it. It still passes through the token-grammar callback (a map
-		// destination is checked the same way a struct is).
-		//
-		// 🔴 THE MODEL IS `current`, NOT `&AIProvider{}`, AND THAT IS THE AUDIT JOURNAL.
-		// The journal reads its EntityPK off the statement's model, so a zero struct with
-		// the id pushed into a Where clause journals an EMPTY primary key — which
-		// core/rdb/audit.go defines as "a bulk/condition update". A rename would then be
-		// recorded as a bulk operation, and since the label is the token, the entry
-		// BEFORE it says `haiku` and this one says `haiku-eu` with nothing tying the two
-		// together. On the one mutation whose whole content is that the identifier
-		// changed, the PK is the only link between its two labels. Passing the loaded row
-		// writes the same single column and keeps it.
-		if err := rdb.AdvancingFrom(tx, current.UpdatedAt).Model(current).Update("token", newToken).Error; err != nil {
+		// Compare against the original read. Passing the loaded model keeps its ID
+		// in the audit journal so the old and new tokens can be tied to the same row.
+		if err := rdb.UpdateIfUnmoved(tx, locked, current.UpdatedAt, map[string]any{"token": newToken}, ErrConflict); err != nil {
 			// THE LOSING RACER ARRIVES HERE rather than through the Count above, and it
 			// must read exactly as the uncontended refusal does. Any uniqueness conflict
 			// on this write is the token's: it changes that one column and no other.
@@ -483,20 +476,16 @@ func (api *Api) RenameAIProvider(ctx context.Context, token string, newToken str
 			}
 			return err
 		}
-		current.Token = newToken
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	// Reload for the stored updated_at: the copy in memory carries digits the database drops.
-	reloaded, err := api.AIProvidersByToken(ctx, []string{newToken})
-	if err != nil {
+	// Reload the stored version by ID, even if another provider now holds newToken.
+	var reloaded AIProvider
+	if err := api.sys(ctx).First(&reloaded, current.ID).Error; err != nil {
 		return nil, err
 	}
-	if len(reloaded) == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return reloaded[0], nil
+	return &reloaded, nil
 }
 
 // ErrAIProviderTokenTaken is the ONE sentence a caller gets when the token they asked for
