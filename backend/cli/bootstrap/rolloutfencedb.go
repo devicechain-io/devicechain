@@ -27,6 +27,9 @@ func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 		areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 2},
 		areaLimit{Area: rolloutfence.RegistrarLoginKey, Limit: 1},
 	)
+	for _, key := range stagedWriterKeys {
+		need.Areas = append(need.Areas, areaLimit{Area: key, Limit: 0})
+	}
 	return need, nil
 }
 

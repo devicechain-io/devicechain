@@ -490,9 +490,9 @@ type State struct {
 	Claim  *Claim
 	Values map[string]string
 
-	// mintedAreaLogins are the areas whose database login this run minted a NEW password for
-	// (ensureAreaDatabaseSecrets): the login was re-passworded before the release, so a release
-	// that then fails must still restart those areas' pods (restartAreasOnNewLogins). Not saved.
+	// Fresh mints may still be waiting for writer staging. Exclude those
+	// from pre-release recovery until active logins are reached. Pending restarts
+	// are determined by Secret and Deployment generations across runs.
 	mintedAreaLogins map[string]bool
 }
 
