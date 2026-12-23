@@ -209,6 +209,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		}
 		StateProcessors = append(StateProcessors, sp)
 	}
+	// Every group writes through the same projection API. The recorder routes
+	// advisories from all resolved-events groups to this repair.
+	nmgr.RecoverFinal(streams.ResolvedEvents, StateProcessors[0].RecoverReading)
 
 	// The device ownership-changed facts: a second, much quieter stream, consumed on its own
 	// so a backlog of events never delays a device leaving its old owner's view. How a fact
