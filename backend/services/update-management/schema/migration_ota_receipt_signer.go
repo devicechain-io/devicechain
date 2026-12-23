@@ -15,7 +15,7 @@ type otaReceiptSigner struct {
 func (otaReceiptSigner) TableName() string { return "ota_assignment_receipts" }
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
-	ID: "20270420000002",
+	ID: "20270420000202",
 	Migrate: func(db *gorm.DB) error {
 		row := &otaReceiptSigner{}
 		if db.Migrator().HasColumn(row, "SignerToken") {
