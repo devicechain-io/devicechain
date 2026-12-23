@@ -538,7 +538,7 @@ v20_held_before() {
   dm="$(rdb_database "$pg" fleet_operation_lines)"
   cd="$(rdb_database "$pg" command_batches)"
   python3 "$overlap_probe" live "$v20_dir" "$kube_context" "$(instance_namespace)" \
-    "$pg" "$dm" "$cd" "$forward_port" "$receipt" "$published_registry" "$oldpod_label" &
+    "$pg" "$dm" "$cd" "$forward_port" "$receipt" "$published_registry" "$target_registry" "$oldpod_label" &
   overlap_pid=$!
   deadline=$((SECONDS + 90))
   until [[ -s "$au_dir/ready" ]]; do
