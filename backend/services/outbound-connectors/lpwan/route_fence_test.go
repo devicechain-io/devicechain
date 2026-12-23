@@ -164,17 +164,20 @@ func TestLoRaWANDormantCounts(t *testing.T) {
 		`{"commandToken":"cmd-1","success":false,"payload":"{\"reason\":\"ACK_UNTRACKED\"}","error":"the network server queued the confirmed downlink but the platform could not track its acknowledgement","reach":"UNANSWERED","dispatchNonce":"grant-3"}`,
 	}, r.resp.writes)
 	require.Equal(t, map[string]int{ResultQueued: 1, ResultQueuedConfirmed: 1, ResultPendingFailed: 1}, r.m.m)
-	require.Len(t, r.resp.envs, 2)
-	require.Equal(t, "grant-1", r.resp.envs[0].DispatchNonce)
-	require.Equal(t, "grant-3", r.resp.envs[1].DispatchNonce)
-	require.Equal(t, cmddownlink.ReachUnanswered, r.resp.envs[1].Reach)
+	require.Equal(t, []cmddownlink.ResponseEnvelope{
+		{CommandToken: "cmd-1", Success: true, DispatchNonce: "grant-1", Reach: cmddownlink.ReachUnanswered,
+			Payload: strPtr(`{"queueItemId":"queue-1","stage":"queued"}`)},
+		{CommandToken: "cmd-1", DispatchNonce: "grant-3", Reach: cmddownlink.ReachUnanswered,
+			Error:   strPtr("the network server queued the confirmed downlink but the platform could not track its acknowledgement"),
+			Payload: strPtr(`{"reason":"ACK_UNTRACKED"}`)},
+	}, r.resp.envs)
 	require.Equal(t, 1, strings.Count(logs.String(), "\n"))
 	require.Contains(t, logs.String(), "A confirmed LoRaWAN downlink was queued but its acknowledgement could not be tracked")
 	for i, req := range p.wire {
-		require.Equal(t, fmt.Sprintf(`{"queueItem":{"devEui":"0102030405060708","fPort":10,"confirmed":%t,"data":"Cgs="}}`, i > 0), req.body)
 		require.Equal(t, 2, req.protocol, "the shared transport still negotiates h2")
 		require.Equal(t, "POST", req.method)
 		require.Equal(t, "/api/devices/0102030405060708/queue", req.path)
+		require.Equal(t, fmt.Sprintf(`{"queueItem":{"devEui":"0102030405060708","fPort":10,"confirmed":%t,"data":"Cgs="}}`, i != 0), req.body)
 	}
 }
 
