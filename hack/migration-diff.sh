@@ -299,10 +299,14 @@ case "$LAUNCH" in
       phase end "image pull"
     fi
     phase start "PostgreSQL readiness"
+    # Every database made from template1 has TimescaleDB and holds one scheduler worker. The
+    # stages leave more of them than the default limit of 16, and past it a new database's
+    # jobs never start, which the v2 pause test needs.
     docker run -d --name "$CONTAINER" \
       -e POSTGRES_PASSWORD="$PASSWORD" \
       -p "$PUBLISH" \
-      "$IMAGE" >/dev/null
+      "$IMAGE" -c max_prepared_transactions=10 \
+      -c timescaledb.max_background_workers=64 -c max_worker_processes=128 >/dev/null
 
     # Discover the host port Docker actually bound (the ephemeral one, or the pinned one).
     # `docker port <c> 5432/tcp` prints e.g. "127.0.0.1:49153"; take the port after the colon.
@@ -805,6 +809,23 @@ stage_protocol_storage() {
   require_witness_passes "$fleet_storage_out" "$names" "protocol-2 storage PostgreSQL" || return 1
 }
 
+# Every database holds a TimescaleDB job scheduler for as long as it exists, and the stages
+# before this one leave more databases than there are worker slots. The v2 pause test needs a
+# job to start in a database it creates, so give the slots back.
+free_job_schedulers() {
+  docker exec -i "$CONTAINER" bash -euo pipefail <<'EOS'
+q=(psql -h 127.0.0.1 -U postgres -X -v ON_ERROR_STOP=1 -Atq)
+dbs="$("${q[@]}" -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")"
+while read -r db; do
+  # Without the extension the function does not exist, and naming it is an error.
+  has="$("${q[@]}" -d "$db" -c "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'" </dev/null)"
+  [ "$has" = 0 ] || "${q[@]}" -d "$db" -c "SELECT _timescaledb_functions.stop_background_workers()" </dev/null >/dev/null
+done <<< "$dbs"
+used="$("${q[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'TimescaleDB Background Worker Scheduler'")"
+echo "==> Job schedulers still running, over $(wc -l <<< "$dbs") databases: $used"
+EOS
+}
+
 stage_instance_logins() {
   local names
   # dcctl's per-instance database logins. PostgreSQL 16 changed what CREATEROLE grants,
@@ -813,6 +834,7 @@ stage_instance_logins() {
   # server can check. So they run on every major this script is run against. Without
   # DCCTL_TEST_POSTGRES_URL they skip, which is why the `go` job's green says nothing
   # about them.
+  free_job_schedulers || { echo "could not stop the job schedulers the earlier stages left" >&2; exit 1; }
   echo "==> Running dcctl's per-instance database suite"
   if ! dcctl_db_out="$(cd "$ROOT/backend/cli" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
