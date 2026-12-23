@@ -200,7 +200,7 @@ func (api *Api) MaintenanceWindows(ctx context.Context,
 // deleting it would silently un-gate every disruptive command of those types.
 func (api *Api) DeleteMaintenanceWindow(ctx context.Context, token string) (bool, error) {
 	return deleteParentType(ctx, api, (*Api).MaintenanceWindowsByToken,
-		func(m *MaintenanceWindow) uint { return m.ID }, &MaintenanceWindow{}, token,
+		func(m *MaintenanceWindow) (uint, string) { return m.ID, m.TenantId }, token,
 		&DeviceType{}, "maintenance_window_id")
 }
 

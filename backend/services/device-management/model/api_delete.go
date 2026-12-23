@@ -73,15 +73,26 @@ func (api *Api) relationshipSourceDevices(ctx context.Context, cond string, args
 // concurrent change) — so a client sees one code for both.
 var ErrEntityInUse = integrity.NewRefusal(integrity.ClassReference, "entity is still referenced and cannot be deleted")
 
-// hardDeleteByToken hard-deletes the single tenant-scoped row of model identified
-// by token, returning whether a row was removed. model is a zero-value pointer of
-// the target type (e.g. &DeviceGroup{}) used only to resolve the table.
-func (api *Api) hardDeleteByToken(ctx context.Context, model interface{}, token string) (bool, error) {
-	result := api.RDB.DB(ctx).Unscoped().Where("token = ?", token).Delete(model)
+// hardDeleteResolved is the final write after reference checks or cleanup.
+// A token can already name another row. Even under a system context, restrict
+// the write to the original tenant and ID. A miss must roll back any cleanup.
+func hardDeleteResolved(db *gorm.DB, model any, id uint, tenant, token string) error {
+	result := db.Unscoped().Where("id = ? AND tenant_id = ? AND token = ?", id, tenant, token).Delete(model)
 	if result.Error != nil {
-		return false, result.Error
+		return result.Error
 	}
-	return result.RowsAffected > 0, nil
+	if result.RowsAffected == 0 {
+		return errEntityGoneBeforeDelete
+	}
+	return nil
+}
+
+// A concurrent delete that won the race is an ordinary miss.
+func typeDeleteResult(err error) (bool, error) {
+	if errors.Is(err, errEntityGoneBeforeDelete) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // hardDeleteKeyedByToken keeps each removed row's key and label in the journal.
@@ -174,7 +185,7 @@ func (api *Api) countReferencing(ctx context.Context, refModel interface{}, colu
 // last — never by the cascade itself, which would take outbox rows and then go on to
 // take more (queueOwnershipOnTx). Returns false (no error) when the token names no
 // entity. A caller that already resolved the entity passes its ID.
-func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model interface{},
+func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, model *T,
 	token string, id uint, cascade func(tx *gorm.DB, id uint) ([]uint, error)) (bool, error) {
 	var err error
 	if id == 0 {
@@ -286,12 +297,12 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		// the late lock, especially groups: putting a group row ahead of its family
 		// inverts access-scope switches and pointer moves. Taking its family before
 		// edge cleanup instead closes the edge/attribute/family cycle fixed in #2920.
-		locked, err := lockEntityForDeleteOnTx(tx, model, id)
-		if err != nil {
-			return err
-		}
-		if !locked {
-			return errEntityGoneBeforeDelete
+		target := tx.Unscoped().Select("id").Where("tenant_id = ? AND token = ?", tenant, token)
+		if _, err := rdb.LockPinned[T](target, id, "UPDATE"); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errEntityGoneBeforeDelete
+			}
+			return fmt.Errorf("locking the entity being deleted: %w", err)
 		}
 		deletedTime := api.deletionNow()
 		if etype == entity.TypeDevice {
@@ -312,16 +323,8 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			}
 			alarmEvents = append(alarmEvents, event)
 		}
-		deleteRow := tx.Unscoped().Where("token = ?", token)
-		if etype != entity.TypeAsset {
-			deleteRow = deleteRow.Where("id = ? AND tenant_id = ?", id, tenant)
-		}
-		result := deleteRow.Delete(model)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return errEntityGoneBeforeDelete
+		if err := hardDeleteResolved(tx, model, id, tenant, token); err != nil {
+			return err
 		}
 		// Commit the deletion fact with the delete; ownership queueing must stay last.
 		if err := queueEntityDeletedOnTx(tx, tenant, etype, id, token, deletedTime, alarmEvents); err != nil {
@@ -332,7 +335,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	}
 	run := func() error { return api.runAttributeEntityTx(ctx, string(etype), "delete", deleteTx) }
 	switch etype {
-	case entity.TypeDevice, entity.TypeArea, entity.TypeCustomer, entity.TypeGroup:
+	case entity.TypeDevice, entity.TypeArea, entity.TypeCustomer, entity.TypeGroup, entity.TypeAsset:
 		// Retry below token resolution, keeping the original entity ID.
 		err = retryUnitWrite(ctx, false, run)
 	default:
@@ -399,11 +402,11 @@ func (api *Api) deleteEntityAttributesOnTx(tx *gorm.DB, route rdb.EvidencePlacem
 }
 
 // deleteParentType deletes a "type" parent by token, refusing with ErrEntityInUse
-// while any child row references it. byToken/idOf resolve the parent row id from
+// while any child row references it. byToken/keyOf resolve the parent ID and tenant from
 // the token; childModel + childFk identify the referencing instances.
 func deleteParentType[T any](ctx context.Context, api *Api,
 	byToken func(*Api, context.Context, []string) ([]*T, error),
-	idOf func(*T) uint, parent interface{}, token string,
+	keyOf func(*T) (uint, string), token string,
 	childModel interface{}, childFk string) (bool, error) {
 	matches, err := byToken(api, ctx, []string{token})
 	if err != nil {
@@ -412,14 +415,15 @@ func deleteParentType[T any](ctx context.Context, api *Api,
 	if len(matches) == 0 {
 		return false, nil
 	}
-	n, err := api.countReferencing(ctx, childModel, childFk, idOf(matches[0]))
+	id, tenant := keyOf(matches[0])
+	n, err := api.countReferencing(ctx, childModel, childFk, id)
 	if err != nil {
 		return false, err
 	}
 	if n > 0 {
 		return false, fmt.Errorf("%w: %d row(s) reference %q", ErrEntityInUse, n, token)
 	}
-	return api.hardDeleteByToken(ctx, parent, token)
+	return typeDeleteResult(hardDeleteResolved(api.RDB.DB(ctx), new(T), id, tenant, token))
 }
 
 // --- Devices (ADR-013) ---------------------------------------------------------
@@ -784,7 +788,7 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 	// kickTenant is the tenant the device's row names, read inside the transaction: a system
 	// context carries no tenant of its own, and the kick must name the one that owns the device.
 	kickTenant := ""
-	deleted, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, token, 0,
+	deleted, err := deleteEdgeEntity(api, ctx, entity.TypeDevice, &Device{}, token, 0,
 		func(tx *gorm.DB, id uint) ([]uint, error) {
 			// The gateway refusal and row lock precede shared cleanup in deleteEdgeEntity.
 			credentials = credentials[:0]
@@ -1066,17 +1070,14 @@ func (api *Api) DeleteAssetType(ctx context.Context, token string) (bool, error)
 		if err := deleteAssetTypeVersions(tx, at.ID); err != nil {
 			return err
 		}
-		return tx.Unscoped().Where("token = ?", token).Delete(&AssetType{}).Error
+		return hardDeleteResolved(tx, &AssetType{}, at.ID, at.TenantId, token)
 	})
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return typeDeleteResult(err)
 }
 
 // DeleteAsset deletes an asset and its relationship edges.
 func (api *Api) DeleteAsset(ctx context.Context, token string) (bool, error) {
-	return api.deleteEdgeEntity(ctx, entity.TypeAsset, &Asset{}, token, 0, nil)
+	return deleteEdgeEntity(api, ctx, entity.TypeAsset, &Asset{}, token, 0, nil)
 }
 
 // --- Areas ---------------------------------------------------------------------
@@ -1084,12 +1085,12 @@ func (api *Api) DeleteAsset(ctx context.Context, token string) (bool, error) {
 // DeleteAreaType deletes an area type. Refused while any area references it.
 func (api *Api) DeleteAreaType(ctx context.Context, token string) (bool, error) {
 	return deleteParentType(ctx, api, (*Api).AreaTypesByToken,
-		func(m *AreaType) uint { return m.ID }, &AreaType{}, token, &Area{}, "area_type_id")
+		func(m *AreaType) (uint, string) { return m.ID, m.TenantId }, token, &Area{}, "area_type_id")
 }
 
 // DeleteArea deletes an area and its relationship edges.
 func (api *Api) DeleteArea(ctx context.Context, token string) (bool, error) {
-	return api.deleteEdgeEntity(ctx, entity.TypeArea, &Area{}, token, 0, nil)
+	return deleteEdgeEntity(api, ctx, entity.TypeArea, &Area{}, token, 0, nil)
 }
 
 // --- Customers -----------------------------------------------------------------
@@ -1097,13 +1098,13 @@ func (api *Api) DeleteArea(ctx context.Context, token string) (bool, error) {
 // DeleteCustomerType deletes a customer type. Refused while any customer references it.
 func (api *Api) DeleteCustomerType(ctx context.Context, token string) (bool, error) {
 	return deleteParentType(ctx, api, (*Api).CustomerTypesByToken,
-		func(m *CustomerType) uint { return m.ID }, &CustomerType{}, token, &Customer{}, "customer_type_id")
+		func(m *CustomerType) (uint, string) { return m.ID, m.TenantId }, token, &Customer{}, "customer_type_id")
 }
 
 // DeleteCustomer deletes a customer and its relationship edges, and retires its token: no
 // other customer in the tenant may take it (see ErrCustomerTokenRetired).
 func (api *Api) DeleteCustomer(ctx context.Context, token string) (bool, error) {
-	return api.deleteEdgeEntity(ctx, entity.TypeCustomer, &Customer{}, token, 0,
+	return deleteEdgeEntity(api, ctx, entity.TypeCustomer, &Customer{}, token, 0,
 		func(tx *gorm.DB, _ uint) ([]uint, error) { return nil, retireCustomerToken(tx, token) })
 }
 
@@ -1113,7 +1114,7 @@ func (api *Api) DeleteCustomer(ctx context.Context, token string) (bool, error) 
 // still uses it.
 func (api *Api) DeleteEntityRelationshipType(ctx context.Context, token string) (bool, error) {
 	return deleteParentType(ctx, api, (*Api).EntityRelationshipTypesByToken,
-		func(m *EntityRelationshipType) uint { return m.ID }, &EntityRelationshipType{}, token,
+		func(m *EntityRelationshipType) (uint, string) { return m.ID, m.TenantId }, token,
 		&EntityRelationship{}, "relationship_type_id")
 }
 

@@ -661,7 +661,7 @@ stage_claims_journal() {
   claims_witnesses claims-device-management
   claims_fixture_witnesses backend/services/device-management
   run_claims_tests backend/services/device-management ./model integration,claimsfixture \
-    "^(TestClaimsV20DM.*|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
+    "^(TestClaimsV20DM.*|TestEveryEdgeDeleteHoldsItsRowWhenItStampsTheDeletion|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
     "${witness_names[@]}" "${fixture_witnesses[@]}"
 
   echo "==> Running update-management issuer tests on PostgreSQL $claims_major"

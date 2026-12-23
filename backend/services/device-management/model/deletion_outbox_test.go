@@ -92,7 +92,7 @@ func TestADeleteThatRollsBackQueuesNothing(t *testing.T) {
 	api.EntityDeletedPublisher = pub
 	d := deletionDevice(t, api, ctx, "device")
 	failure := errors.New("cascade failed")
-	_, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, d.Token, 0, func(*gorm.DB, uint) ([]uint, error) { return nil, failure })
+	_, err := deleteEdgeEntity(api, ctx, entity.TypeDevice, &Device{}, d.Token, 0, func(*gorm.DB, uint) ([]uint, error) { return nil, failure })
 	require.ErrorIs(t, err, failure)
 	var count int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("id = ?", d.ID).Count(&count).Error)
@@ -116,7 +116,7 @@ func TestAFailureAfterTheFactIsQueuedRollsBackTheFactWithTheDelete(t *testing.T)
 	// The cascade names a device whose ownership fact will be queued last; dropping the
 	// ownership queue makes that final statement fail after the deletion fact was written.
 	require.NoError(t, api.RDB.Database.Migrator().DropTable(&PendingOwnershipFact{}))
-	_, err := api.deleteEdgeEntity(ctx, entity.TypeDevice, &Device{}, d.Token, 0,
+	_, err := deleteEdgeEntity(api, ctx, entity.TypeDevice, &Device{}, d.Token, 0,
 		func(*gorm.DB, uint) ([]uint, error) { return []uint{other.ID}, nil })
 	require.Error(t, err)
 	var count int64
@@ -135,7 +135,7 @@ func TestADeleteUnderASystemContextQueuesTheEntitysTenant(t *testing.T) {
 	pub := &deletionPublisher{}
 	api.EntityDeletedPublisher = pub
 	d := deletionDevice(t, api, acme, "device")
-	_, err := api.deleteEdgeEntity(core.WithSystemContext(context.Background()), entity.TypeDevice, &Device{}, d.Token, 0, nil)
+	_, err := deleteEdgeEntity(api, core.WithSystemContext(context.Background()), entity.TypeDevice, &Device{}, d.Token, 0, nil)
 	require.NoError(t, err)
 	rows := deletionRows(t, api, acme)
 	require.Len(t, rows, 1, "the fact was not queued under the entity's tenant")

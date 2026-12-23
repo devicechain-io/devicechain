@@ -9,7 +9,7 @@ SELECT * FROM "device-management"."devices" WHERE token IN ($1$) AND "devices"."
 SELECT device_esim.* FROM "device-management"."devices" JOIN device_esim ON device_esim.tenant_id = devices.tenant_id AND device_esim.device_id = devices.id WHERE devices.id IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
 SELECT "device-management".dc_entity_attr_lock('device', $1$)
 SELECT set_config('devicechain.attr_protocol', '1', true), set_config('devicechain.attr_device', CAST(CAST($1$ AS bigint) AS text), true)
-SELECT * FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$ ORDER BY "devices"."id" LIMIT $3$ FOR UPDATE
+SELECT * FROM "device-management"."devices" WHERE "devices"."id" = $1$ AND "devices"."tenant_id" = $2$ ORDER BY "devices"."id" LIMIT $3$ FOR UPDATE
 SELECT count(*) FROM "device-management"."devices" WHERE gateway_id = $1$ AND "devices"."tenant_id" = $2$
 SELECT "tenant_id" FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$
 SELECT DISTINCT "source_id" FROM "device-management"."entity_relationships" WHERE source_type = $1$ AND (target_type = $2$ AND target_id = $3$) AND "entity_relationships"."tenant_id" = $4$ AND "entity_relationships"."deleted_at" IS NULL
@@ -32,8 +32,8 @@ DELETE FROM "device-management"."device_configuration_reports" WHERE device_id =
 DELETE FROM "device-management"."device_configuration_revisions" WHERE device_id = $1$ AND "device_configuration_revisions"."tenant_id" = $2$
 DELETE FROM "device-management"."device_configuration_states" WHERE device_id = $1$ AND "device_configuration_states"."tenant_id" = $2$
 SELECT "id" FROM "fleet_operation_lines" WHERE (target_id = $1$ AND redacted_at IS NULL) AND "fleet_operation_lines"."tenant_id" = $2$ ORDER BY id LIMIT $3$ FOR UPDATE
-SELECT "id" FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$ FOR UPDATE
+SELECT "id" FROM "device-management"."devices" WHERE (tenant_id = $1$ AND token = $2$) AND "devices"."id" = $3$ AND "devices"."tenant_id" = $4$ ORDER BY "devices"."id" LIMIT $5$ FOR UPDATE
 INSERT INTO "device-management"."audit_events" ("occurred_time","tenant_id","category","actor","table_name","operation","entity_pk","entity_label","rows_affected","client_id","session_id","on_behalf_of","proposal") VALUES ($1$,$2$,$3$,$4$,$5$,$6$,$7$,$8$,$9$,$10$,$11$,$12$,$13$) RETURNING "id"
-DELETE FROM "device-management"."devices" WHERE token = $1$ AND (id = $2$ AND tenant_id = $3$) AND "devices"."tenant_id" = $4$
+DELETE FROM "device-management"."devices" WHERE (id = $1$ AND tenant_id = $2$ AND token = $3$) AND "devices"."tenant_id" = $4$
 SELECT * FROM "device-management"."purged_tenants" WHERE completed_at IS NULL AND token IN ($1$) LIMIT $2$
 INSERT INTO "device-management"."pending_entity_deletions" ("cascade","tenant_id","entity_type","entity_id","entity_token","deleted_time") VALUES ($1$,$2$,$3$,$4$,$5$,$6$) RETURNING "id"

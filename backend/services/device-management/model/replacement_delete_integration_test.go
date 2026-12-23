@@ -28,8 +28,9 @@ func (replacementDeleteTrace) ParamsFilter(_ context.Context, sql string, _ ...a
 	return sql, nil
 }
 
-// Captured before the delete guard, at 50a92b9d9. Compare all statements,
-// including the device locks, in order. Line endings differ across checkouts.
+// Captured before the delete guard, at 50a92b9d9, then re-captured after deletes were
+// pinned to the resolved ID, tenant and token (the row lock and the final DELETE carry the
+// token and tenant predicates). Compare all statements, including the device locks, in order. Line endings differ across checkouts.
 //
 //go:embed testdata/replacement_delete_dormant.txt
 var dormantReplacementDelete string
