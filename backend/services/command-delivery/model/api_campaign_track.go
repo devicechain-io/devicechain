@@ -309,7 +309,7 @@ func (api *Api) retryCampaignBatch(ctx context.Context, batchToken string, cy *C
 	}
 
 	var devices []string
-	retriable := map[string]CampaignElement{}
+	retriable := map[string]uint{}
 	proven := map[string]bool{}
 	for _, e := range elements {
 		switch CampaignElementStatus(e.Status) {
@@ -322,7 +322,7 @@ func (api *Api) retryCampaignBatch(ctx context.Context, batchToken string, cy *C
 				continue
 			}
 			devices = append(devices, e.DeviceToken)
-			retriable[e.DeviceToken] = e
+			retriable[e.DeviceToken] = e.ID
 			proven[e.DeviceToken] = true
 		case ElementDispatched:
 			cmd, ok := byDevice[e.DeviceToken]
@@ -337,11 +337,11 @@ func (api *Api) retryCampaignBatch(ctx context.Context, batchToken string, cy *C
 			case OutcomeSucceeded:
 			case OutcomeNotDelivered, OutcomeRejected:
 				devices = append(devices, e.DeviceToken)
-				retriable[e.DeviceToken] = e
+				retriable[e.DeviceToken] = e.ID
 			default:
 				if includeUnknown {
 					devices = append(devices, e.DeviceToken)
-					retriable[e.DeviceToken] = e
+					retriable[e.DeviceToken] = e.ID
 				} else {
 					result.Held++
 				}
@@ -372,28 +372,17 @@ func (api *Api) retryCampaignBatch(ctx context.Context, batchToken string, cy *C
 		in[a.DeviceToken] = struct{}{}
 	}
 	var handed []uint
-	var revived []uint
 	for _, d := range devices {
-		if _, ok := in[d]; !ok {
-			continue
-		}
-		e := retriable[d]
-		handed = append(handed, e.ID)
-		if CampaignElementStatus(e.Status) == ElementRefused {
-			revived = append(revived, e.ID)
+		if _, ok := in[d]; ok {
+			handed = append(handed, retriable[d])
 		}
 	}
 	for start := 0; start < len(handed); start += campaignRowChunk {
 		end := min(start+campaignRowChunk, len(handed))
-		if err := api.RDB.DB(ctx).Model(&CampaignElement{}).Where("id IN ?", handed[start:end]).
-			Updates(map[string]any{"retry_batch_token": retry.Token, "updated_at": time.Now()}).Error; err != nil {
-			return err
-		}
-	}
-	for start := 0; start < len(revived); start += campaignRowChunk {
-		end := min(start+campaignRowChunk, len(revived))
-		if err := api.RDB.DB(ctx).Model(&CampaignElement{}).Where("id IN ?", revived[start:end]).
-			Updates(map[string]any{"status": string(ElementDispatched), "reason": nil}).Error; err != nil {
+		if err := api.RDB.DB(ctx).Model(&CampaignElement{}).
+			Where("id IN ? AND retry_batch_token IS NULL", handed[start:end]).
+			Updates(map[string]any{"retry_batch_token": retry.Token, "status": string(ElementDispatched),
+				"reason": nil, "updated_at": time.Now()}).Error; err != nil {
 			return err
 		}
 	}
@@ -406,6 +395,14 @@ func (api *Api) retryCampaignBatch(ctx context.Context, batchToken string, cy *C
 // already carries a command for them and that no element points at yet. It is what makes a
 // retry that crashed between creating its batch and recording it harmless to run again.
 func (api *Api) adoptExistingRetries(ctx context.Context, batchToken string, cy *CampaignCycle) error {
+	// Older replicas could commit the link and die before reviving a refused element.
+	// The stored link already proves the retry admitted it.
+	if err := api.RDB.DB(ctx).Model(&CampaignElement{}).
+		Where("cycle_id = ? AND batch_token = ? AND retry_batch_token IS NOT NULL AND status = ?",
+			cy.ID, batchToken, string(ElementRefused)).
+		Updates(map[string]any{"status": string(ElementDispatched), "reason": nil}).Error; err != nil {
+		return err
+	}
 	retries, err := api.RetriesOfBatch(ctx, batchToken)
 	if err != nil {
 		return err
