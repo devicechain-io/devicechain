@@ -1,0 +1,21 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"github.com/devicechain-io/dc-microservice/rdb"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
+)
+
+var _ = MigrationChain.Register(&gormigrate.Migration{
+	ID: "20270420000101",
+	Migrate: func(db *gorm.DB) error {
+		return rdb.AlterBusyTable(db.Statement.Context, db, `"device-management".unit_replacements`, func(tx *gorm.DB) error {
+			return tx.Exec(`ALTER TABLE "device-management".unit_replacements
+				ADD COLUMN IF NOT EXISTS next_generation bigint,
+				ADD COLUMN IF NOT EXISTS tenant_epoch timestamptz`).Error
+		})
+	},
+})

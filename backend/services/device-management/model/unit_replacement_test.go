@@ -19,7 +19,7 @@ type testBoundary struct {
 }
 
 func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	ack := unitswap.Receipt{Binding: b, Owner: owner, Generation: g}
+	ack := unitswap.NewReceipt(b, owner, g)
 	if f.reply != nil {
 		return f.reply(ack)
 	}

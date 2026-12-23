@@ -51,8 +51,10 @@ type ReplacementBoundary interface {
 type UnitReplacement struct {
 	TenantId                          string `gorm:"primaryKey;uniqueIndex:uix_unit_expected"`
 	Operation                         string `gorm:"primaryKey"`
-	DeviceID                          uint   `gorm:"uniqueIndex:uix_unit_expected"`
-	Expected                          uint   `gorm:"uniqueIndex:uix_unit_expected"`
+	NextGeneration                    uint
+	TenantEpoch                       *time.Time
+	DeviceID                          uint `gorm:"uniqueIndex:uix_unit_expected"`
+	Expected                          uint `gorm:"uniqueIndex:uix_unit_expected"`
 	Actor                             string
 	PreparedAt                        time.Time
 	CommandsClosed, UpdatesClosed     *time.Time
@@ -62,7 +64,11 @@ type UnitReplacement struct {
 }
 
 func (op UnitReplacement) binding() unitswap.Binding {
-	return unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Operation: op.Operation}
+	b := unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Next: op.NextGeneration, Operation: op.Operation}
+	if op.TenantEpoch != nil {
+		b.Incarnation = rdb.TenantIncarnation{Known: true, Epoch: *op.TenantEpoch}
+	}
+	return b
 }
 
 // Read the ID and generation in ONE statement, before any preload, proof
@@ -510,12 +516,19 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		return op, gorm.ErrInvalidTransaction
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
+		incarnation, err := unitswap.ReadIncarnation(tx, d.TenantId)
+		if err != nil {
+			return err
+		}
+		if !incarnation.Known {
+			return unitswap.ErrBlocked
+		}
 		gen, err := lockUnit(tx, d.ID)
 		if err != nil {
 			return err
 		}
 		if resume != nil {
-			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen {
+			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
 				return unitswap.ErrBlocked
 			}
 			if err := operationRow(tx, *resume).Take(&op).Error; err != nil {
@@ -533,22 +546,40 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		if err != nil {
 			return err
 		}
-		op = UnitReplacement{TenantId: d.TenantId, Operation: uuid.NewString(), DeviceID: d.ID, Expected: gen, Actor: actor, PreparedAt: at}
+		const journal = "device_replacements"
+		var next uint
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite fixtures also reserve from the journal's own counter.
+			if err := tx.Exec(`INSERT INTO sqlite_sequence(name, seq)
+				SELECT ?, 0 WHERE NOT EXISTS (
+					SELECT 1 FROM sqlite_sequence WHERE name = ?)`, journal, journal).Error; err != nil {
+				return err
+			}
+			if err := tx.Raw(`UPDATE sqlite_sequence SET seq = seq + 1
+				WHERE name = ? RETURNING seq`, journal).Scan(&next).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Raw(`SELECT nextval(pg_get_serial_sequence(?, 'id'))`, `"device-management".`+journal).Scan(&next).Error; err != nil {
+			return err
+		}
+		op = UnitReplacement{TenantId: d.TenantId, Operation: uuid.NewString(), DeviceID: d.ID, Expected: gen,
+			NextGeneration: next, TenantEpoch: &incarnation.Epoch, Actor: actor, PreparedAt: at}
 		if err := op.binding().Validate(ctx); err != nil {
 			return err
 		}
 		return tx.Create(&op).Error
-	})
+	}, readCommittedTx(db)...)
 	return op, err
 }
 
 func operationRow(tx *gorm.DB, b unitswap.Binding) *gorm.DB {
-	return tx.Model(&UnitReplacement{}).Where("tenant_id = ? AND operation = ? AND device_id = ? AND expected = ?", b.Tenant, b.Operation, b.DeviceID, b.Expected)
+	return tx.Model(&UnitReplacement{}).Where("tenant_id = ? AND operation = ? AND device_id = ? AND expected = ? AND next_generation = ? AND tenant_epoch = ?",
+		b.Tenant, b.Operation, b.DeviceID, b.Expected, b.Next, b.Incarnation.Epoch)
 }
 
 // An older deleter can leave a prepared row behind, even after discovery
 // or between two owner replies. Re-pin the original ID before each close
-// and drain. Release both locks before calling out. Only replacement-aware
+// and drain. Release the locks before calling out. Only replacement-aware
 // deleters respect the outstanding operation across that gap, so rollout
 // qualification must still exclude older writers before enablement.
 func (api *Api) checkPreparedUnit(ctx context.Context, b unitswap.Binding) error {
@@ -575,9 +606,13 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 	var generation uint
 	if op.Generation != nil {
 		generation = *op.Generation
-		if generation <= op.Expected {
+		if generation != b.Next {
 			return unitswap.ErrBlocked
 		}
+	}
+	store := api.RDB.DB(ctx)
+	if _, nested := store.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return gorm.ErrInvalidTransaction
 	}
 	var failures error
 	for _, owner := range []string{unitswap.Commands, unitswap.Updates} {
@@ -604,21 +639,29 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 			failures = errors.Join(failures, err)
 			continue
 		}
-		if ack != (unitswap.Receipt{Binding: b, Owner: owner, Generation: generation}) {
-			return unitswap.ErrBlocked
+		if err := unitswap.VerifyReceipt(ctx, ack, b, owner, generation); err != nil {
+			return err
 		}
-		db := operationRow(api.RDB.DB(ctx), b)
-		if generation == 0 {
-			db = db.Where("generation IS NULL")
-		} else {
-			db = db.Where("generation = ?", generation)
-		}
-		result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return unitswap.ErrBlocked
+		if err := store.Transaction(func(tx *gorm.DB) error {
+			if err := unitswap.CheckIncarnation(tx, b); err != nil {
+				return err
+			}
+			db := operationRow(tx, b)
+			if generation == 0 {
+				db = db.Where("generation IS NULL")
+			} else {
+				db = db.Where("generation = ?", generation)
+			}
+			result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return unitswap.ErrBlocked
+			}
+			return nil
+		}, readCommittedTx(store)...); err != nil {
+			return err
 		}
 	}
 	return failures
@@ -651,6 +694,9 @@ func (api *Api) RecoverReplacements(ctx context.Context) error {
 
 func lockPreparedUnit(tx *gorm.DB, b unitswap.Binding) (UnitReplacement, error) {
 	var op UnitReplacement
+	if err := unitswap.CheckIncarnation(tx, b); err != nil {
+		return op, err
+	}
 	gen, err := lockUnit(tx, b.DeviceID)
 	if err != nil {
 		return op, err
@@ -688,7 +734,7 @@ func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
 }
 
 func commitUnit(tx *gorm.DB, b unitswap.Binding, generation uint) error {
-	if generation <= b.Expected {
+	if generation != b.Next {
 		return unitswap.ErrBlocked
 	}
 	result := operationRow(tx, b).Where("generation IS NULL").Update("generation", generation)

@@ -6,6 +6,7 @@ package unitswap
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -19,10 +20,10 @@ import (
 func TestOwnerGateAndDurableReplies(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&Gate{}))
+	require.NoError(t, db.AutoMigrate(&Gate{}, &rdb.PurgedTenant{}))
 	ctx := core.WithTenant(t.Context(), "one")
 	store := &rdb.RdbManager{Database: db, Microservice: &core.Microservice{FunctionalArea: Commands}}
-	b := Binding{"one", 7, 0, uuid.NewString()}
+	b := Binding{Tenant: "one", Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 7, Next: 9, Operation: uuid.NewString()}
 	admit := func(ctx context.Context, device, gen uint) error {
 		return store.DB(ctx).Transaction(func(tx *gorm.DB) error { return Admit(tx, device, gen) })
 	}
@@ -42,9 +43,16 @@ func TestOwnerGateAndDurableReplies(t *testing.T) {
 	for range 2 {
 		ack, err := o.Close(ctx, b)
 		require.NoError(t, err)
-		require.Equal(t, Receipt{b, Commands, 0}, ack)
+		require.Equal(t, NewReceipt(b, Commands, 0), ack)
 	}
 	require.Equal(t, 1, calls)
+	wrongNext := b
+	wrongNext.Next++
+	_, err = o.Close(ctx, wrongNext)
+	require.ErrorIs(t, err, ErrBlocked)
+	_, err = o.Release(ctx, wrongNext, wrongNext.Next)
+	require.ErrorIs(t, err, ErrBlocked)
+	require.ErrorIs(t, admit(ctx, 7, b.Next), ErrBlocked)
 	require.ErrorIs(t, admit(ctx, 7, 0), ErrBlocked)
 	require.NoError(t, admit(ctx, 8, 0))
 	other := core.WithTenant(ctx, "other")
@@ -60,13 +68,14 @@ func TestOwnerGateAndDurableReplies(t *testing.T) {
 	for range 2 {
 		ack, err = o.Release(ctx, b, 9)
 		require.NoError(t, err)
-		require.Equal(t, Receipt{b, Commands, 9}, ack)
+		require.Equal(t, NewReceipt(b, Commands, 9), ack)
 	}
 	require.NoError(t, admit(ctx, 7, 9))
 	require.ErrorIs(t, admit(ctx, 7, 0), ErrBlocked)
 	_, err = o.Close(ctx, b)
 	require.ErrorIs(t, err, ErrBlocked)
-	next := Binding{"one", 7, 9, uuid.NewString()}
+	next := b
+	next.Expected, next.Next, next.Operation = 9, 15, uuid.NewString()
 	_, err = o.Close(ctx, next)
 	require.NoError(t, err)
 	_, err = o.Release(ctx, b, 9)
@@ -75,6 +84,11 @@ func TestOwnerGateAndDurableReplies(t *testing.T) {
 	_, err = o.Release(ctx, next, 15)
 	require.NoError(t, err)
 	require.NoError(t, admit(ctx, 7, 15))
+
+	cut := time.Now().Add(-time.Minute).UTC()
+	require.NoError(t, db.Create(&rdb.PurgedTenant{Token: b.Tenant, Epoch: cut, PlantedAt: cut, CompletedAt: &cut}).Error)
+	_, err = o.Release(ctx, next, 15)
+	require.ErrorIs(t, err, ErrBlocked, "a lost reply from the erased incarnation cannot be reissued")
 }
 
 func TestScopedGate(t *testing.T) {

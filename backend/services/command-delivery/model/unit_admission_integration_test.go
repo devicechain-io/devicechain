@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 
@@ -138,7 +139,7 @@ func TestDirectUnitStaleScopedPostgres(t *testing.T) {
 	ctx := core.WithTenant(t.Context(), tenant)
 	anchors := []string{"customer:mine"}
 	member := auth.WithClaims(ctx, &auth.Claims{Tenant: tenant, ScopeAnchors: anchors})
-	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	b := unitswap.Binding{Tenant: tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 4, Next: 7, Operation: uuid.NewString()}
 	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(*gorm.DB, unitswap.Binding) error { return nil }}
 	v := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant, DeviceID: 4, Anchors: anchors}}
 	// Close after the verifier captured the original unit but before admission.
@@ -205,7 +206,7 @@ func TestUnitAdmissionPostgres(t *testing.T) {
 	for range 2 {
 		require.NoError(t, NewUnitAdmissionSchema().Migrate(sys))
 	}
-	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	b := unitswap.Binding{Tenant: tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 4, Next: 7, Operation: uuid.NewString()}
 	owner := unitswap.Owner{Store: mgr, CloseWork: func(tx *gorm.DB, b unitswap.Binding) error { return nil }}
 	db := mgr.DB(ctx)
 	tx := db.Begin()
@@ -224,7 +225,7 @@ func TestUnitAdmissionPostgres(t *testing.T) {
 	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
 	ack, err := owner.Release(ctx, b, 7)
 	require.NoError(t, err)
-	require.Equal(t, unitswap.Receipt{Binding: b, Owner: unitswap.Commands, Generation: 7}, ack)
+	require.Equal(t, unitswap.NewReceipt(b, unitswap.Commands, 7), ack)
 	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
 	require.NoError(t, admit(7))
 }

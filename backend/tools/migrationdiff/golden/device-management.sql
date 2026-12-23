@@ -3626,7 +3626,9 @@ CREATE TABLE "device-management".unit_replacements (
  qualified_xid text,
  generation bigint,
  commands_released timestamp with time zone,
- updates_released timestamp with time zone
+ updates_released timestamp with time zone,
+ next_generation bigint,
+ tenant_epoch timestamp with time zone
 );
 CREATE TABLE "device-management".usage_inventory_seals (
  day date NOT NULL

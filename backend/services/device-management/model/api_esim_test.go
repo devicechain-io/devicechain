@@ -602,7 +602,6 @@ func TestESIMReportWriterRechecksDisabledUnderTheLock(t *testing.T) {
 // ErrTenantPurged and writes nothing, and the same report is applied once the fence is released.
 func TestESIMReportRefusedByTheErasureFenceThenAppliedWhenReleased(t *testing.T) {
 	api, ctx, device, _ := esimFixture(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&rdb.PurgedTenant{}))
 	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	in := ESIMInventory{ICCID: strp("8947010000123456784")}
 	apply := func(at time.Time) error {
