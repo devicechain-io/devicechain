@@ -175,7 +175,7 @@ func TestEveryGovernanceOverrideSurvivesTheAdminWireCopy(t *testing.T) {
 
 	r := &AdminResolver{}
 
-	createIn := adminTenantCreateInput{Token: "seam", TierToken: iam.TierGoldToken}
+	createIn := adminTenantCreateInput{Token: new("seam"), TierToken: iam.TierGoldToken}
 	wantCreate := distinctOverrides(t, reflect.ValueOf(&createIn).Elem(), 11)
 	created, err := r.CreateTenant(ctx, struct{ Request adminTenantCreateInput }{Request: createIn})
 	require.NoError(t, err)
