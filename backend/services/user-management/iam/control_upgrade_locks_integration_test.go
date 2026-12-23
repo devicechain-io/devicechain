@@ -32,7 +32,13 @@ func TestClaimsV20PlacementBusyMigration(t *testing.T) {
 	err := m.Migrate(db)
 	require.NoError(t, db.Callback().Raw().Remove("test:interrupt_placement"))
 	require.ErrorIs(t, err, interrupted)
-	require.False(t, db.Migrator().HasTable("iam_control_placement_intervals"))
+	// The table is created and committed before any lock on an existing table, so it
+	// survives the interruption; the guards, installed afterwards, do not.
+	require.True(t, db.Migrator().HasTable("iam_control_placement_intervals"))
+	var installed int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_trigger WHERE tgenabled='A'
+		AND tgname IN ('guard_control_placement_assignment','guard_control_placement_override')`).Scan(&installed).Error)
+	require.Zero(t, installed)
 
 	writer := db.Begin()
 	require.NoError(t, writer.Error)
@@ -41,7 +47,7 @@ func TestClaimsV20PlacementBusyMigration(t *testing.T) {
 	t.Run("exhausted budget", func(t *testing.T) {
 		err := m.Migrate(db.WithContext(rdb.WithMigrationLockBudget(db.Statement.Context, 300*time.Millisecond)))
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.False(t, db.Migrator().HasTable("iam_control_placement_intervals"))
+		require.True(t, db.Migrator().HasTable("iam_control_placement_intervals"))
 	})
 
 	// One ordinary writer outlasts three 200 ms attempts plus both backoffs.
