@@ -163,7 +163,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, err
 	}
 	attempt := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("dc-v2-entry-%x", sha256.Sum256([]byte(st.InstanceUID)))},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: v2EntryName(st.InstanceUID)},
 		Data: map[string]string{
 			"schema": "1", "instanceUID": st.InstanceUID, "clusterUID": cp.Data["clusterUID"],
 			"crdUID": string(crd.UID), "rewriteID": cp.Data["rewriteID"],
@@ -186,17 +186,18 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
 	}
 	images := []v2ReleaseImages{releaseInventory(bridge)}
-	if resume {
+	paused := selectsMajorPause(majorPauseUpgradeEnabled, !installing)
+	if resume && !paused {
 		images = append(images, targetImages)
 	}
-	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume, images); err != nil {
+	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume || paused, images); err != nil {
 		return nil, err
 	}
 	if !installing && slices.Contains(areas, "device-management") {
 		st.bridgeWriters = &bridgeWriterCheck{typed: typed}
 	}
 	st.majorPause = !installing // Only the v1.18 to v2.0 hop can reach here.
-	if resume || installing {
+	if (resume && !paused) || installing {
 		return nil, nil
 	}
 	if recorded != nil {
@@ -207,6 +208,20 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		attempt.ResourceVersion = recorded.ResourceVersion
 	}
 	return attempt, nil
+}
+
+func v2EntryName(instanceUID string) string {
+	return fmt.Sprintf("dc-v2-entry-%x", sha256.Sum256([]byte(instanceUID)))
+}
+
+func writeV2EntryAttempt(ctx context.Context, typed kubernetes.Interface, entry *corev1.ConfigMap) error {
+	entries := typed.CoreV1().ConfigMaps(entry.Namespace)
+	if entry.ResourceVersion == "" {
+		_, err := entries.Create(ctx, entry, metav1.CreateOptions{})
+		return err
+	}
+	_, err := entries.Update(ctx, entry, metav1.UpdateOptions{})
+	return err
 }
 
 func bridgeEntryRefusal(instance string, err error) error {
