@@ -246,43 +246,121 @@ func TestPurgeSeedCoverageRefusals(t *testing.T) {
 
 // Listing a row assertion must not count as seeding the integration fixture.
 func TestPurgeDrillAssertionsHaveInserts(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "purge_drill_test.go", nil, 0)
+	const prefix = "purge_drill_seed_"
+	const suffix = "_test.go"
+	files, err := filepath.Glob(prefix + "*" + suffix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inserts := map[string]bool{}
-	insert := regexp.MustCompile(`^INSERT INTO "([^"]+)"\.([a-z_][a-z_0-9]*)\s`)
-	for _, decl := range file.Decls {
+	known := make(map[string]bool, len(areas))
+	for _, area := range areas {
+		known[area.name] = true
+	}
+
+	// Count only area functions actually called by seedTenant. An uncalled
+	// fixture can otherwise make the assertion pass without inserting a row.
+	orchestrator := purgeDrillSource(t, "purge_drill_test.go")
+	calls := make(map[string]bool)
+	for _, decl := range orchestrator.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "seedTenant" {
 			continue
 		}
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok || len(call.Args) < 3 {
-				return true
+		for _, stmt := range fn.Body.List {
+			expr, ok := stmt.(*ast.ExprStmt)
+			if !ok {
+				continue
 			}
-			name, ok := call.Fun.(*ast.Ident)
-			if !ok || name.Name != "mustExec" {
-				return true
+			call, ok := expr.X.(*ast.CallExpr)
+			if !ok {
+				continue
 			}
-			literal, ok := call.Args[2].(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				return true
+			id, ok := call.Fun.(*ast.Ident)
+			if !ok || !strings.HasPrefix(id.Name, "seedTenant") {
+				continue
 			}
-			sql, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatal(err)
+			if calls[id.Name] {
+				t.Errorf("duplicate purge seed call %s", id.Name)
 			}
-			if m := insert.FindStringSubmatch(sql); m != nil {
-				inserts[m[1]+"."+m[2]] = true
+			calls[id.Name] = true
+		}
+	}
+
+	inserts := make(map[string]bool)
+	for _, filename := range files {
+		area := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(filename, prefix), suffix), "_", "-")
+		if !known[area] {
+			t.Errorf("unknown or duplicate purge seed area in %s", filename)
+			continue
+		}
+		delete(known, area)
+		fragments := 0
+		for _, decl := range purgeDrillSource(t, filename).Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !strings.HasPrefix(fn.Name.Name, "seedTenant") {
+				continue
 			}
-			return true
-		})
+			fragments++
+			if !calls[fn.Name.Name] {
+				t.Errorf("%s is not called by seedTenant", fn.Name.Name)
+			}
+			delete(calls, fn.Name.Name)
+			recordPurgeDrillInserts(t, fn, area, inserts)
+		}
+		if fragments != 1 {
+			t.Errorf("%s has %d tenant seed functions, want 1", filename, fragments)
+		}
+	}
+	for fn := range calls {
+		t.Errorf("missing purge seed file for %s", fn)
 	}
 	for _, seed := range tenantRowCounts() {
 		if !inserts[seed.label] {
 			t.Errorf("%s has a row assertion but no seedTenant INSERT", seed.label)
 		}
+	}
+}
+
+func purgeDrillSource(t *testing.T, filename string) *ast.File {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), filename, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func recordPurgeDrillInserts(t *testing.T, fn *ast.FuncDecl, area string, inserts map[string]bool) {
+	t.Helper()
+	insert := regexp.MustCompile(`^INSERT INTO "([^"]+)"\.([a-z_][a-z_0-9]*)\s`)
+	found := false
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) < 3 {
+			return true
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if !ok || name.Name != "mustExec" {
+			return true
+		}
+		literal, ok := call.Args[2].(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		sql, err := strconv.Unquote(literal.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := insert.FindStringSubmatch(sql); m != nil {
+			if m[1] != area {
+				t.Errorf("%s seeds %s outside its area %s", fn.Name.Name, m[1]+"."+m[2], area)
+			}
+			inserts[m[1]+"."+m[2]] = true
+			found = true
+		}
+		return true
+	})
+	if !found {
+		t.Errorf("empty purge seed for %s", area)
 	}
 }
