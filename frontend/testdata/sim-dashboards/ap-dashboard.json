@@ -1,0 +1,786 @@
+{
+  "canvas": {
+    "breakpoints": {
+      "base": 0,
+      "wide": 1500
+    },
+    "depth": "solid",
+    "grid": {
+      "columns": 16,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "schemaVersion": 3,
+  "slots": {
+    "city": {
+      "defaultBinding": {
+        "anchor": {
+          "relationship": "assigned",
+          "targetToken": "ap-city",
+          "targetType": "area"
+        },
+        "kind": "anchor"
+      },
+      "label": "Brackenford",
+      "type": "anchor"
+    },
+    "station": {
+      "defaultBinding": {
+        "deviceToken": "air-east-meadow",
+        "kind": "device"
+      },
+      "label": "Station",
+      "type": "device"
+    }
+  },
+  "timeRange": {
+    "defaultSeconds": 1440
+  },
+  "title": "Brackenford air quality",
+  "widgets": [
+    {
+      "id": "ap-map",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 0,
+          "rows": 5
+        },
+        "wide": {
+          "col": 0,
+          "cols": 7,
+          "mode": "grid",
+          "row": 0,
+          "rows": 5
+        }
+      },
+      "options": {
+        "alt": "Brackenford districts and monitoring stations on both sides of the River Lark",
+        "fit": "contain",
+        "hotspots": [
+          {
+            "action": "device",
+            "deviceToken": "air-ridge-park",
+            "label": "Ridge Park",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.144,
+            "y": 0.175
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-hill-reservoir",
+            "label": "Hill Reservoir",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.381,
+            "y": 0.12
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-north-gate",
+            "label": "North Gate",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.552,
+            "y": 0.31
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-market-junction",
+            "label": "Market Junction",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.161,
+            "y": 0.38
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-tram-depot",
+            "label": "Tram Depot",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.392,
+            "y": 0.528
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-civic-square",
+            "label": "Civic Square",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.1,
+            "y": 0.595
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-east-meadow",
+            "label": "East Meadow",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.828,
+            "y": 0.215
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-reed-point",
+            "label": "Reed Point",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.706,
+            "y": 0.463
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-orchard-lane",
+            "label": "Orchard Lane",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.841,
+            "y": 0.648
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-canal-bridge",
+            "label": "Canal Bridge",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.161,
+            "y": 0.798
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-south-lock",
+            "label": "South Lock",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.531,
+            "y": 0.773
+          },
+          {
+            "action": "device",
+            "deviceToken": "air-waterworks",
+            "label": "Waterworks",
+            "labelMode": "name",
+            "measurement": "air_score",
+            "x": 0.314,
+            "y": 0.955
+          }
+        ],
+        "selectionTarget": "station",
+        "thresholds": [
+          {
+            "label": "Good",
+            "level": "normal",
+            "measurement": "air_score",
+            "value": 0
+          },
+          {
+            "label": "Fair",
+            "level": "warning",
+            "measurement": "air_score",
+            "value": 70
+          },
+          {
+            "label": "Poor",
+            "level": "minor",
+            "measurement": "air_score",
+            "value": 100
+          },
+          {
+            "label": "Very poor",
+            "level": "major",
+            "measurement": "air_score",
+            "value": 130
+          }
+        ],
+        "title": "Brackenford districts · select a station",
+        "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNDAwIiBmb250LWZhbWlseT0ic2Fucy1zZXJpZiI+CjxwYXRoIGQ9Ik0wIDBINjQwVjQwMEgwWiIgZmlsbD0iIzc4OTA5YiIgZmlsbC1vcGFjaXR5PSIuMDgiLz4KPHBhdGggZD0iTTAgMEgzNTBMMzA5IDc0IDMyNCAxMjUgMjcwIDEzNyAyMjUgMTUzIDE0NSAxMTggMCAxMjhaIiBmaWxsPSIjN2I5YjcxIiBmaWxsLW9wYWNpdHk9Ii4xOCIvPgo8cGF0aCBkPSJNMzg2IDBINjQwVjQwMEg0ODFMNDgyIDM1NCA0NDYgMjk4IDQwOSAyNTIgNDE3IDIwNSAzNzkgMTUxIDM1MiAxMDEgMzY2IDQ2WiIgZmlsbD0iIzdiOWI3MSIgZmlsbC1vcGFjaXR5PSIuMTIiLz4KPHBhdGggZD0iTTAgMjg0TDEwMiAyNzUgMTYzIDI4OSAyMzIgMjY4IDMxNiAyNjggMzU2IDI4NSAzOTggMzQyIDQxMiA0MDBIMFoiIGZpbGw9IiNhYjk5N2QiIGZpbGwtb3BhY2l0eT0iLjE1Ii8+CjxnIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzg0OTM5YSIgc3Ryb2tlLW9wYWNpdHk9Ii4yNiIgc3Ryb2tlLXdpZHRoPSIxLjQiPgo8cGF0aCBkPSJNMCA5Mkw4MiA4MiAxMzMgODcgMTg4IDcwIDIzMCAyNCAyNjkgME0xOSAwTDM1IDQ2IDkwIDY4IDEyOSA2NyAxNjAgMTEwIDIwOCAxMjIgMjM5IDE1MSAyODkgMTU3TTAgMTk2TDM4IDE5OSA5NCAxNzYgMTUwIDE4MSAxOTQgMjA0IDI2MyAxODggMzIxIDE5N00yOSA0MDBMNTMgMzI3IDQ4IDI4NSA2MSAyMzUgNTQgMTkwIDcwIDE0NSA0MyAxMTBNMTIwIDQwMEwxNDYgMzU2IDE2MCAzMDkgMTQ5IDI0NSAxNjYgMTk5IDE2MiAxNTEgMTQ0IDExNU0wIDM1Nkw4OSAzNTAgMTM5IDM2NiAxOTYgMzU0IDIzMiAzNjUgMjk1IDM1MiAzNTQgMzY3IDM5MiAzNTlNMjIwIDQwMEwyNDYgMzMxIDIzNSAyODMgMjY2IDIzNyAyNzQgMTg2IDI2MCAxNDcgMjgxIDEwMyIvPgo8cGF0aCBkPSJNNDAzIDc5TDQ3NiA2MSA1MjAgNjkgNTY4IDU2IDY0MCA2M000MTggMTI2TDQ4OCAxMjIgNTMxIDEzNSA1NzAgMTEyIDY0MCAxMTlNNDExIDIxNUw0NzUgMjAyIDUyNyAyMTEgNTczIDE4NiA2NDAgMTk2TTQ1MCAyODlMNTAyIDI4NiA1NTIgMzE1IDY0MCAyOTRNNDg0IDBMNDc5IDYxIDQ5MSAxMDkgNDc1IDE1NyA0OTAgMTk5IDQ4MyAyNDMgNTAwIDI4NyA0ODAgMzM2TTU4MSAwTDU2OCA1NiA1NzAgMTEyIDU1NyAxNTIgNTczIDE4NiA1NjEgMjQwIDU1MiAzMTUgNTc1IDM2NSA1NTMgNDAwIi8+CjwvZz4KPHBhdGggZD0iTTM3MC0xMEMzOTAgMzYgMzE0IDY2IDMzNiAxMTdTNDI3IDE4MyA0MDIgMjMxIDQzMSAyODIgNDU0IDMyOCA0NDcgMzcxIDQ4MyA0MTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzVkOWZiYSIgc3Ryb2tlLW9wYWNpdHk9Ii4zNyIgc3Ryb2tlLXdpZHRoPSIzMyIvPgo8cGF0aCBkPSJNMzcwLTEwQzM5MCAzNiAzMTQgNjYgMzM2IDExN1M0MjcgMTgzIDQwMiAyMzEgNDMxIDI4MiA0NTQgMzI4IDQ0NyAzNzEgNDgzIDQxNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNWQ5ZmJhIiBzdHJva2Utb3BhY2l0eT0iLjI1IiBzdHJva2Utd2lkdGg9IjEiLz4KPGcgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjODM4YzkyIiBzdHJva2Utd2lkdGg9IjIuNiIgc3Ryb2tlLW9wYWNpdHk9Ii42NiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KPHBhdGggZD0iTTAgMTUyTDEwMyAxNTIgMTYxIDE0NSAyMTEgMTY2IDI4MiAxNjQgMzM0IDE3MiAzNzYgMTY5IDQyNiAxNTYgNTA4IDE2MCA1NTggMTUyIDY0MCAxNTUiLz4KPHBhdGggZD0iTTAgMzA2TDU0IDMwMyAxMDMgMzE5IDE2NyAzMTggMjM2IDMwMSAyOTAgMzA1IDM0MCAzMDkgNDExIDMwNiA0NjYgMzAxIDUyNCAzMjQgNTgxIDMyMyA2NDAgMzEzIi8+CjxwYXRoIGQ9Ik0xODggMEwxODAgNDkgMTYyIDc3IDE2MyAxMDkgMTYxIDE0NSAxOTQgMjA0IDIyNCAyMjcgMjI3IDI2NyAyMzYgMzAxIDIyMyAzNDEgMjAxIDM4MiAxOTQgNDAwIi8+CjxwYXRoIGQ9Ik01NDMgMEw1MTggNDkgNTMwIDg2IDUzNSAxMTAgNTA4IDE2MCA0ODcgMTkxIDUxMCAyMzUgNTM4IDI1OSA1MjQgMzI0IDUzOCAzNzAgNTIxIDQwMCIvPgo8L2c+CjxnIGZpbGw9IiM2NjdlOGUiIGZvbnQtc2l6ZT0iMTUiIGZvbnQtd2VpZ2h0PSI2MDAiIGxldHRlci1zcGFjaW5nPSIxLjIiPgo8dGV4dCB4PSIyMiIgeT0iMjIiPk5PUlRIIFJJREdFPC90ZXh0Pjx0ZXh0IHg9IjI1IiB5PSIyMDciPk9MRCBUT1dOPC90ZXh0Pgo8dGV4dCB4PSI0MzgiIHk9IjM2Ij5FQVNUIEJBTks8L3RleHQ+PHRleHQgeD0iMjQiIHk9IjM3OSI+U09VVEggUVVBWVM8L3RleHQ+CjwvZz4KPHRleHQgeD0iNDIzIiB5PSIyMzgiIHRyYW5zZm9ybT0icm90YXRlKDU4IDQyMyAyMzgpIiBmaWxsPSIjNTk4Njk5IiBmb250LXNpemU9IjEzIiBmb250LXN0eWxlPSJpdGFsaWMiPlJpdmVyIExhcms8L3RleHQ+CjxwYXRoIGQ9Ik02MTIgMzQ2bC02IDE1IDYtMyA2IDNaIiBmaWxsPSIjNjY3ZThlIi8+Cjx0ZXh0IHg9IjYxMiIgeT0iMzc5IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjNjY3ZThlIiBmb250LXdlaWdodD0iNjAwIiBmb250LXNpemU9IjEzIj5OPC90ZXh0Pgo8L3N2Zz4="
+      },
+      "type": "image"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "air_score",
+          "ozone",
+          "no2"
+        ],
+        "slot": "city"
+      },
+      "id": "ap-ranking",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 8,
+          "mode": "grid",
+          "row": 0,
+          "rows": 5
+        },
+        "wide": {
+          "col": 7,
+          "cols": 9,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        }
+      },
+      "options": {
+        "ageLagSeconds": 60,
+        "columns": [
+          {
+            "label": "Air score",
+            "measurement": "air_score",
+            "precision": 1
+          },
+          {
+            "label": "Ozone",
+            "measurement": "ozone",
+            "precision": 1,
+            "unit": "µg/m³"
+          },
+          {
+            "label": "NO₂",
+            "measurement": "no2",
+            "precision": 1,
+            "unit": "µg/m³"
+          }
+        ],
+        "pageSize": 12,
+        "selectionTarget": "station",
+        "sortBy": "air_score",
+        "sortDescending": true,
+        "staleAfterSeconds": 60,
+        "thresholds": [
+          {
+            "label": "Good",
+            "level": "normal",
+            "measurement": "air_score",
+            "value": 0
+          },
+          {
+            "label": "Fair",
+            "level": "warning",
+            "measurement": "air_score",
+            "value": 70
+          },
+          {
+            "label": "Poor",
+            "level": "minor",
+            "measurement": "air_score",
+            "value": 100
+          },
+          {
+            "label": "Very poor",
+            "level": "major",
+            "measurement": "air_score",
+            "value": 130
+          }
+        ],
+        "title": "Station ranking"
+      },
+      "type": "fleet-table"
+    },
+    {
+      "datasource": {
+        "kind": "fleet",
+        "measurements": [
+          "temperature"
+        ],
+        "target": {
+          "kind": "deviceType",
+          "token": "ap-air-station"
+        }
+      },
+      "frame": {
+        "header": "hide"
+      },
+      "id": "ap-reporting",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 4,
+          "mode": "grid",
+          "row": 6,
+          "rows": 3
+        },
+        "wide": {
+          "col": 0,
+          "cols": 4,
+          "mode": "grid",
+          "row": 5,
+          "rows": 3
+        }
+      },
+      "options": {
+        "fleetMaxAgeSeconds": 60,
+        "showBandLabel": true,
+        "stat": "count",
+        "thresholds": [
+          {
+            "label": "Stations reporting",
+            "level": "normal",
+            "value": 0
+          }
+        ],
+        "title": "Stations reporting"
+      },
+      "type": "fleet-total"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [],
+        "slot": "city"
+      },
+      "id": "ap-alarms",
+      "layout": {
+        "base": {
+          "col": 4,
+          "cols": 12,
+          "mode": "grid",
+          "row": 6,
+          "rows": 3
+        },
+        "wide": {
+          "col": 4,
+          "cols": 12,
+          "mode": "grid",
+          "row": 5,
+          "rows": 3
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "maxRows": 25,
+        "precision": 1,
+        "selectionTarget": "station",
+        "title": "Station alarms · µg/m³",
+        "viewerFilters": true
+      },
+      "type": "alarm-table"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "air_score"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-score",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 4,
+          "mode": "grid",
+          "row": 9,
+          "rows": 3
+        },
+        "wide": {
+          "col": 0,
+          "cols": 4,
+          "mode": "grid",
+          "row": 8,
+          "rows": 3
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "max": 160,
+        "measurement": "air_score",
+        "min": 0,
+        "precision": 1,
+        "showBandLabel": true,
+        "staleAfterSeconds": 60,
+        "thresholds": [
+          {
+            "label": "Good",
+            "level": "normal",
+            "value": 0
+          },
+          {
+            "label": "Fair",
+            "level": "warning",
+            "value": 70
+          },
+          {
+            "label": "Poor",
+            "level": "minor",
+            "value": 100
+          },
+          {
+            "label": "Very poor",
+            "level": "major",
+            "value": 130
+          }
+        ],
+        "title": "Air score",
+        "unit": ""
+      },
+      "type": "gauge"
+    },
+    {
+      "id": "ap-guide",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 5,
+          "rows": 1
+        },
+        "wide": {
+          "col": 7,
+          "cols": 5,
+          "mode": "grid",
+          "row": 4,
+          "rows": 1
+        }
+      },
+      "options": {
+        "align": "left",
+        "fontSize": 13,
+        "text": "Air score (% of demo limit) · Good below 70 · Fair 70–99.9 · Poor 100–129.9 · Very poor 130+"
+      },
+      "type": "label"
+    },
+    {
+      "id": "ap-limits",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 8,
+          "mode": "grid",
+          "row": 5,
+          "rows": 1
+        },
+        "wide": {
+          "col": 12,
+          "cols": 4,
+          "mode": "grid",
+          "row": 4,
+          "rows": 1
+        }
+      },
+      "options": {
+        "align": "left",
+        "fontSize": 13,
+        "text": "Demo limits (µg/m³) · Ozone 120 · NO₂ 100 · PM₂.₅ 25 · PM₁₀ 50"
+      },
+      "type": "label"
+    },
+    {
+      "id": "ap-history-guide",
+      "layout": {
+        "base": {
+          "col": 4,
+          "cols": 12,
+          "mode": "grid",
+          "row": 11,
+          "rows": 1
+        },
+        "wide": {
+          "col": 4,
+          "cols": 12,
+          "mode": "grid",
+          "row": 10,
+          "rows": 1
+        }
+      },
+      "options": {
+        "align": "left",
+        "fontSize": 14,
+        "text": "Last 24 simulated hours   ·   One chart minute represents one simulated hour."
+      },
+      "type": "label"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "temperature"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-weather-temperature",
+      "layout": {
+        "base": {
+          "col": 4,
+          "cols": 4,
+          "mode": "grid",
+          "row": 9,
+          "rows": 2
+        },
+        "wide": {
+          "col": 4,
+          "cols": 4,
+          "mode": "grid",
+          "row": 8,
+          "rows": 2
+        }
+      },
+      "options": {
+        "flashOnChange": false,
+        "measurement": "temperature",
+        "precision": 1,
+        "staleAfterSeconds": 60,
+        "title": "Temperature",
+        "unit": "°C"
+      },
+      "type": "latest-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "humidity"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-weather-humidity",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 9,
+          "rows": 2
+        },
+        "wide": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 8,
+          "rows": 2
+        }
+      },
+      "options": {
+        "flashOnChange": false,
+        "measurement": "humidity",
+        "precision": 1,
+        "staleAfterSeconds": 60,
+        "title": "Relative humidity",
+        "unit": "%"
+      },
+      "type": "latest-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "wind_speed"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-weather-wind_speed",
+      "layout": {
+        "base": {
+          "col": 12,
+          "cols": 4,
+          "mode": "grid",
+          "row": 9,
+          "rows": 2
+        },
+        "wide": {
+          "col": 12,
+          "cols": 4,
+          "mode": "grid",
+          "row": 8,
+          "rows": 2
+        }
+      },
+      "options": {
+        "flashOnChange": false,
+        "measurement": "wind_speed",
+        "precision": 1,
+        "staleAfterSeconds": 60,
+        "title": "Wind speed",
+        "unit": "m/s"
+      },
+      "type": "latest-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "ozone"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-history-ozone",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 4,
+          "mode": "grid",
+          "row": 12,
+          "rows": 3
+        },
+        "wide": {
+          "col": 0,
+          "cols": 4,
+          "mode": "grid",
+          "row": 11,
+          "rows": 3
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "max": 150,
+        "maxSeries": 1,
+        "measurement": "ozone",
+        "min": 0,
+        "precision": 1,
+        "thresholds": [
+          {
+            "label": "Demo limit",
+            "level": "major",
+            "value": 120
+          }
+        ],
+        "title": "Ozone",
+        "unit": "µg/m³"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "no2"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-history-no2",
+      "layout": {
+        "base": {
+          "col": 4,
+          "cols": 4,
+          "mode": "grid",
+          "row": 12,
+          "rows": 3
+        },
+        "wide": {
+          "col": 4,
+          "cols": 4,
+          "mode": "grid",
+          "row": 11,
+          "rows": 3
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "max": 160,
+        "maxSeries": 1,
+        "measurement": "no2",
+        "min": 0,
+        "precision": 1,
+        "thresholds": [
+          {
+            "label": "Demo limit",
+            "level": "major",
+            "value": 100
+          }
+        ],
+        "title": "Nitrogen dioxide (NO₂)",
+        "unit": "µg/m³"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "pm25"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-history-pm25",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 12,
+          "rows": 3
+        },
+        "wide": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 11,
+          "rows": 3
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "max": 35,
+        "maxSeries": 1,
+        "measurement": "pm25",
+        "min": 0,
+        "precision": 1,
+        "thresholds": [
+          {
+            "label": "Demo limit",
+            "level": "major",
+            "value": 25
+          }
+        ],
+        "title": "Fine particles (PM₂.₅)",
+        "unit": "µg/m³"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "pm10"
+        ],
+        "slot": "station"
+      },
+      "id": "ap-history-pm10",
+      "layout": {
+        "base": {
+          "col": 12,
+          "cols": 4,
+          "mode": "grid",
+          "row": 12,
+          "rows": 3
+        },
+        "wide": {
+          "col": 12,
+          "cols": 4,
+          "mode": "grid",
+          "row": 11,
+          "rows": 3
+        }
+      },
+      "options": {
+        "groupBy": "device",
+        "max": 65,
+        "maxSeries": 1,
+        "measurement": "pm10",
+        "min": 0,
+        "precision": 1,
+        "thresholds": [
+          {
+            "label": "Demo limit",
+            "level": "major",
+            "value": 50
+          }
+        ],
+        "title": "Inhalable particles (PM₁₀)",
+        "unit": "µg/m³"
+      },
+      "type": "timeseries-chart"
+    }
+  ]
+}

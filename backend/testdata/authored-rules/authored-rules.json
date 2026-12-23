@@ -1,6 +1,30 @@
 {
   "rules": [
     {
+      "producer": "airpulse",
+      "ruleToken": "ap-high-no2",
+      "profileToken": "ap-station-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MAJOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"high-nitrogen-dioxide\"},\"type\":\"raiseAlarm\"}],\"name\":\"High nitrogen dioxide\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"no2\",\"op\":\"gt\",\"threshold\":100}}"
+    },
+    {
+      "producer": "airpulse",
+      "ruleToken": "ap-high-ozone",
+      "profileToken": "ap-station-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MAJOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"high-ozone\"},\"type\":\"raiseAlarm\"}],\"name\":\"High ozone\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"ozone\",\"op\":\"gt\",\"threshold\":120}}"
+    },
+    {
+      "producer": "airpulse",
+      "ruleToken": "ap-station-silent",
+      "profileToken": "ap-station-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MINOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"station-stopped-reporting\"},\"type\":\"raiseAlarm\"}],\"name\":\"Station stopped reporting\",\"severity\":\"minor\",\"timeout\":\"1m0s\",\"type\":\"absence\",\"when\":{}}"
+    },
+    {
       "producer": "buildingpulse",
       "ruleToken": "bp-over-temp",
       "profileToken": "bp-thermostat-profile",
