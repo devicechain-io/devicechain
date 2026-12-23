@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestSettle(t *testing.T) {
 		{name: "exhausted whole", attempts: messaging.MaxDeliver, err: boom, want: messaging.Exhausted, ack: 1, writes: 1},
 		{name: "bounded", attempts: messaging.MaxDeliver, err: boom, max: 3, want: messaging.Exhausted, ack: 1, writes: 1},
 		{name: "nil sink", attempts: messaging.MaxDeliver, err: boom, nilSink: true, want: messaging.Exhausted, ack: 1},
-		{name: "failed write", attempts: messaging.MaxDeliver, err: boom, failWrite: true, want: messaging.Exhausted, ack: 1, writes: 3},
+		{name: "failed write", attempts: messaging.MaxDeliver, err: boom, failWrite: true, want: messaging.Exhausted, writes: 3},
 		{name: "hold final", attempts: messaging.MaxDeliver, err: fmt.Errorf("wrapped: %w", messaging.ErrHoldReleased), want: messaging.Retry},
 		{name: "erased final", attempts: messaging.MaxDeliver, err: fmt.Errorf("wrapped: %w", rdb.ErrTenantPurged), want: messaging.TenantErased, ack: 1},
 		{name: "erased early", attempts: 1, err: rdb.ErrTenantPurged, want: messaging.TenantErased, ack: 1},
@@ -136,34 +137,29 @@ func TestSettleResult(t *testing.T) {
 	}
 }
 
-// A letter that cannot be written logs the consumer's own LOST sentence as the message, so an
-// operator's existing search for it still matches; with none supplied, a generic one.
-func TestSettleLogsTheCallersLostSentence(t *testing.T) {
+func TestSettleLogsThatTheMessageWasLeftForTheRecorder(t *testing.T) {
 	boom := errors.New("store unavailable")
-	for _, tc := range []struct{ lost, want string }{
-		{lost: "LOST device report: it could be neither applied nor dead-lettered.", want: "LOST device report: it could be neither applied nor dead-lettered."},
-		{lost: "", want: "LOST message: it could be neither applied nor dead-lettered."},
-	} {
-		ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
-		ms.UseMetricsRegistry(prometheus.NewRegistry())
-		p := deadletter.NewProducer(ms)
-		p.UseTenantGate(func(string) bool { return false })
-		w := &settleWriter{}
-		w.On("WriteMessages").Return(boom).Times(3)
-		var buf bytes.Buffer
-		logger := zerolog.New(&buf)
-		ctx := logger.WithContext(core.WithTenant(context.Background(), "acme"))
-		msg := messaging.NewConsumedMessage("test.acme.raise-alarm", []byte("x"), messaging.MaxDeliver, nil, &settleAck{}).
-			WithOrigin(messaging.Origin{Suffix: streams.RaiseAlarm, Stream: "s", Consumer: "c", Seq: 1})
-		p.NewSink(w).Settle(ctx, msg, boom, deadletter.Exhausted{Summary: "s", Reference: "r", Lost: tc.lost})
-		var line struct {
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
-			t.Fatalf("log line %q: %v", buf.String(), err)
-		}
-		if line.Message != tc.want {
-			t.Fatalf("LOST message = %q, want %q", line.Message, tc.want)
-		}
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	p := deadletter.NewProducer(ms)
+	p.UseTenantGate(func(string) bool { return false })
+	w := &settleWriter{}
+	w.On("WriteMessages").Return(boom).Times(3)
+	var buf bytes.Buffer
+	logger := zerolog.New(&buf)
+	ctx := logger.WithContext(core.WithTenant(t.Context(), "acme"))
+	msg := messaging.NewConsumedMessage("test.acme.raise-alarm", []byte("x"), messaging.MaxDeliver, nil, &settleAck{}).
+		WithOrigin(messaging.Origin{Suffix: streams.RaiseAlarm, Stream: "s", Consumer: "c", Seq: 1})
+	p.NewSink(w).Settle(ctx, msg, boom, deadletter.Exhausted{Summary: "s", Reference: "r"})
+	var line struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
+		t.Fatalf("log line %q: %v", buf.String(), err)
+	}
+	if !strings.Contains(line.Message, "message was left unacknowledged for the recorder") ||
+		!strings.Contains(line.Error, boom.Error()) || strings.Contains(strings.ToLower(buf.String()), "lost") {
+		t.Fatalf("unexpected log line: %s", buf.String())
 	}
 }

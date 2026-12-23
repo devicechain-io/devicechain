@@ -120,8 +120,8 @@ func (rc *DeletionConsumer) handle(ctx context.Context, msg messaging.Message) {
 	msg.Ack()
 }
 
-// retryOrDrop leaves a transiently failed fact unacked for redelivery, or dead-letters and acks it
-// once the redelivery cap is reached. A deleted tenant is settled where it stands (messaging.Dispose).
+// retryOrDrop leaves a transiently failed fact unacked for redelivery. At the cap it
+// tries to dead-letter before acking. An erased tenant is settled where it stands.
 func (rc *DeletionConsumer) retryOrDrop(ctx context.Context, msg messaging.Message, token string, err error) {
 	if rc.dead != nil {
 		ctx = log.With().Str("device", token).Logger().WithContext(ctx)
@@ -132,7 +132,6 @@ func (rc *DeletionConsumer) retryOrDrop(ctx context.Context, msg messaging.Messa
 			Summary:    "an entity-deleted fact could not be applied after every delivery attempt",
 			Reference:  token,
 			MaxPayload: maxDeadLetterPayload,
-			Lost:       "LOST entity-deleted fact: it could be neither applied nor dead-lettered.",
 		},
 		NoLetterReason: "Entity-deleted fact failed past the redelivery cap without a dead-letter sink.",
 	})

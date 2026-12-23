@@ -453,8 +453,8 @@ func (rc *ReportsConsumer) grant(ctx context.Context, device, assignment string)
 	return nil
 }
 
-// retryOrDrop leaves a transiently failed message unacked for AckWait-paced redelivery, or
-// dead-letters and acks it once the redelivery cap is reached.
+// retryOrDrop leaves a transiently failed message unacked for AckWait-paced redelivery.
+// At the cap it tries to dead-letter before acking.
 //
 // The decision is messaging.Dispose's. A deleted tenant is not transient: its erasure fence
 // refuses the write on every delivery, and a dead letter would be a new row about a tenant
@@ -468,7 +468,6 @@ func (rc *ReportsConsumer) retryOrDrop(ctx context.Context, msg messaging.Messag
 	}
 	lossCtx := log.With().Str("device", token).Logger().WithContext(ctx)
 	d, _ := rc.dead.Settle(lossCtx, msg, settleErr, deadletter.Exhausted{
-		Lost:      "LOST device report: it could be neither applied nor dead-lettered.",
 		Summary:   "a device report could not be applied after every delivery attempt",
 		Reference: token, MaxPayload: maxDeadLetterPayload,
 	})

@@ -202,7 +202,7 @@ func TestInventoryWithoutAnIncarnationIsRetriedThenDeadLettered(t *testing.T) {
 	c.handle(context.Background(), delivery(messaging.MaxDeliver).
 		WithOrigin(messaging.Origin{Suffix: streams.DeviceReports, Stream: "dc_device-reports",
 			Consumer: "dc_update-management_device-reports", Seq: 8}))
-	require.Equal(t, 2, ack.acks)
+	require.Equal(t, 1, ack.acks, "a report whose letter was not written stays unacknowledged for the recorder")
 	require.EqualValues(t, 2, handled(t, reg, core.ResultFailed))
 	families, err := reg.Gather()
 	require.NoError(t, err)
@@ -216,13 +216,13 @@ func TestInventoryWithoutAnIncarnationIsRetriedThenDeadLettered(t *testing.T) {
 
 	api.applyErr = fmt.Errorf("%w: %w", model.ErrInventoryIncarnationUnavailable, rdb.ErrTenantPurged)
 	c.handle(context.Background(), delivery(1))
-	require.Equal(t, 3, ack.acks)
+	require.Equal(t, 2, ack.acks)
 	require.EqualValues(t, 1, handled(t, reg, core.ResultErased))
 	require.Len(t, dead.msgs, 1)
 
 	api.applyErr = nil
 	c.handle(context.Background(), delivery(2))
-	require.Equal(t, 4, ack.acks)
+	require.Equal(t, 3, ack.acks)
 }
 
 func TestMessagesThatAreNotThisServicesAreAcknowledgedAndLeftAlone(t *testing.T) {
