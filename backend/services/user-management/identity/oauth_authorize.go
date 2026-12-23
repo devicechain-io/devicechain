@@ -206,6 +206,54 @@ func (m *Manager) RecordAuthorizeResource(client *iam.OAuthClient, rc ResourceCh
 	m.resourcePolicy().recordAs(GrantAuthorizationCode, client.ClientId, "", false, rc)
 }
 
+// AuthorizeSuperuserTenants lists live tenants for an unrestricted break-glass sign-in.
+// A password set by invitation keeps the membership roster already projected at sign-in.
+func (m *Manager) AuthorizeSuperuserTenants(ctx context.Context, identityToken string) (choices []MembershipInfo, unrestricted bool, err error) {
+	subject, err := m.IdentitySubject(identityToken)
+	if err != nil {
+		return nil, false, err
+	}
+	rec, err := m.loadSession(subject.SessionID, subject.Email)
+	if err != nil {
+		return nil, false, err
+	}
+	err = m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
+		id, err := m.identityAtSessionEpoch(ctx, subject.Email, subject.SessionEpoch)
+		if err != nil {
+			return err
+		}
+		if !isSuperuser(id) {
+			return errTenantAccessDenied
+		}
+		if rec.Method == SessionMethodSso {
+			conn, err := m.admitSsoSession(ctx, rec, id)
+			if err != nil {
+				return err
+			}
+			if conn.Kind != iam.IdpKindInstance {
+				return errTenantAccessDenied
+			}
+		} else if id.PasswordFromInvitation {
+			return nil
+		}
+		tenants, err := m.iam.ListTenants(ctx)
+		if err != nil {
+			return err
+		}
+		unrestricted = true
+		for i := range tenants {
+			tenant := &tenants[i]
+			info := MembershipInfo{Tenant: tenant.Token}
+			info.setTenantChoice(tenant, nil, true)
+			if info.canChooseTenant() {
+				choices = append(choices, info)
+			}
+		}
+		return nil
+	})
+	return choices, unrestricted, err
+}
+
 // IssueAuthorizationCode mints a one-time authorization code for an authenticated,
 // consenting user who selected tenant. It verifies the subject's identity token
 // still belongs to its current session and that the user may act in the tenant (a

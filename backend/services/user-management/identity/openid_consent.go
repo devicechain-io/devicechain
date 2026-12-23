@@ -58,7 +58,7 @@ func consentKey(browser, handle string) string {
 func renderPasswordConsent(w http.ResponseWriter, r *http.Request, svc AuthorizeService, p AuthorizeParams, client *iam.OAuthClient, ident *IdentityAuth) {
 	op, ok := svc.(*providerIssuer)
 	if !ok {
-		renderAuthorizeConsentFor(w, p, client, ident, "")
+		renderAuthorizeConsentFor(w, r, svc, p, client, ident, "")
 		return
 	}
 	subject, err := op.IdentitySubject(ident.IdentityToken)

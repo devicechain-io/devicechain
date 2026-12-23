@@ -20,12 +20,23 @@ vi.mock('@devicechain/client', async (orig) => ({
 
 import App from './App';
 import i18n from './i18n/config';
-import { BEGIN_SSO, COMPLETE_SSO, LOGIN, SELECT_TENANT } from './queries';
+import { BEGIN_SSO, COMPLETE_SSO, LOGIN, SELECT_TENANT, VERIFY_MFA, type Membership } from './queries';
 import { SSO_COMPLETE_PATH, resetSsoStateForTests } from './sso';
 
 const t = (key: string) => i18n.t(key);
 const PENDING = 'dc-dash-sso-verifier';
 const HANDOFF = 'dc-dash-sso-session';
+const tenants = [
+  { tenant: 'acme-east', tenantName: 'Acme' },
+  { tenant: 'acme-west', tenantName: 'Acme' },
+  { tenant: 'unnamed', tenantName: null },
+].map((m) => ({ ...m, roles: [], ssoRequired: false }));
+
+it('requests tenant names for password, MFA, and SSO sign-ins', () => {
+  for (const doc of [LOGIN, VERIFY_MFA, COMPLETE_SSO]) {
+    expect(String(doc)).toMatch(/memberships\s*\{[^}]*\btenantName\b/);
+  }
+});
 
 function landOn(path: string) {
   window.history.replaceState(null, '', path);
@@ -113,7 +124,7 @@ describe('beginning a single sign-on', () => {
   // A password sign-in: login lists the tenants (an SSO-requiring one marked) and the
   // server refuses selectTenant into a marked one with extensions.code SSO_REQUIRED.
   const SSO_REQUIRED = new GraphQLRequestError('x', 200, [{ message: 'x', extensions: { code: 'SSO_REQUIRED' } }]);
-  const passwordSignIn = (memberships: { tenant: string; ssoRequired: boolean }[], select: () => unknown) => {
+  const passwordSignIn = (memberships: Omit<Membership, 'roles'>[], select: () => unknown) => {
     h.gql.mockImplementation(async (_area: string, doc: unknown) => {
       if (doc === LOGIN) return { login: { identityToken: 'id', memberships: memberships.map((m) => ({ ...m, roles: [] })) } };
       if (doc === SELECT_TENANT) return select();
@@ -124,6 +135,18 @@ describe('beginning a single sign-on', () => {
     fireEvent.submit(screen.getByRole('button', { name: t('signIn:submit') }));
   };
   const selectCalls = () => h.gql.mock.calls.filter((c) => c[1] === SELECT_TENANT).length;
+
+  it('shows duplicate names with distinct IDs and submits the chosen password tenant ID', async () => {
+    passwordSignIn(tenants, () => ({ selectTenant: { accessToken: 'a.b.c', refreshToken: 'r' } }));
+    await screen.findByRole('button', { name: 'Acme acme-east' });
+    const west = screen.getByRole('button', { name: 'Acme acme-west' });
+    expect(west.lastElementChild?.lastElementChild?.textContent).toBe('acme-west');
+    expect(screen.getByRole('button', { name: 'unnamed' })).toBeTruthy();
+    fireEvent.click(west);
+    expect(h.gql).toHaveBeenCalledWith('user-management', SELECT_TENANT,
+      { identityToken: 'id', tenant: 'acme-west' }, { anonymous: true });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Acme acme-west' })).toBeNull());
+  });
 
   it('explains a selectTenant refusal from a single-sign-on tenant', async () => {
     passwordSignIn([{ tenant: 'acme', ssoRequired: false }], () => {
@@ -192,6 +215,16 @@ describe('the return to /dash/sso/complete', () => {
       </StrictMode>,
     );
   }
+
+  it('shows tenant names after SSO and submits the chosen SSO tenant ID', async () => {
+    window.sessionStorage.setItem(PENDING, 'VERIFIER');
+    const select = vi.fn(() => ({ selectTenant: { accessToken: 'a.b.c', refreshToken: 'r' } }));
+    serve({ complete: () => ({ completeSso: { identityToken: 'id', memberships: tenants } }), select });
+    renderStrict();
+    fireEvent.click(await screen.findByRole('button', { name: 'Acme acme-west' }));
+    await waitFor(() => expect(select).toHaveBeenCalledWith({ identityToken: 'id', tenant: 'acme-west' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dash/'));
+  });
 
   it('strips the code, sends no Referer, redeems once under StrictMode, and leaves by a full navigation', async () => {
     window.sessionStorage.setItem(PENDING, 'VERIFIER');

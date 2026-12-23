@@ -19,6 +19,7 @@ import type { TypedDocument } from '@devicechain/client';
 
 export interface Membership {
   tenant: string;
+  tenantName?: string | null;
   roles: string[];
   /**
    * The tenant requires single sign-on and this was a password sign-in: selectTenant
@@ -40,6 +41,7 @@ export const LOGIN = `
       identityToken
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }
@@ -65,6 +67,7 @@ export const VERIFY_MFA = `
       identityToken
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }
@@ -151,6 +154,7 @@ export const COMPLETE_SSO = `
       identityToken
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }

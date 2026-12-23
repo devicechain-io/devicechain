@@ -557,19 +557,7 @@ function SignIn({
         <Card>
           <div style={{ fontSize: 18, fontWeight: 600 }}>{t('signIn:chooseTenant')}</div>
           {error && <ErrorText>{error}</ErrorText>}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {memberships.map((m) => (
-              <HeaderButton
-                key={m.tenant}
-                onClick={() => selectTenant(identityToken, m.tenant)}
-                // A tenant that requires single sign-on is shown, so its absence is not a
-                // mystery, but cannot be chosen with this password sign-in.
-                disabled={busy || m.ssoRequired}
-              >
-                {m.ssoRequired ? t('signIn:ssoRequiredTenant', { tenant: m.tenant }) : m.tenant}
-              </HeaderButton>
-            ))}
-          </div>
+          <TenantChoices memberships={memberships} busy={busy} onSelect={(tenant) => selectTenant(identityToken, tenant)} />
           <LocaleSwitcher />
         </Card>
       </Centered>
@@ -746,22 +734,40 @@ function SsoComplete() {
         {busy && !error && <div>{t('signIn:ssoCompleting')}</div>}
         {error && <ErrorText>{error}</ErrorText>}
         {identityToken && !error && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {memberships.map((m) => (
-              <HeaderButton
-                key={m.tenant}
-                onClick={() => void selectTenant(identityToken, m.tenant)}
-                disabled={busy}
-              >
-                {m.tenant}
-              </HeaderButton>
-            ))}
-          </div>
+          <TenantChoices memberships={memberships} busy={busy} onSelect={(tenant) => void selectTenant(identityToken, tenant)} />
         )}
         {error && <HeaderButton onClick={leaveSsoReturn}>{t('signIn:ssoBack')}</HeaderButton>}
         <LocaleSwitcher />
       </Card>
     </Centered>
+  );
+}
+
+function TenantChoices({
+  memberships,
+  busy,
+  onSelect,
+}: {
+  memberships: Membership[];
+  busy: boolean;
+  onSelect: (tenant: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {memberships.map((m) => {
+        const name = m.tenantName?.trim();
+        const label = name || m.tenant;
+        return (
+          <HeaderButton key={m.tenant} disabled={busy || m.ssoRequired} onClick={() => onSelect(m.tenant)}>
+            <span style={{ overflowWrap: 'anywhere' }}>
+              {m.ssoRequired ? t('signIn:ssoRequiredTenant', { tenant: label }) : label}
+              {name && <span style={{ display: 'block', fontSize: 12, color: 'hsl(var(--muted-foreground))' }}>{m.tenant}</span>}
+            </span>
+          </HeaderButton>
+        );
+      })}
+    </div>
   );
 }
 

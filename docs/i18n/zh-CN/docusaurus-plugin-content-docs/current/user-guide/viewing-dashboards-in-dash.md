@@ -24,6 +24,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 查看器有自己的登录表单，包含 **Email**（电子邮件）、**Password**（密码）、**Sign in**（登录）和 **Sign in with SSO**（使用单点登录），以及语言切换。使用单点登录时，先输入你的电子邮件地址，再选择 **Sign in with SSO**。如果你的账户属于多个租户，查看器会要求你选择其中一个。
 
+每个选项先显示租户名称，下方显示租户 ID。如果名称相同，请用 ID 区分。未命名的租户只显示 ID。
+
 <GuideShot id="dash-signin" alt="/dash 登录卡片，Email 字段为 sam.rivera@widgetlab.example，Password 字段为空，有 Sign in 按钮、Sign in with SSO 按钮，以及 EN English 和 ES Español 语言按钮。" />
 
 查看器只把会话保存在页面的内存中。它不与控制台共享会话：登录控制台并不会让你登录这里，退出其中一个也不影响另一个。重新加载页面，或在另一个标签页中打开 `/dash/`，都会要求你重新登录。
