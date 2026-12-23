@@ -547,7 +547,7 @@ yendo al único pod que sirve.
 | `ingestRateLimit.readingsPerSecond` | `1000` | Techo de ingesta sostenida por inquilino, contado en lecturas (muestras decodificadas) y en mensajes Notify antes de decodificar. Sin definir o en cero, recae en este predeterminado, nunca en ilimitado; un valor negativo se rechaza al arrancar. |
 | `ingestRateLimit.burst` | `2000` | Margen de ráfaga para lo anterior. |
 | `downlink.timeoutSeconds` | `10` | Acota un intercambio de comando con un dispositivo. Al expirar, el comando se reporta como fallido en lugar de quedar colgado. Súbelo para dispositivos celulares lentos que duermen. |
-| `downlink.concurrency` | `16` | Paralelismo de comandos entre dispositivos. Los comandos de un mismo dispositivo se ejecutan siempre en orden, sea cual sea este valor. |
+| `downlink.concurrency` | `16` | Paralelismo de comandos entre dispositivos. El adaptador LwM2M procesa un comando a la vez por dispositivo. |
 
 ## Operación de Sparkplug {#sparkplug-what-an-operator-must-know}
 
@@ -1065,7 +1065,7 @@ Prefijo: `devicechain_lwm2mingest_`.
 | `commands_failed_total` / `commands_not_served_total` | Comandos descendentes que no llegaron a destino. |
 | `command_live_claim_errors_total` | Comandos **no llevados a cabo** porque command-delivery no pudo confirmarlos. Cada comando se confirma con command-delivery inmediatamente antes de llegar al dispositivo, y sin esa confirmación nunca se envía. Una tasa sostenida significa que ningún comando LwM2M está llegando a su dispositivo: **es la señal sobre la que alertar.** Los comandos se reintentan, no se pierden. |
 | `commands_stale_dispatch_total` | Entregas descartadas porque la plataforma ya había rearmado o reenviado el comando. **No es un fallo**: cada una es una actuación duplicada que no ocurrió. Es de esperar que suba tras una caída o un relevo. |
-| `commands_overflow_parked_total{reason}` | Comandos apartados en command-delivery en lugar de enviarse de inmediato, y entregados en orden momentos después. `full`: la cola del dispositivo estaba llena, así que el dispositivo tarda en responder. `offline`: no tenía conexión activa. `bind`: acababa de conectarse y sus comandos pendientes aún no se habían entregado; **es de esperar un pico tras un relevo**, cuando todos los dispositivos se reconectan a la vez. `unconfirmed`: no se pudo confirmar un comando anterior a él. |
+| `commands_overflow_parked_total{reason}` | Comandos apartados en command-delivery para entregarlos más tarde. `full`: la cola del dispositivo estaba llena, así que el dispositivo tarda en responder. `offline`: no tenía conexión activa. `bind`: acababa de conectarse y sus comandos pendientes aún no se habían entregado; **es de esperar un pico tras un relevo**, cuando todos los dispositivos se reconectan a la vez. `unconfirmed`: no se pudo confirmar un comando anterior a él. |
 | `command_overflow_blocked_total` | Veces que el adaptador tuvo que esperar porque no podía apartar los comandos lo bastante rápido. Solo sube mientras command-delivery está lento o inalcanzable, y entonces todos los comandos LwM2M esperan. |
 | `command_drain_turns_total` | Turnos de vaciado ejecutados, cada uno de los cuales entrega como máximo 4 de los comandos apartados de un dispositivo. Una tasa que sube mientras `commands_overflow_parked_total` se mantiene plana significa que las colas pendientes se están vaciando. |
 

@@ -176,10 +176,9 @@ Sus datos, credenciales y configuración se conservan. Un dispositivo deshabilit
 distintivo **Deshabilitado** en su página y en la lista de dispositivos.
 
 Cuando hay comandos retenidos, la pestaña **Comandos** del dispositivo indica cuántos, por ejemplo
-«2 comandos en cola retenidos mientras este dispositivo está deshabilitado». Salen, del más
-antiguo al más reciente, cuando habilitas el dispositivo, o caducan a su propia hora de
-vencimiento. Si no deben enviarse nunca, elige **Cancelar todos**. Un comando que ya se envió no
-se puede recuperar.
+«2 comandos en cola retenidos mientras este dispositivo está deshabilitado». Pueden salir después de
+que habilites el dispositivo, o caducar a su propia hora de vencimiento. Si no deben enviarse nunca,
+elige **Cancelar todos**. Un comando que ya se envió no se puede recuperar.
 
 Para recuperar el dispositivo, elige **Habilitar**. Sus eventos vuelven a almacenarse y puede
 conectarse y recibir comandos.

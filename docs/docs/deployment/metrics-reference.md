@@ -325,7 +325,7 @@ although the device was not at fault.
 | --- | --- |
 | `bad_requests_total` | Malformed /rd requests (e.g. a registration-item request with no location). |
 | `coap_requests_total{code}` | Transport-level CoAP requests handled by the L0 health probe, by response code. The /rd registration outcomes are metered by the registrations/updates/deregistrations/expiries counters. |
-| `command_drain_claim_errors_total` | Backlogged commands NOT dispatched because ownership could not be established with command-delivery (fail-closed; retried shortly, in order). |
+| `command_drain_claim_errors_total` | Backlogged commands NOT dispatched because ownership could not be established with command-delivery (fail-closed; retried shortly). |
 | `command_drain_claims_lost_total` | Backlogged commands another dispatcher or the delivery sweep claimed first, so this drain did not dispatch them — a duplicate actuation avoided, not a fault. |
 | `command_drain_errors_total` | Drain fetches that failed; retried after a short delay while the device stays live. |
 | `command_park_errors_total` | Undeliverable commands that could NOT be handed back to command-delivery; left unacked to retry on redelivery, and stuck in SENT until one succeeds. |
@@ -333,7 +333,7 @@ although the device was not at fault.
 | `command_park_skipped_total` | Undeliverable commands NOT handed back because no parker is wired or the delivery envelope carried no dispatch nonce; they stay SENT and ride their TTL. |
 | `command_response_publish_failures_total` | Command outcomes that could not be published to command-responses after local retries (the op already ran, so the command is not redelivered; it will TIMEOUT). |
 | `commands_attempted_total{op}` | LwM2M commands dispatched to a live device (= succeeded + failed), by operation. |
-| `commands_drained_total` | Backlogged (held or parked) commands dispatched to a live device by a drain, oldest first. |
+| `commands_drained_total` | Backlogged (held or parked) commands dispatched to a live device by a drain. |
 | `commands_poison_total` | Commands dropped as unprocessable (no parseable tenant in the subject, or an undecodable envelope). |
 | `commands_served_offline_total` | Commands for a device this adapter serves that had no live connection — parked in command-delivery and drained on the device's next wake, or EXPIRED at their TTL if it never wakes. |
 | `commands_succeeded_total{op}` | LwM2M commands the device acknowledged with a 2.xx, by operation. |

@@ -76,7 +76,7 @@ Estos estados significan que el comando aún no ha terminado:
   [Estar registrado no es lo mismo que ser alcanzable](#parked-commands). En
   [LwM2M](./lwm2m.md), un comando también puede quedar `PARKED` mientras su dispositivo está
   conectado: cuando la cola del dispositivo está llena, cuando acaba de reconectarse o cuando no se
-  pudo confirmar un comando anterior. Un comando así se entrega en orden momentos después, sin
+  pudo confirmar un comando anterior. Un comando así puede entregarse momentos después, sin
   esperar a un despertar.
 
 Estos estados son terminales. Nada sale de un estado terminal.
@@ -187,10 +187,10 @@ teniéndolo:
 
 `PARKED` no siempre significa que el dispositivo esté dormido. El adaptador LwM2M también devuelve
 un comando mientras el dispositivo sigue conectado: cuando la cola de ese dispositivo está llena,
-cuando el dispositivo acaba de reconectarse y sus comandos en espera van primero, o cuando un
+cuando el dispositivo acaba de reconectarse y tiene comandos en espera, o cuando un
 comando anterior no se pudo confirmar con command-delivery. Esos comandos también registran
-`PARKED`, y se entregan al dispositivo conectado en orden, unos pocos a la vez, momentos después, no
-en su próximo despertar.
+`PARKED`. El dispositivo conectado puede recibirlos de pocos en pocos sin esperar a que vuelva
+a despertarse.
 
 ### Cuando la plataforma pierde el rastro de un comando {#stranded-commands}
 
@@ -375,16 +375,19 @@ Cada dispositivo recibe comandos en un topic acotado exclusivamente a ese dispos
 autorizado solo para ese topic. Un dispositivo no puede observar comandos dirigidos a ningún otro
 dispositivo de su inquilino.
 
-### El orden de entrega no es el orden de ejecución {#delivery-order}
+### Orden de entrega {#delivery-order}
 
-La plataforma entrega los comandos de un dispositivo en el orden en que los pusiste en cola. Que el
-dispositivo los *ejecute* en ese orden depende del propio dispositivo. Un dispositivo que atiende
-los comandos de uno en uno lo hace. Uno que ejecuta varios manejadores a la vez no, salvo para los
-comandos que haya agrupado: el ajuste `MaxConcurrentCommands` del SDK de .NET, por ejemplo, renuncia
-al orden de ejecución entre comandos a menos que compartan un carril. Una secuencia cuyo orden es su
-significado, como escribir una imagen de firmware y luego ejecutarla, tiene que agruparse en el
-dispositivo, porque la plataforma no puede hacer que un dispositivo que ejecuta dos comandos a la
-vez los ejecute uno tras otro.
+DeviceChain suele enviar los comandos de un dispositivo en el orden en que los aceptó. Pueden
+salir en otro orden si un envío anterior falla y se reintenta, si se crean comandos al mismo
+tiempo o si el dispositivo inicia una consulta HTTP antes de que termine la anterior. El orden
+también puede cambiar si un comando queda retenido, espera a que abra una ventana de
+mantenimiento o espera a que el dispositivo se despierte.
+
+Un dispositivo que ejecuta varios manejadores a la vez también puede ejecutar los comandos fuera de
+orden, aunque lleguen en orden: la opción `MaxConcurrentCommands` del SDK de .NET lo hace, salvo
+dentro de un mismo carril (lane).
+
+Si el orden importa, espera el resultado del primer comando antes de enviar el siguiente.
 
 ## Ventanas de mantenimiento {#maintenance-windows}
 

@@ -293,7 +293,7 @@ Helm 最多保留十个更早的发布版本记录，这些记录仍然保存着
 | `ingestRateLimit.readingsPerSecond` | `1000` | 每租户持续接入上限，按解码读数计数，也在解码前按 Notify 消息计数。未设置或为零时使用默认，不表示无限制；负值在启动时被拒绝。 |
 | `ingestRateLimit.burst` | `2000` | 上述限额的突发额度。 |
 | `downlink.timeoutSeconds` | `10` | 单次设备指令交换时间上限。到期报告失败，不悬而未决。慢速蜂窝休眠设备可提高。 |
-| `downlink.concurrency` | `16` | 跨设备指令并行度。无论此值多少，同一设备自己的指令始终按序执行。 |
+| `downlink.concurrency` | `16` | 跨设备指令并行度。LwM2M 适配器一次只处理同一设备的一条指令。 |
 
 ## Sparkplug 运维 {#sparkplug-what-an-operator-must-know}
 
@@ -653,7 +653,7 @@ Chart 为 sparkplug-ingest 和 lwm2m-ingest 附带十条告警规则，见[随�
 | `commands_failed_total` / `commands_not_served_total` | 未成功到达的下行指令。 |
 | `command_live_claim_errors_total` | 因指令投递服务无法确认而**未执行**的指令。每个指令在到达设备前立即向指令投递服务确认，未确认绝不发送。持续增长表示 LwM2M 指令都无法到达设备，**应为此告警**。指令会重试，不会丢失。 |
 | `commands_stale_dispatch_total` | 平台已重新准备或发送指令，因此丢弃的投递。**不是故障**，每次都代表避免了一次重复物理执行。中断或切换后增长是正常现象。 |
-| `commands_overflow_parked_total{reason}` | 在指令投递服务暂存、稍后按序发送的指令。`full`：设备队列已满，响应慢。`offline`：没有活动连接。`bind`：刚连接，等待指令尚未交付；**故障切换后预期突增**，设备同时重连。`unconfirmed`：前面的指令无法确认。 |
+| `commands_overflow_parked_total{reason}` | 在指令投递服务暂存以便稍后发送的指令。`full`：设备队列已满，响应慢。`offline`：没有活动连接。`bind`：刚连接，等待指令尚未交付；**故障切换后预期突增**，设备同时重连。`unconfirmed`：前面的指令无法确认。 |
 | `command_overflow_blocked_total` | 无法足够快暂存指令而必须等待的次数。只在指令投递服务缓慢或不可达时增长，此时所有 LwM2M 指令都等待。 |
 | `command_drain_turns_total` | 排空轮次，每轮最多投递某设备 4 个暂存指令。本指标增长而 `commands_overflow_parked_total` 平线，表示正在清除积压。 |
 

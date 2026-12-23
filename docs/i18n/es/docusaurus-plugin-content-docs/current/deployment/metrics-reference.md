@@ -334,7 +334,7 @@ la culpa.
 | --- | --- |
 | `bad_requests_total` | Solicitudes /rd malformadas (p. ej., una solicitud de elemento de registro sin ubicación). |
 | `coap_requests_total{code}` | Solicitudes CoAP a nivel de transporte atendidas por la sonda de salud L0, por código de respuesta. Los resultados de registro en /rd se miden con los contadores de registros/actualizaciones/bajas/caducidades. |
-| `command_drain_claim_errors_total` | Comandos acumulados NO despachados porque no se pudo establecer la propiedad con command-delivery (falla en cerrado; se reintenta enseguida, en orden). |
+| `command_drain_claim_errors_total` | Comandos acumulados NO despachados porque no se pudo establecer la propiedad con command-delivery (falla en cerrado; se reintenta enseguida). |
 | `command_drain_claims_lost_total` | Comandos acumulados que otro despachador o el barrido de entrega reclamó antes, de modo que este vaciado no los despachó: una actuación duplicada evitada, no un fallo. |
 | `command_drain_errors_total` | Lecturas de vaciado que fallaron; se reintentan tras una breve espera mientras el dispositivo sigue activo. |
 | `command_park_errors_total` | Comandos no entregables que NO se pudieron devolver a command-delivery; se dejan sin confirmar para reintentarse en la reentrega, y quedan atascados en SENT hasta que uno tenga éxito. |
@@ -342,7 +342,7 @@ la culpa.
 | `command_park_skipped_total` | Comandos no entregables NO devueltos porque no hay ningún aparcador conectado o el sobre de entrega no llevaba nonce de despacho; siguen en SENT y esperan su TTL. |
 | `command_response_publish_failures_total` | Resultados de comandos que no se pudieron publicar en command-responses tras los reintentos locales (la operación ya se ejecutó, así que el comando no se reentrega; caducará con TIMEOUT). |
 | `commands_attempted_total{op}` | Comandos LwM2M despachados a un dispositivo activo (= con éxito + fallados), por operación. |
-| `commands_drained_total` | Comandos acumulados (retenidos o aparcados) despachados a un dispositivo activo por un vaciado, el más antiguo primero. |
+| `commands_drained_total` | Comandos acumulados (retenidos o aparcados) despachados a un dispositivo activo por un vaciado. |
 | `commands_poison_total` | Comandos descartados por no poder procesarse (sin inquilino interpretable en el subject, o un sobre que no se puede decodificar). |
 | `commands_served_offline_total` | Comandos para un dispositivo que este adaptador sirve que no tenían conexión activa: aparcados en command-delivery y vaciados en el siguiente despertar del dispositivo, o EXPIRED en su TTL si nunca despierta. |
 | `commands_succeeded_total{op}` | Comandos LwM2M que el dispositivo confirmó con un 2.xx, por operación. |
