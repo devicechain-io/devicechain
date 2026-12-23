@@ -184,7 +184,8 @@ CREATE TABLE "update-management".artifacts (
  provenance jsonb,
  blob_ref character varying(512),
  state character varying(16) NOT NULL,
- uploading_since timestamp with time zone
+ uploading_since timestamp with time zone,
+ upload_lease_id text
 );
 CREATE TABLE "update-management".audit_events (
  id bigint NOT NULL,

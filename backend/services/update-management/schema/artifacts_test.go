@@ -45,6 +45,7 @@ func TestTheArtifactsMigrationIsRerunnable(t *testing.T) {
 		require.NoError(t, NewBaselineSchema().Migrate(db))
 		require.NoError(t, NewArtifactsSchema().Migrate(db))
 		require.NoError(t, NewUploadLeaseSchema().Migrate(db))
+		require.NoError(t, newUploadLeaseIDSchema().Migrate(db))
 	}
 	require.True(t, db.Migrator().HasTable("artifacts"))
 }
@@ -54,6 +55,7 @@ func TestTheArtifactsTableShape(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, NewArtifactsSchema().Migrate(db))
 	require.NoError(t, NewUploadLeaseSchema().Migrate(db))
+	require.NoError(t, newUploadLeaseIDSchema().Migrate(db))
 
 	cols, err := db.Migrator().ColumnTypes("artifacts")
 	require.NoError(t, err)
@@ -64,7 +66,7 @@ func TestTheArtifactsTableShape(t *testing.T) {
 	// Physical column order is part of the schema.
 	require.Equal(t, []string{"id", "created_at", "updated_at", "deleted_at", "tenant_id", "token",
 		"kind", "name", "version", "component", "size_bytes", "digest", "media_type",
-		"compatible_profiles", "trust_status", "provenance", "blob_ref", "state", "uploading_since"}, names)
+		"compatible_profiles", "trust_status", "provenance", "blob_ref", "state", "uploading_since", "upload_lease_id"}, names)
 
 	// The digest is a STRING column, never JSON: it is compared as bytes, and a jsonb
 	// column re-renders what it holds. (The live Postgres type, varchar(71), is pinned by
@@ -116,4 +118,16 @@ func TestTheUploadLeaseMigrationKeepsExistingRows(t *testing.T) {
 	require.NoError(t, row.Scan(&size, &since))
 	require.EqualValues(t, 7, size)
 	require.Nil(t, since, "an existing artifact starts with no upload in flight")
+
+	// An old replica can have an active timestamp-only claim during the next migration.
+	const legacyClaim = "2026-10-10 12:00:00+00:00"
+	require.NoError(t, db.Exec(`UPDATE artifacts SET uploading_since = ? WHERE token = 't1'`, legacyClaim).Error)
+	require.NoError(t, newUploadLeaseIDSchema().Migrate(db))
+	var leaseID *string
+	row = db.Raw(`SELECT size_bytes, CAST(uploading_since AS TEXT), upload_lease_id FROM artifacts WHERE token = 't1'`).Row()
+	require.NoError(t, row.Scan(&size, &since, &leaseID))
+	require.EqualValues(t, 7, size)
+	require.NotNil(t, since)
+	require.Equal(t, legacyClaim, *since, "the old replica's claim is preserved")
+	require.Nil(t, leaseID)
 }

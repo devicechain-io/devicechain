@@ -90,11 +90,12 @@ type Artifact struct {
 	// BlobRef locates the stored bytes; null until the artifact is AVAILABLE.
 	BlobRef sql.NullString `gorm:"size:512"`
 	State   string         `gorm:"not null;size:16"`
-	// UploadingSince is the lease of the one upload allowed in flight for this artifact:
-	// the moment it was claimed, or null when none is. It is a column rather than process
-	// memory because the service can run more than one replica, and two replicas each
-	// holding a private "one upload at a time" would admit two.
+	// UploadingSince is the start of the one upload lease shared by all replicas, or null
+	// when none is held. Older replicas still use this column alone during rolling upgrades.
 	UploadingSince sql.NullTime
+	// UploadLeaseID is assigned with UploadingSince by every new claim. A legacy writer can
+	// leave this ID behind, so release and completion match both columns.
+	UploadLeaseID sql.NullString `gorm:"type:text"`
 
 	// Trust is the artifact's DERIVED trust: SIGNED when at least one signature by an ACTIVE
 	// signer is on record, UNVERIFIED otherwise. It is not a column. Every read path that hands an
