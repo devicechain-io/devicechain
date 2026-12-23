@@ -48,7 +48,7 @@ func NewControlRouteEligibilitySchema() *gormigrate.Migration {
 		}
 		return checkControlTable(tx, "control_route_exclusions", routeEligibilityCatalog)
 	}
-	m := ownerMigration("20270420000102", install)
+	m := ownerMigration("20270420000204", install)
 	m.Migrate = func(db *gorm.DB) error {
 		if db.Dialector.Name() == "sqlite" {
 			return nil
