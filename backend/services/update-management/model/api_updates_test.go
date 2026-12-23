@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -481,6 +482,53 @@ func TestDeadlineSweepCountsFailedWritesAndKeepsTheLastError(t *testing.T) {
 	require.Equal(t, 2, res.Failed)
 	require.ErrorIs(t, res.LastErr, lastErr)
 	require.Zero(t, res.TimedOut+res.Unknown)
+}
+
+func TestDeadlineSweepRotatesWhenOneTenantFillsThePass(t *testing.T) {
+	e := newUpdateEnv(t)
+	e.availableArtifact(t, "acme", "fw", "1.0.0", []byte("acme firmware"))
+	e.availableArtifact(t, "globex", "fw", "1.0.0", []byte("globex firmware"))
+	for _, device := range []string{"dev-1", "dev-2"} {
+		_, err := e.api.AssignArtifact(tenantCtx("acme"), device, "fw")
+		require.NoError(t, err)
+	}
+	e.advance(time.Minute)
+	other, err := e.api.AssignArtifact(tenantCtx("globex"), "dev-1", "fw")
+	require.NoError(t, err)
+	e.advance(2 * time.Hour)
+
+	res, err := e.api.SweepDeadlines(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.TimedOut)
+	require.Equal(t, ota.StateQueued, e.state(t, "globex", other))
+	res, err = e.api.SweepDeadlines(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.TimedOut)
+	require.Equal(t, ota.StateTimedOut, e.state(t, "globex", other))
+}
+
+// One overdue attempt in each of 50 tenants all move in one pass: tenant turns are bounded by the
+// move limit, not by a fixed page count, as the query this replaced was.
+func TestDeadlineSweepMovesOneAttemptOfEveryTenantInOnePass(t *testing.T) {
+	e := newUpdateEnv(t)
+	const tenants = 50
+	versions := make(map[string]*UpdateAssignmentView, tenants)
+	for i := 0; i < tenants; i++ {
+		tenant := fmt.Sprintf("tenant-%02d", i)
+		e.devices.profiles[tenant+"/dev-1"] = "gateway"
+		e.profiles.known[tenant] = []string{"gateway"}
+		e.availableArtifact(t, tenant, "fw", "1.0.0", []byte("firmware "+tenant))
+		v, err := e.api.AssignArtifact(tenantCtx(tenant), "dev-1", "fw")
+		require.NoError(t, err)
+		versions[tenant] = v
+	}
+	e.advance(2 * time.Hour)
+	res, err := e.api.SweepDeadlines(t.Context(), 200)
+	require.NoError(t, err)
+	require.Equal(t, tenants, res.TimedOut)
+	for tenant, v := range versions {
+		require.Equal(t, ota.StateTimedOut, e.state(t, tenant, v), tenant)
+	}
 }
 
 func TestDeadlinesTimeOutBeforeInstallAndLeaveUnknownAfter(t *testing.T) {

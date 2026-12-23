@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -1445,29 +1446,44 @@ type SweepResult struct {
 	LastErr  error
 }
 
-// maxSweepPages bounds how many pages one pass walks looking for work. A pass that finds nothing to
-// do on a page moves on to the next instead of stopping, so rows it cannot act on (a deleted
-// tenant, an attempt whose write keeps failing) cannot pin the front of the queue; this bounds the
-// reads a pass does when there is a great deal of such junk.
+// maxSweepPages is the number of tenant turns a pass may take beyond one per attempt it may move,
+// so turns that move nothing (a deleted tenant, a write that keeps failing) cannot starve the rest.
+// A pass takes at most limit+maxSweepPages turns in all.
 const maxSweepPages = 20
 
-// SweepDeadlines moves attempts whose phase deadline has elapsed: TIMED_OUT before installation is
-// reported started, UNKNOWN after. It reads pages across every tenant under a system context,
-// oldest first, and applies each change under that tenant own context with the same compare-and-set
-// the report path uses, so two replicas sweeping at once, or a report landing mid-sweep, resolve
-// to one outcome. A device whose attempt timed out is told to stop.
-//
-// limit is how many attempts a pass may MOVE, and also the page size. Rows it examines but does not
-// move (a tenant that has been deleted, an attempt that was lost to a concurrent writer, a write
-// that failed) do not count toward it: the walk is by keyset past them, so none of them can fill
-// every page and starve the rows behind. Tenants found deleted are excluded from the next page in
-// the query itself.
+type deadlinePosition struct {
+	reportAt time.Time
+	id       uint
+}
+
+// Only positions are kept between passes. A restart can rediscover the work from stored attempts.
+type deadlineSweepState struct {
+	mu         sync.Mutex
+	lastTenant string
+	after      map[string]deadlinePosition
+}
+
+// SweepDeadlines moves up to limit overdue attempts to TIMED_OUT or UNKNOWN. Each due tenant
+// gets one page before any gets a second, and the next pass starts after the last tenant served.
+// Within each tenant, the sweep moves past failed rows and retries them when the scan wraps.
 func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, error) {
 	var res SweepResult
 	if err := api.Policy.Validate(); err != nil {
 		return res, err
 	}
-	now := api.now()
+	if limit <= 0 {
+		return res, nil
+	}
+	s := &api.deadlineSweep
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// One clock sample for candidate selection and every CAS recheck in this pass.
+	discovery := api.RDB.DB(core.WithSystemContext(ctx))
+	now, err := rdb.WallNow(discovery, api.now)
+	if err != nil {
+		return res, err
+	}
 	var clauses []string
 	var args []any
 	for _, g := range deadlineGroups(api.Policy) {
@@ -1475,57 +1491,80 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 		args = append(args, g.states, now.Add(-g.after))
 	}
 	due := "(" + strings.Join(clauses, " OR ") + ")"
-	moved := 0
-	var skip []string // tenants found deleted during this pass
-	var after *UpdateAttempt
-	for page := 0; page < maxSweepPages && moved < limit; page++ {
-		// 🔴 THE ONLY TENANT-ISOLATION BYPASS IN THIS SERVICE, and it is one SELECT. Which attempts
-		// are overdue is a question across every tenant, and no tenant context can ask it. It reads
-		// rows (never writes) and returns them; every change made to one is made by tickOne under
-		// core.WithTenant(that attempt's own tenant), so the tenant predicate is injected and the
-		// fail-closed check is live for each write.
-		q := api.RDB.DB(core.WithSystemContext(ctx)).Where(due, args...)
-		if after != nil {
-			q = q.Where("(last_report_at > ? OR (last_report_at = ? AND id > ?))", after.LastReportAt, after.LastReportAt, after.ID)
+
+	// System scope discovers only tenant IDs with due rows. All attempt reads and writes below
+	// run with the tenant predicate enabled.
+	var tenants []string
+	if err := discovery.Model(&UpdateAttempt{}).Where(due, args...).Distinct().Pluck("tenant_id", &tenants).Error; err != nil {
+		return res, err
+	}
+	slices.Sort(tenants)
+	for tenant := range s.after {
+		if _, due := slices.BinarySearch(tenants, tenant); !due {
+			delete(s.after, tenant)
 		}
-		if len(skip) > 0 {
-			q = q.Where("tenant_id NOT IN ?", skip)
-		}
-		var rows []UpdateAttempt
-		if err := q.Order("last_report_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
-			return res, err
-		}
-		if len(rows) == 0 {
+	}
+	if s.after == nil {
+		s.after = make(map[string]deadlinePosition)
+	}
+	start, found := slices.BinarySearch(tenants, s.lastTenant)
+	if found {
+		start++
+	}
+	turns := slices.Concat(tenants[start:], tenants[:start])
+	ctx = core.WithoutSystemContext(ctx)
+	maxTurns := math.MaxInt
+	if limit <= math.MaxInt-maxSweepPages {
+		maxTurns = limit + maxSweepPages
+	}
+	for page := 0; page < maxTurns && page < len(turns); page++ {
+		remaining := limit - res.TimedOut - res.Unknown
+		if remaining == 0 {
 			break
 		}
-		for i := range rows {
-			d := rows[i]
-			after = &rows[i]
+		tenant := turns[page]
+		s.lastTenant = tenant
+		tenantCtx := core.WithTenant(ctx, tenant)
+		q := api.RDB.DB(tenantCtx).Where(due, args...)
+		if after := s.after[tenant]; after.id != 0 {
+			q = q.Where("(last_report_at > ? OR (last_report_at = ? AND id > ?))", after.reportAt, after.reportAt, after.id)
+		}
+		if api.TenantDeleted != nil && api.TenantDeleted(tenant) {
+			delete(s.after, tenant)
+			continue
+		}
+		// Detect an exhausted page even when it filled the move budget exactly.
+		readLimit := min(remaining, math.MaxInt-1) + 1
+		var rows []UpdateAttempt
+		if err := q.Order("last_report_at ASC, id ASC").Limit(readLimit).Find(&rows).Error; err != nil {
+			return res, err
+		}
+		if len(rows) > remaining {
+			rows = rows[:remaining]
+			last := rows[len(rows)-1]
+			s.after[tenant] = deadlinePosition{reportAt: last.LastReportAt, id: last.ID}
+			turns = append(turns, tenant)
+		} else {
+			delete(s.after, tenant)
+		}
+		for _, d := range rows {
 			res.Examined++
-			if api.TenantDeleted != nil && api.TenantDeleted(d.TenantId) {
-				if len(skip) < 100 && !slices.Contains(skip, d.TenantId) {
-					skip = append(skip, d.TenantId)
-				}
+			if api.TenantDeleted != nil && api.TenantDeleted(tenant) {
 				continue
 			}
-			out, err := api.tickOne(core.WithTenant(ctx, d.TenantId), d.ID)
+			out, err := api.tickOne(tenantCtx, d.ID, now)
 			if err != nil {
 				res.Failed++
 				res.LastErr = err
-				log.Warn().Err(err).Str("attempt", d.Token).Msg("An update attempt deadline could not be applied; it is retried at the next pass.")
+				log.Warn().Err(err).Str("attempt", d.Token).Msg("An update attempt deadline could not be applied; it will be retried on a later pass.")
 				continue
 			}
 			switch out {
 			case ota.StateTimedOut:
 				res.TimedOut++
-				moved++
 			case ota.StateUnknown:
 				res.Unknown++
-				moved++
 			}
-		}
-		if len(rows) < limit {
-			break
 		}
 	}
 	return res, nil
@@ -1533,7 +1572,7 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 
 // tickOne applies Tick to one attempt under its tenant's context and returns the state it moved to,
 // or "" when it did not move.
-func (api *Api) tickOne(ctx context.Context, attemptID uint) (ota.State, error) {
+func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota.State, error) {
 	for range casRetries {
 		var rows []UpdateAttempt
 		if err := rdb.FindByKeys(api.RDB.DB(ctx), &rows, "id", []uint{attemptID}); err != nil {
@@ -1550,7 +1589,7 @@ func (api *Api) tickOne(ctx context.Context, attemptID uint) (ota.State, error) 
 		if len(asg) == 0 {
 			return "", fmt.Errorf("update attempt %q has no assignment row", row.Token)
 		}
-		next, moved, err := ota.Tick(row.ToOTA(asg[0].Token), api.Policy, api.now())
+		next, moved, err := ota.Tick(row.ToOTA(asg[0].Token), api.Policy, now)
 		if err != nil {
 			return "", err
 		}

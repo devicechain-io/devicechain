@@ -3,6 +3,8 @@
 # Exact package and test/subtest names only; every exception needs a reason.
 # Untagged suites include opt-in measurements and parent/child harnesses.
 # hack/integration-tests.sh reads it too: a tagged test that skips fails that job unless its exact pair is listed here.
+github.com/devicechain-io/dc-update-management/model TestDeadlineSweepIgnoresFastReplicaClockOnPostgres # Requires a real PostgreSQL server under the integration tag.
+github.com/devicechain-io/dc-update-management/model TestDeadlineSweepGetsPastFourThousandFailedWritesOnPostgres # Requires a real PostgreSQL server under the integration tag.
 github.com/devicechain-io/dc-microservice/config TestFetchHoldBudgetRejectsOverflowBeforeConversion/first_overflowing_millisecond # On 32-bit hosts the fixture value does not fit the platform int.
 github.com/devicechain-io/dc-microservice/config TestFetchHoldBudgetRejectsOverflowBeforeConversion/maximum_int64 # On 32-bit hosts the fixture value does not fit the platform int.
 github.com/devicechain-io/dc-microservice/core TestHttpServerShutdownReleasesThePortEvenBeforeServing # Requires Linux's published ephemeral port range.
