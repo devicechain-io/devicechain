@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,8 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// fakePlans serves one plan and records what it was asked.
+// fakePlans serves one plan and records what it was asked. StartBackfill is called from several
+// goroutines in TestIntegrationConcurrentStartsOneWinsTheRestConflict, so the recording is locked.
 type fakePlans struct {
+	mu          sync.Mutex
 	doc         *CalculatedPlanDoc
 	missing     bool
 	unreachable bool
@@ -29,7 +32,9 @@ type fakePlans struct {
 }
 
 func (f *fakePlans) Plan(_ context.Context, _, profile string, version *int) (*CalculatedPlanDoc, json.RawMessage, error) {
+	f.mu.Lock()
 	f.planCalls++
+	f.mu.Unlock()
 	if f.unreachable {
 		return nil, nil, &BackfillUnavailable{Reason: "device-management could not be reached to read the plan"}
 	}
@@ -41,7 +46,9 @@ func (f *fakePlans) Plan(_ context.Context, _, profile string, version *int) (*C
 }
 
 func (f *fakePlans) CheckDevices(_ context.Context, _, _ string, tokens []string) error {
+	f.mu.Lock()
 	f.checked = append(f.checked, tokens)
+	f.mu.Unlock()
 	for _, t := range tokens {
 		if t == f.badDevice {
 			return integrity.NewRefusal(integrity.ClassInvalid, fmt.Sprintf("%q is not a device of the profile", t))
