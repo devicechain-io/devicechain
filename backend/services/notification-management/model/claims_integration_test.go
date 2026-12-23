@@ -153,14 +153,32 @@ func TestIntegrationNotificationClaims(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
 			d = rows[0] // updated_at and release_at must come from Postgres too
-			until := raised.Add(3 * time.Hour).Truncate(time.Microsecond)
-			require.Equal(t, 1, raceClaims(t, api, ctx, 16, func(a *Api) (bool, error) {
-				return a.LeaseNotificationDeferral(ctx, d, until)
+			leases := make(chan NotificationDeferral, 16)
+			require.Equal(t, 1, raceClaims(t, api, ctx, cap(leases), func(a *Api) (bool, error) {
+				snapshot := *d
+				won, err := a.LeaseNotificationDeferral(ctx, &snapshot, time.Microsecond, func() time.Time { return raised })
+				if won {
+					leases <- snapshot
+				}
+				return won, err
 			}))
 			rows, err = api.NotificationDeferralsByAlarmToken(ctx, []string{token})
 			require.NoError(t, err)
 			require.Len(t, rows, 1, "leasing must retain the only pending page")
-			require.True(t, until.Equal(rows[0].ReleaseAt))
+			a, b := <-leases, rows[0]
+			require.Equal(t, a.LeaseUntil, b.LeaseUntil)
+			require.True(t, b.LeaseUntil.Time.After(raised.Add(time.Hour)), "used the worker clock")
+			won, err := api.LeaseNotificationDeferral(ctx, b, time.Minute, time.Now)
+			require.NoError(t, err)
+			require.True(t, won)
+			require.NoError(t, api.RetryNotificationDeferral(ctx, &a, raised))
+			require.NoError(t, api.ReturnUnattemptedDeferral(ctx, &a, raised))
+			removed, err := api.FinishNotificationDeferral(ctx, &a)
+			require.NoError(t, err)
+			require.False(t, removed)
+			removed, err = api.FinishNotificationDeferral(ctx, b)
+			require.NoError(t, err)
+			require.True(t, removed, "a stale settlement changed B's lease")
 		})
 	}
 

@@ -177,22 +177,22 @@ func TestReturnUnattemptedDeferralRequiresEventAndLease(t *testing.T) {
 				require.Len(t, rows, 1)
 				return rows[0]
 			}
-			lease := func(until time.Time) {
+			lease := func(at time.Time, duration time.Duration) {
 				t.Helper()
-				won, err := api.LeaseNotificationDeferral(ctx, read(), until)
+				won, err := api.LeaseNotificationDeferral(ctx, read(), duration, func() time.Time { return at })
 				require.NoError(t, err)
 				require.True(t, won)
 			}
 			hold(now)
 			until := now.Add(time.Minute)
-			lease(until)
+			lease(now, time.Minute)
 			stale := read()
 			if replace {
 				// Same deadline isolates the event guard from the lease guard.
 				hold(now.Add(time.Second))
-				lease(until)
+				lease(now.Add(time.Second), time.Minute-time.Second)
 			} else {
-				lease(until.Add(time.Minute))
+				lease(until, time.Minute)
 			}
 			current := read()
 			require.Equal(t, stale.ID, current.ID)

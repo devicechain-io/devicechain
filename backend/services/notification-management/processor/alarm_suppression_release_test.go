@@ -175,7 +175,7 @@ func TestSuppressionReleaseCrashAfterLease(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, due, 1)
 	until := clock.Add(n.releaseLease())
-	won, err := api.LeaseNotificationDeferral(ctx, due[0], until)
+	won, err := api.LeaseNotificationDeferral(ctx, due[0], n.releaseLease(), n.clock)
 	require.NoError(t, err)
 	require.True(t, won)
 	// The owner dies here, before delivery or FinishNotificationDeferral.
