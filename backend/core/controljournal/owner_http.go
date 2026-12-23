@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	OwnerRPCPort = "8445"
-	ownerPrefix  = "/internal/claims/v2/"
-	ownerMedia   = "application/octet-stream"
+	OwnerRPCPort   = "8445"
+	ownerPrefix    = "/internal/claims/v2/"
+	ownerRenewPath = ownerPrefix + "renew"
+	ownerMedia     = "application/octet-stream"
 )
 
 var errOwnerResponseTooLarge = errors.New("claims: owner response exceeds the signed evidence limit")
@@ -97,12 +98,24 @@ func (t *OwnerTransport) newServer(ctx context.Context) *http.Server {
 	return &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadTimeout: 2 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: t.process.certificate, SessionTicketsDisabled: true, NextProtos: []string{"http/1.1"}},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			source := OwnerSource(r.RemoteAddr)
-			if !rate.Take(source, time.Now()) || !working.Take(source, time.Now()) {
-				w.WriteHeader(429)
+			source, now := OwnerSource(r.RemoteAddr), time.Now()
+			take := func(limit *OwnerLimit, reserve, perSource int) bool {
+				if r.Method == http.MethodPost && r.RequestURI == ownerRenewPath {
+					return limit.Take(source, now)
+				}
+				return limit.takeLeaving(source, now, reserve, perSource)
+			}
+			// Leave workers and window capacity for renewals from the same
+			// UM pod. Only charge the window once a worker is available.
+			if !take(working, 2, 1) {
+				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
 			defer working.Give(source)
+			if !take(rate, 60, 12) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
 			data, status := t.handle(ctx, w, r)
@@ -154,8 +167,8 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 			return nil, 404
 		}
 		shape, answer = canonicalRequest[OwnerOperation], cd.AnswerRegistered
-	case ownerPrefix + "identify", ownerPrefix + "renew":
-		renew := r.URL.Path == ownerPrefix+"renew"
+	case ownerPrefix + "identify", ownerRenewPath:
+		renew := r.URL.Path == ownerRenewPath
 		purpose, _ = challengePurposes(renew)
 		shape = canonicalRequest[OwnerChallengeRequest]
 		answer = func(ctx context.Context, _ *OwnerProcess, raw []byte) ([]byte, error) {

@@ -29,6 +29,7 @@ func (a *fakeAck) Ack() error { a.acked = true; return nil }
 
 type respWriter struct {
 	mu            sync.Mutex
+	writes        []string
 	devices       []string
 	envs          []cmddownlink.ResponseEnvelope
 	attemptNonces []string
@@ -43,6 +44,9 @@ func (w *respWriter) WriteToDevice(_ context.Context, device string, msgs ...mes
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	for _, m := range msgs {
+		w.writes = append(w.writes, string(m.Value))
+	}
 	for _, m := range msgs {
 		var e cmddownlink.ResponseEnvelope
 		if err := json.Unmarshal(m.Value, &e); err != nil {
@@ -88,6 +92,7 @@ func (l *fakeLinks) Resolve(_ context.Context, _, integration string) (connector
 }
 
 type fakeDevices struct {
+	lookups    []string
 	encoder    *payloadencode.Encoder
 	encoderErr error
 	eui        string
@@ -96,6 +101,7 @@ type fakeDevices struct {
 }
 
 func (d *fakeDevices) DevEUI(context.Context, string, string) (string, error) {
+	d.lookups = append(d.lookups, "eui")
 	if d.eui == "" && d.err == nil {
 		return "", ErrNoDevEUI
 	}
@@ -103,6 +109,7 @@ func (d *fakeDevices) DevEUI(context.Context, string, string) (string, error) {
 }
 
 func (d *fakeDevices) TTSDeviceID(context.Context, string, string) (string, error) {
+	d.lookups = append(d.lookups, "tts")
 	if d.ttsID == "" && d.err == nil {
 		return "", ErrNoDeviceID
 	}
@@ -536,5 +543,6 @@ func TestStartConsumesMessagesAndStopIsIdempotent(t *testing.T) {
 }
 
 func (d *fakeDevices) Encoder(context.Context, string, string, string) (*payloadencode.Encoder, error) {
+	d.lookups = append(d.lookups, "encoder")
 	return d.encoder, d.encoderErr
 }

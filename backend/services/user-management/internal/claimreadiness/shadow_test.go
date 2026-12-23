@@ -491,3 +491,78 @@ func TestPublisherRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestPublisherBrokerBinding(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	b := cj.OwnerBoot{Namespace: "ns", KeyID: cj.ActivationKeyID(pub), ContainerID: "cd"}
+	h := cj.PublisherHello{OwnerHello: cj.OwnerHello{Area: cj.CommandDelivery, PublicKey: pub}, ContainerID: b.ContainerID, ProcessStartedAt: time.Now().UTC()}
+	for _, fault := range []string{"legacy", "stable", "restart during scan", "changed before bind", "missing observer"} {
+		t.Run(fault, func(t *testing.T) {
+			e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)
+			e.publisher = func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
+				return cj.PublisherChallenge{Boot: b}, time.Now().Add(time.Minute), nil
+			}
+			var scans atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				set, broker := stableBrokers()
+				if r.URL.Path == "/apis/apps/v1/namespaces/ns/statefulsets/dc-nats" {
+					_ = json.NewEncoder(w).Encode(set)
+					return
+				}
+				if fault == "restart during scan" && scans.Load() > 0 {
+					broker.Status.ContainerStatuses[1].ContainerID = "replacement"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": []pod{broker}})
+			}))
+			defer api.Close()
+			r := ownerReviewer{client: api.Client(), base: api.URL, namespace: "ns"}
+			src := ShadowSources{Brokers: func(_ context.Context, l cj.ShadowLook, pods map[string]string) (cj.ShadowBrokerObservation, error) {
+				id := "nats"
+				if scans.Add(1) > 1 && fault == "changed before bind" {
+					id = "replacement"
+				}
+				return cj.ShadowBrokerObservation{Direct: true, BootID: l.BootID, LookID: l.LookID, Servers: map[string]cj.ShadowServerObservation{
+					"dc-nats-0": {PodUID: pods["dc-nats-0"], ID: id},
+				}}, nil
+			}}
+			if fault == "missing observer" {
+				src.Brokers = nil
+			}
+			if fault != "legacy" {
+				e.brokers = func(ctx context.Context, boot cj.OwnerBoot) (cj.BrokerPin, error) {
+					return r.registrationBrokers(ctx, boot, src)
+				}
+			}
+			c, err := e.startPublisher(t.Context(), "token", h)
+			if fault == "restart during scan" || fault == "missing observer" {
+				require.ErrorIs(t, err, errReview)
+				require.Empty(t, e.pending)
+				return
+			}
+			require.NoError(t, err)
+			data, err := json.Marshal(c)
+			require.NoError(t, err)
+			if fault == "legacy" {
+				require.NotContains(t, string(data), "Brokers")
+			} else {
+				require.True(t, c.Brokers.Valid())
+				require.Contains(t, string(c.Brokers), `"ContainerID":"server","ServerID":"nats"`)
+			}
+			proof, err := cj.SignActivationEvidence(cj.PurposePublisherStart, key, data)
+			require.NoError(t, err)
+			got, err := e.bindPublisher(t.Context(), "token", cj.OwnerAnswer{Nonce: c.Nonce, Proof: proof})
+			if fault == "changed before bind" {
+				require.ErrorIs(t, err, errReview)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, c, got)
+			if fault == "legacy" {
+				require.Zero(t, scans.Load())
+			} else {
+				require.Equal(t, int32(2), scans.Load())
+			}
+		})
+	}
+}

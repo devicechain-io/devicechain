@@ -251,6 +251,9 @@ func (r *providerRollout) readRevision(ctx context.Context) error {
 		if json.Unmarshal([]byte(last.Info.Notes), &record) != nil || record.Operation == "" || record.Workload == "" || record.notes() != last.Info.Notes {
 			return errRevision
 		}
+		if !strings.HasPrefix(record.Workload, providerPinVersion) {
+			return errProviderFormat
+		}
 	}
 	r.record = record
 	r.last, r.phase = last, phase
@@ -440,7 +443,7 @@ func (r *providerRollout) owned(obj metav1.Object) bool {
 
 func providerOwned(obj metav1.Object, ns, scope string) bool {
 	ann := obj.GetAnnotations()
-	return obj.GetNamespace() == ns && obj.GetDeletionTimestamp() == nil && obj.GetUID() != "" && obj.GetResourceVersion() != "" && obj.GetLabels()["app.kubernetes.io/managed-by"] == "Helm" && ann["meta.helm.sh/release-name"] == FleetManagerReleaseName && ann["meta.helm.sh/release-namespace"] == ns && ann[installScope] == scope
+	return len(obj.GetOwnerReferences()) == 0 && obj.GetNamespace() == ns && obj.GetDeletionTimestamp() == nil && obj.GetUID() != "" && obj.GetResourceVersion() != "" && obj.GetLabels()["app.kubernetes.io/managed-by"] == "Helm" && ann["meta.helm.sh/release-name"] == FleetManagerReleaseName && ann["meta.helm.sh/release-namespace"] == ns && ann[installScope] == scope
 }
 
 // Only transition from an exact predecessor. Never adopt.

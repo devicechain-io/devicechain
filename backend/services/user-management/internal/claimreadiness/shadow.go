@@ -220,6 +220,35 @@ type ShadowSources struct {
 	Keys      cj.KeyLookup
 }
 
+// registrationBrokers brackets a fresh direct server inventory with the
+// same stable Kubernetes membership as a look. A starting publisher may
+// already be connected. Only clearance asks for connection absence.
+func (r ownerReviewer) registrationBrokers(ctx context.Context, b cj.OwnerBoot, src ShadowSources) (cj.BrokerPin, error) {
+	if src.Brokers == nil || b.KeyID == "" || b.Namespace != r.namespace {
+		return "", errInconclusive
+	}
+	m, _, err := r.rawCensus(ctx)
+	if err != nil {
+		return "", err
+	}
+	l := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: b.KeyID, PodName: b.PodName, PodUID: b.PodUID}, LookID: rand.Text()}
+	o, err := src.Brokers(ctx, l, maps.Clone(m.pods))
+	if err != nil {
+		return "", errInconclusive
+	}
+	after, _, err := r.rawCensus(ctx)
+	if err != nil || !m.same(after) {
+		return "", errInconclusive
+	}
+	g := cj.BrokerGeneration{StatefulSetUID: m.uid, Generation: m.generation, Revision: m.revision}
+	for i := range len(m.pods) {
+		name := fmt.Sprintf("dc-nats-%d", i)
+		c := m.containers[name]
+		g.Ordinals = append(g.Ordinals, cj.BrokerOrdinal{PodUID: m.pods[name], ContainerID: c.id, ContainerStartedAt: c.started})
+	}
+	return o.Pin(l, g)
+}
+
 // ObservePublisher collects one look without modifying the registry.
 func ObservePublisher(ctx context.Context, instance string, look cj.ShadowLook, sources ShadowSources) (cj.ShadowCensusObservation, error) {
 	access, err := readCluster(censusMount)

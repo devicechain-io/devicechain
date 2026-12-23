@@ -362,6 +362,9 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		// An explicit SHADOW no-op must not supersede an audited epoch.
 		local := in.Target == control.ModeShadow && !needsOwners
+		if !local && (!place.Known || place.Group != 0) {
+			return errActivationFenced
+		}
 		if local && p.Requested == control.ModeShadow {
 			// The tenant is where the caller asked it to be, so this request completes whether
 			// or not a receipt can be kept.

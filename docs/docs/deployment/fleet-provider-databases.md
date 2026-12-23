@@ -273,7 +273,7 @@ receipt. Never roll back to a previous Helm revision.
 
 Before aborting `trust`, block traffic externally. Restore the issuer serving
 certificate and Gateway `BackendTLSPolicy` if needed so both work with the
-original CA. Every abort restarts the console, so for external login the live
+original CA. An abort can restart the console, so for external login the live
 IdP must pass discovery and JWKS checks from the operator host with the
 original CA and endpoint pins before any abort writes anything, whichever
 credential it undoes.

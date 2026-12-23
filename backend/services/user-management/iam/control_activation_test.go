@@ -1242,3 +1242,15 @@ func TestRecoveryRefusesOldWriters(t *testing.T) {
 		})
 	}
 }
+
+func TestNonHomeOwnerRequestDoesNotOpen(t *testing.T) {
+	c, in := placedCoordinatorFixture(t)
+	for vp := range 4 {
+		require.NoError(t, c.store.AssignVPartition(t.Context(), vp, 1))
+	}
+	_, err := c.Request(t.Context(), in)
+	require.ErrorIs(t, err, errActivationFenced)
+	var rows int64
+	require.NoError(t, c.store.sys(t.Context()).Model(&journalRequest{}).Count(&rows).Error)
+	require.Zero(t, rows)
+}

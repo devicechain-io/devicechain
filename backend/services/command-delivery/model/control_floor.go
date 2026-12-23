@@ -201,6 +201,9 @@ func (api *Api) floorRoute(ctx context.Context, tx *gorm.DB, key dispatchTenantE
 	if err != nil {
 		return controljournal.EvidenceRoute{}, err
 	}
+	if control.Enforced {
+		return api.OwnerTransport.ObservationRoute(ctx, tx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
+	}
 	return api.floorRouteAt(ctx, key, now)
 }
 
@@ -214,6 +217,9 @@ func (api *Api) floorRouteTime(tx *gorm.DB) (time.Time, error) {
 func (api *Api) floorRouteAt(ctx context.Context, key dispatchTenantEpoch, now time.Time) (controljournal.EvidenceRoute, error) {
 	if !api.checksControl() {
 		return controljournal.EvidenceRoute{Live: key.placement.Generation, Pin: key.placement.Generation}, nil
+	}
+	if control.Enforced {
+		return controljournal.RequireFloorRoute(ctx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
 	}
 	return controljournal.FloorRoute(ctx, controljournal.CommandDelivery, key.tenant, key.epoch, key.placement, now)
 }

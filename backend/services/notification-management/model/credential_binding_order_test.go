@@ -4,24 +4,28 @@
 package model
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 var errBindingSecretWrite = errors.New("simulated secret write failure")
 
-type bindingFailingSecretStore struct{ secrets.SecretStore }
-
-func (s bindingFailingSecretStore) Put(context.Context, secrets.SecretRef, []byte) error {
-	return errBindingSecretWrite
-}
-func (s bindingFailingSecretStore) Delete(context.Context, secrets.SecretRef) error {
-	return errBindingSecretWrite
+func failSecretWrites(t *testing.T, api *Api) {
+	t.Helper()
+	fail := func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*secrets.Secret); ok {
+			tx.AddError(errBindingSecretWrite)
+		}
+	}
+	callbacks := api.RDB.Database.Callback()
+	require.NoError(t, callbacks.Create().Before("gorm:create").Register("test:fail_create", fail))
+	require.NoError(t, callbacks.Update().Before("gorm:update").Register("test:fail_put", fail))
+	require.NoError(t, callbacks.Delete().Before("gorm:delete").Register("test:fail_delete", fail))
 }
 
 func TestChannelBindingMoveSecretFailureKeepsOldDestination(t *testing.T) {
@@ -32,7 +36,7 @@ func TestChannelBindingMoveSecretFailureKeepsOldDestination(t *testing.T) {
 			before := `{"host":"mail.example","from":"a@example"}`
 			createChannel(t, api, ctx, "sink", ChannelTypeSMTP, strPtr(before), strPtr("old"))
 			row := channelRow(t, api, ctx, "sink")
-			api.Secrets = bindingFailingSecretStore{api.Secrets}
+			failSecretWrites(t, api)
 			req := &NotificationChannelUpdateRequest{Config: dcgraphql.OptionalStringOf(`{"host":"other.example","from":"a@example"}`)}
 			switch mode {
 			case "null":
@@ -57,7 +61,7 @@ func TestChannelBindingMoveSecretFailureKeepsOldDestination(t *testing.T) {
 			} else {
 				require.True(t, row.UpdatedAt.Equal(after.UpdatedAt))
 			}
-			require.Equal(t, "old", channelSecretValue(t, api, ctx, "sink"))
+			require.True(t, channelSecretValue(t, api, ctx, "sink") == "old")
 		})
 	}
 }

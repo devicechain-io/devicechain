@@ -17,7 +17,6 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
 )
 
@@ -49,7 +48,13 @@ var (
 
 // CommandBegin obtains a fresh one-shot authorization for the recorded bytes.
 // The Host calls it after checking the current session, BIRTH table and breaker.
-type CommandBegin func(CommandWire) (handoff.SendOnce, error)
+type CommandBegin func(CommandWire) (CommandPermit, error)
+
+// CommandPermit is the part the Host consumes. Only the reservation path
+// has a signed authorization, verified by the dispatcher before this point.
+type CommandPermit interface {
+	Consume(func(startBy time.Time) error) error
+}
 
 // PublishIndeterminateError is a publish that failed in a way that does not say whether the bytes
 // reached the broker (a timeout waiting for the client library, a token error). The command may

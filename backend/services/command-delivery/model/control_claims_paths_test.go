@@ -185,6 +185,8 @@ var claimsPaths = []claimsPath{
 	// refuses unless it matches the admission the reservation recorded.
 	{claimsCD + "model/dispatch_send.go", "DispatchStore.checkBegin", "dispatchAdmission", "", nil},
 	{claimsDL + "claimer.go", "Claimer.ClaimDispatch", "Query:ConfirmDispatchMutation", "", nil},
+	{claimsDL + "confirm.go", "ConfirmOnce", "c.ClaimDispatch", "", nil},
+	{claimsDL + "confirm.go", "ConfirmedDispatch.Send", "send", "used.CompareAndSwap", nil},
 	{claimsDL + "claimer.go", "Claimer.Claim", "Query:ClaimMutation", "", nil},
 	{claimsLW + "main.go", "buildPresenceLayer", "NewCommandClaimer", "", nil},
 	{claimsSP + "main.go", "buildDispatcher", "NewClaimer", "", nil},
@@ -201,7 +203,7 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "sendFenced", "", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "sendFenced", "claim", nil},
 	{claimsLW + "downlink/route_fence.go", "Dispatcher.confirmOperation", "claimer.ClaimDispatch", "", nil},
-	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "wire.exchange", "confirmOperation", nil},
+	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmOperation", nil},
 	// Ops.Execute is the legacy exchange, reached only through executeAndReport after the claim
 	// above. The reservation path sends through the CD-granted Consume callback in
 	// downlink/reservations.go, never through these three calls.
@@ -217,16 +219,18 @@ var claimsPaths = []claimsPath{
 	{claimsSP + "host/commands.go", "Client.PublishRebirth", "putOnWire", "", nil},
 	{claimsSP + "host/commands.go", "Client.sendCommand", "publishCommand", "", nil},
 	{claimsSP + "host/host.go", "writeCommand", "Publish:commandQoS", "", nil},
-	// claimLive and claimWake call the legacy claimer, or reserve against CD when a handoff client
-	// is wired (dispatchAvailable refuses to dispatch without one while control is enforced). The
-	// first `send` below signs the Send envelope for BeginSend; it is not a wire send. The second
-	// runs only inside the SendOnce.Consume callback of a granted reservation.
+	// CD admits legacy claims only for SHADOW. Wake rotates its mark through
+	// the live confirmation in an enforcing build. Both paths consume once.
+	{claimsSP + "downlink/handoff.go", "shadowPermit.Consume", "send", "stillLocated", nil},
+	// A wired reservation client signs the Send envelope for BeginSend, then
+	// publishes only inside the SendOnce.Consume callback.
 	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", nil},
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", nil},
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
 		&claimsException{1, "Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."}},
 	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", nil},
-	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "request.send", "claimer.ClaimDispatch", nil},
+	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "confirmed.Send", "cmddownlink.ConfirmOnce", nil},
+	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "request.send", "confirmed.Send", nil},
 	{claimsOC + "lpwan/tts.go", "Router.Enqueue", "Enqueue", "", nil},
 	// The fenced adapter sends the prepared request directly. The off build
 	// uses Enqueue after its claim. Draft reservations send only in Consume.
@@ -554,6 +558,13 @@ func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
 		return false
 	}
 	for _, call := range calls {
+		// The guarded POST must be inside the synchronous Send callback.
+		if gate == "confirmed.Send" {
+			if call.checked && claimsQualifiedName(call) == gate && len(call.Args) == 2 && call.Args[1] == effect.closure {
+				return true
+			}
+			continue
+		}
 		if call.End() <= effect.Pos() && call.closure == effect.closure && call.checked &&
 			(gate == claimsName(call.Fun) || gate == claimsQualifiedName(call)) {
 			return true

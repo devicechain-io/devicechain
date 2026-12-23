@@ -239,8 +239,9 @@ type dispatchCapture struct {
 	at          time.Time
 	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
 	// even if the floor revision moved during the claim.
-	resyncHold bool
-	directPull bool // unmanaged claim or reclaim, never a reserved handoff
+	resyncHold   bool
+	reservedPull bool
+	directPull   bool // unmanaged claim or reclaim, never a reserved handoff
 }
 
 func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context.Context, dispatchCapture) {
@@ -346,26 +347,30 @@ func (v commandControlVerdict) matchesActivation(active control.Activation) bool
 // The successful CAS is still the only source of a dispatch receipt.
 func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
 	q = q.Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(q.Statement.Context))
-	// A claim through markCommandSent or confirmCommandDispatch meets the route's record
+	// A legacy claim or HTTP pull meets the route's record
 	// first, in its own read committed transaction (control_route_exclusion.go). Only a
 	// build that can close a route takes the fence: otherwise the claim is today's.
 	route := legacyRouteOf(q.Statement.Context)
-	fenced := routeExclusionEnabled && route != "" && q.Dialector.Name() == "postgres"
 	external := routeExclusionEnabled && (route != "" || capture.directPull)
-	if !api.checksControl() && !external {
+	if capture.directPull || capture.reservedPull {
+		route = RouteHTTPPull
+	}
+	fenced := routeExclusionEnabled && route != "" && (q.Dialector.Name() == "postgres" || route == RouteHTTPPull)
+	if !api.checksControl() && !external && !fenced {
 		result := q.Updates(updates)
 		return result.RowsAffected == 1, result.Error
 	}
 	opts := api.activationTx(q)
-	if fenced && opts == nil {
+	if fenced && opts == nil && q.Dialector.Name() == "postgres" {
 		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
 	var won bool
 	err := q.Transaction(func(claim *gorm.DB) error {
 		tx := claim.Session(&gorm.Session{NewDB: true})
+		var generation int64
 		if fenced {
-			if err := fenceLegacyRoute(tx, route); err != nil {
+			if err := fenceLegacyRoute(tx, route, &generation); err != nil {
 				return err
 			}
 		}
@@ -413,6 +418,22 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 				}
 			}
 			capture.admission = row
+		}
+		if fenced && capture.directPull {
+			// Repeat selection at the actual grant, under the same route lock
+			// as the UPDATE and grant history. A page is never authorization.
+			pin, ok := tx.Statement.Context.Value(pullSelectionKey{}).(pullSelection)
+			if !ok {
+				return ErrCommandRouteExcluded
+			}
+			if err := api.checkPullSelection(tx, generation, &pin); err != nil {
+				return err
+			}
+			now := time.Now()
+			eligible, args := pullableWhere(now)
+			live, params := liveWhere(now)
+			window, values := dispatchableNowWhere(now)
+			claim = claim.Where(eligible, args...).Where(live, params...).Where(window, values...)
 		}
 		result := claim.Updates(updates)
 		won = result.RowsAffected == 1

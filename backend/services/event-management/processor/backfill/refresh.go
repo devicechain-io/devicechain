@@ -34,14 +34,9 @@ const (
 // window was given. A spent budget is reported as a statement timeout (57014), which is how the
 // callers already classify a window that ran out.
 func refreshRollups(db *gorm.DB, start, end time.Time, budget time.Duration) error {
-	began := time.Now()
+	deadline := time.Now().Add(budget)
 	for _, view := range []string{rollupView, rollupViewHourly} {
-		left := budget - time.Since(began)
-		if left <= 0 {
-			return &pgconn.PgError{Code: "57014", Message: "the window's refresh budget was spent on the minute aggregate"}
-		}
-		if err := db.Exec(`SELECT set_config('statement_timeout', ?, false)`,
-			fmt.Sprintf("%d", left.Milliseconds())).Error; err != nil {
+		if err := setStatementTimeout(db, budget, deadline); err != nil {
 			return err
 		}
 		if err := db.Exec(`CALL refresh_continuous_aggregate(?::regclass, ?::timestamptz, ?::timestamptz)`,
@@ -112,12 +107,18 @@ func (r *jobRun) refreshNext(ctx context.Context) (bool, error) {
 
 // refreshWindow runs the refresh over one chunk, retrying while it meets the policy job's own
 // refresh, which errors it out with lock_not_available rather than making it wait.
-func (r *jobRun) refreshWindow(ctx context.Context, win chunkWindow) error {
+func (r *jobRun) refreshWindow(ctx context.Context, win chunkWindow) (err error) {
 	w := r.w
-	if err := w.timeout(r.db, refreshTimeout); err != nil {
+	if err := setStatementTimeout(r.db, refreshTimeout, time.Time{}); err != nil {
 		return err
 	}
-	defer func() { _ = w.timeout(r.db, statementTimeout) }()
+	defer func() {
+		if restoreErr := setStatementTimeout(r.db, statementTimeout, time.Time{}); restoreErr != nil && ctx.Err() == nil {
+			// The old timeout may still be active. Leave the window owed and
+			// end the pinned pass before it runs more job queries.
+			err = &timeoutRestoreError{errors.Join(err, fmt.Errorf("restoring the backfill statement timeout: %w", restoreErr))}
+		}
+	}()
 	started := w.now()
 	backoff := time.Second
 	for try := 1; ; try++ {
@@ -152,3 +153,7 @@ func (r *jobRun) refreshWindow(ctx context.Context, win chunkWindow) error {
 		backoff = min(backoff*2, 30*time.Second)
 	}
 }
+
+type timeoutRestoreError struct{ error }
+
+func (e *timeoutRestoreError) Unwrap() error { return e.error }

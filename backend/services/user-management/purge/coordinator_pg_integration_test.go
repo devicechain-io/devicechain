@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
@@ -23,11 +25,10 @@ import (
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
-// newPostgresHarness is newHarness over the full user-management chain on its own database,
-// on a database of its own.
-func newPostgresHarness(t *testing.T, stores ...Store) *harness {
+func newPurgeDatabase(t *testing.T) (*core.Microservice, config.DatastoreConfiguration) {
 	t.Helper()
 	port := 5432
 	if raw := os.Getenv("DC_IT_PGPORT"); raw != "" {
@@ -42,12 +43,20 @@ func newPostgresHarness(t *testing.T, stores ...Store) *harness {
 	ctx := context.Background()
 	instance := fmt.Sprintf("umpurge%d", time.Now().UnixNano())
 	require.NoError(t, rdbtest.EnsureDatabase(ctx, host, port, "postgres", "postgres", instance, ""))
+	ms := &core.Microservice{InstanceId: instance, FunctionalArea: "user-management"}
+	return ms, config.DatastoreConfiguration{Type: "postgres", Configuration: map[string]interface{}{
+		"hostname": host, "port": port, "username": "postgres", "password": "postgres", "sslMode": "disable",
+	}}
+}
+
+// newPostgresHarness runs the full user-management chain on its own database.
+func newPostgresHarness(t *testing.T, stores ...Store) *harness {
+	t.Helper()
+	ctx := t.Context()
+	service, cfg := newPurgeDatabase(t)
 	mgr := &rdb.RdbManager{
-		Microservice: &core.Microservice{InstanceId: instance, FunctionalArea: "user-management"},
-		Migrations:   schema.Migrations,
-		InstanceConfig: config.DatastoreConfiguration{Type: "postgres", Configuration: map[string]interface{}{
-			"hostname": host, "port": port, "username": "postgres", "password": "postgres", "sslMode": "disable",
-		}},
+		Microservice: service, Migrations: schema.Migrations, InstanceConfig: cfg,
+		MicroserviceConfig: config.MicroserviceDatastoreConfiguration{MaxOpenConnections: 2},
 	}
 	require.NoError(t, mgr.ExecuteInitialize(ctx))
 	pool, err := mgr.Database.DB()
@@ -123,4 +132,154 @@ func TestAPinnedPurgeCompletesUnderAStrictDefaultIsolation(t *testing.T) {
 			})
 		}
 	}
+}
+
+func purgeGuest(t *testing.T, service *core.Microservice, cfg config.DatastoreConfiguration) *rdb.Guest {
+	t.Helper()
+	guest := rdb.NewGuest(service, "tsdb", cfg, config.MicroserviceDatastoreConfiguration{MaxOpenConnections: 1})
+	require.NoError(t, guest.Initialize(t.Context()))
+	t.Cleanup(func() { require.NoError(t, guest.Close()) })
+	require.NoError(t, guest.Connect(t.Context()))
+	return guest
+}
+
+func twoSlotPurge(t *testing.T) *harness {
+	t.Helper()
+	h := newPostgresHarness(t)
+	mgr := h.coord.db
+	pool, err := mgr.Database.DB()
+	require.NoError(t, err)
+	require.Equal(t, 2, pool.Stats().MaxOpenConnections)
+	ctx := t.Context()
+	tier := &iam.TenantTier{Token: "purge-tier"}
+	require.NoError(t, h.iam.CreateTenantTier(ctx, tier))
+	tenant := &iam.Tenant{Token: "acme", TierID: tier.ID, BrandingLogo: ptr("blob://filesystem/inst/acme/branding-logo/abc.png")}
+	require.NoError(t, h.iam.CreateTenant(ctx, tenant))
+	require.NoError(t, mgr.Database.Exec(`CREATE TABLE "user-management".purge_probe (tenant_id varchar)`).Error)
+	require.NoError(t, mgr.Database.Exec(`INSERT INTO "user-management".purge_probe VALUES ('acme'), ('other')`).Error)
+	require.NoError(t, h.iam.BeginTenantPurge(ctx, tenant, h.clock))
+	return h
+}
+
+func TestPurgeTwoSlotsCompletes(t *testing.T) {
+	h := twoSlotPurge(t)
+	mgr := h.coord.db
+	db := mgr.Database
+	require.NoError(t, db.Exec(`CREATE SCHEMA "event-processing"`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE "event-processing".detect_snapshots (partition_id varchar)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "event-processing".detect_snapshots VALUES ('singleton')`).Error)
+
+	// The guest must still classify, sweep and lift in the telemetry database.
+	service, cfg := newPurgeDatabase(t)
+	guest := purgeGuest(t, service, cfg)
+	ts := guest.DB(t.Context())
+	for _, stmt := range []string{
+		`CREATE SCHEMA "event-management"`,
+		`CREATE TABLE "event-management".event_management_migrations (id text)`,
+		`CREATE TABLE "event-management".purged_tenants (token varchar, epoch timestamptz,
+			planted_at timestamptz, completed_at timestamptz, PRIMARY KEY (token, epoch))`,
+		`CREATE TABLE "event-management".readings (tenant_id varchar)`,
+		`INSERT INTO "event-management".readings VALUES ('acme')`,
+	} {
+		require.NoError(t, ts.Exec(stmt).Error)
+	}
+	nc := kvRig(t)
+	engine := runEngine(t, nc, answersWith(messaging.DetectPurgeReply{PartitionId: "singleton"}))
+	blobs := &stubBlobs{}
+	h.coord.stores = DefaultStores(mgr, guest, kvConn{nc}, detectInstance, blobs, h.iam, nil)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	epoch := h.clock
+	require.NoError(t, h.coord.RunOnce(ctx))
+	lines := h.ledger("acme", epoch)
+	for _, store := range h.coord.stores {
+		line := lines[store.Name()]
+		require.True(t, line.Complete, "%s: %+v", store.Name(), line)
+	}
+	var remaining []string
+	require.NoError(t, db.Raw(`SELECT tenant_id FROM "user-management".purge_probe`).Scan(&remaining).Error)
+	require.Equal(t, []string{"other"}, remaining)
+	row, err := h.iam.TenantByToken(ctx, "acme")
+	require.NoError(t, err)
+	require.Nil(t, row.BrandingLogo)
+	require.Len(t, blobs.deleted, 1)
+	require.Equal(t, int64(1), lines[StoreObject].Rows)
+	require.Positive(t, lines[StoreRelational].Rows)
+	require.Equal(t, int64(1), lines[StoreTelemetry].Rows)
+	var readings int
+	require.NoError(t, ts.Raw(`SELECT count(*) FROM "event-management".readings`).Scan(&readings).Error)
+	require.Zero(t, readings)
+
+	h.clock = epoch.Add(settleWindow + time.Second)
+	require.NoError(t, h.coord.RunOnce(ctx))
+	require.False(t, h.exists("acme"))
+	rec := erasureRecord(t, h, "acme", epoch)
+	require.NotNil(t, rec.CompletedAt)
+	require.Equal(t, lines[StoreRelational].Rows+2, rec.Rows)
+	require.Equal(t, []string{"acme", "acme"}, engine.tenants())
+	var fence rdb.PurgedTenant
+	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&fence).Error)
+	require.NotNil(t, fence.CompletedAt)
+	var lifted int
+	require.NoError(t, ts.Raw(`SELECT count(*) FROM "event-management".purged_tenants
+		WHERE token = 'acme' AND completed_at IS NOT NULL`).Scan(&lifted).Error)
+	require.Equal(t, 1, lifted)
+}
+
+func TestPurgeTwoSlotsCancellationAndLegacyPeer(t *testing.T) {
+	h := twoSlotPurge(t)
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	mgr := h.coord.db
+	h.coord.stores = []Store{NewRelational(StoreRelational, mgr, StillPurging)}
+	// Use a separate pool so a peer can try the old key while both slots are busy.
+	guest := purgeGuest(t, mgr.Microservice, mgr.InstanceConfig)
+	peer := &rdb.RdbManager{Database: guest.DB(ctx)}
+	const oldKey int64 = 8988596906808030371
+	tryPeer := func() (bool, error) {
+		return peer.TryAdvisoryLock(ctx, oldKey, func() error { return nil })
+	}
+
+	// A synchronous barrier after PostgreSQL ran the DELETE, before Sweep
+	// can commit. The ledger must still be locked and the fence already visible.
+	pass, cancel := context.WithCancel(ctx)
+	defer cancel()
+	db := h.coord.db.Database
+	deleted := false
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:cancel_sweep", func(tx *gorm.DB) {
+		if !strings.Contains(tx.Statement.SQL.String(), `DELETE FROM "user-management"."purge_probe"`) {
+			return
+		}
+		require.NoError(t, tx.Error)
+		require.Equal(t, int64(1), tx.RowsAffected)
+		deleted = true
+		ran, err := tryPeer()
+		require.NoError(t, err)
+		require.False(t, ran, "the previous release must skip this pass")
+		err = peer.DB(ctx).Exec(`SELECT id FROM "user-management".iam_tenant_purges WHERE token = 'acme' FOR UPDATE NOWAIT`).Error
+		require.True(t, rdb.IsLockNotAvailable(err), "open ledger row was not locked: %v", err)
+		var fences int
+		require.NoError(t, peer.DB(ctx).Raw(`SELECT count(*) FROM "user-management".purged_tenants
+			WHERE token = 'acme' AND completed_at IS NULL`).Scan(&fences).Error)
+		require.Equal(t, 1, fences)
+		cancel()
+	}))
+	require.Error(t, h.coord.RunOnce(pass))
+	require.True(t, deleted, "never reached the uncommitted delete")
+	require.ErrorIs(t, pass.Err(), context.Canceled)
+	// Cancellation may discard the connection. Allow PostgreSQL to finish
+	// closing that backend before judging the lock leaked.
+	require.Eventually(t, func() bool {
+		ran, err := tryPeer()
+		return err == nil && ran
+	}, 3*time.Second, 20*time.Millisecond, "cancellation leaked the advisory lock")
+	var rows int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "user-management".purge_probe WHERE tenant_id = 'acme'`).Scan(&rows).Error)
+	require.Equal(t, 1, rows, "the cancelled sweep must roll back")
+	require.True(t, h.exists("acme"))
+	rec := erasureRecord(t, h, "acme", h.clock)
+	require.Nil(t, rec.ErasedAt)
+	require.Nil(t, rec.CompletedAt)
+	require.Empty(t, h.ledger("acme", h.clock))
 }

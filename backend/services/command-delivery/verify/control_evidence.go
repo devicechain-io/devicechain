@@ -27,8 +27,9 @@ import (
 // CLOSED TOWARDS "NO EVIDENCE", never towards an answer: an entry it cannot read in full is
 // counted unavailable rather than guessed at, and above all is never read as ADMITTED.
 type ControlEvidenceReader struct {
-	client *svcclient.Client
-	url    string
+	OwnerTransport *controljournal.OwnerTransport
+	client         *svcclient.Client
+	url            string
 }
 
 // NewControlEvidenceReader binds a reader to a service client and device-management's GraphQL
@@ -42,6 +43,17 @@ var _ model.ControlEvidenceReader = (*ControlEvidenceReader)(nil)
 const commandControlFloor = `query {
   commandControlFloor { presence generation coverageEpoch observedAt group placement incarnation }
 }`
+
+// ReadControlFloorWithContinuity captures local CD evidence before the DM
+// observation. The batch validates both again against database time.
+func (r *ControlEvidenceReader) ReadControlFloorWithContinuity(ctx context.Context) (control.ClaimFloor, context.Context, error) {
+	bound, err := r.OwnerTransport.Released(ctx)
+	if err != nil {
+		return control.ClaimFloor{}, nil, err
+	}
+	floor, err := r.ReadControlFloor(ctx)
+	return floor, bound, err
+}
 
 // ReadControlFloor reads the service-only current-primary observation. Older
 // peers and malformed responses provide no observation of absence.

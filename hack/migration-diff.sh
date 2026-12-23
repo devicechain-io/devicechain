@@ -635,6 +635,8 @@ stage_claims_journal() {
   run_claims_tests backend/tools/migrationdiff . integration '^TestUpgrade(UnderOldWriters|CredentialReaders|LostCommit|PriorUnit)' "${witness_names[@]}"
   claims_witnesses alter-busy
   run_claims_tests backend/core ./rdb integration '^Test(AlterBusyTable(AlarmCyclePurge|AttemptSharesOneWait|CallbackRollback|ChangeSpendsTheSharedWait)|AlterBusyTables(ReleasesBeforeRetry|ShareOnlyLockTime)|MigrationStartupOneDeadlinePostgres)$' "${witness_names[@]}"
+  claims_witnesses purge-two-slots
+  run_claims_tests backend/services/user-management ./purge integration '^TestPurgeTwoSlots' "${witness_names[@]}"
   claims_witnesses provider-runtime
   run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
   claims_witnesses replacement-preflight
@@ -645,6 +647,11 @@ stage_claims_journal() {
     TestProviderCreateHidesRowUntilKeyCommitPG
   run_claims_tests backend/services/ai-inference ./inference integration '^TestResolveProviderCredentialPairPG$' \
     TestResolveProviderCredentialPairPG
+
+  echo "==> Checking notification channel credentials on PostgreSQL $claims_major"
+  claims_witnesses notification-channel-pair
+  DC_IT_PGPASSWORD="$PASSWORD" run_claims_tests backend/services/notification-management ./model integration '^TestChannelPair' \
+    "${witness_names[@]}"
 
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
   claims_witnesses claims-journal
@@ -660,8 +667,8 @@ stage_claims_journal() {
     "${witness_names[@]}" "${fixture_witnesses[@]}"
 
   echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
-  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' \
-    TestClaimsV20OTA{CloseAndStart,Replacement,PurgeAndReuse,StaleIssuer,Migration,Quiescence,Dormant,Admission}Postgres
+  claims_witnesses claims-update-management
+  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' "${witness_names[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
   claims_witnesses claims-command-delivery

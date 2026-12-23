@@ -399,6 +399,7 @@ func TestAuthForgetInvalidatesPendingRefresh(t *testing.T) {
 func TestAuthForgetSeparatesWaitersAndProtectsNewAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeBackend()
+		f.good["acme/cs-backup"] = "right-token"
 		a := newAuth(f, newClock())
 		check := func() error {
 			_, err := a.Check(t.Context(), "acme", "cs", "right-token")
@@ -406,21 +407,27 @@ func TestAuthForgetSeparatesWaitersAndProtectsNewAnswer(t *testing.T) {
 		}
 		gate := make(chan struct{})
 		f.block = gate
-		done := make(chan error, 1)
+		done, other := make(chan error, 1), make(chan error, 1)
 		go func() { done <- check() }()
+		go func() {
+			_, err := a.Check(t.Context(), "acme", "cs-backup", "right-token")
+			other <- err
+		}()
 		synctest.Wait()
-		require.EqualValues(t, 1, f.authCalls.Load())
+		require.EqualValues(t, 2, f.authCalls.Load())
 		a.Forget("acme", "cs", "right-token")
 
-		// Only the original request is blocked. A new check can finish first.
+		// A new check can finish while both original calls are still blocked.
 		f.block = nil
 		require.NoError(t, check())
-		require.EqualValues(t, 2, f.authCalls.Load())
+		require.EqualValues(t, 3, f.authCalls.Load())
 		f.good["acme/cs"] = "replacement"
 		close(gate)
 		require.ErrorIs(t, <-done, ErrUnauthorized)
+		require.NoError(t, <-other, "another integration's flight was detached")
+		require.False(t, a.WouldAsk("acme", "cs-backup", "right-token"))
 		require.NoError(t, check(), "the detached rejection evicted the new answer")
-		require.EqualValues(t, 2, f.authCalls.Load())
+		require.EqualValues(t, 3, f.authCalls.Load())
 	})
 }
 

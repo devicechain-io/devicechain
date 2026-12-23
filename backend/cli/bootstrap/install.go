@@ -406,7 +406,8 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	if err := stillHoldsTheCluster(ctx, st, "recording that the install is applying"); err != nil {
 		return err
 	}
-	if err := markInstallApplying(ctx, typed, st.ClusterUID, st.DcctlVersion, time.Now, st.RelationalStoreMaxWALMiB); err != nil {
+	rec, err := markInstallApplying(ctx, typed, st, live, time.Now)
+	if err != nil {
 		return err
 	}
 	run.recordIs(installflow.RecordApplying)
@@ -490,18 +491,35 @@ func Install(ctx context.Context, provider Provider, opts InstallOptions) error 
 	}
 	c.doing("creating the base database identity")
 	if err := withProvisionerSession(ctx, st, outputs.Rdb, func(q instanceDBQuerier) error {
-		return storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections)
+		if err := storeRunsWithBudget(ctx, q, outputs.Rdb.MaxConnections); err != nil {
+			return err
+		}
+		d := checkpointDatabases{kubeContext: st.KubeContext, dyn: dyn, typed: typed}
+		claim := st.Claim
+		rec.resetRestoredHistory(ctx, claim, q, func(ctx context.Context, db, sql string) error {
+			rdb := outputs.Rdb
+			cl, err := dyn.Resource(clusterGVR).Namespace(rdb.Namespace).Get(ctx, rdb.ClusterName, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			run, err := d.primaryPSQL(cl, db)
+			if err != nil {
+				return err
+			}
+			if !canResetHistory(ctx, claim) {
+				return ErrClaimLost
+			}
+			_, err = run(ctx, sql)
+			return err
+		})
+		return nil
 	}); err != nil {
 		return c.fail("creating the base database identity", err)
 	}
 	c.done()
 
-	return finishInstall(ctx, st, provider.Name(), typed, dyn, InstallRecord{
-		ClusterUID:   st.ClusterUID,
-		DcctlVersion: st.DcctlVersion,
-		Settings:     installSettingsFor(st),
-		Outputs:      outputs,
-	}, cnpgClusterReadyTimeout, rolloutPollInterval)
+	rec.Settings, rec.Outputs = installSettingsFor(st), outputs
+	return finishInstall(ctx, st, provider.Name(), typed, dyn, rec, cnpgClusterReadyTimeout, rolloutPollInterval)
 }
 
 // finishInstall is Install's tail: record the install, wait for the relational store, and

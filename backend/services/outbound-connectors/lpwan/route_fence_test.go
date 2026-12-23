@@ -124,10 +124,12 @@ func (s *pendingSQL) Trace(_ context.Context, _ time.Time, query func() (string,
 	s.queries = append(s.queries, sql)
 }
 
+// Pin the default adapter to main (3942a1076), including the failed pending insert.
 func TestLoRaWANDormantCounts(t *testing.T) {
 	logs := ackLogSink.Capture(t)
 	p := newDownlinkPeer(t)
 	r := p.adapter(t)
+	require.False(t, r.a.fenceCommands)
 	store := newDBPending(t)
 	r.a.opts.Pending = store
 	// Count the actual pending SQL, including attempts that fail.
@@ -155,6 +157,12 @@ func TestLoRaWANDormantCounts(t *testing.T) {
 	require.Len(t, sql.queries, 1)
 	require.Contains(t, sql.queries[0], "INSERT INTO")
 	require.Len(t, r.links.asked, 3)
+	require.Equal(t, []string{"encoder", "eui", "encoder", "eui", "encoder", "eui"}, r.devices.lookups)
+	require.Equal(t, []string{"dev-1", "dev-1"}, r.resp.devices)
+	require.Equal(t, []string{
+		`{"commandToken":"cmd-1","success":true,"payload":"{\"queueItemId\":\"queue-1\",\"stage\":\"queued\"}","reach":"UNANSWERED","dispatchNonce":"grant-1"}`,
+		`{"commandToken":"cmd-1","success":false,"payload":"{\"reason\":\"ACK_UNTRACKED\"}","error":"the network server queued the confirmed downlink but the platform could not track its acknowledgement","reach":"UNANSWERED","dispatchNonce":"grant-3"}`,
+	}, r.resp.writes)
 	require.Equal(t, map[string]int{ResultQueued: 1, ResultQueuedConfirmed: 1, ResultPendingFailed: 1}, r.m.m)
 	require.Len(t, r.resp.envs, 2)
 	require.Equal(t, "grant-1", r.resp.envs[0].DispatchNonce)
@@ -162,7 +170,8 @@ func TestLoRaWANDormantCounts(t *testing.T) {
 	require.Equal(t, cmddownlink.ReachUnanswered, r.resp.envs[1].Reach)
 	require.Equal(t, 1, strings.Count(logs.String(), "\n"))
 	require.Contains(t, logs.String(), "A confirmed LoRaWAN downlink was queued but its acknowledgement could not be tracked")
-	for _, req := range p.wire {
+	for i, req := range p.wire {
+		require.Equal(t, fmt.Sprintf(`{"queueItem":{"devEui":"0102030405060708","fPort":10,"confirmed":%t,"data":"Cgs="}}`, i > 0), req.body)
 		require.Equal(t, 2, req.protocol, "the shared transport still negotiates h2")
 		require.Equal(t, "POST", req.method)
 		require.Equal(t, "/api/devices/0102030405060708/queue", req.path)
@@ -325,6 +334,27 @@ func TestLoRaWANUnknownOutcomeAndRedelivery(t *testing.T) {
 			require.Equal(t, 1, r.m.get(ResultClaimLost))
 		})
 	}
+}
+
+func TestLoRaWANRetriesOnlyWinningOutcome(t *testing.T) {
+	p := newDownlinkPeer(t)
+	r := p.adapter(t)
+	r.a.fenceCommands = true
+	r.a.opts.ResponseAttempts = 3
+	r.resp.fail = errors.New("lost broker reply")
+	r.resp.onWrite = func() {
+		if len(r.resp.writes) == 1 {
+			r.resp.fail = nil
+		}
+	}
+	require.True(t, r.handle(t, subject, envelope(t, goodParams), routed()).acked)
+	p.check(t, 1, 1, 1)
+	require.Len(t, r.resp.writes, 2)
+	require.Equal(t, r.resp.writes[0], r.resp.writes[1])
+	require.Len(t, r.resp.envs, 1)
+	require.Equal(t, "grant-1", r.resp.envs[0].DispatchNonce)
+	require.True(t, r.resp.envs[0].Success)
+	require.Equal(t, cmddownlink.ReachUnanswered, r.resp.envs[0].Reach)
 }
 
 func TestLoRaWANRejectsBadConfirmation(t *testing.T) {

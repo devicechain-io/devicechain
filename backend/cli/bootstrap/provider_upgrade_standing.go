@@ -24,7 +24,7 @@ func (r *providerRollout) upgradeStanding(ctx context.Context, port int) error {
 	fail := errors.New("private provider standing registration unverified")
 	s, err := r.c.typed.CoreV1().Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil || s.Immutable == nil || !*s.Immutable || s.DeletionTimestamp != nil || len(s.Data["credential"]) == 0 ||
-		string(s.UID)+"/"+s.ResourceVersion != r.versions[name] {
+		providerSecretVersion(s) != r.versions[name] {
 		return refuse(err, fail)
 	}
 	cert := r.certs[0]
