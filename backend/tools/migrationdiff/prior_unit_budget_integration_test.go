@@ -30,22 +30,21 @@ import (
 // for the backfill to update. Every device also has a current credential.
 const priorUnitFleetSize = 100_000
 
-// Apply the published eight-second per-attempt rollout pause allowance from
-// upgrade-write-stall.md to the realistic case. The shared DDL helper enforces
-// its own budget. This test measures the row DML that follows it. Run it on a
-// quiet machine for a timing verdict.
-const priorUnitWriterBudget = 8 * time.Second
-
+// The per-PR run checks every correctness property and logs the sampled writer
+// waits. The wait budget itself is judged by TestUpgradePriorUnitWriterBudget in
+// prior_unit_budget_perf_test.go, which the nightly perf lane runs.
 func TestUpgradePriorUnitBudget(t *testing.T) {
 	t.Run("realistic", func(t *testing.T) {
-		checkPriorUnitBudget(t, 10_000, priorUnitWriterBudget)
+		checkPriorUnitBudget(t, 10_000, true)
 	})
 	t.Run("all-replaced", func(t *testing.T) {
-		checkPriorUnitBudget(t, priorUnitFleetSize, 0)
+		checkPriorUnitBudget(t, priorUnitFleetSize, false)
 	})
 }
 
-func checkPriorUnitBudget(t *testing.T, replaced int, writerBudget time.Duration) {
+// checkPriorUnitBudget returns the longest sampled v1.18 writer wait. The
+// interruption and report checks run only when exhaustive is set.
+func checkPriorUnitBudget(t *testing.T, replaced int, exhaustive bool) time.Duration {
 	t.Helper()
 	const area = "device-management"
 	const lastV118 = "20270315120000" // v1.18.0: NewFleetStripedAccountingSchema
@@ -98,7 +97,7 @@ func checkPriorUnitBudget(t *testing.T, replaced int, writerBudget time.Duration
 			(SELECT count(*) FROM device_replacements WHERE prior_unit_enabled),
 			(SELECT count(*) FROM `+ledger+` WHERE id = ?)`, target).Row().Scan(&marked, &flagged, &recorded))
 	}
-	if writerBudget > 0 {
+	if exhaustive {
 		interruptPriorUnitBackfill(t, db, run)
 		readBackfill()
 		require.Zero(t, marked, "interrupted transaction published credential marks")
@@ -106,14 +105,15 @@ func checkPriorUnitBudget(t *testing.T, replaced int, writerBudget time.Duration
 		require.Zero(t, recorded, "interrupted migration was recorded as applied")
 	}
 
-	measurePriorUnitWaits(t, db, run, replaced, stride, writerBudget)
+	longest := measurePriorUnitWaits(t, db, run, replaced, stride)
 	readBackfill()
 	require.Equal(t, replaced, marked)
 	require.Equal(t, replaced-1, flagged, "only device B's flag should be cleared")
 	require.Equal(t, 1, recorded, "restarted migration did not record completion")
-	if writerBudget > 0 {
+	if exhaustive {
 		checkPriorUnitReport(t, db)
 	}
+	return longest
 }
 
 func interruptPriorUnitBackfill(t *testing.T, db *gorm.DB, run func(context.Context) error) {
@@ -143,7 +143,7 @@ func interruptPriorUnitBackfill(t *testing.T, db *gorm.DB, run func(context.Cont
 	require.NoError(t, db.Exec("DROP TRIGGER pause_flag ON device_replacements; DROP FUNCTION pause_flag()").Error)
 }
 
-func measurePriorUnitWaits(t *testing.T, db *gorm.DB, run func(context.Context) error, replaced, stride int, budget time.Duration) {
+func measurePriorUnitWaits(t *testing.T, db *gorm.DB, run func(context.Context) error, replaced, stride int) time.Duration {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -241,12 +241,8 @@ func measurePriorUnitWaits(t *testing.T, db *gorm.DB, run func(context.Context) 
 		assert.NoError(t, w.err)
 		longest = max(longest, w.wait)
 	}
-	if budget > 0 {
-		t.Logf("longest sampled writer wait: %s (budget %s)", longest, budget)
-		assert.LessOrEqual(t, longest, budget, "writer pause over budget")
-	} else {
-		t.Logf("longest sampled writer wait: %s (informational)", longest)
-	}
+	t.Logf("longest sampled writer wait: %s", longest)
+	return longest
 }
 
 func checkPriorUnitReport(t *testing.T, db *gorm.DB) {
