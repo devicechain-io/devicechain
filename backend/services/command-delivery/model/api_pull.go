@@ -207,7 +207,7 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 	for {
 		query := api.RDB.DB(ctx).
 			Where("device_token = ?", deviceToken).
-			Where(pullSQL, pullArgs...).
+			Where(pullSQL, pullArgs...).Where(gorm.Expr(unrestricted)).
 			Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 			Where(liveSQL, liveArgs...).
 			Where(heldSQL, heldArgs...).
@@ -332,7 +332,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	var claimed Command
 	claimed.ID = c.ID
 	claim := api.RDB.DB(ctx).Model(&claimed).
-		Where("id = ? AND device_token = ?", c.ID, deviceToken).
+		Where("id = ? AND device_token = ?", c.ID, deviceToken).Where(gorm.Expr(unrestricted)).
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)

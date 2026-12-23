@@ -26,11 +26,17 @@ func (CommandUnit) ScopedBy() rdb.ScopeRule {
 }
 
 // AfterDelete covers GORM deletes, including bulk deletes without a model
-// ID. The separate SQL tenant purge deletes both tables by tenant_id.
+// ID, and is the only Command delete hook: it cleans up the unit rows of any
+// delete and the dispatch attempts of a hard delete. The separate SQL tenant
+// purge deletes the companion tables by tenant_id.
 func (c *Command) AfterDelete(tx *gorm.DB) error {
+	units := tx
 	if c.ID != 0 {
-		tx = tx.Where("command_id = ?", c.ID)
+		units = tx.Where("command_id = ?", c.ID)
 	}
-	return tx.Where(`NOT EXISTS (SELECT 1 FROM commands c WHERE c.tenant_id = command_units.tenant_id
-  AND c.id = command_units.command_id AND c.deleted_at IS NULL)`).Delete(&CommandUnit{}).Error
+	if err := units.Where(`NOT EXISTS (SELECT 1 FROM commands c WHERE c.tenant_id = command_units.tenant_id
+  AND c.id = command_units.command_id AND c.deleted_at IS NULL)`).Delete(&CommandUnit{}).Error; err != nil {
+		return err
+	}
+	return c.deleteDispatchAttempts(tx)
 }

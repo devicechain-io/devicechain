@@ -408,6 +408,7 @@ type CommandDeliveryApi interface {
 	// naming the dispatch it observed so it cannot retire a newer one. It reports the
 	// status the row landed on as well as whether it moved.
 	ParkClaim(ctx context.Context, token, nonce string) (CommandStatus, bool, error)
+	ParkStranded(ctx context.Context, cmd *Command) (CommandStatus, bool, error)
 	// StrandedSentCommands walks the commands stuck in SENT past the grace horizon.
 	StrandedSentCommands(ctx context.Context, cursor StrandedCursor, olderThan time.Time,
 		limit int) ([]*Command, StrandedCursor, error)
@@ -1353,8 +1354,11 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	capture.row = []any{"id = ?", id}
 	var cmd Command
 	cmd.ID = id
+	if broker, _ := ctx.Value(lwmBrokerKey{}).(bool); broker {
+		capture.provenance = "broker"
+	}
 	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
-		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
+		Where("id = ? AND status IN ?", id, claimableStatusStrings()).Where(gorm.Expr(unrestricted)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
 	won, err := api.applyDispatch(claim, map[string]any{
@@ -1950,7 +1954,7 @@ func (api *Api) DrainableCommands(ctx context.Context, deviceToken string, limit
 	found := make([]*Command, 0, limit)
 	result := api.RDB.DB(ctx).
 		Where("device_token = ?", deviceToken).
-		Where("status IN ?", drainableStatusStrings()).
+		Where("status IN ?", drainableStatusStrings()).Scopes(wakeBacklog).
 		Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(ctx)).
 		Where(liveSQL, liveArgs...).
 		Where(heldSQL, heldArgs...).
@@ -2022,8 +2026,11 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
 	capture.row = []any{"token = ?", token}
 	var cmd Command
+	if lwmAdapter(ctx) {
+		capture.provenance = "wake"
+	}
 	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
-		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
+		Where("token = ? AND status IN ?", token, claimableStatusStrings()).Scopes(wakeBacklog).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
 	won, err := api.applyDispatch(claim, map[string]any{
@@ -2106,6 +2113,9 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	captured := time.Now()
 	ctx, capture := api.beginDispatchCapture(ctx, captured)
 	var cmd Command
+	if lwmAdapter(ctx) {
+		capture.provenance, capture.previous = "confirmation", nonce
+	}
 	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: &capture, command: &cmd})
 	if won {
 		api.journalDispatch(ctx, &cmd, CommandSent.String(), sql.NullString{String: nonce, Valid: true}, next, "CONFIRM_DISPATCH", capture)
