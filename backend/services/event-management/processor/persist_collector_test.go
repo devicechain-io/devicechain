@@ -131,9 +131,10 @@ func TestAPoisonBurstDoesNotStopCollection(t *testing.T) {
 	r := newBatchRig(t, 4)
 	release := make(chan struct{})
 	var inInvalid atomic.Int64
-	r.ep.Invalid = func(error, messaging.Message) {
+	r.ep.Invalid = func(_ error, _ messaging.Message, complete func(error)) {
 		inInvalid.Add(1)
 		<-release // the failed-events channel is full: reporting blocks
+		complete(nil)
 	}
 	in := make(chan messaging.Message, 32)
 	workers := r.siblings(t, 3, in)

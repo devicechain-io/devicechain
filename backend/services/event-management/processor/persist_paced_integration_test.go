@@ -264,7 +264,7 @@ func benchPacedArm(b *testing.B, mgr *rdb.RdbManager, arm pacedArm, invocation *
 	// Admission cost per event (tenant from the subject + decode), measured untimed on a
 	// worker of its own over fresh messages.
 	const admits = 20000
-	w := NewEventPersistenceWorker(1, api, nil, func(error, messaging.Message) {}, nil, nil)
+	w := NewEventPersistenceWorker(1, api, nil, func(error, messaging.Message, func(error)) {}, nil, nil)
 	am := make([]messaging.Message, admits)
 	for i := range am {
 		am[i] = build(i % n)

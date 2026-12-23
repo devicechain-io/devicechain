@@ -47,10 +47,11 @@ type recordedFailure struct {
 func recordFailures(r *batchRig) func() []recordedFailure {
 	var mu sync.Mutex
 	var out []recordedFailure
-	r.ep.Failed = func(_ string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, dedup string) {
+	r.ep.Failed = func(_ string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, dedup string, complete func(error)) {
 		mu.Lock()
 		defer mu.Unlock()
 		out = append(out, recordedFailure{device: ev.SourceDeviceToken, reason: reason, dedup: dedup})
+		complete(nil)
 	}
 	return func() []recordedFailure {
 		mu.Lock()
@@ -198,9 +199,9 @@ func TestTenantMismatchNeverArchivesForeignEnvelopeBytes(t *testing.T) {
 			original := append([]byte(nil), m.Value...)
 			r.run([]messaging.Message{m})
 
+			require.False(t, eproc.ProcessFailedEvent(context.Background()))
 			require.Equal(t, map[int]int{0: 1}, r.acks.acked(), "refused once, terminally")
 			require.Zero(t, tenantEvents(t, r.db, fenceCostTenant))
-			require.True(t, eproc.ProcessFailedEvent(context.Background()) == false)
 			require.Len(t, writer.messages, 1, "the refusal is still reported")
 			want := fenceCostTenant
 			if !tc.mismatch {

@@ -76,8 +76,8 @@ type pendingEvent struct {
 }
 
 // admit runs the checks a message must pass before it can be persisted: derive its tenant
-// from the subject and decode it. A message that fails them is disposed of here — acked
-// and recorded invalid, as it always was — and joins no batch.
+// from the subject and decode it. A message that fails them joins no batch. Its invalid
+// report, if needed, settles the delivery when publication finishes.
 //
 // done is the message's RED clock-stop, started when it was RECEIVED (see received), so its
 // duration still covers the wait for the collector token and the linger, not just what
@@ -110,11 +110,7 @@ func (ep *EventPersistenceWorker) admit(ctx context.Context, msg messaging.Messa
 	// Attempt to unmarshal event.
 	event, err := resolvedevent.UnmarshalResolvedEvent(msg.Value)
 	if err != nil {
-		ep.Invalid(err, msg)
-		// Terminal: reported on the failed-events stream (which nothing
-		// consumes — see ErrDeterministic), so ack to drop it.
-		msg.Ack()
-		done(core.ResultInvalid)
+		ep.Invalid(err, msg, completeFailure(msg, done, core.ResultInvalid))
 		return pendingEvent{}, false
 	}
 
@@ -194,9 +190,7 @@ func (ep *EventPersistenceWorker) admitInto(ctx context.Context, batch []pending
 	units, _, err := messaging.SplitEnvelope(msg, tenant, done, ep.metrics.start)
 	if err != nil {
 		// The envelope as a whole cannot be read: poison, like an undecodable message.
-		ep.Invalid(err, msg)
-		msg.Ack()
-		done(core.ResultInvalid)
+		ep.Invalid(err, msg, completeFailure(msg, done, core.ResultInvalid))
 		return batch
 	}
 	for _, u := range units {
@@ -390,11 +384,8 @@ func (ep *EventPersistenceWorker) dispose(p pendingEvent, err error) {
 	// record of the very data being erased. It is decided first, so neither arm below can
 	// publish one.
 	//
-	// A deterministic failure (bad data) can never succeed on redelivery,
-	// so give up on the first failure (ADR-024). A transient failure is
-	// retried via redelivery up to the cap and then given up on the same
-	// way. Both report the event on the failed-events stream, which is a
-	// report and not a queue — see ErrDeterministic.
+	// Report deterministic failures on the first delivery and transient failures
+	// on the final delivery. Settle each only once its report is durable.
 	switch {
 	case disposition == messaging.TenantErased:
 		log.Info().Str("tenant", p.tenant).Str("correlation", p.msg.CorrelationID()).
@@ -403,18 +394,28 @@ func (ep *EventPersistenceWorker) dispose(p pendingEvent, err error) {
 		p.done(core.ResultErased)
 	case errors.Is(err, ErrDeterministic):
 		ep.Failed(p.tenant, uint(resolvedevent.FailureReason_Invalid), *p.event, err, p.msg.CorrelationID(),
-			p.msg.MemberDedupID(messaging.DedupKindFailed, p.tenant))
-		p.msg.Ack()
-		p.done(core.ResultFailed)
+			failedReportID(p.msg, p.tenant), completeFailure(p.msg, p.done, core.ResultFailed))
 	case disposition == messaging.Exhausted:
 		ep.Failed(p.tenant, uint(resolvedevent.FailureReason_ApiCallFailed), *p.event, err, p.msg.CorrelationID(),
-			p.msg.MemberDedupID(messaging.DedupKindFailed, p.tenant))
-		p.msg.Ack()
-		p.done(core.ResultFailed)
+			failedReportID(p.msg, p.tenant), completeFailure(p.msg, p.done, core.ResultFailed))
 	default:
 		// Transient: leave it UNACKED (do not nak) so AckWait paces redelivery —
 		// an immediate nak would burn MaxDeliver in ~1.4ms inside a Postgres
 		// outage. Reference disposition: event-sources' settler (ADR-030).
 		p.done(core.ResultRetry)
+	}
+}
+
+// completeFailure runs when reporting finishes. Leaving a delivery unacked lets
+// AckWait pace retries. At MaxDeliver the broker stops retrying and records its
+// existing no-outcome advisory.
+func completeFailure(msg messaging.Message, done func(string), result string) func(error) {
+	return func(err error) {
+		if err != nil {
+			done(core.ResultRetry)
+			return
+		}
+		msg.Ack()
+		done(result)
 	}
 }

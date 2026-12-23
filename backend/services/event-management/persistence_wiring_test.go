@@ -100,7 +100,7 @@ func TestTheUnreadableEventFenceReadIsWired(t *testing.T) {
 	proc := newEventPersistenceProcessor(nil, writer)
 	require.NoError(t, proc.Initialize(ctx))
 	t.Cleanup(func() { _ = proc.ExecuteStop(ctx) })
-	proc.OnInvalidEvent(errors.New("unreadable"), messaging.Message{Subject: "test.acme.resolved-events", Value: []byte("bytes")})
+	proc.OnInvalidEvent(errors.New("unreadable"), messaging.Message{Subject: "test.acme.resolved-events", Value: []byte("bytes")}, func(error) {})
 	proc.ProcessFailedEvent(ctx)
 	require.Len(t, writer.msgs, 1)
 	var pf resolvedevent.PFailedEvent

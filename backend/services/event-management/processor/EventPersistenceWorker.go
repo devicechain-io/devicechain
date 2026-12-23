@@ -28,14 +28,13 @@ type EventPersistenceWorker struct {
 	WorkerId    int
 	Api         model.EventManagementApi
 	Unpersisted <-chan messaging.Message
-	Invalid     func(error, messaging.Message)
+	Invalid     func(error, messaging.Message, func(error))
 
 	replayEnabled    bool
 	incarnationFloor uint64
-	// Failed records a terminal failure; dedupID is the failed-events record's broker dedup id
-	// ("" for none: a legacy message), which names an envelope member so a whole-envelope
-	// redelivery does not record the same member twice.
-	Failed func(tenant string, reason uint, event resolvedevent.ResolvedEvent, err error, correlationID, dedupID string)
+	// Failed reports a terminal persistence failure. Both report callbacks call complete
+	// once with the publication outcome, leaving source settlement to the worker.
+	Failed func(tenant string, reason uint, event resolvedevent.ResolvedEvent, err error, correlationID, dedupID string, complete func(error))
 
 	// MaxBatch is the most messages this worker commits in one transaction. 1 or less —
 	// the zero value included, so a worker built by literal keeps the per-message path —
@@ -108,8 +107,8 @@ type EventPersistenceResults struct {
 // Create a new event resolver.
 func NewEventPersistenceWorker(workerId int, api model.EventManagementApi,
 	unpersisted <-chan messaging.Message,
-	invalid func(error, messaging.Message),
-	failed func(string, uint, resolvedevent.ResolvedEvent, error, string, string),
+	invalid func(error, messaging.Message, func(error)),
+	failed func(string, uint, resolvedevent.ResolvedEvent, error, string, string, func(error)),
 	metrics *PersistMetrics) *EventPersistenceWorker {
 	return &EventPersistenceWorker{
 		WorkerId:    workerId,

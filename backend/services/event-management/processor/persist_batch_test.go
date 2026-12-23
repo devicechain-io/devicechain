@@ -66,15 +66,17 @@ func newBatchRig(t *testing.T, maxBatch int) *batchRig {
 	// Every test through the rig collects under a Collector, as the processor's writers do.
 	ep.collector = &messaging.Collector{}
 	ep.metrics = NewPersistMetrics(ms)
-	ep.Invalid = func(error, messaging.Message) {
+	ep.Invalid = func(_ error, _ messaging.Message, complete func(error)) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.invalid++
+		complete(nil)
 	}
-	ep.Failed = func(tenant string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, _ string) {
+	ep.Failed = func(tenant string, reason uint, ev resolvedevent.ResolvedEvent, _ error, _, _ string, complete func(error)) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.failures = append(r.failures, failure{tenant: tenant, reason: reason, device: ev.SourceDeviceToken})
+		complete(nil)
 	}
 	return r
 }
