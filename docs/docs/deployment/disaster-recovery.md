@@ -223,7 +223,7 @@ each instance with `--restore-root-key` in step 2.
 
 **2. Rebuild the instance with its root key**, and with its event data.
 
-Before bootstrapping, keep instance workloads at zero and pause external writers and broker clients, including replay consumers. `dcctl` waits for both database primaries and checks tenant deletion fences before starting Helm. If the restore is held, address the problem or recover a consistent database pair that honors the deletions, then rerun `dcctl bootstrap`. The check also runs on retries without restore flags.
+Before bootstrapping, keep instance workloads at zero and pause external writers and broker clients, including replay consumers. `dcctl` waits for both database primaries and checks tenant deletion fences before starting Helm. If the restore is held, rerunning `dcctl bootstrap` cannot change the result, because an existing database cluster is never restored again. Rebuild the store that is ahead from an earlier point: the event store with `dcctl destroy --keep-backups`, then `dcctl bootstrap` with `--restore-tsdb-from` and `--restore-tsdb-at` (no `--restore-root-key`); the relational store with `dcctl install` and `--restore-rdb-from` and `--restore-rdb-at`. The check also runs on retries without restore flags.
 
 ```bash
 dcctl bootstrap local my-instance \

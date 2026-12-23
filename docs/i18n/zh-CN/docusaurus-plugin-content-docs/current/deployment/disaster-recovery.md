@@ -138,7 +138,7 @@ dcctl install local --restore-rdb-from dc-rdb
 
 **2. 使用原根密钥重建实例，并恢复事件数据。**
 
-执行 bootstrap 前，将实例工作负载缩容到零，并暂停外部写入方和消息代理客户端，包括重放消费者。`dcctl` 会等待两个数据库的主节点就绪，并在启动 Helm 前检查租户删除写入屏障。如果恢复被阻止，请解决报错指出的问题，或恢复一对状态一致且保留删除结果的数据库，然后重新运行 `dcctl bootstrap`。即使重试时省略恢复参数，也会再次检查恢复后的数据库。
+执行 bootstrap 前，将实例工作负载缩容到零，并暂停外部写入方和消息代理客户端，包括重放消费者。`dcctl` 会等待两个数据库的主节点就绪，并在启动 Helm 前检查租户删除写入屏障。如果恢复被阻止，重新运行 `dcctl bootstrap` 不会改变结果，因为已存在的数据库集群不会再次被恢复。请从更早的时间点重建超前的那个存储：事件存储先运行 `dcctl destroy --keep-backups`，再运行带 `--restore-tsdb-from` 和 `--restore-tsdb-at` 的 `dcctl bootstrap`（不要加 `--restore-root-key`）；关系存储运行带 `--restore-rdb-from` 和 `--restore-rdb-at` 的 `dcctl install`。即使重试时省略恢复参数，也会再次检查恢复后的数据库。
 
 ```bash
 dcctl bootstrap local my-instance \

@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,9 +33,11 @@ func TestRestoreFenceInterlock(t *testing.T) {
 		restoreFenceClients, readRestoreFenceSQL, readRestoreBrokerConnections = clients, sql, connections
 	})
 	for _, tc := range []struct {
-		name, registry, events, want         string
-		flagless, fresh, unavailable, shared bool
-		busy                                 string
+		name, registry, events, want          string
+		flagless, fresh, unavailable, shared  bool
+		busy, profile, job                    string
+		noEventSchema, noUsersSchema, partial bool
+		noDecl                                bool
 	}{
 		{name: "live", registry: active, events: "[]"},
 		{name: "deleted", registry: complete, events: standing},
@@ -52,25 +55,38 @@ func TestRestoreFenceInterlock(t *testing.T) {
 		{name: "broker count missing", busy: "blank", want: "has client connections"},
 		{name: "fresh", fresh: true},
 		{name: "new instance on a registry an earlier restore left", shared: true},
+		{name: "profile without event-management", profile: "ingest-only", noEventSchema: true},
+		{name: "event-management profile whose restored store has no schema", noEventSchema: true, registry: active, want: "primary state"},
+		{name: "first bootstrap died before user-management migrated", partial: true, noUsersSchema: true},
+		{name: "replica join job of the event-store cluster", job: "cluster", registry: active, events: "[]"},
+		{name: "job of anything else", job: "other", registry: active, events: "[]", want: "may still write"},
+		{name: "lifted fence the journal never saw", registry: active, events: `[{"token":"site","epoch":"7","state":"lifted"}]`, want: "no deletion journal row"},
+		{name: "lifted fence with its journal row", registry: complete, events: `[{"token":"site","epoch":"7","state":"lifted"}]`},
+		{name: "lifted fence and an empty registry", registry: "[]", events: `[{"token":"site","epoch":"7","state":"lifted"}]`},
+		{name: "no declaration", noDecl: true, want: "instance declaration is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const instance = "restore-test"
 			ns := InstanceNamespace(instance)
 			decl := &unstructured.Unstructured{Object: map[string]any{"apiVersion": instanceGVR.GroupVersion().String(), "kind": "Instance",
-				"metadata": map[string]any{"name": instance}, "spec": map[string]any{"restored": !tc.fresh && !tc.shared}}}
+				"metadata": map[string]any{"name": instance}, "spec": map[string]any{"restored": !tc.fresh && !tc.shared && !tc.partial, "profile": tc.profile}}}
 			cluster := func(ns, name string) *unstructured.Unstructured {
 				spec := map[string]any{}
-				if tc.shared && name == RdbClusterName {
+				if (tc.shared || tc.partial) && name == RdbClusterName {
 					spec["plugins"] = []any{map[string]any{"name": barmanPluginName, "isWALArchiver": true,
 						"parameters": map[string]any{"serverName": "shared-restored-20261201T000000Z"}}}
 				}
 				return &unstructured.Unstructured{Object: map[string]any{"apiVersion": clusterGVR.GroupVersion().String(), "kind": "Cluster",
-					"metadata": map[string]any{"namespace": ns, "name": name}, "spec": spec}}
+					"metadata": map[string]any{"namespace": ns, "name": name, "uid": name + "-uid"}, "spec": spec}}
+			}
+			objects := []runtime.Object{decl, cluster("infra", RdbClusterName), cluster(ns, TsdbClusterName)}
+			if tc.noDecl {
+				objects = objects[1:]
 			}
 			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 				{Group: "apps", Version: "v1", Resource: "deployments"}: "DeploymentList",
 				{Group: "batch", Version: "v1", Resource: "cronjobs"}:   "CronJobList",
-			}, decl, cluster("infra", RdbClusterName), cluster(ns, TsdbClusterName))
+			}, objects...)
 			one, controller := int32(1), true
 			broker := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: natsStatefulSetName, Namespace: ns, UID: "broker"}, Spec: appsv1.StatefulSetSpec{Replicas: &one}}
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "broker-0", Namespace: ns, OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", UID: broker.UID, Controller: &controller}}}}
@@ -78,7 +94,17 @@ func TestRestoreFenceInterlock(t *testing.T) {
 				if tc.shared {
 					return dyn, kubefake.NewSimpleClientset(), nil // no broker yet
 				}
-				return dyn, kubefake.NewSimpleClientset(broker, pod), nil
+				objs := []runtime.Object{broker, pod}
+				if tc.job != "" {
+					owner := metav1.OwnerReference{Kind: "Cluster", Name: TsdbClusterName, UID: TsdbClusterName + "-uid", Controller: &controller}
+					if tc.job == "other" {
+						owner = metav1.OwnerReference{Kind: "CronJob", Name: "sweeper", UID: "sweeper-uid", Controller: &controller}
+					}
+					objs = append(objs,
+						&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "join-1", Namespace: ns, OwnerReferences: []metav1.OwnerReference{owner}}},
+						&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "join-1-abc", Namespace: ns, OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "join-1", UID: "join-1-uid", Controller: &controller}}}})
+				}
+				return dyn, kubefake.NewSimpleClientset(objs...), nil
 			}
 			readRestoreBrokerConnections = func(context.Context, kubernetes.Interface, string, string) ([]byte, error) {
 				if tc.busy == "blank" {
@@ -99,7 +125,15 @@ func TestRestoreFenceInterlock(t *testing.T) {
 				case restoreEventsSQL:
 					return tc.events, nil
 				case restoreEventSchemaSQL:
-					return "f", nil
+					if tc.noEventSchema || tc.shared {
+						return "f", nil
+					}
+					return "t", nil
+				case restoreRegistrySchemaSQL:
+					if tc.noUsersSchema {
+						return "f", nil
+					}
+					return "t", nil
 				case "SELECT NOT pg_is_in_recovery()":
 					if tc.unavailable && cl.GetName() == TsdbClusterName {
 						return "f", nil
@@ -109,10 +143,13 @@ func TestRestoreFenceInterlock(t *testing.T) {
 				if tc.busy == "active" {
 					return tc.busy, nil
 				}
+				if tc.noEventSchema && cl.GetName() == TsdbClusterName || tc.noUsersSchema && cl.GetName() == RdbClusterName {
+					return "empty", nil
+				}
 				return "ready", nil
 			}
 			st := &State{Instance: instance, Install: &InstallRecord{Phase: installPhaseInstalled, Outputs: InstallOutputs{Rdb: ClusterRdb{Namespace: "infra", ClusterName: RdbClusterName}}}}
-			if !tc.flagless && !tc.fresh && !tc.shared {
+			if !tc.flagless && !tc.fresh && !tc.shared && !tc.partial {
 				st.Restore.TsdbFrom = "archive"
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -120,8 +157,16 @@ func TestRestoreFenceInterlock(t *testing.T) {
 			starts := 0
 			p := Pipeline{Steps: []Step{{ID: installflow.StepBootstrapHelm, Run: func(context.Context, *State) error { starts++; return nil }}}}
 			err := p.Run(ctx, st)
-			if tc.want == "" && (err != nil || starts != 1) || tc.want != "" && (starts != 0 || err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "rerun dcctl bootstrap")) {
+			if tc.want == "" && (err != nil || starts != 1) || tc.want != "" && (starts != 0 || err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("Helm starts=%d, error=%v, want %q", starts, err, tc.want)
+			}
+			if tc.want != "" {
+				// Say what works (rerunning bootstrap does not), but only for a held restore.
+				held := strings.Contains(err.Error(), "restore held before Helm")
+				if held == tc.noDecl || held && !strings.Contains(err.Error(), "never restored again") ||
+					held && !strings.Contains(err.Error(), "--restore-tsdb-from") {
+					t.Fatalf("held=%v, noDecl=%v: %v", held, tc.noDecl, err)
+				}
 			}
 		})
 	}

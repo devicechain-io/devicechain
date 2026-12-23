@@ -6,13 +6,17 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -34,33 +38,50 @@ func checkRestoreFences(ctx context.Context, st *State) error {
 	ctx, cancel := context.WithTimeout(ctx, cnpgClusterReadyTimeout)
 	defer cancel()
 	if err := verifyRestoreFences(ctx, st); err != nil {
-		return fmt.Errorf("restore held before Helm: %w. Keep instance workloads, producers and consumers stopped. "+
-			"Resolve the reported problem or recover a consistent database pair that honors the tenant deletions, then rerun dcctl bootstrap", err)
+		var before *beforeRestoreTest
+		if errors.As(err, &before) {
+			return before.err // an ordinary bootstrap that failed before it knew it was a restore
+		}
+		return fmt.Errorf("restore held before Helm: %w. Keep instance workloads, producers and consumers stopped. %s", err, restoreHeldRemedy)
 	}
 	return nil
 }
 
+// restoreHeldRemedy says what works. Rerunning bootstrap does not: an existing database cluster
+// is never restored again (see the plan note in restore.go), so the held pair stays as it is.
+const restoreHeldRemedy = "Rerunning dcctl bootstrap cannot change this, because an existing database cluster is never restored again. " +
+	"Rebuild the store that is ahead from an earlier point: the event store with dcctl destroy --keep-backups, then dcctl bootstrap " +
+	"--restore-tsdb-from and --restore-tsdb-at (no --restore-root-key); the relational store with dcctl install --restore-rdb-from " +
+	"and --restore-rdb-at. Keep --recovery-hold if you used it"
+
+// beforeRestoreTest marks a failure that happened before the check knew the instance was
+// recovered, so the caller does not report a held restore for an ordinary bootstrap.
+type beforeRestoreTest struct{ err error }
+
+func (e *beforeRestoreTest) Error() string { return e.err.Error() }
+func (e *beforeRestoreTest) Unwrap() error { return e.err }
+
 func verifyRestoreFences(ctx context.Context, st *State) error {
 	dyn, typed, err := restoreFenceClients(st.KubeContext)
 	if err != nil {
-		return err
+		return &beforeRestoreTest{err}
 	}
 	instance, err := readInstanceCR(ctx, dyn, st.Instance)
 	if err != nil {
-		return err
+		return &beforeRestoreTest{err}
 	}
 	if instance == nil {
-		return fmt.Errorf("instance declaration is missing")
+		return &beforeRestoreTest{fmt.Errorf("instance declaration is missing")}
 	}
 	ns := InstanceNamespace(st.Instance)
 	installed := st.Install.lastCompleted()
 	if installed == nil {
-		return fmt.Errorf("completed cluster install record is missing")
+		return &beforeRestoreTest{fmt.Errorf("completed cluster install record is missing")}
 	}
 	rel := installed.Outputs.Rdb
 	archive, err := clusterArchivePath(ctx, dyn, rel.Namespace, rel.ClusterName)
 	if err != nil {
-		return err
+		return &beforeRestoreTest{err}
 	}
 	// The declaration and the shared store's owned archive survive without the flags.
 	restoredRegistry := st.Restore.RestoresRelationalStore() || restoredArchiveSuffix.MatchString(archive.Path)
@@ -81,15 +102,30 @@ func verifyRestoreFences(ctx context.Context, st *State) error {
 	if err != nil {
 		return fmt.Errorf("event store %s: %w", TsdbClusterName, err)
 	}
-	if !restoredEvents {
+	areas, err := functionalarea.ResolveProfileAreas(instance.Spec.Profile, instance.Spec.ExtraFunctionalAreas)
+	if err != nil {
+		return err
+	}
+	eventsEnabled := slices.Contains(areas, string(functionalarea.EventManagement))
+	eventSchema, err := readRestoreFenceSQL(db, ctx, eventPrimary, db.instance, restoreEventSchemaSQL)
+	if err != nil {
+		return fmt.Errorf("event store %s: %w", TsdbClusterName, err)
+	}
+	if eventSchema == "f" && (!restoredEvents || !eventsEnabled) {
 		// A new instance can share a registry an earlier restore left behind. Its event store has
 		// no fences until the service migrates it, and it has no broker yet, so there is nothing
-		// to compare and nothing to hold.
-		present, err := readRestoreFenceSQL(db, ctx, eventPrimary, db.instance, restoreEventSchemaSQL)
+		// to compare and nothing to hold. A profile without event-management never migrates the
+		// store, so its schema never appears and a restored one has no fences to compare either.
+		return nil
+	}
+	if !restoredEvents {
+		// A first bootstrap that died after event-management migrated but before user-management
+		// did leaves a schema here and nothing in the registry; the retry has no deletions to honor.
+		usersSchema, err := readRestoreFenceSQL(db, ctx, registryPrimary, db.instance, restoreRegistrySchemaSQL)
 		if err != nil {
-			return fmt.Errorf("event store %s: %w", TsdbClusterName, err)
+			return fmt.Errorf("relational store %s: %w", rel.ClusterName, err)
 		}
-		if present == "f" {
+		if usersSchema == "f" {
 			return nil
 		}
 	}
@@ -120,6 +156,8 @@ const restoreRegistrySQL = `SELECT coalesce(json_agg(e), '[]') FROM (
  FROM "user-management".iam_tenant_purges) e`
 
 const restoreEventSchemaSQL = `SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'event-management')`
+
+const restoreRegistrySchemaSQL = `SELECT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'user-management')`
 
 const restoreEventsSQL = `SELECT coalesce(json_agg(e), '[]') FROM (
  SELECT token, extract(epoch FROM epoch)::text AS epoch, CASE WHEN completed_at IS NULL THEN 'standing' ELSE 'lifted' END AS state
@@ -219,6 +257,8 @@ func (d checkpointDatabases) restoreWorkloadsStopped(ctx context.Context, eventS
 				return fmt.Errorf("broker %s has client connections or its connection count is unreadable", pod.Name)
 			}
 			counted++
+		case owner != nil && owner.Kind == "Job" && d.jobOwnedByCluster(ctx, ns, owner.Name, eventStore.GetUID()):
+			// A CloudNativePG replica join Job. It reads the primary, it does not write the event store.
 		default:
 			return fmt.Errorf("pod %q in %s may still write or pull messages", pod.Name, ns)
 		}
@@ -227,6 +267,17 @@ func (d checkpointDatabases) restoreWorkloadsStopped(ctx context.Context, eventS
 		return fmt.Errorf("could not verify every broker replica in %s", ns)
 	}
 	return nil
+}
+
+// jobOwnedByCluster reports whether a Job is controlled by the event-store Cluster itself. Any
+// other Job's pod may be an instance writer or consumer.
+func (d checkpointDatabases) jobOwnedByCluster(ctx context.Context, ns, name string, cluster types.UID) bool {
+	job, err := d.typed.BatchV1().Jobs(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil || cluster == "" {
+		return false
+	}
+	owner := metav1.GetControllerOf(job)
+	return owner != nil && owner.Kind == "Cluster" && owner.UID == cluster
 }
 
 func compareRestoreFences(registry, events []restoreFenceRow) error {
@@ -257,6 +308,11 @@ func compareRestoreFences(registry, events []restoreFenceRow) error {
 		}
 		fences[fence.restoreFenceKey] = true
 		if fence.State == "lifted" {
+			// A lifted fence is a finished deletion, and the journal keeps its row. A registry that
+			// has rows and not this one was restored to before the deletion.
+			if _, known := journal[fence.restoreFenceKey]; !known && len(registry) > 0 {
+				return fmt.Errorf("lifted event-store deletion fence for tenant %q at epoch %s has no deletion journal row in the tenant registry", fence.Token, fence.Epoch)
+			}
 			continue
 		}
 		token := strings.ToLower(fence.Token)
@@ -267,6 +323,8 @@ func compareRestoreFences(registry, events []restoreFenceRow) error {
 		if standing[token] || !purging && !deleted {
 			return fmt.Errorf("standing event-store deletion fence for tenant %q at epoch %s conflicts with the tenant registry", fence.Token, fence.Epoch)
 		}
+		// A completed deletion whose fence still stands is allowed: it is the ordinary state of
+		// a recovered instance until its services lift the fence, so it is not a conflict.
 		standing[token] = true
 	}
 	for key, state := range journal {
