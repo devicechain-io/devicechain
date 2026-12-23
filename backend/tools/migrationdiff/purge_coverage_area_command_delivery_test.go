@@ -1,0 +1,51 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+var purgeCoverageCommandDelivery = purgeCoverageArea{
+	seeds: []seededLocation{
+		{"command-delivery.control_activation_identities", `"command-delivery".control_activation_identities`, "tenant_id = ?", 1},
+		{"command-delivery.unit_admission_gates", `"command-delivery".unit_admission_gates`, "tenant_id = ?", 1},
+		{"command-delivery.command_dispatch_gates", `"command-delivery".command_dispatch_gates`, "tenant_id = ?", 1},
+		{"command-delivery.command_dispatch_reservations", `"command-delivery".command_dispatch_reservations`, "tenant_id = ?", 1},
+		{"command-delivery.control_handoff_receipts", `"command-delivery".control_handoff_receipts`, "tenant_id = ?", 1},
+		{"command-delivery.control_activation_undo", `"command-delivery".control_activation_undo`, "tenant_id = ?", 1},
+		{"command-delivery.control_activation_aborts", `"command-delivery".control_activation_aborts`, "tenant_id = ?", 1},
+		{"command-delivery.control_delivery_holds", `"command-delivery".control_delivery_holds`, "tenant_id = ?", 1},
+		{"command-delivery.control_external_route_history", `"command-delivery".control_external_route_history`, "tenant_id = ?", 1},
+		{"command-delivery.control_route_exclusions", `"command-delivery".control_route_exclusions`, "tenant_id = ?", 1},
+		{"command-delivery.control_activation_releases", `"command-delivery".control_activation_releases`, "tenant_id = ?", 1},
+		{"command-delivery.tenant_usage_command_stripes", `"command-delivery".tenant_usage_command_stripes`, "tenant_id = ?", 1},
+		{"command-delivery.tenant_usage_commands", `"command-delivery".tenant_usage_commands`, "tenant_id = ?", 1},
+		{"command-delivery.command_units", `"command-delivery".command_units`, "tenant_id = ?", 1},
+		{"command-delivery.control_http_pull_exclusions", `"command-delivery".control_http_pull_exclusions`, "tenant_id = ?", 1},
+	},
+	exemptions: map[string]string{
+		"command-delivery.command_shadow_boots":        "Instance-wide boot identity seeded once and checked after purge in the shared-row assertions.",
+		"command-delivery.command_shadow_publishers":   "Instance-wide publisher pins seeded and checked alongside their parent boots.",
+		"command-delivery.command_shadow_observations": "Instance-wide boot observations seeded once and checked after purge in the shared-row assertions.",
+		"command-delivery.command_shadow_brokers":      "Instance-wide generation with a checked NULL tenant marker. TestClaimsV20CDBrokerRegistrationPostgres checks survival.",
+		"command-delivery.audit_events":                sharedJournal,
+		"command-delivery.agent_actuation_fences":      representedTenantPredicate,
+		"command-delivery.agent_proposals":             representedTenantPredicate,
+		"command-delivery.campaign_cycles":             representedTenantPredicate,
+		"command-delivery.campaign_elements":           representedTenantPredicate,
+		"command-delivery.campaigns":                   representedTenantPredicate,
+		"command-delivery.command_batches":             representedTenantPredicate,
+		"command-delivery.command_delivery_migrations": migrationTable,
+		"command-delivery.commands":                    representedTenantPredicate,
+		"command-delivery.control_budget_scopes":       representedTenantPredicate,
+		"command-delivery.control_writer_admission":    "Instance floor with a checked NULL tenant marker. The purge drill verifies survival.",
+		"command-delivery.control_writer_generations":  "Instance registrations with checked NULL tenant markers. The purge drill verifies survival.",
+		"command-delivery.control_activation_stages":   representedTenantPredicate,
+		"command-delivery.control_admission_journal":   "Tenant erasure is tested with two tenants in TestControlJournalReplayAndPurgeOnPostgres.",
+		"command-delivery.control_admission_policies":  "Tenant erasure is tested with two tenants in TestControlJournalReplayAndPurgeOnPostgres.",
+		"command-delivery.command_control_floors":      "Tenant erasure is tested with two tenants in TestDispatchFloorReplayAndPurgeOnPostgres.",
+		"command-delivery.command_control_verdicts":    "Tenant erasure is tested with two tenants in TestDispatchFloorReplayAndPurgeOnPostgres.",
+		"command-delivery.device_gate_syncs":           representedTenantPredicate,
+		"command-delivery.device_gates":                representedTenantPredicate,
+		"command-delivery.purged_tenants":              purgeTombstone,
+		"command-delivery.usage_command_coverage":      indirectTable,
+	},
+}
