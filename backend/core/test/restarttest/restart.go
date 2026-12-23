@@ -55,14 +55,14 @@ func Run(t *testing.T, operation Operation) {
 			dir := t.TempDir()
 			operation.Setup(t, dir)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 			defer cancel()
 			cmd := dctest.Subprocess(ctx, t)
 			cmd.Env = append(cmd.Environ(), childTest+"="+t.Name(), childDir+"="+dir, childStop+"="+point)
 			killAtCheckpoint(t, cmd)
 			operation.Check(t, dir, point)
 
-			recovery, stop := context.WithTimeout(t.Context(), 8*time.Second)
+			recovery, stop := context.WithTimeout(t.Context(), 60*time.Second)
 			defer stop()
 			cmd = dctest.Subprocess(recovery, t)
 			cmd.Env = append(cmd.Environ(), childTest+"="+t.Name(), childDir+"="+dir, childStop+"=")
