@@ -362,6 +362,7 @@ go() {
         if [[ "$SCHEMA_FIXTURE" != guest ]]; then
           printf '%s\n' '--- PASS: TestAGuestConnectsToADatabaseItDoesNotOwn (0.01s)' \
             '--- PASS: TestARealMissingDatabaseSurvivesEveryLayerAsOne (0.01s)'
+          witness_passes guest-pg ""
         fi
         return 0 ;;
       ./rolloutfence) witness_passes rollout-fence ""; return ;;
