@@ -95,9 +95,10 @@ func TestInstanceDatabaseDestroyWaitsForASessionStillStarting(t *testing.T) {
 	go func() {
 		c, err := pgx.ConnectConfig(ctx, cfg)
 		if err == nil {
-			defer c.Close(context.Background())
+			c.Close(context.Background())
 		}
-		up <- err == nil && c.Ping(ctx) == nil
+		// The waiting drop may end the session the moment it is listed (57P01): that is still a login that came up.
+		up <- err == nil || pgErrorCode(err) == "57P01"
 	}()
 	require.Eventually(t, func() bool {
 		var waiting bool
