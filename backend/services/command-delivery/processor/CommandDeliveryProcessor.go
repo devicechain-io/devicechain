@@ -1282,18 +1282,26 @@ func (cproc *CommandDeliveryProcessor) handleResponse(ctx context.Context, msg m
 			// A lookup can exhaust before MarkResponse checks the nonce. Even
 			// v1.18 consumers skip unprocessable letters. Never copy unbounded
 			// device input into the envelope (dispatch nonces are UUIDs).
-			nonce := response.DispatchNonce
-			if nonce == "" || len(nonce) > payloadredact.DiagnosticMaxBytes {
-				cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, "", err,
-					deadletter.ReasonUnprocessable, "the response could not be recorded and has no usable dispatch nonce")
-			} else {
-				cproc.deadLetterResponse(tenantCtx, msg, response.CommandToken, nonce, err,
-					deadletter.ReasonExhausted,
-					"a device answered a command and the answer could not be recorded against "+
-						"it after every attempt, so the command still looks unanswered")
+			x := deadletter.Exhausted{
+				Reference:     response.CommandToken,
+				DispatchNonce: response.DispatchNonce,
+				Summary: "a device answered a command and the answer could not be recorded against " +
+					"it after every attempt, so the command still looks unanswered",
 			}
-			_ = msg.Ack()
-			done(core.ResultFailed)
+			if x.DispatchNonce == "" || len(x.DispatchNonce) > payloadredact.DiagnosticMaxBytes {
+				x.DispatchNonce, x.Reason = "", deadletter.ReasonUnprocessable
+				x.Summary = "the response could not be recorded and has no usable dispatch nonce"
+			}
+			// A failed letter write leaves the answer unacked for the max-delivery recorder.
+			d, lettered := cproc.dead.Settle(tenantCtx, msg, err, x)
+			if lettered {
+				incr(cproc.ResponsesDeadLettered, 1)
+			}
+			if lettered || (cproc.dead == nil && d == messaging.Exhausted) {
+				done(core.ResultFailed)
+			} else {
+				done(core.ResultRetry)
+			}
 		} else {
 			// Leave it UNACKED (do not nak) so AckWait paces redelivery — an
 			// immediate nak would burn MaxDeliver in ~1.4ms inside an outage.
@@ -1606,8 +1614,8 @@ func (cproc *CommandDeliveryProcessor) ExecuteTerminate(context.Context) error {
 // command.
 //
 // 🔴 NEITHER CALLER IS FOLLOWED BY A REDELIVERY, so leaving the message unacked would
-// strand it rather than buy another attempt — both ack. One runs at the redelivery cap;
-// the other on an outcome that will not change if it is tried again. The write gets
+// strand it rather than buy another attempt — both ack. Both run on an outcome that will not
+// change if it is tried again; the redelivery cap goes through deadletter.Sink.Settle. The write gets
 // bounded in-process retries (core/deadletter), and one that still fails is counted as a
 // LOSS.
 //

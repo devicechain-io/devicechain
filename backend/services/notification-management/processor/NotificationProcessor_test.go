@@ -285,7 +285,7 @@ func TestANotificationThatCannotBeDeadLetteredCountsAsLost(t *testing.T) {
 
 	assert.Equal(t, float64(1), gatheredCounter(t, reg, notificationLost))
 	assert.Equal(t, float64(0), counterOf(t, np.deadLettered))
-	assert.Equal(t, 1, ack.acked, "a lost letter must still ack its source; no redelivery follows")
+	assert.Equal(t, 0, ack.acked, "a letter that was not written keeps its source for the max-delivery recorder")
 }
 
 // 🔴 AND NOT BELOW THE CAP — an alarm still being retried has not been given up on.

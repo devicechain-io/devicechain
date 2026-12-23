@@ -20,6 +20,12 @@ type Exhausted struct {
 	MaxPayload int // 0 = whole payload; positive values keep the first N bytes.
 	// LeaveUnacked lets the broker recorder recover work even after an immediate letter.
 	LeaveUnacked bool
+	// Reason is the letter's reason; empty means ReasonExhausted.
+	Reason Reason
+	// Detail is the letter's detail; empty means the error's text.
+	Detail string
+	// DispatchNonce is recorded on the letter when the reader's settlement needs it.
+	DispatchNonce string
 }
 
 // Settle leaves Retry untouched (never nak), acks TenantErased without a letter,
@@ -47,9 +53,16 @@ func (s *Sink) Settle(ctx context.Context, msg messaging.Message, err error, x E
 		if x.MaxPayload > 0 && len(payload) > x.MaxPayload {
 			payload = payload[:x.MaxPayload]
 		}
+		reason, detail := x.Reason, x.Detail
+		if reason == "" {
+			reason = ReasonExhausted
+		}
+		if detail == "" {
+			detail = err.Error()
+		}
 		if werr := s.WriteFor(ctx, msg, Envelope{
-			Reason: ReasonExhausted, Summary: x.Summary, Reference: x.Reference,
-			Detail: err.Error(), OccurredAt: time.Now().UTC(), Payload: payload,
+			Reason: reason, Summary: x.Summary, Reference: x.Reference, DispatchNonce: x.DispatchNonce,
+			Detail: detail, OccurredAt: time.Now().UTC(), Payload: payload,
 		}); werr != nil {
 			logger := log.Ctx(ctx)
 			if logger.GetLevel() == zerolog.Disabled {
