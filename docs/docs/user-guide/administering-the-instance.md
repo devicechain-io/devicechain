@@ -107,9 +107,7 @@ limits and entitlement work, see [Tenant tiers](/concepts/tenant-tiers) and
 
 **Delete** opens a confirmation. Read it: deletion cannot be undone. Sign-in to the tenant is revoked
 at once, and its devices, dashboards and history are erased in the background afterwards, which
-takes at least 12 hours. The tenant's token stays reserved until that finishes.
-
-<GuideShot id="admin-tenant-delete-confirm" alt="The Delete tenant confirmation over the acme (sim) page. It reads: Delete sim-acme? Sign-in is revoked immediately and this cannot be undone. The tenant's devices, dashboards and history are erased in the background afterwards, which takes at least 12 hours. The token sim-acme stays reserved until that finishes, and becomes available again once it does. Cancel and Delete buttons." />
+takes at least 12 hours. The tenant's token is permanently retired.
 
 While a deletion runs, the tenant's page loses its **Disable** and **Delete** buttons and the
 single sign-on panel, and gains a **Deletion** tab. The tab starts with a one-line status that says
@@ -118,8 +116,7 @@ what the deletion is waiting for. In order:
 1. **Waiting on** one or more storage systems that still hold the tenant's data.
 2. All storage systems report clean, and the deletion waits a short while longer to confirm nothing
    further arrives.
-3. Data reclamation is complete, and the token is held before it becomes available again: about 12
-   hours by default.
+3. Data reclamation is complete. The deletion waits out the quarantine period, about 12 hours by default.
 4. All checks have passed, and the deletion completes on the next sweep.
 
 Below the status, a table has one row per storage system the tenant had data in, with its state:
@@ -135,16 +132,12 @@ system deliberately leaves alone, such as short-lived sign-in records; a note on
 footnote, not a problem to act on. The tab refreshes itself while the deletion is in progress, and
 if it is empty just after you delete, the first check has not run yet; it starts within a minute.
 
-<GuideShot id="admin-tenant-deletion" alt="The page of Harbor View pilot, token harbor-view-pilot, with pilot, Disabled and Deleting since 10/14/2026 badges and no action buttons. The Deletion tab is open. Its status line reads: Data reclamation is complete. The token harbor-view-pilot becomes available again in about 12 hours. A table lists the storage systems, starting with blob, broker, detect and kv, each Clean with 0 erased and a last-checked time. The kv row carries a long technical note in its Detail column." />
-
 ### The deletions list
 
 **Tenants → Deletions** lists every tenant deletion on the instance, newest first. Use the **All**,
 **In progress** and **Completed** buttons to filter it. Each row shows the token, when the deletion
 was requested, its status with the same one-line summary as the tenant's Deletion tab, the number of
 records erased, and how many storage systems are clean or still holding data.
-
-<GuideShot id="admin-deletions" alt="The Tenant deletions page with All, In progress and Completed filter buttons. One row: harbor-view-pilot, requested 10/14/2026 4:19:03 PM, status In progress with the note that data reclamation is complete and the token becomes available again in about 12 hours, 0 erased, and 6 systems, all clean." />
 
 This list is the lasting record. When a deletion completes, the tenant's row and page disappear, so
 a finished deletion appears only here. Open it when someone asks you to show that a customer's data

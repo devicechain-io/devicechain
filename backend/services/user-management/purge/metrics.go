@@ -116,14 +116,14 @@ func newMetrics(ms *core.Microservice, tokenHold time.Duration) *metrics {
 		eraseSeconds: ms.NewHistogramVec("tenant_purge_store_erase_duration_seconds",
 			"How long one store's erase call took, by store", []string{"store"}, eraseBuckets),
 		completed: ms.NewCounter("tenant_purge_completed_total",
-			"Tenant deletions completed: every store clean, settled and held, fences lifted, token released"),
+			"Tenant deletions completed: every store clean, settled and held, fences lifted, token retired"),
 		erased: ms.NewCounter("tenant_purge_erased_total",
 			"Tenant erasure claims established: every storage system clean and settled, before the token hold elapses. A claim withdrawn because a store reported data again and later re-established counts again"),
 		failures: ms.NewCounter("tenant_purge_failures_total",
 			"Times the coordinator could not carry one tenant's deletion through a pass (a ledger read or write, an unlifted fence, a refused interlock); "+
 				"the deletion is retried on the next pass, so this counts attempts, not abandoned deletions"),
 		duration: ms.NewHistogramVec("tenant_purge_duration_seconds",
-			"Seconds from a tenant's deletion to its token being released, observed once per completed deletion. Includes the token hold.",
+			"Seconds from a tenant's deletion to its completion, observed once per completed deletion. Includes the token hold.",
 			nil, purgeBucketsFor(tokenHold)),
 	}
 	m.clean = ms.NewHistogramVec("tenant_purge_clean_duration_seconds",

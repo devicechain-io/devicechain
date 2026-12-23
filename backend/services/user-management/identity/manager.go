@@ -1099,8 +1099,8 @@ func (m *Manager) refuseRefresh(jti string, rev uint64, cause error) error {
 
 // admitRefreshTenant refuses a refresh token issued before the tenant it names was created.
 //
-// A tenant token is released when a deletion completes, and a new tenant may then be
-// created with it. A refresh token names its tenant by token alone and lives for days, so
+// Before deleted tokens were retired for good, a new tenant could be created with one, and
+// such tenants remain. A refresh token names its tenant by token alone and lives for days, so
 // without this a token issued to the earlier tenant would be redeemed against the later one
 // for anyone who is a member of both, or a superuser. The tenant row's creation time is
 // what tells the two apart: every token issued for the later tenant was issued after its

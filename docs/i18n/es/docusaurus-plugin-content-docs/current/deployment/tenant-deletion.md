@@ -7,8 +7,9 @@ title: Eliminación de inquilinos
 
 Eliminar un inquilino es un ciclo de vida, no una única acción. La eliminación deshabilita de
 inmediato el inquilino y lo marca como en eliminación, impidiendo que los usuarios normales
-obtengan nuevos tokens de acceso al inquilino. Los datos del inquilino se recuperan después, en segundo plano, y su identificador no
-vuelve a estar disponible hasta que eso termina.
+obtengan nuevos tokens de acceso al inquilino. Los datos se borran en segundo plano.
+**La eliminación retira el identificador de forma permanente.** El reemplazo necesita otro
+identificador, aunque solo cambien las mayúsculas. Puede conservar el nombre visible.
 
 Quitar las membresías requeridas bloquea el inicio de sesión en el inquilino y los intercambios de
 tokens de actualización de esos usuarios; no termina sus sesiones de inicio de sesión de toda la
@@ -33,7 +34,7 @@ Antes de eliminar un tenant, exporta el historial de facturación que necesites 
 | **De inmediato** | El inquilino queda deshabilitado y marcado como en eliminación, y se registra el momento de la eliminación. Se bloquean el inicio de sesión en el inquilino y los intercambios de tokens de actualización para usuarios normales; los JWT de personas ya emitidos pueden seguir siendo válidos hasta que caduquen (15 minutos desde su emisión por defecto). Se publica un evento de cancelación para las acciones automatizadas. Las nuevas conexiones de dispositivos, la nueva ingesta y el nuevo envío de comandos se rechazan en aproximadamente un minuto. |
 | **En uno o dos minutos** | Un coordinador en segundo plano empieza a recuperar los datos del inquilino de todos los sistemas de almacenamiento que los contienen, y continúa hasta que cada uno informa de que no conserva nada. |
 | **Cuando todos los sistemas de almacenamiento llevan limpios toda la ventana de asentamiento** (cinco minutos por defecto) | La eliminación se registra como [borrada](#erased-signal): la plataforma respalda la afirmación de que los datos del inquilino ya no existen. El identificador sigue retenido. |
-| **Tras al menos 12 horas** | Se elimina el registro del inquilino y su identificador vuelve a estar disponible. |
+| **Tras al menos 12 horas** | Se elimina la fila del inquilino. El registro de eliminación mantiene reservado el identificador. |
 
 La eliminación en sí es idempotente. Eliminar un inquilino que no existe, o uno que ya se está
 eliminando, tiene éxito y no cambia nada, así que puedes volver a ejecutar un script de desmontaje
@@ -45,11 +46,9 @@ elimina el inquilino. Quitar una membresía bloquea nuevos inicios de sesión en
 actualización de tokens para ese miembro, pero no invalida un token de acceso ya emitido.
 :::
 
-## Por qué el identificador se retiene 12 horas {#token-hold}
+## Por qué la eliminación tarda al menos 12 horas por defecto {#token-hold}
 
-Los datos del inquilino normalmente desaparecen en el primer minuto o dos. Lo que permanece
-reservado es el **identificador**, y deben transcurrir dos esperas distintas antes de que la
-plataforma dé la eliminación por terminada.
+El coordinador sigue borrando datos durante dos periodos de espera antes de dar la eliminación por terminada.
 
 **Todos los sistemas de almacenamiento deben informar de que están limpios, y seguir haciéndolo.**
 Una única respuesta limpia no basta: un barrido puede terminar justo cuando aterriza detrás de él
@@ -60,14 +59,8 @@ encuentra algo que borrar.
 **Ninguna conexión anterior a la eliminación debe poder seguir escribiendo.** Un dispositivo que ya
 estaba conectado conserva su credencial del bróker hasta que esta caduca, hasta 12 horas. Sus
 credenciales se han borrado, así que no puede volver a conectarse, pero la conexión existente
-sobrevive. Liberar el identificador antes de ese momento permitiría que las escrituras de un
-rezagado aterrizasen bajo un nombre con el que después podría crearse un inquilino *nuevo*, que las
-heredaría. Evitar eso es el objetivo de todo el proceso, así que la espera coincide con la vida útil
-de la credencial y se mide desde que el último sistema de almacenamiento terminó de borrar los datos
-del inquilino, a partir de lo cual ya no puede emitirse ninguna credencial nueva para él.
-
-Hasta que ambas esperas hayan pasado, el identificador sigue ocupado. Intentar crear un inquilino
-con él devuelve un error que lo indica.
+sobrevive. El plazo permite borrar escrituras tardías y se mide desde que el último sistema
+terminó de borrar los datos del inquilino. El identificador sigue reservado al terminar la espera.
 
 ## Qué se borra {#erased}
 
@@ -96,8 +89,7 @@ los datos del inquilino, así que una eliminación no los toca.
 inquilino y a un identificador externo en la configuración de lwm2m-ingest. Después de eliminar un
 inquilino, retira sus identidades de esa configuración: en una instancia instalada con `dcctl`,
 quítalas del archivo indicado en `--lwm2m-identities` y ejecuta `dcctl upgrade --lwm2m-identities` con él (o `--withdraw-lwm2m-identities` si no queda ninguna).
-De lo contrario, los vínculos se mantienen y se aplican a cualquier inquilino que se cree más
-adelante con el mismo identificador.
+De lo contrario, los vínculos obsoletos siguen configurados.
 
 ## Qué se conserva deliberadamente {#retained}
 
@@ -125,6 +117,9 @@ instantáneas en tu proveedor de nube se podan a la misma ventana mientras el cl
 marcha; si el clúster se borra antes de haberlas borrado, se quedan en el proveedor, con esos
 datos, hasta que las borres allí.
 
+**Tras una restauración**, pueden faltar identificadores usados después del punto de recuperación.
+Mantén suspendida la creación hasta conciliar el registro, las reservas y el historial de eliminaciones.
+
 ### El diario de auditoría {#audit}
 
 Cada cambio en una entidad queda registrado en un diario de auditoría: cuándo ocurrió, qué tabla,
@@ -147,8 +142,7 @@ Tras una eliminación, una entrada del diario de ese inquilino sigue mostrando l
 pasó («tres dispositivos eliminados a las 14:02») sin nombrar a nadie. Eso es la conservación
 funcionando, no datos que faltan.
 
-Las entradas conservadas se archivan bajo la eliminación y no bajo el token del inquilino, así que un
-inquilino nuevo creado más tarde con el mismo token empieza con un diario vacío. El campo
+Las entradas conservadas se archivan bajo su eliminación. El campo
 `retainedAuditTenant` del registro de eliminación es el valor bajo el que se archivan: pásalo como
 filtro `tenant` de la consulta `auditEvents` de la API de administración para leer las entradas de
 esa eliminación en el diario administrativo.
@@ -157,10 +151,8 @@ En la consola, abre **Administración → Auditoría** y usa el filtro de inquil
 completada como `<token> (eliminado el <fecha>)`, y al elegir una se ven las entradas conservadas de esa
 eliminación.
 
-Un inquilino creado con el token de uno eliminado tampoco hereda las sesiones de ese inquilino. Un token
-de actualización (refresh token) emitido en un segundo anterior a la creación del inquilino nuevo se rechaza, para
-cualquier llamante, así que quien tenía la sesión iniciada en el inquilino anterior debe volver a iniciar
-sesión.
+Si un identificador se reutilizó antes de la actualización, se rechazan los tokens de
+actualización emitidos en un segundo anterior a la creación del inquilino actual.
 
 :::warning Los registros de inicio de sesión no pertenecen a ningún inquilino, y no se alcanzan
 El historial de inicios de sesión de un antiguo miembro sobrevive a la eliminación de un inquilino.
@@ -177,8 +169,7 @@ miembro hizo *dentro* del inquilino.
 Dos límites menores, para que consten:
 
 - Un antiguo miembro que intente iniciar sesión en el inquilino *después* de que su eliminación se
-  complete crea un registro nuevo que lo nombra, bajo un identificador que para entonces puede
-  pertenecer a otra persona.
+  complete crea un registro nuevo que lo nombra bajo el identificador retirado.
 - Una entrada del diario sobre el propio perfil de una persona sigue registrando qué cuenta se
   modificó. Las cuentas no pertenecen a un inquilino y no se eliminan con él, así que un operador
   con acceso a ambos todavía puede relacionarlos. Lo que se destruye es el nombre en el diario, no
@@ -194,9 +185,8 @@ registro de la eliminación.
   asentamiento. Es la afirmación de la plataforma de que los datos del inquilino ya no existen, y
   `lastVerifiedAt` es la última pasada que la confirmó. Es el momento que debes citar cuando alguien
   pregunte cuándo se cumplió una solicitud de borrado, con la salvedad indicada abajo.
-- **Completada** (`completedAt`): además, el identificador ha estado retenido durante toda la
-  retención y se ha liberado. Ocurre aproximadamente una retención después de `erasedAt`, 12 horas por
-  defecto. **Solo `completedAt` es definitiva.**
+- **Completada** (`completedAt`) indica que han transcurrido ambas esperas y se ha eliminado la
+  fila del inquilino. La retención predeterminada es de 12 horas. **Solo `completedAt` es definitiva.**
 
 `erasedAt` es una afirmación vigente, no una entrada de registro, y solo se hace cuando todo
 coincide. Si un solo sistema de almacenamiento aún conserva datos, no es accesible o ha borrado algo
@@ -228,9 +218,9 @@ dcctl tenant-deletion status acme --email ops@example.com --password "$PASSWORD"
 ```
 
 `--wait` consulta hasta que la afirmación esté vigente y falla si antes pasa `--timeout`.
-`--until complete` espera en cambio a la liberación del identificador. Un identificador sin registro
-de eliminación es un error, nunca un éxito. Como un identificador puede reutilizarse, el comando nunca
-informa de "el registro más reciente del identificador": un inquilino que se está eliminando queda
+`--until complete` espera a que termine la eliminación. Un identificador sin registro de eliminación
+es un error. Las versiones anteriores permitían reutilizar identificadores, por lo que el comando
+consulta primero el registro de inquilinos. Un inquilino que se está eliminando queda
 ligado a su propia eliminación (su época actual, que existe desde el momento de la eliminación), un
 inquilino que no se está eliminando es un error, y cuando el inquilino ya no existe se informa de la
 última eliminación completada, con su época. `--epoch` liga a una eliminación concreta. La salida
@@ -308,7 +298,7 @@ sobreviviría al borrado que describe:
 - `devicechain_usermanagement_tenant_purge_completed_total`, `tenant_purge_failures_total`,
   `tenant_purge_duration_seconds` y `tenant_purge_clean_duration_seconds`: eliminaciones completadas;
   veces que el coordinador no pudo llevar una eliminación a término en una pasada (reintenta en la
-  siguiente); el tiempo desde la eliminación hasta la liberación del identificador; y el tiempo hasta
+  siguiente), el tiempo hasta que termina la eliminación y el tiempo hasta
   que el último almacén informó de que estaba limpio. La última excluye las esperas de asentamiento y
   de retención del identificador, así que mide el borrado en sí.
 
@@ -362,7 +352,7 @@ son el tiempo dentro de los almacenes. Excluyen tres cosas:
 - **Las esperas.** Los datos se establecen como [borrados](#erased-signal) cuando todos los sistemas
   llevan limpios la ventana de asentamiento, así que con los valores por defecto el tiempo desde la
   eliminación hasta `erasedAt` es la primera pasada del coordinador (se ejecuta cada minuto) más los
-  16 segundos más cinco minutos. El identificador se libera 12 horas después de que el último sistema
+  16 segundos más cinco minutos. La eliminación termina 12 horas después de que el último sistema
   quedara limpio. Ambas esperas son configuración, no trabajo.
 - **Un clúster real.** Fue un servidor de cada tipo sin replicación. Los flujos replicados, el
   almacenamiento remoto y el tráfico de otros inquilinos costarán más. Las cifras del broker y del
@@ -381,19 +371,16 @@ Estos ajustes residen bajo `tenantPurge` en el servicio user-management. En los 
 |---|---|---|
 | `intervalSeconds` | `60` | Cada cuánto se ejecuta el coordinador. Un **valor negativo lo deshabilita** por completo. |
 | `settleSeconds` | `300` | Cuánto tiempo debe cada sistema de almacenamiento seguir informando de que está limpio. Debe ser mayor que 140. |
-| `tokenHoldSeconds` | `43200` | Cuánto tiempo permanece reservado un identificador eliminado, medido desde que el último sistema de almacenamiento terminó de borrar los datos del inquilino. |
+| `tokenHoldSeconds` | `43200` | Espera mínima antes de completar la eliminación, desde que el último sistema terminó de borrar los datos. |
 
 Deshabilitar el coordinador es una palanca operativa admitida, por ejemplo durante una ventana de
 mantenimiento en la que nada debería estar borrando filas. Es seguro: las eliminaciones pendientes
-siguen pendientes en lugar de perderse, y no se libera ningún identificador mientras está
-desactivado.
+siguen pendientes.
 
 **Las dos esperas no se pueden deshabilitar.** Un valor negativo para cualquiera de ellas se rechaza
 al cargar la configuración, en lugar de aplicarse. Desactivar el periodo de calma significaría
-declarar unos datos borrados sin haber comprobado nunca que ya no están. Desactivar la retención del
-identificador liberaría un nombre mientras una sesión preexistente todavía podría escribir bajo él.
-Bajar `tokenHoldSeconds` es una decisión real, ya que el nombre de un inquilino eliminado no está
-disponible durante ese tiempo, pero es una decisión sobre corrección, no sobre pulcritud.
+declarar unos datos borrados sin haber comprobado nunca que ya no están. Acortar
+`tokenHoldSeconds` puede dejar sin borrar escrituras de sesiones existentes.
 
 ## Durante una eliminación {#during}
 
@@ -424,9 +411,8 @@ rechaza.
 Esto es lo que convierte la garantía en un borrado y no en una limpieza: las filas recuperadas no
 pueden volver para quedarse, aunque haya fallado todo lo que debía detener el tráfico antes. Una
 escritura tardía se barre de nuevo, y la eliminación no se completa hasta que las escrituras han
-cesado. El rechazo se levanta únicamente cuando la eliminación se completa, que es también cuando se
-libera el identificador, de modo que un inquilino nuevo creado con ese identificador escribe con
-normalidad desde su primera petición.
+cesado. El rechazo se levanta únicamente cuando la eliminación se completa. Después, ningún inquilino
+nuevo puede usar el identificador retirado.
 
 Una escritura rechazada no se reintenta. Un servicio que se encuentra con el rechazo al tratar un
 mensaje de un flujo reconoce el mensaje en la misma entrega en que llegó y no registra nada sobre

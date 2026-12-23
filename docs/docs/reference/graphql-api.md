@@ -742,8 +742,8 @@ Some refusals look similar and do not carry `CONFLICT`:
 
 - A save refused because the record changed since you read it ("modified by another writer; reload
   and try again") is a stale write, not a duplicate.
-- A deleted tenant's token is reserved until the deletion finishes. Creating a tenant at it is
-  refused without `CONFLICT`, because the token is not held by a tenant you could use.
+- A deleted tenant's token is permanently retired. The current service refuses a create at that
+  token with `TENANT_DELETED`. An exact duplicate of a live tenant still returns `CONFLICT`.
 - Creating a command with a token already in use is not refused at all: you get the original
   command back. See [Issue a command](../guides/sending-commands.md#issue-it).
 - Deleting a record that other records still refer to carries `REFERENCE_VIOLATION`. See

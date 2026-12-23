@@ -573,7 +573,7 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 			Where("token = ?", t.Token).First(&tenant).Error; err != nil {
 			return err
 		}
-		// A completed purge releases the token; it may now name a different tenant.
+		// Before tokens were retired for good, a completed purge released the token to another tenant.
 		if tenant.ID != t.ID {
 			return ErrTenantPurging
 		}

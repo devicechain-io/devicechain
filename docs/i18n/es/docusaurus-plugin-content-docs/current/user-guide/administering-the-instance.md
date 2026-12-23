@@ -115,9 +115,7 @@ desplegada. Para saber cómo funcionan los límites y los derechos de uso, consu
 
 **Eliminar** abre una confirmación. Léela: la eliminación no se puede deshacer. El acceso al
 inquilino se revoca al instante, y sus dispositivos, paneles e historial se borran después en segundo
-plano, lo que lleva al menos 12 horas. El token del inquilino queda reservado hasta que termina.
-
-<GuideShot id="admin-tenant-delete-confirm" alt="La confirmación Eliminar inquilino sobre la página de acme (sim). Explica que el acceso se revoca de inmediato y que no se puede deshacer, que los dispositivos, paneles e historial del inquilino se borran después en segundo plano en al menos 12 horas, y que el token sim-acme queda reservado hasta entonces. Botones Cancelar y Eliminar." />
+plano, lo que lleva al menos 12 horas. El token del inquilino queda retirado de forma permanente.
 
 Mientras dura una eliminación, la página del inquilino pierde los botones **Deshabilitar** y
 **Eliminar** y el panel de inicio de sesión único, y gana una pestaña **Eliminación**. La pestaña
@@ -126,8 +124,7 @@ empieza con una línea de estado que indica qué espera la eliminación. Por ord
 1. **Esperando a** uno o varios sistemas de almacenamiento que aún guardan datos del inquilino.
 2. Todos los sistemas de almacenamiento informan que están limpios, y la eliminación espera un poco
    más para confirmar que no llega nada más.
-3. La recuperación de datos ha terminado, y el token queda retenido antes de volver a estar
-   disponible: unas 12 horas de forma predeterminada.
+3. El borrado de datos ha terminado. La eliminación espera a que acabe la cuarentena, unas 12 horas por defecto.
 4. Todas las comprobaciones han pasado, y la eliminación se completa en la próxima pasada.
 
 Debajo del estado, una tabla tiene una fila por cada sistema de almacenamiento
@@ -145,11 +142,6 @@ de sesión de vida corta; una nota en una fila **Limpio** es una aclaración, no
 resolver. La pestaña se actualiza sola mientras la eliminación está en curso, y si aparece vacía justo
 después de eliminar, es que la primera comprobación aún no se ha hecho; empieza en menos de un minuto.
 
-En la versión en español de la consola, la línea de estado muestra la unidad de tiempo en inglés
-(«unas 12 hours»).
-
-<GuideShot id="admin-tenant-deletion" alt="La página de Harbor View pilot, con token harbor-view-pilot, insignias pilot, Deshabilitado y de eliminación en curso, y sin botones de acción. La pestaña Eliminación está abierta. Su línea de estado dice que la recuperación de datos ha terminado y que el token volverá a estar disponible en unas «12 hours», con la unidad en inglés. Una tabla lista los sistemas de almacenamiento, empezando por blob, broker, detect y kv, todos en estado Limpio, con 0 borrados y la hora de la última comprobación. La fila kv lleva una nota técnica larga en la columna Detalle." />
-
 ### La lista de eliminaciones
 
 **Inquilinos → Eliminaciones** lista todas las eliminaciones de inquilinos de la instancia, de la más
@@ -157,8 +149,6 @@ reciente a la más antigua. Usa los botones **Todas**, **En curso** y **Completa
 Cada fila muestra el token, cuándo se solicitó la eliminación, su estado con el mismo resumen de una
 línea que la pestaña Eliminación del inquilino, el número de registros borrados y cuántos sistemas de
 almacenamiento están limpios o aún retienen datos.
-
-<GuideShot id="admin-deletions" alt="La página Eliminaciones de inquilinos con los botones de filtro Todas, En curso y Completadas. Una fila: harbor-view-pilot, solicitada el 14/10/2026, en curso, con la nota de que la recuperación de datos ha terminado y el token volverá a estar disponible en unas 12 horas, 0 borrados y 6 sistemas, todos limpios." />
 
 Esta lista es el registro permanente. Cuando una eliminación termina, la fila y la página del
 inquilino desaparecen, así que una eliminación terminada solo aparece aquí. Ábrela cuando alguien te
