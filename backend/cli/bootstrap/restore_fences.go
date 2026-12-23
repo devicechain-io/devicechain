@@ -14,6 +14,8 @@ import (
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -42,6 +44,11 @@ func checkRestoreFences(ctx context.Context, st *State) error {
 		if errors.As(err, &before) {
 			return before.err // an ordinary bootstrap that failed before it knew it was a restore
 		}
+		var running *stopWorkloadsError
+		if errors.As(err, &running) {
+			// Rebuilding a store is the wrong advice for a writer that is still running.
+			return fmt.Errorf("restore held before Helm: %w. Stop it (scale the workload to zero, or end the client), then rerun dcctl bootstrap", err)
+		}
 		return fmt.Errorf("restore held before Helm: %w. Keep instance workloads, producers and consumers stopped. %s", err, restoreHeldRemedy)
 	}
 	return nil
@@ -53,6 +60,33 @@ const restoreHeldRemedy = "Rerunning dcctl bootstrap cannot change this, because
 	"Rebuild the store that is ahead from an earlier point: the event store with dcctl destroy --keep-backups, then dcctl bootstrap " +
 	"--restore-tsdb-from and --restore-tsdb-at (no --restore-root-key); the relational store with dcctl install --restore-rdb-from " +
 	"and --restore-rdb-at. Keep --recovery-hold if you used it"
+
+// stopWorkloadsError marks a writer or consumer that is still running. The remedy is to stop it
+// and rerun bootstrap, not to rebuild a store.
+type stopWorkloadsError struct{ err error }
+
+func (e *stopWorkloadsError) Error() string { return e.err.Error() }
+func (e *stopWorkloadsError) Unwrap() error { return e.err }
+
+// restoreReleasePresent reports whether this instance's Helm release exists, in any status.
+// Helm starts only after this check has passed, and dcctl destroy removes the release before it
+// touches a store, so a release means an earlier run of this check already passed: a retry after
+// a failed or timed-out Helm step must not be stopped by its own running services.
+var restoreReleasePresent = func(st *State) (bool, error) {
+	cfg, err := helmActionConfigFor(st.KubeContext)
+	if err != nil {
+		return false, fmt.Errorf("reading the instance's Helm release: %w", err)
+	}
+	history := action.NewHistory(cfg)
+	history.Max = 1
+	if _, err := history.Run(helmReleaseNameFor(st.Instance)); err != nil {
+		if errors.Is(err, driver.ErrReleaseNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading the instance's Helm release %q: %w", helmReleaseNameFor(st.Instance), err)
+	}
+	return true, nil
+}
 
 // beforeRestoreTest marks a failure that happened before the check knew the instance was
 // recovered, so the caller does not report a held restore for an ordinary bootstrap.
@@ -88,6 +122,11 @@ func verifyRestoreFences(ctx context.Context, st *State) error {
 	restoredEvents := st.Restore.RestoresEventStore() || instance.Spec.Restored ||
 		restoredArchiveSuffix.MatchString(st.Values["backupServerNameTsdb"])
 	if !restoredRegistry && !restoredEvents {
+		return nil
+	}
+	if present, err := restoreReleasePresent(st); err != nil {
+		return &beforeRestoreTest{err} // unreadable: stop, never pass
+	} else if present {
 		return nil
 	}
 	if err := stillHoldsTheCluster(ctx, st, "checking the recovered tenant deletion fences"); err != nil {
@@ -203,6 +242,9 @@ func (d checkpointDatabases) restoreFenceRows(ctx context.Context, cluster *unst
 	if state == "empty" && !recovered {
 		return nil, nil // the other store can be initialized empty in a one-store restore
 	}
+	if state == "active" {
+		return nil, &stopWorkloadsError{fmt.Errorf("cannot verify deletion evidence with primary state %q", state)}
+	}
 	if state != "ready" {
 		return nil, fmt.Errorf("cannot verify deletion evidence with primary state %q", state)
 	}
@@ -226,7 +268,7 @@ func (d checkpointDatabases) restoreWorkloadsStopped(ctx context.Context, eventS
 	const toolDeployment = natsStatefulSetName + "-box"
 	for _, w := range workloads {
 		if w.value != w.stop && (w.field != "replicas" || w.obj.GetName() != toolDeployment) {
-			return fmt.Errorf("workload %q is still enabled in %s", w.obj.GetName(), ns)
+			return &stopWorkloadsError{fmt.Errorf("workload %q is still enabled in %s", w.obj.GetName(), ns)}
 		}
 	}
 	broker, err := d.typed.AppsV1().StatefulSets(ns).Get(ctx, natsStatefulSetName, metav1.GetOptions{})
@@ -254,17 +296,17 @@ func (d checkpointDatabases) restoreWorkloadsStopped(ctx context.Context, eventS
 			}
 			var census struct{ Total *int }
 			if err := json.Unmarshal(raw, &census); err != nil || census.Total == nil || *census.Total != 0 {
-				return fmt.Errorf("broker %s has client connections or its connection count is unreadable", pod.Name)
+				return &stopWorkloadsError{fmt.Errorf("broker %s has client connections or its connection count is unreadable", pod.Name)}
 			}
 			counted++
 		case owner != nil && owner.Kind == "Job" && d.jobOwnedByCluster(ctx, ns, owner.Name, eventStore.GetUID()):
 			// A CloudNativePG replica join Job. It reads the primary, it does not write the event store.
 		default:
-			return fmt.Errorf("pod %q in %s may still write or pull messages", pod.Name, ns)
+			return &stopWorkloadsError{fmt.Errorf("pod %q in %s may still write or pull messages", pod.Name, ns)}
 		}
 	}
 	if broker.Spec.Replicas == nil || counted == 0 || counted != *broker.Spec.Replicas {
-		return fmt.Errorf("could not verify every broker replica in %s", ns)
+		return &stopWorkloadsError{fmt.Errorf("could not verify every broker replica in %s", ns)}
 	}
 	return nil
 }

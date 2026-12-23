@@ -5,11 +5,15 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
+	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/release"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -28,16 +32,17 @@ func TestRestoreFenceInterlock(t *testing.T) {
 	const complete = `[{"token":"site","epoch":"7","state":"complete"}]`
 	const standing = `[{"token":"site","epoch":"7","state":"standing"}]`
 	const open = `[{"token":"site","epoch":"7","state":"tenant/purging"},{"token":"site","epoch":"7","state":"open"}]`
-	clients, sql, connections := restoreFenceClients, readRestoreFenceSQL, readRestoreBrokerConnections
+	clients, sql, connections, helmConfig := restoreFenceClients, readRestoreFenceSQL, readRestoreBrokerConnections, helmActionConfigFor
 	t.Cleanup(func() {
-		restoreFenceClients, readRestoreFenceSQL, readRestoreBrokerConnections = clients, sql, connections
+		restoreFenceClients, readRestoreFenceSQL, readRestoreBrokerConnections, helmActionConfigFor = clients, sql, connections, helmConfig
 	})
 	for _, tc := range []struct {
 		name, registry, events, want          string
 		flagless, fresh, unavailable, shared  bool
 		busy, profile, job                    string
 		noEventSchema, noUsersSchema, partial bool
-		noDecl                                bool
+		noDecl, plain, stop                   bool
+		release, writer, helmBroken           bool
 	}{
 		{name: "live", registry: active, events: "[]"},
 		{name: "deleted", registry: complete, events: standing},
@@ -48,22 +53,25 @@ func TestRestoreFenceInterlock(t *testing.T) {
 		{name: "unavailable primary", unavailable: true, want: "waiting for a promoted primary"},
 		{name: "flagless retry", flagless: true, registry: active, events: standing, want: "standing event-store deletion fence"},
 		{name: "unreadable evidence", registry: "[]", events: "null", want: "unreadable tenant deletion evidence"},
-		{name: "active writer", busy: "active", want: "primary state"},
-		{name: "active broker client", busy: "broker", want: "has client connections"},
+		{name: "active writer", busy: "active", want: "primary state", stop: true},
+		{name: "active broker client", busy: "broker", want: "has client connections", stop: true},
 		{name: "two standing fences for one token", registry: `[{"token":"site","epoch":"6","state":"complete"},{"token":"site","epoch":"7","state":"complete"}]`,
 			events: `[{"token":"site","epoch":"6","state":"standing"},{"token":"site","epoch":"7","state":"standing"}]`, want: "standing event-store deletion fence"},
-		{name: "broker count missing", busy: "blank", want: "has client connections"},
+		{name: "broker count missing", busy: "blank", want: "has client connections", stop: true},
 		{name: "fresh", fresh: true},
 		{name: "new instance on a registry an earlier restore left", shared: true},
 		{name: "profile without event-management", profile: "ingest-only", noEventSchema: true},
 		{name: "event-management profile whose restored store has no schema", noEventSchema: true, registry: active, want: "primary state"},
 		{name: "first bootstrap died before user-management migrated", partial: true, noUsersSchema: true},
 		{name: "replica join job of the event-store cluster", job: "cluster", registry: active, events: "[]"},
-		{name: "job of anything else", job: "other", registry: active, events: "[]", want: "may still write"},
+		{name: "job of anything else", job: "other", registry: active, events: "[]", want: "may still write", stop: true},
 		{name: "lifted fence the journal never saw", registry: active, events: `[{"token":"site","epoch":"7","state":"lifted"}]`, want: "no deletion journal row"},
 		{name: "lifted fence with its journal row", registry: complete, events: `[{"token":"site","epoch":"7","state":"lifted"}]`},
 		{name: "lifted fence and an empty registry", registry: "[]", events: `[{"token":"site","epoch":"7","state":"lifted"}]`},
-		{name: "no declaration", noDecl: true, want: "instance declaration is missing"},
+		{name: "no declaration", noDecl: true, plain: true, want: "instance declaration is missing"},
+		{name: "retry after a Helm step that failed, services running", release: true, writer: true, registry: active, events: standing},
+		{name: "running writer and no release", writer: true, registry: active, events: "[]", want: "may still write", stop: true},
+		{name: "unreadable release", helmBroken: true, plain: true, registry: active, events: "[]", want: "reading the instance's Helm release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const instance = "restore-test"
@@ -95,6 +103,10 @@ func TestRestoreFenceInterlock(t *testing.T) {
 					return dyn, kubefake.NewSimpleClientset(), nil // no broker yet
 				}
 				objs := []runtime.Object{broker, pod}
+				if tc.writer {
+					objs = append(objs, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ingest-1-abc", Namespace: ns,
+						OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "ingest-1", UID: "ingest-uid", Controller: &controller}}}})
+				}
 				if tc.job != "" {
 					owner := metav1.OwnerReference{Kind: "Cluster", Name: TsdbClusterName, UID: TsdbClusterName + "-uid", Controller: &controller}
 					if tc.job == "other" {
@@ -105,6 +117,17 @@ func TestRestoreFenceInterlock(t *testing.T) {
 						&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "join-1-abc", Namespace: ns, OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "join-1", UID: "join-1-uid", Controller: &controller}}}})
 				}
 				return dyn, kubefake.NewSimpleClientset(objs...), nil
+			}
+			helmActionConfigFor = func(string) (*action.Configuration, error) {
+				if tc.helmBroken {
+					return nil, errors.New("cluster unreachable")
+				}
+				cfg := fleetTestConfig()
+				if tc.release {
+					require.NoError(t, cfg.Releases.Create(&release.Release{Name: helmReleaseNameFor(instance), Version: 1,
+						Info: &release.Info{Status: release.StatusFailed}}))
+				}
+				return cfg, nil
 			}
 			readRestoreBrokerConnections = func(context.Context, kubernetes.Interface, string, string) ([]byte, error) {
 				if tc.busy == "blank" {
@@ -162,10 +185,12 @@ func TestRestoreFenceInterlock(t *testing.T) {
 			}
 			if tc.want != "" {
 				// Say what works (rerunning bootstrap does not), but only for a held restore.
-				held := strings.Contains(err.Error(), "restore held before Helm")
-				if held == tc.noDecl || held && !strings.Contains(err.Error(), "never restored again") ||
-					held && !strings.Contains(err.Error(), "--restore-tsdb-from") {
-					t.Fatalf("held=%v, noDecl=%v: %v", held, tc.noDecl, err)
+				msg := err.Error()
+				held := strings.Contains(msg, "restore held before Helm")
+				rebuild := strings.Contains(msg, "never restored again") && strings.Contains(msg, "--restore-tsdb-from")
+				stop := strings.Contains(msg, "Stop it") && strings.Contains(msg, "then rerun dcctl bootstrap")
+				if held == tc.plain || tc.stop && (!stop || rebuild) || !tc.stop && !tc.plain && (stop || !rebuild) {
+					t.Fatalf("held=%v rebuild=%v stop=%v, want plain=%v stop=%v: %v", held, rebuild, stop, tc.plain, tc.stop, err)
 				}
 			}
 		})
