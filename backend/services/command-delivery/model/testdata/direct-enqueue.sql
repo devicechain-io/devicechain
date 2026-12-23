@@ -1,3 +1,5 @@
+-- Copyright The DeviceChain Authors
+-- SPDX-License-Identifier: Apache-2.0
 SELECT * FROM "command-delivery"."commands" WHERE (token = $1 AND batch_id IS NULL) AND "commands"."tenant_id" = $2 AND "commands"."deleted_at" IS NULL LIMIT $3
 SELECT count(*) FROM "command-delivery"."commands" WHERE status IN ($1,$2,$3) AND "commands"."tenant_id" = $4 AND "commands"."deleted_at" IS NULL
 SELECT * FROM "command-delivery"."purged_tenants" WHERE completed_at IS NULL AND token IN ($1) LIMIT $2

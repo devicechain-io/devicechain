@@ -122,7 +122,12 @@ func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
 	// Captured from origin/main 0ca270971 with the same request and validator.
 	want, err := os.ReadFile("testdata/direct-enqueue.sql")
 	require.NoError(t, err)
-	require.Equal(t, strings.ReplaceAll(string(want), "\r\n", "\n"), strings.Join(record.queries, "\n")+"\n")
+	// The file starts with the license header, written as SQL comments.
+	text := strings.ReplaceAll(string(want), "\r\n", "\n")
+	for strings.HasPrefix(text, "--") {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	require.Equal(t, text, strings.Join(record.queries, "\n")+"\n")
 }
 
 func TestDirectUnitStaleScopedPostgres(t *testing.T) {
