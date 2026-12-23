@@ -23,14 +23,21 @@ type passLockServer struct {
 	mu   sync.Mutex
 	held map[int64]bool
 }
-type passLockConn struct{ server *passLockServer }
+
+// passLockConn is one session: PostgreSQL frees its locks when it closes.
+type passLockConn struct {
+	server *passLockServer
+	keys   map[int64]bool
+}
 type passLockRows struct {
 	acquired bool
 	done     bool
 }
 
-func (s *passLockServer) Connect(context.Context) (driver.Conn, error) { return &passLockConn{s}, nil }
-func (s *passLockServer) Driver() driver.Driver                        { return passLockDriver{} }
+func (s *passLockServer) Connect(context.Context) (driver.Conn, error) {
+	return &passLockConn{server: s, keys: make(map[int64]bool)}, nil
+}
+func (s *passLockServer) Driver() driver.Driver { return passLockDriver{} }
 
 type passLockDriver struct{}
 
@@ -38,29 +45,40 @@ func (passLockDriver) Open(string) (driver.Conn, error) { return nil, errors.New
 func (*passLockConn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("unexpected prepare")
 }
-func (*passLockConn) Close() error              { return nil }
+func (c *passLockConn) Close() error {
+	c.server.mu.Lock()
+	defer c.server.mu.Unlock()
+	for key := range c.keys {
+		delete(c.server.held, key)
+	}
+	return nil
+}
 func (*passLockConn) Begin() (driver.Tx, error) { return nil, errors.New("unexpected transaction") }
 func (c *passLockConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if query != "SELECT pg_try_advisory_lock($1)" || len(args) != 1 {
+	if len(args) != 1 {
 		return nil, errors.New("unexpected lock query")
 	}
 	key := args[0].Value.(int64)
 	c.server.mu.Lock()
 	defer c.server.mu.Unlock()
-	acquired := !c.server.held[key]
-	if acquired {
-		c.server.held[key] = true
+	switch query {
+	case "SELECT pg_try_advisory_lock($1)":
+		acquired := !c.server.held[key]
+		if acquired {
+			c.server.held[key] = true
+			c.keys[key] = true
+		}
+		return &passLockRows{acquired: acquired}, nil
+	case "SELECT pg_advisory_unlock($1)":
+		// The server answers whether THIS session held the key.
+		released := c.keys[key]
+		if released {
+			delete(c.server.held, key)
+			delete(c.keys, key)
+		}
+		return &passLockRows{acquired: released}, nil
 	}
-	return &passLockRows{acquired: acquired}, nil
-}
-func (c *passLockConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if query != "SELECT pg_advisory_unlock($1)" || len(args) != 1 {
-		return nil, errors.New("unexpected unlock query")
-	}
-	c.server.mu.Lock()
-	defer c.server.mu.Unlock()
-	delete(c.server.held, args[0].Value.(int64))
-	return driver.RowsAffected(1), nil
+	return nil, errors.New("unexpected lock query")
 }
 func (*passLockRows) Columns() []string { return []string{"acquired"} }
 func (*passLockRows) Close() error      { return nil }

@@ -523,17 +523,9 @@ func (rdb *RdbManager) WithAdvisoryLock(ctx context.Context, key int64, fn func(
 	// unconfirmed release means fn may have finished WITHOUT the lock (the session ended
 	// between two guard checks). Report lock loss even when fn also failed.
 	defer func() {
-		released, uerr := releaseAdvisoryLock(conn, key)
-		if uerr == nil && released {
-			return
+		if uerr := releaseOrDiscard(conn, key); uerr != nil {
+			err = errors.Join(err, fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, uerr))
 		}
-		log.Warn().Err(uerr).Bool("released", released).Int64("key", key).
-			Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
-		discardConn(conn)
-		if uerr == nil {
-			uerr = errors.New("the session no longer held the lock at release")
-		}
-		err = errors.Join(err, fmt.Errorf("%w (key %d): %w", ErrAdvisoryLockLost, key, uerr))
 	}()
 
 	// fn runs on a context the guard cancels if this session loses the lock while fn runs.
@@ -578,22 +570,11 @@ func (rdb *RdbManager) TryAdvisoryLock(ctx context.Context, key int64, fn func()
 	}
 	defer conn.Close()
 
-	var acquired bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired); err != nil {
-		return false, fmt.Errorf("try advisory lock: %w", err)
+	acquired, err := tryAdvisoryLock(ctx, conn, key, nil)
+	if err != nil || !acquired {
+		return false, err
 	}
-	if !acquired {
-		return false, nil
-	}
-	// Release on the same session before the connection returns to the pool, on a
-	// fresh short context so the unlock still runs when ctx was cancelled during fn.
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key); err != nil {
-			log.Warn().Err(err).Msg("Failed to release advisory lock; it clears when the session ends.")
-		}
-	}()
+	defer releaseOrDiscard(conn, key)
 
 	return true, fn()
 }
@@ -632,15 +613,10 @@ func (rdb *RdbManager) TryAdvisoryLockSession(ctx context.Context, key int64, fn
 	}
 	defer conn.Close()
 
-	var acquired bool
 	var statementTimeout string
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1), current_setting('statement_timeout')", key).
-		Scan(&acquired, &statementTimeout); err != nil {
-		discardConn(conn) // The server may have acquired the lock before the error.
-		return false, fmt.Errorf("try advisory lock: %w", err)
-	}
-	if !acquired {
-		return false, nil
+	acquired, err := tryAdvisoryLock(ctx, conn, key, &statementTimeout)
+	if err != nil || !acquired {
+		return false, err
 	}
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

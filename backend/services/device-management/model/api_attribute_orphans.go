@@ -198,17 +198,11 @@ func (api *Api) SweepAllDeviceAttributeOrphans(ctx context.Context) error {
 	if db.Dialector.Name() != "postgres" {
 		return api.sweepAllDeviceAttributeOrphans(ctx)
 	}
-	return db.Connection(func(conn *gorm.DB) error {
-		var held bool
-		if err := conn.Raw("SELECT pg_try_advisory_lock(?)", attributeOrphanSweepLockKey).Scan(&held).Error; err != nil {
-			return err
-		}
-		if !held {
-			return nil // another replica is sweeping this pass
-		}
-		defer conn.Exec("SELECT pg_advisory_unlock(?)", attributeOrphanSweepLockKey)
+	// A peer sweeping this pass is still a clean return.
+	_, err := api.RDB.TryAdvisoryLock(ctx, attributeOrphanSweepLockKey, func() error {
 		return api.sweepAllDeviceAttributeOrphans(ctx)
 	})
+	return err
 }
 
 func (api *Api) sweepAllDeviceAttributeOrphans(ctx context.Context) error {

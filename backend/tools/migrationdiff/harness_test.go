@@ -180,6 +180,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
 		{"missing purge progress witness", "purge-two-slots", "missing PostgreSQL 16 pass for TestPurgeTwoSlotsCompletes"},
 		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
+		{"missing orphan sweep witness", "orphan-sweep", "missing PostgreSQL 16 pass for TestAttributeOrphanSweepRunsOnOneReplicaPostgres"},
 		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
@@ -362,6 +363,7 @@ go() {
         if [[ "$SCHEMA_FIXTURE" != guest ]]; then
           printf '%s\n' '--- PASS: TestAGuestConnectsToADatabaseItDoesNotOwn (0.01s)' \
             '--- PASS: TestARealMissingDatabaseSurvivesEveryLayerAsOne (0.01s)'
+          witness_passes guest-pg ""
         fi
         return 0 ;;
       ./rolloutfence) witness_passes rollout-fence ""; return ;;
@@ -486,6 +488,10 @@ witness_test() {
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
       done
+      ;;
+    *'^TestAttributeOrphanSweep'*)
+      if [[ "$WORKER_PLANT" == orphan-sweep ]]; then omit=TestAttributeOrphanSweepRunsOnOneReplicaPostgres; fi
+      witness_passes attribute-orphan-sweep "$omit"
       ;;
     *'^TestClaimsV20OTA'*)
       if [[ "$WORKER_PLANT" == claims-ota ]]; then omit=TestClaimsV20OTAReplacementPostgres; fi

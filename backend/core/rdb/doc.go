@@ -46,6 +46,13 @@
 // Not for: random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 // Tags: keyset pagination, cursor, lookahead, live window
 //
+// Pattern: hold a PostgreSQL session advisory lock across a job
+// Use: RdbManager.WithAdvisoryLock, RdbManager.SingletonPass, RdbManager.SingletonPassSession, RdbManager.TryAdvisoryLock, RdbManager.TryAdvisoryLockSession
+// Replaces: borrowing a connection and issuing session lock SQL without confirming release before pool reuse
+// Example: backend/services/device-management/model/api_attribute_orphans.go api.RDB.TryAdvisoryLock(ctx, attributeOrphanSweepLockKey, fn)
+// Not for: transaction locks. WithAdvisoryLock waits at startup and reports lock loss. Periodic passes skip contention. Use the Session variant when the work must stop with the lock connection. Prefer SingletonPass for named jobs and keep existing keys during upgrades.
+// Tags: postgres, advisory lock, singleton, periodic pass
+//
 // Pattern: lock a row you read earlier, and refuse if it was replaced meanwhile
 // Use: LockPinned
 // Replaces: re-selecting the row by its token under FOR UPDATE and then comparing locked.ID != id, which lands on a replacement row that reused the token

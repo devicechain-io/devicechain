@@ -299,6 +299,24 @@ func cancelBlockingAdvisoryWaiters(ctx context.Context, conn *sql.Conn, key int6
 	return nil
 }
 
+// tryAdvisoryLock makes one attempt. Only the pinned variant exposes the
+// session to work that could change its statement timeout.
+func tryAdvisoryLock(ctx context.Context, conn *sql.Conn, key int64, statementTimeout *string) (bool, error) {
+	var acquired bool
+	var err error
+	if statementTimeout == nil {
+		err = conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&acquired)
+	} else {
+		err = conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1), current_setting('statement_timeout')", key).
+			Scan(&acquired, statementTimeout)
+	}
+	if err != nil {
+		discardConn(conn) // PostgreSQL may have granted the lock before the error.
+		return false, fmt.Errorf("try advisory lock: %w", err)
+	}
+	return acquired, nil
+}
+
 // releaseAdvisoryLock releases key on conn and reports whether the server confirmed it. A
 // variable so a test can plant an unlock that fails.
 var releaseAdvisoryLock = func(conn *sql.Conn, key int64) (bool, error) {
@@ -307,6 +325,22 @@ var releaseAdvisoryLock = func(conn *sql.Conn, key int64) (bool, error) {
 	var released bool
 	err := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock($1)", key).Scan(&released)
 	return released, err
+}
+
+// releaseOrDiscard runs before conn.Close. Startup reports an unconfirmed
+// release as lock loss. A periodic pass keeps its callback's result.
+func releaseOrDiscard(conn *sql.Conn, key int64) error {
+	released, err := releaseAdvisoryLock(conn, key)
+	if err == nil && released {
+		return nil
+	}
+	log.Warn().Err(err).Bool("released", released).Int64("key", key).
+		Msg("Could not confirm the advisory lock's release; discarding its connection, which ends the session.")
+	discardConn(conn)
+	if err == nil {
+		return errors.New("the session no longer held the lock at release")
+	}
+	return err
 }
 
 // discardConn makes conn's physical connection unusable to the pool: database/sql closes a

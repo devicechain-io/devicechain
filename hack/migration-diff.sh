@@ -417,8 +417,11 @@ stage_guest() {
   # Tests that exist only from a major onward skip below it, and the go job's integration
   # (core) leg runs PostgreSQL 16, where hack/silent-skip-allowlist.txt allows their skip on
   # the promise kept HERE: on a PostgreSQL 17 server they must PASS, not skip and not vanish.
+  # The lock cleanup's witness must PASS on every major, not skip.
+  local names
+  names="$(read_witnesses guest-pg)" || return 1
+  require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $server_major" || return 1
   if [ "$server_major" -ge 17 ]; then
-    local names
     names="$(read_witnesses guest-pg17)" || return 1
     require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $server_major" || return 1
   fi
@@ -658,6 +661,11 @@ stage_claims_journal() {
   run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' "${witness_names[@]}"
   claims_witnesses claims-signer
   run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' "${witness_names[@]}"
+
+  echo "==> Running device-management's attribute orphan sweep on PostgreSQL $claims_major"
+  claims_witnesses attribute-orphan-sweep
+  run_claims_tests backend/services/device-management ./model integration '^TestAttributeOrphanSweep.*Postgres$' \
+    "${witness_names[@]}"
 
   echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
   claims_witnesses claims-device-management

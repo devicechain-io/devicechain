@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -338,6 +339,8 @@ func TestAttributeGenerationsMigrationReplayPostgres(t *testing.T) {
 // M1: a pass runs on ONE replica. While another replica holds the sweep's session lock, a pass
 // removes nothing and returns cleanly; once the lock is free, the next pass removes the orphans.
 func TestAttributeOrphanSweepRunsOnOneReplicaPostgres(t *testing.T) {
+	// A v1.18 replica uses this literal even if the new pod changes its key.
+	const oldKey int64 = 0x6463_6f72_7068_616e
 	f := newAttributeProtocolFixture(t)
 	protocolSet(t, f, "SERVER", "orphan-gate")
 	require.NoError(t, f.api.RDB.DB(f.ctx).Exec("DELETE FROM devices WHERE id = ?", f.device.ID).Error)
@@ -349,14 +352,46 @@ func TestAttributeOrphanSweepRunsOnOneReplicaPostgres(t *testing.T) {
 	require.Positive(t, count())
 	require.NoError(t, f.api.RDB.DB(f.ctx).Connection(func(other *gorm.DB) error {
 		var held bool
-		require.NoError(t, other.Raw("SELECT pg_try_advisory_lock(?)", attributeOrphanSweepLockKey).Scan(&held).Error)
+		require.NoError(t, other.Raw("SELECT pg_try_advisory_lock(?)", oldKey).Scan(&held).Error)
 		require.True(t, held)
 		require.NoError(t, f.api.SweepAllDeviceAttributeOrphans(f.ctx))
 		require.Positive(t, count(), "a replica that did not take the sweep lock must not sweep")
-		return other.Exec("SELECT pg_advisory_unlock(?)", attributeOrphanSweepLockKey).Error
+		return other.Exec("SELECT pg_advisory_unlock(?)", oldKey).Error
 	}))
 	require.NoError(t, f.api.SweepAllDeviceAttributeOrphans(f.ctx))
 	require.Zero(t, count())
+}
+
+func TestAttributeOrphanSweepReleasesOnCancelPostgres(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Cancel at tenant discovery, after the sweep has taken the lock.
+	rows := mgr.Database.Callback().Row()
+	require.NoError(t, rows.Before("gorm:row").Register("test:cancel_orphan_pass", func(db *gorm.DB) {
+		if strings.Contains(db.Statement.SQL.String(), "WITH RECURSIVE t(tenant_id)") {
+			cancel()
+		}
+	}))
+	defer rows.Remove("test:cancel_orphan_pass")
+	// Reserve a peer first. Reusing the sweep's session would let a leaked
+	// lock pass this check because PostgreSQL session locks are reentrant.
+	require.NoError(t, mgr.DB(t.Context()).Connection(func(peer *gorm.DB) error {
+		// With one idle slot, the session we warm here takes the lock. The
+		// cancelled discovery never needs to borrow a second connection.
+		pool, err := mgr.Database.DB()
+		require.NoError(t, err)
+		pool.SetMaxIdleConns(1)
+		var before, after int
+		require.NoError(t, mgr.Database.Raw("SELECT pg_backend_pid()").Scan(&before).Error)
+		require.ErrorIs(t, NewApi(mgr).SweepAllDeviceAttributeOrphans(ctx), context.Canceled)
+		var free bool
+		require.NoError(t, peer.Raw("SELECT pg_try_advisory_xact_lock(?)", attributeOrphanSweepLockKey).Scan(&free).Error)
+		require.True(t, free, "cancelled orphan pass left its session lock in the pool")
+		require.NoError(t, mgr.Database.Raw("SELECT pg_backend_pid()").Scan(&after).Error)
+		require.Equal(t, before, after, "a cancelled pass should unlock the healthy session before reuse")
+		return nil
+	}))
 }
 
 // #2978: tenant purge locks the tenant's device rows before it deletes any child row. A report
