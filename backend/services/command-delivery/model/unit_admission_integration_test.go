@@ -293,6 +293,14 @@ func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
 	require.NoError(t, <-done)
 	require.NoError(t, <-done)
 	require.Equal(t, []uint{4, 7, 4, 7}, order)
+	// The gates are locked in device order, but each batch writes its commands in the order its
+	// caller named them: sorting the targets in place instead of a copy would show here.
+	for token, want := range map[string][]string{"forward": {"low", "high"}, "reverse": {"high", "low"}} {
+		var written []string
+		require.NoError(t, db.Model(&Command{}).Joins("JOIN command_batches ON command_batches.id = commands.batch_id").
+			Where("command_batches.token = ?", token).Order("commands.id").Pluck("commands.device_token", &written).Error)
+		require.Equal(t, want, written, "batch %s wrote its commands out of its caller's order", token)
+	}
 	var bindings int64
 	require.NoError(t, db.Model(&CommandUnit{}).Where("unit_generation = 0").Count(&bindings).Error)
 	require.EqualValues(t, 4, bindings)
