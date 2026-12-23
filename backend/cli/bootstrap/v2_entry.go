@@ -178,6 +178,9 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	} else if err != nil {
 		return nil, fmt.Errorf("reading the v2 entry attempt for Instance %q: %w", st.Instance, err)
 	}
+	if recorded != nil && recorded.Data[v2PauseKey] != "" {
+		return nil, fmt.Errorf("Instance %q has an unfinished v2 pause", st.Instance)
+	}
 	resume := recorded != nil && recorded.DeletionTimestamp == nil && maps.Equal(recorded.Data, attempt.Data)
 	if st.AreaChange != nil {
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
