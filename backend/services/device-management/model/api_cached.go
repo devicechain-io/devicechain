@@ -6,6 +6,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"errors"
 	"hash/fnv"
 	"strconv"
 	"time"
@@ -70,6 +71,9 @@ func NewCachedApi(api *Api, caches *Caches) *CachedApi {
 	}
 }
 
+// ErrCredentialReadInvalidated is retryable. Both reads of a cache miss overlapped eviction.
+var ErrCredentialReadInvalidated = errors.New("credential lookup invalidated by cache eviction")
+
 // AuthenticateDevice answers a credential this replica verified within the last
 // CredentialCacheTTL from memory, and otherwise reads it from the database and keeps it
 // if it verifies. Either way the same checks decide: evaluateCredential (expiry, then the
@@ -95,12 +99,40 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 		}
 		return credentialDevice(&cred)
 	}
-	gen, readAt := creds.readStarted()
-	cred, device, err := capi.Api.authenticateCredential(ctx, presented, now)
+	// An eviction during the read can make a successful read stale, since the credential may
+	// have been revoked meanwhile. retryCacheFill reads once more after a generation change;
+	// authentication stays closed if that fresh read did not settle either, rather than
+	// answering from the read an eviction overlapped.
+	var rereadErr error
+	var invalidated, fresh bool
+	device, err := retryCacheFill(ctx, creds.generation, func(gen uint64, retry bool) (*cacheLoadResult[*Device], error) {
+		readAt := creds.now()
+		cred, device, err := capi.Api.authenticateCredential(ctx, presented, now)
+		if err != nil {
+			// retryCacheFill keeps the first answer when its reread fails; here that answer
+			// may be the credential the reread found revoked, so the error is kept.
+			if retry {
+				rereadErr = err
+			}
+			return nil, err
+		}
+		switch {
+		case creds.fill(key, presented.CredentialType, cred, gen, readAt):
+			fresh = fresh || retry
+		case !retry:
+			invalidated = true
+		}
+		return &cacheLoadResult[*Device]{value: device}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	creds.fill(key, presented.CredentialType, cred, gen, readAt)
+	if rereadErr != nil {
+		return nil, rereadErr
+	}
+	if invalidated && !fresh {
+		return nil, ErrCredentialReadInvalidated
+	}
 	return device, nil
 }
 

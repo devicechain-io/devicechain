@@ -228,7 +228,7 @@ cada periodo que necesites.
 El inquilino queda deshabilitado y marcado como **Eliminando**, y sus miembros ya no pueden iniciar
 sesión en él ni renovar sus sesiones. Un token de acceso ya emitido puede seguir siendo válido hasta
 que caduque, 15 minutos desde su emisión por defecto. Los datos del inquilino se borran después en
-segundo plano, y su token queda reservado hasta que la eliminación termina, al menos 12 horas
+segundo plano, y su token queda retirado de forma permanente. La eliminación termina al menos 12 horas
 después con los ajustes por defecto.
 
 ### Seguir una eliminación {#following-a-deletion}
@@ -241,7 +241,7 @@ hitos importan al cerrar la cuenta de un cliente:
 - **Borrado** (*erased*): todos los sistemas de almacenamiento han informado de que están limpios y
   siguen limpios durante la ventana de asentamiento, cinco minutos por defecto. El token sigue
   reservado.
-- **Completada** (*complete*): la eliminación ha terminado y el token queda libre para reutilizarse.
+- **Completada** (*complete*): la eliminación ha terminado y el token queda retirado de forma permanente.
   El registro se conserva en **Inquilinos → Eliminaciones**, donde **Completadas** lo filtra.
 
 La misma comprobación se ejecuta desde la línea de comandos, y sale con un estado distinto de cero
@@ -253,8 +253,7 @@ dcctl tenant-deletion status acme \
   --email ops@example.com --password "$DC_PASSWORD"
 ```
 
-Por defecto comprueba el borrado. Para esperar a que se libere el token e imprimir el registro en
-JSON:
+Por defecto comprueba el borrado. Para esperar a que termine la eliminación e imprimir el registro en JSON:
 
 ```bash
 dcctl tenant-deletion status acme \
@@ -263,7 +262,7 @@ dcctl tenant-deletion status acme \
   --wait --until complete --timeout 24h -o json
 ```
 
-Un token puede reutilizarse, así que cuando el inquilino ya no existe el comando informa de la
+Puede haber varias eliminaciones antiguas. Cuando el inquilino ya no existe, el comando informa de la
 eliminación completada más reciente del token e imprime su época (*epoch*). Pasa `--epoch` para
 vincularlo a una eliminación concreta. Consulta [Eliminación de inquilinos](./tenant-deletion.md)
 para ver la cronología completa y qué puede dejar una eliminación abierta.
@@ -282,5 +281,4 @@ instancias y no se empaqueta con la versión. Consulta
    nivel estuvo cada inquilino durante el periodo.
 3. **Después de cambiar un nivel**, revisa los **Ajustes efectivos** de los inquilinos afectados,
    incluidas las anulaciones.
-4. **Antes de reutilizar el token de un inquilino**, confirma que su eliminación está
-   **Completada**.
+4. **Para un inquilino de reemplazo**, elige un token nuevo.

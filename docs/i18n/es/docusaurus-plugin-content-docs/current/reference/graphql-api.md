@@ -783,9 +783,8 @@ Algunos rechazos parecen similares y no llevan `CONFLICT`:
 
 - Un guardado rechazado porque el registro cambió desde que lo leíste ("modified by another writer;
   reload and try again") es una escritura obsoleta, no un duplicado.
-- El token de un inquilino eliminado queda reservado hasta que termina la eliminación. Crear un
-  inquilino con él se rechaza sin `CONFLICT`, porque el token no lo tiene un inquilino que puedas
-  usar.
+- El token de un inquilino eliminado queda retirado de forma permanente. El servicio actual
+  rechaza su uso con `TENANT_DELETED`. Un duplicado exacto de un inquilino activo devuelve `CONFLICT`.
 - Crear un comando con un token que ya está en uso no se rechaza: recibes el comando original.
   Consulta [Emite un comando](../guides/sending-commands.md#issue-it).
 - Eliminar un registro al que otros registros todavía se refieren lleva `REFERENCE_VIOLATION`.

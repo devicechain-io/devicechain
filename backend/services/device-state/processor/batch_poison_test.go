@@ -55,7 +55,7 @@ func TestAPoisonWriteDoesNotFailItsBatchMates(t *testing.T) {
 		wantResult string
 	}{
 		{"with deliveries left, it is left for redelivery", 1, 0, core.ResultRetry},
-		{"on its last delivery, it is dropped", messaging.MaxDeliver, 1, core.ResultDropped},
+		{"on its last delivery, it is left for advisory recovery", messaging.MaxDeliver, 0, core.ResultRetry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			built, _, _ := newFencedStateProcessor(t)

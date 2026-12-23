@@ -152,6 +152,10 @@ func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error
 		switch transition {
 		case fleetEventStart, fleetEventResume, fleetEventAbort:
 			return nil
+		case fleetEventDispatched, fleetEventAutoPause:
+			if api.OTAHandoff != nil {
+				return nil
+			}
 		}
 	}
 	switch transition {
@@ -568,9 +572,8 @@ func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	return open + planned, err
 }
 
-// PauseFleetOperation moves a RUNNING operation to PAUSED. Once it returns, no line of the operation
-// is applied or refused under the old state. Stopping never widens anything, so it needs no more
-// authority than writing a device.
+// PauseFleetOperation stops new reservations. An OTA reservation that already
+// committed can still post. Stopping needs no more authority than writing a device.
 func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventPause, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if op.Dispatch != FleetDispatchRunning {
@@ -581,9 +584,8 @@ func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*
 	})
 }
 
-// AbortFleetOperation cancels unapplied lines on supported protocols. Applied
-// lines keep settling. A dormant OTA reader cannot cancel protocol-4 reservations,
-// so fleetControlRefusal returns NEWER_THAN_SERVER. A running row can still be paused.
+// AbortFleetOperation cancels planned lines. Committed OTA handoffs can
+// still post after abort, and previously posted lines keep settling.
 func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		switch op.Dispatch {
@@ -689,7 +691,8 @@ func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, re
 			return nil, nil, errFleetWaveState
 		}
 		posted = total.Posted
-	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
+	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND (posting = ? OR (? AND "+fleetOTAPendingSQL+"))",
+		op.ID, FleetPostingPosted, fleetOTAExplicit(op)).Count(&posted).Error; err != nil {
 		return nil, nil, err
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,

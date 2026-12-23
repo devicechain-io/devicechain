@@ -25,6 +25,7 @@ func (r *otaEligibilityResolver) ArtifactToken() string        { return r.identi
 func (r *otaEligibilityResolver) Digest() string               { return r.identity.Digest }
 func (r *otaEligibilityResolver) Component() string            { return r.identity.Component }
 func (r *otaEligibilityResolver) MinimumTrust() string         { return r.identity.MinimumTrust }
+func (r *otaEligibilityResolver) SignerToken() string          { return r.identity.SignerToken }
 func (r *otaEligibilityResolver) CompatibleProfiles() []string { return r.profiles }
 
 // This peer can inspect eligibility only. It has no assignment or receipt mutation.

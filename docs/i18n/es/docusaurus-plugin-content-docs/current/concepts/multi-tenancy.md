@@ -35,7 +35,7 @@ Por eso la eliminación es un ciclo de vida:
 
 1. El acceso se corta de inmediato.
 2. Los datos se recuperan en segundo plano.
-3. El token permanece reservado hasta que termina la recuperación y ninguna conexión anterior a la eliminación podría seguir escribiendo bajo él.
+3. El token queda retirado de forma permanente. La eliminación termina tras el borrado y la caducidad de las credenciales anteriores al corte.
 
 Consulta [Eliminación de inquilinos](../deployment/tenant-deletion.md).
 

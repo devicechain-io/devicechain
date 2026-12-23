@@ -354,7 +354,6 @@ assumption that every one of those connections may be running a long query.
   a row of any of it. If that matters, give each customer its own instance.
 - **Deleting a tenant does not delete its reader role.** When you decommission it, remove the role
   from your deployment variables, then drop it as a superuser. The telemetry is erased, so the role
-  reads nothing — but a login that still exists is a login somebody still holds. **A tenant id can
-  also be reused, and the role would then read its successor's data.** Dropping the role closes both
-  gaps; removing it from your declaration alone leaves it in the database, as described under
+  reads nothing — but a login that still exists is a login somebody still holds. **If the tenant ID was reused before the upgrade, a surviving role can read the successor's data.**
+  Drop the role from the database. Removing it from your declaration leaves the role in place, as described under
   [Declare a reader](#declaring-a-reader).

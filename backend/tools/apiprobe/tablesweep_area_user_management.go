@@ -15,6 +15,12 @@ var tableSweepExemptionsUserManagement = tableSweepArea{
 		"user-management.iam_control_activation_receipts":     "operator-only owner proofs and release decisions. The purge drill exercises a release for each tenant.",
 		"user-management.iam_control_shadow_receipts":         "operator-only receipts for explicit SHADOW no-ops. The purge drill seeds both tenants.",
 
+		// ---- instance-wide, never a tenant's row ------------------------------------
+		"user-management.iam_tenant_token_reservations": "every tenant token ever used, kept so a deleted " +
+			"tenant's token is not used again. Its tenant_id is NULL by a CHECK, so no tenant can own a " +
+			"row and a tenant purge leaves the table alone. TestUpgradeTenantTokenRetirement in " +
+			"migrationdiff covers it: it fills the table from a v1.18 database and refuses the retired tokens.",
+
 		// ---- written only by the instance operator ----------------------------------
 		"user-management.iam_control_admission_policy_revisions": "the revision history of a tenant's " +
 			"control admission policy. Only setTenantControlAdmissionPolicy on the admin plane writes it, " +

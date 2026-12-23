@@ -138,6 +138,7 @@ type Api struct {
 	PrincipalStanding PrincipalStandingChecker
 	// OTAEligibility stays unwired until the mixed-version admission gate ships.
 	OTAEligibility func(context.Context, string) (FleetOTAArtifact, []string, error)
+	OTAHandoff     fleetOTAPeer // dormant, no production wiring
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam

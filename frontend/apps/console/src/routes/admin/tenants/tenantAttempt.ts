@@ -1,16 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// A tenant's id is a generated UUID that nobody types. The create form makes it BEFORE it
-// sends anything and keeps it for this instance and operator, so a reload, or an answer that
-// never arrived, resends the same request instead of making a second tenant. The record is
-// dropped when the tenant is confirmed or the operator starts a new attempt on purpose.
+import type { AdminTenantCreateRequest } from '@/lib/api/admin';
+
+export type TenantCreateValues = Omit<Required<AdminTenantCreateRequest>, 'token'>;
 
 export interface TenantAttempt {
   token: string;
-  /** What was last sent under this id; empty until a send happens. */
-  name?: string;
-  tierToken?: string;
+  /** The first submission for this ID, kept in this tab through retries and reloads. */
+  firstSent?: TenantCreateValues;
 }
 
 function newUuid(): string {
@@ -42,7 +40,7 @@ export function attemptKey(identityToken: string | null | undefined): string {
 
 export function saveAttempt(key: string, attempt: TenantAttempt) {
   try {
-    window.localStorage.setItem(key, JSON.stringify(attempt));
+    window.sessionStorage.setItem(key, JSON.stringify(attempt));
   } catch {
     // storage disabled: the attempt lives as long as the page
   }
@@ -50,7 +48,7 @@ export function saveAttempt(key: string, attempt: TenantAttempt) {
 
 export function clearAttempt(key: string) {
   try {
-    window.localStorage.removeItem(key);
+    window.sessionStorage.removeItem(key);
   } catch {
     // nothing to clear
   }
@@ -59,7 +57,7 @@ export function clearAttempt(key: string) {
 /** The saved attempt for this key, or a fresh one that is saved before it is returned. */
 export function openAttempt(key: string): TenantAttempt {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = window.sessionStorage.getItem(key);
     if (raw) {
       const saved = JSON.parse(raw) as TenantAttempt;
       if (typeof saved.token === 'string' && saved.token) return saved;
@@ -67,12 +65,11 @@ export function openAttempt(key: string): TenantAttempt {
   } catch {
     // a damaged record is replaced
   }
-  const fresh = { token: newUuid() };
-  saveAttempt(key, fresh);
-  return fresh;
+  return newAttempt(key);
 }
 
 export function newAttempt(key: string): TenantAttempt {
-  clearAttempt(key);
-  return openAttempt(key);
+  const fresh = { token: newUuid() };
+  saveAttempt(key, fresh);
+  return fresh;
 }

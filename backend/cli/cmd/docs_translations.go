@@ -106,13 +106,13 @@ https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade`
 	},
 	{
 		english: `Destroying the simulator starts a background purge of its tenant data, including devices,
-dashboards and telemetry. You can reuse the simulator name when the purge is complete and
-the tenant token is released.`,
+dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
+simulator's tenant token is permanently retired.`,
 		spanish: "Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, " +
-			"incluidos los dispositivos, los paneles y la telemetría. Puedes volver a usar el nombre del simulador " +
-			"cuando la purga termine y se libere el token del tenant.",
+			"incluidos los dispositivos, los paneles y la telemetría. Usa un nombre nuevo para el simulador de reemplazo. " +
+			"El token del tenant eliminado queda retirado de forma permanente.",
 		chinese: "销毁模拟器会在后台开始清除其租户数据，包括设备、仪表板和遥测数据。" +
-			"清除完成并释放租户令牌后，即可重用该模拟器名称。",
+			"请为替代模拟器使用新名称。已删除模拟器的租户令牌永久停用。",
 	},
 	{
 		english: `Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets,

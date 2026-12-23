@@ -26,8 +26,8 @@ import (
 
 // TenantPurge is the record of one purge of one tenant token.
 //
-// Identity is (Token, Epoch), not Token. Releasing the token means the same token can be
-// purged more than once over an instance's life, so a record keyed by the token alone
+// Identity is (Token, Epoch), not Token. Before deleted tokens were retired for good, one token
+// could be purged more than once, and those records remain, so a record keyed by the token alone
 // would be overwritten by the successor's purge and destroy the evidence that the
 // predecessor was erased.
 //
@@ -351,8 +351,8 @@ func (s *Store) PurgeRecords(ctx context.Context, criteria PurgeSearchCriteria) 
 // completed.
 //
 // 🔴 IT DELIBERATELY REFUSES TO GUESS WHEN THERE IS MORE THAN ONE THING A TOKEN COULD MEAN.
-// A token is reusable: completion releases it, so one token can carry several records over an
-// instance's life, and only the identity PAIR (token, epoch) names a deletion. Returning "the
+// Tokens were reusable before they were retired for good, so one token can carry several
+// records, and only the identity PAIR (token, epoch) names a deletion. Returning "the
 // latest record at this token" would silently attribute a predecessor's erasure evidence to
 // whatever tenant now holds that name — the same cross-tenant confusion the epoch exists to
 // prevent, re-entering through the surface built to audit it. At most one record per token can
@@ -420,8 +420,9 @@ func (s *Store) PurgeStoresFor(ctx context.Context, purgeIDs []uint) (map[uint][
 }
 
 // CompleteTenantPurge closes a purge: it stamps the record complete and REMOVES the
-// tenant row, which is what releases the token for reuse. Both in one transaction,
-// because a released token whose record does not say the data is gone is exactly the
+// tenant row. The token stays retired: guard_tenant_token refuses the delete unless the
+// record is complete, and refuses the token to any later tenant. Both in one transaction,
+// because a missing row whose record does not say the data is gone is exactly the
 // state ADR-077 exists to prevent.
 //
 // 🔴 THIS IS THE HARD DELETE THAT ADR-077 REMOVED, AND IT IS SAFE ONLY HERE. iam.Store

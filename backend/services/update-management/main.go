@@ -90,16 +90,17 @@ var (
 
 	DeletionReader   messaging.MessageReader
 	DeletionConsumer *processor.DeletionConsumer
+	DeletionSweep    *core.PeriodicTask
 	Sweeper          *processor.DeadlineSweeper
 
 	// RolloutStats and Rollouts are the group-rollout driver and its instruments.
 	RolloutStats *processor.RolloutMetrics
 	Rollouts     *processor.RolloutDriver
 
-	// SweepPassMetrics and RolloutPassMetrics are the two loops' pass outcomes. Built once on the
-	// initialize path, because the loops themselves are built on every start.
-	SweepPassMetrics   *core.PeriodicTaskMetrics
-	RolloutPassMetrics *core.PeriodicTaskMetrics
+	// Pass metrics are built on initialization because the loops are rebuilt on every start.
+	SweepPassMetrics    *core.PeriodicTaskMetrics
+	DeletionPassMetrics *core.PeriodicTaskMetrics
+	RolloutPassMetrics  *core.PeriodicTaskMetrics
 )
 
 func main() {
@@ -206,6 +207,7 @@ func buildMetrics() {
 	ReportsMetrics = processor.NewUpdateReportsMetrics(Microservice)
 	RolloutStats = processor.NewRolloutMetrics(Microservice)
 	SweepPassMetrics = Microservice.NewPeriodicTaskMetrics("deadline_sweep")
+	DeletionPassMetrics = Microservice.NewPeriodicTaskMetrics("deletion_sweep")
 	RolloutPassMetrics = Microservice.NewPeriodicTaskMetrics("rollout_driver")
 	DownloadStats = &download.Metrics{
 		Requests: Microservice.NewCounterVec("update_downloads_total",
@@ -237,6 +239,16 @@ func wireSecrets(ctx context.Context, api *model.Api) error {
 func startSweeper() error {
 	Sweeper = processor.NewDeadlineSweeper(Api, time.Duration(Configuration.Updates.SweepIntervalSeconds)*time.Second, &ReportsMetrics, SweepPassMetrics)
 	return Sweeper.Start(context.Background())
+}
+
+func startDeletionSweep() error {
+	ctx := context.Background()
+	DeletionSweep = core.NewPeriodicTask("update-management", "deletion-sweep", 5*time.Second,
+		Api.SweepDeviceDeletions, core.NewNoOpLifecycleCallbacks(), DeletionPassMetrics)
+	if err := DeletionSweep.Initialize(ctx); err != nil {
+		return err
+	}
+	return DeletionSweep.Start(ctx)
 }
 
 // startRolloutDriver starts the group-rollout driver.
@@ -388,6 +400,11 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	DeletionReader = deletionReader
 	DeletionConsumer = processor.NewDeletionConsumer(Microservice, deletionReader, core.NewNoOpLifecycleCallbacks(), Api, dead)
 	DeletionConsumer.Hold = newStoreHold("entity-deleted")
+	if recorder, ok := any(nmgr).(interface {
+		RecoverFinal(string, func(context.Context, messaging.MaxDelivery) error)
+	}); ok {
+		recorder.RecoverFinal(streams.EntityDeleted, DeletionConsumer.RecoverDeletion)
+	}
 	return DeletionConsumer.Initialize(context.Background())
 }
 
@@ -431,6 +448,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := startSweeper(); err != nil {
 		return err
 	}
+	if err := startDeletionSweep(); err != nil {
+		return err
+	}
 	return startRolloutDriver()
 }
 
@@ -444,6 +464,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	if Sweeper != nil {
 		if err := Sweeper.Stop(ctx); err != nil {
+			return err
+		}
+	}
+	if DeletionSweep != nil {
+		if err := DeletionSweep.Stop(ctx); err != nil {
 			return err
 		}
 	}

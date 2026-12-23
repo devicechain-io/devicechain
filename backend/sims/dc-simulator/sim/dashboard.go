@@ -99,7 +99,9 @@ type dashboardWidget struct {
 }
 
 type dashboardFrame struct {
-	Header string `json:"header,omitempty"`
+	Variant   string `json:"variant,omitempty"`
+	Header    string `json:"header,omitempty"`
+	Elevation string `json:"elevation,omitempty"`
 }
 
 // dashboardThreshold is one entry of the `thresholds` widget option: a severity band that

@@ -54,7 +54,9 @@ type FleetPostOutcome string
 
 const (
 	// FleetPosted: the effect and the claim committed together.
-	FleetPosted FleetPostOutcome = "POSTED"
+	FleetPosted       FleetPostOutcome = "POSTED"
+	FleetPostReserved FleetPostOutcome = "DISPATCHING"
+	FleetPostCapacity FleetPostOutcome = "AT_CAPACITY"
 	// FleetPostRefused: a gate refused the line (REFUSED), and that is recorded.
 	FleetPostRefused FleetPostOutcome = "REFUSED"
 	// FleetPostSkipped: the target is gone or already in the requested state (SKIPPED).
@@ -256,6 +258,14 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		if line.Posting != FleetPostingPlanned || line.RedactedAt.Valid {
 			return abandon(FleetPostLostRace)
+		}
+		if fleetOTAExplicit(&op) {
+			outcome, err := api.reserveFleetOTA(tx, &op, &line)
+			result.Outcome = outcome
+			if err != nil {
+				return err
+			}
+			return fleetCheckPostLease(lease, tx)
 		}
 		if fleetPostHook != nil {
 			fleetPostHook("read", tx)
@@ -869,7 +879,11 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 	postgres := db.Dialector.Name() == "postgres"
 	var stamp FleetOperationLine
 	drivable := db.Model(&FleetOperation{}).Scopes(api.fleetExecutableScope).Select("id")
-	record := db.Model(&stamp).Where("id = ? AND posting = ?", lineID, FleetPostingPlanned).
+	predicate := fleetPlannedPredicate
+	if api.OTAHandoff != nil {
+		predicate += " OR (" + fleetOTAPendingSQL + ")"
+	}
+	record := db.Model(&stamp).Where("id = ? AND ("+predicate+")", lineID).
 		Where("operation_id IN (?)", drivable)
 	if postgres {
 		// PostgreSQL can evaluate SET expressions before waiting for an UPDATE's row lock.

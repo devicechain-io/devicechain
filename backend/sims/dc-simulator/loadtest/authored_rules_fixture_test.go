@@ -248,6 +248,9 @@ var mirroredAlarmSeverityWire = map[string]string{
 	mirrorKey("airpulse", sim.AirpulseOzoneRule):                sim.AlarmSeverityMajorWire,
 	mirrorKey("airpulse", sim.AirpulseNO2Rule):                  sim.AlarmSeverityMajorWire,
 	mirrorKey("airpulse", sim.AirpulseQuietRule):                sim.AlarmSeverityMinorWire,
+	mirrorKey("campuspulse", sim.CampusLeakRule):                sim.AlarmSeverityMajorWire,
+	mirrorKey("campuspulse", sim.CampusPeakRule):                sim.AlarmSeverityMajorWire,
+	mirrorKey("campuspulse", sim.CampusInverterRule):            sim.AlarmSeverityMinorWire,
 	mirrorKey("loadtest", HarnessRuleToken):                     harnessAlarmSeverityWire,
 	mirrorKey("loadtest", HarnessCommandRuleToken):              harnessAlarmSeverityWire,
 }

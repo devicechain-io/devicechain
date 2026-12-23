@@ -15,6 +15,7 @@ var tableSweepExemptionsUpdateManagement = tableSweepArea{
 			"fleet-operation line. No served operation writes it in this release: the ota.assign kind is not executable, so " +
 			"nothing calls the receiver. The table's tenant column is proved by the purge coverage gate, and the receipt by " +
 			"the update-management receipt suites.",
+		"update-management.device_deletion_works":       "The retained device-deletion consumer writes cleanup receipts asynchronously. The PostgreSQL deletion work suite exercises recovery and purge.",
 		"update-management.device_installed_components": "the versions a device reported running, written by update-management's consumer of the device-reports channel (an inventory report, or an update attempt reaching UPDATED) and by nothing else, so it is empty for the reason update_attempts are: no GraphQL mutation reaches it and the drill opens no device session. The write, its newer-wins rule, the incarnation key and the deletion cascade are proven by update-management's own tests.",
 		"update-management.secrets": "the per-tenant download-capability signing key, created on first " +
 			"use by GrantDownload -- and the only caller is update-management's consumer of the " +

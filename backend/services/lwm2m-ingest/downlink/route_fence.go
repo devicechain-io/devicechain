@@ -9,33 +9,19 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	"github.com/plgd-dev/go-coap/v3/udp/client"
-	"github.com/rs/zerolog/log"
 )
-
-// Each confirmation rotates the current SENT nonce. A failed RPC may have
-// committed. Never continue on the input nonce, even for a read.
-func (d *Dispatcher) confirmOperation(ctx context.Context, tenant, token, previous string) (string, bool) {
-	if ctx.Err() != nil || previous == "" || d.claimer == nil {
-		return "", false
-	}
-	next, won, err := d.claimer.ClaimDispatch(ctx, tenant, token, previous)
-	if err != nil || !won || next == "" || next == previous {
-		log.Debug().Err(err).Str("tenant", tenant).Str("command", token).
-			Msg("Stopping LwM2M command without a fresh dispatch confirmation.")
-		return "", false
-	}
-	return next, true
-}
 
 // sendFenced returns whether the command's fate is sealed. Prepare before
 // claiming, then consume one confirmation per datagram on this term's
 // session. CD must exclude previously exposed tenants from activation:
 // no RPC can recall a final grant already in flight when CD closes.
 func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, device, token, name string,
-	payload []byte, first func() (string, bool)) bool {
+	payload []byte, first func() *cmddownlink.ConfirmedDispatch) bool {
 	cc, ok := conn.(*client.Conn)
 	if !ok || ctx.Err() != nil {
 		return false
@@ -46,12 +32,12 @@ func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, devi
 	if err != nil {
 		return false
 	}
-	nonce, ok := first()
-	if !ok || ctx.Err() != nil {
+	confirmed := first()
+	if confirmed == nil || ctx.Err() != nil {
 		return false
 	}
 	if refusal.Err != nil {
-		d.reportResult(tenant, device, token, nonce, refusal)
+		d.reportResult(tenant, device, token, confirmed.Nonce(), refusal)
 		return true
 	}
 	opCtx, cancel := context.WithTimeout(ctx, d.opTimeout)
@@ -63,9 +49,11 @@ func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, devi
 	send := func(ctx context.Context, req *pool.Message) (*pool.Message, error) {
 		if started {
 			req.SetMessageID(cc.GetMessageID())
-			nonce, ok = d.confirmOperation(ctx, tenant, token, nonce)
-			if !ok {
-				return nil, errors.New("LwM2M dispatch no longer confirmed")
+			ref := cmddownlink.DispatchRef{Tenant: tenant, Token: token, PriorNonce: confirmed.Nonce()}
+			var err error
+			confirmed, err = cmddownlink.ConfirmOnce(ctx, d.claimer, ref)
+			if err != nil {
+				return nil, err
 			}
 		}
 		req.SetContext(ctx)
@@ -74,13 +62,17 @@ func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, devi
 			return nil, err
 		}
 		defer forget()
-		current, reach := d.conns.Lookup(tenant, device)
-		deadline, _ := ctx.Deadline()
-		if ctx.Err() != nil || !time.Now().Before(deadline) || reach != ReachLive || current != conn {
-			return nil, errors.New("LwM2M session changed or expired")
-		}
-		started = true
-		if err := transport.WriteMessage(req); err != nil {
+		_, err = confirmed.Send(ctx, func(ctx context.Context) (handoff.Outcome, error) {
+			current, reach := d.conns.Lookup(tenant, device)
+			deadline, _ := ctx.Deadline()
+			if ctx.Err() != nil || !time.Now().Before(deadline) || reach != ReachLive || current != conn {
+				return handoff.DefinitiveNoSend, errors.New("LwM2M session changed or expired")
+			}
+			started = true
+			// Even a successful local write needs a device reply.
+			return handoff.Indeterminate, transport.WriteMessage(req)
+		})
+		if err != nil {
 			return nil, err
 		}
 		select {
@@ -109,8 +101,8 @@ func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, devi
 	}
 	// After any exchange there is no local retry, even on silence. Losing
 	// a later confirmation also loses the right to answer on the old nonce.
-	if ok && ctx.Err() == nil {
-		d.reportResult(tenant, device, token, nonce, res)
+	if confirmed != nil && ctx.Err() == nil {
+		d.reportResult(tenant, device, token, confirmed.Nonce(), res)
 	}
 	return true
 }

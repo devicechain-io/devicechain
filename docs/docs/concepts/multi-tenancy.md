@@ -35,7 +35,7 @@ Deletion is therefore a lifecycle:
 
 1. Access is cut immediately.
 2. The data is reclaimed in the background.
-3. The token stays reserved until reclamation finishes and no connection that predates the delete could still write under it.
+3. The token is permanently retired. Completion waits for reclamation and the expiry of pre-deletion credentials.
 
 See [Tenant Deletion](../deployment/tenant-deletion.md).
 
