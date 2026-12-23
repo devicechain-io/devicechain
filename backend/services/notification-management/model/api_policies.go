@@ -433,7 +433,8 @@ func (api *Api) EnabledNotificationPolicies(ctx context.Context) ([]*Notificatio
 func (api *Api) NotificationPolicies(ctx context.Context,
 	criteria NotificationPolicySearchCriteria) (*NotificationPolicySearchResults, error) {
 	results := make([]NotificationPolicy, 0)
-	db, pag := api.RDB.ListOfDB(notificationPolicyQuery(api.RDB.DB(ctx)), &NotificationPolicy{}, func(result *gorm.DB) *gorm.DB {
+	pag, err := api.RDB.FindPage(ctx, &NotificationPolicy{}, func(result *gorm.DB) *gorm.DB {
+		result = notificationPolicyQuery(result)
 		if criteria.DeviceTypeToken != nil {
 			result = result.Where("device_type_token_v2 = ?", *criteria.DeviceTypeToken)
 		}
@@ -441,8 +442,8 @@ func (api *Api) NotificationPolicies(ctx context.Context,
 			result = result.Where("enabled = ?", *criteria.Enabled)
 		}
 		return result.Preload("Rules").Preload("Rules.Channel")
-	}, criteria.Pagination)
-	if err := db.Find(&results).Error; err != nil {
+	}, criteria.Pagination, &results)
+	if err != nil {
 		return nil, err
 	}
 	return &NotificationPolicySearchResults{Results: results, Pagination: pag}, nil

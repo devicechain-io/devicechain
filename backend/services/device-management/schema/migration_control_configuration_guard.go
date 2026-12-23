@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -73,12 +74,9 @@ LANGUAGE plpgsql SECURITY INVOKER AS $control$` + configurationGuardSource + `$c
 // NewControlConfigurationGuardSchema changes only function and trigger metadata. No row,
 // column or model changes during this roll.
 func NewControlConfigurationGuardSchema() *gormigrate.Migration {
-	return ownerMigration("20270405000130", func(tx *gorm.DB) error {
-		if err := requireReadCommittedDefault(tx); err != nil {
-			return err
-		}
+	install := func(tx *gorm.DB) error {
 		for _, q := range []string{
-			`LOCK TABLE "device-management".device_configuration_revisions IN SHARE ROW EXCLUSIVE MODE`,
+			ownerSearchPath, ownerStatementTimeout,
 			installConfigurationGuard,
 			`CREATE OR REPLACE TRIGGER ` + ControlConfigurationGuardTrigger + `
  BEFORE INSERT OR UPDATE ON "device-management".device_configuration_revisions
@@ -90,7 +88,20 @@ func NewControlConfigurationGuardSchema() *gormigrate.Migration {
 			}
 		}
 		return CheckControlConfigurationGuard(tx)
-	})
+	}
+	m := ownerMigration("20270405000130", install)
+	m.Migrate = func(db *gorm.DB) error {
+		if db.Dialector.Name() == "sqlite" {
+			return nil
+		}
+		if err := requireReadCommittedDefault(db); err != nil {
+			return err
+		}
+		// v1.18.0 syncs keep appending revisions. Let the shared helper own
+		// each attempt, including the catalog check before commit.
+		return rdb.AlterBusyTable(db.Statement.Context, db, writerSchema+"device_configuration_revisions", install)
+	}
+	return m
 }
 
 // CheckControlConfigurationGuard requires exactly this trigger on the revisions table.

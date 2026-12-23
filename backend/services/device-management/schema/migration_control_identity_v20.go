@@ -78,6 +78,11 @@ func (deviceControlReleaseV20Snapshot) ddl() string {
 // is a whole transaction, so a retry replays from a clean catalog.
 const ownerMigrationAttempts = 3
 
+const (
+	ownerSearchPath       = `SET LOCAL search_path = pg_catalog, "device-management", pg_temp`
+	ownerStatementTimeout = "SET LOCAL statement_timeout = '10s'"
+)
+
 func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migration {
 	return &gormigrate.Migration{ID: id, Migrate: func(db *gorm.DB) error {
 		if db.Dialector.Name() == "sqlite" {
@@ -87,7 +92,7 @@ func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migrati
 		defer cancel()
 		return retryOwnerMigration(ctx, func() error {
 			return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				for _, q := range []string{`SET LOCAL search_path = pg_catalog, "device-management", pg_temp`, "SET LOCAL lock_timeout = '500ms'", "SET LOCAL statement_timeout = '10s'"} {
+				for _, q := range []string{ownerSearchPath, "SET LOCAL lock_timeout = '500ms'", ownerStatementTimeout} {
 					if err := tx.Exec(q).Error; err != nil {
 						return err
 					}

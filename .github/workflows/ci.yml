@@ -544,8 +544,7 @@ jobs:
       - name: fleet real-Postgres count check self-test
         run: bash hack/check-fleetpg-count.sh --self-test
 
-      # The upgrade drill's baseline for main skips a tag whose release is not published and fails
-      # when that cannot be read. Prove it, with a planted defect for each rule.
+      # Baseline selection needs the complete release list. The data drill also needs a dual-served CRD.
       - name: upgrade baseline picker self-test
         run: bash hack/pick-upgrade-baseline.sh --self-test
 

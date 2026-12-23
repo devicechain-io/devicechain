@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"math"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ type issuerStore struct {
 }
 
 func (api *Api) issuers() issuerStore {
-	return issuerStore{db: api.RDB, enabled: control.Enforced}
+	return issuerStore{db: api.RDB, enabled: control.Enforced || api.issuerEnabledForTest}
 }
 
 type issuerBoot struct {
@@ -141,23 +142,36 @@ func (s issuerStore) locked(tx *gorm.DB, k issuerScope, exclusive bool) (time.Ti
 	if err = cj.LockCaptureFence(tx); err != nil {
 		return time.Time{}, err
 	}
-	now, err := rdb.WallNow(tx, time.Now)
+	current, now, err := s.readScope(tx, tenant)
 	if err != nil {
 		return time.Time{}, err
 	}
-	inc, err := cj.EvidenceIncarnation(tx, tenant, now)
-	if err != nil {
-		return time.Time{}, err
-	}
-	var floor int64
-	if !inc.Epoch.IsZero() {
-		floor = inc.Epoch.UnixMicro()
-	}
-	placement := s.db.EvidencePlacementOf(ctx)
-	if !inc.Known || floor != k.ErasureEpoch || !placement.Known || k.PlacementGroup != 0 || placement.Group != 0 || k.PlacementEpoch < 0 || placement.Generation != uint64(k.PlacementEpoch) {
+	if current != k {
 		return time.Time{}, errUpdateDeferred
 	}
-	return now.UTC(), nil
+	return now, nil
+}
+
+// readScope pins preflight to the original tenant before any device lookup.
+// Only locked can validate that binding for an effect.
+func (s issuerStore) readScope(db *gorm.DB, tenant string) (issuerScope, time.Time, error) {
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return issuerScope{}, time.Time{}, err
+	}
+	inc, err := cj.EvidenceIncarnation(db, tenant, now)
+	if err != nil {
+		return issuerScope{}, time.Time{}, err
+	}
+	placement := s.db.EvidencePlacementOf(db.Statement.Context)
+	if !inc.Known || !placement.Known || placement.Group != 0 || placement.Generation > math.MaxInt64 {
+		return issuerScope{}, time.Time{}, errUpdateDeferred
+	}
+	k := issuerScope{TenantId: tenant, PlacementEpoch: int64(placement.Generation)}
+	if !inc.Epoch.IsZero() {
+		k.ErasureEpoch = inc.Epoch.UnixMicro()
+	}
+	return k, now.UTC(), nil
 }
 
 // admitInTx guards a transactional effect until the caller commits. It

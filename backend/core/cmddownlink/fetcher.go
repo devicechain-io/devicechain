@@ -12,6 +12,13 @@
 // how a command is CLAIMED and how a refusal is spelled, because a command is a physical actuation
 // and the claim is the only thing standing between a redelivery and a second one.
 //
+// Pattern: confirm a live dispatch for one transport attempt
+// Use: ConfirmOnce, ConfirmedDispatch.Send, ConfirmedDispatch.Nonce
+// Replaces: adapter checks for nonce rotation and single use of the winning confirmation
+// Example: backend/services/outbound-connectors/lpwan/adapter.go Adapter.handle confirms a prepared enqueue before Send
+// Not for: signed reservations, SHADOW claims or retries of outcome recording
+// Tags: commands, dispatch, nonce, confirmation
+//
 // Pattern: send and recover a reserved command handoff
 // Use: NewReservationClient, ReservedDispatch.Send, ReservationClient.ReplaySettlement
 // Replaces: a transport-specific begin, send and settlement retry sequence

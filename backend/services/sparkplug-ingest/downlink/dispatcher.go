@@ -40,8 +40,8 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/transport"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
@@ -222,6 +222,9 @@ type Dispatcher struct {
 	pacer     *core.ReadPacer
 	handoffs  *dispatchHandoffs
 
+	// Fixed at construction. CD decides which tenants can claim.
+	fenceClaims bool
+
 	tenantDeleted func(string) bool
 	now           func() time.Time
 	progressEvery time.Duration
@@ -304,6 +307,8 @@ func New(rdr Reader, responses cmddownlink.ResponseWriter, fetcher Fetcher, clai
 		opts.SweepEvery = defaultSweepEvery
 	}
 	d := &Dispatcher{
+		fenceClaims: control.Enforced,
+
 		reader: rdr, responses: responses, fetcher: fetcher, claimer: claimer, parker: parker, store: store,
 		metrics: metrics, pacer: opts.ReadPacer, tenantDeleted: opts.TenantDeleted, now: opts.Now,
 		progressEvery: opts.ProgressEvery, sweepEvery: opts.SweepEvery, workers: opts.Workers,
@@ -604,6 +609,7 @@ type job struct {
 	// nonce is the dispatch a response quotes: the envelope's until the claim, the claim's after.
 	nonce   string
 	handoff *dispatchAttempt
+	shadow  *shadowPermit
 	msg     *messaging.Message // nil for a drained command: its fate rides its command-delivery row
 
 	src    Source
@@ -1245,6 +1251,9 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 		// In the mirror BEFORE the bytes are on the wire: a node that answers at once must find
 		// the entry it is answering.
 		d.addEntry(d.newEntry(j.tenant, a, j.src))
+		if j.shadow != nil {
+			j.shadow.startBy = a.Deadline
+		}
 		return nil
 	}
 	undo := func() {
@@ -1262,8 +1271,12 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 	var err error
 	var begin []host.CommandBegin
 	if j.handoff != nil {
-		begin = []host.CommandBegin{func(w host.CommandWire) (handoff.SendOnce, error) {
+		begin = []host.CommandBegin{func(w host.CommandWire) (host.CommandPermit, error) {
 			return d.beginHandoff(ctx, j, w)
+		}}
+	} else if j.shadow != nil {
+		begin = []host.CommandBegin{func(host.CommandWire) (host.CommandPermit, error) {
+			return j.shadow, nil
 		}}
 	}
 	// 14. Publish QoS 0, retain false, on the session the Client holds. If the node's table moved
@@ -1276,13 +1289,32 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 		default:
 			_, err = j.src.PublishMetric(ctx, p.ref, p.value, hook, begin...)
 		}
-		if !errors.Is(err, host.ErrTableMoved) || j.handoff != nil && j.handoff.beginCalled {
+		if !errors.Is(err, host.ErrTableMoved) ||
+			j.handoff != nil && j.handoff.beginCalled ||
+			j.shadow != nil && j.shadow.used.Load() {
 			break
 		}
 		undo()
 		if attempt >= 2 {
 			d.refuseClaimed(j, ResultRefusedMetric, ReasonNodeRebirthing, fmt.Sprintf("the node %s kept re-birthing while the command was being recorded", p.target))
 			return
+		}
+		if j.shadow != nil {
+			// The replacement table needs a new record and a fresh claim.
+			next, won, err := d.claimLive(ctx, j)
+			if err != nil || !won {
+				if err != nil {
+					d.count(ResultClaimFailed)
+				} else {
+					d.count(ResultClaimLost)
+					j.settle(d)
+				}
+				// Stop a drain here. Neither failure authorizes an answer
+				// or park on the prior nonce.
+				j.parkedBack, j.retry = true, true
+				return
+			}
+			j.nonce = next
 		}
 	}
 	if j.handoff != nil {

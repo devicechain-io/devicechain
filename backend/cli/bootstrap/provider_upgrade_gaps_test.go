@@ -237,7 +237,7 @@ func TestProviderStageRouteDryRunCannotExpose(t *testing.T) {
 // Withdrawal deletes only a route whose recorded UID, ownership stamp,
 // operation, attempt and spec all still hold. Keeping the UID while changing
 // any one of the others must leave that route alone, and its verified peer
-// must still be closed.
+// must also be left alone until both are verified.
 func TestProviderWithdrawalRefusesEditedAcknowledgedRoute(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
@@ -276,9 +276,9 @@ func TestProviderWithdrawalRefusesEditedAcknowledgedRoute(t *testing.T) {
 				obj, err = f.d.Tracker().Get(target.gvr, "fleet", target.name)
 				require.NoError(t, err)
 				require.Equal(t, edited, obj)
-				require.Contains(t, f.writes, "delete "+peer.name)
+				require.NotContains(t, f.writes, "delete "+peer.name)
 				_, err = f.d.Tracker().Get(peer.gvr, "fleet", peer.name)
-				require.True(t, apierrors.IsNotFound(err), "verified peer left public")
+				require.NoError(t, err, "deleted peer of an ambiguous route")
 			})
 		}
 	}

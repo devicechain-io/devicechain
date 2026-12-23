@@ -286,7 +286,7 @@ Nunca vuelvas a una revisión anterior de Helm.
 
 Antes de abortar `trust`, bloquea el tráfico externamente. Si es necesario,
 restaura el certificado de servicio del emisor y la `BackendTLSPolicy` del Gateway
-para que ambos funcionen con la CA original. Cada aborto reinicia la consola, así
+para que ambos funcionen con la CA original. Abortar puede reiniciar la consola, así
 que, para el inicio de sesión externo, el IdP en vivo debe pasar las comprobaciones
 de descubrimiento y JWKS desde el equipo del operador con la CA y los pines de
 endpoint originales antes de que cualquier aborto escriba nada, sea cual sea la

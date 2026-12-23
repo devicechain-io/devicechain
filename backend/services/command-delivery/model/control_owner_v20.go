@@ -102,10 +102,10 @@ func (i commandIdentity) matchesRelease(r commandRelease, p commandProjection) b
 // releasedProjection reads the database clock itself, and only for a tenant that has been
 // through an activation.
 func (api *Api) releasedProjection(tx *gorm.DB, tenant string, p commandProjection) error {
-	return api.checkRelease(tx, tenant, p, false)
+	return api.checkRelease(tx, tenant, p, false, false)
 }
 
-func (api *Api) checkRelease(tx *gorm.DB, tenant string, p commandProjection, previous bool) error {
+func (api *Api) checkRelease(tx *gorm.DB, tenant string, p commandProjection, previous, historical bool) error {
 	var i commandIdentity
 	var r commandRelease
 	if err := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&i).Error; err != nil {
@@ -123,6 +123,16 @@ func (api *Api) checkRelease(tx *gorm.DB, tenant string, p commandProjection, pr
 	now, err := rdb.WallNow(tx, time.Now)
 	if err != nil {
 		return err
+	}
+	if historical {
+		// Settlement and status name a verified historical gate. They cannot
+		// grant a send. Do not strand them when the global generation advances.
+		place := api.RDB.EvidencePlacementOf(tx.Statement.Context)
+		inc, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+		if err != nil || !inc.Known || !place.Known || place.Group != 0 || i.PlacementGroup != 0 || i.ErasureEpoch == nil || dispatchEpoch(tenant, place, inc).epoch != *i.ErasureEpoch {
+			return errControlDeferred
+		}
+		return nil
 	}
 	return api.checkBinding(tx, i.ActivationBinding, now, previous)
 }
@@ -162,7 +172,11 @@ func (api *Api) AnswerControlOperation(ctx context.Context, process *controljour
 		return nil, errControlDeferred
 	}
 	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) {
-		return api.ApplyControlOperation(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.TenantId)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return api.ApplyControlOperation(bound, op)
 	})
 }
 
@@ -171,7 +185,11 @@ func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.Owne
 		return nil, errControlDeferred
 	}
 	return process.AnswerDelivery(request, func(op controljournal.DeliveryOperation) (time.Time, error) {
-		return api.applyDelivery(process.WithPlacement(ctx, op.Boot, api.PlacementMirror, op.Continuity), op)
+		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.Binding().TenantId)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return api.applyDelivery(bound, op)
 	})
 }
 
@@ -186,7 +204,7 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 // the database time of the state it left or read. It refuses a request built by hand or
 // changed since it was opened. UM's signature covers the tenant's lifecycle and incarnation
 // and the authority for the phase, with both ACKs for RELEASED.
-// No endpoint calls this yet, and it refuses while enforcement is compiled off.
+// The listener and this operation both refuse while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
 	if !api.checksControl() || !op.Authenticated() || op.Owner != controljournal.CommandDelivery || !op.CheckContinuity(ctx) {
 		return time.Time{}, errControlDeferred
@@ -443,7 +461,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 				(i.TenantId != "" && i.Incarnation != b.Incarnation) {
 				return errControlDeferred
 			}
-			if err := api.checkRelease(tx, tenant, p, true); err != nil {
+			if err := api.checkRelease(tx, tenant, p, true, false); err != nil {
 				return err
 			}
 			var reused int64
@@ -550,4 +568,22 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		return time.Time{}, err
 	}
 	return observed, nil
+}
+
+func (api *Api) AnswerRegistered(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	if !api.checksControl() {
+		return nil, errControlDeferred
+	}
+	return process.AnswerRegistered(request, func(op controljournal.OwnerOperation) ([]controljournal.ShadowBoot, time.Time, error) {
+		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.TenantId)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		boots, err := api.RegisteredShadowBoots(bound, op)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		at, err := api.ApplyControlOperation(bound, op)
+		return boots, at, err
+	})
 }

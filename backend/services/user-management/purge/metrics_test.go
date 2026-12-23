@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/core"
 )
@@ -165,7 +166,7 @@ func TestAReplicaThatSkipsThePassReadsTheLedger(t *testing.T) {
 	// skip drives the peer's real tick on a turn where the other replica holds the lock.
 	skip := func() {
 		t.Helper()
-		peer.tryLock = func(context.Context, func() error) (bool, error) { return false, nil }
+		peer.tryLock = func(context.Context, func(*gorm.DB) error) (bool, error) { return false, nil }
 		require.ErrorIs(t, peer.RunOnce(ctx), core.ErrPassSkipped)
 	}
 	peerGauge := func(store, reason string) float64 {
@@ -272,7 +273,7 @@ func TestRunOnceObservesLedgerOnlyOnCleanSkip(t *testing.T) {
 			h.deleteTenant("acme")
 			// Only observeLedger can replace this sentinel with the ledger's one tenant.
 			h.coord.inFlight.Set(42)
-			h.coord.tryLock = func(context.Context, func() error) (bool, error) {
+			h.coord.tryLock = func(context.Context, func(*gorm.DB) error) (bool, error) {
 				return tc.ran, tc.err
 			}
 			err := h.coord.RunOnce(context.Background())

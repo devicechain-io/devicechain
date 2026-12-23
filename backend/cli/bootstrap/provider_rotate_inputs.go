@@ -217,7 +217,7 @@ func replacementCA(old, next []byte) bool {
 // before withdrawal. Include the pinned built-in signer in the denylist.
 func (x *rotationRun) externalTrust(ctx context.Context) error {
 	r, p := x.r, x.r.p
-	// Every abort restarts the console, whose startup refreshes every
+	// An abort can restart the console, whose startup refreshes every
 	// configured issuer. Prove the external one before the abort writes
 	// anything, whatever credential it undoes.
 	if p.ExternalIssuer == "" || x.o.Credential != "trust" && !x.o.Abort {

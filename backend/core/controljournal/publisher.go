@@ -16,6 +16,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -37,6 +38,7 @@ type PublisherChallenge struct {
 	Boot              OwnerBoot
 	NodeName, NodeUID string
 	ProcessStartedAt  time.Time // the publisher's own claim, signed with the rest
+	Brokers           BrokerPin `json:",omitempty"`
 }
 
 func (c PublisherChallenge) Verify(pub ed25519.PublicKey, proof []byte) bool {
@@ -104,7 +106,7 @@ func (p *OwnerProcess) PinPublisher(ctx context.Context, ms *core.Microservice, 
 			if err != nil {
 				return errors.New("publisher cannot verify its runtime ID from /proc/self/cgroup")
 			}
-			pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, container, ms.StartTime)
+			pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, container, ms.StartTime, control.Enforced)
 			return err
 		})
 	})
@@ -140,7 +142,7 @@ func retryPublisher(ctx context.Context, attempt func(context.Context) error) er
 	}
 }
 
-func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host, container string, started time.Time) (PublisherIdentity, error) {
+func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host, container string, started time.Time, requireBrokers bool) (PublisherIdentity, error) {
 	var none PublisherIdentity
 	started = started.UTC().Truncate(time.Microsecond) // the precision of the database
 	hello, err := ownerBytes(PublisherHello{OwnerHello: p.hello, ContainerID: container, ProcessStartedAt: started})
@@ -154,6 +156,12 @@ func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Clien
 	b := c.Boot
 	// Check before signing, including against an older reviewer. The second
 	// review must return this exact challenge before we publish a pin.
+	if !requireBrokers && c.Brokers != "" {
+		return none, errExchange // an unknown field to the legacy decoder
+	}
+	if requireBrokers && !c.Brokers.Valid() {
+		return none, ErrOwnerProof
+	}
 	if container == "" || b.ContainerID != container || b.StartedAt.Sub(started).Abs() > OwnerClockSkew || c.Nonce == "" || c.NodeUID == "" || c.NodeName != node || started.IsZero() || !c.ProcessStartedAt.Equal(started) || !b.valid() || b.Area != CommandDelivery || b.Instance != p.instance ||
 		b.PodUID != p.hello.PodUID || b.PodName != p.hello.PodName || b.KeyID != p.KeyID() || !p.sameContainer(b) ||
 		(host != "dc-nats" && host != "dc-nats."+b.Namespace && host != "dc-nats."+b.Namespace+".svc" && host != "dc-nats."+b.Namespace+".svc.cluster.local") {
@@ -175,13 +183,16 @@ func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Clien
 	if err := postOwner(ctx, client, base+"/publisher/bind", token, answer, &result); err != nil {
 		return none, err
 	}
+	if !requireBrokers && result.Brokers != "" {
+		return none, errExchange
+	}
 	if result != c {
 		return none, ErrOwnerProof
 	}
 	p.mu.Lock()
 	p.boot = b // renewal cannot move this key to another container
 	p.mu.Unlock()
-	return PublisherIdentity{NodeUID: c.NodeUID, ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: c.ProcessStartedAt}, nil
+	return PublisherIdentity{NodeUID: c.NodeUID, ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: c.ProcessStartedAt, Brokers: c.Brokers}, nil
 }
 
 // PublisherRestart binds a fresh challenge to the old look and the current,

@@ -246,6 +246,7 @@ func assignmentIsForDevice(asg UpdateAssignment, facts DeviceFacts) bool {
 // DesiredPublisher puts one encoded message on a device's desired-state channel. The tenant comes
 // from ctx. Delivery is at-most-once and best effort: a message that does not arrive is repaired by
 // the device's next sync, so a failure never fails the write that caused it.
+// A nil error means the broker acknowledged the publication.
 type DesiredPublisher interface {
 	PublishDesired(ctx context.Context, deviceToken string, body []byte) error
 }
@@ -500,6 +501,15 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	if err := core.ValidateToken(deviceToken); err != nil {
 		return nil, refuse(CodeInvalidAssignment, "deviceToken: %v", err)
 	}
+	issuers := api.issuers()
+	var scope issuerScope
+	if issuers.enabled {
+		pinned, _, err := issuers.readScope(api.RDB.DB(ctx), tenant)
+		if err != nil {
+			return nil, err
+		}
+		scope = pinned
+	}
 	artifact, err := api.ArtifactByToken(ctx, artifactToken)
 	if err != nil {
 		return nil, err
@@ -536,6 +546,9 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
 			return err
 		}
+		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
+			return err
+		}
 		available, err := lockAvailableArtifact(tx, artifact.ID)
 		if err != nil {
 			return err
@@ -555,7 +568,7 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		}
 		return nil, err
 	}
-	api.publishCurrentAssignment(ctx, view)
+	api.publishCurrentAssignment(ctx, view, scope)
 	return view, nil
 }
 
@@ -868,7 +881,7 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 
 // publishCurrentAssignment revalidates a committed write before its best-effort publication.
 // A failed check must never fail the write that already committed.
-func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView) {
+func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView, scope issuerScope) {
 	facts, found, err := api.freshDeviceGate(ctx, saved.Assignment.DeviceToken)
 	if err != nil || !found {
 		log.Debug().Err(err).Str("assignment", saved.Assignment.Token).Msg("Skipping assignment publication: device lookup refused.")
@@ -880,10 +893,10 @@ func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssig
 		log.Debug().Err(err).Str("assignment", saved.Assignment.Token).Msg("Skipping assignment publication: assignment is no longer current for the device.")
 		return
 	}
-	api.publishAssignment(ctx, v)
+	api.publishAssignment(ctx, v, scope)
 }
 
-func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) {
+func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, scope issuerScope) {
 	if v.Attempt.CancelRequested || ota.State(v.Attempt.State).Terminal() {
 		return
 	}
@@ -934,7 +947,23 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) 
 		api.Undelivered.Add(1)
 		return
 	}
-	api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+	// Admission for the write ended at commit. Reserve again at the last
+	// boundary, after the device and policy rechecks. Callers without a
+	// pinned scope (receipt, rollout, sync) fail closed when enforcing.
+	issuers := api.issuers()
+	work, err := issuers.begin(ctx, api.issuerBoot, scope)
+	if err != nil {
+		api.Undelivered.Add(1)
+		return
+	}
+	ack := api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+	// Only a synchronous acknowledgement clears the obligation. A failed
+	// send or settlement leaves it blocking idle, even across a restart.
+	if ack && issuers.enabled {
+		if err := issuers.finish(ctx, work); err != nil {
+			log.Error().Err(err).Msg("Unable to settle an acknowledged OTA assignment publication.")
+		}
+	}
 }
 
 func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string) {
@@ -946,14 +975,16 @@ func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, as
 	api.publish(ctx, deviceToken, body, "update.cancel")
 }
 
-func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) {
+func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) bool {
 	if api.Desired == nil {
-		return
+		return false
 	}
 	if err := api.Desired.PublishDesired(ctx, deviceToken, body); err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Str("kind", kind).
 			Msg("Unable to publish to a device's desired channel; the device picks the state up at its next sync.")
+		return false
 	}
+	return true
 }
 
 // PublishCancelFor tells a device to drop an assignment the platform no longer holds for it. The
@@ -1161,7 +1192,7 @@ func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views
 			api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
 			continue
 		}
-		api.publishAssignment(ctx, v)
+		api.publishAssignment(ctx, v, issuerScope{})
 	}
 	// The writer uses a separate timer for a caller deadline. It can
 	// time out on the last component before our Done channel closes.

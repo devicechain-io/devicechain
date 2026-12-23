@@ -54,7 +54,7 @@ const retryBackoffBase = 500 * time.Millisecond
 // lookup now included); the 31.5s above is what the defect actually cost, and the two are
 // different numbers on purpose.
 const (
-	// secretResolveTimeout bounds one channel's delivery-secret lookup (ADR-059). It is
+	// secretResolveTimeout covers the entire snapshot (channel and secret together). It is
 	// separate from the per-attempt delivery timeout because it is different work — a
 	// local envelope decrypt against this service's own database, not a call to a
 	// tenant-supplied endpoint — and because the whole-dispatch budget has to afford BOTH
@@ -121,7 +121,7 @@ type PolicyNotifier struct {
 	AlarmLookup       AlarmLookup
 	lookupErrors      prometheus.Counter
 	api               *model.Api
-	store             secrets.SecretStore
+	store             channelResolver
 	adapters          map[string]ChannelAdapter
 	attempts          int
 	timeout           time.Duration
@@ -214,9 +214,9 @@ func (n *PolicyNotifier) countRefusal(reason string) {
 	}
 }
 
-// NewPolicyNotifier builds the dispatcher over the persistence API and the secret
-// store (ADR-059, from which each channel's delivery secret is resolved server-
-// internal at delivery time), with attempts per-channel delivery tries and timeout
+// NewPolicyNotifier uses the API to read the channel and its credential
+// together at delivery time. The webhook adapter uses store for its separate
+// signing keys. Each channel gets up to attempts tries, with timeout
 // bounding a single attempt. tenantDeleted is the ADR-077 lifecycle gate (nil disables
 // the refusal). metrics supplies the refused-delivery counter; build it once, in the
 // initialize phase (see NewNotifyMetrics).
@@ -236,7 +236,7 @@ func NewPolicyNotifier(api *model.Api, store secrets.SecretStore, attempts int, 
 	}
 	return &PolicyNotifier{
 		api:            api,
-		store:          store,
+		store:          api,
 		adapters:       newAdapterRegistry(guard, store),
 		attempts:       attempts,
 		timeout:        timeout,
@@ -516,9 +516,7 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	if tally.delivered == 0 {
 		if tally.retryable() == 0 && tally.refused > 0 {
 			log.Error().Str("tenant", tenant).Str("alarm", event.AlarmToken).Int("channels", tally.refused).
-				Msg("Every channel for this alarm was refused (a destination outbound traffic may not " +
-					"reach, or a refused credential configuration); acking rather than redelivering, " +
-					"because redelivery cannot change that.")
+				Msg("Every channel for this alarm was refused or is no longer available. Acking the event.")
 			return nil
 		}
 		if tally.storeErr != nil {
@@ -679,7 +677,7 @@ func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 					"another channel already delivered this alarm is left for redelivery.")
 			break
 		}
-		secret, err := n.resolveChannelSecret(ctx, d.channel.ID)
+		current, secret, err := n.resolveChannel(ctx, d.channel)
 		if err != nil {
 			// A store error (not "no secret") is transient infra: this channel FAILED. It is
 			// counted, and counting it is the point — it used to `continue` without being
@@ -697,9 +695,15 @@ func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 				time.Now(), 0, false, err))
 			continue
 		}
-		d.secret = secret
-		d.attempt = ac
-		deliveries[i].result = n.deliverWithRetry(ctx, d, rendered)
+		if current == nil || n.adapters[current.ChannelType] == nil {
+			// A removed or disabled route is terminal, as it was at planning.
+			deliveries[i].result = deliveryRefused
+		} else {
+			d.channel = current
+			d.secret = secret
+			d.attempt = ac
+			deliveries[i].result = n.deliverWithRetry(ctx, d, rendered)
+		}
 		switch deliveries[i].result {
 		case deliveryOK:
 			tally.delivered++
@@ -936,8 +940,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		// delays the same answer. The tier has already been claimed either way.
 		if tally.retryable() == 0 && tally.refused > 0 {
 			log.Error().Str("alarm", state.AlarmToken).Int("channels", tally.refused).
-				Msg("Every escalation channel was refused (a destination outbound traffic may not " +
-					"reach, or a refused credential configuration); acking rather than redelivering.")
+				Msg("Every escalation channel was refused or is no longer available.")
 			return nil
 		}
 		return fmt.Errorf("all %d escalation deliveries failed for alarm %q after claiming the tier",
@@ -1253,36 +1256,18 @@ func logBudgetCut(d delivery, attempt, attempts int) {
 			"not because its own attempts were: the remaining retries were not made.")
 }
 
-// resolveChannelSecret returns the channel's delivery secret from the store, keyed
-// by the tenant-scoped channel handle (ADR-059), under its OWN bounded timeout. A ref for
-// which no secret is stored yields an empty string rather than an error, and the channel's
-// declared auth decides whether that is right: a webhook declaring bearer or header is
-// refused by httpsink, and an SMTP channel with a username is refused by its adapter, both
-// terminally. A genuine store error is returned so the caller can treat it as a transient
-// delivery failure and let redelivery retry.
-//
-// 🔴 THE TIMEOUT IS LOAD-BEARING. This ran on whatever context the caller held, and for
-// the durable consumer that is a worker's context.Background(), which never fires — while
-// the adapter call one line later was deadline-wrapped. So the ONE step in a delivery that
-// had no deadline was the one that talks to the database: a hung secret store stalled a
-// dispatch worker indefinitely, one of five, and graceful shutdown behind it. It is
-// bounded here rather than left to the whole-dispatch budget so that one wedged lookup
-// costs its own channel and not every channel after it.
-func (n *PolicyNotifier) resolveChannelSecret(ctx context.Context, channelID uint) (string, error) {
-	ref, err := model.ChannelSecretRef(ctx, channelID)
-	if err != nil {
-		return "", err
-	}
+type channelResolver interface {
+	ResolveDeliveryChannel(context.Context, *model.NotificationChannel) (*model.NotificationChannel, []byte, error)
+}
+
+// resolveChannel shares the existing five-second lookup deadline across the
+// whole read. A tighter dispatch deadline wins. Adapter timeouts start only
+// after resolution, and a read error never enters the adapter retry loop.
+func (n *PolicyNotifier) resolveChannel(ctx context.Context, channel *model.NotificationChannel) (*model.NotificationChannel, string, error) {
 	sctx, cancel := context.WithTimeout(ctx, secretResolveTimeout)
 	defer cancel()
-	value, err := n.store.Resolve(sctx, ref)
-	if errors.Is(err, secrets.ErrSecretNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return string(value), nil
+	current, value, err := n.store.ResolveDeliveryChannel(sctx, channel)
+	return current, string(value), err
 }
 
 // severityMatches reports whether a rule's severity selector matches an alarm's

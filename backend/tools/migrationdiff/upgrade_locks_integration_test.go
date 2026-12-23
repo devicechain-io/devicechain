@@ -66,26 +66,193 @@ func upgradeStep(t *testing.T, areaName, id string) (*gorm.DB, *gormigrate.Migra
 	return nil, nil
 }
 
+type writerSample struct {
+	at              time.Time
+	PID             int `gorm:"column:pid"`
+	Event, Blockers string
+}
+
+// Use one autocommit snapshot per tick. Keep a single row per writer even
+// when several backends block it, including sessions ahead in the lock queue.
+const writerActivity = `SELECT w.pid, coalesce(w.wait_event_type || '/' || w.wait_event, w.state) AS event,
+ coalesce((SELECT string_agg(format('%s [%s] %s', p.pid, b.wait_event, b.query), ', ' ORDER BY p.pid)
+ FROM unnest(pg_blocking_pids(w.pid)) p(pid)
+ LEFT JOIN pg_stat_activity b ON b.pid = p.pid), '') AS blockers
+ FROM pg_stat_activity w WHERE w.pid IN ? AND w.state <> 'disabled'`
+
+// samplingGap is a stretch of wall clock in which no sample of the old writers
+// could be taken, from the start of the last good sample to the end of the
+// first one after it.
+type samplingGap struct{ from, to time.Time }
+
+func (g samplingGap) overlaps(w oldWrite) bool { return w.start.Before(g.to) && w.end.After(g.from) }
+
+// sampleOldWriters returns what it saw and every stretch it could not see. A
+// gap does not fail the run by itself: a write's blocked time never exceeds
+// its elapsed time, so a gap matters only to a write of one second or longer.
+func sampleOldWriters(t *testing.T, observer *gorm.DB, pids []int, stop <-chan struct{}, last time.Time) (map[int][]writerSample, []samplingGap) {
+	const interval = 25 * time.Millisecond
+	var gaps []samplingGap
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	history := make(map[int][]writerSample)
+	for {
+		start := time.Now()
+		var rows []writerSample
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		err := observer.WithContext(ctx).Raw(writerActivity, pids).Scan(&rows).Error
+		cancel()
+		end := time.Now()
+		if err != nil || len(rows) != len(pids) {
+			// A failed or partial sample is a gap, not a verdict.
+			gaps = append(gaps, samplingGap{last, end})
+			select {
+			case <-stop:
+				return history, gaps
+			case <-tick.C:
+			}
+			continue
+		}
+		// From the previous query's start to this one's end is the longest
+		// stretch a write could have gone unobserved.
+		if end.Sub(last) > 5*interval {
+			gaps = append(gaps, samplingGap{last, end})
+		}
+		last = start
+		for _, row := range rows {
+			if row.PID == 0 || row.Event == "" {
+				t.Errorf("inconclusive: missing writer PID or activity in %+v", row)
+				return nil, gaps
+			}
+			row.at = start.Add(end.Sub(start) / 2)
+			history[row.PID] = append(history[row.PID], row)
+		}
+		select {
+		case <-stop:
+			if now := time.Now(); now.Sub(last) > 5*interval {
+				gaps = append(gaps, samplingGap{last, now})
+			}
+			return history, gaps
+		case <-tick.C:
+		}
+	}
+}
+
+// Allow about twice the longest observed CI write (5 s) for non-lock
+// delays, but never let one write consume the 30 s migration deadline.
+const oldWriteCap = 10 * time.Second
+const oldWriterMigrationTimeout = 30 * time.Second
+
+type oldWrite struct{ start, end time.Time }
+
+func (w oldWrite) check(t *testing.T, pid int, samples []writerSample, gaps []samplingGap) time.Duration {
+	elapsed := w.end.Sub(w.start)
+	if elapsed >= time.Second {
+		for _, gap := range gaps {
+			if gap.overlaps(w) {
+				t.Errorf("inconclusive: old writer pid=%d took %s and sampling had a gap of %s inside it", pid, elapsed, gap.to.Sub(gap.from))
+				return 0
+			}
+		}
+	}
+	var blocked time.Duration
+	var history strings.Builder
+	var previous string
+	for i, s := range samples {
+		if s.at.After(w.end) {
+			break
+		}
+		if s.at.Before(w.start) {
+			continue
+		}
+		// Split the actual interval between adjacent samples at its
+		// midpoint. Never charge another write on the same session.
+		event := s.Event
+		if s.Blockers != "" {
+			event += " blocked by " + s.Blockers
+			offset := s.at.Sub(w.start)
+			from, to := time.Duration(0), elapsed
+			if i > 0 {
+				from = max(from, offset-s.at.Sub(samples[i-1].at)/2)
+			}
+			if i+1 < len(samples) {
+				to = min(to, offset+samples[i+1].at.Sub(s.at)/2)
+			}
+			blocked += to - from
+		}
+		if elapsed >= time.Second && event != previous {
+			fmt.Fprintf(&history, " +%s %s", s.at.Sub(w.start).Round(time.Millisecond), event)
+			previous = event
+		}
+	}
+	if elapsed >= time.Second {
+		t.Logf("old writer pid=%d BEGIN through COMMIT %s, blocked %s, wait_event:%s", pid, elapsed, blocked, history.String())
+	}
+	if blocked >= time.Second || elapsed >= oldWriteCap {
+		t.Errorf("old writer pid=%d blocked %s (limit 1s), elapsed %s (cap %s)", pid, blocked, elapsed, oldWriteCap)
+	}
+	return blocked
+}
+
+func longestGap(gaps []samplingGap) time.Duration {
+	var longest time.Duration
+	for _, g := range gaps {
+		longest = max(longest, g.to.Sub(g.from))
+	}
+	return longest
+}
+
 // Three independent old sessions keep committing until the migration
-// returns. Include any final in-flight statement in the latency verdict.
+// returns. Keep sampling through the last in-flight commit.
 func underOldWrites(t *testing.T, db *gorm.DB, write string, run func()) {
 	t.Helper()
-	type result struct {
-		count int
-		worst time.Duration
-		err   error
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pin := func() *gorm.DB {
+		conn, err := pool.Conn(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { conn.Close() })
+		session := db.WithContext(t.Context())
+		session.Statement.ConnPool = conn
+		return session
 	}
+	observer := pin()
+	writers := []*gorm.DB{pin(), pin(), pin()}
+	pids := make([]int, len(writers))
+	for i, writer := range writers {
+		require.NoError(t, writer.Raw("SELECT pg_backend_pid()").Row().Scan(&pids[i]))
+	}
+	finished := make(chan struct{})
+	type sampling struct {
+		history map[int][]writerSample
+		gaps    []samplingGap
+	}
+	sampled := make(chan sampling, 1)
+	started := time.Now()
+	go func() {
+		history, gaps := sampleOldWriters(t, observer, pids, finished, started)
+		sampled <- sampling{history, gaps}
+	}()
+
+	type result struct {
+		count  int
+		writes []oldWrite
+		err    error
+	}
+	results := make([]result, len(writers))
 	stop := make(chan struct{})
-	ready := make(chan struct{}, 3)
-	done := make(chan result, 3)
-	for id := 1; id <= 3; id++ {
-		go func() {
-			var r result
-			defer func() { done <- r }()
+	ready := make(chan struct{}, len(writers))
+	var done sync.WaitGroup
+	for i, writer := range writers {
+		done.Go(func() {
+			r := &results[i]
 			for {
+				// Leave room to observe an over-cap COMMIT before canceling
+				// the connection, which would lose the backend's activity.
+				ctx, cancel := context.WithTimeout(t.Context(), oldWriterMigrationTimeout)
 				start := time.Now()
-				r.err = db.Transaction(func(tx *gorm.DB) error {
-					if err := tx.Exec(write, id).Error; err != nil {
+				r.err = writer.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+					if err := tx.Exec(write, i+1).Error; err != nil {
 						return err
 					}
 					// Hold compatible writes across each other's commits. There
@@ -93,33 +260,46 @@ func underOldWrites(t *testing.T, db *gorm.DB, write string, run func()) {
 					time.Sleep(20 * time.Millisecond)
 					return nil
 				})
-				r.worst = max(r.worst, time.Since(start))
-				r.count++
-				if r.count == 1 {
+				r.writes = append(r.writes, oldWrite{start, time.Now()})
+				cancel()
+				if r.count == 0 {
 					ready <- struct{}{}
 				}
 				if r.err != nil {
 					return
 				}
+				r.count++
 				select {
 				case <-stop:
 					return
 				default:
 				}
 			}
-		}()
+		})
 	}
 	defer func() {
 		close(stop)
-		for range 3 {
-			r := <-done
-			t.Logf("%d old writes, slowest %s", r.count, r.worst)
-			if r.err != nil || r.count < 15 || r.worst >= time.Second {
-				t.Errorf("old writer committed too few writes or stalled: %+v (%v)", r, r.err)
+		done.Wait()
+		close(finished)
+		seen := <-sampled
+		history := seen.history
+		if len(seen.gaps) > 0 {
+			t.Logf("%d sampling gaps over 125ms (longest %s); they matter only to a write of 1s or longer", len(seen.gaps), longestGap(seen.gaps))
+		}
+		for i, r := range results {
+			if history != nil {
+				var worst time.Duration
+				for _, w := range r.writes {
+					worst = max(worst, w.check(t, pids[i], history[pids[i]], seen.gaps))
+				}
+				t.Logf("pid=%d committed %d old writes, most time blocked per write %s", pids[i], r.count, worst)
+			}
+			if r.err != nil || r.count < 15 {
+				t.Errorf("old writer committed %d writes (want at least 15), error: %v", r.count, r.err)
 			}
 		}
 	}()
-	for range 3 {
+	for range writers {
 		<-ready
 	}
 	run()
@@ -178,7 +358,7 @@ func TestUpgradeUnderOldWriters(t *testing.T) {
 			defer held.Rollback()
 			require.NoError(t, held.Exec(tc.holder, 4).Error)
 			underOldWrites(t, db, tc.write, func() {
-				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), oldWriterMigrationTimeout)
 				defer cancel()
 				done := make(chan error, 1)
 				go func() { done <- m.Migrate(db.WithContext(ctx)) }()
