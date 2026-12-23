@@ -344,6 +344,9 @@ mutation {
   a device that already has a live or successful command in another batch of the same retry family
   (the original, any retry of it, and any retry of those) is refused too, so a device is never sent
   the command twice because two retries were open at once.
+- **A retry follows the device, not its token.** If a device was deleted after the original batch and
+  its token now belongs to another device, that token is refused with `RETRY_NOT_ELIGIBLE`. To command
+  the new device, send a new batch.
 - **`UNKNOWN` needs `includeUnknown: true`.** Without it those devices are refused with
   `RETRY_UNKNOWN_NOT_ACKNOWLEDGED`. Set it only after confirming that acting twice is harmless.
 - **Devices the original refused** can be retried only when the batch record holds that refusal. The
