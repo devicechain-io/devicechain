@@ -113,8 +113,6 @@ func testSlowOffers(t *testing.T, roster bool) {
 		require.ElementsMatch(t, components, sent, "first pass truncated: %v", err)
 		require.NoError(t, err)
 
-		// A real caller deadline during the last offer must reach the
-		// consumer, even though ordinary publish errors are best effort.
 		short, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		require.ErrorIs(t, offer(short), context.DeadlineExceeded, "truncated offer reported complete")
@@ -628,3 +626,23 @@ func blobKey(tenant, token string) blob.Key {
 }
 
 func blobPutOpts(n int64) blob.PutOptions { return blob.PutOptions{MaxSize: n} }
+
+func TestSyncFindsLiveAssignmentBehindFinishedComponents(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	e.availableArtifact(t, "acme", "fw", "1", []byte("firmware"))
+	live, err := e.api.AssignArtifact(ctx, "dev-1", "fw")
+	require.NoError(t, err)
+	for i := range MaxComponentsPerSync {
+		name := "radio-" + string(rune('a'+i))
+		e.availableComponent(t, "acme", name, "1", name, []byte(name))
+		v, err := e.api.AssignArtifact(ctx, "dev-1", name)
+		require.NoError(t, err)
+		_, err = e.api.CancelUpdate(ctx, v.Assignment.Token)
+		require.NoError(t, err)
+	}
+	views, err := e.api.CurrentUpdates(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	require.Equal(t, live.Attempt.Token, views[0].Attempt.Token)
+}
