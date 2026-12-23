@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -273,6 +274,11 @@ func (m *Manager) publishAgentPolicy(ctx context.Context, claims *auth.Claims, p
 					"this change loosens the agent policy (%s) and needs a second factor verified in the last %s",
 					strings.Join(loosen, "; "), stricterStepUp(prev, next).MaxAge)
 			}
+		}
+		// Document transitions invalidate work across an off/on cycle.
+		if !choice.enableActuation && !head.TenantActuationOff && !head.OperatorSuspended &&
+			prev.ActuationOn() != next.ActuationOn() {
+			head.ActuationGeneration++
 		}
 		return canonical, origin, clearDraft, nil
 	})
@@ -653,4 +659,47 @@ func (m *Manager) checkActSessionCap(ctx context.Context, tenant string, in *sig
 		return errInvalidGrant("the agent session has reached its maximum age; authorize again")
 	}
 	return nil
+}
+
+// AgentActuationState is the owner's effective state for the whole tenant.
+type AgentActuationState struct {
+	Tenant              string
+	TenantID            *string
+	Lifecycle           string
+	Enabled             bool
+	ActuationGeneration int64
+}
+
+// AgentActuationStates returns one answer per requested token in request order.
+func (m *Manager) AgentActuationStates(ctx context.Context, tenants []string) ([]AgentActuationState, error) {
+	rows, err := m.iam.AgentActuationRows(ctx, tenants)
+	if err != nil {
+		return nil, err
+	}
+	byToken := make(map[string]AgentActuationState, len(rows))
+	for _, row := range rows {
+		id := strconv.FormatUint(uint64(row.ID), 10)
+		state := AgentActuationState{Tenant: row.Token, TenantID: &id, Lifecycle: string(row.PurgeState),
+			ActuationGeneration: row.Generation}
+		if row.PurgeState == iam.PurgeActive && !row.TenantEnabled {
+			state.Lifecycle = "disabled"
+		}
+		if m.agentActuation && state.Lifecycle == string(iam.PurgeActive) && row.Document != nil {
+			doc, err := agentpolicy.ParseStored([]byte(*row.Document))
+			if err != nil {
+				log.Error().Err(err).Str("tenant", row.Token).Msg("Cannot read the published agent policy.")
+			}
+			state.Enabled = err == nil && doc.ActuationOn()
+		}
+		byToken[row.Token] = state
+	}
+	out := make([]AgentActuationState, 0, len(tenants))
+	for _, token := range tenants {
+		state, ok := byToken[token]
+		if !ok {
+			state = AgentActuationState{Tenant: token, Lifecycle: "missing"}
+		}
+		out = append(out, state)
+	}
+	return out, nil
 }
