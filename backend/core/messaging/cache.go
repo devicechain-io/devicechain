@@ -579,7 +579,24 @@ func (c *Cache) Get(ctx context.Context, key string, dest interface{}) (bool, er
 // fetch asks the bucket for key, after a miss in memory: the half of Get that is the same
 // whatever the caller decodes into. found is false, with a nil error, for a miss. gen is
 // the in-process tier's generation from before the read, to be handed to fill.
+//
+// A Set or Delete that lands while the read is in flight may have replaced what the read
+// returns, so the read is repeated, up to fetchAttempts times in all, rather than handed to
+// the caller: the last attempt's value is returned whatever happened, so a steady stream of
+// writes costs reads and never an error.
 func (c *Cache) fetch(ctx context.Context, key string) (value []byte, gen uint64, found bool, err error) {
+	for attempt := 1; ; attempt++ {
+		value, gen, found, err = c.fetchOnce(ctx, key)
+		if err != nil || attempt >= fetchAttempts || gen == c.local.generation() {
+			return value, gen, found, err
+		}
+	}
+}
+
+// fetchAttempts bounds fetch's reads of one key when writes keep landing during them.
+const fetchAttempts = 3
+
+func (c *Cache) fetchOnce(ctx context.Context, key string) (value []byte, gen uint64, found bool, err error) {
 	// Read before asking the bucket: a Set or Delete that lands while the read is in
 	// flight moves it, and the fill is then dropped.
 	gen = c.local.generation()
