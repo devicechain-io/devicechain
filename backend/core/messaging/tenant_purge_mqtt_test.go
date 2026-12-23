@@ -81,7 +81,7 @@ func mqttRigInDomain(t *testing.T, domain string) (*nats.Conn, nats.JetStreamCon
 	nc, err := nats.Connect(srv.ClientURL())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	return nc, js, fmt.Sprintf("tcp://127.0.0.1:%d", dctest.MQTTPort(t, srv))
 }

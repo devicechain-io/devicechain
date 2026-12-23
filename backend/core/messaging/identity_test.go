@@ -82,7 +82,7 @@ func dialAccount(t *testing.T, srv *natsserver.Server, user, password string) na
 	nc, err := nats.Connect(srv.ClientURL(), nats.UserInfo(user, password))
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	return js
 }

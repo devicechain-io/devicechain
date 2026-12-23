@@ -35,7 +35,7 @@ func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 			manager, writer, proxy, sweeper := publisherBehindProxy(t, tc.area, tc.suffix)
 			ms := manager.Microservice
 			conn := DevicePublishBarrier(writer).conn
-			js, err := sweeper.JetStream()
+			js, err := testJetStream(sweeper)
 			require.NoError(t, err)
 			stream := StreamName(ms.InstanceId, tc.suffix)
 			subject := DeviceScopedSubject(ms.InstanceId, tenant, tc.suffix, device)
@@ -117,7 +117,7 @@ func TestTelemetrySurvivesShortDisconnect(t *testing.T) {
 
 func TestAckSurvivesShortDisconnect(t *testing.T) {
 	m, _, proxy, peer := publisherBehindProxy(t, "outbound-connectors", streams.CommandResponses)
-	js, err := peer.JetStream()
+	js, err := testJetStream(peer)
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: "ACTIONS", Subjects: []string{"actions"}})
 	require.NoError(t, err)
