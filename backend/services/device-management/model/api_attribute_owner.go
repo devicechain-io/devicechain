@@ -94,6 +94,7 @@ type attributeTxContextKey struct{}
 type attributeTxState struct {
 	caller     context.Context
 	activation *control.Activation
+	floor      attributeWriteFloor
 	barrier    membershipBarrier
 	path       string
 	owner      uint
@@ -144,6 +145,9 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 	return holdRetry(retryAttributeTx(ctx, path, func() error {
 		state := &attributeTxState{path: path}
 		attemptCtx := context.WithValue(ctx, attributeTxContextKey{}, state)
+		if attributeClaimsEnabled {
+			state.floor.placement = api.RDB.EvidencePlacementOf(attemptCtx)
+		}
 		db := api.passDB(attemptCtx)
 		// A delete waiting behind prepare must see the newly committed outbox row.
 		readsReplacement := path == "delete" && api.Replacement != nil
@@ -158,9 +162,11 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 				return errHoldChanged
 			}
 			if attributeBeforeCommitHook != nil {
-				return attributeBeforeCommitHook(tx)
+				if err := attributeBeforeCommitHook(tx); err != nil {
+					return err
+				}
 			}
-			return nil
+			return api.recheckAttributeWriteFloor(tx, state.floor)
 		}, attributeActivationTx(db, attributeClaimsEnabled || readsReplacement)...)
 		if err == nil {
 			return nil

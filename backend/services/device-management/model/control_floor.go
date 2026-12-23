@@ -27,6 +27,25 @@ func (api *Api) readControlFloor(ctx context.Context, placement rdb.EvidencePlac
 	return api.floorObservation(ctx, placement, false)
 }
 
+// controlWritePlacement checks the physical route and the live generation of
+// the release. The activation's durable placement epoch can stay fixed while
+// the live generation advances.
+func (api *Api) controlWritePlacement(ctx context.Context, binding controljournal.ActivationBinding, placement rdb.EvidencePlacement, now time.Time) (uint64, error) {
+	if binding.Target == control.ModeEnforce {
+		if api.RDB.EvidencePlacementOf(ctx) != placement {
+			return 0, errControlDeferred
+		}
+		if control.Enforced {
+			bound, err := api.OwnerTransport.Released(ctx)
+			if err != nil {
+				return 0, err
+			}
+			return controljournal.RequirePlacement(bound, controljournal.DeviceManagement, binding, placement, now)
+		}
+	}
+	return controljournal.CheckPlacement(ctx, controljournal.DeviceManagement, binding, placement, now, false)
+}
+
 func (api *Api) floorObservation(ctx context.Context, placement rdb.EvidencePlacement, readiness bool) (floor control.ClaimFloor, err error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || placement.Group < 0 {
