@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { NumberField } from '@/components/ui/number-field';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { CopyToken } from '@/components/ui/copy-token';
+import { useAuth } from '@/auth/AuthProvider';
 import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
@@ -17,9 +18,15 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useQuery } from '@/lib/hooks/use-query';
 import { isEditConflict, useEditFields } from '../useEditFields';
 import { optNum } from '@/lib/utils';
-import { createTenant, updateTenant, listTenantTiers, type AdminTenantRecord } from '@/lib/api/admin';
+import { createTenant, updateTenant, listTenantTiers, listTenants, type AdminTenantRecord } from '@/lib/api/admin';
+import { GraphQLRequestError } from '@devicechain/client';
+import { attemptKey, clearAttempt, newAttempt, openAttempt, saveAttempt } from './tenantAttempt';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
+
+function hasCode(err: unknown, code: string) {
+  return err instanceof GraphQLRequestError && err.errors?.some((e) => e.extensions?.code === code) === true;
+}
 
 function tenantFields(tenant?: AdminTenantRecord) {
   return {
@@ -95,7 +102,13 @@ export function TenantForm({
   const numbers = useNumberValidity();
   const { t } = useTranslation('tenants');
   const editing = tenant != null;
-  const [token, setToken] = useState(tenant?.token ?? '');
+  // Edit shows the stored id. Create shows a generated one, made and saved before anything is sent.
+  const { identityToken } = useAuth();
+  const key = attemptKey(identityToken);
+  const [attempt, setAttempt] = useState(() => (tenant ? { token: tenant.token } : openAttempt(key)));
+  const token = attempt.token;
+  // Set once a request has gone out under this id, so a failed answer is retried, not replaced.
+  const [retired, setRetired] = useState(false);
   const { fields, baseline, saved: record, edit, accept } = useEditFields(tenant, tenantFields, tenantValues);
   const {
     name, tierToken, config, aiExternalEnabled, ingestReadingsPerSecond, ingestBurst, outboundCallsPerSecond, outboundBurst,
@@ -105,6 +118,24 @@ export function TenantForm({
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { data: tiers, error: tiersError } = useQuery(() => listTenantTiers(), []);
+  // Only for the same-name warning; a registry that cannot be read warns nothing.
+  const { data: existing } = useQuery(() => (editing ? Promise.resolve([] as Awaited<ReturnType<typeof listTenants>>) : listTenants()), [editing]);
+  const sameName =
+    !editing && name.trim() !== '' && (existing ?? []).some((other) => (other.name ?? '').trim() === name.trim());
+  const restored = useRef(false);
+  useEffect(() => {
+    // A reload keeps what was last sent under the saved id.
+    if (editing || restored.current) return;
+    restored.current = true;
+    if (attempt.name != null || attempt.tierToken) edit({ name: attempt.name ?? '', tierToken: attempt.tierToken ?? '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startAgain = () => {
+    setAttempt(newAttempt(key));
+    setRetired(false);
+    setFormError(null);
+  };
 
   const submit = async () => {
     if (numbers.unreadable) return;
@@ -120,13 +151,20 @@ export function TenantForm({
         accept(await updateTenant(tenant.token, { expectedRevision: record!.revision, ...changes }));
         onDone(t('tenantUpdatedToast', { token: tenant.token }));
       } else {
-        await createTenant({ token: token.trim(), ...values });
-        onDone(t('tenantCreatedToast', { token: token.trim() }));
+        saveAttempt(key, { token, name: values.name ?? '', tierToken: values.tierToken });
+        await createTenant({ token, ...values });
+        clearAttempt(key);
+        onDone(t('tenantCreatedToast', { token }));
       }
     } catch (err) {
       if (editing && isEditConflict(err)) {
         setFormError(t('editConflict'));
         onConflict?.();
+      } else if (!editing && hasCode(err, 'TENANT_DELETED')) {
+        setRetired(true);
+        setFormError(t('idRetired', { id: token }));
+      } else if (!editing && isEditConflict(err)) {
+        await resolveConflict();
       } else {
         setFormError(errMessage(err));
       }
@@ -135,30 +173,39 @@ export function TenantForm({
     }
   };
 
+  // The id was refused as taken. Look that exact id up: ours (same name and tier, so the first
+  // answer was lost) is a success; anything else is reported with the id and never replaced.
+  const resolveConflict = async () => {
+    const values = tenantValues(fields);
+    try {
+      const found = (await listTenants()).find((other) => other.token === token);
+      if (found && (found.name ?? '') === (values.name ?? '') && found.tier.token === values.tierToken) {
+        clearAttempt(key);
+        onDone(t('tenantCreatedToast', { token }));
+      } else if (found) {
+        setFormError(t('idTakenByOther', { id: token }));
+      } else {
+        setFormError(t('idConflictUnresolved', { id: token }));
+      }
+    } catch {
+      setFormError(t('idConflictUnresolved', { id: token }));
+    }
+  };
+
   // The identity fields (Basic tab / top of the create form): token, name, tier, config.
   // Held as a fragment so create renders it inline and edit renders it in a tab.
   const identityFields = (
     <>
       <FormField
-        label={t('common:colToken')}
+        label={editing ? t('common:colToken') : t('tenantIdLabel')}
         htmlFor="t-token"
-        description={editing ? t('tokenDescription') : undefined}
+        description={editing ? t('tokenDescription') : t('tenantIdDescription')}
       >
-        {editing ? (
-          <Input id="t-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="t-token"
-            entityType="tenant"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('tokenPlaceholder')}
-          />
-        )}
+        {editing ? <Input id="t-token" value={token} disabled /> : <CopyToken value={token} className="max-w-none" />}
       </FormField>
       <FormField label={t('common:colName')} htmlFor="t-name">
         <Input id="t-name" value={name} placeholder={t('namePlaceholder')} onChange={(e) => edit({ name: e.target.value })} />
+        {sameName && <p className="mt-1 text-sm text-amber-600 dark:text-amber-500">{t('sameNameWarning')}</p>}
       </FormField>
       {/* The tenant's packaging tier (ADR-065) — one fact that several subsystems
           read: how the tenant is treated under contention, which AI models it may
@@ -390,10 +437,15 @@ export function TenantForm({
   // client-side half of the required FK behind it.
   const saveButton = (
     <div className="flex gap-2">
-      <Button onClick={submit} loading={busy} disabled={busy || !tierToken || (!editing && !token.trim()) || numbers.unreadable}
+      <Button onClick={submit} loading={busy} disabled={busy || retired || !tierToken || (!editing && !name.trim()) || numbers.unreadable}
         disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTenantButton')}
       </Button>
+      {retired && (
+        <Button variant="outline" onClick={startAgain}>
+          {t('newAttemptButton')}
+        </Button>
+      )}
     </div>
   );
 
