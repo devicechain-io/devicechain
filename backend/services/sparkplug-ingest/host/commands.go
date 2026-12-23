@@ -382,6 +382,10 @@ func (c *Client) PublishRebirth(ctx context.Context, target CommandTarget, befor
 		return CommandWire{}, err
 	}
 	ref := MetricRef{Target: node, Name: nodeControlRebirthMetric, Datatype: datatypeBoolean}
+	if len(begin) != 0 {
+		// A guarded rebirth is addressed by name but answers for the BIRTH the node had now.
+		ref.Gen = c.sessions.rebirthGeneration(node)
+	}
 	wire := wireOf(node.Topic(), payload, ref, true, at)
 	return c.putOnWire(ctx, node, nil, payload, wire, beforeWire, begin)
 }
@@ -419,7 +423,7 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	// And the table the alias came from must still be the node's current one: a rebirth can land
 	// while the record is written, and the check is taken under the tracker's lock, after the
 	// record and immediately before the publish. A rebirth is addressed by name and has no table.
-	if ref != nil && !c.sessions.Current(*ref) {
+	if ref != nil && !c.sessions.Current(*ref) || ref == nil && guarded && c.sessions.rebirthGeneration(target) != wire.Gen {
 		return wire, ErrTableMoved
 	}
 	if !c.breaker.Admit() {
@@ -446,7 +450,7 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 			if client != c.commandClient() || !client.IsConnected() {
 				return ErrSessionDown
 			}
-			if ref != nil && !c.sessions.Current(*ref) {
+			if ref != nil && !c.sessions.Current(*ref) || ref == nil && c.sessions.rebirthGeneration(target) != wire.Gen {
 				return ErrTableMoved
 			}
 			if !time.Now().Before(deadline) {

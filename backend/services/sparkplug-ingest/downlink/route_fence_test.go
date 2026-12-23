@@ -650,3 +650,18 @@ func TestSparkplugShadowRemappedDuringRecord(t *testing.T) {
 		assert.Equal(t, 1, r.log.count("park:c:claim-nonce"))
 	}
 }
+
+// A rebirth asked of a node whose BIRTH moved before the bytes went out is stale: the node has
+// already re-birthed. It publishes nothing, leaves no awaiting record, and is not planned again
+// on a new confirmation.
+func TestSparkplugShadowStaleRebirthIsNotReplanned(t *testing.T) {
+	r := newRig(t)
+	r.d.fenceClaims = true
+	r.src.moves = 1
+	r.live("acme", "node-3", "rb", CommandRebirth, ``, nil)
+	require.Empty(t, r.src.published())
+	_, ok := r.store.get(AwaitingKey("acme", "rb"))
+	assert.False(t, ok)
+	assert.Equal(t, 1, r.log.count("claim:rb:"), "a stale rebirth took a second confirmation")
+	assert.Equal(t, 1, r.result(ResultRefusedMetric))
+}
