@@ -101,7 +101,7 @@ func (f *providerInstallFence) acquire(ctx context.Context, kubeContext string) 
 		targetErr = f.target(ctx)
 		return targetErr
 	}
-	f.claim, err = acquireClaim(ctx, f.k, ns, "", kubeContext, check)
+	f.claim, err = acquireClaim(ctx, f.k, ns, "", kubeContext, check, nil)
 	if err == nil {
 		return nil
 	}
