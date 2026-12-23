@@ -64,8 +64,9 @@ var (
 	// PersistMetrics is built ONCE, in the initialize phase, and shared by every
 	// EventPersistenceProcessor the NATS manager's oncreate callback builds. See
 	// buildMetrics.
-	PersistMetrics   *processor.PersistMetrics
-	AnalyticsMetrics *model.AnalyticsMetrics
+	PersistMetrics        *processor.PersistMetrics
+	AnalyticsMetrics      *model.AnalyticsMetrics
+	persistenceTenantPeer svcclient.Seam
 
 	// FailedEventsReader and FailedEventsIndexer are the failed-events index: the durable reader
 	// of the stream this service also writes to, and the consumer that stores one row per
@@ -159,7 +160,7 @@ func buildMetrics() {
 func newEventPersistenceProcessor(reader messaging.MessageReader, writer messaging.MessageWriter,
 	opts ...processor.ProcessorOption) *processor.EventPersistenceProcessor {
 	options := append([]processor.ProcessorOption{processor.WithPersistence(Configuration.Persistence),
-		processor.WithInvalidEventFence(invalidEventFence)}, opts...)
+		processor.WithInvalidEventFence(invalidEventFence), processor.WithPersistenceTenantPeer(persistenceTenantPeer)}, opts...)
 	return processor.NewEventPersistenceProcessor(Microservice, reader, writer,
 		core.NewNoOpLifecycleCallbacks(), Api, PersistMetrics, options...)
 }
@@ -538,6 +539,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	subscriptionPeer, subscriptionPeerErr := peers.UserManagement(auth.TenantRead)
+	persistenceTenantPeer = subscriptionPeer
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather

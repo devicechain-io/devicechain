@@ -1149,6 +1149,14 @@ Events are arriving faster than the event store persists them
 
 **含义与处理方式.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**严重程度:** `critical` · **规则组:** `devicechain.jetstream-delivery`
+
+租户写入屏障导致事件被保留
+
+**含义与处理方式.** 检查 event-management 日志中的 tenant_token 及日志中提供的 fence_epoch。检查 user-management 能否核实租户状态。如果租户处于活跃状态，确认租户注册库与事件库是否恢复到彼此一致的时间点。参照恢复指南，在确认哪项删除决定有效之前保留写入屏障。避免重启消费者。JetStream 的保留策略和剩余投递次数限制了事件恢复。
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **严重程度:** `critical` · **规则组:** `devicechain.jetstream-delivery`
