@@ -617,8 +617,11 @@ spec:
             summary: "A service held a message past its acknowledgement window, so it was redelivered"
             description: "The reader for durable {{`{{ $labels.durable }}`}} held a message longer than the broker waits for an acknowledgement, so the broker handed it out again. stage=worker: a send was still running when that happened, so the message may have been sent twice -- look for a slow or unresponsive destination behind this service. stage=buffer: the reader dropped a message it had fetched but not yet handed to a worker, and the broker's redelivery is handled instead; nothing was sent twice, but the service is not keeping up."
         - alert: MaxDeliveryRecordsWaiting
-          # The work queue retains unacked advisories even when a letter was written
-          # but its repair failed. Every pod samples the same count, so use max.
+          # The work queue retains an advisory until its letter is written and its repair has
+          # run. The recorder hands each advisory to a retry consumer with no delivery limit, so a
+          # database or broker outage leaves it waiting and retried, never given up on; a letter
+          # that was written but whose repair failed also waits. Every pod samples the same
+          # count, so use max.
           #
           # 🔴 `[a-z0-9]+`, NOT `.+` -- the reasoning is on DeadLetterWriteLost in
           # prometheusrule-dead-letter.yaml.

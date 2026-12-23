@@ -71,9 +71,7 @@ func MaxDeliveryRecorder(p *Producer) func(*messaging.NatsManager) (messaging.Ma
 		if err != nil {
 			return nil, err
 		}
-		// The recorder counts its own losses (MaxDeliveryLost, on the producer's counter), so
-		// the sink's own hook is a no-op: a loss is then counted once, where the outcome is
-		// decided.
+		// The retry durable retains a failed write, so the sink's loss hook is a no-op.
 		//
 		// It has no tenant-deletion gate of its own: record asks the producer's before it
 		// writes anything, the verbatim copy included.
@@ -135,7 +133,7 @@ func (r *maxDeliveryRecorder) record(ctx context.Context, d messaging.MaxDeliver
 
 	if c := streams.VerbatimCopyFor(d.Suffix); c != "" {
 		if _, err := writeWithRetries(tctx, r.copies[c], verbatimCopy(d.Original, id)); err != nil {
-			return r.failed(d, fmt.Errorf("writing the verbatim copy to %s: %w", c, err))
+			return "", fmt.Errorf("writing the verbatim copy to %s: %w", c, err)
 		}
 	}
 
@@ -173,22 +171,9 @@ func (r *maxDeliveryRecorder) record(ctx context.Context, d messaging.MaxDeliver
 		}
 	}
 	if err := r.sink.writePrepared(tctx, letter, id); err != nil {
-		return r.failed(d, err)
-	}
-	return messaging.MaxDeliveryLettered, nil
-}
-
-// failed decides what a failed write means: on the capture durable's final delivery of the
-// advisory nothing will retry it, so it is a counted LOSS; otherwise the error leaves the
-// advisory unacked to be redelivered.
-func (r *maxDeliveryRecorder) failed(d messaging.MaxDelivery, err error) (messaging.MaxDeliveryOutcome, error) {
-	if !d.Final {
 		return "", err
 	}
-	r.producer.Lost()
-	log.Error().Err(err).Str("stream", d.Stream).Uint64("seq", d.StreamSeq).Str("durable", d.Consumer).
-		Msg("LOST: a message ran out of deliveries with no outcome and could not be dead-lettered")
-	return messaging.MaxDeliveryLost, nil
+	return messaging.MaxDeliveryLettered, nil
 }
 
 // verbatimCopy is the byte-identical copy of an original for its declared copy stream: its

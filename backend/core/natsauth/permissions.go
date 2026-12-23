@@ -219,6 +219,9 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 	// the writers' backpressure read its state. Looking is all an area does to a stream's
 	// configuration; the broker administrator creates and changes it.
 	g.api("STREAM.INFO." + name)
+	if st.Suffix == streams.MaxDeliveries && len(mine) != 0 {
+		g.publish(messaging.RecorderRetrySubject(instance, area))
+	}
 
 	if writes || (st.Suffix == streams.DeviceEventsCapture && area == mqttGatewayArea) {
 		// Writers follow stream leaders; event-sources also samples capture elections.

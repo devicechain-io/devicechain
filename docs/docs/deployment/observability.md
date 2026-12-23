@@ -985,6 +985,12 @@ The stream is a work queue: a recorded notice is deleted, so on a healthy instan
 The counter `devicechain_<area>_max_delivery_records_total{stream,outcome}` says what was done
 with each notice.
 
+The recorder moves each notice to a second consumer that has no delivery limit before it
+acknowledges the first, so a database or broker outage while a dead letter is being written leaves the
+notice waiting, and it is tried again until the letter is written. The recorder no longer has a last
+attempt. The outcome `lost` stays in the counter, and new pods no longer raise it; pods of the
+previous release can still raise it while an upgrade rolls out.
+
 One consumer is an exception, and it is declared as one: the detection engine in
 `event-processing` reads `resolved-events` from its own saved checkpoint. It acknowledges an
 event only once a checkpoint covers it, and after a restart it reads the stream again from the
