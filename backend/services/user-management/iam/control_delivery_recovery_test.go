@@ -160,14 +160,14 @@ func TestCompletedDeliveryRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, status.Active)
 	require.True(t, status.Fenced)
+	in.Target, in.RequestID = control.ModeShadow, "return"
+	in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
+	status, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", status.Phase)
 	c = testCoordinator(NewStore(c.store.db))
 	_, err = c.ReleasedContinuity(ctx, in.Tenant)
 	require.ErrorIs(t, err, errActivationFenced)
-	status, err = c.Request(ctx, in)
-	require.NoError(t, err)
-	require.True(t, status.Fenced && !status.Active)
-	in.Target, in.RequestID = control.ModeShadow, "return"
-	in.ExpectedRevision, in.ExpectedEffectiveRevision = 2, 2
 	for range 2 {
 		status, err = c.Request(ctx, in)
 		require.NoError(t, err)
@@ -179,7 +179,7 @@ func TestCompletedDeliveryRecovery(t *testing.T) {
 	require.EqualValues(t, 1, n)
 }
 
-func TestReturnRecordsLossEvenWhenStale(t *testing.T) {
+func TestStaleReturnCannotDecideCommittedLoss(t *testing.T) {
 	c, f, in := abortFixture(t, 3)
 	ctx := t.Context()
 	c.scan = lostParticipation
@@ -190,16 +190,18 @@ func TestReturnRecordsLossEvenWhenStale(t *testing.T) {
 	var n int64
 	require.NoError(t, f.db.Model(&pendingReturn{}).Count(&n).Error)
 	require.Zero(t, n)
+	require.NoError(t, f.db.Model(&deliveryRecovery{}).Count(&n).Error)
+	require.Zero(t, n)
 	_, err = c.Abort(ctx, in)
 	require.ErrorIs(t, err, errActivationFenced)
-	c.scan = f.census
 	require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
+	c.scan = f.census
 	status, err := c.Status(ctx, in.Tenant)
 	require.NoError(t, err)
 	require.Contains(t, status.Blockers, deliveryRecoveryBlocker)
 }
 
-func TestReleasedContinuityFencesRestoredEnforce(t *testing.T) {
+func TestReturnFencesRestoredEnforce(t *testing.T) {
 	c, f, in := abortFixture(t, 6)
 	ctx := t.Context()
 	back := requested(in.Tenant)
@@ -218,13 +220,16 @@ func TestReleasedContinuityFencesRestoredEnforce(t *testing.T) {
 	}
 	_, err = c.ReleasedContinuity(ctx, in.Tenant)
 	require.ErrorIs(t, err, errActivationFenced)
+	back.RequestID = "retry"
+	queued, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", queued.Phase)
 	var d deliveryRecovery
 	require.NoError(t, f.db.Take(&d).Error)
 	require.EqualValues(t, 1, d.Epoch)
 	require.Equal(t, "EXCLUSION_LOST", d.Reason)
 	c = testCoordinator(NewStore(c.store.db))
-	back.RequestID = "retry"
-	queued, err := c.Request(ctx, back)
+	queued, err = c.Request(ctx, back)
 	require.NoError(t, err)
 	require.Equal(t, "QUEUED", queued.Phase)
 	require.Contains(t, queued.Blockers, deliveryRecoveryBlocker)
@@ -628,11 +633,7 @@ func TestRestrictedRecoveryRefusals(t *testing.T) {
 
 func TestCompletedRecoveryWaitsForAuditedReturn(t *testing.T) {
 	ctx := t.Context()
-	c, f, in := abortFixture(t, 6)
-	c.scan = withoutRoute(f.census)
-	status, err := c.Status(ctx, in.Tenant)
-	require.NoError(t, err)
-	require.True(t, status.Fenced && !status.Active)
+	c, f, back, _ := lostRoute(t, 6)
 	var calls []string
 	f.hold = func(op cj.DeliveryOperation) error {
 		calls = append(calls, op.Boot.Area)
@@ -650,23 +651,21 @@ func TestCompletedRecoveryWaitsForAuditedReturn(t *testing.T) {
 	require.Equal(t, completeActivation, rows[0].Phase)
 	require.Nil(t, rows[0].LeaseUntil)
 	c.scan = f.census
-	_, err = c.ReleasedContinuity(ctx, in.Tenant)
+	_, err := c.ReleasedContinuity(ctx, back.Tenant)
 	require.ErrorIs(t, err, errActivationFenced)
-	back := requested(in.Tenant)
-	back.Target, back.RequestID = control.ModeShadow, "late"
-	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	back.RequestID = "late"
 	_, err = c.Request(ctx, back)
 	require.NoError(t, err)
 	f.missing = cj.DeviceManagement
 	require.Error(t, c.Resume(ctx))
-	status, err = c.Status(ctx, in.Tenant)
+	status, err := c.Status(ctx, back.Tenant)
 	require.NoError(t, err)
 	require.Equal(t, "QUEUED", status.Phase)
 	f.missing = ""
-	interval := f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", in.Tenant)
+	interval := f.db.Model(&controlPlacementInterval{}).Where("tenant_id = ?", back.Tenant)
 	require.NoError(t, interval.UpdateColumn("protected", false).Error)
 	require.Error(t, c.Resume(ctx))
-	status, err = c.Status(ctx, in.Tenant)
+	status, err = c.Status(ctx, back.Tenant)
 	require.NoError(t, err)
 	require.Equal(t, "QUEUED", status.Phase)
 	require.NoError(t, interval.UpdateColumn("protected", true).Error)

@@ -24,24 +24,26 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 	if err != nil || out == nil || !out.Active {
 		return out, err
 	}
-	// A snapshot can establish release history but cannot establish live
-	// participation. Never run discovery or persist a decision inside it.
+	// Active requires live participation. Qualify outside the snapshot
+	// and keep the observation local to this response.
 	if InSnapshot(ctx) {
 		return nil, ErrOutsideSnapshot
 	}
-	v := c.census(ctx, release.TenantId, release.Revision)
-	if reason := deliveryLoss(v, release.TenantId); reason != "" {
-		if err := c.fenceRelease(ctx, release, reason); err != nil {
-			return nil, err
-		}
-	}
+	reason := deliveryLoss(c.census(ctx, release.TenantId, release.Revision), release.TenantId)
 	// A return, purge or concurrent fence may have won during discovery.
 	var current journalRequest
 	out, err = c.storedStatus(ctx, key, &current)
-	if err == nil && out != nil && out.Active && (current.key() != release.key() || current.Epoch != release.Epoch) {
+	if err != nil || out == nil || !out.Active {
+		return out, err
+	}
+	if current.key() != release.key() || current.Epoch != release.Epoch {
 		return nil, errActivationFenced
 	}
-	return out, err
+	if reason != "" {
+		out.Active, out.Fenced, out.Effective = false, true, control.ModeShadow
+		out.Blockers = append(out.Blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: reason})
+	}
+	return out, nil
 }
 
 func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release *journalRequest) (*ControlStatus, error) {
