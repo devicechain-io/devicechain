@@ -322,24 +322,18 @@ func pullWireCost(c *Command) int {
 //
 // 🔴 EVERY PREDICATE THE SELECTION APPLIES IS APPLIED AGAIN HERE, because the read and the write
 // are two statements. A command that expires, or whose batch is called off, in between must not be
-// handed to the device: the claim is the last point at which it can still be refused.
+// handed to the device: the claim is the last point at which it can still be refused. Expiry, the
+// window and a disabled device are applied by applyDispatch, like every other claim's.
 func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string) (*Command, error) {
-	// The time of THIS statement, not of the pull's start: the read and the claims before this one
-	// take time, and a command that expired during them must not be handed out.
-	now := time.Now()
-	liveSQL, liveArgs := liveWhere(now)
-	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, capture := api.beginDispatchCapture(ctx, now)
+	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
 	capture.resyncHold = true
 	capture.directPull = true
+	capture.row = []any{"id = ?", c.ID}
 	var claimed Command
 	claimed.ID = c.ID
 	claim := api.RDB.DB(ctx).Model(&claimed).
 		Where("id = ? AND device_token = ?", c.ID, deviceToken).
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
-		Where(liveSQL, liveArgs...).
-		Where(heldSQL, heldArgs...).
-		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)
 	if api.checksControl() || routeExclusionEnabled {
@@ -357,7 +351,6 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	nonce := newDispatchNonce()
 	won, err := api.applyDispatch(claim, map[string]any{
 		"status":            CommandSent.String(),
-		"sent_time":         sql.NullTime{Time: now, Valid: true},
 		"dispatch_nonce":    sql.NullString{String: nonce, Valid: true},
 		"delivery_attempts": gorm.Expr("COALESCE(delivery_attempts, 0) + 1"),
 	}, &capture)

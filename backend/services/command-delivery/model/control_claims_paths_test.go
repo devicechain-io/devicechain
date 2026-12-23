@@ -177,6 +177,9 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/api.go", "Api.MarkSentByToken", "applyDispatch", "", nil},
 	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "dispatchAdmission", "", nil},
 	{claimsCD + "model/control_dispatch.go", "Api.applyDispatch", "claim.Updates", "dispatchAdmission", nil},
+	// applyDispatch reaches claimRow only when no activation check or route fence applies, so there is
+	// no admission to require. Its second attempt must hold the row and have decided it again.
+	{claimsCD + "model/control_dispatch.go", "Api.claimRow", "claim.Updates", "lockClaim", nil},
 	{claimsCD + "model/control_dispatch.go", "Api.CheckDispatchHandoff", "dispatchAdmission", "", nil},
 	// The reservation wins the nonce through applyDispatch, which runs the claim's lock and observation
 	// and the dispatch admission in one transaction with the update; an unverified activation defers it.
