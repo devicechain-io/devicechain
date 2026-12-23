@@ -1,6 +1,10 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
+TestClaimsV20ContinuityDormant
+TestClaimsV20ContinuityFence
+TestClaimsV20ContinuityOneConnection
+TestClaimsV20ContinuityRollback
 TestClaimsV20CoordinatorUsesTheDurableSigner
 TestClaimsV20DeliveryDeadlineOnASlowPod
 TestClaimsV20DeliveryHoldRecovery
