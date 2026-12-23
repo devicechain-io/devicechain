@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -97,12 +96,7 @@ func verifiedHistoryPage[T any](ctx context.Context, api *Api, query func(*gorm.
 	if requiresPositionVerification(ctx) {
 		return verifiedHistory(ctx, api, query, tokens)
 	}
-	opts := rdb.SnapshotOptions{}
-	if deadline, ok := ctx.Deadline(); ok {
-		// Keep the caller's budget. Zero selects the snapshot default, so use
-		// a positive timeout even when the parent deadline already expired.
-		opts.Timeout = max(time.Until(deadline), time.Nanosecond)
-	}
+	opts := rdb.SnapshotOptions{Timeout: rdb.SnapshotTimeoutForCaller(ctx)}
 	var result T
 	err := api.RDB.ReadSnapshot(ctx, opts, func(_ context.Context, tx *gorm.DB) error {
 		var err error

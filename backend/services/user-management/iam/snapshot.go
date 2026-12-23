@@ -9,16 +9,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
 type snapshotKey struct{}
 
-// ReadSnapshotTimeout bounds one snapshot, whatever deadline its caller brought (a caller with
-// none would otherwise hold the transaction, and its pooled connection, for as long as it
-// liked). A decision's reads take milliseconds; one that has not finished in this long is
-// refused, and the caller treats that error as a refusal. A variable only so a test can
-// shorten it.
+// ReadSnapshotTimeout caps a decision snapshot even when its caller has a longer deadline.
+// A variable only so a test can shorten it.
 var ReadSnapshotTimeout = 5 * time.Second
 
 // ErrOutsideSnapshot means a store operation cannot honor the caller's snapshot.
@@ -36,11 +34,19 @@ func InSnapshot(ctx context.Context) bool {
 // NATS KV and process configuration, are not part of this snapshot. Nested calls
 // reuse the outer snapshot; fn's error rolls the transaction back and is returned.
 func (s *Store) ReadSnapshot(ctx context.Context, fn func(ctx context.Context) error) error {
+	return s.readSnapshot(ctx, ReadSnapshotTimeout, fn)
+}
+
+func (s *Store) readPageSnapshot(ctx context.Context, fn func(ctx context.Context) error) error {
+	return s.readSnapshot(ctx, rdb.SnapshotTimeoutForCaller(ctx), fn)
+}
+
+func (s *Store) readSnapshot(ctx context.Context, timeout time.Duration, fn func(ctx context.Context) error) error {
 	if InSnapshot(ctx) {
 		return fn(ctx)
 	}
 	// The outer snapshot alone sets the bound; a nested call reuses its context, deadline included.
-	ctx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// sys, not a second system-context call site: ctx carries no snapshot here, so this is the
 	// instance-global pool handle every store read already uses.
