@@ -127,6 +127,10 @@
 #                                 replay the appropriate verdicts and controls for this session.
 #   hack/upgrade-rig.sh selftest v20
 #                                 feed all four judges recorded evidence and check interruption wiring.
+#   hack/upgrade-rig.sh pause-count <evidence-dir> <stored.tsv>
+#                                 compare a paused-upgrade sender's PUBACKs with Timescale row counts.
+#   hack/upgrade-rig.sh selftest pause-count
+#                                 prove the ACK-to-row judge and its planted defects without a cluster.
 #   hack/upgrade-rig.sh automation the automation area is enabled on the upgraded instance while BASELINE pods
 #                                 still serve: its migration finishes before its first pod exists, the
 #                                 baseline pods carry on, a baseline user-management with no credential for
@@ -10779,6 +10783,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_bulkroll
   selftest_v118
   selftest_v20
+  v20_pause_count selftest
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -11246,6 +11251,16 @@ if [[ "${1:-}" == selftest && "${2:-}" == images ]]; then
   exit
 fi
 
+# These modes take only local evidence and can run without the release CLI pair.
+if [[ "${1:-}" == pause-count ]]; then
+  v20_pause_count judge "${@:2}"
+  exit
+fi
+if [[ "${1:-}" == selftest && "${2:-}" == pause-count ]]; then
+  v20_pause_count selftest
+  exit
+fi
+
 if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
   "${2:-}" != v20 && "${2:-}" != v20-shell && "${2:-}" != operator-leader ) ]]; then
   select_drill_clis
@@ -11362,7 +11377,7 @@ selftest)
     selftest_bulkroll
     say "SELF-TEST PASSED (the bulkroll phase only)"
     ;;
-  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll', 'selftest bulkroll' or 'selftest v20'" ;;
+  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll', 'selftest bulkroll', 'selftest v20' or 'selftest pause-count'" ;;
   esac
   ;;
 down) cmd_down ;;
@@ -11451,5 +11466,5 @@ and event history belongs to the DR drill, not this one."
   v118_ranwhat
   say "$(drill_complete_banner "$baseline_tag" "$(controls_not_run_file)")"
   ;;
-*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;
+*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | pause-count | automation | all | selftest | down" ;;
 esac

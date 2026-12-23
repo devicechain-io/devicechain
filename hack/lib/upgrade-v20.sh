@@ -9,6 +9,10 @@ v20_watch_pid=''
 overlap_pid='' overlap_forward='' overlap_dir=''
 overlap_probe="$repo_root/hack/lib/upgrade-overlap.py"
 
+v20_pause_count() {
+  python3 "$repo_root/hack/lib/upgrade-pause-count.py" "$@"
+}
+
 selftest_v20() {
   selftest_v20_shell
   (cd "$repo_root/backend/cli" && go test -count=1 -timeout 10m ./internal/v118rig -run 'TestV20RecordedEvidence|TestMissingEvidence')
