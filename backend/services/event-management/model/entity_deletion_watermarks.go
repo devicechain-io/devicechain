@@ -20,6 +20,10 @@ import (
 const EntityDeletionResweepDelay = 10 * time.Minute
 const EntityDeletionResweepLimit = 100
 
+// ErrEntityDeletionCleanupAfterCommit marks a cleanup failure after the deletion
+// watermark and its resweep schedule committed together.
+var ErrEntityDeletionCleanupAfterCommit = errors.New("entity deletion cleanup failed after watermark commit")
+
 // EntityDeletionWatermark retains the latest deletion even after its resweep has
 // finished, so arbitrarily late deliveries still pass through the insert filter.
 // The tenant purge discovers its tenant_id column without a table registration.
@@ -73,15 +77,17 @@ func (api *Api) recordEntityDeletion(ctx context.Context, typ, token string, bef
 		}).Create(&w).Error; err != nil {
 			return err
 		}
-		return tx.Model(&EntityDeletionWatermark{}).
-			Where("entity_type = ? AND entity_token = ?", typ, token).Updates(arm).Error
+		if err := tx.Model(&EntityDeletionWatermark{}).
+			Where("entity_type = ? AND entity_token = ?", typ, token).Updates(arm).Error; err != nil {
+			return err
+		}
+		// Read the maximum while this transaction still holds the upsert's row lock.
+		return tx.Where("entity_type = ? AND entity_token = ?", typ, token).Take(&w).Error
 	})
 	if err != nil {
 		return time.Time{}, err
 	}
-	// Read the maximum, including a concurrent deletion that won the upsert race.
-	err = api.RDB.DB(ctx).Where("entity_type = ? AND entity_token = ?", typ, token).Take(&w).Error
-	return w.DeletedTime, err
+	return w.DeletedTime, nil
 }
 
 // anchorCleanupQuery is the shared cleanup policy, not proof of entity incarnation.

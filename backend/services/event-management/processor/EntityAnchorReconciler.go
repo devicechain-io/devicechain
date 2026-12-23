@@ -5,13 +5,15 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
+
 	emmodel "github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entityevent"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
-	"sync"
 )
 
 // EntityAnchorReconciler consumes entity-deletion events (ADR-044) and removes the
@@ -121,10 +123,9 @@ func (r *EntityAnchorReconciler) readLoop(ctx context.Context) {
 	})
 }
 
-// handle reconciles a single entity-deletion event: it stamps the tenant carried on
-// the subject, deletes the referencing anchors, and acks. Poison (no tenant /
-// unparseable payload) is acked to drop it; a transient DB error is left unacked for
-// AckWait-paced redelivery until the poison ceiling, then dropped.
+// handle acknowledges a deletion once its watermark and resweep are durable.
+// Failed deliveries before that point stay unacked for the broker's retries and
+// max-delivery recorder. An erased tenant has no remaining cleanup obligation.
 func (r *EntityAnchorReconciler) handle(ctx context.Context, msg messaging.Message) {
 	tctx, tenant, ok := messaging.TenantContextFromSubject(ctx, msg.Subject)
 	if !ok {
@@ -134,8 +135,11 @@ func (r *EntityAnchorReconciler) handle(ctx context.Context, msg messaging.Messa
 	}
 	event, err := entityevent.UnmarshalEntityDeletedEvent(msg.Value)
 	if err != nil {
-		log.Error().Err(err).Str("subject", msg.Subject).Msg("Dropping unparseable entity-deleted event")
-		_ = msg.Ack()
+		log.Error().Err(err).Str("subject", msg.Subject).Msg("Could not decode entity-deleted event")
+		return
+	}
+	if event.EntityType == "" || event.EntityToken == "" || event.DeletedTime.IsZero() {
+		log.Error().Str("subject", msg.Subject).Msg("Entity-deleted event is missing its type, token or deletion time")
 		return
 	}
 	// Bound cleanup by the platform's receipt time, strictly before deletion
@@ -143,23 +147,22 @@ func (r *EntityAnchorReconciler) handle(ctx context.Context, msg messaging.Messa
 	// token's buffered telemetry even when its device timestamp predates deletion.
 	removed, err := r.Api.DeleteAnchorsForEntity(tctx, string(event.EntityType), event.EntityToken, event.DeletedTime)
 	if err != nil {
-		switch messaging.Dispose(msg, err) {
-		case messaging.TenantErased:
+		switch disposition := messaging.Dispose(msg, err); {
+		case disposition == messaging.TenantErased:
 			log.Debug().Err(err).Msg("Dropping message for an erased tenant")
 			_ = msg.Ack()
-			return
-		case messaging.Exhausted:
-			// If the watermark committed before cleanup failed, its armed periodic
-			// resweep covers this exhausted delivery (including a crash after commit).
-			log.Error().Err(err).Str("entity", event.EntityToken).Int("delivered", msg.NumDelivered).
-				Msg("Giving up on entity-deleted event after max delivery attempts")
+		case errors.Is(err, emmodel.ErrEntityDeletionCleanupAfterCommit):
+			log.Warn().Err(err).Str("entity", event.EntityToken).Msg("Committed deletion watermark; resweep will retry anchor cleanup")
 			_ = msg.Ack()
-			return
+		case disposition == messaging.Exhausted:
+			// The broker recorder preserves the retained deletion in a dead letter
+			// and counts the outcome. Acknowledging here would suppress its advisory.
+			log.Error().Err(err).Str("entity", event.EntityToken).Int("delivered", msg.NumDelivered).
+				Msg("Deletion watermark unconfirmed after max delivery attempts; leaving delivery for the broker recorder")
+		default:
+			// AckWait paces retries. An immediate nak would burn MaxDeliver during an outage.
+			log.Warn().Err(err).Str("entity", event.EntityToken).Msg("Deletion watermark unconfirmed; will retry on redelivery")
 		}
-		// Transient: leave it UNACKED (do not nak) so AckWait paces redelivery — an
-		// immediate nak would burn MaxDeliver in ~1.4ms inside an outage. Reference
-		// disposition: event-sources' settler (ADR-030).
-		log.Warn().Err(err).Str("entity", event.EntityToken).Msg("Anchor cleanup failed; will retry on redelivery")
 		return
 	}
 	log.Debug().Str("tenant", tenant).Str("entityType", string(event.EntityType)).
