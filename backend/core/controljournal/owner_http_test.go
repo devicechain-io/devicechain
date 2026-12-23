@@ -7,11 +7,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -26,12 +29,16 @@ type wireAPI struct {
 	boots    []ShadowBoot
 	writes   atomic.Int32
 	observed time.Time
+	resume   <-chan struct{}
 }
 
 func (a *wireAPI) AnswerControlOperation(ctx context.Context, p *OwnerProcess, request []byte) ([]byte, error) {
 	return p.Answer(request, func(o OwnerOperation) (time.Time, error) {
 		if !o.Authenticated() || !a.observed.Before(o.Deadline) {
 			return time.Time{}, ErrOwnerProof
+		}
+		if a.resume != nil {
+			<-a.resume
 		}
 		a.writes.Add(1)
 		return a.observed, nil
@@ -53,6 +60,98 @@ func (a *wireAPI) AnswerDelivery(ctx context.Context, p *OwnerProcess, raw []byt
 
 func (a *wireAPI) AnswerRegistered(ctx context.Context, p *OwnerProcess, raw []byte) ([]byte, error) {
 	return p.AnswerRegistered(raw, func(OwnerOperation) ([]ShadowBoot, time.Time, error) { return a.boots, a.observed, nil })
+}
+
+func ownerStatus(h http.Handler, source int, action string, body io.Reader) int {
+	r := httptest.NewRequest(http.MethodPost, ownerPrefix+action, body)
+	r.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", source)
+	r.Header.Set("Content-Type", ownerMedia)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+func TestOwnerWorkerRefusalPreservesAllowance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOperationFixture(t)
+		tr, renew := f.renewalFixture(t, time.Second)
+		resume := make(chan struct{})
+		tr.api = &wireAPI{observed: f.now, resume: resume}
+		h := tr.newServer(t.Context()).Handler
+		// The same UM source sends operations for a different tenant.
+		tenant := f.op.TenantId
+		f.op.TenantId = "other"
+		f.op.Continuity = f.statement(t)
+		op := f.authorize(t, f.op)
+		done := make(chan int, 6)
+		func() {
+			defer close(resume)
+			for source := 1; source <= 6; source++ {
+				go func() { done <- ownerStatus(h, source, "operation", bytes.NewReader(op)) }()
+				if source == 1 {
+					synctest.Wait()
+					for range 60 {
+						require.Equal(t, 429, ownerStatus(h, 1, "operation", nil), "per-source worker reserve")
+					}
+				}
+			}
+			synctest.Wait()
+			require.Empty(t, done, "all ordinary workers should be busy")
+			require.Equal(t, 429, ownerStatus(h, 7, "identify", nil), "global worker reserve")
+			require.Equal(t, 200, ownerStatus(h, 1, "renew", bytes.NewReader(renew)))
+			_, err := tr.Released(core.WithTenant(t.Context(), tenant))
+			require.NoError(t, err)
+		}()
+		for range 6 {
+			require.Equal(t, 200, <-done)
+		}
+		require.Equal(t, 200, ownerStatus(h, 1, "operation", bytes.NewReader(op)), "worker refusals spent the allowance")
+	})
+}
+
+func TestOwnerRenewalWorkerBounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := NewOwnerTransport(nil, nil).newServer(t.Context()).Handler
+		done := make(chan int, 8)
+		for i := range 8 {
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			go func() { done <- ownerStatus(h, i/2+1, "renew", reader) }()
+			if i == 1 {
+				synctest.Wait()
+				require.Equal(t, 429, ownerStatus(h, 1, "renew", nil), "per-source worker limit")
+			}
+		}
+		synctest.Wait()
+		require.Empty(t, done)
+		require.Equal(t, 429, ownerStatus(h, 5, "renew", nil), "global worker limit")
+	})
+}
+
+func TestOwnerRenewalRateReserve(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr, renew := newOperationFixture(t).renewalFixture(t, 20*time.Second)
+		h := tr.newServer(t.Context()).Handler
+		// Empty requests reach validation (400) only when admitted.
+		for source := 1; source <= 5; source++ {
+			for range 48 {
+				require.Equal(t, 400, ownerStatus(h, source, "operation", nil))
+			}
+			require.Equal(t, 429, ownerStatus(h, source, "operation", nil))
+		}
+		require.Equal(t, 429, ownerStatus(h, 6, "floor", nil), "global rate reserve")
+		for source := 1; source <= 5; source++ {
+			require.Equal(t, 200, ownerStatus(h, source, "renew", bytes.NewReader(renew)))
+			for range 11 {
+				require.Equal(t, 400, ownerStatus(h, source, "renew", nil))
+			}
+			require.Equal(t, 429, ownerStatus(h, source, "renew", nil), "per-source rate limit")
+		}
+		require.Equal(t, 429, ownerStatus(h, 6, "renew", nil), "global rate limit")
+		time.Sleep(10 * time.Second)
+		require.Equal(t, 400, ownerStatus(h, 1, "operation", nil), "rate refusals must return workers")
+		require.Equal(t, 200, ownerStatus(h, 1, "renew", bytes.NewReader(renew)))
+	})
 }
 
 func TestRegisteredTLS(t *testing.T) {
