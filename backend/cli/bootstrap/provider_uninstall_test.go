@@ -105,7 +105,7 @@ func (f *rolloutFixture) removalController() {
 
 func (f *rolloutFixture) sessionController() {
 	r := f.r
-	f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		sec := a.(kt.CreateAction).GetObject().(*v1.Secret)
 		if sec.Name != r.img.browser() {
 			return false, nil, nil
@@ -209,7 +209,7 @@ func TestProviderUninstallResume(t *testing.T) {
 				require.NotContains(t, err.Error(), providerDryRunCanary)
 			} else {
 				interrupted := false
-				f.k.PrependReactor("update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
+				prependFakeReactor(&f.k.Fake, "update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
 					var s providerReceipt
 					require.NoError(t, json.Unmarshal([]byte(a.(kt.UpdateAction).GetObject().(*v1.ConfigMap).Data[lifecycleKey]), &s))
 					if !interrupted && s.Operation.Phase == stop {

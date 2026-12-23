@@ -118,8 +118,6 @@ func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
 		}))
 	}
 	f.workloads()
-	require.NoError(t, r.fence.acquire(ctx, r.o.Context))
-	t.Cleanup(func() { r.fence.claim.Release(context.Background()) })
 	k.PrependReactor("create", "secrets", f.record)
 	k.PrependReactor("update", "secrets", f.record)
 	k.PrependReactor("create", "configmaps", f.record)
@@ -127,6 +125,8 @@ func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
 	for _, verb := range []string{"create", "update", "delete"} {
 		d.PrependReactor(verb, "*", f.record)
 	}
+	require.NoError(t, r.fence.acquire(ctx, r.o.Context))
+	t.Cleanup(func() { r.fence.claim.Release(context.Background()) })
 	observer := r.phases[0]
 	require.NoError(t, r.history(ctx, nil).Create(&release.Release{Name: FleetManagerReleaseName, Namespace: "fleet", Version: 1, Chart: r.chart, Config: observer.values, Manifest: observer.manifest, Info: &release.Info{Status: release.StatusDeployed}}))
 	// The rollout starts after the separately tested preparation phase.
@@ -634,7 +634,7 @@ func TestProviderForbiddenNodeRead(t *testing.T) {
 	})
 	// A second poll would succeed and hide the failed read.
 	denied := false
-	f.k.PrependReactor("get", "nodes", func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "get", "nodes", func(kt.Action) (bool, runtime.Object, error) {
 		if denied {
 			return false, nil, nil
 		}

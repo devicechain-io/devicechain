@@ -81,7 +81,7 @@ func TestConfirmHeldForNeedsTheLeaseToOutlastTheWrite(t *testing.T) {
 		claim.lastHeld = time.Now().Add(-(claimLeaseDuration - 5*time.Second))
 		claim.mu.Unlock()
 		if !renews {
-			cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			prependFakeReactor(&cs.Fake, "update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, errors.New("update refused")
 			})
 		}
@@ -115,7 +115,7 @@ func ageLeaseRenewal(t *testing.T, cs *fake.Clientset, age time.Duration) {
 }
 
 func refuseLeaseUpdates(cs *fake.Clientset) {
-	cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&cs.Fake, "update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("update refused")
 	})
 }

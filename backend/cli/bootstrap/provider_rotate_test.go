@@ -162,7 +162,7 @@ func rotationController(t *testing.T, f *rolloutFixture) {
 		require.NoError(t, err)
 		return false, nil, nil
 	})
-	f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		s := a.(kt.CreateAction).GetObject().(*v1.Secret)
 		if strings.HasPrefix(s.Name, "sh.helm.") {
 			return false, nil, nil
@@ -185,7 +185,7 @@ func TestProviderRotateInterruptions(t *testing.T) {
 	o.Operation = "rotate"
 	ctx := t.Context()
 	seen := map[string]bool{}
-	f.k.PrependReactor("update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
 		cm := a.(kt.UpdateAction).GetObject().(*v1.ConfigMap)
 		var s providerReceipt
 		require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &s))

@@ -318,7 +318,7 @@ func TestALockTakenOverBeforeTheStampIsNotASuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	gets := 0
-	cs.PrependReactor("get", "leases", func(clienttesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&cs.Fake, "get", "leases", func(clienttesting.Action) (bool, runtime.Object, error) {
 		gets++
 		if gets == 2 { // the second read is recordRunEnded's own check, after finishUpgradePhase's confirmation
 			// Through the tracker: the clientset's own verbs would take the lock this reactor runs under.

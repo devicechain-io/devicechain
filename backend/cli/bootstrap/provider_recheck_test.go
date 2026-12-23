@@ -91,7 +91,7 @@ func (f *rolloutFixture) serve(i int, path string, status int, answer http.Handl
 
 func (f *rolloutFixture) unavailable(verb, resource string) func() {
 	broken := true
-	f.k.PrependReactor(verb, resource, func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, verb, resource, func(kt.Action) (bool, runtime.Object, error) {
 		if broken && f.final {
 			return true, nil, apierrors.NewTooManyRequests("busy", 1)
 		}
