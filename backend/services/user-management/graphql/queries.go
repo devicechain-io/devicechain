@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -13,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/identity"
 	"gorm.io/gorm"
 )
 
@@ -329,6 +331,46 @@ func (r *SchemaResolver) TenantGovernance(ctx context.Context) (*TenantGovernanc
 		return nil, err
 	}
 	return &TenantGovernanceResolver{t: t}, nil
+}
+
+type agentActuationStateResolver struct{ state identity.AgentActuationState }
+
+func (r *agentActuationStateResolver) Tenant() string    { return r.state.Tenant }
+func (r *agentActuationStateResolver) TenantID() *string { return r.state.TenantID }
+func (r *agentActuationStateResolver) Lifecycle() string { return r.state.Lifecycle }
+func (r *agentActuationStateResolver) Enabled() bool     { return r.state.Enabled }
+func (r *agentActuationStateResolver) ActuationGeneration() string {
+	return strconv.FormatInt(r.state.ActuationGeneration, 10)
+}
+
+// TenantAgentActuationStates reads the request tenant or an instance service's explicit batch.
+func (r *SchemaResolver) TenantAgentActuationStates(ctx context.Context, args struct{ Tenants *[]string }) ([]*agentActuationStateResolver, error) {
+	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
+		return nil, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, core.ErrNoTenant
+	}
+	tenants := []string{tenant}
+	if args.Tenants != nil {
+		tenants = *args.Tenants
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+	for _, token := range tenants {
+		if claims.Tenant != "" && claims.Tenant != token {
+			return nil, auth.ErrForbidden
+		}
+	}
+	states, err := r.getIdentityManager(ctx).AgentActuationStates(ctx, tenants)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*agentActuationStateResolver, 0, len(states))
+	for _, state := range states {
+		out = append(out, &agentActuationStateResolver{state: state})
+	}
+	return out, nil
 }
 
 // TenantTokens lists every tenant token on the instance (requires the SYSTEM-tier

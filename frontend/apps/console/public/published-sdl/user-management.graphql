@@ -385,6 +385,20 @@ input TenantBrandingInput {
     accent: String
 }
 
+"""Effective tenant-wide agent actuation from the policy owner."""
+type TenantAgentActuationState {
+    """The tenant token requested by the caller."""
+    tenant: String!
+    """The immutable tenant row ID as decimal text, or null for a missing tenant."""
+    tenantId: String
+    """The tenant lifecycle, including active, disabled, purging, or missing."""
+    lifecycle: String!
+    """Whether the tenant lifecycle, instance Preview switch, and published policy allow agent actuation."""
+    enabled: Boolean!
+    """The committed actuation generation as decimal text, or "0" when there is no policy head."""
+    actuationGeneration: String!
+}
+
 """
 The limits that apply to one tenant, resolved for the services that enforce them: each
 value is the tenant's own setting if it has one, otherwise the setting of the tenant's
@@ -1289,6 +1303,11 @@ type Query {
     # The ingest governance overrides for the caller's tenant (requires
     # tenant:read); read by the enforcing service over a service token.
     tenantGovernance: TenantGovernance!
+    """Effective agent actuation in request order. Requires a service token with tenant:read."""
+    tenantAgentActuationStates(
+        """Defaults to the request tenant. Instance services can name up to 1000 tenants for a sweep."""
+        tenants: [String!]
+    ): [TenantAgentActuationState!]!
     """Control admission policy for the current tenant, served to the owning area services."""
     tenantControlAdmissionPolicy: ControlAdmissionPolicy!
     """(Preview: may change in a minor release.) Whether a person still has access to a control hold. Only the device-management service may ask."""

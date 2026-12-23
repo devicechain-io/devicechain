@@ -45,6 +45,8 @@ var rawAllowUserManagement = rawAreaAllowList{
 		},
 	},
 	joins: []siteEntry{
+		{Path: "backend/services/user-management/iam/agent_policy.go", Func: "Store.AgentActuationRows", Count: 1,
+			Why: "matches the policy's tenant_id to the requested tenant's canonical token in iam_tenants, whose tenant key is named token"},
 		{
 			Path: "backend/services/user-management/iam/store.go", Func: "Store.ListTenants", Count: 1,
 			Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +

@@ -296,3 +296,24 @@ func (s *Store) ApproverCandidates(ctx context.Context, identityIDs []uint) (map
 	}
 	return out, nil
 }
+
+// AgentActuationRow holds the inputs to the owner decision from one SQL statement.
+type AgentActuationRow struct {
+	Token         string
+	ID            uint
+	PurgeState    PurgeState
+	TenantEnabled bool
+	Generation    int64
+	Document      *string
+}
+
+// AgentActuationRows reads requested tenants even when their published policy is absent.
+func (s *Store) AgentActuationRows(ctx context.Context, tenants []string) ([]AgentActuationRow, error) {
+	var rows []AgentActuationRow
+	db := s.sys(ctx).Model(&Tenant{}).
+		Select("iam_tenants.token, iam_tenants.id, iam_tenants.purge_state, iam_tenants.enabled AS tenant_enabled, COALESCE(p.actuation_generation, 0) AS generation, v.document").
+		Joins("LEFT JOIN iam_agent_policies p ON p.tenant_id = iam_tenants.token").
+		Joins("LEFT JOIN iam_agent_policy_versions v ON v.tenant_id = p.tenant_id AND v.version = p.published_version AND p.published_version > 0 AND NOT p.operator_suspended AND NOT p.tenant_actuation_off AND iam_tenants.enabled AND iam_tenants.purge_state = ?", PurgeActive)
+	err := rdb.FindByKeys(db, &rows, "token", tenants)
+	return rows, err
+}
