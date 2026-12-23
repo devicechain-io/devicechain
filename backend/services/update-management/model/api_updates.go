@@ -569,12 +569,12 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	if err := checkAssignmentProfile(artifact, deviceToken, facts.Profile); err != nil {
 		return nil, err
 	}
+	if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
+		return nil, err
+	}
 
 	var view *UpdateAssignmentView
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
-			return err
-		}
 		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
 			return err
 		}

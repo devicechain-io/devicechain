@@ -65,7 +65,7 @@ func TestControlAdmissionPolicyWire(t *testing.T) {
 
 	serviceSchema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
 	const query = `{ tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision effectiveRevision } }`
-	for _, subject := range []string{"event-processing", "device-management", "command-delivery"} {
+	for _, subject := range []string{"event-processing", "device-management", "command-delivery", "update-management"} {
 		claims := principalStandingServiceClaims()
 		claims.Subject = subject
 		ctx := context.WithValue(core.WithTenant(auth.WithClaims(context.Background(), claims), "acme"), ContextIdentityKey, mgr)

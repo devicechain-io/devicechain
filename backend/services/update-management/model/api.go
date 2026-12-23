@@ -94,8 +94,7 @@ type Limits struct {
 // Api is the artifact catalogue's persistence and verification surface.
 type Api struct {
 	updateControl updateControlReader
-	// Fixed for the serving process. Until enrolment is wired, an enforcing
-	// build has no registered boot and must defer.
+	// Fixed before the serving process accepts work.
 	issuerBoot           issuerBoot
 	issuerEnabledForTest bool
 

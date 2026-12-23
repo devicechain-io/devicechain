@@ -9,8 +9,24 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpdateControlRequiresVerifiedPolicy(t *testing.T) {
+	api := &Api{issuerEnabledForTest: true}
+	ctx := tenantCtx("acme")
+	require.ErrorIs(t, api.admitUpdate(ctx, "dev-1", "fw-1"), errUpdateDeferred)
+	policy := cj.Policy{TenantId: "acme", Requested: control.ModeInherit, Effective: control.ModeShadow}
+	var readErr error
+	api.SetControlPolicySource(func(context.Context, string) (cj.Policy, error) { return policy, readErr })
+	require.NoError(t, api.admitUpdate(ctx, "dev-1", "fw-1"))
+	readErr = context.DeadlineExceeded
+	require.ErrorIs(t, api.admitUpdate(ctx, "dev-1", "fw-1"), errUpdateDeferred)
+	readErr = nil
+	policy.Requested = control.ModeEnforce
+	require.ErrorIs(t, api.admitUpdate(ctx, "dev-1", "fw-1"), errUpdateDeferred)
+}
 
 func TestUpdateControlGrantDrain(t *testing.T) {
 	e := newUpdateEnv(t)

@@ -296,6 +296,14 @@ func TestClaimsV20OTAPurgeAndReusePostgres(t *testing.T) {
 	require.Error(t, s.finish(ctx, work))
 	_, err = tenantpurge.Sweep(sys, db, plan, p.TenantId, epoch, nil)
 	require.NoError(t, err)
+	for _, row := range []any{&issuerFence{}, &issuerWork{}, &issuerReceipt{}} {
+		var remaining int64
+		require.NoError(t, db.WithContext(sys).Model(row).Where("tenant_id = ?", p.TenantId).Count(&remaining).Error)
+		require.Zero(t, remaining, "%T survived tenant purge", row)
+	}
+	var boot issuerRegistration
+	require.NoError(t, db.WithContext(sys).Where("boot_id = ?", firstIssuer.BootID).Take(&boot).Error)
+	require.False(t, boot.Retired, "the pod still serves other tenants")
 	_, err = s.begin(ctx, firstIssuer, scope)
 	require.Error(t, err)
 	require.NoError(t, tenantpurge.LiftFence(sys, db, plan, p.TenantId, epoch.Add(time.Second), nil))
@@ -322,6 +330,48 @@ func TestClaimsV20OTAPurgeAndReusePostgres(t *testing.T) {
 	stale := issuerProof(p.TenantId)
 	_, err = s.idle(ctx, stale, g, []issuerIdle{s.report(t, ctx, stale, g, firstIssuer)})
 	require.Error(t, err)
+}
+
+func TestClaimsV20OTAIssuerLifecyclePostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	ctx := e.ctx()
+	old := e.replica()
+	old.issuerEnabledForTest = true
+	pod := e.tenant
+	require.NoError(t, old.StartControlIssuer(t.Context(), pod))
+	before := old.issuerBoot
+	require.NoError(t, old.StartControlIssuer(t.Context(), pod))
+	require.Equal(t, before, old.issuerBoot)
+	scope, _, err := old.issuers().readScope(e.mgr.DB(ctx), e.tenant)
+	require.NoError(t, err)
+	work, err := old.issuers().begin(ctx, before, scope)
+	require.NoError(t, err)
+
+	// Start a fresh API over the same registry without a graceful shutdown.
+	next := e.replica()
+	next.issuerEnabledForTest = true
+	require.NoError(t, next.StartControlIssuer(t.Context(), pod))
+	require.NotEqual(t, before.BootID, next.issuerBoot.BootID)
+	var registrations []issuerRegistration
+	db := e.mgr.DB(t.Context())
+	require.NoError(t, db.Where("pod_uid = ?", pod).Order("generation").Find(&registrations).Error)
+	require.Len(t, registrations, 2)
+	require.Equal(t, before, registrations[0].Issuer)
+	require.True(t, registrations[0].Retired)
+	require.Equal(t, next.issuerBoot, registrations[1].Issuer)
+	require.False(t, registrations[1].Retired)
+	_, err = old.issuers().begin(ctx, before, scope)
+	require.ErrorIs(t, err, errUpdateDeferred)
+
+	require.NoError(t, old.RetireControlIssuer(t.Context()), "late shutdown leaves the successor live")
+	settled, err := next.issuers().begin(ctx, next.issuerBoot, scope)
+	require.NoError(t, err)
+	require.NoError(t, next.issuers().finish(ctx, settled))
+	require.NoError(t, next.RetireControlIssuer(t.Context()))
+	require.NoError(t, next.RetireControlIssuer(t.Context()))
+	_, err = next.issuers().begin(ctx, next.issuerBoot, scope)
+	require.ErrorIs(t, err, errUpdateDeferred)
+	require.NoError(t, old.issuers().finish(ctx, work), "the original work survived restart and retirement")
 }
 
 func TestClaimsV20OTAStaleIssuerPostgres(t *testing.T) {
