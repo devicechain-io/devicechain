@@ -2290,33 +2290,17 @@ jobs:
           go-version-file: go.work
           cache: false
 
-      # Install the pinned tool once. The check below runs only the binary.
+      # Install the pinned tool once. The check below runs only the binary. The version, the roots
+      # and the ignore list live in hack/check-license-headers.sh, which hack/pre-pr.sh also runs.
       - name: Install addlicense
         run: |
-          GOWORK=off GOBIN="$RUNNER_TEMP/addlicense" hack/go-mod-download.sh --retry -- go install github.com/google/addlicense@v1.2.0
+          GOWORK=off GOBIN="$RUNNER_TEMP/addlicense" hack/go-mod-download.sh --retry -- go install "github.com/google/addlicense@$(hack/check-license-headers.sh --version)"
           echo "$RUNNER_TEMP/addlicense" >> "$GITHUB_PATH"
 
       - name: Check SPDX headers
-        # Go + hand-authored GraphQL/proto sources + the C# SDK + the demos. YAML and
-        # the operator Dockerfile are excluded: those manifests are controller-gen-
-        # generated, so a header would drift away on every `make manifests`
-        # regeneration. .NET project/build files are excluded (addlicense has no
-        # header style for them); the .cs sources are checked. In the Unity demo
-        # projects the C# and Python sources are checked, and everything the Editor
-        # writes (meta files, serialized assets, scenes, project settings, the
-        # package lock) is excluded: Unity rewrites those files whole, so a header
-        # would not survive the next save.
-        run: >
-          addlicense -check
-          -ignore '**/*.yaml' -ignore '**/Dockerfile'
-          -ignore '**/*.csproj' -ignore '**/*.sln' -ignore '**/*.props'
-          -ignore '**/bin/**' -ignore '**/obj/**'
-          -ignore '**/migrationdiff/golden/*.sql'
-          -ignore '**/migrationdiff/testdata/prev-release/**/*.sql'
-          -ignore 'demos/**/*.meta' -ignore 'demos/**/*.asset' -ignore 'demos/**/*.unity'
-          -ignore 'demos/**/*.prefab' -ignore 'demos/**/*.mat' -ignore 'demos/**/*.inputactions'
-          -ignore 'demos/**/ProjectSettings/**' -ignore 'demos/**/Packages/packages-lock.json'
-          -f hack/license-header.txt backend sdks demos examples
+        run: |
+          hack/check-license-headers.sh --self-test
+          hack/check-license-headers.sh
 
       # The step above proves every SOURCE FILE says Apache-2.0. Nothing proved that
       # the ECOSYSTEM agrees — GitHub runs its own detector over LICENSE and publishes

@@ -20,6 +20,8 @@
 #   hack/pre-pr.sh --list          the checks, their CI job and what selects them
 #   hack/pre-pr.sh --base REF      diff against REF instead of origin/main
 #   hack/pre-pr.sh --require-all   a SKIPPED check (missing tool) fails the run
+#   hack/pre-pr.sh --select        print the checks the diff selects (one per line), run none
+#   hack/pre-pr.sh --selection-test  prove the diff-to-checks selection on three throwaway git trees
 #   hack/pre-pr.sh --self-test     plant one defect per cheap check in a temp copy, prove it goes red
 #   DC_PREPR_TIMEOUT=10m           per check, including tool probes (positive Go duration)
 #
@@ -111,7 +113,8 @@ unity-metas|sim-traffic, demo-platform, demo-hud, towerpulse-model, harborpulse-
 docs-alert-coverage|docs: every shipped alert is named in every locale|git|^deploy/helm/|^docs/|^hack/check-docs-alert-coverage\.sh$
 transport-matrix|docs: transport capability matrix cells match the conformance results|git|^docs/|^hack/check-transport-matrix\.sh$
 dependabot-modules|self-tests: Dependabot covers every workspace module|git|^\.github/dependabot\.yml$|^go\.work$|/go\.mod$|^hack/check-dependabot-modules\.sh$
-go-mod-tidy|go: every module's go.mod and go.sum tidy on their own (all modules, so a dependent of a changed module is judged)|go|/go\.(mod|sum)$|^go\.work$|^hack/check-go-mod-tidy\.sh$
+go-mod-tidy|go: every module's go.mod and go.sum tidy on their own (all modules, so a dependent of a changed module is judged)|go|/go\.(mod|sum)$|^go\.work$|^hack/check-go-mod-tidy\.sh$|^<go-imports-changed>$
+license-headers|license: SPDX header on every source file (addlicense, one ignore list shared with CI)|addlicense|^(backend|sdks|demos|examples)/|^hack/(check-license-headers\.sh|license-header\.txt)$
 evidence-pack-workflow|self-tests: evidence-pack workflow properties|git|^\.github/workflows/evidence-pack\.yml$|^hack/check-evidence-pack-workflow\.sh$
 oauth-discovery-routing|helm: OAuth discovery routing and issuer derivation|helm go yaml|^deploy/helm/|^hack/check-oauth-discovery-routing\.sh$
 profile-workloads|helm: the workloads each profile renders|helm|^deploy/helm/|^hack/(check-profile-workloads\.sh|testdata/profile-workloads\.txt)$
@@ -190,16 +193,39 @@ changed() { # <regex>: did the branch touch a path matching it?
 }
 
 collect_changed() { # <base ref>; prints the file list, or fails when git cannot answer
-  local base mb
+  local base mb imports
   base="$1"
   git rev-parse --git-dir >/dev/null 2>&1 || return 1
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || return 1
   mb="$(git merge-base "$base" HEAD)" || return 1
+  # Three outcomes, kept apart: 0 changed (add the marker), 1 not changed (still a success here),
+  # 2 git failed (this function fails, as its comment promises). A bare `a && echo` as the last
+  # command of the group below would turn "not changed" into the group's, and so the pipeline's,
+  # failure, and the caller would then run EVERY check.
+  imports=0
+  go_imports_changed "$mb" || imports=$?
+  [ "$imports" -le 1 ] || return 1
   {
     git diff --name-only "$mb" HEAD
     git diff --name-only HEAD
     git ls-files --others --exclude-standard
+    if [ "$imports" = 0 ]; then echo '<go-imports-changed>'; fi
   } | sort -u
+}
+
+# Did the branch add, drop or alter a Go import, or add a Go file? A new import in a shared module
+# (backend/core) leaves the go.mod of a DEPENDENT module stale without touching it, and no path
+# regex sees that. Cheaper than running tidy on every .go edit: only an import-shaped line (a
+# bare quoted path, with or without an alias) in the diff, or a new .go file, selects it.
+go_imports_changed() { # <merge base>; 0 changed, 1 not changed, 2 git could not answer
+  local lines added untracked
+  lines="$(git diff -U0 "$1" -- '*.go')" || return 2
+  grep -Eq '^[-+][[:space:]]*(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"[^"]+"[[:space:]]*$' <<<"$lines" && return 0
+  added="$(git diff --name-only --diff-filter=A "$1" -- '*.go')" || return 2
+  [ -n "$added" ] && return 0
+  untracked="$(git ls-files --others --exclude-standard -- '*.go')" || return 2
+  [ -z "$untracked" ] || return 0
+  return 1
 }
 
 # ---------------------------------------------------------------------------------------
@@ -215,6 +241,18 @@ find_actionlint() {
     ACTIONLINT="$(go env GOPATH)/bin/actionlint.exe"
   fi
   [ -n "$ACTIONLINT" ]
+}
+
+# addlicense on PATH, or in GOPATH/bin (put on PATH for the check, which only runs the binary).
+find_addlicense() {
+  local bin
+  command -v addlicense >/dev/null 2>&1 && return 0
+  command -v go >/dev/null 2>&1 || return 1
+  bin="$(go env GOPATH 2>/dev/null)/bin"
+  for f in "$bin/addlicense" "$bin/addlicense.exe"; do
+    [ -x "$f" ] && { export PATH="$bin:$PATH"; return 0; }
+  done
+  return 1
 }
 
 find_python() { # <module to import>
@@ -266,6 +304,8 @@ unmet() { # <needs...>; stdout is the skip reason, a hard prerequisite failure g
           git describe --tags --abbrev=0 --match 'v[0-9]*' >/dev/null 2>&1 \
             || { echo "no release tag reachable (git fetch --tags, or set DC_BASELINE_TAG)"; return; }
         fi ;;
+      addlicense)
+        find_addlicense || { echo "addlicense is not installed (go install github.com/google/addlicense@$(hack/check-license-headers.sh --version))"; return; } ;;
       actionlint)
         if is_windows; then
           command -v docker >/dev/null 2>&1 || { echo "Docker with Linux containers is required for actionlint on Windows; CI runs this check"; return; }
@@ -538,6 +578,10 @@ run_go_mod_tidy() {
   selftest_if_changed '^hack/check-go-mod-tidy\.sh$' hack/check-go-mod-tidy.sh --self-test
   hack/check-go-mod-tidy.sh
 }
+run_license_headers() {
+  selftest_if_changed '^hack/check-license-headers\.sh$' hack/check-license-headers.sh --self-test
+  hack/check-license-headers.sh
+}
 run_dependabot_modules() {
   selftest_if_changed '^hack/check-dependabot-modules\.sh$' hack/check-dependabot-modules.sh --self-test
   hack/check-dependabot-modules.sh
@@ -597,6 +641,7 @@ run_stamped_selftest() {
 run_pre_pr_coverage() {
   python3 -I hack/check-pre-pr-coverage.py --self-test
   python3 -I hack/check-pre-pr-coverage.py
+  bash hack/pre-pr.sh --selection-test
 }
 
 # The bootstrap tests that read or render the chart: a template edit breaks them, and no module
@@ -728,7 +773,7 @@ hint_for() { # <log>: one line of help for the failures that are about the machi
 }
 
 main() {
-  local all=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0 logs runner rc
+  local all=0 select_only=0 only="" base="${DC_PREPR_BASE:-origin/main}" require_all=0 logs runner rc
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1 ;;
@@ -737,6 +782,8 @@ main() {
       --base) [ $# -ge 2 ] || usage; base="$2"; shift ;;
       --base=*) base="${1#--base=}" ;;
       --require-all) require_all=1 ;;
+      --select) select_only=1 ;;
+      --selection-test) selection_test; exit $? ;;
       --list) list_checks; exit 0 ;;
       --self-test) self_test; exit $? ;;
       --exec-one) shift; run_one "$@"; exit $? ;;
@@ -786,6 +833,10 @@ main() {
       echo "pre-pr: running EVERY check instead (guard --self-tests only under --all)"
       while IFS= read -r n; do selected+=("$n"); done <<<"$(check_names)"
     fi
+  fi
+  if [ "$select_only" = 1 ]; then # what the diff selects, one name per line, and nothing is run
+    [ "${#selected[@]}" -eq 0 ] || printf '%s\n' "${selected[@]}"
+    exit 0
   fi
   export PREPR_ALL="$all" PREPR_CHANGED="$CHANGED"
 
@@ -850,6 +901,42 @@ main() {
 # on everything would pass the plants below too), then plant ONE defect per check, alone,
 # and require that check -- and only that run -- to go red, naming the check.
 # ---------------------------------------------------------------------------------------
+# The diff-to-checks selection against a real (throwaway) git tree: a docs-only change, a Go edit
+# with no import change, and a Go import change. The first two must not select go-mod-tidy, and
+# NONE may fall back to "cannot ask git", which would select every check.
+selection_test() {
+  local tmp repo bad=0 out
+  tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the path is fixed
+  trap "rm -rf '$tmp'" EXIT
+  repo="$tmp/repo"
+  mkdir -p "$repo/hack" "$repo/backend/core/x" "$repo/docs"
+  cp "$SELF" "$repo/hack/pre-pr.sh"
+  printf 'package x\n\nimport (\n\t"fmt"\n)\n\nvar _ = fmt.Sprint\n' >"$repo/backend/core/x/x.go"
+  printf '# doc\n' >"$repo/docs/page.md"
+  (
+    cd "$repo"
+    git init -q . && git config user.email t@example.invalid && git config user.name t
+    git add -A && git commit -q -m base && git update-ref refs/remotes/origin/main HEAD
+  ) || { echo "selection-test: could not build the throwaway repository"; return 1; }
+  select_case() { # <label> <expect tidy: yes|no>
+    out="$(cd "$repo" && bash hack/pre-pr.sh --select 2>&1)" || { echo "selection-test: BAD  $1: --select failed: $out"; bad=1; return; }
+    if grep -q "cannot ask git" <<<"$out"; then echo "selection-test: BAD  $1: fell back to running every check"; bad=1
+    elif [ "$2" = yes ] && ! grep -qx go-mod-tidy <<<"$out"; then echo "selection-test: BAD  $1: go-mod-tidy was not selected"; bad=1
+    elif [ "$2" = no ] && grep -qx go-mod-tidy <<<"$out"; then echo "selection-test: BAD  $1: go-mod-tidy was selected"; bad=1
+    else echo "selection-test: ok   $1 (go-mod-tidy selected: $2)"; fi
+  }
+  printf '# doc\nmore\n' >"$repo/docs/page.md"
+  select_case "a docs-only change" no
+  git -C "$repo" checkout -q -- docs/page.md
+  printf 'package x\n\nimport (\n\t"fmt"\n)\n\nvar _ = fmt.Sprint\n\nvar y = 1\n' >"$repo/backend/core/x/x.go"
+  select_case "a Go edit with no import change" no
+  printf 'package x\n\nimport (\n\t"fmt"\n\t"os"\n)\n\nvar _ = fmt.Sprint\nvar _ = os.Args\n' >"$repo/backend/core/x/x.go"
+  select_case "a Go import change" yes
+  [ "$bad" = 0 ] || { echo "selection-test FAILED"; return 1; }
+  echo "selection-test passed"
+}
+
 self_test() {
   local tmp copy bad=0
   (cd backend/cli && go test -count=1 -timeout 1m ./internal/prepr)
