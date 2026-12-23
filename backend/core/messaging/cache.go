@@ -580,17 +580,28 @@ func (c *Cache) Get(ctx context.Context, key string, dest interface{}) (bool, er
 // whatever the caller decodes into. found is false, with a nil error, for a miss. gen is
 // the in-process tier's generation from before the read, to be handed to fill.
 //
-// A Set or Delete that lands while the read is in flight may have replaced what the read
-// returns, so the read is repeated, up to fetchAttempts times in all, rather than handed to
-// the caller: the last attempt's value is returned whatever happened, so a steady stream of
-// writes costs reads and never an error.
+// A Set or Delete of THIS key (or an eviction of its tenant, or of everything) that lands
+// while the read is in flight may have replaced what the read returns, so the read is
+// repeated, up to fetchAttempts times in all, rather than handed to the caller: the last
+// attempt's value is returned whatever happened, so a steady stream of writes costs reads
+// and never an error. A write to another key does not repeat it.
 func (c *Cache) fetch(ctx context.Context, key string) (value []byte, gen uint64, found bool, err error) {
 	for attempt := 1; ; attempt++ {
-		value, gen, found, err = c.fetchOnce(ctx, key)
-		if err != nil || attempt >= fetchAttempts || gen == c.local.generation() {
+		var changed bool
+		value, gen, found, changed, err = c.fetchTracked(ctx, key)
+		if err != nil || attempt >= fetchAttempts || !changed {
 			return value, gen, found, err
 		}
 	}
+}
+
+// fetchTracked is fetchOnce with the read registered in the in-process tier, closed on
+// every way out; changed reports a write to key during it.
+func (c *Cache) fetchTracked(ctx context.Context, key string) (value []byte, gen uint64, found, changed bool, err error) {
+	mark := c.local.beginRead(key)
+	defer func() { changed = c.local.endRead(key, mark) }()
+	value, gen, found, err = c.fetchOnce(ctx, key)
+	return value, gen, found, false, err
 }
 
 // fetchAttempts bounds fetch's reads of one key when writes keep landing during them.

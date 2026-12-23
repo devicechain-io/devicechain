@@ -213,10 +213,27 @@ type localCache struct {
 	// reads in flight for OTHER keys too. Those reads still return their value; only the
 	// copy in memory is skipped, and the next Get of that key costs one bucket read. That is
 	// hit rate lost during a cold-start burst of misses, never a wrong answer.
-	gen   uint64
-	order *list.List // front = most recently used; elements hold *localEntry
-	byKey map[string]*list.Element
-	obs   *cacheObserver // nil-safe
+	gen uint64
+	// flights holds the bucket reads in flight, by key: what lets a read learn that ITS key
+	// (or its tenant, or everything) was written or evicted meanwhile, which gen cannot say.
+	// It is empty when no read is running.
+	flights map[string]*flight
+	order   *list.List // front = most recently used; elements hold *localEntry
+	byKey   map[string]*list.Element
+	obs     *cacheObserver // nil-safe
+}
+
+// flight is the reads in flight for one key and how many times the key was written or
+// evicted since the record was made; a reader compares the count at its end with its start.
+type flight struct {
+	readers int
+	writes  uint64
+}
+
+// flightMark is what beginRead hands back to endRead.
+type flightMark struct {
+	f      *flight
+	writes uint64
 }
 
 type localEntry struct {
@@ -401,6 +418,49 @@ func (l *localCache) fill(key string, data []byte, now time.Time, gen uint64) *l
 	return nil
 }
 
+// beginRead records that a bucket read of key is starting, to be closed by endRead.
+func (l *localCache) beginRead(key string) flightMark {
+	if l == nil {
+		return flightMark{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.flights == nil {
+		l.flights = map[string]*flight{}
+	}
+	f := l.flights[key]
+	if f == nil {
+		f = &flight{}
+		l.flights[key] = f
+	}
+	f.readers++
+	return flightMark{f: f, writes: f.writes}
+}
+
+// endRead closes a read begun by beginRead and reports whether key was written or evicted
+// since, on this replica.
+func (l *localCache) endRead(key string, m flightMark) (changed bool) {
+	if l == nil || m.f == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	changed = m.f.writes != m.writes
+	if m.f.readers--; m.f.readers == 0 {
+		delete(l.flights, key)
+	}
+	return changed
+}
+
+// markFlights notes a write to every key in flight that match selects. The caller holds mu.
+func (l *localCache) markFlights(match func(key string) bool) {
+	for k, f := range l.flights {
+		if match(k) {
+			f.writes++
+		}
+	}
+}
+
 // put stores what a Set wrote to the bucket, and moves the generation on so that a fill
 // from a read that started before the write cannot replace it with an older value.
 func (l *localCache) put(key string, data []byte, now time.Time) {
@@ -410,6 +470,7 @@ func (l *localCache) put(key string, data []byte, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gen++
+	l.markFlights(func(k string) bool { return k == key })
 	l.insert(key, data, now)
 	l.report()
 }
@@ -423,6 +484,7 @@ func (l *localCache) invalidate(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gen++
+	l.markFlights(func(k string) bool { return k == key })
 	if el, ok := l.byKey[key]; ok {
 		l.remove(el, "deleted")
 	}
@@ -440,6 +502,7 @@ func (l *localCache) invalidateTenant(tenant string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gen++
+	l.markFlights(func(k string) bool { return k == tenant || strings.HasPrefix(k, prefix) })
 	for el := l.order.Front(); el != nil; {
 		next := el.Next()
 		if k := el.Value.(*localEntry).key; k == tenant || strings.HasPrefix(k, prefix) {
@@ -459,6 +522,7 @@ func (l *localCache) clear() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gen++
+	l.markFlights(func(string) bool { return true })
 	for el := l.order.Front(); el != nil; {
 		next := el.Next()
 		l.remove(el, "deleted")
