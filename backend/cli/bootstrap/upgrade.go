@@ -39,6 +39,10 @@ import (
 // an instance's SHAPE from its declaration rather than from flags. See Upgrade.
 type UpgradeOptions struct {
 	Options
+
+	// AcceptMajorPause confirms downtime for the planned v1.18 to v2.0 upgrade.
+	AcceptMajorPause bool
+
 	// EscrowFile and EscrowPassphraseFile locate the instance's root-key escrow, so
 	// an upgrade can check it still protects the key the instance is running on — and
 	// write one where there is none.
@@ -180,6 +184,10 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
 	}
+	pause, err := findUpgradePause(ctx, dyn, typed, opts, majorPauseUpgradeEnabled)
+	if err != nil {
+		return err
+	}
 	var crd *apiextensionsv1.CustomResourceDefinition
 	if !opts.areaChangeRequested() && !isV2Build(opts.DcctlVersion) {
 		// A missing endpoint otherwise looks like a missing declaration during hydration.
@@ -220,17 +228,24 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckPublisherCensusWith(ctx, typed, st); err != nil {
 		return err
 	}
+	if pause != nil {
+		if err := precheckCarriedRelease(ctx, typed, st); err != nil {
+			return err
+		}
+		return resumeUpgradePauseAdmission(ctx, dyn, typed, st, opts, InstallCommand(provider.Name(), binding), pause)
+	}
 	if opts.checkV2Readiness() {
 		warnV2Readiness(ctx, typed, crd, st)
 	}
 	v2Entry := isV2Build(opts.DcctlVersion)
 	var v2OperatorNS string
+	var pausePlan *corev1.ConfigMap
 	if v2Entry {
 		v2OperatorNS, err = operator.Namespace()
 		if err != nil {
 			return err
 		}
-		if _, err := precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st); err != nil {
+		if pausePlan, err = precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st); err != nil {
 			return err
 		}
 	}
@@ -325,7 +340,14 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 		return err
 	}
-	previewMajorPause(ctx, typed, st)
+	paused := selectsMajorPause(majorPauseUpgradeEnabled, st.majorPause)
+	if paused {
+		if err := acceptMajorPausePlan(ctx, pausePlan, opts, confirm); err != nil {
+			return err
+		}
+	} else {
+		previewMajorPause(ctx, typed, st)
+	}
 	// 🔴 THE CLUSTER LOCK IS TAKEN BEFORE THE FIRST WRITE, AND IT IS ENFORCED. It used to be
 	// taken after the declaration had been written and only announced when it could not be,
 	// and both halves of that left a gap: the operator check above ran during hydration, so a
@@ -386,10 +408,17 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		st.Claim = c
 		v2Attempt = attempt
 	}
+	if paused && !opts.DryRun {
+		defer giveBackUpgradeClaim(ctx, upgradeClaim)
+		if err := recordMajorPausePlan(ctx, typed, upgradeClaim, pausePlan, v2Attempt); err != nil {
+			return err
+		}
+		return pauseExecutionUnavailable("preparing")
+	}
 
 	// The bridge migrates on pod startup. Refuse before planning, provisioning,
 	// recording an attempt or touching the declaration or workloads.
-	if st.bridgeWriters != nil {
+	if st.bridgeWriters != nil && !paused {
 		if opts.DryRun {
 			wouldDo("check that device-management can restart safely and its logins default to read committed, then restart it before starting v2")
 		} else if err := st.bridgeWriters.check(ctx, st); err != nil {
@@ -458,14 +487,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			giveBackUpgradeClaim(ctx, upgradeClaim)
 			return fmt.Errorf("confirming the claim before recording the v2 entry attempt: %w", err)
 		}
-		attempts := typed.CoreV1().ConfigMaps(v2OperatorNS)
-		var err error
-		if v2Attempt.ResourceVersion == "" {
-			_, err = attempts.Create(ctx, v2Attempt, metav1.CreateOptions{})
-		} else {
-			_, err = attempts.Update(ctx, v2Attempt, metav1.UpdateOptions{})
-		}
-		if err != nil {
+		if err := writeV2EntryAttempt(ctx, typed, v2Attempt); err != nil {
 			giveBackUpgradeClaim(ctx, upgradeClaim)
 			return fmt.Errorf("recording the v2 entry attempt for Instance %q: %w", st.Instance, err)
 		}
