@@ -24,6 +24,19 @@ type SnapshotOptions struct {
 	LockTimeout      time.Duration
 }
 
+const defaultSnapshotTimeout = 5 * time.Second
+
+// SnapshotTimeoutForCaller returns the remaining deadline budget, or the
+// default snapshot timeout when the caller has no deadline. Use it with the
+// same context so cancellation and the original deadline still apply.
+func SnapshotTimeoutForCaller(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		// Zero selects the default in SnapshotOptions, even for an expired deadline.
+		return max(time.Until(deadline), time.Nanosecond)
+	}
+	return defaultSnapshotTimeout
+}
+
 type snapshotKey struct{}
 
 type readSnapshot struct {
@@ -125,7 +138,7 @@ func withReadSnapshot(ctx context.Context, m *RdbManager, base *gorm.DB, opts Sn
 		return errors.New("rdb: negative read snapshot timeout")
 	}
 	if opts.Timeout == 0 {
-		opts.Timeout = 5 * time.Second
+		opts.Timeout = defaultSnapshotTimeout
 	}
 	deadline := time.Now().Add(opts.Timeout)
 	if d, ok := base.Statement.Context.Deadline(); ok && d.Before(deadline) {

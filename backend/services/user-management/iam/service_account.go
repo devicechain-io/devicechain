@@ -101,8 +101,22 @@ func preloadAccount(db *gorm.DB) *gorm.DB {
 	})
 }
 
-// TenantServiceAccounts returns one page of a tenant's service accounts, ordered by token.
+// TenantServiceAccounts returns one page of a tenant's service accounts ordered by token.
+// The count, accounts, roles and secrets are read from one snapshot.
 func (s *Store) TenantServiceAccounts(ctx context.Context, tenant string, pag rdb.Pagination) ([]ServiceAccount, rdb.SearchResultsPagination, error) {
+	var rows []ServiceAccount
+	var page rdb.SearchResultsPagination
+	if err := s.readPageSnapshot(ctx, func(ctx context.Context) error {
+		var err error
+		rows, page, err = s.tenantServiceAccounts(ctx, tenant, pag)
+		return err
+	}); err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
+	}
+	return rows, page, nil
+}
+
+func (s *Store) tenantServiceAccounts(ctx context.Context, tenant string, pag rdb.Pagination) ([]ServiceAccount, rdb.SearchResultsPagination, error) {
 	q := s.sys(ctx).Model(&ServiceAccount{}).Where("tenant_id = ?", tenant)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {

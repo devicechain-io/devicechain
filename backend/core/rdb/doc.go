@@ -26,7 +26,7 @@
 // Tags: bulk insert, create in batches, bind parameters
 //
 // Pattern: read several statements that must agree, or a page together with its total
-// Use: RdbManager.ReadSnapshot, ReadSnapshotDB, RdbManager.FindPage, SnapshotOptions
+// Use: RdbManager.ReadSnapshot, ReadSnapshotDB, RdbManager.FindPage, SnapshotOptions, SnapshotTimeoutForCaller
 // Replaces: db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}) built by hand, and a COUNT and a page run on separate connections, which can disagree
 // Example: backend/services/device-management/model/api_agent_proposals.go api.RDB.FindPage(ctx, &AgentProposal{}, filters, criteria.Pagination, &results)
 // Not for: a read that streams for a long time or writes (open the transaction yourself); user-management's iam.Store.ReadSnapshot predates this and keeps its own seam
