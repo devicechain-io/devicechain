@@ -223,17 +223,6 @@ variable "scenarios" {
   }
 }
 
-variable "slots" {
-  description = "Rotation slots. A deleted tenant's token is held for 12 hours, so the nightly reset creates a fresh slot and destroys the others instead of recreating a tenant under its own name; fewer than 3 slots would ask for a token that is still held."
-  type        = number
-  default     = 3
-
-  validation {
-    condition     = var.slots >= 3 && var.slots <= 10 && floor(var.slots) == var.slots
-    error_message = "slots must be a whole number from 3 to 10."
-  }
-}
-
 variable "reset_hour_utc" {
   description = "The UTC hour the playground's day begins. The driver rotates at it, and the reset CronJob fires five minutes after it."
   type        = number
@@ -246,7 +235,7 @@ variable "reset_hour_utc" {
 }
 
 variable "seed" {
-  description = "The generation seed every sim is created with, so a slot holds the same content every day."
+  description = "The generation seed every sim is created with, so a scenario starts with the same content every day."
   type        = number
   default     = 1
 }

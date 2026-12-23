@@ -298,7 +298,7 @@ run "the_reset_job_can_only_patch_the_driver_deployment" {
   }
 }
 
-run "the_driver_seeds_the_requested_scenarios_over_three_slots" {
+run "the_driver_seeds_the_requested_scenarios" {
   command = plan
 
   variables {
@@ -309,10 +309,6 @@ run "the_driver_seeds_the_requested_scenarios_over_three_slots" {
   assert {
     condition     = [for e in kubernetes_deployment_v1.driver[0].spec[0].template[0].spec[0].container[0].env : e.value if e.name == "DC_PLAYGROUND_SCENARIOS"][0] == "sitepulse,fleetpulse"
     error_message = "The driver should be handed the scenario list."
-  }
-  assert {
-    condition     = [for e in kubernetes_deployment_v1.driver[0].spec[0].template[0].spec[0].container[0].env : e.value if e.name == "DC_PLAYGROUND_SLOTS"][0] == "3"
-    error_message = "The driver should rotate through three slots by default."
   }
 }
 
@@ -325,16 +321,6 @@ run "a_driver_without_an_image_is_refused" {
   }
 
   expect_failures = [kubernetes_namespace_v1.driver]
-}
-
-run "two_slots_are_refused" {
-  command = plan
-
-  variables {
-    slots = 2
-  }
-
-  expect_failures = [var.slots]
 }
 
 run "an_hour_past_midnight_is_refused" {
