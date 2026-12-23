@@ -239,7 +239,7 @@ func (s *seqCheck) see(seq uint64) {
 }
 
 func pipeLegacySub(b *testing.B, nc *nats.Conn, stream string) *nats.Subscription {
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		b.Fatalf("legacy js: %v", err)
 	}
@@ -266,7 +266,7 @@ func handleLegacy(b *testing.B, sc *seqCheck, m *nats.Msg, cost time.Duration) {
 // instance configuration would give it) over the same stream, handing out and acking one
 // message at a time as a consumer loop does.
 func pipeReader(b *testing.B, nc *nats.Conn, stream string, batch int, ahead bool, cost time.Duration) int {
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		b.Fatalf("legacy js: %v", err)
 	}

@@ -111,7 +111,7 @@ func TestARollingUpgradeBesideAnOldPodLeavesTheCaptureUnfiltered(t *testing.T) {
 	nc, err := nats.Connect(srv.ClientURL())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 
 	legacy := DurableName("test", area, captureSuffix)
@@ -203,7 +203,7 @@ func TestARollbackToThePreviousBuildNeedsTheCaptureDurableDeleted(t *testing.T) 
 	nc, err := nats.Connect(srv.ClientURL())
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	// Stored after the new build stopped and before the old one reads.
 	for i := 0; i < 3; i++ {

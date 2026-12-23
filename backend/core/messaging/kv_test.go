@@ -43,7 +43,7 @@ func newTestManager(t testing.TB) (*NatsManager, func()) {
 		srv.Shutdown()
 		t.Fatalf("connect: %v", err)
 	}
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		nc.Close()
 		srv.Shutdown()

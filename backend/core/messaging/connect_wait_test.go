@@ -85,7 +85,7 @@ func TestConnectedConnCanCreateKeyValue(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestUnconnectedConnReportsTheMisleadingVersionError(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

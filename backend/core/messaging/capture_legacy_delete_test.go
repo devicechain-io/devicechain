@@ -35,7 +35,7 @@ func stageOldBuildCapture(t *testing.T, srvURL, area string, staged bool) nats.J
 	nc, err := nats.Connect(srvURL)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{
 		Name: captureStreamOn("test"), Subjects: oldBuildCaptureSubjects("test"), Retention: nats.WorkQueuePolicy,
