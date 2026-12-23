@@ -635,6 +635,8 @@ stage_claims_journal() {
   run_claims_tests backend/tools/migrationdiff . integration '^TestUpgrade(UnderOldWriters|CredentialReaders|LostCommit|PriorUnit)' "${witness_names[@]}"
   claims_witnesses alter-busy
   run_claims_tests backend/core ./rdb integration '^Test(AlterBusyTable(AlarmCyclePurge|AttemptSharesOneWait|CallbackRollback|ChangeSpendsTheSharedWait)|AlterBusyTables(ReleasesBeforeRetry|ShareOnlyLockTime)|MigrationStartupOneDeadlinePostgres)$' "${witness_names[@]}"
+  claims_witnesses purge-two-slots
+  run_claims_tests backend/services/user-management ./purge integration '^TestPurgeTwoSlots' "${witness_names[@]}"
   claims_witnesses provider-runtime
   run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
   claims_witnesses replacement-preflight

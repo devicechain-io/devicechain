@@ -178,6 +178,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing purge progress witness", "purge-two-slots", "missing PostgreSQL 16 pass for TestPurgeTwoSlotsCompletes"},
 		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
 		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
@@ -464,6 +465,10 @@ witness_test() {
       ;;
     *'^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres'*)
       echo "--- PASS: TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres (0.01s)"
+      ;;
+    *'^TestPurgeTwoSlots'*)
+      if [[ "$WORKER_PLANT" == purge-two-slots ]]; then omit=TestPurgeTwoSlotsCompletes; fi
+      witness_passes purge-two-slots "$omit"
       ;;
     *'^TestProviderRuntimePostgres'*)
       echo "--- PASS: TestProviderRuntimePostgres (0.01s)"

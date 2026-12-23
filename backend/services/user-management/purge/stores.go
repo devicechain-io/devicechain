@@ -5,6 +5,7 @@ package purge
 
 import (
 	"fmt"
+	"slices"
 
 	"gorm.io/gorm"
 
@@ -61,6 +62,31 @@ func DefaultStores(db *rdb.RdbManager, tsdb *rdb.Guest, broker messaging.Connect
 		NewDetect(broker, db, instanceId),
 		NewObject(objects, tenants),
 	}
+}
+
+// storesOnSession binds this pass's relational work without retaining the
+// lock handle in the registered stores. Telemetry has its own guest pool,
+// including the Relational it uses for its sweep and fence.
+func (c *Coordinator) storesOnSession(session *gorm.DB) []Store {
+	pinned := &rdb.RdbManager{Database: session}
+	stores := slices.Clone(c.stores)
+	for i, store := range stores {
+		switch s := store.(type) {
+		case *Relational:
+			if s.db == c.db {
+				stores[i] = NewRelational(s.name, pinned, s.pre)
+			}
+		case *Detect:
+			if s.db == c.db {
+				stores[i] = NewDetect(s.conn, pinned, s.instanceId)
+			}
+		case *Object:
+			if _, ok := s.tenant.(*iam.Store); ok {
+				stores[i] = NewObject(s.store, iam.NewStore(pinned))
+			}
+		}
+	}
+	return stores
 }
 
 // StillPurging builds the Precondition the relational sweep runs inside its own
