@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +21,21 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 // demoteWriter captures what the mutation publishes, so the tests below assert on the
 // events rather than only on the counts the resolver returns.
-type demoteWriter struct{ msgs []messaging.Message }
+type demoteWriter struct {
+	msgs      []messaging.Message
+	failAfter int
+}
 
 func (w *demoteWriter) WriteMessages(_ context.Context, msgs ...messaging.Message) error {
+	if w.failAfter > 0 && len(w.msgs) == w.failAfter {
+		return errors.New("broker subject leaked")
+	}
 	w.msgs = append(w.msgs, msgs...)
 	return nil
 }
@@ -47,6 +55,28 @@ type demoteArgs = struct {
 	Limit        int32
 	AfterId      *gql.ID
 	Reason       string
+}
+
+func TestDemotionGraphQLReportsPartialProgress(t *testing.T) {
+	ctx, writer := demoteTestCtx(t, 4)
+	writer.failAfter = 2
+	resolver := &SchemaResolver{}
+	future := time.Date(2026, 8, 20, 9, 1, 0, 0, time.UTC)
+	_, err := resolver.GetApi(ctx).MergeDeviceState(ctx, "mqtt1-dev-c", future, &model.PresenceTransition{
+		Claim: presence.ClaimConnected, SessionId: 3, OccurredAt: future,
+	}, model.DeviceIdentity{Source: "mqtt1"})
+	require.NoError(t, err)
+	schema := gqlcore.MustParseSchema(SchemaContent, resolver)
+	res := schema.Exec(withAuthorities(ctx, auth.StateDemote), demoteDocument, "", map[string]any{
+		"source": "mqtt1", "limit": 4, "reason": "repair",
+	})
+	require.Len(t, writer.msgs, 2)
+	require.Len(t, res.Errors, 1)
+	failure := res.Errors[0]
+	require.Equal(t, "the presence demotion could not be published; no devices in this page were demoted", failure.Message)
+	require.Equal(t, int32(2), failure.Extensions["acknowledged"])
+	cursor := gql.ID("2")
+	require.Equal(t, &cursor, failure.Extensions["lastAcknowledgedId"])
 }
 
 // demoteTestCtx builds a context with a real device-state Api over in-memory sqlite, a
