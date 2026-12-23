@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -228,4 +229,72 @@ func TestUnitAdmissionPostgres(t *testing.T) {
 	require.Equal(t, unitswap.NewReceipt(b, unitswap.Commands, 7), ack)
 	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
 	require.NoError(t, admit(7))
+}
+
+type batchUnitTargets struct{ resolvedTarget }
+
+func (v batchUnitTargets) ValidateUnitEnqueueBatch(_ context.Context, tokens []string, _ string, _ []byte) ([]BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error) {
+	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
+	for _, token := range tokens {
+		unit := v.ResolvedUnit
+		unit.DeviceID = map[string]uint{"low": 4, "high": 7}[token]
+		units[token] = unit
+	}
+	if v.beforeReturn != nil {
+		v.beforeReturn()
+	}
+	return nil, units, nil
+}
+
+func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dcunitbatch")
+	tenant := fmt.Sprintf("batch%d", time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 8*time.Second)
+	defer cancel()
+	v := batchUnitTargets{resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant}}}
+	api.Replacement = v
+
+	// A replacement commits after preparation captured generation zero.
+	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(*gorm.DB, unitswap.Binding) error { return nil }}
+	v.beforeReturn = func() {
+		_, err := owner.Close(ctx, b)
+		require.NoError(t, err)
+		_, err = owner.Release(ctx, b, 9)
+		require.NoError(t, err)
+	}
+	api.Replacement = v
+	_, err := api.CreateCommandBatch(ctx, batchRequest("forward", []string{"low", "high"}))
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+
+	// Use another tenant with two original units. The batch lock serializes
+	// the two writers, so observe actual gate order as well as both commits.
+	tenant += "race"
+	ctx = core.WithTenant(ctx, tenant)
+	api.Replacement = batchUnitTargets{resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant}}}
+	db := api.RDB.DB(ctx)
+	var mu sync.Mutex
+	var order []uint
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:unit-lock-order", func(tx *gorm.DB) {
+		if gate, ok := tx.Statement.Dest.(*unitswap.Gate); ok && tx.Error == nil {
+			mu.Lock()
+			order = append(order, gate.DeviceID)
+			mu.Unlock()
+		}
+	}))
+	start, done := make(chan struct{}), make(chan error, 2)
+	for token, devices := range map[string][]string{"forward": {"low", "high"}, "reverse": {"high", "low"}} {
+		go func() {
+			<-start
+			_, err := api.CreateCommandBatch(ctx, batchRequest(token, devices))
+			done <- err
+		}()
+	}
+	close(start)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	require.Equal(t, []uint{4, 7, 4, 7}, order)
+	var bindings int64
+	require.NoError(t, db.Model(&CommandUnit{}).Where("unit_generation = 0").Count(&bindings).Error)
+	require.EqualValues(t, 4, bindings)
 }

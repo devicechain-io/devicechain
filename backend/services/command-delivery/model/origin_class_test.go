@@ -266,7 +266,7 @@ func TestTheCreateHooksRefuseARowWithoutAClass(t *testing.T) {
 var originClassStampSites = map[string]bool{
 	"Command@CreateCommand":                      true,
 	"CommandBatch@decideCommandBatch":            true,
-	"Command@insertBatchCommands":                true,
+	"Command@prepareBatchCommands":               true,
 	"CampaignElement@materializeCycle":           true,
 	"Command@executeCommandProposalAttempt.func": true,
 }
