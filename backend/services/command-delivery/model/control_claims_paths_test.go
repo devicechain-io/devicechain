@@ -4,12 +4,20 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -122,7 +130,6 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "once.Consume", "BeginSend", nil},
 	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "grant.Consume", "BeginSend", nil},
 	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "wire.exchange", "", nil},
-	{claimsLW + "downlink/reservations.go", "coapDatagrams.exchange", "conn.Do", "", nil},
 	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "once.Consume", "BeginSend", nil},
 	{claimsSP + "host/commands.go", "Client.putOnWire", "permit.Consume", "", nil},
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "SendOnce.Consume", "", nil},
@@ -131,7 +138,6 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "validSite", "", nil},
 	{claimsCD + "model/dispatch_send.go", "DispatchStore.BeginSend", "validSite", "", nil},
 	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "BeginSend", "", nil},
-	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "w.Write", "", nil},
 	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "ReserveDispatch", "", nil},
 	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "BeginSend", "ReserveDispatch", nil},
 	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "ReserveDispatch", "", nil},
@@ -140,11 +146,10 @@ var claimsPaths = []claimsPath{
 	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "BeginSend", "", nil},
 	{claimsSP + "downlink/handoff.go", "Dispatcher.claimLive", "claimer.ClaimDispatch", "", nil},
 	{claimsSP + "downlink/handoff.go", "Dispatcher.claimWake", "claimer.Claim", "", nil},
-	{claimsSP + "host/commands.go", "Client.putOnWire", "sendCommand", "", &claimsException{2, "Legacy confirmation and single-use reservation publication."}},
+	{claimsSP + "host/commands.go", "Client.putOnWire", "sendCommand", "", &claimsException{2, "The off-build send follows the dispatcher claim. The guarded send consumes a one-shot SHADOW or reservation permit."}},
 	// The independent MQTT 5 session queue also sends on PUBACK.
 	{claimsES + "mqtt5frontend/downlink.go", "conn.deliver", "sendDownlink", "", nil},
 	{claimsES + "mqtt5frontend/downlink.go", "conn.onDownlinkAck", "sendDownlink", "", nil},
-	{claimsES + "mqtt5frontend/downlink.go", "conn.sendDownlink", "bw.Write", "", &claimsException{2, "Prefix and payload are one policy-checked packet."}},
 	{claimsES + "mqtt5frontend/downlink.go", "conn.sendDownlink", "mayDownlink", "", nil},
 	// The remaining per-device writers are responses and reports flowing upstream.
 	{claimsES + "processor/store_forwarder.go", "StoreForwarder.forward", "WriteToDevice", "", &claimsException{1, "Forwards reports and responses from the MQTT store."}},
@@ -207,13 +212,6 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "sendFenced", "claim", nil},
 	{claimsLW + "downlink/route_fence.go", "Dispatcher.confirmOperation", "claimer.ClaimDispatch", "", nil},
 	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmOperation", nil},
-	// Ops.Execute is the legacy exchange, reached only through executeAndReport after the claim
-	// above. The reservation path sends through the CD-granted Consume callback in
-	// downlink/reservations.go, never through these three calls.
-	// A read is a command too: GET carries lwm2m.read and lwm2m.readDeviceInfo to the device.
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Get", "", nil},
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Put", "", nil},
-	{claimsLW + "downlink/ops.go", "Ops.Execute", "conn.Post", "", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", nil},
@@ -241,7 +239,6 @@ var claimsPaths = []claimsPath{
 	{claimsOC + "lpwan/tts.go", "TTS.Enqueue", "request.send", "", nil},
 	{claimsOC + "lpwan/webhook.go", "Webhook.Enqueue", "request.send", "", nil},
 	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "request.send", "", nil},
-	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "client.Do", "", nil},
 	{claimsOTA + "model/api_updates.go", "Api.publishAssignment", "api.publish", "admitUpdate", nil},
 	{claimsOTA + "model/api_updates.go", "Api.publishCancel", "api.publish", "", &claimsException{1, "Cancellation must remain available during a fence."}},
 	{claimsOTA + "model/api_updates.go", "Api.publish", "PublishDesired", "", nil},
@@ -257,8 +254,6 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "admitUpdate", nil},
-	{claimsLW + "observe/manager.go", "Manager.observeOne", "conn.DoObserve", "",
-		&claimsException{1, "Telemetry subscription the platform opens itself. It carries no operator command and changes nothing on the device."}},
 	// The edge agent redelivers commands from its own durable inbox, where no cloud fence reaches.
 	// Reviewed exemption: no cloud service publishes on a gateway's command subject, so the inbox
 	// stays empty. The GatewayDeviceSubject entries hold that premise. Routing commands to devices
@@ -332,8 +327,9 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 	fset := token.NewFileSet()
 	root := filepath.Join("..", "..", "..")
 	var files, examined int
-	coap := claimsCoAPDomains(t, root)
-	seenEdge, seenCoAP := false, false
+	sources := make(map[string]*ast.File)
+	callers := make(map[ast.Decl]string)
+	seenEdge := false
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -367,6 +363,7 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		sources[file] = src
 		if domain == claimsOTA && !otaReaderWired {
 			otaReaderWired = claimsOTAReaderWired(src)
 		}
@@ -385,13 +382,13 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 					}
 				}
 			}
+			callers[decl] = caller
 			calls := claimsCalls(decl)
 			for _, call := range calls {
-				effect := claimsWireSend(call, coap[domain], strings.HasPrefix(file, "edge/"))
+				effect := claimsEdgeSend(call, strings.HasPrefix(file, "edge/"))
 				if effect == "" {
 					effect = claimsEffect(call, targets)
 				} else {
-					seenCoAP = seenCoAP || coap[domain]
 					seenEdge = seenEdge || strings.HasPrefix(file, "edge/")
 				}
 				if effect == "" {
@@ -435,8 +432,8 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 		t.Errorf("pending command wire row %s matched no entry point", caller)
 	}
 	t.Logf("examined %d actuation calls in %d production Go files", examined, files)
-	if examined == 0 || !seenCoAP || !seenEdge {
-		t.Errorf("the scan missed a whole area: %d calls, CoAP %t, edge %t", examined, seenCoAP, seenEdge)
+	if examined == 0 || !seenEdge {
+		t.Errorf("the scan missed a whole area: %d calls, edge %t", examined, seenEdge)
 	}
 	for _, path := range claimsPaths {
 		positions := seen[site{path.file, path.caller, path.effect}]
@@ -467,6 +464,7 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 			t.Errorf("%s: %s reaches %s without first calling %s", m.position, path.caller, path.effect, path.before)
 		}
 	}
+	checkClaimsSinks(t, root, fset, sources, callers)
 }
 
 func claimsExceptionCountError(want int, positions []token.Position) error {
@@ -584,60 +582,15 @@ var claimsTables = map[string]string{
 
 var claimsSQLWrite = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from)\s+(?:[\w"-]+\.)?"?(commands|entity_attributes|entity_attribute_generations|update_assignments|device_configuration_revisions)"?\b`)
 
-// claimsCoAPDomains names the services that use the CoAP library in any file. A connection can be
-// passed to a file that does not import it, so the whole service is watched.
-func claimsCoAPDomains(t *testing.T, root string) map[string]bool {
-	t.Helper()
-	domains := make(map[string]bool)
-	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			return err
-		}
-		src, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, name)
-		if err != nil {
-			return err
-		}
-		for _, spec := range src.Imports {
-			if strings.Contains(spec.Path.Value, "/go-coap/") {
-				domains[claimsDomain(filepath.ToSlash(rel))] = true
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return domains
-}
-
-// claimsWireSend recognises a direct send on a device connection by its method, whatever the
-// receiver is called: every CoAP exchange in a service that speaks CoAP, and every publish or
-// child delivery in the edge tree.
-func claimsWireSend(call claimsCall, coap, edge bool) string {
-	qualified := claimsQualifiedName(call)
-	if qualified == "" {
+func claimsEdgeSend(call claimsCall, edge bool) string {
+	if !edge {
 		return ""
 	}
+	qualified := claimsQualifiedName(call)
 	_, method, _ := strings.Cut(qualified, ".")
-	if coap {
-		switch method {
-		case "Get", "Put", "Post", "Delete", "Do", "Observe", "DoObserve", "WriteMessage":
-			switch qualified {
-			case "slices.Delete", "once.Do", "stopOnce.Do":
-				return ""
-			}
-			return qualified
-		}
-	}
-	if edge {
-		switch method {
-		case "Publish", "PublishMsg", "PublishRequest", "PublishAsync", "PublishMsgAsync", "Request", "RequestMsg", "Respond", "RespondMsg", "Deliver":
-			return qualified
-		}
+	switch method {
+	case "Publish", "PublishMsg", "PublishRequest", "PublishAsync", "PublishMsgAsync", "Request", "RequestMsg", "Respond", "RespondMsg", "Deliver":
+		return qualified
 	}
 	return ""
 }
@@ -771,24 +724,6 @@ func TestUnknownCommandSendersNeedReview(t *testing.T) {
 			t.Errorf("unclassified command sender %s escaped review", claimsName(call.Fun))
 		}
 	}
-	wire, err := parser.ParseFile(token.NewFileSet(), "wire.go", `package wire
-	func send() {
-		conn.Get(ctx, path)
-		s.device.Put(ctx, path, media, body)
-		peer.Post(ctx, path, media, body)
-		peer.Delete(ctx, path)
-		peer.Do(req)
-		peer.Observe(ctx, path, handler)
-		peer.WriteMessage(msg)
-	}`, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range claimsCalls(wire.Decls[0]) {
-		if claimsWireSend(call, true, false) == "" {
-			t.Errorf("unclassified CoAP send %s escaped review", claimsQualifiedName(call))
-		}
-	}
 	edge, err := parser.ParseFile(token.NewFileSet(), "edge.go", `package edge
 	func send() {
 		local.Publish(topic, 1, false, body)
@@ -800,7 +735,7 @@ func TestUnknownCommandSendersNeedReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, call := range claimsCalls(edge.Decls[0]) {
-		if claimsWireSend(call, false, true) == "" {
+		if claimsEdgeSend(call, true) == "" {
 			t.Errorf("unclassified edge send %s escaped review", claimsQualifiedName(call))
 		}
 	}
@@ -846,4 +781,365 @@ func TestCommandHandoffSiteInventory(t *testing.T) {
 	if !slices.Equal(want, got) {
 		t.Fatalf("review reserve, begin and exclusion for each site: got %v, want %v", got, want)
 	}
+}
+
+const claimsMQTT5 = claimsES + "mqtt5frontend/"
+
+type claimsSinkSite struct{ file, caller, sink string }
+
+// The second count is the subset that must be inside a typed send permit's
+// callback. The other sends use the reviewed legacy or protocol path.
+var claimsSinks = map[claimsSinkSite][2]int{
+	// A verified one-shot Begin permits this body. The poll frontend instead
+	// encodes a page returned by the legacy pull claim.
+	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "http.Write"}:              {1, 1},
+	{claimsES + "processor/http_command_pull.go", "HttpEventSource.handleCommandPoll", "json.Encode"}: {1, 0},
+	// Ingest rejection bodies carry no commands.
+	{claimsES + "processor/ingest_checks.go", "writeUnauthorized", "http.Write"}:   {1, 0},
+	{claimsES + "processor/ingest_checks.go", "writeUnprocessable", "json.Encode"}: {1, 0},
+	// Legacy CoAP commands include GET. Observe opens a telemetry subscription.
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "coap.Get"}:                               {1, 0},
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "coap.Put"}:                               {1, 0},
+	{claimsLW + "downlink/ops.go", "Ops.Execute", "coap.Post"}:                              {1, 0},
+	{claimsLW + "downlink/reservations.go", "coapDatagrams.exchange", "coap.Do"}:            {1, 0},
+	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "coap.exchange"}: {1, 1},
+	// The first datagram uses the live or wake confirmation. Each later one
+	// rotates that nonce before writing directly to the pinned session.
+	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "coap.WriteMessage"}: {1, 0},
+	{claimsLW + "downlink/deviceinfo.go", "ReadDeviceInfo", "coap.Get"}:                  {1, 0},
+	{claimsLW + "observe/manager.go", "Manager.observeOne", "coap.DoObserve"}:            {1, 0},
+	// The LoRaWAN POST is shared by legacy confirmations, rotated confirmations
+	// and the draft reservation. Only that last route uses SendOnce.
+	{claimsOC + "lpwan/enqueue.go", "preparedEnqueue.send", "http.Do"}:           {1, 0},
+	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "lpwan.send"}: {1, 1},
+	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "lpwan.send"}:              {1, 0},
+	{claimsOC + "lpwan/chirpstack.go", "ChirpStack.Enqueue", "lpwan.send"}:       {1, 0},
+	{claimsOC + "lpwan/tts.go", "TTS.Enqueue", "lpwan.send"}:                     {1, 0},
+	{claimsOC + "lpwan/webhook.go", "Webhook.Enqueue", "lpwan.send"}:             {1, 0},
+	{claimsOC + "publish/aws.go", "bodyCap.RoundTrip", "http.RoundTrip"}:         {1, 0},
+	// MQTT 5 writes a prefix and body under one SHADOW lease. Other writes
+	// are protocol control packets, including an unsupported CONNECT reply.
+	{claimsMQTT5 + "downlink.go", "conn.sendDownlink", "bufio.Write"}:       {2, 0},
+	{claimsMQTT5 + "downlink.go", "conn.sendDownlink", "mqtt5.flushLocked"}: {1, 0},
+	{claimsMQTT5 + "conn.go", "conn.flushLocked", "bufio.Flush"}:            {1, 0},
+	{claimsMQTT5 + "conn.go", "conn.connect", "net.Write"}:                  {1, 0},
+	{claimsMQTT5 + "conn.go", "conn.writeLocked", "mqtt5.WriteTo"}:          {1, 0},
+	{claimsMQTT5 + "conn.go", "conn.writeLocked", "mqtt5.flushLocked"}:      {1, 0},
+	// The guarded branch uses CommandPermit for SHADOW or the draft reservation.
+	// The direct call follows the legacy claim and is reachable only with enforcement off.
+	{claimsSP + "host/commands.go", "Client.putOnWire", "sparkplug.sendCommand"}: {2, 1},
+	{claimsSP + "host/host.go", "writeCommand", "mqtt.Publish"}:                  {1, 0},
+	// Command and desired broker publications converge on these transports.
+	{claimsMSG + "nats.go", "natsWriter.publishOne", "nats.PublishMsg"}:                              {1, 0},
+	{claimsMSG + "command_publish.go", "natsWriter.PrepareDeviceSend", "nats.RequestMsgWithContext"}: {1, 0},
+	// The broker callback travels from preparation to ReservedDispatch.Send;
+	// it is invoked by the shared reservation inside a SendOnce callback.
+	{claimsDL + "reservations.go", "ReservedDispatch.Send", "broker.publish"}: {1, 1},
+	// Desired configuration has an off path and a SHADOW transaction. OTA
+	// assignment/cancel and grant use the separate firmware writer.
+	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "desired.PublishDesiredConfiguration"}: {2, 0},
+	{claimsOTA + "model/api_updates.go", "Api.publish", "desired.PublishDesired"}:                                             {1, 0},
+	{claimsOTA + "model/api_updates.go", "Api.PublishGrant", "desired.PublishDesired"}:                                        {1, 0},
+	// Host state and integration MQTT; edge ingress and replay.
+	{claimsSP + "host/host.go", "Client.runLoop", "mqtt.Publish"}:                {1, 0},
+	{claimsSP + "host/host.go", "Client.onConnected", "mqtt.Publish"}:            {1, 0},
+	{claimsSP + "host/host.go", "Client.Stop", "mqtt.Publish"}:                   {1, 0},
+	{claimsOC + "publish/mqtt.go", "Sender.sendMQTT", "mqtt.Publish"}:            {1, 0},
+	{claimsED + "agent/commands.go", "mqttChildAdapter.Deliver", "mqtt.Publish"}: {1, 0},
+	{claimsED + "agent/commands.go", "Agent.sealedPublish", "nats.PublishMsg"}:   {1, 0},
+	{claimsED + "agent/commands.go", "Agent.emitReplay", "nats.PublishMsg"}:      {1, 0},
+	{claimsED + "agent/uplink.go", "Uplink.Begin", "mqtt.Publish"}:               {1, 0},
+	// Broker control, uplink persistence, replay and qualification fixtures.
+	{claimsMSG + "affinity.go", "affinity.answerCensus", "nats.Publish"}:                                                       {1, 0},
+	{claimsMSG + "affinity.go", "affinity.census", "nats.PublishRequest"}:                                                      {1, 0},
+	{claimsMSG + "cache_evict.go", "EvictionBroadcast.Publish", "nats.Publish"}:                                                {1, 0},
+	{claimsMSG + "cache_evict.go", "EvictionBroadcast.PublishTenant", "nats.Publish"}:                                          {1, 0},
+	{claimsMSG + "envelope_publish.go", "roundPublisher.Publish", "nats.PublishMsg"}:                                           {1, 0},
+	{claimsMSG + "gateway_notice.go", "GatewayNoticePublisher.Notice", "nats.Publish"}:                                         {1, 0},
+	{claimsMSG + "gateway_notice.go", "GatewayNoticePublisher.Accept", "nats.Publish"}:                                         {1, 0},
+	{claimsMSG + "mqtt5_sessions.go", "previewRequest", "nats.PublishRequest"}:                                                 {1, 0},
+	{claimsMSG + "ordered.go", "orderedWriter.publishGuardedAck", "nats.PublishMsgAsync"}:                                      {1, 0},
+	{claimsMSG + "ordered.go", "orderedWriter.settle", "nats.PublishMsgAsync"}:                                                 {1, 0},
+	{claimsMSG + "projection_bucket_fence.go", "purgeProjectionBucket", "nats.Publish"}:                                        {1, 0},
+	{claimsMSG + "projection_purge.go", "saveProjectionProof", "nats.Publish"}:                                                 {1, 0},
+	{claimsMSG + "sequence_reader.go", "directGetBatch", "nats.PublishRequest"}:                                                {1, 0},
+	{claimsMSG + "tenant_purge_detect.go", "PurgeTenantDetect", "nats.PublishRequest"}:                                         {1, 0},
+	{"core/natsauth/cmd/calloutfixture/main.go", "controlHandler", "nats.Publish"}:                                             {1, 0},
+	{"core/test/handoffqual/wire.go", "SparkplugCapture.Finish", "mqtt.Publish"}:                                               {1, 0},
+	{claimsDM + "processor/callout.go", "CalloutResponder.publishAuthResponse", "nats.Publish"}:                                {1, 0},
+	{claimsDM + "processor/callout_frontend.go", "CalloutResponder.dispatchFrontend", "nats.Publish"}:                          {1, 0},
+	{claimsDM + "processor/callout_issuer_pin.go", "newSystemGather", "nats.PublishRequest"}:                                   {1, 0},
+	{claimsDM + "processor/failed_replay.go", "ServeFailedReplay", "nats.PublishMsg"}:                                          {2, 0},
+	{"services/device-state/affinity/relay.go", "Relay.relayMember", "nats.PublishMsg"}:                                        {1, 0},
+	{"services/event-management/processor/replay_resolver_client.go", "ReplayResolver", "nats.RequestMsgWithContext"}:          {1, 0},
+	{"services/event-management/processor/replay_resolver_client.go", "replayDeviceIDWatermark", "nats.RequestMsgWithContext"}: {1, 0},
+	{claimsEP + "processor/tenant_purge.go", "TenantPurgeResponder.handle", "nats.Publish"}:                                    {1, 0},
+	{claimsES + "presence/connz.go", "natsRequester.Gather", "nats.PublishRequest"}:                                            {1, 0},
+	{claimsMQTT5 + "auth.go", "CalloutAuthorizer.ask", "nats.PublishRequest"}:                                                  {1, 0},
+	{claimsMQTT5 + "conn.go", "conn.onPublish", "nats.PublishMsg"}:                                                             {1, 0},
+	{claimsMQTT5 + "handoff.go", "handoffQoS1", "nats.PublishMsg"}:                                                             {1, 0},
+	{claimsMQTT5 + "handoff_runtime.go", "publishHandoffHeartbeat", "nats.Publish"}:                                            {1, 0},
+	{claimsMQTT5 + "qos1.go", "conn.commitQoS1", "nats.PublishMsg"}:                                                            {3, 0},
+	{claimsMQTT5 + "sessions.go", "Server.renewMembership", "nats.Publish"}:                                                    {2, 0},
+	{claimsMQTT5 + "sessions.go", "Server.publishPresence", "nats.Publish"}:                                                    {1, 0},
+}
+
+// Filter packages by identifier and route before asking Go for export data.
+// These names select candidates only. The actual inventory uses types.Func.
+func claimsSinkCandidate(file, name string, coap bool) bool {
+	switch name {
+	case "Publish", "PublishMsg", "PublishAsync", "PublishMsgAsync", "PublishRequest",
+		"RequestMsg", "RequestMsgWithContext",
+		"PublishDesired", "PublishDesiredConfiguration", "exchange", "sendCommand":
+		return true
+	case "Get", "Put", "Post", "Delete", "Do", "Observe", "DoObserve", "WriteMessage", "PostForm", "RoundTrip", "Head", "send":
+		return coap || strings.HasPrefix(file, claimsOC)
+	case "Write", "WriteTo", "WriteString", "WriteByte", "ReadFrom", "Flush", "Copy", "CopyN", "CopyBuffer", "Encode", "flushLocked":
+		return claimsHTTPBody(file) || strings.HasPrefix(file, claimsMQTT5)
+	case "publish":
+		return file == claimsDL+"reservations.go"
+	}
+	return false
+}
+
+func claimsHTTPBody(file string) bool {
+	return path.Dir(file) == claimsCD+"model" || path.Dir(file) == claimsES+"processor"
+}
+
+func claimsResolvedSink(file string, fn *types.Func, sel *types.Selection) string {
+	if fn.Pkg() == nil {
+		return ""
+	}
+	pkg, name := fn.Pkg().Path(), fn.Name()
+	receiver := ""
+	if recv := fn.Signature().Recv(); recv != nil {
+		typ := types.Unalias(recv.Type())
+		if ptr, ok := typ.(*types.Pointer); ok {
+			typ = types.Unalias(ptr.Elem())
+		}
+		if named, ok := typ.(*types.Named); ok {
+			receiver = named.Obj().Name()
+		}
+	}
+	switch {
+	case pkg == "github.com/nats-io/nats.go" || pkg == "github.com/nats-io/nats.go/jetstream":
+		if strings.HasPrefix(name, "Publish") || strings.HasPrefix(name, "Request") {
+			return "nats." + name
+		}
+	case pkg == "github.com/eclipse/paho.mqtt.golang" || pkg == "github.com/eclipse/paho.golang/paho" || pkg == "github.com/eclipse/paho.golang/autopaho":
+		if name == "Publish" {
+			return "mqtt.Publish"
+		}
+	case strings.HasPrefix(pkg, "github.com/plgd-dev/go-coap/v3/"):
+		switch name {
+		case "Get", "Put", "Post", "Delete", "Do", "Observe", "DoObserve", "WriteMessage":
+			return "coap." + name
+		}
+	case strings.HasPrefix(pkg, "github.com/devicechain-io/dc-"):
+		switch {
+		case name == "PublishDesired" || name == "PublishDesiredConfiguration":
+			return "desired." + name
+		case receiver == "coapDatagrams" && name == "exchange":
+			return "coap.exchange"
+		case receiver == "preparedEnqueue" && name == "send":
+			return "lpwan.send"
+		case pkg == "github.com/devicechain-io/dc-sparkplug-ingest/host" && receiver == "Client" && name == "sendCommand":
+			return "sparkplug.sendCommand"
+		case strings.HasPrefix(file, claimsMQTT5) && name == "PublishMsg" &&
+			(receiver == "queuePublisher" || receiver == "queueJetStream"):
+			return "nats.PublishMsg"
+		case strings.HasPrefix(file, claimsMQTT5) && receiver == "conn" && name == "flushLocked":
+			return "mqtt5.flushLocked"
+		}
+	case pkg == "net/http" && strings.HasPrefix(file, claimsOC):
+		switch name {
+		case "Do", "Get", "Head", "Post", "PostForm", "RoundTrip":
+			return "http." + name
+		}
+	case claimsHTTPBody(file):
+		switch {
+		case pkg == "net/http" && name == "Write" && claimsInterfaceMethod(fn, "ResponseWriter"):
+			return "http.Write"
+		case pkg == "encoding/json" && receiver == "Encoder" && name == "Encode":
+			return "json.Encode"
+		case pkg == "io" && (name == "WriteString" || strings.HasPrefix(name, "Copy")):
+			return "io." + name
+		}
+	case strings.HasPrefix(file, claimsMQTT5):
+		switch {
+		case pkg == "bufio" && receiver == "Writer":
+			return "bufio." + name
+		case pkg == "net" && name == "Write",
+			pkg == "io" && name == "Write" && sel != nil && types.Identical(sel.Recv(), fn.Pkg().Scope().Lookup("Writer").Type()):
+			return pkg + ".Write"
+		case pkg == "github.com/eclipse/paho.golang/packets" && name == "WriteTo":
+			return "mqtt5.WriteTo"
+		}
+	}
+	return ""
+}
+
+func checkClaimsSinks(t *testing.T, root string, fset *token.FileSet, sources map[string]*ast.File, callers map[ast.Decl]string) {
+	t.Helper()
+	coap := make(map[string]bool)
+	for file, src := range sources {
+		for _, imp := range src.Imports {
+			if strings.Contains(imp.Path.Value, "github.com/plgd-dev/go-coap/") {
+				coap[claimsDomain(file)] = true
+			}
+		}
+	}
+	dirs := make(map[string]bool)
+	for file, src := range sources {
+		dir := path.Dir(file)
+		if dirs[dir] {
+			continue
+		}
+		for node := range ast.Preorder(src) {
+			if id, ok := node.(*ast.Ident); ok && claimsSinkCandidate(file, id.Name, coap[claimsDomain(file)]) {
+				dirs[dir] = true
+				break
+			}
+		}
+	}
+	args := []string{"list", "-p=2", "-mod=readonly", "-deps", "-export", "-json=Dir,ImportPath,GoFiles,Export,DepOnly"}
+	var patterns []string
+	for dir := range dirs {
+		patterns = append(patterns, "./backend/"+dir)
+	}
+	slices.Sort(patterns)
+	cmd := exec.CommandContext(t.Context(), "go", append(args, patterns...)...)
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Dir = filepath.Dir(abs)
+	// The services run on Linux, and some of them build nowhere else.
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOWORK="+filepath.Join(cmd.Dir, "go.work"))
+	out, err := cmd.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			t.Fatalf("load actuation package export data: %v\n%s", err, exit.Stderr)
+		}
+		t.Fatal(err)
+	}
+	exports := make(map[string]string)
+	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(name string) (io.ReadCloser, error) {
+		return os.Open(exports[name])
+	})}
+	remaining := maps.Clone(claimsSinks)
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var p struct {
+			Dir, ImportPath, Export string
+			GoFiles                 []string
+			DepOnly                 bool
+		}
+		if err := dec.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		exports[p.ImportPath] = p.Export
+		if p.DepOnly {
+			continue
+		}
+		dir, err := filepath.Rel(abs, p.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir = filepath.ToSlash(dir)
+		var files []*ast.File
+		for _, base := range p.GoFiles {
+			src := sources[path.Join(dir, base)]
+			if src == nil {
+				t.Fatalf("missing parsed source for %s/%s", dir, base)
+			}
+			files = append(files, src)
+		}
+		info := &types.Info{Uses: make(map[*ast.Ident]types.Object), Selections: make(map[*ast.SelectorExpr]*types.Selection)}
+		if _, err := conf.Check(p.ImportPath, fset, files, info); err != nil {
+			t.Fatalf("resolve actuation callees: %v", err)
+		}
+		for _, src := range files {
+			file := strings.TrimPrefix(fset.Position(src.Pos()).Filename, "backend/")
+			for _, decl := range src.Decls {
+				caller := callers[decl]
+				ast.PreorderStack(decl, nil, func(node ast.Node, stack []ast.Node) bool {
+					id, ok := node.(*ast.Ident)
+					if !ok || !claimsSinkCandidate(file, id.Name, coap[claimsDomain(file)]) {
+						return true
+					}
+					sink := ""
+					switch obj := info.Uses[id].(type) {
+					case *types.Func:
+						sel, _ := stack[len(stack)-1].(*ast.SelectorExpr)
+						sink = claimsResolvedSink(file, obj, info.Selections[sel])
+					case *types.Var:
+						// The prepared broker callback is invoked by the verified permit.
+						if file == claimsDL+"reservations.go" && caller == "ReservedDispatch.Send" && id.Name == "publish" {
+							if call, ok := stack[len(stack)-1].(*ast.CallExpr); ok && call.Fun == id {
+								sink = "broker.publish"
+							}
+						}
+					}
+					if sink == "" {
+						return true
+					}
+					key := claimsSinkSite{file, caller, sink}
+					count := remaining[key]
+					count[0]--
+					if claimsInPermit(stack, info) {
+						count[1]--
+					}
+					if count[0] < 0 || count[1] < 0 {
+						t.Errorf("%s: unreviewed device-output sink %s in %s, or changed permit scope", fset.Position(id.Pos()), sink, caller)
+					}
+					remaining[key] = count
+					return true
+				})
+			}
+		}
+	}
+	for site, left := range remaining {
+		if left[0] > 0 || left[1] > 0 {
+			t.Errorf("device-output sink %+v is missing %v of %v (total, inside a send permit)", site, left, claimsSinks[site])
+		}
+	}
+}
+
+func claimsInPermit(stack []ast.Node, info *types.Info) bool {
+	for i := len(stack) - 1; i > 0; i-- {
+		if _, ok := stack[i].(*ast.FuncLit); !ok {
+			continue
+		}
+		if call, ok := stack[i-1].(*ast.CallExpr); ok {
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+				fn, ok := info.Uses[sel.Sel].(*types.Func)
+				if !ok {
+					return false
+				}
+				// execute runs each exchange inline within the enclosing permit.
+				if fn.FullName() == "(github.com/devicechain-io/dc-lwm2m-ingest/downlink.preparedCommand).execute" {
+					continue
+				}
+				if fn.Name() != "Consume" {
+					return false
+				}
+				switch fn.Pkg().Path() {
+				case "github.com/devicechain-io/dc-microservice/handoff":
+					return claimsInterfaceMethod(fn, "SendOnce")
+				case "github.com/devicechain-io/dc-sparkplug-ingest/host":
+					return claimsInterfaceMethod(fn, "CommandPermit")
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// Imported interface methods may have an unnamed receiver in export data.
+func claimsInterfaceMethod(fn *types.Func, name string) bool {
+	typ := fn.Pkg().Scope().Lookup(name)
+	method, _, _ := types.LookupFieldOrMethod(typ.Type(), false, nil, fn.Name())
+	return method == fn
 }
