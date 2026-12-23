@@ -33,7 +33,7 @@
 #   2. SHAPE. The workflow still has a `pull_request` trigger, and that trigger declares
 #      NO `paths:`/`paths-ignore:`. A filter reintroduced up there would AND with the
 #      decision below, invisibly, and the decision would never see the files it filtered
-#      out — the two-lists failure this file exists to avoid, wearing a disguise.
+#      out. Only scope may call the baseline picker, so all drills share its selection.
 #   3. THE DECISION ITSELF (`--match-pr-files`), which is what the workflow calls.
 #
 # The most likely way claim 1 fires: a NEW functional area lands, with its schema under
@@ -323,7 +323,7 @@ check_completeness() {
 check_workflow_shape() {
   local workflow="$1" verdict
   verdict="$(python3 -I - "$workflow" <<'PY'
-import sys, yaml
+import re, sys, yaml
 doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 # `on:` parses as the boolean True in YAML 1.1, which is a trap worth naming: the key
 # is not the string "on" and a doc["on"] lookup returns nothing at all.
@@ -336,7 +336,14 @@ if not {"opened", "synchronize", "reopened", "ready_for_review"}.issubset(pr.get
 if "checks_requested" not in (triggers.get("merge_group") or {}).get("types", []):
     print("missing-merge-group"); raise SystemExit
 bad = [k for k in ("paths", "paths-ignore") if k in pr]
-print("filtered:" + ",".join(bad) if bad else "ok")
+if bad:
+    print("filtered:" + ",".join(bad)); raise SystemExit
+# --check-crd validates an already selected tag and does not pick a baseline.
+picker = re.compile(r"""pick-upgrade-baseline\.sh\b(?!['"]?[ \t]+--check-crd(?:[ \t]|$))""")
+for name, job in doc["jobs"].items():
+    if name != "scope" and any(picker.search(step.get("run", "")) for step in job.get("steps", [])):
+        print("picker:" + name); raise SystemExit
+print("ok")
 PY
 )"
 
@@ -354,6 +361,9 @@ PY
       echo "    change GATE_PATHS says needs it. The workflow must fire on every PR and"
       echo "    let this script decide. Delete the filter, or move its patterns into"
       echo "    GATE_PATHS if they belong there."
+      return 1 ;;
+    picker:*)
+      echo "::error::${workflow}'s ${verdict#picker:} job calls the baseline picker outside scope."
       return 1 ;;
     *)
       echo "::error::could not read ${workflow}'s triggers (got '${verdict}')"
@@ -614,12 +624,26 @@ PY
     echo "FAIL: accepted a workflow that never wakes up on ready_for_review"; exit 1
   fi
 
+  python3 -I - "$WORKFLOW" "$tmp/repick.yml" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+job = doc["jobs"]["bulkchange"] = dict(doc["jobs"]["bulkchange"])
+job["steps"] = [*job["steps"], {"run": "bash hack/pick-upgrade-baseline.sh"}]
+yaml.safe_dump(doc, open(sys.argv[2], "w"))
+PY
+  rc=0; out="$(check_workflow_shape "$tmp/repick.yml")" || rc=$?
+  if [[ "$rc" -ne 1 || "$out" != *"bulkchange job calls the baseline picker outside scope." ]]; then
+    echo "SELF-TEST FAILED: the planted bulkchange picker was not rejected: $out" >&2
+    return 1
+  fi
+  echo "    a second baseline pick in bulkchange is REFUSED"
+
   # Exercise the real scope and reporter on the same migration, changing only
   # draft state. No network calls, including on a rerun with stale event data.
   python3 -I - "$WORKFLOW" "$tmp" "$BASH" <<'PY'
 import os, pathlib, re, subprocess, sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
-decide = jobs["scope"]["steps"][-1]
+decide = next(step for step in jobs["scope"]["steps"] if step.get("id") == "decide")
 gate = jobs["upgrade-gate"]
 queue_jobs = {"target", "claims_cd", "claims_store", "attributes", "bulkchange"}
 if gate["if"] != "always()" or set(gate["needs"]) != {"scope", "drill", "claims"} | queue_jobs:
