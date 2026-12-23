@@ -12,12 +12,14 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"net"
 	"sync"
@@ -48,6 +50,7 @@ type batchRig struct {
 	counter *rdbtest.StatementCounter
 	acks    *ackLog
 	reg     *prometheus.Registry
+	lookup  tenantLifecycleLookup
 
 	mu       sync.Mutex
 	failures []failure
@@ -58,7 +61,8 @@ func newBatchRig(t *testing.T, maxBatch int) *batchRig {
 	t.Helper()
 	ep, db, counter := newFencedPersistenceWorker(t)
 	api := newTxApi(ep)
-	r := &batchRig{ep: ep, api: api, db: db, counter: counter, acks: &ackLog{api: api}, reg: prometheus.NewRegistry()}
+	r := &batchRig{ep: ep, api: api, db: db, counter: counter, acks: &ackLog{api: api}, reg: prometheus.NewRegistry(),
+		lookup: func(context.Context, string) error { return governance.ErrNoTenantIncarnation }}
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "event-management"}
 	ms.UseMetricsRegistry(r.reg)
 	ep.Api = api
@@ -89,7 +93,7 @@ func (r *batchRig) run(msgs []messaging.Message) {
 	}
 	close(ch)
 	r.ep.Unpersisted = ch
-	r.ep.Process(context.Background())
+	r.ep.Process(context.WithValue(context.Background(), persistenceTenantLookupKey{}, r.lookup))
 }
 
 func (r *batchRig) reported() []failure {
@@ -456,6 +460,60 @@ func TestAFencedTenantInABatchIsRefusedAndItsBatchMatesAreStored(t *testing.T) {
 				if got := r.metric(t, metricMessages, "result", result); got != 0 {
 					t.Errorf("recorded %v %s; want 0", got, result)
 				}
+			}
+		})
+	}
+}
+
+func TestFenceRefusalChecksLifecycleAfterRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		hold bool
+	}{
+		{"active", nil, true},
+		{"purging", fmt.Errorf("purging: %w", governance.ErrNoTenantIncarnation), false},
+		{"absent", governance.ErrNoTenantIncarnation, false},
+		{"unknown lifecycle", errors.Join(governance.ErrUnrecognizedTenantLifecycle, governance.ErrNoTenantIncarnation), true},
+		{"timeout", context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBatchRig(t, 4)
+			plantFence(t, r.db, "fenced")
+			sqlDB, err := r.db.DB()
+			require.NoError(t, err)
+			var lookedUp []string
+			lookup := tenantLifecycleLookup(func(ctx context.Context, tenant string) error {
+				lookedUp = append(lookedUp, tenant)
+				require.Zero(t, sqlDB.Stats().InUse, "the refused write must have rolled back")
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok)
+				require.LessOrEqual(t, time.Until(deadline), fenceLifecycleTimeout)
+				if errors.Is(tc.err, context.DeadlineExceeded) {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return tc.err
+			})
+			ctx := context.WithValue(t.Context(), persistenceTenantLookupKey{}, lookup)
+			var batch []pendingEvent
+			for i, tenant := range []string{"fenced", fenceCostTenant, "fenced"} {
+				msg := consumed(t, r.acks, i, tenant, messaging.MaxDeliver, batchEvent(i, true, batchT0))
+				batch = r.ep.admitInto(ctx, batch, msg, r.ep.metrics.start())
+			}
+			r.ep.persistBatch(ctx, batch)
+			require.Equal(t, []string{"fenced"}, lookedUp, "one lookup for both fenced events and none for the healthy tenant")
+			require.EqualValues(t, 1, tenantEvents(t, r.db, fenceCostTenant))
+			require.Zero(t, tenantEvents(t, r.db, "fenced"))
+			require.Empty(t, r.reported())
+			if tc.hold {
+				require.Len(t, r.ep.held, 2)
+				require.Equal(t, map[int]int{1: 1}, r.acks.acked())
+				require.Zero(t, r.metric(t, metricMessages, "result", core.ResultErased))
+			} else {
+				require.Empty(t, r.ep.held)
+				require.Equal(t, map[int]int{0: 1, 1: 1, 2: 1}, r.acks.acked())
+				require.EqualValues(t, 2, r.metric(t, metricMessages, "result", core.ResultErased))
 			}
 		})
 	}

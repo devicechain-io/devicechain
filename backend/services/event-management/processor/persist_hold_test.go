@@ -4,6 +4,7 @@
 package processor
 
 import (
+	"context"
 	"database/sql/driver"
 	"fmt"
 	"sync"
@@ -14,9 +15,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
 )
 
 const metricHeld = "devicechain_eventmanagement_persist_store_held_events"
+const metricFenceHeld = "devicechain_eventmanagement_persist_fence_conflict_held_events"
 
 // gauge reads an unlabelled gauge, or -1 when it is not registered.
 func (r *batchRig) gauge(t *testing.T, name string) float64 {
@@ -357,6 +360,58 @@ func (p progressAck) InProgress() error {
 	defer p.mu.Unlock()
 	*p.beats = append(*p.beats, time.Now())
 	return nil
+}
+
+func TestFenceConflictKeepsBeatingDuringSlowRetryAndReleasesOnHalt(t *testing.T) {
+	fastProbes(t)
+	every := holdTuning.ProgressEvery
+	holdTuning.ProgressEvery = 25 * time.Millisecond
+	t.Cleanup(func() { holdTuning.ProgressEvery = every })
+	r := newBatchRig(t, 1)
+	plantFence(t, r.db, fenceCostTenant)
+	halt, entered, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	stop := sync.OnceFunc(func() { close(halt); close(release) })
+	r.ep.Halt = halt
+	calls := 0
+	r.lookup = func(ctx context.Context, _ string) error {
+		calls++
+		if calls == 2 {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return nil
+	}
+	var mu sync.Mutex
+	var beats []time.Time
+	inProgress := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(beats)
+	}
+	msg := r.lastDelivery(t, 1)[0]
+	msg = messaging.NewConsumedMessage(msg.Subject, msg.Value, msg.NumDelivered, nil,
+		progressAck{recordingAck: recordingAck{log: r.acks}, mu: &mu, beats: &beats})
+	done := r.runAsync([]messaging.Message{msg})
+	t.Cleanup(func() { stop(); r.finishWithin(t, done) })
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("the worker did not retry the fenced write and look up lifecycle again")
+	}
+	require.Positive(t, inProgress(), "the first refusal extends acknowledgement time")
+	before := inProgress()
+	require.Eventually(t, func() bool { return inProgress() > before }, 500*time.Millisecond, 5*time.Millisecond,
+		"the broker must receive progress while the retry is blocked")
+	require.EqualValues(t, 1, r.gauge(t, metricFenceHeld))
+	require.Zero(t, r.gauge(t, metricHeld))
+	stop()
+	r.finishWithin(t, done)
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+	require.Zero(t, r.gauge(t, metricFenceHeld))
 }
 
 // THE HEARTBEAT: a held message is told it is in progress AT ONCE, then whenever a third of

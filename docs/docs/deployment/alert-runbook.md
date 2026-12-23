@@ -1149,6 +1149,14 @@ Events are arriving faster than the event store persists them
 
 **What it means and what to do.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**Severity:** `critical` · **Rule group:** `devicechain.jetstream-delivery`
+
+A tenant write fence is holding events
+
+**What it means and what to do.** event-management is holding ‹value› events for tenants that are active or whose lifecycle could not be verified. Find tenant_token and, when present, fence_epoch in the conflict log. Check registry availability and verify that the registry and event store were restored to consistent points. Follow the disaster recovery guide and leave the fence in place while establishing which deletion decision is authoritative. Avoid restarting the consumer. JetStream retention and remaining deliveries bound recovery.
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **Severity:** `critical` · **Rule group:** `devicechain.jetstream-delivery`

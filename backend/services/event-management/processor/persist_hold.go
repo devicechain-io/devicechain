@@ -5,9 +5,13 @@ package processor
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -60,6 +64,54 @@ import (
 // holdTuning is the hold's timing (storehold.Tuning); tests shorten it.
 var holdTuning = storehold.DefaultTuning()
 
+type tenantLifecycleLookup func(context.Context, string) error
+type persistenceTenantLookupKey struct{}
+
+const fenceLifecycleTimeout = 2 * time.Second
+
+// fenceErased asks the registry once, after rollback. Only a definite answer can
+// justify settling the delivery without storing it.
+func (ep *EventPersistenceWorker) fenceErased(p pendingEvent) bool {
+	lookup, _ := p.ctx.Value(persistenceTenantLookupKey{}).(tenantLifecycleLookup)
+	if lookup != nil {
+		ctx, cancel := context.WithTimeout(p.ctx, fenceLifecycleTimeout)
+		err := lookup(ctx, p.tenant)
+		cancel()
+		if !errors.Is(err, governance.ErrUnrecognizedTenantLifecycle) && errors.Is(err, governance.ErrNoTenantIncarnation) {
+			return true
+		}
+	}
+	if !p.fenceConflict {
+		// Diagnostic only. The refusing transaction has rolled back, so this is the
+		// newest epoch still standing at log time. Leave it unset if the read cannot answer.
+		ctx, cancel := context.WithTimeout(p.ctx, fenceLifecycleTimeout)
+		defer cancel()
+		var fence rdb.PurgedTenant
+		err := ep.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
+			return tx.WithContext(ctx).Select("epoch").Where("token = ? AND completed_at IS NULL", p.tenant).
+				Order("epoch DESC").Limit(1).Find(&fence).Error
+		})
+		entry := log.Warn().Str("tenant_token", p.tenant).Int("worker", ep.WorkerId)
+		if err == nil && !fence.Epoch.IsZero() {
+			entry.Time("fence_epoch", fence.Epoch)
+		}
+		entry.Msg("Tenant write fence conflicts with an active or indeterminate lifecycle; holding events")
+	}
+	return false
+}
+
+func (ep *EventPersistenceWorker) settleFenced(p pendingEvent, err error, erased bool) {
+	if erased {
+		log.Info().Str("tenant", p.tenant).Str("correlation", p.msg.CorrelationID()).
+			Msg("Settling an event for a deleted tenant; this area's data has been erased.")
+		p.msg.Ack()
+		p.done(core.ResultErased)
+		return
+	}
+	p.fenceConflict = true
+	ep.hold(p, err)
+}
+
 // holder is this worker's storehold.Holder, built on first use because the worker is also
 // assembled by literal in tests. The classification, the probe, the beat cadence and the held
 // gauge are the shared definition in core/storehold; what stays here is the BATCH shape: a
@@ -98,10 +150,17 @@ func (ep *EventPersistenceWorker) hold(p pendingEvent, err error) {
 	// written again later but is not a new in-flight message.
 	p.done(core.ResultRetry)
 	p.done = func(string) {}
+	if p.acking == nil {
+		acking := new(atomic.Bool)
+		p.acking = acking
+		p.msg = p.msg.WithAckCallback(func() { acking.Store(true) })
+	}
 	if len(ep.held) == 0 && ep.holdStart.IsZero() {
 		ep.holdStart = time.Now()
-		log.Warn().Err(err).Int("worker", ep.WorkerId).
-			Msg("Event store cannot take writes; holding events (unacked, not counting against their delivery budget) until it recovers")
+		if !p.fenceConflict {
+			log.Warn().Err(err).Int("worker", ep.WorkerId).
+				Msg("Event store cannot take writes; holding events (unacked, not counting against their delivery budget) until it recovers")
+		}
 	}
 	// Told at once, not at the next tick: it may already have waited most of an AckWait in
 	// the channel or the fetch buffer.
@@ -124,21 +183,33 @@ func (ep *EventPersistenceWorker) beatAll() {
 
 // syncHeldGauge moves the held gauge by the NET change since it was last set, so it never
 // reads 0 in the middle of a probe.
-func (ep *EventPersistenceWorker) syncHeldGauge() {
-	if d := len(ep.held) - ep.counted; d != 0 {
-		ep.metrics.holding(d)
-		ep.counted = len(ep.held)
+func (ep *EventPersistenceWorker) syncHeldGauge(previousConflicts int) int {
+	conflicts := 0
+	for _, p := range ep.held {
+		if p.fenceConflict {
+			conflicts++
+		}
 	}
+	outages := len(ep.held) - conflicts
+	if d := outages - ep.counted; d != 0 {
+		ep.metrics.holding(d)
+		ep.counted = outages
+	}
+	if d := conflicts - previousConflicts; d != 0 && ep.metrics != nil && ep.metrics.fenceHeld != nil {
+		ep.metrics.fenceHeld.Add(float64(d))
+	}
+	return conflicts
 }
 
-// settleHeld blocks until every held message has been committed and acked, or Halt closes.
+// settleHeld blocks until every hold is resolved or Halt closes.
 // Only the worker's own goroutine calls it, so held needs no lock.
 func (ep *EventPersistenceWorker) settleHeld(ctx context.Context) {
-	ep.syncHeldGauge()
+	conflicts := ep.syncHeldGauge(0)
 	wait := holdTuning.ProbeMin
 	for len(ep.held) > 0 {
 		if !ep.waitHeld(storehold.Jitter(wait)) {
 			ep.releaseHeld()
+			ep.syncHeldGauge(conflicts)
 			return
 		}
 		ep.beatAll()
@@ -150,13 +221,13 @@ func (ep *EventPersistenceWorker) settleHeld(ctx context.Context) {
 		batch := ep.held
 		ep.held = nil
 		before := len(batch)
-		ep.persistBatch(ctx, batch)
+		ep.retryHeld(ctx, batch)
 		ep.beatAll()
-		ep.syncHeldGauge()
+		conflicts = ep.syncHeldGauge(conflicts)
 		switch {
 		case len(ep.held) == 0:
 			log.Info().Int("worker", ep.WorkerId).Int("events", before).Dur("heldFor", time.Since(ep.holdStart)).
-				Msg("Event store accepts writes again; held events committed")
+				Msg("Event persistence hold cleared")
 			ep.holdStart = time.Time{}
 		case len(ep.held) < before:
 			wait = holdTuning.ProbeMin
@@ -164,6 +235,34 @@ func (ep *EventPersistenceWorker) settleHeld(ctx context.Context) {
 			wait = min(wait*2, holdTuning.ProbeMax)
 		}
 	}
+}
+
+// retryHeld keeps the broker window open even when a fenced transaction or registry read
+// stalls. The watchdog owns its snapshot and joins before the worker moves to another batch.
+func (ep *EventPersistenceWorker) retryHeld(ctx context.Context, batch []pendingEvent) {
+	snapshot := append([]pendingEvent(nil), batch...)
+	holder := ep.holder()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(max(time.Millisecond, holdTuning.ProgressEvery/2))
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				for i := range snapshot {
+					p := &snapshot[i]
+					if !p.acking.Load() {
+						holder.Beat(p.msg, &p.progressAt, false)
+					}
+				}
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	ep.persistBatch(ctx, batch)
 }
 
 // waitHeld sleeps for d, sending the progress beats that fall due meanwhile. It reports
@@ -203,5 +302,4 @@ func (ep *EventPersistenceWorker) nextBeat() time.Time {
 func (ep *EventPersistenceWorker) releaseHeld() {
 	ep.held = nil
 	ep.holdStart = time.Time{}
-	ep.syncHeldGauge()
 }
