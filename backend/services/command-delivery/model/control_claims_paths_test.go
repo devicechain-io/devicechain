@@ -250,8 +250,7 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "processor/reports_consumer.go", "ReportsConsumer.grant", "PublishGrant", "GrantDownload", nil},
 	{claimsOTA + "download/download.go", "Handler.resolveDownload", "ResolveDownload", "", nil},
 	// TODO(OTA assignment): wire firmware claim admission in v2.1.
-	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "",
-		&claimsException{1, "OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."}},
+	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "", nil},
 	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "admitUpdate", nil},
@@ -267,8 +266,7 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
-	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "",
-		&claimsException{1, "OTA desired publication carries assignment, grant and cancel frames for the v2.1 firmware path."}},
+	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "", nil},
 }
 
 // claimsPassed names the calls that must be given the caller's admission check, as admit.
@@ -555,6 +553,13 @@ func claimsQualifiedName(call claimsCall) string {
 	return ""
 }
 
+// claimsEncloses reports whether code in outer runs before, or around, code in inner. A nil closure
+// is the function body itself.
+func claimsEncloses(outer, inner *ast.FuncLit) bool {
+	return outer == nil || outer == inner ||
+		(inner != nil && outer.Pos() <= inner.Pos() && inner.End() <= outer.End())
+}
+
 func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
 	if gate == "" {
 		return false
@@ -567,7 +572,9 @@ func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
 			}
 			continue
 		}
-		if call.End() <= effect.Pos() && call.closure == effect.closure && call.checked &&
+		// A gate in the function body, or in a closure that contains the effect's closure, ran first:
+		// OTA admits before its database transaction, whose callback holds the effect.
+		if call.End() <= effect.Pos() && claimsEncloses(call.closure, effect.closure) && call.checked &&
 			(gate == claimsName(call.Fun) || gate == claimsQualifiedName(call)) {
 			return true
 		}

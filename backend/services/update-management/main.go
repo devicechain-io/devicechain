@@ -27,11 +27,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -311,6 +315,9 @@ func buildApi(ctx context.Context) (*model.Api, error) {
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	api.TenantDeleted = governance.NewTenantLifecycleGateFor(peers, Svc.SafetyGates())
+	if control.Enforced {
+		api.SetControlPolicySource(controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
+	}
 	url, peerErr := peers.URL(infra.DeviceManagement.Endpoint())
 
 	switch {
@@ -433,6 +440,9 @@ func newReportsConsumer(reader messaging.MessageReader, dead *deadletter.Sink) *
 // Called after microservice has been started. Rdb, then NATS (which builds the consumer), then the
 // GraphQL server; the consumer and the deadline sweep start once all of those are up.
 func afterMicroserviceStarted(ctx context.Context) error {
+	if err := Api.StartControlIssuer(ctx, os.Getenv("DC_POD_UID")); err != nil {
+		return err
+	}
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
@@ -487,7 +497,13 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 			return err
 		}
 	}
-	return Svc.Stop(ctx)
+	if !control.Enforced {
+		return Svc.Stop(ctx)
+	}
+	var retireErr error
+	Svc.OnGraphQLStopped(func(ctx context.Context) { retireErr = Api.RetireControlIssuer(ctx) })
+	stopErr := Svc.Stop(ctx)
+	return errors.Join(stopErr, retireErr)
 }
 
 // Called before microservice has been terminated, in the same order as the stop.
