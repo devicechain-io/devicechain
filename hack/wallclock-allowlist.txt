@@ -285,6 +285,7 @@ backend/sims/dc-simulator/sim/harborpulse_maint_test.go:TestHarborLampMaintenanc
 backend/tools/apiprobe/authwindow_test.go:TestACancelledWaitIsInconclusive # grandfathered: bounded-wait/deadline behaviour
 backend/tools/apiprobe/tablesweep_test.go:TestTableSweepRequiresOneCompleteScan # grandfathered: bounded-wait/deadline behaviour
 backend/tools/apiprobe/tablesweep_test.go:TestTableSweepWaitsForControlFlush # grandfathered: bounded-wait/deadline behaviour
+backend/tools/migrationdiff/upgrade_locks_integration_test.go:check # Rolling upgrade: bound cumulative PostgreSQL lock waits per old write. Elapsed time triggers diagnostics and a 10s hang guard.
 backend/tools/playground/hardening_test.go:TestACancelledCommandDoesNotWaitOnItsChild # grandfathered: bounded-wait/deadline behaviour
 examples/ota-device/internal/download/download_test.go:TestSilentServerIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
 examples/ota-device/internal/download/download_test.go:TestStalledTransferIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
