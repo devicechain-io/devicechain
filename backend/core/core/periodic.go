@@ -498,6 +498,10 @@ func (t *PeriodicTask) next() time.Duration {
 
 // once runs a single pass and files what happened.
 func (t *PeriodicTask) once() {
+	// A ready timer can win the select even after cancellation.
+	if t.procCtx.Err() != nil {
+		return
+	}
 	start := time.Now()
 	err := t.run(t.procCtx)
 	t.metrics.RecordPass(t.procCtx, err, start, t.name)

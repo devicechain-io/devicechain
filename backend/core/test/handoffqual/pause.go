@@ -46,7 +46,16 @@ func Arm(mark Mark) (*Pause, error) {
 	if !mark.Site.valid() || mark.Attempt == "" {
 		return nil, fmt.Errorf("invalid pause target %+v", mark)
 	}
-	return &Pause{mark: mark, reached: make(chan struct{}), release: make(chan struct{})}, nil
+	return newPause(mark), nil
+}
+
+// ArmCheckpoint arms a process-local checkpoint. Use the same point in Hit.
+func ArmCheckpoint(point Point) *Pause {
+	return newPause(Mark{Point: point})
+}
+
+func newPause(mark Mark) *Pause {
+	return &Pause{mark: mark, reached: make(chan struct{}), release: make(chan struct{})}
 }
 
 // Hit runs inline at the site. The caller must stop on error, including when
