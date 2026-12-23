@@ -54,17 +54,8 @@ func userManagementConn(t *testing.T) *gorm.DB {
 // intent rig's observation that automation.purged_tenants was rewritten every ~40 s on an
 // idle instance after a tenant purge.
 //
-// Two readings were possible. Either the purge was finalizing and failing — lifting the
-// fences, then failing a later step, so every pass re-opened and re-lifted them — or the
-// purge was simply still OPEN: the rig waits for the tenant's intent rows to go, not for
-// completion, and completion waits for the settle window plus the token hold (12 h by
-// default), during which every pass plants the fence again. This drives both phases
-// through the coordinator's own pass on the real schemas and pins each:
-//
-//   - while the purge holds the token, passes write NO new version of the fence row (the
-//     plant's state-change predicate);
-//   - once the windows have elapsed, a single pass lifts every fence, removes the IAM
-//     tenant row and records completion; and the passes after it touch nothing at all.
+// Fence rows stay unchanged during quarantine, at registry completion and during
+// later passes.
 func TestThePurgeCoordinatorCompletesAnAutomationPurgeAndThenLeavesItsFencesAlone(t *testing.T) {
 	db, ctx := drillConn(t)
 	um := userManagementConn(t)
@@ -146,15 +137,11 @@ func TestThePurgeCoordinatorCompletesAnAutomationPurgeAndThenLeavesItsFencesAlon
 	require.NoError(t, um.Raw(`SELECT count(*) FROM iam_tenant_purges WHERE token = ? AND completed_at IS NOT NULL`,
 		tenant).Scan(&completed).Error)
 	require.EqualValues(t, 1, completed, "the deletion record was not stamped complete")
-	lifted := versions()
-	for name, v := range lifted {
-		require.NotNilf(t, v.CompletedAt, "%s's fence was not lifted at completion", name)
-	}
+	require.Equal(t, holding, versions(), "completion rewrote a standing fence")
 
-	// Phase 3: nothing is left for a pass to do, so nothing is written: no re-plant, no
-	// re-lift, in any area.
+	// Phase 3: completed purges leave the work list.
 	for i := 0; i < 3; i++ {
 		require.NoError(t, coord.RunOnce(ctx))
 	}
-	require.Equal(t, lifted, versions(), "a pass after completion touched a lifted fence")
+	require.Equal(t, holding, versions(), "a pass after completion touched a standing fence")
 }
