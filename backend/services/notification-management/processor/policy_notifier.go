@@ -876,18 +876,12 @@ func (n *PolicyNotifier) throttled(event *dmcontract.AlarmStateChangeEvent,
 // Escalate re-notifies one open alarm on the escalation scheduler's tick (ADR-017 N.D).
 // It re-evaluates the tenant's enabled policies against the alarm's persisted state and,
 // when any escalation-enabled policy's window has elapsed and its cap is not yet reached,
-// atomically CLAIMS the next tier and then delivers through the due policies' channels.
+// reserves the next tier and delivers through the currently eligible policies.
 // defaultMax is the service-wide escalation cap applied to a policy that does not set its
 // own MaxEscalations.
 //
-// Claim-before-send (ClaimEscalation) makes the timer loop safe to run in every replica
-// and across overlapping deploy pods: exactly one claimant delivers a given tier. A lost
-// claim (another pod won, or the alarm resolved between the read and the claim) is a
-// silent no-op. Because the tier is advanced by the claim, escalation stays bounded even
-// if the subsequent send fails — the accepted tradeoff is a rare missed page if the pod
-// dies between claim and send. Claim or delivery failures return an error; a mix of
-// delivered and failed channels returns ErrPassPartial so the scheduler can account for
-// the incomplete service without repeating the claimed tier.
+// Recovery can repeat a page when a send outlasts its reservation or the sender
+// stops before settlement. Later tiers wait until the exhausted tier's dead letter is written.
 //
 // Escalation uses ONE shared clock and tier per alarm (escalationBase(state) /
 // EscalationLevel), not per policy: when several escalation-enabled policies match one
@@ -898,13 +892,8 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	policies []*model.NotificationPolicy, now time.Time, defaultMax int) error {
 	// ADR-077: a deleted tenant's open alarms stop escalating.
 	//
-	// This check has to be HERE, above ClaimEscalation, and not only at the funnel below.
-	// ClaimEscalation WRITES — it advances the alarm's escalation tier — so a refusal
-	// further down would still have dirtied a table the purge is sweeping. A store that
-	// erases rows loses its clean-since and the settle window restarts, so a deleted
-	// tenant with an open alarm would hold its own purge open on every scheduler tick.
-	// It would also fail forever: the claim succeeds, nothing delivers, and the error
-	// return brings the scheduler back to the same state on the next tick.
+	// Refuse before reserving, since a write to a purging tenant would reset
+	// its clean-since window on every tick.
 	if n.tenantDeleted(ctx) {
 		log.Debug().Str("alarm", state.AlarmToken).
 			Msg("Not escalating: the tenant has been deleted.")
@@ -946,6 +935,9 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 
 	deliveries := n.planEscalation(state, policies, now, defaultMax)
 	if len(deliveries) == 0 {
+		if state.HasPendingEscalation() && !n.hasEscalationRoute(state, policies, defaultMax) {
+			return n.api.ClearExpiredEscalation(ctx, state)
+		}
 		return nil
 	}
 	if status.suppressedAt(now) {
@@ -954,7 +946,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	}
 	// Do not burn a tier when every destination already exhausted its timeout
 	// attempts in this tenant job. A new job probes again; no memo is persisted.
-	if pass := passFromContext(ctx); pass != nil {
+	if pass := passFromContext(ctx); pass != nil && state.EscalationPending.Attempts.Int64 < model.MaxEscalationReservations {
 		allTimedOut := true
 		for _, d := range deliveries {
 			if !pass.timedOut[d.channel.ID] {
@@ -976,13 +968,9 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	if fallback != "" && n.unverified != nil {
 		n.unverified.WithLabelValues(fallback, "decision").Inc()
 	}
-	claimed, err := n.api.ClaimEscalation(ectx, state, n.clock())
+	claim, err := n.api.ReserveEscalation(ectx, state, n.releaseLease())
 	if err != nil {
-		// 🔴 A PURGED TENANT IS TERMINAL HERE TOO. ClaimEscalation is an UPDATE, so the
-		// ADR-077 erasure fence refuses it — and this is the path the gate above is least
-		// able to catch, because the gate goes blind exactly when the purge completes. The
-		// scheduler retries a returned error on every tick, so surfacing the refusal would
-		// log a failure once a minute, per open alarm, until the sweep removed the rows.
+		// The erasure fence also covers a tenant deleted after the lifecycle check.
 		// There is nothing to claim and no tier worth advancing: report success and let
 		// the sweep finish.
 		if errors.Is(err, rdb.ErrTenantPurged) {
@@ -993,7 +981,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 		}
 		return fmt.Errorf("claiming escalation tier for alarm %q: %w", state.AlarmToken, err)
 	}
-	if !claimed {
+	if claim == nil {
 		// Another replica escalated this tier first, or the alarm resolved between the
 		// scheduler's read and here. Either way we must not deliver.
 		return nil
@@ -1001,29 +989,45 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	if fallback != "" && n.unverified != nil {
 		n.unverified.WithLabelValues(fallback, "claim").Inc()
 	}
-	tally := n.deliverAll(ectx, deliveries, renderEscalation(state, state.EscalationLevel+1), state.AlarmToken,
+	if claim.Exhausted {
+		return n.deadLetterEscalation(ectx, claim, state)
+	}
+	gate := &escalationDispatch{claim: claim}
+	for i := range deliveries {
+		deliveries[i].escalation = gate
+	}
+	tally := n.deliverAll(ectx, deliveries, renderEscalation(state, claim.Tier), state.AlarmToken,
 		model.AttemptTriggerEscalation)
+	var settleErr error
+	// An ownership read failure leaves the unattempted sibling for recovery. So does a stale
+	// snapshot that stopped the dispatch before any destination accepted the page.
+	if !gate.firstAt.IsZero() && gate.checkErr == nil && (!gate.lost || tally.delivered > 0) {
+		settleErr = n.settleEscalation(ctx, claim, gate.firstAt)
+	}
 	if tally.delivered > 0 {
-		// Best effort: the escalation's own claim already counted it, and a missed record only
-		// means a clear is not announced to a target an escalation alone reached.
+		// Best effort: a missed record can omit a clear notice to an escalation-only target.
 		if err := n.api.AddPagedTargets(ctx, state.AlarmToken, state.CycleRaisedAt, pagedTargets(tally.targets)); err != nil {
 			log.Warn().Err(err).Str("alarm", state.AlarmToken).
 				Msg("Could not record the targets an escalation reached")
 		}
-		if tally.retryable() > 0 {
-			return fmt.Errorf("%d of %d escalation deliveries failed for alarm %q: %w",
-				tally.retryable(), len(deliveries), state.AlarmToken, core.ErrPassPartial)
-		}
+	}
+	if err := errors.Join(settleErr, gate.checkErr); err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
+		return fmt.Errorf("recording escalation tier for alarm %q: %w", state.AlarmToken, err)
+	}
+	if gate.lost {
+		return nil
+	}
+	if tally.delivered > 0 && tally.retryable() > 0 {
+		return fmt.Errorf("%d of %d escalation deliveries failed for alarm %q: %w",
+			tally.retryable(), len(deliveries), state.AlarmToken, core.ErrPassPartial)
 	}
 	if tally.delivered == 0 {
-		// Same reasoning as dispatch: a refusal is not an outage, so redelivering it only
-		// delays the same answer. The tier has already been claimed either way.
 		if tally.retryable() == 0 && tally.refused > 0 {
 			log.Error().Str("alarm", state.AlarmToken).Int("channels", tally.refused).
 				Msg("Every escalation channel was refused or is no longer available.")
 			return nil
 		}
-		return fmt.Errorf("all %d escalation deliveries failed for alarm %q after claiming the tier",
+		return fmt.Errorf("all %d escalation deliveries failed for alarm %q",
 			len(deliveries), state.AlarmToken)
 	}
 	return nil
@@ -1047,6 +1051,22 @@ func (n *PolicyNotifier) escalationCandidate(state *model.NotificationState,
 				continue
 			}
 			if _, ok := n.adapters[rule.Channel.ChannelType]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A matching route can be temporarily held by its window or quiet hours.
+func (n *PolicyNotifier) hasEscalationRoute(state *model.NotificationState, policies []*model.NotificationPolicy, defaultMax int) bool {
+	for _, p := range policies {
+		if p.DeviceTypeToken.Valid && p.DeviceTypeToken.String != "" || !escalationEnabledBelowCap(state, p, defaultMax) {
+			continue
+		}
+		for _, rule := range p.Rules {
+			if severityMatches(rule.Severity, state.Severity) && rule.Channel != nil && rule.Channel.Enabled &&
+				n.adapters[rule.Channel.ChannelType] != nil {
 				return true
 			}
 		}
@@ -1123,6 +1143,11 @@ func (n *PolicyNotifier) appendRuleDeliveries(policyToken, severity string,
 	return out
 }
 
+func escalationEnabledBelowCap(state *model.NotificationState, p *model.NotificationPolicy, defaultMax int) bool {
+	return p.EscalateAfterSeconds.Valid && p.EscalateAfterSeconds.Int64 > 0 &&
+		state.EscalationLevel < effectiveMaxEscalations(p, defaultMax)
+}
+
 // escalationDue reports whether policy p wants to re-notify the open alarm now: it has
 // escalation enabled, its per-alarm window has elapsed since the last notification, and
 // the alarm has not yet reached the policy's effective escalation cap.
@@ -1132,14 +1157,11 @@ func (n *PolicyNotifier) appendRuleDeliveries(policyToken, severity string,
 // rolling upgrades so overlapping versions cannot shorten the next tier's window.
 func escalationDue(state *model.NotificationState, p *model.NotificationPolicy,
 	now time.Time, defaultMax int) bool {
-	if !p.EscalateAfterSeconds.Valid || p.EscalateAfterSeconds.Int64 <= 0 {
+	if !escalationEnabledBelowCap(state, p, defaultMax) {
 		return false
 	}
 	base := escalationBase(state)
 	if !base.Valid {
-		return false
-	}
-	if state.EscalationLevel >= effectiveMaxEscalations(p, defaultMax) {
 		return false
 	}
 	window := time.Duration(p.EscalateAfterSeconds.Int64) * time.Second
@@ -1220,12 +1242,18 @@ func (n *PolicyNotifier) deliverWithRetry(ctx context.Context, d delivery, rende
 				Msg("Refusing to deliver a notification for a deleted tenant.")
 			return deliveryRefused
 		}
+		if d.escalation != nil && !d.escalation.canSend(ctx, n.api) {
+			return deliveryUnattempted
+		}
 		dctx, cancel := context.WithTimeout(ctx, n.timeout)
 		// Wall time, not n.clock(): that is the quiet-hours clock a test can pin, and a
 		// ledger row's time and latency are measurements of this attempt.
 		started := time.Now()
 		err := adapter.Deliver(dctx, d.channel, d.secret, d.recipients, rendered)
 		latency := time.Since(started)
+		if d.escalation != nil && d.escalation.firstAt.IsZero() {
+			d.escalation.firstAt = n.clock()
+		}
 		// Memoise only an endpoint timeout that exhausted the configured attempts,
 		// not cancellation or a whole-dispatch budget cutting the channel short.
 		var timeoutErr net.Error

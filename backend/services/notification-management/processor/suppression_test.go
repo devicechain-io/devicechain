@@ -95,7 +95,7 @@ func TestSuppressionSkipsBeforeClaimEscalation(t *testing.T) {
 	require.NoError(t, stateDB(api).Callback().Update().Before("gorm:update").Register("test:suppression-claims", func(tx *gorm.DB) {
 		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "NotificationState" {
 			if values, ok := tx.Statement.Dest.(map[string]interface{}); ok {
-				if _, ok := values["escalation_level"]; ok {
+				if tier := values["pending_escalation_tier"]; tier != nil {
 					claims++
 				}
 			}

@@ -174,7 +174,14 @@ release:
 	}
 }
 
-// slowEscalations makes every escalation page take 70ms and every clear succeed at once.
+// A page takes most of its dispatch budget, so a tenant's slice (twice the budget) starts at most
+// three. The rest of the budget has to cover the database work around the page on a busy machine.
+const (
+	slowPage       = 280 * time.Millisecond
+	slowPageBudget = 400 * time.Millisecond
+)
+
+// slowEscalations makes every escalation page take slowPage and every clear succeed at once.
 func slowEscalations(n *PolicyNotifier, clears *atomic.Int32) {
 	n.adapters[model.ChannelTypeSMTP] = adapterFunc(func(c context.Context, msg *RenderedNotification) error {
 		if msg.Alarm.EventType == "CLEARED" {
@@ -182,7 +189,7 @@ func slowEscalations(n *PolicyNotifier, clears *atomic.Int32) {
 			return nil
 		}
 		select {
-		case <-time.After(70 * time.Millisecond):
+		case <-time.After(slowPage):
 			return nil
 		case <-c.Done():
 			return c.Err()
@@ -222,7 +229,7 @@ func TestTenantSliceLeavesUnclaimedWorkAndStillAnnouncesClears(t *testing.T) {
 	if err := api.MarkCleared(ctx, ev.AlarmToken, "k", "CRITICAL", ev.RaisedTime, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	n.budget = 100 * time.Millisecond
+	n.budget = slowPageBudget
 	n.sliceExhausted = prometheus.NewCounter(prometheus.CounterOpts{Name: "test_slice_exhausted_total"})
 	var clears atomic.Int32
 	slowEscalations(n, &clears)
@@ -231,14 +238,14 @@ func TestTenantSliceLeavesUnclaimedWorkAndStillAnnouncesClears(t *testing.T) {
 	if !errors.Is(err, core.ErrPassPartial) {
 		t.Fatalf("cut-short pass = %v", err)
 	}
-	// The four tenants admitted first all hit their 200ms slice while the fifth
+	// The four tenants admitted first all hit their slice while the fifth
 	// waited; the first of them to look left its remaining alarms due.
 	short := 0
 	for _, c := range append([]context.Context{ctx}, others[:3]...) {
 		if got := escalatedCount(t, api, c); got < 8 {
 			short++
 			if got < 1 || got > 3 {
-				t.Fatalf("started %d alarms in a 200ms slice at 70ms each", got)
+				t.Fatalf("started %d alarms in a %v slice at %v each", got, 2*slowPageBudget, slowPage)
 			}
 		}
 	}
@@ -279,7 +286,7 @@ func TestTenantSliceLeavesUnclaimedWorkAndStillAnnouncesClears(t *testing.T) {
 func TestTenantSliceIsWorkConservingWhenUncontended(t *testing.T) {
 	api, n := fairnessRig(t)
 	ctx, _ := seedFairTenant(t, api, "aaa", 8)
-	n.budget = 100 * time.Millisecond
+	n.budget = slowPageBudget
 	n.sliceExhausted = prometheus.NewCounter(prometheus.CounterOpts{Name: "test_slice_uncontended_total"})
 	var clears atomic.Int32
 	slowEscalations(n, &clears)
@@ -288,7 +295,7 @@ func TestTenantSliceIsWorkConservingWhenUncontended(t *testing.T) {
 		t.Fatalf("uncontended pass = %v", err)
 	}
 	if got := escalatedCount(t, api, ctx); got != 8 {
-		t.Fatalf("lone tenant escalated %d of 8 alarms past its 200ms slice", got)
+		t.Fatalf("lone tenant escalated %d of 8 alarms past its slice", got)
 	}
 	if testutil.ToFloat64(n.sliceExhausted) != 0 {
 		t.Fatal("an uncontended tenant was counted as slice-exhausted")
