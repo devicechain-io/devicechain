@@ -803,7 +803,13 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 	return changed, err
 }
 
-// lockConnection takes a connection's row with the given strength ("SHARE" or "UPDATE"), or
+// LockIdpConnectionForUpdate takes the connection lock before a provisioning settings edit.
+func (s *Store) LockIdpConnectionForUpdate(ctx context.Context, id uint) error {
+	_, err := lockConnection(s.sys(ctx), id, "NO KEY UPDATE")
+	return err
+}
+
+// lockConnection takes a connection's row with the given strength, or
 // returns gorm.ErrRecordNotFound when there is none. It is the first lock every writer of the
 // memberships a connection manages takes, so they serialize on it.
 func lockConnection(tx *gorm.DB, connectionID uint, strength string) (*IdpConnection, error) {

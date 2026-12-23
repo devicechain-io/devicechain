@@ -216,29 +216,41 @@ func (s *Service) DeleteRole(ctx context.Context, scope, token string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	// A role an identity provider maps a group to cannot be deleted from under that
-	// mapping. The database's RESTRICT foreign key would refuse too, but with a message
-	// that names no mapping; this is the sentence an administrator can act on.
-	n, err := s.iam.CountIdpRoleMappingsForRole(ctx, r.ID)
-	if err != nil {
-		return false, err
-	}
-	if n > 0 {
-		return false, fmt.Errorf("%w (%d mapping(s) name %q)", ErrRoleInUseByMapping, n, token)
-	}
-	if r.Scope == iam.ScopeTenant {
-		d, err := s.iam.CountConnectionsDefaultingToRole(ctx, token)
+	deleted := false
+	err = s.iam.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *iam.Store) error {
+		// Conflict with the default writer's SHARE lock while allowing foreign-key
+		// KEY SHARE checks until the existing join cleanup and hard delete.
+		current, err := tx.LockCatalogueRole(ctx, *r, "NO KEY UPDATE")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
 		if err != nil {
-			return false, err
+			return err
 		}
-		if d > 0 {
-			return false, fmt.Errorf("%w (%d connection(s) grant %q to everyone who signs in)", ErrRoleInUseByMapping, d, token)
+		// The mapping FK is the backstop. The count names an actionable reason.
+		n, err := tx.CountIdpRoleMappingsForRole(ctx, current.ID)
+		if err != nil {
+			return err
 		}
-	}
-	if err := s.iam.DeleteRole(ctx, r); err != nil {
-		return false, err
-	}
-	return true, nil
+		if n > 0 {
+			return fmt.Errorf("%w (%d mapping(s) name %q)", ErrRoleInUseByMapping, n, token)
+		}
+		if current.Scope == iam.ScopeTenant {
+			d, err := tx.CountConnectionsDefaultingToRole(ctx, token)
+			if err != nil {
+				return err
+			}
+			if d > 0 {
+				return fmt.Errorf("%w (%d connection(s) grant %q to everyone who signs in)", ErrRoleInUseByMapping, d, token)
+			}
+		}
+		if err := tx.DeleteRole(ctx, current); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted && err == nil, err
 }
 
 // TenantInput is the data to create a tenant. Config is freeform JSON (ADR-033).
