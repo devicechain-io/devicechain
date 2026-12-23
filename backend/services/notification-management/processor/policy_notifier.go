@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -108,11 +109,8 @@ func perChannelWorstCase(attempts int, timeout time.Duration) time.Duration {
 // first-slice LogNotifier: for each alarm transition it evaluates the tenant's
 // notification policies, delivers matching alarms through the configured channels
 // (SMTP, webhook), and maintains the per-alarm NotificationState the escalation
-// scheduler (N.D) reads. It satisfies the Notifier contract (notifier.go) by owning a
-// bounded per-channel retry loop rather than leaning on the processor's crude
-// redelivery, and by returning an error to the processor ONLY when nothing was
-// attempted (so a redelivery can never double-send a channel that already
-// succeeded).
+// scheduler (N.D) reads. It retries within the dispatch and marks partial sends
+// final so the consumer can acknowledge them without repeating accepted pages.
 type PolicyNotifier struct {
 	SuppressionLookup SuppressionLookup
 	suppression       *prometheus.CounterVec
@@ -157,6 +155,7 @@ type PolicyNotifier struct {
 	// quiet counts quiet-hours outcomes. MAY BE NIL; read it through countQuiet.
 	quiet          *prometheus.CounterVec
 	sliceExhausted prometheus.Counter
+	unfinished     *prometheus.CounterVec
 
 	// dead records a held notification whose release will never be sent. Set once the
 	// dead-letter stream exists (UseDeadLetters, from the NATS callback), read on the
@@ -249,6 +248,7 @@ func NewPolicyNotifier(api *model.Api, store secrets.SecretStore, attempts int, 
 		unverified:     metrics.unverified,
 		oldestDue:      metrics.deferralOldestDue,
 		sliceExhausted: metrics.tenantSliceExhausted,
+		unfinished:     metrics.unfinished,
 	}
 }
 
@@ -496,13 +496,13 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 		return nil
 	}
 
-	tally := n.deliverAll(dctx, deliveries, renderNotification(event), event.AlarmToken, model.AttemptTriggerAlarm)
+	tally, unfinished := n.deliverImmediate(dctx, deliveries, renderNotification(event), event.AlarmToken)
 
 	// Nothing delivered though targets existed: return an error so the durable consumer
 	// redelivers (its own retry is the reliability backstop for an outage longer than
 	// this dispatcher's in-line retry). This is double-send-safe precisely because NO
 	// channel succeeded — there is nothing to re-send twice. Once any channel succeeds
-	// we must ack (return nil) so redelivery can't double-send the ones that worked.
+	// we must ack so redelivery can't double-send the ones that worked.
 	//
 	// 🔴 Unless every target was REFUSED rather than failed. Redelivery exists to ride
 	// out an endpoint being down; it cannot make a private address public, or supply a
@@ -544,11 +544,9 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	// (the supersede is a delete; the record is one atomic transaction).
 	//
 	// 🔑 THE RESIDUAL WINDOW, honestly: a webhook or SMTP send cannot be made exactly-once, and
-	// this is at-least-once with the page done before the record. If the process dies, or shuts
-	// down, between the send and a successful write, the record is lost (shutdown logs it at
-	// error; a crash leaves nothing to log). We choose to lose the record there rather than
-	// redeliver, because a redelivery re-sends the page, which is the worse failure for the
-	// person paged. A write the store applied just before the connection dropped is re-run and
+	// this is at-least-once with the page done before the record. Shutdown can interrupt the
+	// record and logs that loss. A process crash before acknowledgement can cause broker
+	// redelivery and repeat a page. A write applied just before the connection dropped is re-run and
 	// may count the notification twice: an over-count only ever delays an escalation or widens a
 	// throttle by one page, never repeats one.
 	//
@@ -596,7 +594,29 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 		n.countSuppression(quietSuperseded, suppressed)
 	}
 	n.announceLateClear(ctx, event, recorded)
-	return nil
+	return n.unfinishedDestinations(ctx, unfinished)
+}
+
+// partialNotification is final because redelivery would repeat an accepted page.
+type partialNotification []string
+
+func (p partialNotification) Error() string { return strings.Join(p, ", ") }
+func (p partialNotification) Unwrap() error { return core.ErrPassPartial }
+
+func (n *PolicyNotifier) unfinishedDestinations(ctx context.Context, deliveries []delivery) error {
+	tenant, _ := core.TenantFromContext(ctx)
+	var unfinished partialNotification
+	for _, d := range deliveries {
+		rule := fmt.Sprint(d.ruleID)
+		unfinished = append(unfinished, d.channel.Token+" (rule "+rule+")")
+		if n.unfinished != nil {
+			n.unfinished.WithLabelValues(tenant, d.channel.Token).Inc()
+		}
+	}
+	if len(unfinished) == 0 {
+		return nil
+	}
+	return unfinished
 }
 
 // pagingPolicyIDs is the ids of the policies plan routed this event through: the same
@@ -641,23 +661,55 @@ type dispatchTally struct {
 // reachable.
 func (t dispatchTally) retryable() int { return t.failed + t.unattempted }
 
-// deliverAll sends one rendered notification to every planned delivery, in order, under
-// ONE shared budget — the caller's ctx, which both entry points derive from
-// dispatchBudget.
-//
-// 🔴 THE BUDGET CHECK AT THE TOP OF THE LOOP IS THE FIX, not a tidy-up. This walk is
-// sequential and used to be uncapped, so N slow-but-alive channels cost N times one
-// channel's worst case; at the shipped defaults two of them exceeded the consumer's
-// AckWait, the broker handed the message to a second worker while the first was still
-// sending, and that worker started again at channel one. Someone got paged twice. Stopping
-// here means the dispatch gives up BEFORE the broker decides it has, so a redelivery is
-// something we asked for rather than something that happened underneath us.
+// deliverImmediate gives each sibling a turn before retrying, inside one shared
+// deadline. The complete successful set is returned for a single state write.
+func (n *PolicyNotifier) deliverImmediate(ctx context.Context, deliveries []delivery,
+	rendered *RenderedNotification, alarm string) (dispatchTally, []delivery) {
+	pending := slices.Clone(deliveries)
+	var tally dispatchTally
+	round := 0
+	if len(pending) > 1 && n.attempts > 1 {
+		round = 1
+		for i := range pending {
+			pending[i].messageID = newMessageID()
+		}
+	}
+	var accepted, refused []delivery
+	for {
+		tally = n.deliverRound(ctx, pending, rendered, alarm, model.AttemptTriggerAlarm, round)
+		accepted = append(accepted, tally.targets...)
+		pending = slices.DeleteFunc(pending, func(d delivery) bool {
+			if d.result == deliveryRefused {
+				refused = append(refused, d)
+			}
+			return d.result == deliveryOK || d.result == deliveryRefused
+		})
+		if round == 0 || round == n.attempts || tally.retryable() == 0 {
+			break
+		}
+		if !waitDeliveryRetry(ctx, round) {
+			break
+		}
+		round++
+	}
+	tally.targets, tally.delivered, tally.refused = accepted, len(accepted), len(refused)
+	return tally, append(pending, refused...)
+}
+
+// deliverAll is the scheduled fan-out. Each destination spends its retries in
+// place under the same whole-dispatch deadline.
 func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 	rendered *RenderedNotification, alarm, trigger string) dispatchTally {
+	return n.deliverRound(ctx, deliveries, rendered, alarm, trigger, 0)
+}
+
+func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery,
+	rendered *RenderedNotification, alarm, trigger string, round int) dispatchTally {
 	tenant, _ := core.TenantFromContext(ctx)
 	ac := newAttemptContext(alarm, trigger, rendered)
 	var tally dispatchTally
 	for i, d := range deliveries {
+		deliveries[i].result = deliveryUnattempted
 		if pass := passFromContext(ctx); pass != nil && pass.timedOut[d.channel.ID] {
 			tally.unattempted++
 			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
@@ -672,13 +724,23 @@ func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 			}
 			log.Error().Str("tenant", tenant).Str("alarm", alarm).
 				Int("channels", tally.unattempted).Dur("budget", n.wholeDispatchBudget()).
-				Msg("The whole-dispatch budget was spent before every channel had been tried; " +
-					"the rest were not attempted. They are counted as owed a retry, so unless " +
-					"another channel already delivered this alarm is left for redelivery.")
+				Msg("The whole-dispatch budget was spent before every channel had been tried.")
 			break
 		}
-		current, secret, err := n.resolveChannel(ctx, d.channel)
+		targetCtx, cancel := ctx, func() {}
+		if deadline, ok := ctx.Deadline(); round > 0 && ok && i+1 < len(deliveries) {
+			targetCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(deliveries)-i))
+		}
+		current, secret := d.channel, d.secret
+		var err error
+		if !d.resolved {
+			current, secret, err = n.resolveChannel(targetCtx, d.channel)
+			if err == nil && current != nil && round != 0 {
+				deliveries[i].channel, deliveries[i].secret, deliveries[i].resolved = current, secret, true
+			}
+		}
 		if err != nil {
+			cancel()
 			// A store error (not "no secret") is transient infra: this channel FAILED. It is
 			// counted, and counting it is the point — it used to `continue` without being
 			// counted anywhere, so a plan of one secret-error channel plus one refused channel
@@ -698,12 +760,21 @@ func (n *PolicyNotifier) deliverAll(ctx context.Context, deliveries []delivery,
 		if current == nil || n.adapters[current.ChannelType] == nil {
 			// A removed or disabled route is terminal, as it was at planning.
 			deliveries[i].result = deliveryRefused
+		} else if targetCtx.Err() != nil {
+			tally.unattempted++
+			deliveries[i].result = deliveryUnattempted
+			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
+				time.Now(), 0, false, nil))
+			cancel()
+			continue
 		} else {
 			d.channel = current
 			d.secret = secret
 			d.attempt = ac
-			deliveries[i].result = n.deliverWithRetry(ctx, d, rendered)
+			d.round = round
+			deliveries[i].result = n.deliverWithRetry(targetCtx, d, rendered)
 		}
+		cancel()
 		switch deliveries[i].result {
 		case deliveryOK:
 			tally.delivered++
@@ -727,7 +798,11 @@ type delivery struct {
 	secret     string
 	// policy is the token of the policy whose rule planned this delivery (the first one,
 	// when two policies route to the same target), for the delivery ledger.
-	policy string
+	policy    string
+	ruleID    uint
+	round     int
+	resolved  bool
+	messageID string
 	// attempt is what the delivery ledger records alongside each try; deliverAll sets it.
 	attempt attemptContext
 	// A held page can share this result across multiple policies.
@@ -1034,7 +1109,7 @@ func (n *PolicyNotifier) appendRuleDeliveries(policyToken, severity string,
 		if !exists {
 			index = len(out)
 			seen[key] = index
-			out = append(out, delivery{channel: rule.Channel, recipients: recipients, policy: policyToken})
+			out = append(out, delivery{channel: rule.Channel, recipients: recipients, policy: policyToken, ruleID: rule.ID})
 		}
 		if indices != nil {
 			*indices = append(*indices, index)
@@ -1118,17 +1193,22 @@ const (
 )
 
 // deliverWithRetry sends one delivery, retrying up to n.attempts with a short linear
-// backoff and bounding each attempt by n.timeout. The adapter, not the processor, owns
-// retry here (Notifier contract), so a final failure is logged and dropped rather than
-// left for redelivery — a redelivery would resend the whole event and double-send the
-// channels that already succeeded.
+// backoff and bounding each attempt by n.timeout. With a round number, it runs
+// only that attempt and the fan-out waits between rounds.
 func (n *PolicyNotifier) deliverWithRetry(ctx context.Context, d delivery, rendered *RenderedNotification) deliveryResult {
 	adapter := n.adapters[d.channel.ChannelType]
 	tenant, _ := core.TenantFromContext(ctx)
 	// One webhook-id for the whole delivery: a retry of this message re-sends it under the same id
 	// (with a fresh timestamp), so a receiver that deduplicates on webhook-id sees one message.
-	ctx = withMessageID(ctx, newMessageID())
-	for attempt := 1; attempt <= n.attempts; attempt++ {
+	if d.messageID == "" {
+		d.messageID = newMessageID()
+	}
+	ctx = withMessageID(ctx, d.messageID)
+	first, last := 1, n.attempts
+	if d.round != 0 {
+		first, last = d.round, d.round
+	}
+	for attempt := first; attempt <= last; attempt++ {
 		// Deletion can become visible during a previous attempt or its backoff.
 		if n.tenantDeleted(ctx) {
 			log.Warn().Str("tenant", tenant).Str("channel", d.channel.Token).
@@ -1200,17 +1280,13 @@ func (n *PolicyNotifier) deliverWithRetry(ctx context.Context, d delivery, rende
 		}
 		log.Warn().Err(err).Str("channel", d.channel.Token).Str("type", d.channel.ChannelType).
 			Int("attempt", attempt).Int("attempts", n.attempts).Msg("Notification delivery attempt failed")
-		if attempt < n.attempts {
-			select {
-			case <-ctx.Done():
-				// Cut mid-backoff. Said out loud rather than returned silently: this exit
-				// used to be the only one in the function that logged NOTHING, so a
-				// channel dropped here left no trace at all.
-				logBudgetCut(d, attempt, n.attempts)
-				return deliveryFailed
-			case <-time.After(time.Duration(attempt) * retryBackoffBase):
-			}
+		if attempt < last && !waitDeliveryRetry(ctx, attempt) {
+			logBudgetCut(d, attempt, n.attempts)
+			return deliveryFailed
 		}
+	}
+	if last < n.attempts {
+		return deliveryFailed
 	}
 	// 🔴 TWO DIFFERENT FAILURES REACH THIS LINE, AND SAYING "exhausted attempts" FOR BOTH
 	// IS THE ONE THING AN OPERATOR CANNOT AFFORD HERE. The loop also ends when the
@@ -1228,6 +1304,15 @@ func (n *PolicyNotifier) deliverWithRetry(ctx context.Context, d delivery, rende
 	log.Error().Str("channel", d.channel.Token).Str("type", d.channel.ChannelType).
 		Int("attempts", n.attempts).Msg("Notification permanently dropped for channel after exhausting attempts")
 	return deliveryFailed
+}
+
+func waitDeliveryRetry(ctx context.Context, attempt int) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Duration(attempt) * retryBackoffBase):
+		return ctx.Err() == nil
+	}
 }
 
 // attemptStatus is the ledger status of one adapter call's result. It mirrors the

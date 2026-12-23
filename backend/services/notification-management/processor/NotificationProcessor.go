@@ -127,9 +127,9 @@ type NotifyMetrics struct {
 
 	// deliveriesRefused counts channel deliveries refused as terminal, by reason ("egress":
 	// a destination outbound traffic may not reach; "credential": a refused credential
-	// configuration). Read by the PolicyNotifier, not by the processor: a refused delivery
-	// is acked and never reaches the dead-letter path, so this is its only count.
+	// configuration). Read by the PolicyNotifier.
 	deliveriesRefused *prometheus.CounterVec
+	unfinished        *prometheus.CounterVec
 
 	// quietHours counts what quiet hours did, by outcome (see the quietOutcome constants):
 	// a notification held, a held one released, or a held one dropped and why. Read by the
@@ -177,6 +177,9 @@ func NewNotifyMetrics(ms *core.Microservice) NotifyMetrics {
 		deadLettered: ms.NewCounter("notifications_dead_lettered_total",
 			"Alarms written to the dead-letter stream after every delivery attempt failed, so an "+
 				"operator can see which pages were never sent (ADR-024)."),
+		unfinished: ms.NewCounterVec("unfinished_destinations_total",
+			"Destinations left undelivered after a partial alarm notification, by tenant and channel.",
+			[]string{"tenant", "channel"}),
 		deliveriesRefused: ms.NewCounterVec("deliveries_refused_total",
 			"Channel deliveries refused on the first attempt and not retried, by reason: egress "+
 				"(the channel points at a destination outbound traffic may not reach), credential "+
@@ -365,12 +368,25 @@ func (np *NotificationProcessor) dispatchOne(ctx context.Context, msg messaging.
 	if err := np.Hold.RunCtx(holdCtx, msgctx, []messaging.Message{msg}, func(c context.Context) error {
 		return np.Notifier.Notify(messaging.WithAckDeadline(c, msg), event)
 	}); err != nil {
-		// A partial delivery is final: retrying would repeat the channels that sent.
-		// In particular, cancellation after a delivery must not turn it into a retry.
-		// This is a Notifier-contract funnel for other implementations: PolicyNotifier
-		// returns nil once any channel delivered, and announceClear maps ErrPassPartial
-		// to nil (clear_notify.go). Neither reaches this branch itself.
+		// A partial delivery is final even if the worker is shutting down.
 		if errors.Is(err, core.ErrPassPartial) {
+			var unfinished partialNotification
+			if errors.As(err, &unfinished) && np.dead != nil {
+				// Renew the ack window for the bounded dead-letter write.
+				_ = msg.InProgress()
+				if werr := np.deadLetterAs(msgctx, msg, event.AlarmToken, unfinished, deadletter.ReasonExhausted,
+					"An alarm notification reached some destinations and could not reach the remaining destinations."); werr != nil &&
+					messaging.Dispose(msg, err) != messaging.Exhausted {
+					// Acknowledging would lose the unreached destinations: nothing records them.
+					// Leave it unacked, as the total-failure path does, for AckWait-paced
+					// redelivery. That can page a destination that already accepted the page
+					// again; a repeated page is better than a lost one. On the final delivery
+					// the broker will not redeliver, so the loss is logged and counted by the
+					// sink and the message is acknowledged, as for a total failure.
+					done(core.ResultRetry)
+					return
+				}
+			}
 			msg.Ack()
 			done(core.ResultOK)
 			return
@@ -515,9 +531,9 @@ func (np *NotificationProcessor) deadLetter(ctx context.Context, msg messaging.M
 // deadLetterAs is deadLetter with the reason and summary chosen by the caller, for the
 // give-ups that are decided on the first delivery rather than at the cap.
 func (np *NotificationProcessor) deadLetterAs(ctx context.Context, msg messaging.Message,
-	alarm string, cause error, reason deadletter.Reason, summary string) {
+	alarm string, cause error, reason deadletter.Reason, summary string) error {
 	if np.dead == nil {
-		return
+		return nil
 	}
 	detail := ""
 	if cause != nil {
@@ -538,9 +554,12 @@ func (np *NotificationProcessor) deadLetterAs(ctx context.Context, msg messaging
 		// deadletter.Producer.NewSink.
 		log.Error().Err(err).Str("alarm", alarm).
 			Msg("LOST notification: the alarm reached nobody and could not be dead-lettered.")
-		return
+		return err
 	}
-	if np.deadLettered != nil {
+	// Partial sends already count each undelivered destination. Keep this counter
+	// for alarms that reached nobody.
+	if _, partial := cause.(partialNotification); !partial && np.deadLettered != nil {
 		np.deadLettered.Inc()
 	}
+	return nil
 }
