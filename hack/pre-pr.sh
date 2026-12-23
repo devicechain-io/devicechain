@@ -349,9 +349,9 @@ run_core_repo_scanners() {
 # (a change in update-management can break command-delivery's actuation scan, as #4699 did), so the
 # module's own tests never select them. Run by NAME only; each must print --- PASS, so a rename, a
 # build tag or a -run filter that matches nothing fails here instead of passing with "no tests to
-# run". Add a scanner here when one is written; the scan below finds the ones that walk "../../..".
+# run". The list is kept by hand: a new repo-wide scanner inside a service module must be added here.
 run_service_scanners() {
-  local entry dir names out name rc bad=0
+  local entry dir pkg names out name rc bad=0
   for entry in \
     "backend/services/command-delivery|model|TestEveryActuationPathConsultsControlClaims TestAO4EffectEntryPointCoverage TestUnknownCommandSendersNeedReview TestCommandHandoffSiteInventory" \
     "backend/services/event-sources|processor|TestNothingOutsideTheMarkWritesBrokerAsserted TestNothingOutsideTheMarkWritesTheGatewayOfAnEvent TestNothingOutsideTheIntegrationRouteWritesTheIntegrationMarks TestTheWorkspaceGuardSeesEveryFormOfWrite TestNothingOutsideTheIntegrationPathNamesTheIntegrationUplinkType TestTheIntegrationUplinkGuardSeesEachSpellingAndIgnoresAComment"; do
