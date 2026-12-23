@@ -40,6 +40,14 @@ type shadowPublisher struct {
 func (shadowPublisher) TableName() string { return "command_shadow_publishers" }
 func (shadowPublisher) AuditExempt() bool { return true }
 
+type shadowBrokers struct {
+	BootID     string `gorm:"primaryKey"`
+	Generation controljournal.BrokerPin
+}
+
+func (shadowBrokers) TableName() string { return "command_shadow_brokers" }
+func (shadowBrokers) AuditExempt() bool { return true }
+
 type shadowSender struct {
 	mu       sync.RWMutex
 	boot     controljournal.ShadowBoot
@@ -103,6 +111,9 @@ func insertShadowBoot(db *gorm.DB, row shadowBoot, pin controljournal.PublisherI
 	if pin == (controljournal.PublisherIdentity{}) {
 		return insert(db, &row)
 	}
+	if pin.Brokers != "" && !pin.Brokers.Valid() {
+		return errControlDeferred
+	}
 	if !pin.Complete() || row.PodUID == "" || row.NodeName == "" || row.ProcessKeyID != row.BootID {
 		return errControlDeferred
 	}
@@ -110,7 +121,10 @@ func insertShadowBoot(db *gorm.DB, row shadowBoot, pin controljournal.PublisherI
 		if err := insert(tx, &row); err != nil {
 			return err
 		}
-		return insert(tx, &shadowPublisher{row.BootID, row.PodUID, pin})
+		if err := insert(tx, &shadowPublisher{row.BootID, row.PodUID, pin}); err != nil || pin.Brokers == "" {
+			return err
+		}
+		return insert(tx, &shadowBrokers{row.BootID, pin.Brokers})
 	})
 }
 

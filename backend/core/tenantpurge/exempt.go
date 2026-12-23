@@ -36,6 +36,7 @@ type Exemption struct {
 }
 
 var commandBootRegistry = Table{Schema: "command-delivery", Name: "command_shadow_boots"}
+var commandBrokers = Table{Schema: "command-delivery", Name: "command_shadow_brokers"}
 var commandPublishers = Table{Schema: "command-delivery", Name: "command_shadow_publishers"}
 var commandBootObservations = Table{Schema: "command-delivery", Name: "command_shadow_observations"}
 
@@ -65,6 +66,7 @@ var commandBootObservations = Table{Schema: "command-delivery", Name: "command_s
 // stale entry naming a table that has since gained a tenant column is inert rather
 // than dangerous — the catalog wins.
 var exemptions = []Exemption{
+	{Schema: commandBrokers.Schema, Name: commandBrokers.Name, Class: ClassExempt, Reason: "Broker generations belong to publisher processes across all tenants and contain no tenant data."},
 	{Schema: commandPublishers.Schema, Name: commandPublishers.Name, Class: ClassExempt, Reason: "Instance-wide process and container identities must survive tenant purge with their boot registrations."},
 	{
 		Schema: commandBootObservations.Schema, Name: commandBootObservations.Name, Class: ClassExempt,

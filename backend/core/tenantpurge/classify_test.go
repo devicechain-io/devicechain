@@ -39,7 +39,7 @@ func classOf(t *testing.T, plan *Plan, schema, name string) Entry {
 
 func TestCommandBootRegistrySurvivesTenantPurge(t *testing.T) {
 	const schema = "command-delivery"
-	for _, table := range []string{"command_shadow_boots", "command_shadow_observations", "command_shadow_publishers"} {
+	for _, table := range []string{"command_shadow_boots", "command_shadow_observations", "command_shadow_publishers", "command_shadow_brokers"} {
 		for nullOnly, want := range map[bool]Class{true: ClassExempt, false: ClassDirect} {
 			compat := col(schema, table, "tenant_id", "character varying")
 			compat.NullOnly = nullOnly
