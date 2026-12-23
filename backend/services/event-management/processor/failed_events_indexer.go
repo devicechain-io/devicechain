@@ -239,6 +239,11 @@ func (ix *FailedEventsIndexer) handle(ctx context.Context, msg messaging.Message
 			ix.unindexed("erased")
 			_ = msg.Ack()
 		case messaging.Exhausted:
+			if ctx.Err() != nil {
+				// Shutdown ended this attempt, not the delivery budget: leave it unacked for the
+				// next pod. Acking now would lose a message that was only interrupted.
+				return
+			}
 			ix.unindexed("gave_up")
 			log.Error().Err(err).Str("tenant", tenant).Uint64("streamSeq", msg.StreamSeq).Int("delivered", msg.NumDelivered).
 				Msg("Giving up on a failed-events record; it is not in the index, and stays on the stream until the cold tier rolls it off")
