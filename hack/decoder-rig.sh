@@ -44,12 +44,18 @@ set -euo pipefail
 
 repo_root="${DC_DEC_RIG_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cluster="${DC_DEC_RIG_CLUSTER:-dc-decrig}"
+[[ "$cluster" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "$cluster" != devicechain ]] ||
+  { echo "refusing invalid or shared developer cluster '$cluster'" >&2; exit 2; }
 kube_context="kind-$cluster"
 instance="${DC_DEC_RIG_INSTANCE:-decrig}"
 namespace="dci-$instance"
 host="${DC_DEC_RIG_HOST:-$instance.localhost}"
 http_port="${DC_DEC_RIG_HTTP_PORT:-18701}"
-state_dir="${DC_DEC_RIG_STATE:-$repo_root/.decoder-rig}"
+state_dir="$repo_root/.decoder-rig"
+[[ "$cluster" == dc-decrig ]] || state_dir+="-$cluster"
+state_dir="${DC_DEC_RIG_STATE:-$state_dir}"
+# shellcheck source=hack/lib/rig-registry.sh
+source "$repo_root/hack/lib/rig-registry.sh"
 min_free_gb="${DC_DEC_RIG_MIN_FREE_GB:-60}"
 deadman_hours="${DC_DEC_RIG_DEADMAN_HOURS:-4}"
 tenant="${DC_DEC_RIG_TENANT:-decrig}"
@@ -62,8 +68,6 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else pr
 mkdir -p "$state_dir"
 kubeconfig="$(winpath "$state_dir/kubeconfig")"
 export KUBECONFIG="$kubeconfig"
-
-[[ "$cluster" != devicechain ]] || { echo "refusing: DC_DEC_RIG_CLUSTER=devicechain is the shared developer cluster" >&2; exit 2; }
 
 api="http://localhost:$http_port"
 host_header=(-H "Host: $host")
@@ -94,7 +98,7 @@ cleanup() {
   if [[ -n "${es_image_restore:-}" ]]; then
     k -n "$namespace" set image deploy/event-sources "$(k -n "$namespace" get deploy event-sources -o jsonpath='{.spec.template.spec.containers[0].name}')=$es_image_restore" >/dev/null 2>&1
   fi
-  if [[ "$down_on_exit" == 1 ]]; then (cmd_down) || true; fi
+  if [[ "$down_on_exit" == 1 ]]; then (set -e; cmd_down); fi
   rm -rf "$rig_tmp"; printf 'decoder-rig: %s exited with status %d\n' "$rig_cmd" "$rc" >>"$run_log"
   exit "$rc"
 }
@@ -115,13 +119,11 @@ k() { kubectl --kubeconfig "$kubeconfig" --context "$kube_context" "$@"; }
 # up / down
 # ---------------------------------------------------------------------------
 
-cluster_exists() { grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)"; }
+cluster_exists() {
+  grep -Fxq -- "$cluster" <<<"${1//$'\r'/}"
+}
 
-# THE DEAD-MAN. A rig cluster left behind by a crashed or abandoned run holds a node's worth of
-# memory and disk until someone notices, so `up` arms a detached timer, as soon as the cluster
-# exists, that deletes THIS cluster (by name, with this rig's kubeconfig) after
-# DC_DEC_RIG_DEADMAN_HOURS (0 disarms it). `down` disarms it, so a later cluster of the same name is
-# never deleted by an earlier run's timer.
+# The dead-man captures the exact node and registry so it cannot delete their replacements.
 deadman_pid_file="$state_dir/deadman.pid"
 deadman_cmdline_of() {
   if [ -r "/proc/$1/cmdline" ]; then
@@ -139,7 +141,7 @@ disarm_deadman() {
   cmd=""
   if [[ "$pid" =~ ^[0-9]+$ ]]; then cmd="$(deadman_cmdline_of "$pid")"; fi
   if [[ ! "$pid" =~ ^[0-9]+$ ]] ||
-    [[ "$cmd" != *"kind delete cluster --name '$cluster'"* || "$cmd" != *"--kubeconfig '$kubeconfig'"* ]]; then
+    [[ "$cmd" != *"decoder-rig-deadman $cluster $kubeconfig "* ]]; then
     note "recorded PID '$pid' is not this rig's dead-man; left alone"
     rm -f "$deadman_pid_file"
     return 0
@@ -151,17 +153,27 @@ disarm_deadman() {
 arm_deadman() {
   disarm_deadman
   [[ "$deadman_hours" != 0 ]] || { note "dead-man disarmed (DC_DEC_RIG_DEADMAN_HOURS=0)"; return 0; }
-  nohup bash -c "
+  local node registry
+  node="$(docker inspect -f '{{.Id}}' "$cluster-control-plane")"
+  registry="$(rig_registry_id "$cluster")"
+  nohup "$BASH" -c '
+    set -eu
+    source "$3/hack/lib/rig-registry.sh"
     sleeper=
-    trap 'if [ -n \"\$sleeper\" ]; then kill \"\$sleeper\" 2>/dev/null; wait \"\$sleeper\" 2>/dev/null; fi; exit 0' TERM INT
-    sleep $((deadman_hours * 3600)) &
-    sleeper=\$!
-    wait \"\$sleeper\" && kind delete cluster --name '$cluster' --kubeconfig '$kubeconfig'
-  " \
+    stop() { kill "$sleeper" 2>/dev/null || true; wait "$sleeper" || true; exit 0; }
+    trap stop TERM INT
+    sleep "$6" &
+    sleeper=$!
+    wait "$sleeper"
+    rc=0
+    if docker container inspect "$4" >/dev/null 2>&1; then docker rm -fv "$4" || rc=$?; fi
+    rig_registry_remove "$1" "$5"
+    exit "$rc"
+  ' decoder-rig-deadman "$cluster" "$kubeconfig" "$repo_root" "${node%$'\r'}" "$registry" "$((deadman_hours * 3600))" \
     >"$state_dir/deadman.log" 2>&1 </dev/null &
   printf '%s\n' "$!" >"$deadman_pid_file"
   disown || true
-  note "dead-man armed: cluster $cluster is deleted in ${deadman_hours}h unless 'down' runs first (pid $(<"$deadman_pid_file"))"
+  note "dead-man armed: cluster $cluster and its registry are deleted in ${deadman_hours}h unless 'down' runs first (pid $(<"$deadman_pid_file"))"
 }
 
 build_dcctl() {
@@ -175,15 +187,15 @@ cmd_up() {
   local free
   free="$(df -Pk "$HOME" | awk 'NR==2 {printf "%d", $4/1024/1024}')"
   [[ "$free" -ge "$min_free_gb" ]] || fail "only ${free} GB free; this rig needs $min_free_gb (DC_DEC_RIG_MIN_FREE_GB)"
-  if ! cluster_exists; then
-    say "creating kind cluster $cluster (kubeconfig $kubeconfig, http on 127.0.0.1:$http_port)"
-    cat >"$rig_tmp/kind.yaml" <<EOF
+  rig_registry_prepare "$cluster"
+  say "creating kind cluster $cluster (kubeconfig $kubeconfig, http on 127.0.0.1:$http_port)"
+  cat >"$rig_tmp/kind.yaml" <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 containerdConfigPatches:
   - |-
     [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5000"]
-      endpoint = ["http://kind-registry:5000"]
+      endpoint = ["http://$cluster-registry:5000"]
 nodes:
   - role: control-plane
     kubeadmConfigPatches:
@@ -198,19 +210,21 @@ nodes:
         listenAddress: "127.0.0.1"
         protocol: TCP
 EOF
-    kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --config "$(winpath "$rig_tmp/kind.yaml")" --wait 120s
-    arm_deadman
-  else
-    k get ns kube-system >/dev/null 2>&1 || fail "kind cluster $cluster exists but is not in $kubeconfig: not this rig's"
-  fi
-  if k get ns "$namespace" >/dev/null 2>&1; then note "instance $instance already exists; reusing it"; return; fi
+  kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --config "$(winpath "$rig_tmp/kind.yaml")" --wait 120s --retain
+  if [[ "$rig_cmd" == all ]]; then down_on_exit=1; fi
+  rig_registry_start "$cluster" "$repo_root"
+  arm_deadman
+  rig_registry_attach "$cluster"
+  rig_registry_load "$cluster"
   build_dcctl
   local tag
-  local image_args=(--build)
+  local image_args=(--registry "$rig_registry_ref")
   tag="dec-$(git -C "$repo_root" rev-parse --short=8 HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
   if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then
     tag="${DC_RIG_STAMPED_TAG:?}"
     image_args=()
+  else
+    rig_registry_build "$repo_root" "$tag"
   fi
   printf '%s\n' "$tag" >"$state_dir/image-tag"
   say "installing the cluster prerequisites and bootstrapping $instance with images $tag built from this tree"
@@ -219,9 +233,15 @@ EOF
   say "UP COMPLETE"
 }
 
-cmd_down() {
+cmd_down() (
+  need docker
+  local registry
+  registry="$(rig_registry_owned "$cluster")"
+  trap 'rig_registry_remove "$cluster" "$registry" || exit 1' EXIT
   need kind; need kubectl
-  if cluster_exists; then
+  local clusters_list
+  clusters_list="$(kind get clusters)"
+  if cluster_exists "$clusters_list"; then
     local uid
     uid="$(k get ns kube-system -o jsonpath='{.metadata.uid}' 2>/dev/null)" ||
       fail "kind cluster $cluster exists but $kubeconfig does not reach it: not this rig's; refusing to delete it"
@@ -229,11 +249,13 @@ cmd_down() {
     if [[ -f "$rec" ]]; then
       recctx="$(jq -r '.kubeContext // empty' "$rec")"
       [[ "$recctx" == "$kube_context" ]] || fail "$rec names '$recctx', not $kube_context: not this rig's; refusing to destroy it"
-      [[ -x "$dcctl" ]] || build_dcctl
-      say "destroying instance $instance"
-      "$dcctl" destroy local "$instance" --yes 2>&1 | redact || note "destroy exited non-zero; deleting the cluster anyway"
+      if [[ -x "$dcctl" ]]; then
+        say "destroying instance $instance"
+        "$dcctl" destroy local "$instance" --yes 2>&1 | redact || note "destroy exited non-zero; deleting the cluster anyway"
+      fi
     fi
     say "deleting kind cluster $cluster"
+    disarm_deadman
     kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig"
     local dir clusters="${HOME:?}/.devicechain/clusters"
     [[ -z "$uid" ]] || rm -rf "${clusters:?}/$uid"
@@ -244,7 +266,7 @@ cmd_down() {
   fi
   disarm_deadman
   rm -f "$state_dir/kubeconfig" "$state_dir/image-tag"
-}
+)
 
 # ---------------------------------------------------------------------------
 # API helpers
@@ -660,12 +682,20 @@ cmd_selftest() {
     wait "$decoy" 2>/dev/null || true
     decoy=""
     deadman_hours=1
+    docker() {
+      case "$1" in
+        inspect) echo fixture-node ;;
+        ps) echo fixture-registry ;;
+        *) return 1 ;;
+      esac
+    }
+    export -f docker
     arm_deadman
     timer="$(<"$deadman_pid_file")"
     # Track the child before disarming so cleanup also works where ps lacks -o support.
     for i in {1..20}; do
       timer_children="$(ps -ef | awk -v p="$timer" '$3 == p { print $2 }')"
-      [[ -n "$timer_children" && "$(deadman_cmdline_of "$timer")" == *"kind delete cluster --name '$cluster'"* ]] && break
+      [[ -n "$timer_children" && "$(deadman_cmdline_of "$timer")" == *"decoder-rig-deadman $cluster $kubeconfig "* ]] && break
       sleep 0.1
     done
     [[ -n "$timer_children" ]] || fail "selftest: dead-man sleep never started"
@@ -1266,17 +1296,13 @@ wait_m5_capture_clear() {
 # the patch must apply exactly: a defect that did not plant is a control that cannot fail.
 planted_es_image=""
 build_planted_es() {
-  local wt="$rig_tmp/planted-wt" image tag
-  image="$(kn get deploy event-sources -o jsonpath='{.spec.template.spec.containers[0].image}')"
-  image="${image%@*}"
+  local wt="$rig_tmp/planted-wt" tag
+  rig_registry_load "$cluster"
   tag="$(cat "$state_dir/image-tag")-f1planted"
-  local repository="${image%:*}"
-  # The control's image belongs to the rig's local registry even on a stamped run.
-  if [[ -n "${DC_RIG_STAMPED_CLI:-}" ]]; then repository=localhost:5000/event-sources; fi
-  planted_es_image="$repository:$tag"
+  planted_es_image="$rig_registry_ref/event-sources:$tag"
   git -C "$repo_root" worktree add --detach "$(winpath "$wt")" HEAD >/dev/null 2>&1 || fail "could not add the planted worktree"
   planted_wt="$wt"
-  # `up --build` built the WORKING tree, so the control starts from it too: the planted image must
+  # A source run built the WORKING tree, so the control starts from it too: the planted image must
   # differ from the image under test by the planted change alone.
   if ! git -C "$repo_root" diff --quiet HEAD -- backend; then
     git -C "$repo_root" diff HEAD -- backend | git -C "$wt" apply || fail "could not carry the working tree's changes into the planted worktree"
@@ -1288,7 +1314,7 @@ build_planted_es() {
     "$wt/backend/services/event-sources/processor/mqtt_device_uplink.go" || fail "the M5 defect could not be planted (the source moved)"
   say "building event-sources with the M5 defect planted, as $planted_es_image"
   (cd "$wt/backend/services/event-sources" && go build ./... &&
-    KO_DOCKER_REPO="$repository" KO_CONFIG_PATH="$(winpath "$wt/.ko.yaml")" \
+    KO_DOCKER_REPO="$rig_registry_host/event-sources" KO_CONFIG_PATH="$(winpath "$wt/.ko.yaml")" \
       ko build --bare --tags "$tag" --platform linux/amd64 ./ >/dev/null) || fail "the planted event-sources did not build"
   remove_planted_wt
 }
@@ -1529,7 +1555,6 @@ case "${1:-}" in
   down) cmd_down ;;
   selftest) cmd_selftest ;;
   all)
-    down_on_exit=1
     cmd_up
     cmd_test
     cmd_mixed
