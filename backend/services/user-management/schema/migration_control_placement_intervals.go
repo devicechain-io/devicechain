@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -125,22 +126,19 @@ BEGIN
 END;
 `
 
-const assignmentGuardTrigger = `CREATE TRIGGER guard_control_placement_assignment
+const assignmentGuardTrigger = `CREATE OR REPLACE TRIGGER guard_control_placement_assignment
 	AFTER UPDATE OR DELETE ON iam_vpartition_assignments
 	FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_assignment()`
 
-const overrideGuardTrigger = `CREATE TRIGGER guard_control_placement_override
+const overrideGuardTrigger = `CREATE OR REPLACE TRIGGER guard_control_placement_override
 	AFTER INSERT OR UPDATE OR DELETE ON iam_tenant_vpartition_overrides
 	FOR EACH ROW EXECUTE FUNCTION "user-management".guard_control_placement_override()`
 
 // NewControlPlacementIntervals records the routes that owner-assisted activations rely on and
 // guards every placement writer against moving one. Every statement is re-runnable.
 func NewControlPlacementIntervals() *gormigrate.Migration {
-	return journalMigrationV20("20270410000041", func(tx *gorm.DB) error {
-		// Both guarded tables in one statement, in name order, before any DDL on them.
-		if err := tx.Exec("LOCK TABLE iam_tenant_vpartition_overrides, iam_vpartition_assignments IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
-			return err
-		}
+	const placementID = "20270410000041"
+	install := func(tx *gorm.DB) error {
 		for _, stmt := range []string{
 			placementIntervalTable,
 			placementIntervalIndexes,
@@ -150,10 +148,8 @@ func NewControlPlacementIntervals() *gormigrate.Migration {
 			`CREATE OR REPLACE FUNCTION "user-management".guard_control_placement_override()
 				RETURNS trigger LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
 				AS $$` + overrideGuardBody + `$$`,
-			"DROP TRIGGER IF EXISTS guard_control_placement_assignment ON iam_vpartition_assignments",
 			assignmentGuardTrigger,
 			"ALTER TABLE iam_vpartition_assignments ENABLE ALWAYS TRIGGER guard_control_placement_assignment",
-			"DROP TRIGGER IF EXISTS guard_control_placement_override ON iam_tenant_vpartition_overrides",
 			overrideGuardTrigger,
 			"ALTER TABLE iam_tenant_vpartition_overrides ENABLE ALWAYS TRIGGER guard_control_placement_override",
 		} {
@@ -178,5 +174,29 @@ func NewControlPlacementIntervals() *gormigrate.Migration {
 			}
 		}
 		return nil
+	}
+	// The provider runs its whole chain inside the lease transaction.
+	migration := journalMigrationV20(placementID, func(tx *gorm.DB) error {
+		if err := tx.Exec("LOCK TABLE iam_tenant_vpartition_overrides, iam_vpartition_assignments IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+		return install(tx)
 	})
+	fenced := migration.Migrate
+	migration.Migrate = func(db *gorm.DB) error {
+		if _, open := db.Statement.ConnPool.(gorm.TxCommitter); open || db.Dialector.Name() == "sqlite" {
+			return fenced(db)
+		}
+		// Publish both guards together. Replace triggers in place so readers
+		// need not drain for DROP TRIGGER, even on a lost-marker replay.
+		return rdb.AlterBusyTables(db.Statement.Context, db, rdb.ShareRowExclusive, []string{
+			`"user-management".iam_tenant_vpartition_overrides`, `"user-management".iam_vpartition_assignments`,
+		}, func(tx *gorm.DB) error {
+			if err := tx.Exec(`SET LOCAL search_path = "user-management", pg_catalog, pg_temp`).Error; err != nil {
+				return err
+			}
+			return install(tx)
+		})
+	}
+	return migration
 }
