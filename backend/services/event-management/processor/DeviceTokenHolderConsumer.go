@@ -119,6 +119,11 @@ func (c *DeviceTokenHolderConsumer) handle(ctx context.Context, msg messaging.Me
 			_ = msg.Ack()
 			return
 		case messaging.Exhausted:
+			if ctx.Err() != nil {
+				// Shutdown ended this attempt, not the delivery budget: leave it unacked for the
+				// next pod. Acking now would lose a message that was only interrupted.
+				return
+			}
 			log.Error().Err(err).Str("device", ev.DeviceToken).Int("delivered", msg.NumDelivered).
 				Msg("Giving up on a device-roster fact after max delivery attempts; the anchor sweep repairs its token")
 			_ = msg.Ack()

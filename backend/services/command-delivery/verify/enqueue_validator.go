@@ -161,7 +161,11 @@ func (v *EnqueueValidator) ValidateUnitEnqueue(ctx context.Context, token, key s
 	}
 	row := rows[token]
 	if !*row.Allowed {
-		return row.resolved, &model.EnqueueRejected{Code: row.Code, Reason: row.Reason}
+		reason := row.Reason
+		if reason == "" {
+			reason = "command is not valid for this device"
+		}
+		return row.resolved, &model.EnqueueRejected{Code: row.Code, Reason: reason}
 	}
 	return row.resolved, nil
 }

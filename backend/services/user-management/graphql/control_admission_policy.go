@@ -117,7 +117,12 @@ func (r *SchemaResolver) TenantControlAdmissionPolicy(ctx context.Context) (*Con
 		return nil, auth.ErrForbidden
 	}
 	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || auth.IsAgentOrigin(claims) || (claims.Subject != "command-delivery" && claims.Subject != "device-management") {
+	if !ok || auth.IsAgentOrigin(claims) {
+		return nil, auth.ErrForbidden
+	}
+	switch claims.Subject {
+	case "command-delivery", "device-management", "update-management":
+	default:
 		return nil, auth.ErrForbidden
 	}
 	tenant, ok := core.TenantFromContext(ctx)

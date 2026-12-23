@@ -11,9 +11,11 @@ import (
 	emmodel "github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 	"strconv"
@@ -61,6 +63,7 @@ type EventPersistenceProcessor struct {
 
 	replayEnabled    bool
 	incarnationFloor uint64
+	tenantLookup     tenantLifecycleLookup
 
 	// invalidFence reads the erasure fence for an unreadable message's tenant before its
 	// report is published (see OnInvalidEvent and WithInvalidEventFence). Nil reads as a
@@ -90,6 +93,8 @@ type EventPersistenceProcessor struct {
 	procCancel context.CancelFunc
 	readerWG   sync.WaitGroup
 	workerWG   sync.WaitGroup
+	// fence is the shared holder of events a tenant write fence refused; stop waits for its goroutines.
+	fence      *fenceHolder
 	outboundWG sync.WaitGroup
 
 	// readPacer spaces out the retries after a non-EOF read error and ends the loop once
@@ -125,7 +130,8 @@ type PersistMetrics struct {
 	insertFallbacks prometheus.Counter
 	// held is persist_store_held_events: events a writer is holding, unacked, because the
 	// event store cannot take writes (disk full, read-only, unreachable). Zero when healthy.
-	held prometheus.Gauge
+	held      prometheus.Gauge
+	fenceHeld prometheus.Gauge
 	// rows is persist_rows_total: stored rows, which for a measurement event is one per
 	// entry (derived entries included), so rows/s stays comparable between a profile with
 	// calculated metrics and one without.
@@ -229,6 +235,8 @@ func NewPersistMetrics(ms *core.Microservice) *PersistMetrics {
 			"Batches whose plain-INSERT first pass met rows already stored, and were written again with ON CONFLICT."),
 		held: ms.NewGauge("persist_store_held_events",
 			"Events held unacked because the event store cannot take writes (disk full, read-only, unreachable); they are written when it recovers. Zero when healthy."),
+		fenceHeld: ms.NewGauge("persist_fence_conflict_held_events",
+			"Events held unacknowledged behind a tenant write fence while the tenant is active or its lifecycle is unknown."),
 		rows: ms.NewCounter("persist_rows_total", "Rows stored by committed persistence transactions."),
 		batchRows: ms.NewHistogramVec("persist_batch_rows", "Rows stored per committed persistence transaction.",
 			nil, batchRowBuckets).WithLabelValues(),
@@ -245,6 +253,23 @@ func NewPersistMetrics(ms *core.Microservice) *PersistMetrics {
 
 // ProcessorOption configures an EventPersistenceProcessor.
 type ProcessorOption func(*EventPersistenceProcessor)
+
+// WithPersistenceTenantPeer supplies the uncached tenant lifecycle read after a fence refusal.
+func WithPersistenceTenantPeer(peer svcclient.Seam) ProcessorOption {
+	return func(eproc *EventPersistenceProcessor) {
+		if peer.Client != nil {
+			eproc.tenantLookup = func(ctx context.Context, tenant string) error {
+				_, err := governance.ReadTenantIncarnation(ctx, peer, tenant)
+				return err
+			}
+		}
+	}
+}
+
+// TenantLookupConfigured reports whether the post-refusal tenant lifecycle read reaches the writers.
+func (eproc *EventPersistenceProcessor) TenantLookupConfigured() bool {
+	return eproc.tenantLookup != nil
+}
 
 // WithPersistence sizes the writers from the service's configuration. Without it the
 // processor runs the configuration's defaults.
@@ -448,6 +473,9 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 	// Make channels and workers for distributed processing.
 	eproc.messages = make(chan messaging.Message, MESSAGE_BACKLOG_SIZE)
 	eproc.workers = make([]*EventPersistenceWorker, 0, eproc.persistence.Writers)
+	// Workers drain in-flight persistence after the cancelable read context ends.
+	workerCtx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, eproc.tenantLookup)
+	var fence *fenceHolder
 	for w := 1; w <= eproc.persistence.Writers; w++ {
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
@@ -457,14 +485,16 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 		resolver.Linger = eproc.persistence.Linger()
 		resolver.Halt = eproc.procCtx.Done()
 		resolver.collector = &eproc.collector
+		if fence == nil {
+			fence = newFenceHolder(resolver)
+		}
+		resolver.fence = fence
+		eproc.fence = fence
 		eproc.workers = append(eproc.workers, resolver)
-		// Workers run on a background context (not the cancelable read context)
-		// so that on shutdown they drain the remaining buffered messages to
-		// completion and ack them rather than aborting in-flight persistence.
 		eproc.workerWG.Add(1)
 		go func(r *EventPersistenceWorker) {
 			defer eproc.workerWG.Done()
-			r.Process(context.Background())
+			r.Process(workerCtx)
 		}(resolver)
 	}
 	// The operator's way to confirm a setting took.
@@ -579,6 +609,9 @@ func (eproc *EventPersistenceProcessor) ExecuteStop(context.Context) error {
 	eproc.readerWG.Wait()   // reader stopped: no more sends to messages
 	close(eproc.messages)   //
 	eproc.workerWG.Wait()   // workers drained + exited: no more sends to failed
+	if eproc.fence != nil { // the fence holder reports to failed too: it ends before the channel closes
+		eproc.fence.goroutines.Wait()
+	}
 	close(eproc.failed)     //
 	eproc.outboundWG.Wait() // outbound loop drained + exited
 	return nil

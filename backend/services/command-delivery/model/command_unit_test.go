@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
@@ -100,4 +102,59 @@ func TestDirectUnitAdmissionRollsBackWithInsert(t *testing.T) {
 	require.Zero(t, n)
 	require.NoError(t, db.Model(&Command{}).Count(&n).Error)
 	require.Zero(t, n)
+}
+
+func TestOldReactActionRefusedAfterReplacement(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+	unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
+	api.Replacement = resolvedTarget{ResolvedUnit: unit}
+	react := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
+	req := &CommandCreateRequest{Token: "first", DeviceToken: "dev", Name: "reboot"}
+	first, err := api.CreateCommandFromCaller(react, req)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&unitswap.Gate{}).Where("device_id = ?", unit.DeviceID).Update("generation", 88).Error)
+	unit.Generation = 88
+	api.Replacement = resolvedTarget{ResolvedUnit: unit}
+	replay, err := api.CreateCommandFromCaller(react, req)
+	require.NoError(t, err)
+	require.Equal(t, first.ID, replay.ID)
+
+	// The same rule applies when REACT retries a cause-less request.
+	req.Token = "delayed"
+	_, err = api.CreateCommandFromCaller(react, req)
+	var refusal *EnqueueRejected
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, RejectDeviceReplaced, refusal.Code)
+	rows, err := api.CommandsByToken(ctx, []string{req.Token})
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	_, err = api.CreateCommandFromCaller(ctx, req)
+	require.NoError(t, err, "a fresh operator command can target the incoming unit")
+}
+
+func TestOldAgentProposalRefusedAfterReplacement(t *testing.T) {
+	for _, replaced := range []string{"journal", "gate"} {
+		t.Run(replaced, func(t *testing.T) {
+			rig := newCommandRig(t)
+			proposal := rig.pending(t)
+			db := rig.api.RDB.DB(rig.ctx)
+			require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+			unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
+			if replaced == "journal" {
+				unit.Generation = 88 // A replacement predating the local gate.
+			} else {
+				// Replacement advanced the gate after the caller read generation zero.
+				require.NoError(t, db.Create(&unitswap.Gate{TenantId: unit.Tenant, DeviceID: unit.DeviceID, Generation: 88}).Error)
+			}
+			rig.api.Replacement = resolvedTarget{ResolvedUnit: unit}
+			out, err := rig.approve(proposal)
+			require.NoError(t, err)
+			require.Equal(t, string(actiongate.StateRefused), out.State)
+			require.JSONEq(t, `["DEVICE_REPLACED"]`, string(out.Reasons))
+			require.Empty(t, rig.commands(t))
+		})
+	}
 }

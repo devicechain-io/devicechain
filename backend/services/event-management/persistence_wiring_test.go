@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -106,4 +107,22 @@ func TestTheUnreadableEventFenceReadIsWired(t *testing.T) {
 	var pf resolvedevent.PFailedEvent
 	require.NoError(t, proto.Unmarshal(writer.msgs[0].Value, &pf))
 	require.Equal(t, []byte("bytes"), pf.Payload, "the fence read is not wired: the report kept no payload")
+}
+
+// The tenant lifecycle read after a fence refusal is what tells an erased tenant from a live one;
+// without it every refusal is held. The service must hand its peer to the processor.
+func TestThePersistenceTenantPeerReachesTheProcessor(t *testing.T) {
+	saved := persistenceTenantPeer
+	t.Cleanup(func() { persistenceTenantPeer = saved })
+	savedMs, savedCfg := Microservice, Configuration
+	t.Cleanup(func() { Microservice, Configuration = savedMs, savedCfg })
+	Microservice = &core.Microservice{InstanceId: "test", FunctionalArea: "event-management"}
+	Microservice.UseMetricsRegistry(prometheus.NewRegistry())
+	Microservice.MicroserviceConfigurationRaw = []byte(`{}`)
+	require.NoError(t, parseConfiguration())
+
+	persistenceTenantPeer = svcclient.Seam{}
+	require.False(t, newEventPersistenceProcessor(nil, nil).TenantLookupConfigured())
+	persistenceTenantPeer = svcclient.Seam{Client: &svcclient.Client{}}
+	require.True(t, newEventPersistenceProcessor(nil, nil).TenantLookupConfigured())
 }

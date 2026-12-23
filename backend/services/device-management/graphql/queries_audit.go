@@ -66,6 +66,10 @@ func (r *SchemaResolver) AuditEvents(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	criteria.VisibleTo = []auth.Authority{}
+	if auth.Authorize(ctx, auth.ArtifactRead) == nil {
+		criteria.VisibleTo = append(criteria.VisibleTo, auth.ArtifactRead)
+	}
 	found, err := r.GetApi(ctx).RDB.AuditEvents(ctx, criteria)
 	if err != nil {
 		return nil, err

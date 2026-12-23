@@ -18,8 +18,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// No startup worker. The future serving boot registers synchronously before
-// serving. Only tests construct an enabled store in a SHADOW-only build.
 type issuerStore struct {
 	db      *rdb.RdbManager
 	enabled bool
@@ -27,6 +25,37 @@ type issuerStore struct {
 
 func (api *Api) issuers() issuerStore {
 	return issuerStore{db: api.RDB, enabled: control.Enforced || api.issuerEnabledForTest}
+}
+
+// StartControlIssuer registers before this API is made available. A Kubernetes
+// pod runs one update-management process at a time under the same pod UID.
+// Registration names the exact live predecessor of a restarted container.
+func (api *Api) StartControlIssuer(ctx context.Context, podUID string) error {
+	s := api.issuers()
+	if !s.enabled {
+		return nil
+	}
+	if api.issuerBoot == (issuerBoot{}) {
+		api.issuerBoot = issuerBoot{PodUID: podUID, BootID: rand.Text()}
+	}
+	var prior issuerRegistration
+	err := s.db.DB(ctx).Where("pod_uid = ? AND NOT retired", podUID).Limit(1).Find(&prior).Error
+	if err != nil {
+		return err
+	}
+	return s.register(ctx, api.issuerBoot, prior.Issuer.BootID)
+}
+
+// RetireControlIssuer closes this boot after request and worker shutdown.
+// Keep both its membership history and any unsettled work across restart.
+func (api *Api) RetireControlIssuer(ctx context.Context) error {
+	s := api.issuers()
+	if !s.enabled {
+		return nil
+	}
+	return s.registryTransaction(ctx, func(tx *gorm.DB) error {
+		return retireIssuer(tx, api.issuerBoot)
+	})
 }
 
 type issuerBoot struct {
@@ -61,6 +90,26 @@ func (s issuerStore) transaction(ctx context.Context, fn func(*gorm.DB) error) e
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
+func (s issuerStore) registryTransaction(ctx context.Context, fn func(*gorm.DB) error) error {
+	return s.transaction(ctx, func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(20270415000001)").Error; err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+func retireIssuer(tx *gorm.DB, boot issuerBoot) error {
+	res := tx.Model(&issuerRegistration{}).Where("pod_uid = ? AND boot_id = ?", boot.PodUID, boot.BootID).Update("retired", true)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return errUpdateDeferred
+	}
+	return nil
+}
+
 // register serializes with every tenant's admission lock, including
 // installation of a first fence. A replacement names its exact predecessor.
 // Never delete a boot or reclaim its ID. Seeing a successor is not evidence
@@ -72,10 +121,7 @@ func (s issuerStore) register(ctx context.Context, boot issuerBoot, previous str
 	if strings.TrimSpace(boot.PodUID) == "" || strings.TrimSpace(boot.BootID) == "" || boot.PodUID == cj.StoreSubject {
 		return errUpdateDeferred
 	}
-	return s.transaction(ctx, func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(20270415000001)").Error; err != nil {
-			return err
-		}
+	return s.registryTransaction(ctx, func(tx *gorm.DB) error {
 		var latest issuerRegistration
 		if err := tx.Order("generation DESC").Limit(1).Find(&latest).Error; err != nil {
 			return err
@@ -88,15 +134,11 @@ func (s issuerStore) register(ctx context.Context, boot issuerBoot, previous str
 			return nil
 		}
 		if previous != "" {
-			if len(live) > 1 || (len(live) == 1 && live[0].Issuer.BootID != previous) {
+			if len(live) != 1 || live[0].Issuer.BootID != previous {
 				return errUpdateDeferred
 			}
-			retired := tx.Model(&issuerRegistration{}).Where("boot_id = ? AND NOT retired", previous).Update("retired", true)
-			if retired.Error != nil {
-				return retired.Error
-			}
-			if retired.RowsAffected != 1 {
-				return errUpdateDeferred
+			if err := retireIssuer(tx, live[0].Issuer); err != nil {
+				return err
 			}
 		} else if len(live) != 0 {
 			return errUpdateDeferred

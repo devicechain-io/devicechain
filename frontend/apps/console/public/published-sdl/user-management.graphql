@@ -79,6 +79,11 @@ type IdentityAuth {
 type Membership {
     """Token of the tenant, as accepted by selectTenant."""
     tenant: String!
+    """
+    Current display name of an active tenant this sign-in may select. Null when the tenant
+    has no display name, is missing or inactive, or this sign-in is restricted from entering it.
+    """
+    tenantName: String
     """Tokens of the roles this identity holds in the tenant. Empty if it holds none."""
     roles: [String!]!
     """

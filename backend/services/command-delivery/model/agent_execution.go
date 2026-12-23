@@ -69,6 +69,20 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	if target.ScheduleRefusal != nil {
 		return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{targetRefusal(target)}, time.Now().UTC())
 	}
+	if api.Replacement != nil {
+		validate := originalUnitValidator(api.Replacement.ValidateUnitEnqueue)
+		unit, err := validate.ValidateUnitEnqueue(ctx, f.Intent.DeviceToken, f.Intent.Command, f.Intent.Payload)
+		if unit.Tenant != p.TenantId || uint64(unit.DeviceID) != incarnation {
+			return nil, errProposalControlUnavailable
+		}
+		var refusal *EnqueueRejected
+		if errors.As(err, &refusal) && refusal.Code == RejectDeviceReplaced {
+			return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{string(refusal.Code)}, time.Now().UTC())
+		}
+		if err != nil {
+			return nil, errProposalControlUnavailable
+		}
+	}
 	// As in direct enqueue, gather remote evidence before opening the transaction and
 	// validate it under the local policy and claim-floor locks before inserting.
 	// Use the proposal's origin and proposer, independent of who approves it.
@@ -129,6 +143,20 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		if err := rdb.ReadFenceIfEnforced(attrCtx, tx, tenant); err != nil {
 			return err
+		}
+		if api.Replacement != nil {
+			// The proposal pins the logical device but has no physical generation.
+			// Take the original unit's gate before inserting any work.
+			err := unitswap.AdmitResolved(tx, unitswap.ResolvedUnit{
+				Tenant: tenant, DeviceID: uint(incarnation), Anchors: target.Anchors,
+			})
+			if errors.Is(err, unitswap.ErrBlocked) {
+				reasons = []string{string(RejectDeviceReplaced)}
+				return errRefusedAtCommitPoint
+			}
+			if err != nil {
+				return errProposalControlUnavailable
+			}
 		}
 		if api.KillFeed == nil || !api.KillFeed.Fresh(api.KillFeed.Now()) {
 			return actiongate.ErrFenceUnavailable

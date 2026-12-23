@@ -112,6 +112,7 @@ func TestATenantThatRequiresASecondFactorAdmitsOnlyASessionThatUsedOne(t *testin
 	require.NoError(t, err)
 
 	e.requireMfa(t, "acme", true)
+	e.nameTenant(t, "acme", "Acme")
 
 	// No factor to present: it must enrol first.
 	_, err = e.m.SelectTenant(ctx, e.signInWith(t, "plain@example.com", auth.AmrPasswordOnly()), "acme")
@@ -129,6 +130,7 @@ func TestATenantThatRequiresASecondFactorAdmitsOnlyASessionThatUsedOne(t *testin
 	ia, err := e.m.VerifyMfa(ctx, ch.Challenge, recovery[0], "203.0.113.5")
 	require.NoError(t, err)
 	require.False(t, ia.Memberships[0].MfaRequired, "the sign-in that used a second factor is not told it needs one")
+	require.Equal(t, ptr("Acme"), ia.Memberships[0].TenantName)
 	pair, err := e.m.SelectTenant(ctx, ia.IdentityToken, "acme")
 	require.NoError(t, err)
 	access, err := e.validator.Validate(pair.AccessToken)
@@ -141,6 +143,7 @@ func TestATenantThatRequiresASecondFactorAdmitsOnlyASessionThatUsedOne(t *testin
 	memberships, err := e.m.Memberships(ctx, e.signInWith(t, "plain@example.com", auth.AmrPasswordOnly()))
 	require.NoError(t, err)
 	require.True(t, memberships[0].MfaRequired)
+	require.Nil(t, memberships[0].TenantName)
 
 	// A non-member never learns the tenant requires one: the membership check comes first.
 	_, err = e.m.SelectTenant(ctx, e.signInWith(t, "outsider@example.com", auth.AmrPasswordOnly()), "acme")

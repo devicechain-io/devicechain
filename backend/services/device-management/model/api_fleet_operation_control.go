@@ -246,6 +246,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := api.fleetControlRefusal(&op, transition); err != nil {
 			return err
 		}
+		tx = fleetOperationAudit(tx, op.Kind)
 		now, err := fleetDBNow(tx)
 		if err != nil {
 			return err

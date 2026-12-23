@@ -69,6 +69,8 @@ func TestIssuerRegistryStaysEmptyThroughStartup(t *testing.T) {
 	var err error
 	Api, err = buildApi(context.Background())
 	require.NoError(t, err)
+	require.NoError(t, Api.StartControlIssuer(t.Context(), ""))
+	require.NoError(t, Api.RetireControlIssuer(t.Context()))
 	_, marked := counter.Counts()
 	require.Zero(t, marked, "startup addressed an issuer table")
 
