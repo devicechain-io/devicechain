@@ -6,7 +6,9 @@ package processor
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -14,10 +16,14 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -239,9 +245,94 @@ func TestReportAddressAtSigning(t *testing.T) {
 						_, err := api.DeleteDeviceCredential(ctx, cred.Token)
 						return err
 					}
-					check(0)
+					if mode == "on" {
+						check(history.ID)
+					} else {
+						check(0)
+					}
 				})
 			}
 		})
 	}
+}
+
+type unavailableReplacementDrain struct {
+	acceptingReplacementBoundary
+	requester *messaging.SessionKickRequester
+}
+
+func (f *unavailableReplacementDrain) Drain(ctx context.Context, binding unitswap.Binding) error {
+	return f.requester.KickDeviceSessions(ctx, binding.Tenant, messaging.SessionKickDeviceReplaced, []string{"dev"})
+}
+
+func TestPreparedReplacementRefusesMQTTConnectsAcrossRestart(t *testing.T) {
+	drain := &unavailableReplacementDrain{}
+	r := newX509FixtureWith(t, fixtureOpts{configure: func(_ *testing.T, _ *CalloutResponder, api *model.Api) {
+		api.Replacement = drain
+	}})
+	api, ctx := r.api, r.ctx
+	db := api.RDB.DB(ctx)
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&model.DeviceClaim{}))
+	// Lose the drain requester's connection while the broker still serves CONNECTs.
+	nc, err := nats.Connect(r.srv.ClientURL(), nats.UserInfo(natsauth.ServiceUser, r.creds.ServicePassword))
+	require.NoError(t, err)
+	nc.Close()
+	drain.requester = messaging.NewSessionKickRequester(nc, "inst-1")
+	r.device("dev")
+	const bearer = "incoming-fixture-old-0123456789"
+	secret := "fixture-password-0123456789"
+	old, err := api.CreateDeviceCredential(ctx, &model.DeviceCredentialCreateRequest{
+		DeviceToken: "dev", Token: "bearer", CredentialType: string(model.CredentialAccessToken), CredentialId: bearer, Enabled: true,
+	})
+	require.NoError(t, err)
+	_, err = api.CreateDeviceCredential(ctx, &model.DeviceCredentialCreateRequest{
+		DeviceToken: "dev", Token: "password", CredentialType: string(model.CredentialMqttBasic), CredentialId: "login", CredentialValue: &secret, Enabled: true,
+	})
+	require.NoError(t, err)
+	ca := simCA(t, "Maker Root")
+	r.anchor("maker", ca)
+	leaf := ca.simDevice(t, "SN-dev", time.Hour)
+	r.pin("pin", "dev", "maker", leaf)
+	id := clientIDOf("dev")
+	connect := func(user, password string, certs ...tls.Certificate) error {
+		c, err := r.connect(id, user, password, certs...)
+		if err == nil {
+			c.Disconnect(50)
+		}
+		return err
+	}
+	oldConnects := func(want error) {
+		t.Helper()
+		require.ErrorIs(t, connect(r.tenant+":"+bearer, ""), want, "bearer")
+		require.ErrorIs(t, connect(r.tenant+":login", secret), want, "password")
+		require.ErrorIs(t, connect(certUser(), "", *presenting(leaf)), want, "certificate")
+	}
+	oldConnects(nil)
+	request := &model.DeviceReplaceRequest{DeviceToken: "dev"}
+	result, err := api.ReplaceDevice(ctx, request, "tech", time.Now())
+	require.ErrorIs(t, err, messaging.ErrSessionKickUnavailable)
+	require.Nil(t, result)
+	// This broker closes a refused CONNECT before sending CONNACK.
+	oldConnects(io.EOF)
+
+	var op model.UnitReplacement
+	require.NoError(t, db.Where("device_id = ?", old.DeviceId).Take(&op).Error)
+	require.Nil(t, op.Generation)
+	require.NoError(t, r.resp.Stop())
+	restarted := model.NewApi(api.RDB)
+	restarted.Replacement = acceptingReplacementBoundary{}
+	restarted.DeviceSecretKey, restarted.SessionKicker = api.DeviceSecretKey, api.SessionKicker
+	resp := mustResponder(t, r.resp.conn, restarted, testChecker(t, credentialtest.NewStore()), r.creds.IssuerSeed, nil)
+	require.NoError(t, resp.Start())
+	t.Cleanup(func() { _ = resp.Stop() })
+	oldConnects(io.EOF)
+	binding := unitswap.Binding{Tenant: r.tenant, DeviceID: op.DeviceID, Operation: op.Operation, Expected: op.Expected}
+	result, err = restarted.ResumeReplacement(ctx, request, "tech", time.Now(), binding)
+	require.NoError(t, err)
+	require.NoError(t, db.Where("operation = ?", binding.Operation).Take(&op).Error)
+	require.Equal(t, &result.Replacement.ID, op.Generation)
+	oldConnects(io.EOF)
+	require.NoError(t, db.Model(&model.DeviceCredential{}).Where("id = ?", old.ID).UpdateColumn("enabled", true).Error)
+	require.ErrorIs(t, connect(r.tenant+":"+bearer, ""), io.EOF)
+	require.NoError(t, connect(r.tenant+":"+result.NewCredential.IssuedCredentialId, ""))
 }
