@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
@@ -18,6 +20,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	apps "k8s.io/api/apps/v1"
 	auth "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	v1 "k8s.io/api/core/v1"
 	discovery "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -108,6 +111,12 @@ func newRolloutFixture(t *testing.T, h *installHarness) *rolloutFixture {
 	r, err := newProviderRollout(h.o, h.p, c, img)
 	require.NoError(t, err)
 	f := &rolloutFixture{t: t, r: r, k: k, d: d}
+	for _, arch := range []string{"amd64", "arm64"} {
+		require.NoError(t, k.Tracker().Add(&v1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: arch},
+			Status:     v1.NodeStatus{NodeInfo: v1.NodeSystemInfo{OperatingSystem: "linux", Architecture: arch}},
+		}))
+	}
 	f.workloads()
 	require.NoError(t, r.fence.acquire(ctx, r.o.Context))
 	t.Cleanup(func() { r.fence.claim.Release(context.Background()) })
@@ -214,7 +223,9 @@ func (f *rolloutFixture) installTemplate(o *unstructured.Unstructured) {
 	list, e := pods.List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + name})
 	require.NoError(t, e)
 	for _, pod := range list.Items {
+		node := pod.Spec.NodeName
 		pod.Labels, pod.Annotations, pod.Spec = template.Labels, template.Annotations, template.Spec
+		pod.Spec.NodeName = node
 		_, e = pods.Update(ctx, &pod, metav1.UpdateOptions{})
 		require.NoError(t, e)
 	}
@@ -467,7 +478,7 @@ func (f *rolloutFixture) judge(want string) {
 		require.NotContains(t, err.Error(), "https://")
 		for i, target := range r.routes {
 			live, e := f.d.Resource(target.gvr).Namespace("fleet").Get(t.Context(), target.name, metav1.GetOptions{})
-			if f.bad == "lost" && i == 1 {
+			if f.bad == "lost" {
 				require.NoError(t, e)
 				continue
 			}
@@ -524,6 +535,180 @@ func TestProviderPublicationInterruptions(t *testing.T) {
 				f.judge("")
 			})
 		}
+	}
+}
+
+func TestProviderNodeAccessBeforeChanges(t *testing.T) {
+	for _, op := range []string{"rotation", "abort", "upgrade"} {
+		t.Run(op, func(t *testing.T) {
+			g := newAbortRig(t, "signing")
+			f := g.f
+			run := g.forward
+			switch op {
+			case "abort":
+				g.drive("staging")
+				run = g.abort
+			case "upgrade":
+				run = func() error { return f.upgrade("next", f.r.img, nil, f.upgradeDB) }
+			}
+			allowExecutorReviews(f.k, func(*authorizationv1.SelfSubjectAccessReview) bool { return false })
+			f.writes = nil
+			err := run()
+			require.Empty(t, f.writes)
+			require.NoError(t, f.r.exposure(t.Context(), 2))
+			require.ErrorContains(t, err, "get nodes")
+		})
+	}
+}
+
+func (f *rolloutFixture) requireNodeDenial(retry func() error) {
+	f.t.Helper()
+	allowExecutorReviews(f.k, func(*authorizationv1.SelfSubjectAccessReview) bool { return false })
+	f.k.ClearActions()
+	f.d.ClearActions()
+	err := retry()
+	assertNoProviderWrites(f.t, withoutAccessReviews(f.k.Actions()))
+	assertNoProviderWrites(f.t, f.d.Actions())
+	require.ErrorContains(f.t, err, "get nodes")
+}
+
+func TestProviderInstallRetryDenied(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.afterOpen = func() { panic("both routes acknowledged") }
+	require.PanicsWithValue(t, "both routes acknowledged", func() { _ = f.run() })
+	require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+	connect := func(string) (providerInstallCluster, error) { return f.r.c, nil }
+	f.requireNodeDenial(func() error { return installProvider(t.Context(), h.o, io.Discard, connect) })
+	require.NoError(t, f.r.exposure(t.Context(), 2))
+
+	// Emergency withdrawal still closes both routes without taking over the install.
+	o := h.o
+	o.Request = "remove-1"
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		err = uninstallProvider(t.Context(), o, io.Discard, connect)
+	})
+	require.ErrorContains(t, err, "open provider install request "+h.o.Request)
+	for _, target := range f.r.routes {
+		_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+		require.True(t, apierrors.IsNotFound(err), target.name)
+	}
+}
+
+func TestProviderRotationRetryDenied(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		t.Run(fmt.Sprintf("abort=%t", abort), func(t *testing.T) {
+			g := newAbortRig(t, "signing")
+			run := g.forward
+			if abort {
+				g.drive("draining")
+				run = g.abort
+			}
+			g.stopCompleted = true
+			require.PanicsWithValue(t, "cut after the completion CAS", func() { _ = run() })
+			f := g.f
+			require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+			require.Equal(t, completedPhase, g.state().Operation.Phase)
+			x := g.reset(g.o)
+			if abort {
+				x = g.aborter()
+			}
+			f.requireNodeDenial(func() error { return x.execute(t.Context(), io.Discard) })
+			last, err := f.r.history(t.Context(), nil).Last(FleetManagerReleaseName)
+			require.NoError(t, err)
+			require.Equal(t, release.StatusPendingUpgrade, last.Info.Status)
+		})
+	}
+}
+
+func TestProviderForbiddenNodeRead(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	stampPinTestManifest(t, pinTestManifest("v2.0.0", "operator", "fleet-provider", "user-management", "dc-nats-server", "frontend"))
+	f := installedUpgrade(t, h)
+	f.editPod("provider-1", func(p *v1.Pod) {
+		p.Spec.NodeName = "arm64"
+		p.Status.InitContainerStatuses[0].ImageID = pinTestChild("v2.0.0", "frontend", "arm64")
+	})
+	// A second poll would succeed and hide the failed read.
+	denied := false
+	f.k.PrependReactor("get", "nodes", func(kt.Action) (bool, runtime.Object, error) {
+		if denied {
+			return false, nil, nil
+		}
+		denied = true
+		return true, nil, apierrors.NewForbidden(v1.Resource("nodes"), "arm64", errors.New(providerDryRunCanary))
+	})
+	err := f.runFor(3 * time.Second)
+	require.ErrorContains(t, err, `cannot read node "arm64"`)
+	require.True(t, apierrors.IsForbidden(err))
+	require.NotContains(t, err.Error(), providerDryRunCanary)
+	require.NoError(t, f.r.exposure(t.Context(), 2))
+}
+
+func TestProviderRolloutImagePlatform(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	const version = "v2.0.0"
+	stampPinTestManifest(t, pinTestManifest(version, "operator", "fleet-provider", "user-management", "dc-nats-server", "frontend"))
+	f := newRolloutFixture(t, h)
+	f.r.phase = providerPrivatePhase
+	for _, service := range []string{providerService, identityService} {
+		obj := f.r.phases[providerPrivatePhase].objects["Deployment/"+service].DeepCopy()
+		f.r.pinTemplate(obj)
+		f.installTemplate(obj)
+	}
+	for _, tc := range []struct {
+		name, service, pod, node, appArch, initArch string
+		refused, contradiction                      bool
+	}{
+		{name: "matching children", service: providerService, pod: "provider-1", node: "arm64", appArch: "arm64", initArch: "arm64"},
+		{name: "matching issuer child", service: identityService, pod: "user-management-1", node: "amd64", appArch: "amd64"},
+		{name: "wrong app child", service: providerService, pod: "provider-1", node: "amd64", appArch: "arm64", refused: true, contradiction: true},
+		{name: "wrong init child", service: providerService, pod: "provider-1", node: "amd64", initArch: "arm64", refused: true, contradiction: true},
+		{name: "wrong issuer child", service: identityService, pod: "user-management-1", node: "arm64", appArch: "amd64", refused: true, contradiction: true},
+		{name: "missing node for app child", service: providerService, pod: "provider-1", node: "missing", appArch: "amd64", refused: true},
+		{name: "missing node for init child", service: providerService, pod: "provider-1", node: "missing", initArch: "amd64", refused: true},
+		{name: "exact indexes without node", service: providerService, pod: "provider-1", node: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.editPod(tc.pod, func(p *v1.Pod) {
+				p.Spec.NodeName = tc.node
+				repo, digest := "fleet-provider", f.r.img.provider
+				if tc.service == identityService {
+					repo, digest = "user-management", f.r.img.identity
+				}
+				if tc.appArch != "" {
+					digest = pinTestChild(version, repo, tc.appArch)
+				}
+				p.Status.ContainerStatuses[0].ImageID = digest
+				if tc.service == providerService {
+					digest := f.r.img.ui
+					if tc.initArch != "" {
+						digest = pinTestChild(version, "frontend", tc.initArch)
+					}
+					p.Status.InitContainerStatuses[0].ImageID = digest
+				}
+			})
+			before := len(f.k.Actions())
+			_, err := f.r.rollout(t.Context(), tc.service)
+			if tc.appArch == "" && tc.initArch == "" {
+				for _, action := range f.k.Actions()[before:] {
+					require.NotEqual(t, "nodes", action.GetResource().Resource, "exact index evidence needs no node read")
+				}
+			}
+			if tc.refused && tc.node == "missing" {
+				require.True(t, apierrors.IsNotFound(err), "%v", err)
+				require.False(t, contradicted(err))
+			} else if tc.refused {
+				require.EqualError(t, err, tc.service+" endpoint "+tc.pod+" ownership, readiness or stamped image unverified")
+				require.Equal(t, tc.contradiction, contradicted(err))
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }
 

@@ -113,13 +113,21 @@ func restartablePublisher(t *testing.T) (*messaging.NatsManager, messaging.Messa
 		require.Eventually(t, func() bool { return messaging.DevicePublishBarrier(writer).Clear(recovery) }, 15*time.Second, 10*time.Millisecond)
 	}
 	waitReady()
+	publisher := messaging.DeviceConnForTesting(t, writer)
 	return manager, writer, func() {
+			// Subscribe before shutdown so the publisher's transition cannot be
+			// missed. A flush can start as the socket drops and wait for a PONG
+			// until the same deadline as the assertion waiting on it.
+			disconnected := publisher.StatusChanged(nats.RECONNECTING)
+			defer publisher.RemoveStatusListener(disconnected)
 			srv.Shutdown()
 			srv.WaitForShutdown()
 			require.Eventually(t, conn.IsReconnecting, 5*time.Second, 10*time.Millisecond)
-			probe, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			require.Eventually(t, func() bool { return !messaging.DevicePublishBarrier(writer).Clear(probe) }, 5*time.Second, 10*time.Millisecond)
+			select {
+			case <-disconnected:
+			case <-time.After(5 * time.Second):
+				t.Fatal("device publisher did not enter reconnecting state")
+			}
 		}, func() {
 			start(port)
 			waitReady()

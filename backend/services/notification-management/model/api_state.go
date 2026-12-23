@@ -54,7 +54,7 @@ func (api *Api) NotificationStates(ctx context.Context, criteria NotificationSta
 		}
 		return result
 	}
-	return verifiedHistory(ctx, api, func(base *gorm.DB) (*NotificationStateSearchResults, error) {
+	return verifiedHistoryPage(ctx, api, func(base *gorm.DB) (*NotificationStateSearchResults, error) {
 		results := make([]NotificationState, 0)
 		db, pag := api.RDB.ListOfDB(base, &NotificationState{}, filter, criteria.Pagination)
 		if err := db.Find(&results).Error; err != nil {

@@ -43,6 +43,6 @@ func TestClaimsV20ContinuityOneConnection(t *testing.T) {
 	}
 	raw, err := c.ReleasedContinuity(ctx, in.Tenant)
 	require.NoError(t, err)
-	_, err = keys.Verify(iam.SystemDBForTest(ctx, s), cj.PurposeContinuity, raw)
+	_, err = keys.Verify(iam.SystemDBForTest(ctx, s), cj.PurposeReleasedContinuity, raw)
 	require.NoError(t, err)
 }

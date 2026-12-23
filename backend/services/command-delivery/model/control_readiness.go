@@ -10,26 +10,32 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
 func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
 	guard := dispatchGuardV118()
 	placement := api.RDB.EvidencePlacementOf(ctx)
+	stage := "journal"
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
 			// The shared reader still inspects the frozen bridge. Only the
 			// complete successor qualifies this owner in the same snapshot.
 			var err error
+			stage = "guard"
 			out.Guard, err = controljournal.SuccessorGuardState(tx, controljournal.CommandDelivery,
 				commandGuardTriggers, inspectHandoffGuard(tx))
 			if err != nil {
 				return err
 			}
+			stage = "dispatch_idle"
 			idle, err := dispatchIdle(tx, tenant)
 			if err != nil || !idle {
 				return errors.Join(errControlDeferred, err)
 			}
+			stage = "paths"
 			for _, path := range []struct {
 				stage    controljournal.Stage
 				baseline string
@@ -46,12 +52,20 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 					out.Paths = append(out.Paths, string(path.stage))
 				}
 			}
+			stage = "incarnation"
 			incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, now)
 			if err != nil {
 				return err
 			}
+			stage = "floor"
 			key := dispatchEpoch(tenant, placement, incarnation)
-			route, err := api.floorRoute(ctx, tx, key)
+			// Readiness is observational and must not depend on renewal.
+			var route controljournal.EvidenceRoute
+			if control.Enforced {
+				route, err = controljournal.FloorRoute(ctx, controljournal.CommandDelivery, tenant, key.epoch, placement, now)
+			} else {
+				route, err = api.floorRoute(ctx, tx, key)
+			}
 			if err != nil {
 				return err
 			}
@@ -67,14 +81,40 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 				CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt,
 			})
 			out.FloorCurrent = readinessFloorCurrent(floor, now) && (route.Floors == nil || floor.SourceEpoch == route.Floors.Device)
+			stage = "routes"
 			if err := commandRouteEvidence(tx, out, key); err != nil {
 				return err
 			}
+			stage = "verdicts"
 			out.VerdictsCurrent, err = readinessVerdicts(tx, key, floor, now)
+			if err == nil {
+				stage = "commit"
+			}
 			return err
 		})
 	if err == nil && api.RDB.EvidencePlacementOf(ctx) != placement {
+		stage = "placement_changed"
 		err = controljournal.ErrStoreUnavailable
+	}
+	if err != nil {
+		// The census collapses full-read errors into a missing-evidence blocker.
+		// Log the class so the drill can report the cause without database details.
+		class := "other"
+		switch {
+		case errors.Is(err, controljournal.ErrReadinessBusy):
+			class = "journal_busy"
+		case errors.Is(err, context.DeadlineExceeded):
+			class = "deadline_exceeded"
+		case errors.Is(err, context.Canceled):
+			class = "canceled"
+		case rdb.SQLState(err) != "":
+			class = "postgres_" + rdb.SQLState(err)
+		case errors.Is(err, errControlDeferred):
+			class = "control_deferred"
+		case errors.Is(err, controljournal.ErrStoreUnavailable):
+			class = "store_unavailable"
+		}
+		log.Warn().Str("stage", stage).Str("readiness_error", class).Msg("Claim readiness evidence unavailable")
 	}
 	return out, err
 }
@@ -198,6 +238,13 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 		if subject != "" {
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Subject: subject})
 		}
+	}
+	if routeExclusionEnabled {
+		evidence, err := httpPullEvidence(tx, key)
+		if err != nil {
+			return err
+		}
+		out.Routes = append(out.Routes, evidence)
 	}
 	return adapterRouteEvidence(tx, out, key, excluded)
 }

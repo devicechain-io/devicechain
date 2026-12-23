@@ -138,6 +138,8 @@ func readProviderPlan(path string) (providerPlan, error) {
 	return p, nil
 }
 
+const providerFinalizerSecret = "fleet-provider-finalizer"
+
 func providerAuthorization(ctx context.Context, k kubernetes.Interface, p providerPlan, op string) (string, map[string][]byte, error) {
 	cluster, err := k.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
 	if err != nil || string(cluster.UID) != p.ClusterUID {
@@ -149,7 +151,7 @@ func providerAuthorization(ctx context.Context, k kubernetes.Interface, p provid
 	}
 	name := "fleet-provider-operator"
 	if op == "finalize" {
-		name = "fleet-provider-finalizer"
+		name = providerFinalizerSecret
 	}
 	inputs, err := k.CoreV1().Secrets(p.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil || string(inputs.Data["plan"]) != p.digest() {

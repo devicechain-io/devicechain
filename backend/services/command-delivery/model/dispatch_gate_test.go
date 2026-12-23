@@ -915,3 +915,14 @@ func TestConsumeBoundsConnectionWaitByStartBudget(t *testing.T) {
 	require.NoError(t, conn.Close())
 	f.settle(t, send, h.DefinitiveNoSend, testDigest(send))
 }
+
+// A host clock behind the database must not replenish the send budget.
+func TestReleaseStartByKeepsDatabaseBudget(t *testing.T) {
+	sample := time.Now()
+	db := sample.UTC().Add(4 * time.Second)
+	until, err := releaseStartBy(sample, db, db.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, sample.Add(time.Second), until, "deadline lost the monotonic database sample")
+	_, err = releaseStartBy(sample.Add(-2*time.Second), db, db.Add(time.Second))
+	require.ErrorIs(t, err, errControlDeferred, "paused sender regained expired database budget")
+}

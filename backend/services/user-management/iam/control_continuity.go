@@ -18,14 +18,14 @@ import (
 
 // Only the local signature may run under admission locks. Prepare the key
 // before entering the transaction and never expose evidence on rollback.
-type continuitySignature = func([]byte) ([]byte, error)
+type continuitySignature = func(cj.ActivationPurpose, []byte) ([]byte, error)
 type signPayload func([]byte, error) error
 
 type continuityIssuer interface {
 	WithContinuitySigner(*gorm.DB, func(continuitySignature) error) error
 }
 
-func (c *Coordinator) issueContinuity(ctx context.Context, locked func(signPayload) error) ([]byte, error) {
+func (c *Coordinator) issueContinuity(ctx context.Context, purpose cj.ActivationPurpose, locked func(signPayload) error) ([]byte, error) {
 	issuer, ok := c.keys.(continuityIssuer)
 	if !ok {
 		return nil, errOwnersNeeded
@@ -36,7 +36,7 @@ func (c *Coordinator) issueContinuity(ctx context.Context, locked func(signPaylo
 			if err != nil {
 				return err
 			}
-			signed, err = sign(payload)
+			signed, err = sign(purpose, payload)
 			return err
 		})
 	})
@@ -50,7 +50,7 @@ func (c *Coordinator) continuity(ctx context.Context, row journalRequest, lease 
 	if !c.armed() || proof.ActivationBinding != row.proof(nil).ActivationBinding || proof.ProofRound != row.ProofRound {
 		return nil, errActivationFenced
 	}
-	return c.issueContinuity(ctx, func(sign signPayload) error {
+	return c.issueContinuity(ctx, cj.PurposeContinuity, func(sign signPayload) error {
 		return c.withLeasedPlacement(ctx, row, lease, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, now time.Time, place activationPlace) error {
 			// Loss revokes the old lease. A fresh lease can only finish the
 			// frozen decision after both owners have acknowledged their holds.
@@ -97,7 +97,7 @@ func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]
 	ctx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
 	defer cancel()
 	key := journalKey{tenant: tenant, incarnation: qualified.Incarnation}
-	return c.issueContinuity(ctx, func(sign signPayload) error {
+	return c.issueContinuity(ctx, cj.PurposeReleasedContinuity, func(sign signPayload) error {
 		return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, place activationPlace) error {
 			var row journalRequest
 			status, err := c.storedStatus(context.WithValue(ctx, snapshotKey{}, tx), key, &row)

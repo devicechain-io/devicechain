@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-ai-inference/model"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"gorm.io/gorm"
 )
 
 // Bounds are the configured per-call limits the resolver bakes into every provider it
@@ -97,7 +99,7 @@ func (r *Resolver) ValidatePrompt(system, prompt string) error {
 //  5. a model must resolve for the function (see model.Api.ResolveModelForFunction);
 //  6. if that model routes outside the boundary (every GA kind), the tenant must have
 //     opted in;
-//  7. the model's API key must resolve (see build).
+//  7. the model's API key must resolve in the same snapshot as the model.
 //
 // The FUNCTION IS NOT CALLER-SUPPLIED. It is decided by which resolver called this —
 // inferRuleCandidate passes model.FunctionRuleDrafting. A caller able to name its own
@@ -153,10 +155,21 @@ func (r *Resolver) ResolveForFunction(ctx context.Context, tenant, function stri
 	if err != nil {
 		return nil, fmt.Errorf("%w: could not read the tenant's AI settings: %v", ErrUnavailable, err)
 	}
-	chosen, err := r.api.ResolveModelForFunction(ctx, facts.TierToken, function)
-	if err != nil {
+	resolved, err := r.resolve(ctx, func(ctx context.Context, _ *gorm.DB) (*model.AIProvider, error) {
+		return r.chooseModel(ctx, facts, function)
+	})
+	if err != nil && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrConsentRequired) {
+		// Includes failure to open or finish the local read snapshot.
 		return nil, fmt.Errorf("%w: could not resolve the tenant's model for %q: %v",
 			ErrUnavailable, function, err)
+	}
+	return resolved, err
+}
+
+func (r *Resolver) chooseModel(ctx context.Context, facts TenantFacts, function string) (*model.AIProvider, error) {
+	chosen, err := r.api.ResolveModelForFunction(ctx, facts.TierToken, function)
+	if err != nil {
+		return nil, err
 	}
 	if chosen == nil {
 		// The caller gets one coarse answer either way (ErrUnavailable — an operator
@@ -188,7 +201,7 @@ func (r *Resolver) ResolveForFunction(ctx context.Context, tenant, function stri
 	if model.IsExternalProviderKind(chosen.Kind) && !facts.ExternalEnabled {
 		return nil, ErrConsentRequired
 	}
-	return r.build(ctx, chosen)
+	return chosen, nil
 }
 
 // ResolveProvider resolves a SPECIFIC provider by token for an operator smoke test
@@ -196,37 +209,54 @@ func (r *Resolver) ResolveForFunction(ctx context.Context, tenant, function stri
 // tenant-consent gate: the operator supplies their own test prompt against
 // operator-owned instance config, so no tenant data crosses the boundary. A disabled
 // provider is allowed — the operator validates the key BEFORE promoting the provider.
-// The key must still resolve (build), so a test never calls out unauthenticated.
+// The key must still resolve, so a test never calls out unauthenticated.
 func (r *Resolver) ResolveProvider(ctx context.Context, token string) (*Resolved, error) {
-	matches, err := r.api.AIProvidersByToken(ctx, []string{token})
+	return r.resolve(ctx, func(_ context.Context, tx *gorm.DB) (*model.AIProvider, error) {
+		matches, err := model.FindAIProvidersByToken(tx, []string{token})
+		if err != nil {
+			return nil, err
+		}
+		if len(matches) == 0 {
+			return nil, fmt.Errorf("%w: no provider with that token", ErrUnavailable)
+		}
+		return matches[0], nil
+	})
+}
+
+// An edit replaces the destination and the sealed key under the same provider ID.
+// Keep selection and the local secret read in one snapshot. Tenant facts have
+// already been fetched, and the caller cannot send a request until it closes.
+func (r *Resolver) resolve(ctx context.Context, choose func(context.Context, *gorm.DB) (*model.AIProvider, error)) (*Resolved, error) {
+	var p *model.AIProvider
+	var key []byte
+	err := r.api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
+		var err error
+		p, err = choose(ctx, tx)
+		if err != nil {
+			return err
+		}
+		store, err := secrets.BindTx(r.api.Secrets, tx)
+		if err == nil {
+			key, err = store.Resolve(ctx, model.AIProviderSecretRef(p.ID))
+		}
+		if err != nil && !errors.Is(err, secrets.ErrSecretNotFound) {
+			return fmt.Errorf("%w: could not resolve the provider key: %v", ErrUnavailable, err)
+		}
+		if len(key) == 0 {
+			return fmt.Errorf("%w: the provider has no API key configured", ErrUnavailable)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("%w: no provider with that token", ErrUnavailable)
-	}
-	return r.build(ctx, matches[0])
+	return r.build(p, string(key))
 }
 
-// build resolves the provider's API key (server-internal, fail-closed) and constructs
-// the Provider impl for its kind. A missing or unresolvable key is unavailable — never
-// a call without the intended credential. An unregistered kind is unavailable (it has
-// no impl); the write path already rejects such a kind, so this is defense-in-depth.
-func (r *Resolver) build(ctx context.Context, p *model.AIProvider) (*Resolved, error) {
-	key, err := r.api.Secrets.Resolve(ctx, model.AIProviderSecretRef(p.ID))
-	if err != nil {
-		if errors.Is(err, secrets.ErrSecretNotFound) {
-			return nil, fmt.Errorf("%w: the provider has no API key configured", ErrUnavailable)
-		}
-		return nil, fmt.Errorf("%w: could not resolve the provider key: %v", ErrUnavailable, err)
-	}
-	if len(key) == 0 {
-		return nil, fmt.Errorf("%w: the provider has no API key configured", ErrUnavailable)
-	}
-
+func (r *Resolver) build(p *model.AIProvider, key string) (*Resolved, error) {
 	switch model.AIProviderKind(p.Kind) {
 	case model.AIProviderKindAnthropic:
-		provider, err := newClaudeProvider(r.client, p.Endpoint.String, p.ModelID, string(key), r.bounds.MaxOutputTokens)
+		provider, err := newClaudeProvider(r.client, p.Endpoint.String, p.ModelID, key, r.bounds.MaxOutputTokens)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +267,7 @@ func (r *Resolver) build(ctx context.Context, p *model.AIProvider) (*Resolved, e
 		// and a tenant's prompt to whatever a bare path resolves to. Everything else on
 		// this path — key resolution, the bounds, the consent gate that already ran — is
 		// identical, which is the point of the interface.
-		provider, err := newOpenAICompatibleProvider(r.client, p.Endpoint.String, p.ModelID, string(key), r.bounds.MaxOutputTokens)
+		provider, err := newOpenAICompatibleProvider(r.client, p.Endpoint.String, p.ModelID, key, r.bounds.MaxOutputTokens)
 		if err != nil {
 			return nil, err
 		}

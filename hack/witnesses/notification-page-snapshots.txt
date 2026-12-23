@@ -1,0 +1,11 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+TestIntegrationNotificationListSnapshots
+TestIntegrationNotificationListSnapshots/attempts-with-location
+TestIntegrationNotificationListSnapshots/attempts-without-location
+TestIntegrationNotificationListSnapshots/channels
+TestIntegrationNotificationListSnapshots/policies
+TestIntegrationNotificationListSnapshots/policy-hydration
+TestIntegrationNotificationListSnapshots/states-with-location
+TestIntegrationNotificationListSnapshots/states-without-location

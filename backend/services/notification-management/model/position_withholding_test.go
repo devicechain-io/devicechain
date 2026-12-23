@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestPositionCheckWithholdsFromScopedCallers(t *testing.T) {
@@ -70,6 +71,40 @@ func TestNotificationHistoryReadPredicates(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, attempts.Results, 1)
 	require.Equal(t, "plain", attempts.Results[0].AlarmToken)
+}
+
+func TestLocationAuthorizedHistorySnapshotDeadline(t *testing.T) {
+	api := newTestApi(t)
+	caller := auth.WithClaims(tenantCtx("A"), &auth.Claims{
+		Authorities: []string{string(auth.NotificationRead), string(auth.LocationRead)},
+	})
+	var deadlines []time.Time
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").
+		Register("test:history_snapshot_deadline", func(db *gorm.DB) {
+			deadline, _ := db.Statement.Context.Deadline()
+			deadlines = append(deadlines, deadline)
+		}))
+
+	t.Run("caller deadline", func(t *testing.T) {
+		deadline := time.Now().Add(time.Minute)
+		ctx, cancel := context.WithDeadline(caller, deadline)
+		defer cancel()
+
+		_, err := api.NotificationStates(ctx, NotificationStateSearchCriteria{})
+		require.NoError(t, err)
+		require.Equal(t, []time.Time{deadline, deadline}, deadlines, "count and page must keep the caller deadline")
+	})
+
+	t.Run("no caller deadline", func(t *testing.T) {
+		deadlines = nil
+		start := time.Now()
+		_, err := api.NotificationStates(caller, NotificationStateSearchCriteria{})
+		require.NoError(t, err)
+		require.Len(t, deadlines, 2)
+		require.Equal(t, deadlines[0], deadlines[1])
+		require.True(t, deadlines[0].After(start), "history without a caller deadline must still be bounded")
+		require.WithinDuration(t, start.Add(5*time.Second), deadlines[0], time.Second)
+	})
 }
 
 func TestNotificationPositionUpdatesFailClosedAndStayTrue(t *testing.T) {

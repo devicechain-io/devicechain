@@ -33,28 +33,82 @@ type providerInventory struct {
 	template            string
 }
 
-func (r *providerRollout) stamped(name, digest string) map[string]bool {
-	allowed := map[string]bool{digest: true}
+type providerRunningImages struct {
+	pin        string
+	historical []string
+	children   []imageindex.PlatformImage
+}
+
+func (r *providerRollout) stamped(name, digest string) providerRunningImages {
 	if r.qualifiedSource {
-		for _, d := range r.sourceRunning[name] {
-			allowed[d] = true
-		}
-		return allowed
+		// Qualified historical pairs list digests without platform descriptors.
+		return providerRunningImages{pin: digest, historical: r.sourceRunning[name]}
 	}
 	m, err := StampedReleaseManifest()
 	if err != nil {
-		return nil
+		return providerRunningImages{}
 	}
 	artifact := releaseImageArtifacts(m)[name]
 	if artifact.Digest != digest {
-		return nil
+		return providerRunningImages{}
 	}
-	if children, err := imageindex.ValidateRelease(artifact.Index, digest); err == nil {
-		for _, child := range children {
-			allowed[child.Digest] = true
+	children, _ := imageindex.ValidateRelease(artifact.Index, digest)
+	return providerRunningImages{pin: digest, children: children}
+}
+
+// Keep the cause for callers without printing an API server response.
+type providerNodeReadError struct {
+	name  string
+	cause error
+}
+
+func (e *providerNodeReadError) Error() string {
+	if apierrors.IsForbidden(e.cause) {
+		return fmt.Sprintf("cannot read node %q: get nodes is forbidden for the dcctl identity", e.name)
+	}
+	return fmt.Sprintf("cannot read node %q to verify the provider image platform", e.name)
+}
+
+func (e *providerNodeReadError) Unwrap() error { return e.cause }
+
+func nodeReadFailed(err error) bool {
+	var read *providerNodeReadError
+	return errors.As(err, &read)
+}
+
+// verify returns whether the single expected status is verified and whether
+// any reported image contradicts the release. Only a known child needs the node platform.
+func (images providerRunningImages) verify(statuses []v1.ContainerStatus, nodePlatform func() (string, error)) (verified, foreign bool, err error) {
+	if images.pin == "" {
+		return false, false, nil
+	}
+	verified = len(statuses) == 1
+	for _, status := range statuses {
+		if status.ImageID == "" {
+			verified = false
+			continue
+		}
+		digest := fenceRunningDigest(status.ImageID)
+		if digest == images.pin || slices.Contains(images.historical, digest) {
+			continue
+		}
+		if !imageindex.ContainsChild(images.children, digest) {
+			return false, true, nil
+		}
+		if err != nil {
+			continue // still check remaining digests for a contradiction
+		}
+		var platform string
+		platform, err = nodePlatform()
+		if err != nil || platform == "" {
+			verified = false
+			continue
+		}
+		if imageindex.NodeChildDigest(images.children, platform) != digest {
+			return false, true, nil
 		}
 	}
-	return allowed
+	return verified, false, err
 }
 
 // rollout verifies one workload down to its endpoints. It reports a
@@ -115,9 +169,20 @@ func (r *providerRollout) rollout(ctx context.Context, name string) (providerInv
 	if err != nil || pods.Continue != "" {
 		return inventory, fail
 	}
+	platforms := map[string]string{}
+	platformOf := func(name string) (string, error) {
+		if name == "" {
+			return "", nil
+		}
+		platform, err := runningNodePlatform(ctx, k, name, platforms)
+		if err != nil {
+			return "", &providerNodeReadError{name, err}
+		}
+		return platform, nil
+	}
 	inventory.endpoints = map[types.UID]providerEndpoint{}
 	for i := range pods.Items {
-		ep, fingerprint, err := r.checkPod(&pods.Items[i], want)
+		ep, fingerprint, err := r.checkPod(&pods.Items[i], want, platformOf)
 		if contradicted(err) {
 			return inventory, err
 		}
@@ -135,10 +200,10 @@ func (r *providerRollout) rollout(ctx context.Context, name string) (providerInv
 		waiting.note(fail)
 	}
 	err = r.endpointSlices(ctx, name, &inventory, func(pod *v1.Pod) error {
-		_, _, err := r.checkPod(pod, want)
+		_, _, err := r.checkPod(pod, want, platformOf)
 		return err
 	})
-	if contradicted(err) || waiting.err == nil {
+	if contradicted(err) || nodeReadFailed(err) || waiting.err == nil {
 		return inventory, err
 	}
 	return inventory, waiting.err
@@ -149,10 +214,10 @@ type providerPodCheck struct {
 	service, repo, container, digest string
 	template                         *v1.PodTemplateSpec
 	sets                             map[types.UID]string
-	running, front                   map[string]bool
+	running, front                   providerRunningImages
 }
 
-func (r *providerRollout) checkPod(pod *v1.Pod, want providerPodCheck) (providerEndpoint, string, error) {
+func (r *providerRollout) checkPod(pod *v1.Pod, want providerPodCheck, platformOf func(string) (string, error)) (providerEndpoint, string, error) {
 	var ep providerEndpoint
 	name := want.service
 	fail := fmt.Errorf("%s endpoint %s ownership, readiness or stamped image unverified", name, pod.Name)
@@ -183,30 +248,42 @@ func (r *providerRollout) checkPod(pod *v1.Pod, want providerPodCheck) (provider
 	if name == providerService && (len(pod.Spec.InitContainers) != 1 || pod.Spec.InitContainers[0].Image != image("frontend", r.img.ui)) {
 		return ep, "", contradicts(fail)
 	}
-	// An image the node reported and the release does not contain. An empty
-	// ID only means that the container has not started, and no stamped set
-	// means that this dcctl cannot judge.
-	other := func(statuses []v1.ContainerStatus, allowed map[string]bool) bool {
-		return allowed != nil && slices.ContainsFunc(statuses, func(s v1.ContainerStatus) bool {
-			return s.ImageID != "" && !allowed[fenceRunningDigest(s.ImageID)]
-		})
-	}
-	if other(pod.Status.ContainerStatuses, want.running) || name == providerService && other(pod.Status.InitContainerStatuses, want.front) {
+	nodePlatform := func() (string, error) { return platformOf(pod.Spec.NodeName) }
+	running, foreign, err := want.running.verify(pod.Status.ContainerStatuses, nodePlatform)
+	if foreign {
 		return ep, "", contradicts(fail)
+	}
+	front := false
+	if name == providerService {
+		var initErr error
+		front, foreign, initErr = want.front.verify(pod.Status.InitContainerStatuses, nodePlatform)
+		if err == nil {
+			err = initErr
+		}
+		if foreign {
+			return ep, "", contradicts(fail)
+		}
 	}
 	if pod.Labels[apps.DefaultDeploymentUniqueLabelKey] != hash || !matchesProviderMetadata(pod, want.template) || !matchesProviderPod(pod.Spec, want.template.Spec) {
 		return ep, "", contradicts(fmt.Errorf("%s endpoint %s does not match the verified pod template", name, pod.Name))
 	}
+	if err != nil {
+		return ep, "", err
+	}
 	obs := observeFencePod(pod, want.repo, "", want.container)
-	if r.retiredPods[pod.UID] || pod.UID == "" || pod.Status.PodIP == "" || !obs.runningReady() || !want.running[obs.ImageDigest] || obs.Incarnation == "" || len(pod.Status.ContainerStatuses) != 1 || !pod.Status.ContainerStatuses[0].Ready {
+	if r.retiredPods[pod.UID] || pod.UID == "" || pod.Status.PodIP == "" || !obs.runningReady() || !running || obs.Incarnation == "" {
+		return ep, "", fail
+	}
+	app := pod.Status.ContainerStatuses[0]
+	if app.Name != want.container || !app.Ready {
 		return ep, "", fail
 	}
 	if name == providerService {
-		if len(pod.Status.InitContainerStatuses) != 1 {
+		if !front {
 			return ep, "", fail
 		}
 		init := pod.Status.InitContainerStatuses[0]
-		if init.Name != "fleet-console" || init.State.Terminated == nil || init.State.Terminated.ExitCode != 0 || !want.front[fenceRunningDigest(init.ImageID)] || init.ContainerID == "" {
+		if init.Name != "fleet-console" || init.State.Terminated == nil || init.State.Terminated.ExitCode != 0 || init.ContainerID == "" {
 			return ep, "", fail
 		}
 	}
@@ -288,7 +365,10 @@ func (r *providerRollout) unknownTarget(ctx context.Context, ref *v1.ObjectRefer
 	if pod.Status.PodIP != "" && slices.ContainsFunc(addresses, func(a string) bool { return a != pod.Status.PodIP }) {
 		return contradicts(fail)
 	}
-	return refuseAs(check(pod), fail)
+	if err = check(pod); nodeReadFailed(err) {
+		return err
+	}
+	return refuseAs(err, fail)
 }
 
 func (r *providerRollout) brokerReady(ctx context.Context) error {

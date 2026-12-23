@@ -47,7 +47,6 @@ var rawSQLAllowList = []siteEntry{
 	{cdMigration + "control_owner_v20.go", "NewCommandOwnerV20", 1, "verify both new owner tables together"},
 	{dmMigration + "control_identity_v20.go", "ownerMigration", 1, "existing owner catalog transaction timeout"},
 	{dmMigration + "control_identity_v20.go", "<package-level>", 1, "verify both new owner tables together"},
-	{dmMigration + "control_configuration_guard.go", "NewControlConfigurationGuardSchema", 1, "existing configuration trigger install under ownerMigration"},
 	{"backend/services/update-management/schema/migration_control_issuers.go", "NewIssuerSchema", 2, "create and verify four new tables under one lock, which no released pod writes"},
 	{cdMigration + "control_external_history.go", "NewControlExternalHistorySchema", 1, "create, comment and verify a new table under one lock, which no released pod writes"},
 	{cdMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
@@ -789,6 +788,12 @@ var rawSQLAllowList = []siteEntry{
 			"primary key, under the system context; the caller has already resolved and authorised that role " +
 			"for its own plane (a catalogue role on the admin plane, the caller's own tenant role on the tenant " +
 			"plane), so the statements cannot reach another tenant's rows",
+	},
+	{
+		Path: "backend/services/event-management/processor/backfill/statement_timeout.go", Func: "setStatementTimeout", Count: 1,
+		Why: "ddl-catalog: a plain session SET statement_timeout that touches no table; the only formatted " +
+			"part is an integer of milliseconds. It stays a plain SET because set_config with a parameter " +
+			"needs a prepare round trip, which is what this helper avoids",
 	},
 }
 

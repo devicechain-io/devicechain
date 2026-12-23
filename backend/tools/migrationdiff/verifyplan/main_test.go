@@ -4,6 +4,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestStagePartition(t *testing.T) {
 }
 
 func TestCompletedParts(t *testing.T) {
-	jobs := map[string]job{}
+	jobs := map[string]job{"discover": {"success", map[string]string{"migrations": "true", "postgres_scope": "full"}}}
 	for _, version := range []string{"migrations", "migrations-pg17", "migrations-timescaledb-next"} {
 		outputs := map[string]string{
 			"schema":             "goldens coverage migration_tests guest rollout_fence instance_logins",
@@ -61,7 +62,10 @@ func TestCompletedParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, good := range jobs {
-		for _, result := range []string{"skipped", "cancelled", "failure"} {
+		if name == "discover" {
+			continue
+		}
+		for _, result := range []string{"skipped", "cancelled", "failure", "unknown"} {
 			jobs[name] = job{result, good.Outputs}
 			if err := complete(jobs); err == nil {
 				t.Fatalf("accepted %s result %s", name, result)
@@ -79,6 +83,35 @@ func TestCompletedParts(t *testing.T) {
 			}
 			good.Outputs[part] = stages
 		}
+	}
+	pg17 := "migrations-pg17"
+	next := "migrations-timescaledb-next"
+	pinnedOnly := maps.Clone(jobs)
+	pinnedOnly[pg17], pinnedOnly[next] = job{Result: "skipped"}, job{Result: "skipped"}
+	for _, tc := range []struct {
+		name, scope, want string
+		jobs              map[string]job
+	}{
+		{"release PR full", "full-pr", "", jobs},
+		{"main PR pinned only", "main-pr", "", pinnedOnly},
+		{"full run refuses PR skips", "full", pg17 + ` result "skipped"`, pinnedOnly},
+		{"release PR refuses main PR skips", "full-pr", pg17 + ` result "skipped"`, pinnedOnly},
+		{"main PR requires explicit skips", "main-pr", pg17 + ` result "success"`, jobs},
+		{"missing scope", "", "unexpected PostgreSQL scope", jobs},
+		{"cache warm-up", "cache-warm", "unexpected PostgreSQL scope", jobs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := maps.Clone(tc.jobs)
+			fixture["discover"] = job{"success", map[string]string{"migrations": "true", "postgres_scope": tc.scope}}
+			err := complete(fixture)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("complete returned %v, expected %q", err, tc.want)
+			}
+		})
+	}
+	delete(jobs, next)
+	if err := complete(jobs); err == nil {
+		t.Fatal("merge group passed without a TimescaleDB next result")
 	}
 }
 

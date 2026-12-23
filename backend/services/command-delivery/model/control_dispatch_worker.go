@@ -746,6 +746,12 @@ func (api *Api) saveDispatchVerdict(ctx context.Context, key dispatchTenantEpoch
 			key.tenant, cmd.ID, cmd.Token, cmd.CreatedAt, cmd.Status, cmd.DispatchNonce, cmd.DeviceToken, cmd.Name,
 			cmd.OriginClass, cmd.ControlKind, cmd.ControlWriter, cmd.BatchId,
 			key.tenant, key.pin, key.epoch, floor.Presence, floor.Generation, floor.CoverageEpoch, floor.SourceEpoch)
+		if control.Enforced && active.Verified && res.Error == nil {
+			route, err := api.floorRoute(ctx, tx, key)
+			if err != nil || route.Floors == nil || route.Pin != key.pin || route.Floors.Device != floor.SourceEpoch {
+				return errControlDeferred
+			}
+		}
 		saved = res.RowsAffected == 1
 		return res.Error
 	})

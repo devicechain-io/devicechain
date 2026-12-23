@@ -594,7 +594,7 @@ func TestProviderRotateRecordedSwitchRestage(t *testing.T) {
 			require.NoError(t, g.forward())
 			require.NoError(t, g.judgeRetired())
 			g.requireSecret(name, "recreated")
-			require.Equal(t, "recreated/2", g.f.r.versions[name])
+			require.Regexp(t, "^recreated/[0-9a-f]{64}/2$", g.f.r.versions[name])
 		})
 	}
 }

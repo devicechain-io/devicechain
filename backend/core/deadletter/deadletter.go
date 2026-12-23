@@ -304,6 +304,10 @@ type Envelope struct {
 	// one column, and a kind that needs two can join them.
 	Reference string `json:"reference,omitempty"`
 
+	// DispatchNonce is the parsed dispatch echoed by a command response.
+	// Together with Reference and Subject it survives diagnostic truncation.
+	DispatchNonce string `json:"dispatchNonce,omitempty"`
+
 	// OccurredAt is when the platform gave up, from the giving-up service's clock.
 	OccurredAt time.Time `json:"occurredAt"`
 

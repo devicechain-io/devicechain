@@ -241,7 +241,7 @@ func (r *providerRollout) backendTLS(ctx context.Context, g gatewayProof) error 
 				}
 				return contradicts(refusal)
 			}
-			r.policyCA, r.policyHistory = version, cm.Annotations[publishedVersion]
+			r.policyCA = version
 			attached := false
 			ancestors, _, _ := unstructured.NestedSlice(obj.Object, "status", "ancestors")
 			for _, a := range ancestors {

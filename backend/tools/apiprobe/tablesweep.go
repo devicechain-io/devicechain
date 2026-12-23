@@ -446,6 +446,7 @@ var tableSweepExemptions = map[string]string{
 	"command-delivery.control_activation_aborts":      "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
 	"command-delivery.control_delivery_holds":         "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",
 	"command-delivery.control_external_route_history": "External grant history is dormant while enforcement is compiled off. The purge drill seeds this table.",
+	"command-delivery.control_http_pull_exclusions":   "HTTP pull closure is dormant while enforcement is compiled off. The purge drill seeds this table.",
 	"command-delivery.control_route_exclusions":       "Only the owner's route closure writes it, and nothing serves that operation yet. The purge drill seeds this table.",
 	"command-delivery.control_activation_releases":    "command activation is not served. The owner migration and purge drill cover this private release history.",
 	"command-delivery.control_writer_admission":       "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",

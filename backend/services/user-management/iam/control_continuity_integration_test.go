@@ -30,12 +30,12 @@ func (k *pausedContinuityKeys) WithContinuitySigner(db *gorm.DB, issue func(cont
 		k.prepare()
 	}
 	return fixtureContinuity(db, k, func(sign continuitySignature) error {
-		return issue(func(b []byte) ([]byte, error) {
+		return issue(func(purpose cj.ActivationPurpose, b []byte) ([]byte, error) {
 			k.calls++
 			if k.signing != nil {
 				k.signing()
 			}
-			return sign(b)
+			return sign(purpose, b)
 		})
 	})
 }
@@ -84,7 +84,11 @@ func TestClaimsV20ContinuityFence(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, 1, k.calls)
 					require.NoError(t, <-done)
-					_, err = k.Verify(db, cj.PurposeContinuity, raw)
+					purpose := cj.PurposeContinuity
+					if phase == completeActivation {
+						purpose = cj.PurposeReleasedContinuity
+					}
+					_, err = k.Verify(db, purpose, raw)
 					require.NoError(t, err)
 					k.signing = nil
 				} else {

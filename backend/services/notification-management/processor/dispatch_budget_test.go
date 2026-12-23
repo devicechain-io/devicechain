@@ -12,7 +12,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	"github.com/devicechain-io/dc-microservice/secrets"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-notification-management/config"
 	"github.com/devicechain-io/dc-notification-management/model"
@@ -271,19 +270,19 @@ func TestUnattemptedChannelsAreOwedARedelivery(t *testing.T) {
 	}
 }
 
-// deadlineRecordingStore records the deadline on the context its Resolve was handed.
+// deadlineRecordingStore records the deadline on the context its ResolveDeliveryChannel was handed.
 type deadlineRecordingStore struct {
 	fakeSecretStore
 	hadDeadline bool
 	remaining   time.Duration
 }
 
-func (d *deadlineRecordingStore) Resolve(ctx context.Context, _ secrets.SecretRef) ([]byte, error) {
+func (d *deadlineRecordingStore) ResolveDeliveryChannel(ctx context.Context, ch *model.NotificationChannel) (*model.NotificationChannel, []byte, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		d.hadDeadline = true
 		d.remaining = time.Until(dl)
 	}
-	return nil, secrets.ErrSecretNotFound
+	return ch, nil, nil
 }
 
 // TestResolveChannelSecretIsBounded pins the deadline on the secret lookup — the one step
@@ -303,7 +302,7 @@ func TestResolveChannelSecretIsBounded(t *testing.T) {
 	n := testNotifier(nil)
 	n.store = store
 
-	if _, err := n.resolveChannelSecret(tenantScoped(), 1); err != nil {
+	if _, _, err := n.resolveChannel(tenantScoped(), enabledChannel("sink", model.ChannelTypeSMTP)); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 	if !store.hadDeadline {
@@ -328,7 +327,7 @@ func TestResolveChannelSecretHonoursATighterCaller(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(tenantScoped(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := n.resolveChannelSecret(ctx, 1); err != nil {
+	if _, _, err := n.resolveChannel(ctx, enabledChannel("sink", model.ChannelTypeSMTP)); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 	if !store.hadDeadline || store.remaining > time.Second {

@@ -47,9 +47,9 @@ title: 指标参考
 | `command_delivery_responses_refused_total` | 因发布的设备并不拥有其所指指令而被拒绝的设备响应。预期为零：要么某设备在替另一设备应答，要么分发把指令发给了错误的设备。 |
 | `command_delivery_stranded_observed_total` | 发现停留在 SENT 且没有结果的指令，其停留时间超过平台仍可能在重试的时长。 |
 | `command_response_lost_not_actionable_total` | 此消费者不予处理的死信指令响应，因为其原因表明平台拒绝写入该应答，而不是尝试后失败。没有任何内容被结算：没有需要记录的丢失结果，所指指令可能仍然有效。若某个无人预料的原因出现速率上升，值得关注，因为此门默认刻意关闭。 |
-| `command_response_lost_not_answerable_total` | 死信响应所对应的指令所处状态已无法被响应结算：它已经通过其他方式到达终态，或在应答丢失后已重新变为活跃（重新分发或被扣留）。两种情况都不会写入任何内容，因为迟到的死信不得覆盖真实发生的结果，也不得使平台仍打算投递的指令失败。 |
+| `command_response_lost_not_answerable_total` | 指令状态未变。指令不处于 SENT 或 PARKED 状态，设备或下发标识不匹配，或旧版死信缺少下发标识。响应仍可在死信中查看。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
-| `command_response_lost_unsettled_total` | 耗尽所有投递尝试，但其指令的处置未被写入的死信响应。这些指令在 TTL 之前一直显示为进行中，随后过期为 TIMEOUT，错误地归咎于确实应答了的设备。 |
+| `command_response_lost_unsettled_total` | 写入尝试次数已用尽，或旧版死信中的响应被截断，无法核实下发标识。将超时归因于设备未响应之前，请先检查死信。 |
 | `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
 
 ## 设备管理 {#device-management}

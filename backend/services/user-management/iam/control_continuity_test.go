@@ -12,8 +12,8 @@ import (
 // The fixture already holds its key in memory. Keep the expired-return
 // fault at the same signing boundary as the durable issuer.
 func fixtureContinuity(db *gorm.DB, k cr.Keys, issue func(continuitySignature) error) error {
-	return issue(func(b []byte) ([]byte, error) {
-		return k.Sign(db.Statement.Context, cj.PurposeContinuity, b)
+	return issue(func(purpose cj.ActivationPurpose, b []byte) ([]byte, error) {
+		return k.Sign(db.Statement.Context, purpose, b)
 	})
 }
 

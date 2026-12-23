@@ -145,6 +145,8 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 		state := &attributeTxState{path: path}
 		attemptCtx := context.WithValue(ctx, attributeTxContextKey{}, state)
 		db := api.RDB.DB(attemptCtx)
+		// A delete waiting behind prepare must see the newly committed outbox row.
+		readsReplacement := path == "delete" && api.Replacement != nil
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := fn(tx); err != nil {
 				return err
@@ -159,7 +161,7 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 				return attributeBeforeCommitHook(tx)
 			}
 			return nil
-		}, attributeActivationTx(db, attributeClaimsEnabled)...)
+		}, attributeActivationTx(db, attributeClaimsEnabled || readsReplacement)...)
 		if err == nil {
 			return nil
 		}

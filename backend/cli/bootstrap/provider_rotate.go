@@ -94,24 +94,31 @@ func RotateProvider(ctx context.Context, o ProviderRotateOptions, out io.Writer)
 	}
 	x := &rotationRun{r: r, o: o}
 	x.checkDB, x.unswitched = x.database, x.nothingSwitched
-	if err = x.inspect(ctx); err != nil {
+	return x.execute(ctx, out)
+}
+
+func (x *rotationRun) execute(ctx context.Context, out io.Writer) error {
+	if err := x.inspect(ctx); err != nil {
 		return err
 	}
-	if !x.fresh && r.fence.lifecycle.state.Operation.Phase == completedPhase {
+	if !x.fresh && x.r.fence.lifecycle.state.Operation.Phase == completedPhase {
 		line, e := x.finished()
 		if e != nil {
 			return e
 		}
 		if x.finishing {
-			return x.leased(ctx, o.Context, out, x.finishPublication)
+			if err := x.r.c.requireNodeAccess(ctx); err != nil {
+				return err
+			}
+			return x.leased(ctx, x.o.Context, out, x.finishPublication)
 		}
 		if len(x.closed) > 0 {
 			return x.reportCompletion(out, line)
 		}
-		_, err = fmt.Fprintln(out, line)
+		_, err := fmt.Fprintln(out, line)
 		return err
 	}
-	return x.leased(ctx, o.Context, out, x.held)
+	return x.leased(ctx, x.o.Context, out, x.held)
 }
 
 // The completion CAS already recorded the publication proof. This retry
@@ -324,6 +331,9 @@ func (x *rotationRun) inspect(ctx context.Context) error {
 
 func (x *rotationRun) validate(ctx context.Context) error {
 	r := x.r
+	if err := r.c.requireNodeAccess(ctx); err != nil {
+		return err
+	}
 	s := r.fence.lifecycle.state
 	from := s.Generations
 	if x.fresh {

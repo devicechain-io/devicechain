@@ -82,7 +82,7 @@ type Coordinator struct {
 	// tryLock runs fn under the pass's advisory lock if no peer holds it. A field so a test
 	// on SQLite, which has no advisory lock, can drive RunOnce down the path where a peer
 	// does — the path that refreshes this replica's gauges from the ledger.
-	tryLock func(ctx context.Context, fn func() error) (bool, error)
+	tryLock func(ctx context.Context, fn func(*gorm.DB) error) (bool, error)
 
 	// inFlight and oldestAge are what an ALERT can be written against. See observe.
 	inFlight  prometheus.Gauge
@@ -106,8 +106,8 @@ func NewCoordinator(ms *core.Microservice, store *iam.Store, db *rdb.RdbManager,
 		tokenHold: tokenHold,
 		now:       time.Now,
 	}
-	c.tryLock = func(ctx context.Context, fn func() error) (bool, error) {
-		return db.TryAdvisoryLock(ctx, rdb.AdvisoryLockKey(coordinatorLockName), fn)
+	c.tryLock = func(ctx context.Context, fn func(*gorm.DB) error) (bool, error) {
+		return db.TryAdvisoryLockSession(ctx, rdb.AdvisoryLockKey(coordinatorLockName), fn)
 	}
 	c.PeriodicTask = core.NewPeriodicTask(ms.FunctionalArea, "tenant-purge", interval,
 		c.RunOnce, callbacks, ms.NewPeriodicTaskMetrics("tenant_purge"), core.WithImmediateFirstPass())
@@ -166,8 +166,12 @@ func (c *Coordinator) observe(tenants []iam.Tenant) {
 // RunOnce makes one pass over every purging tenant, if no peer replica is already doing
 // so. Exported so a test drives the real pass rather than a reconstruction of it.
 func (c *Coordinator) RunOnce(ctx context.Context) error {
-	ran, err := c.tryLock(ctx, func() error {
-		return c.pass(ctx)
+	ran, err := c.tryLock(ctx, func(session *gorm.DB) error {
+		// Only the stores use the lock session. Keep c.iam on the pool so the
+		// ledger holds its row lock across the independent fence and sweep commits.
+		pass := *c
+		pass.stores = c.storesOnSession(session)
+		return pass.pass(ctx)
 	})
 	if !ran && err == nil {
 		// Report a skip, not success: otherwise the last-success timestamp would

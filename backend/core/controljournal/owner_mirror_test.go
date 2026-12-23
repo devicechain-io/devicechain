@@ -131,8 +131,7 @@ func TestReleasedContinuityKeepsPin(t *testing.T) {
 	require.Error(t, renew(s), "a return home cannot replace the original interval")
 }
 
-func renewalFixture(t *testing.T, lifetime time.Duration) (*OwnerTransport, []byte) {
-	f := newOperationFixture(t)
+func (f *operationFixture) renewalFixture(t *testing.T, lifetime time.Duration) (*OwnerTransport, []byte) {
 	f.op.PlacementGroup = 0
 	tr := NewOwnerTransport(f.p, nil)
 	table := partition.NewTable(1)
@@ -145,7 +144,7 @@ func renewalFixture(t *testing.T, lifetime time.Duration) (*OwnerTransport, []by
 }
 
 func TestRenewalExpiresWaitingForLock(t *testing.T) {
-	tr, request := renewalFixture(t, time.Second)
+	tr, request := newOperationFixture(t).renewalFixture(t, time.Second)
 	tr.mu.RLock()
 	done := make(chan error, 1)
 	go func() {
@@ -173,7 +172,7 @@ func TestRenewalExpiresWaitingForLock(t *testing.T) {
 
 func TestExpiredRenewalIsEvictedWithoutTraffic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tr, request := renewalFixture(t, time.Second)
+		tr, request := newOperationFixture(t).renewalFixture(t, time.Second)
 		_, err := tr.challenge(t.Context(), request, true)
 		require.NoError(t, err)
 		require.Equal(t, 1, tr.releaseCount())

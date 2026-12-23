@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{hack,a,b,c,.github/workflows}
-cp hack/{list-workspace-modules,check-ci-gate-complete}.sh hack/ci-test-inventory.py "$tmp/hack/"
+cp hack/{list-workspace-modules,check-ci-gate-complete}.sh hack/{ci-test-inventory,ci-postgres-scope}.py "$tmp/hack/"
 printf 'use ./a\nuse ./b\nuse ./c\n' > "$tmp/go.work"
 for m in a b; do
   echo "module $m" > "$tmp/$m/go.mod"
@@ -160,11 +160,13 @@ for pkg in tofurun tofurun/slotfence; do
   cp backend/fleet/$pkg/*_test.go "$tmp/backend/fleet/$pkg/"
 done
 gate
-for mutation in '/^      - integration$/d' '/^      - integration-pg17$/d' \
-  '/^  integration:$/a\    continue-on-error: true'; do
-  sed "$mutation" "$workflow" > "$tmp/$workflow"
-  if gate > "$tmp/out" 2>&1; then fail "gate accepted $mutation"; fi
-  grep -q 'integration' "$tmp/out" || fail "wrong gate error"
-  echo "rejected $mutation"
-done
+reject_gate() {
+  sed "$1" "$workflow" > "$tmp/$workflow"
+  if gate > "$tmp/out" 2>&1; then fail "gate accepted $1"; fi
+  grep -Fxq "FAILED: $2" "$tmp/out" || fail "wrong gate error"
+  cat "$tmp/out"
+}
+reject_gate '/^      - integration$/d' "unguarded jobs: ['integration']"
+reject_gate '/^      - integration-pg17$/d' "unguarded jobs: ['integration-pg17']"
+reject_gate '/^  integration:$/a\    continue-on-error: true' 'unreviewed continue-on-error: integration'
 echo 'Integration discovery self-test passed'
