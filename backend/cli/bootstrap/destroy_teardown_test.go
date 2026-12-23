@@ -20,6 +20,7 @@ import (
 	kubefake "helm.sh/helm/v3/pkg/kube/fake"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -288,6 +289,70 @@ func TestUninstallInstanceRunsEveryStepInOrder(t *testing.T) {
 	}
 	if !r.stateRemoved() {
 		t.Error("a destroy that finished kept the local state")
+	}
+}
+
+type missingHookResourceClient struct {
+	*kubefake.PrintingKubeClient
+	err error
+}
+
+func (c missingHookResourceClient) Build(io.Reader, bool) (kube.ResourceList, error) {
+	return nil, c.err
+}
+
+func TestDestroyStopsWhenHelmCannotBuildAnUninstallHook(t *testing.T) {
+	rel := deviceChainRelease(helmReleaseNameFor("acme"), "acme")
+	rel.Hooks = []*release.Hook{{Name: "cleanup", Path: "templates/cleanup.yaml", Events: []release.HookEvent{release.HookPreDelete}}}
+	r := newTeardownRig(t, []*release.Release{rel}, []string{"acme"}, "acme")
+	cfg, err := helmActionConfigFor("kind-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookErr := apierrors.NewNotFound(schema.GroupResource{Group: "example.com", Resource: "cleanups"}, "cleanup")
+	cfg.KubeClient = missingHookResourceClient{PrintingKubeClient: &kubefake.PrintingKubeClient{Out: io.Discard}, err: hookErr}
+
+	out, err := r.destroy(t, false)
+	if _, readErr := r.store.Last(rel.Name); readErr != nil {
+		t.Fatalf("the failed uninstall should leave the release record: %v", readErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), hookErr.Error()) {
+		t.Errorf("destroy returned %v, want the hook error %v\n%s", err, hookErr, out)
+	}
+	if got := r.teardownCalls(); len(got) != 0 || r.stateRemoved() {
+		t.Errorf("destroy continued after the hook failed: steps %v, local state removed %t", got, r.stateRemoved())
+	}
+}
+
+type retainingReleaseDriver struct{ driver.Driver }
+
+func (d retainingReleaseDriver) Delete(key string) (*release.Release, error) {
+	return d.Get(key)
+}
+
+func TestDestroyStopsWhenHelmReportsSuccessButTheReleaseRemains(t *testing.T) {
+	rel := deviceChainRelease(helmReleaseNameFor("acme"), "acme")
+	r := newTeardownRig(t, []*release.Release{rel}, []string{"acme"}, "acme")
+	r.store.Driver = retainingReleaseDriver{r.store.Driver}
+
+	_, err := r.destroy(t, false)
+	if err == nil || !strings.Contains(err.Error(), "still exists after uninstall") {
+		t.Errorf("destroy returned %v, want failure to verify release removal", err)
+	}
+	if got := r.teardownCalls(); len(got) != 0 || r.stateRemoved() {
+		t.Errorf("destroy continued with the release still present: steps %v, local state removed %t", got, r.stateRemoved())
+	}
+}
+
+func TestUninstallAcceptsTypedAbsenceWhenTheReleaseDisappears(t *testing.T) {
+	rel := deviceChainRelease(helmReleaseNameFor("acme"), "acme")
+	cfg, store := inMemoryHelm(t, rel)
+	removed, err := uninstallRelease(t.Context(), cfg, "kind-c", rel.Name, "acme", func(context.Context) error {
+		_, err := store.Delete(rel.Name, rel.Version)
+		return err
+	})
+	if removed || err != nil {
+		t.Fatalf("uninstall returned removed=%t, err=%v for a release that disappeared before Helm ran", removed, err)
 	}
 }
 

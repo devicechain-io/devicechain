@@ -66,12 +66,9 @@ const legacyHelmReleaseName = "dc"
 // and it is answerable from Helm's own behaviour rather than from a cluster. Moving the
 // record into the instance's namespace would mean uninstalling a release whose record
 // lives in the namespace that uninstall deletes: `releaseutil.UninstallOrder` puts the
-// Namespace LAST, dcctl sets `Wait`, and `purgeReleases` then reads its own record out of
-// a namespace that is already gone. It gets NotFound, and uninstallRelease matches
-// "not found" and reports NOTHING REMOVED for an uninstall that removed everything. That
-// bool is what the foreign-release refusal is built on, so the cost is not a failed
-// uninstall — it is destroy quietly losing the ability to tell "I removed it" from "there
-// was nothing of mine there".
+// Namespace LAST, dcctl sets `Wait`, and `purgeReleases` then tries to delete its own
+// record from a namespace that is already gone. Keeping the record outside that namespace
+// lets Helm finish the uninstall and lets dcctl confirm that the record is gone.
 //
 // It would also make the readers worse rather than better: deviceChainReleaseNames would
 // need List.AllNamespaces to answer "which instances does this cluster hold", and
@@ -1180,12 +1177,16 @@ func uninstallRelease(ctx context.Context, cfg *action.Configuration, kubeContex
 		}
 		return un.Run(releaseName)
 	})
-	if err != nil && strings.Contains(err.Error(), "not found") {
-		// Gone between the read and the delete. Nothing was removed BY THIS CALL, and
-		// saying otherwise would suppress the foreign-release question above.
-		return false, nil
+	if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
+		return false, err
 	}
-	return err == nil, err
+	if _, present, checkErr := releaseInstanceNamed(cfg, releaseName); checkErr != nil {
+		return false, fmt.Errorf("verifying removal of Helm release %q: %w", releaseName, checkErr)
+	} else if present {
+		return false, fmt.Errorf("Helm release %q still exists after uninstall", releaseName)
+	}
+	// If it disappeared before Helm could load it, still check for foreign releases.
+	return err == nil, nil
 }
 
 // awaitUninstall runs a Helm uninstall to completion, and says so once if the operator
