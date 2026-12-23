@@ -2477,6 +2477,7 @@ CREATE TABLE "device-management".control_route_exclusions (
  reason character varying(1024) NOT NULL,
  eligibility_request_id character varying(128),
  CONSTRAINT control_route_exclusion_closed CHECK (((((state)::text = 'CLOSING'::text) AND (closed_at IS NULL) AND (evidence_digest IS NULL) AND (reopened_at IS NULL)) OR (((state)::text = 'CLOSED'::text) AND (closed_at IS NOT NULL) AND (evidence_digest IS NOT NULL) AND (reopened_at IS NULL) AND (closed_at >= closing_at) AND (octet_length(evidence_digest) = 32)) OR (((state)::text = 'OPEN'::text) AND (reopened_at IS NOT NULL) AND (reopened_at >= closing_at)))),
+ CONSTRAINT control_route_exclusion_eligibility CHECK (((eligibility_request_id IS NULL) OR (((state)::text = 'CLOSED'::text) AND (length(btrim((eligibility_request_id)::text)) > 0)))),
  CONSTRAINT control_route_exclusions_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
  CONSTRAINT control_route_exclusions_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
  CONSTRAINT control_route_exclusions_generation_check CHECK ((generation > 0)),
