@@ -514,16 +514,21 @@ func (api *Api) claimRow(q *gorm.DB, updates map[string]any, capture *dispatchCa
 //
 // A claim checks eligibility in the locking read, so a row that is already ineligible is not
 // waited for, and again in the UPDATE that follows the wait. A confirmation is decided once, by
-// settle, because a refusal and what happens to the refused command must agree.
+// settle, because a refusal and what happens to the refused command must agree. A confirmation
+// that any other condition of the claim refuses, such as a deleted device or a stopped agent, is
+// not settled and does not wait: the row belongs to the deletion or the stop.
 func (api *Api) lockClaim(claim *gorm.DB, capture *dispatchCapture) (*gorm.DB, error) {
+	var ids []uint
 	if capture.settle != nil {
+		if err := claim.Session(&gorm.Session{}).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+			return nil, err
+		}
 		startable, err := capture.settle(claim.Session(&gorm.Session{NewDB: true}))
 		if err != nil || !startable {
 			return nil, err
 		}
 		return claim, nil
 	}
-	var ids []uint
 	err := api.eligibleNow(claim.Session(&gorm.Session{})).
 		Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Pluck("id", &ids).Error
 	if err != nil || len(ids) != 1 {

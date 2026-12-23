@@ -251,6 +251,48 @@ func TestPostgresARefusedConfirmKeepsADeliveredCommand(t *testing.T) {
 	}
 }
 
+// A deleted device's or a stopped agent's command is refused at once, even while its row is locked:
+// a wait that timed out would tell the transport to try again. The row is left to the deletion or
+// the stop.
+func TestPostgresAFencedConfirmDoesNotWait(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchwait")
+	api.KillFeed = NewKillFeed(0, nil)
+	api.KillFeed.Beat(time.Now())
+	for _, fence := range []string{"deletion", "agent"} {
+		t.Run(fence, func(t *testing.T) {
+			ctx := core.WithTenant(t.Context(), "fenced-"+fence)
+			id := seedWithStatus(t, api, ctx, "cmd", CommandQueued)
+			db := api.RDB.DB(ctx)
+			if fence == "agent" {
+				require.NoError(t, db.Create(&AgentActuationFence{Enabled: true, Epoch: 1, UpdatedAt: time.Now()}).Error)
+				require.NoError(t, db.Model(&Command{}).Where("id = ?", id).
+					Updates(map[string]any{"proposal_token": "p", "cause_kind": CauseKindProposal}).Error)
+			}
+			nonce, won, err := api.MarkSent(ctx, id)
+			require.NoError(t, err)
+			require.True(t, won)
+			before := commandRow(t, api, ctx, "cmd")
+
+			holder := db.Begin()
+			defer holder.Rollback()
+			_, err = rdb.LockPinned[Command](holder, id, "UPDATE")
+			require.NoError(t, err)
+			if fence == "agent" {
+				require.NoError(t, db.Model(&AgentActuationFence{}).Where("tenant_id = ?", "fenced-agent").Update("enabled", false).Error)
+			} else {
+				_, err = api.CancelDeletedDeviceCommands(ctx, "d", 0, time.Now().Add(time.Minute))
+				require.NoError(t, err)
+			}
+			short, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			_, won, err = api.ConfirmDispatch(short, "cmd", nonce)
+			require.NoError(t, err, "the confirmation waited for a row it can never confirm")
+			require.False(t, won)
+			require.Equal(t, before, commandRow(t, api, ctx, "cmd"))
+		})
+	}
+}
+
 // A pull that already took one command must answer with it, even when another command of the
 // device expired after the pull read it and is locked by someone else.
 func TestPostgresPullDoesNotWaitForAnIneligibleCommand(t *testing.T) {
