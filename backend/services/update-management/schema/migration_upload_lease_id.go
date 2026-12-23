@@ -6,6 +6,7 @@ package schema
 import (
 	"database/sql"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -23,6 +24,12 @@ func newUploadLeaseIDSchema() *gormigrate.Migration {
 		Migrate: func(tx *gorm.DB) error {
 			if tx.Migrator().HasColumn(&artifact{}, "UploadLeaseID") {
 				return nil
+			}
+			if tx.Dialector.Name() == "postgres" {
+				// Drain readers and writers once, bounded by the shared lock ladder.
+				return rdb.AlterBusyTables(tx.Statement.Context, tx, rdb.AccessExclusive, []string{`"update-management".artifacts`}, func(tx *gorm.DB) error {
+					return tx.Exec(`ALTER TABLE "update-management".artifacts ADD COLUMN IF NOT EXISTS upload_lease_id text`).Error
+				})
 			}
 			return tx.Migrator().AddColumn(&artifact{}, "UploadLeaseID")
 		},
