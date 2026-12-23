@@ -4,6 +4,8 @@
 package main
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -315,12 +317,81 @@ func TestMigrationProgressWritesBeforeThePhaseEnds(t *testing.T) {
 func hostFixtureCommand(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fixture.sh")
-	if err := os.WriteFile(path, []byte(migrationDiffHostFixture), 0o600); err != nil {
+	fixture := strings.Replace(migrationDiffHostFixture, "# AREA_WITNESS_STUBS\n", areaWitnessStubs(t), 1)
+	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
 	cmd.Env = append(cmd.Environ(), "MDIFF_EXPECT_PG_MAJOR=16")
 	return cmd
+}
+
+// harnessWitnessStub supplies fixed pass output. Cases that coordinate workers,
+// inject a failure, or inspect tags stay in the shell fixture.
+type harnessWitnessStub struct {
+	selector string
+	passes   []string
+}
+
+var harnessWitnessByArea = map[string][]harnessWitnessStub{
+	"migrationdiff":     harnessWitnessMigrationdiff,
+	"core":              harnessWitnessCore,
+	"device-management": harnessWitnessDeviceManagement,
+	"user-management":   harnessWitnessUserManagement,
+}
+
+func areaWitnessStubs(t *testing.T) string {
+	t.Helper()
+	var script strings.Builder
+	selectors := make(map[string]bool)
+	passes := make(map[string]bool)
+	for _, area := range slices.Sorted(maps.Keys(harnessWitnessByArea)) {
+		stubs := harnessWitnessByArea[area]
+		if len(stubs) == 0 {
+			t.Fatalf("empty harness witness area %q", area)
+		}
+		for _, stub := range stubs {
+			if stub.selector == "" || selectors[stub.selector] || len(stub.passes) == 0 {
+				t.Fatalf("empty or duplicate harness witness stub %q in %s", stub.selector, area)
+			}
+			selectors[stub.selector] = true
+			fmt.Fprintf(&script, "    *'%s'*)\n", stub.selector)
+			for _, name := range stub.passes {
+				if name == "" || passes[name] {
+					t.Fatalf("empty or duplicate harness witness %q in %s", name, area)
+				}
+				passes[name] = true
+				fmt.Fprintf(&script, "      echo \"--- PASS: %s (0.01s)\"\n", name)
+			}
+			script.WriteString("      ;;\n")
+		}
+	}
+	return script.String()
+}
+
+func TestHarnessWitnessFiles(t *testing.T) {
+	known := map[string]bool{"core": true, "migrationdiff": true}
+	for _, area := range areas {
+		known[area.name] = true
+	}
+	const prefix, suffix = "harness_witness_", "_test.go"
+	files, err := filepath.Glob(prefix + "*" + suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		area := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(file, prefix), suffix), "_", "-")
+		if !known[area] || len(harnessWitnessByArea[area]) == 0 {
+			t.Errorf("unknown or empty harness witness file %s", file)
+		}
+	}
+	for area := range harnessWitnessByArea {
+		file := prefix + strings.ReplaceAll(area, "-", "_") + suffix
+		if !slices.Contains(files, file) {
+			t.Errorf("missing harness witness file %s", file)
+		}
+	}
+	areaWitnessStubs(t)
 }
 
 const migrationDiffHostFixture = `
@@ -451,29 +522,10 @@ witness_test() {
         echo "--- PASS: TestMigrationLock$suffix (0.01s)"
       done
       ;;
-    *'^TestUpgrade(UnderOldWriters'*)
-      for suffix in UnderOldWriters CredentialReaders LostCommit PriorUnitEveryCommit PriorUnitBackfill PriorUnitBudget; do
-        echo "--- PASS: TestUpgrade$suffix (0.01s)"
-      done
-      ;;
-    *'^Test(AlterBusyTable'*)
-      echo "--- PASS: TestAlterBusyTableAlarmCyclePurge (0.01s)"
-      echo "--- PASS: TestAlterBusyTableAttemptSharesOneWait (0.01s)"
-      echo "--- PASS: TestAlterBusyTableCallbackRollback (0.01s)"
-      echo "--- PASS: TestAlterBusyTableChangeSpendsTheSharedWait (0.01s)"
-      echo "--- PASS: TestAlterBusyTablesShareOnlyLockTime (0.01s)"
-      echo "--- PASS: TestAlterBusyTablesReleasesBeforeRetry (0.01s)"
-      echo "--- PASS: TestMigrationStartupOneDeadlinePostgres (0.01s)"
-      ;;
-    *'^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres'*)
-      echo "--- PASS: TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres (0.01s)"
-      ;;
+# AREA_WITNESS_STUBS
     *'^TestPurgeTwoSlots'*)
       if [[ "$WORKER_PLANT" == purge-two-slots ]]; then omit=TestPurgeTwoSlotsCompletes; fi
       witness_passes purge-two-slots "$omit"
-      ;;
-    *'^TestProviderRuntimePostgres'*)
-      echo "--- PASS: TestProviderRuntimePostgres (0.01s)"
       ;;
     *'^TestFleetPGBulkChange'*)
       meet_worker witnesses replay >&2 || return
