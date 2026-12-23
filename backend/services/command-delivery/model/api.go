@@ -663,9 +663,6 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	if request.MaxAttempts != nil {
 		created.MaxAttempts = sql.NullInt32{Int32: *request.MaxAttempts, Valid: true}
 	}
-	if hold != nil {
-		stampHold(created, *hold)
-	}
 	cause.stamp(created)
 
 	// The held-command ceiling and the insert run in ONE transaction, so the count
@@ -687,11 +684,6 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// TOKEN_IN_USE.
 	var conflicted bool
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if api.Replacement != nil {
-			if err := unitswap.AdmitResolved(tx, unit); err != nil {
-				return err
-			}
-		}
 		if err := api.checkUndeliveredCeiling(ctx, tx); err != nil {
 			return err
 		}
@@ -699,7 +691,8 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
 		}
-		if err := api.admitEnqueue(tx, receipt, request.Name, []string{request.DeviceToken}, nil); err != nil {
+		targets := []enqueueTarget{{Command: created, hold: hold, unit: unit}}
+		if _, err := api.admitEnqueue(tx, receipt, targets, nil); err != nil {
 			return err
 		}
 		if err := markCommandEnqueue(tx, receipt, "direct", created.Token); err != nil {
@@ -711,11 +704,8 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 			return result.Error
 		}
 		conflicted = result.RowsAffected == 0
-		if !conflicted && api.Replacement != nil {
-			return tx.Create(&CommandUnit{
-				TenantId: unit.Tenant, CommandID: created.ID, ScopeAnchors: created.ScopeAnchors,
-				UnitGeneration: sql.NullInt64{Int64: int64(unit.Generation), Valid: true},
-			}).Error
+		if !conflicted {
+			return api.bindCommandUnits(tx, targets)
 		}
 		return nil
 	}, api.activationTx(api.RDB.DB(ctx))...)
@@ -788,62 +778,23 @@ func retryableEnqueue(err error) error {
 	return err
 }
 
-// checkUndeliveredCeiling refuses an enqueue for a tenant that already has its ceiling
-// of commands waiting to go out. It runs inside CreateCommand's insert transaction so
-// the count reads the state the insert lands in.
-//
-// SENT is excluded: it is in flight, the platform has done its part, and a device that
-// never answers is bounded by the command's own TTL rather than by this. Terminal rows
-// are history and count for nothing.
+// checkUndeliveredCeiling bounds all undelivered rows, including commands still
+// queued before a sweep can put them on hold.
 //
 // It is a count-then-insert, deliberately NOT serialized with a lock, following the
 // same reasoning as device-management's geofence-count ceiling: two simultaneous
 // enqueues at the limit can both pass, leaving the tenant one over. That is
 // tolerated. The ceiling exists to keep an offline fleet's backlog — and the
 // unbounded read the delivery sweep performs over it — from growing without end;
-// being one row over it for the instant between two concurrent calls does not
-// threaten that, while a lock would serialize the hot enqueue path (every REACT
-// send-command, every console issue) against a per-tenant row to buy a precision the
-// bound does not need.
-//
-// 🔑 IT COUNTS EVERY UNDELIVERED COMMAND, NOT ONLY THE HELD ONES, AND THAT IS WHAT
-// MAKES ONE ENFORCEMENT POINT SUFFICIENT. Counting HELD alone was a bound on the
-// wrong set: a row does not enter HELD at enqueue — it is inserted QUEUED and the
-// presence gate promotes it on a later sweep tick — so the counted set did not grow
-// as a tenant enqueued. A tenant whose fleet was absent could enqueue without limit,
-// every check passing, and a SINGLE sweep tick could convert the whole backlog at
-// once. That was a hole in the bound, not a rounding error.
-//
-// Counting every state in which the platform still holds the command — QUEUED, HELD and
-// PARKED — closes it by making the counted set INVARIANT UNDER
-// PROMOTION: QUEUED→HELD moves a row between two counted states, so it cannot change
-// the count, and so does the promotion PARKED closed — QUEUED→SENT→PARKED, which for a
-// queue-mode fleet completes within a tick and would otherwise have drained the counted
-// set on every one. No sweep tick can overshoot for any backlog size. The residual is
-// back to the tolerated one-over race described above — which this may now cite
-// honestly, because the two are finally the same kind of thing.
-//
-// The consequence to know rather than discover: a tenant whose fleet is PRESENT now
-// counts its in-flight QUEUED rows too. Those drain within a tick, so the
-// steady-state contribution is one tick of enqueue volume — small, but not zero, and
-// a tenant enqueueing near its ceiling at a high rate will feel it. That is the
-// correct behaviour: the bound is on undelivered work, and undelivered is undelivered.
+// bulk writers serialize their count and insertion under the tenant batch lock.
 func (api *Api) checkUndeliveredCeiling(ctx context.Context, tx *gorm.DB) error {
-	limit, ceiling := api.effectiveUndeliveredLimit(ctx)
-	var undelivered int64
-	// 🔴 THE COUNT IS THE TENANT'S, WHOEVER IS ASKING. The ceiling bounds the tenant's
-	// undelivered work; counted under a scoped member's own context it would see only that
-	// member's commands, and a customer could enqueue past a ceiling the tenant has already
-	// reached. The count never reaches the caller, only the refusal does.
-	if err := tx.WithContext(tenantWideReadContext(ctx)).Model(&Command{}).
-		Where("status IN ?", undeliveredStatusStrings()).Count(&undelivered).Error; err != nil {
-		// A failure to COUNT is a failure to decide, not a rejection: it stays a plain
-		// error so the caller fails closed without telling the client its command is
-		// invalid.
+	// The count is tenant-wide even when the writer is a scoped member.
+	capacity, err := api.undeliveredHeadroom(ctx, tx.WithContext(tenantWideReadContext(ctx)))
+	if err != nil {
 		return err
 	}
-	if undelivered >= int64(limit) {
-		return rejected(RejectHeldCeilingExceeded, "%s", undeliveredRefusalReason(undelivered, limit, ceiling))
+	if capacity.underLimit == 0 {
+		return rejected(RejectHeldCeilingExceeded, "%s", undeliveredRefusalReason(capacity.count, capacity.limit, capacity.ceiling))
 	}
 	return nil
 }

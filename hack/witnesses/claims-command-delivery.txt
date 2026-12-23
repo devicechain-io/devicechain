@@ -1,6 +1,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
+TestBatchUnitLocksInDeviceOrderPostgres
 TestClaimsV20CDBrokerDormantPostgres
 TestClaimsV20CDBrokerRegistrationPostgres
 TestClaimsV20CDConsumeStartBudgetPostgres
