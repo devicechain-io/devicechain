@@ -7,24 +7,24 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-// Parent before configuration: delete holds the attribute advisory lock, then
-// the device FOR UPDATE, and never takes the configuration lock. Attribute
-// writers and claim-aware sync hold advisory -> device KEY SHARE -> ... -> configuration.
-// Reports and dormant sync only take device KEY SHARE -> configuration.
-// Holding KEY SHARE through commit also serializes capture
-// with a delete from any pod version. Existence is rechecked on every dialect.
+// Take the device row before the configuration lock. Claim-aware sync first takes
+// the attribute advisory lock, as delete does. SHARE conflicts with disable's
+// NO KEY UPDATE and with delete, while allowing other reports and KEY SHARE holders.
 func lockConfigurationParent(tx *gorm.DB, deviceID uint) error {
-	read := tx.Select("id")
-	if tx.Dialector.Name() == "postgres" {
-		read = read.Clauses(clause.Locking{Strength: "KEY SHARE"})
+	device, err := rdb.LockPinned[Device](tx.Select("id", "disabled_at"), deviceID, "SHARE")
+	if err != nil {
+		return err
 	}
-	var device Device
-	return read.First(&device, deviceID).Error
+	if device.IsDisabled() {
+		return &ConfigurationReportRefusal{Reason: ReportRejectedDeviceDisabled}
+	}
+	return nil
 }
 
 // sameCapturedPair reports whether the last writer of the state row was a capturing one. The

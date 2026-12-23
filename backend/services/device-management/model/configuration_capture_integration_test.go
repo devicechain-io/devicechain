@@ -15,8 +15,10 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -85,7 +87,11 @@ func TestConfigurationCaptureDeleteOnPostgres(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			waitForConfigurationDeviceLock(t, ctx, api.RDB.DB(ctx), holder, waiter, first, done)
+			want := "FOR SHARE"
+			if first == "report" {
+				want = "FOR UPDATE"
+			}
+			waitForConfigurationDeviceLock(t, ctx, api.RDB.DB(ctx), holder, waiter, want, done)
 			require.NoError(t, held.Commit().Error)
 			select {
 			case err := <-done:
@@ -100,12 +106,67 @@ func TestConfigurationCaptureDeleteOnPostgres(t *testing.T) {
 	}
 }
 
-func waitForConfigurationDeviceLock(t *testing.T, ctx context.Context, db *gorm.DB, holder, waiter int, first string, done <-chan error) {
-	t.Helper()
-	want := "FOR KEY SHARE"
-	if first == "report" {
-		want = "FOR UPDATE"
+// Both reports resolve the still-enabled device and reach the parent lock before
+// the operator's disable commits. The explicit FOR UPDATE also blocks old pods' KEY SHARE.
+func TestConfigurationReportsRaceDisableOnPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	for _, kind := range []string{"sync", "status"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("config-disable-%d", time.Now().UnixNano())), 20*time.Second)
+			defer cancel()
+			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "mode", ValueType: "STRING"}})
+			rev := mintOne(t, api, ctx)
+
+			held, _ := holdDeviceRow(t, api, ctx, dev.ID)
+			defer held.Rollback()
+			var holder int
+			require.NoError(t, held.Raw("SELECT pg_backend_pid()").Scan(&holder).Error)
+			operator := NewApi(&rdb.RdbManager{Database: held})
+			_, err := operator.UpdateDevice(ctx, dev.Token, &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+			require.NoError(t, err)
+
+			waiterTx := api.RDB.DB(ctx).Begin()
+			require.NoError(t, waiterTx.Error)
+			defer waiterTx.Rollback()
+			var waiter int
+			require.NoError(t, waiterTx.Raw("SELECT pg_backend_pid()").Scan(&waiter).Error)
+			reporting := NewApi(&rdb.RdbManager{Database: waiterTx})
+			pub := &recordingDesired{}
+			reporting.DeviceDesiredPublisher = pub
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				if kind == "sync" {
+					_, err = reporting.SyncDeviceConfiguration(ctx, dev.Token, 0)
+				} else {
+					err = reporting.ApplyDeviceConfigurationReport(ctx, dev.Token, rev.Revision, rev.Digest, ConfigurationApplied, nil)
+				}
+				if err == nil {
+					err = waiterTx.Commit().Error
+				} else {
+					waiterTx.Rollback()
+				}
+				done <- err
+			}()
+			waitForConfigurationDeviceLock(t, ctx, api.RDB.DB(ctx), holder, waiter, "FOR ", done)
+			require.NoError(t, held.Commit().Error)
+			select {
+			case err := <-done:
+				assert.Equal(t, ReportRejectedDeviceDisabled, refusalReason(err), "report returned %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			assert.Nil(t, reportedState(t, api, ctx))
+			assert.Empty(t, pub.snapshot())
+			var reports int64
+			require.NoError(t, api.RDB.DB(ctx).Model(&DeviceConfigurationReport{}).Count(&reports).Error)
+			assert.Zero(t, reports)
+		})
 	}
+}
+
+func waitForConfigurationDeviceLock(t *testing.T, ctx context.Context, db *gorm.DB, holder, waiter int, want string, done <-chan error) {
+	t.Helper()
 	for {
 		select {
 		case err := <-done:

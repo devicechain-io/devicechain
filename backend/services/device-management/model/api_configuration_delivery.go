@@ -261,8 +261,8 @@ func WithDeviceReportAppendTime(ctx context.Context, at time.Time) context.Conte
 // reportingDeviceId resolves the device a sync or a report names, and refuses it when an operator
 // has disabled it (a *ConfigurationReportRefusal, ReportRejectedDeviceDisabled). It reads the
 // column on every call: a disabled device keeps whatever session it had open, so the check is
-// per message, never per connect, and enabling the device takes effect on its next message. The
-// refusal comes before the cooldown, the lock and any write, so a refused message leaves no trace.
+// per message, never per connect, and enabling the device takes effect on its next message.
+// lockConfigurationParent rechecks under the transaction lock before either path writes.
 func (api *Api) reportingDeviceId(ctx context.Context, token string) (uint, error) {
 	var rows []Device
 	if err := api.RDB.DB(ctx).Select("id", "tenant_id", "disabled_at").Where("token = ?", token).Limit(1).Find(&rows).Error; err != nil {
@@ -315,15 +315,15 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 		run = func(fn func(*gorm.DB) error) error { return api.runDeviceAttributeTx(ctx, "sync", fn) }
 	}
 	err = run(func(tx *gorm.DB) error {
-		var admit configurationAdmission
 		if attributeClaimsEnabled {
 			if err := lockAttributeOwnerTx(ctx, tx, "device", deviceId); err != nil {
 				return err
 			}
-			admit = api.prepareConfigurationAdmission(tx, deviceId, control.Effect{}, nil)
-		} else if err := lockConfigurationParent(tx, deviceId); err != nil {
+		}
+		if err := lockConfigurationParent(tx, deviceId); err != nil {
 			return err
 		}
+		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{}, nil)
 		if err := lockDeviceConfiguration(ctx, tx, deviceId); err != nil {
 			return err
 		}
