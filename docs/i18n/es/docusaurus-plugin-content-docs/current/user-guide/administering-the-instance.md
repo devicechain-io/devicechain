@@ -47,14 +47,12 @@ eliminación con la fecha en que empezó, hasta que la eliminación termina.
 
 Elige **Nuevo inquilino**. El formulario pide:
 
-- **ID del inquilino**: el identificador del inquilino en toda la plataforma. DeviceChain lo genera
-  (un UUID) y lo muestra de solo lectura con un botón de copiar; nunca lo escribes y no se puede
-  cambiar después. El formulario lo conserva hasta que se crea el inquilino, así que recargar la
-  página o reintentar tras una respuesta perdida envía la misma solicitud y nunca crea un segundo
-  inquilino. Si ese ID resulta estar en uso por otro inquilino, el formulario lo indica y no crea
-  nada; si perteneció a un inquilino eliminado, inicia un nuevo intento para obtener un ID nuevo.
-- **Nombre**: lo que ven las personas. Es obligatorio. Si ya existe un inquilino con el mismo
-  nombre, el formulario te avisa, pero aún puedes crearlo.
+- El **ID del inquilino** es su identificador fijo en toda la plataforma. DeviceChain genera un UUID
+  y lo muestra con un botón para copiarlo. Al recargar la pestaña se restauran el ID y todos los
+  ajustes del primer envío.
+- El **Nombre** es lo que ven las personas y es obligatorio. Si ya existe un inquilino con el mismo
+  nombre, el formulario te avisa salvo que ese inquilino esté en proceso de eliminación. Aun así,
+  puedes crearlo.
 - **Nivel**: el empaquetado al que se sujeta el inquilino (consulta [Niveles](#tiers)). Todo
   inquilino tiene uno.
 - **Configuración (JSON)**: un objeto JSON libre y opcional.
@@ -62,6 +60,12 @@ Elige **Nuevo inquilino**. El formulario pide:
   Déjalos en blanco para heredarlos.
 
 Después elige **Crear inquilino**.
+
+Si se pierde la respuesta, vuelve a intentarlo en la misma pestaña para conservar el ID. Si el ID
+corresponde a un inquilino activo y todos sus ajustes coinciden con los del primer envío, la
+consola confirma la creación. Si entretanto editaste el formulario, la consola muestra el nombre
+del inquilino y un enlace a su página para que hagas los cambios allí. Si el ID corresponde a otro
+inquilino o a uno eliminado, **Iniciar un nuevo intento** genera un ID nuevo.
 
 <GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo ID del inquilino muestra un UUID generado con un botón de copiar. Debajo están Nombre, un selector de nivel vacío, Configuración (JSON), la tasa y la ráfaga de ingesta, la tasa y la ráfaga de salida, todas con el valor predeterminado, y la casilla de enrutamiento externo de IA sin marcar." />
 

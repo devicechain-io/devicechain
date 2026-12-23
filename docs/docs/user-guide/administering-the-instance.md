@@ -44,20 +44,23 @@ deletion started, until the deletion finishes.
 
 Choose **New tenant**. The form asks for:
 
-- **Tenant ID**: the tenant's id across the platform. DeviceChain generates it (a UUID) and shows it
-  read-only with a copy button; you never type it, and it cannot be changed later. The form keeps
-  it until the tenant is created, so reloading the page or retrying after a lost answer sends the
-  same request and never makes a second tenant. If that id turns out to be in use by another
-  tenant, the form says so and creates nothing; if it belonged to a deleted tenant, start a new
-  attempt to get a new id.
-- **Name**: what people see. It is required. If a tenant with the same name exists the form
-  warns you, but you can still create it.
+- **Tenant ID** is the tenant's fixed identifier across the platform. DeviceChain generates a UUID
+  and shows it with a copy button. Reloading the tab restores the ID and all settings from the
+  first submission.
+- **Name** is what people see. It is required. An existing tenant with the same name triggers a
+  warning unless it is being deleted. You can still create the tenant.
 - **Tier**: the packaging the tenant is held to (see [Tiers](#tiers)). Every tenant has one.
 - **Config (JSON)**: an optional freeform JSON object.
 - The tenant's own limits, described under [Settings](#a-tenants-settings) below. Leave them blank
   to inherit.
 
 Then choose **Create tenant**.
+
+After a lost response, retry in the same tab to keep the same ID. If the ID belongs to an active
+tenant and all its submitted settings match the first request, the console confirms creation.
+If you edited the form in the meantime, it names the tenant and links to its page so you can make
+the changes there. If the ID belongs to a different tenant or a deleted tenant, **Start a new
+attempt** generates a new ID.
 
 <GuideShot id="admin-tenant-new" alt="The New tenant form. The Tenant ID field shows a generated UUID with a copy button. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
 
