@@ -39,6 +39,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## Endpoints {#endpoints}
 
+Request `tenantName` alongside `tenant` in the user-management membership list returned by password sign-in, MFA verification, SSO, invitation acceptance, or `identityMemberships`. Use the name for display and keep `tenant` as the ID passed to `selectTenant`. A null name means the tenant is unnamed, missing, inactive, or unavailable to the current sign-in. Use the ID as the display fallback. Call `identityMemberships` again to read a renamed tenant’s current name.
+
 The console and dashboard viewer recover from an authenticated HTTP 401 with one forced
 tenant-token refresh and one replay of the same operation. A refused refresh or a second 401
 ends that session. A refresh that fails transiently (no response, a 5xx or a 429) fails the
