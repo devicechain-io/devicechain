@@ -39,6 +39,8 @@ const (
 	// since every writer would wait for it too. Late in the budget the limit is
 	// busyTableLongestWait.
 	busyTableLongHolder = 5 * time.Second
+
+	inFailedSQLTransaction = "25P02"
 )
 
 // busyTableProbe reads who stands in the way of SHARE ROW EXCLUSIVE. Vacuum's
@@ -265,10 +267,15 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 				if !ok {
 					return fmt.Errorf("altering %s: cannot bound the lock waits of a %T", table, tx.Statement.ConnPool)
 				}
-				tx.Statement.ConnPool = &sharedLockWait{Tx: conn, until: until}
+				bounded := &sharedLockWait{Tx: conn, until: until}
+				tx.Statement.ConnPool = bounded
 				acquired = time.Now()
 				err := change(tx)
-				callbackConflict = IsLockNotAvailable(err) || IsDeadlock(err)
+				if SQLState(err) == inFailedSQLTransaction && bounded.limitErr != nil {
+					err = fmt.Errorf("setting lock_timeout: %w (change failed: %w)", bounded.limitErr, err)
+					callbackConflict = IsStatementCanceled(err)
+				}
+				callbackConflict = callbackConflict || IsLockNotAvailable(err) || IsDeadlock(err)
 				return err
 			})
 			if !queued.IsZero() {
@@ -288,7 +295,7 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 			if err != nil && ctx.Err() != nil {
 				return expired(err)
 			}
-			if err == nil || !(IsLockNotAvailable(err) || IsDeadlock(err) || errors.Is(err, errBusyTableLate)) {
+			if err == nil || !(callbackConflict || IsLockNotAvailable(err) || IsDeadlock(err) || errors.Is(err, errBusyTableLate)) {
 				return err
 			}
 			if queue || callbackConflict {
@@ -310,15 +317,20 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 // for every lock, while writers stand behind the first one all the time.
 type sharedLockWait struct {
 	gorm.Tx
-	until time.Time
+	until    time.Time
+	limitErr error
 }
 
-// limit does not report an error. The statement that follows runs on the same connection,
-// so it fails too, and a ROLLBACK TO SAVEPOINT must still get through when the transaction
-// is already aborted. A setting that did not arrive leaves the earlier, longer wait.
+// limit records the error and lets the next statement run. In particular, ROLLBACK TO
+// SAVEPOINT must reach the server even when the transaction is aborted.
 func (s *sharedLockWait) limit(ctx context.Context) {
 	left := max(time.Until(s.until), busyTableFirstWait)
-	_, _ = s.Tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", left.Milliseconds()))
+	_, err := s.Tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", left.Milliseconds()))
+	// Keep the error that aborted the transaction. A successful SET after
+	// savepoint recovery clears it.
+	if SQLState(err) != inFailedSQLTransaction {
+		s.limitErr = err
+	}
 }
 
 func (s *sharedLockWait) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
