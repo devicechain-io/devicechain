@@ -6,7 +6,10 @@ package model
 import (
 	"slices"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 const (
@@ -15,13 +18,20 @@ const (
 	//     accept the service tenant from the verified request context.
 	//   - Drain every v1.18 reader. Its shared ledger reads lack artifact:read
 	//     checks even though it cannot drive protocol 4.
-	//   - Enforce artifact visibility for audit rows and totals. audit:read alone
-	//     currently reveals header and contract mutation metadata.
 	FleetKindOTAAssign         = "ota.assign"
 	FleetKindFacetsSet         = "facets.set"
 	FleetKindDevicesSetEnabled = "devices.setEnabled"
 	FleetKindGroupsMembership  = "groups.membership"
 )
+
+// fleetOperationAudit scopes journal writes to a single known operation kind.
+// Keep the authority on the audit entry even after the operation is erased.
+func fleetOperationAudit(tx *gorm.DB, kind string) *gorm.DB {
+	if kind == FleetKindOTAAssign {
+		return tx.WithContext(rdb.WithAuditReadAuthority(tx.Statement.Context, auth.ArtifactRead))
+	}
+	return tx
+}
 
 // fleetKnownKinds lists the operation kinds this build understands, including dormant Preview kinds.
 var fleetKnownKinds = [...]string{FleetKindConfigSet, FleetKindDevicesSetEnabled, FleetKindFacetsSet, FleetKindGroupsMembership, FleetKindOTAAssign}
