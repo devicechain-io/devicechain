@@ -52,6 +52,7 @@ dcctl [command]
 * [dcctl secrets](#dcctl-secrets)	 - Inspect and verify instance secret material
 * [dcctl setup](#dcctl-setup)	 - Guided set-up: a cluster, then an instance on it
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
+* [dcctl tenant](#dcctl-tenant)	 - Manage tenants on an instance
 * [dcctl tenant-deletion](#dcctl-tenant-deletion)	 - Check whether a deleted tenant's data is established as erased
 * [dcctl test](#dcctl-test)	 - Run rule unit tests against a tenant's detection rules
 * [dcctl upgrade](#dcctl-upgrade)	 - Move a live instance onto a released version
@@ -5810,6 +5811,72 @@ dcctl sim windows <name> [flags]
 ### SEE ALSO
 
 * [dcctl sim](#dcctl-sim)	 - Create and drive DeviceChain simulations
+
+## dcctl tenant {#dcctl-tenant}
+
+Manage tenants on an instance
+
+### Options
+
+```
+      --email string        operator identity to authenticate as (required)
+  -h, --help[=true|false]   help for tenant
+  -i, --instance string     instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string     password for the operator identity (required)
+  -s, --server string       instance host for platform API calls (default "localhost")
+      --tls[=true|false]    use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl tenant create](#dcctl-tenant-create)	 - Create a tenant or resume a saved creation
+
+## dcctl tenant create {#dcctl-tenant-create}
+
+Create a tenant or resume a saved creation
+
+### Synopsis
+
+Create an enabled tenant with the given name and tier using an operator identity. dcctl saves the request locally before sending it. After a lost answer, use --resume with the same instance and email.
+
+```
+dcctl tenant create [flags]
+```
+
+### Examples
+
+```
+  dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password <password>
+  dcctl tenant create --resume --email ops@example.com --password <password>
+```
+
+### Options
+
+```
+  -h, --help[=true|false]     help for create
+      --id string             explicit tenant ID (default: generate a UUIDv4)
+      --name string           tenant display name (required for a new attempt)
+  -o, --output string         output format: table or json (default "table")
+      --resume[=true|false]   resend the saved attempt for this instance and operator
+      --tier string           tenant tier token (required for a new attempt)
+```
+
+### Options inherited from parent commands
+
+```
+      --email string       operator identity to authenticate as (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the operator identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+      --tls[=true|false]   use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl tenant](#dcctl-tenant)	 - Manage tenants on an instance
 
 ## dcctl tenant-deletion {#dcctl-tenant-deletion}
 
