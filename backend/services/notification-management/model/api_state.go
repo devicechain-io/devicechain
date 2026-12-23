@@ -729,22 +729,6 @@ func openNotificationStates(db *gorm.DB) ([]*NotificationState, error) {
 	return found, result.Error
 }
 
-// ClaimEscalation advances the tier before delivery for the legacy scheduler.
-func (api *Api) ClaimEscalation(ctx context.Context, expected *NotificationState, at time.Time) (bool, error) {
-	if expected.pendingSeverity() {
-		return false, nil
-	}
-	result := escalationSnapshot(api.RDB.DB(ctx), expected).
-		Where("pending_escalation_lease IS NULL").Updates(map[string]any{
-		"escalation_level":   gorm.Expr("escalation_level + 1"),
-		"last_escalated_at":  at,
-		"escalation_base_at": at,
-		"last_notified_at":   at,
-		"notify_count":       gorm.Expr("notify_count + 1"),
-	})
-	return result.RowsAffected == 1, result.Error
-}
-
 func escalationSnapshot(db *gorm.DB, expected *NotificationState) *gorm.DB {
 	q := db.Model(&NotificationState{}).
 		Where("alarm_token = ? AND escalation_level = ? AND acknowledged_at IS NULL AND cleared_at IS NULL",

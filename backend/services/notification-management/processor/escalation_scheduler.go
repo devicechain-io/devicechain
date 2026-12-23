@@ -42,10 +42,7 @@ import (
 //
 // Unlike the durable consumer, this timer loop runs in EVERY replica (and in both pods
 // during a rolling update), so it does not get JetStream's one-of-N delivery for free.
-// It stays single-delivery per tier by claiming each escalation before sending
-// (PolicyNotifier.Escalate → Api.ClaimEscalation, an atomic compare-and-swap on the
-// tier): overlapping pods race on the claim and exactly one wins, so no operator is paged
-// twice. No leader election is required.
+// Each tier is leased before delivery and advanced in a separate transaction.
 type EscalationScheduler struct {
 	// The embedded task supplies the lifecycle octet, the schedule and the pass metrics.
 	*core.PeriodicTask
@@ -234,8 +231,8 @@ func (s *EscalationScheduler) serveTenant(ctx context.Context, tenant string, co
 		return
 	}
 	out.record(s.Notifier.ReleaseHeld(tctx, policies, now))
-	if !s.escalationDisabled && anyEscalationEnabled(policies) {
-		states, err := s.Api.OpenNotificationStates(tctx)
+	if !s.escalationDisabled {
+		states, err := s.Api.ReadyEscalationStates(tctx, !anyEscalationEnabled(policies))
 		out.record(err)
 		if err == nil {
 			// Live suppression is asked in batches of the due escalations, and LAZILY: a batch
@@ -273,7 +270,7 @@ func (s *EscalationScheduler) serveTenant(ctx context.Context, tenant string, co
 				}
 				if err := s.Notifier.Escalate(tctx, state, policies, now, s.defaultMax); err != nil {
 					log.Warn().Err(err).Str("tenant", tenant).Str("alarm", state.AlarmToken).
-						Msg("Escalation scheduler: re-notification incomplete; will retry next tick")
+						Msg("Escalation scheduler: re-notification incomplete")
 					out.record(err)
 				}
 			}
@@ -286,7 +283,7 @@ func (s *EscalationScheduler) serveTenant(ctx context.Context, tenant string, co
 }
 
 // anyEscalationEnabled reports whether any policy has escalation configured, so the
-// scheduler can skip loading open states for a tenant that never escalates.
+// scheduler can limit the scan to expired reservations when none do.
 func anyEscalationEnabled(policies []*model.NotificationPolicy) bool {
 	for _, p := range policies {
 		if p.EscalateAfterSeconds.Valid && p.EscalateAfterSeconds.Int64 > 0 {
