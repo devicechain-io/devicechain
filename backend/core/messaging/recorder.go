@@ -1,6 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package messaging connects DeviceChain services to the broker.
+//
+// Pattern: repair work abandoned on the last delivery
+// Use: NatsManager.RecoverFinal
+// Replaces: wrapping the dead-letter recorder and repeating its outcome checks in each service
+// Example: backend/services/device-state/main.go n.RecoverFinal(streams.DeviceOwnership, OwnershipProcessor.RecoverOwnership)
+// Not for: replay-covered readers or effects that cannot safely repeat
+// Tags: JetStream, advisory, exhaustion, recovery
 package messaging
 
 import (
@@ -148,6 +156,35 @@ func (nmgr *NatsManager) RecordMaxDeliveries(build func(*NatsManager) (MaxDelive
 	nmgr.recordBuild = build
 }
 
+// RecoverFinal registers a synchronous repair in OnCreate after building the reader.
+// The idempotent callback has three seconds to store the effect or establish none is due.
+func (nmgr *NatsManager) RecoverFinal(suffix string, repair func(context.Context, MaxDelivery) error) {
+	if repair == nil || nmgr.finalRepairs[suffix] != nil || !streams.MaxDeliveriesCaptured(suffix) ||
+		streams.DeadLetterKindFor(suffix) == streams.NotLettered ||
+		streams.ReplayCoveredBy(suffix, nmgr.Microservice.FunctionalArea) || !slices.Contains(nmgr.ReaderSuffixes(), suffix) {
+		panic("messaging: invalid or duplicate final repair for " + suffix)
+	}
+	if nmgr.finalRepairs == nil {
+		nmgr.finalRepairs = make(map[string]func(context.Context, MaxDelivery) error)
+	}
+	nmgr.finalRepairs[suffix] = repair
+}
+
+func withFinalRepairs(record MaxDeliveryFunc, repairs map[string]func(context.Context, MaxDelivery) error) MaxDeliveryFunc {
+	return func(ctx context.Context, d MaxDelivery) (MaxDeliveryOutcome, error) {
+		outcome, err := record(ctx, d)
+		if repair := repairs[d.Suffix]; err == nil && repair != nil && d.Original != nil &&
+			(outcome == MaxDeliveryLettered || outcome == MaxDeliveryLost) {
+			hold, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			d.Advisory.ack = progressOnly{ctx: hold, progressAcknowledger: d.Advisory}
+			_ = d.Advisory.InProgress()
+			return outcome, repair(hold, d)
+		}
+		return outcome, err
+	}
+}
+
 // ReaderSuffixes returns the declared suffix of every durable reader this manager has built,
 // each once, in creation order.
 func (nmgr *NatsManager) ReaderSuffixes() []string {
@@ -252,7 +289,7 @@ func (nmgr *NatsManager) startRecorder(ctx context.Context) error {
 	if err := rec.bind(); err != nil {
 		return fmt.Errorf("binding the max-delivery recorder: %w", err)
 	}
-	h := &maxDeliveryHandler{nmgr: nmgr, record: record, suffixOf: suffixOf, replayCovered: covered}
+	h := &maxDeliveryHandler{nmgr: nmgr, record: withFinalRepairs(record, nmgr.finalRepairs), suffixOf: suffixOf, replayCovered: covered}
 	for s := range suffixOf {
 		nmgr.metrics.initMaxDeliveryRecords(s, covered[s])
 	}
@@ -411,6 +448,21 @@ func (h *maxDeliveryHandler) handle(ctx context.Context, msg Message) {
 	h.nmgr.metrics.countMaxDelivery(stream, outcome)
 	h.ack(msg)
 }
+
+// progressOnly lets the repair renew the advisory while its attempt is active.
+type progressOnly struct {
+	ctx context.Context
+	progressAcknowledger
+}
+
+func (p progressOnly) InProgress() error {
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
+	return p.progressAcknowledger.InProgress()
+}
+
+func (progressOnly) Ack() error { return errors.New("only the recorder can acknowledge an advisory") }
 
 func (h *maxDeliveryHandler) ack(msg Message) {
 	if err := msg.Ack(); err != nil {

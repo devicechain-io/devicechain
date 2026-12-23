@@ -352,6 +352,7 @@ type NatsManager struct {
 	// All three are touched only on the lifecycle goroutine; recorderCancel nil means no
 	// recorder is running (the same re-entry guard the sampler uses). See recorder.go.
 	recordBuild    func(*NatsManager) (MaxDeliveryFunc, error)
+	finalRepairs   map[string]func(context.Context, MaxDelivery) error
 	recorder       *natsReader
 	recorderCancel context.CancelFunc
 	recorderWg     sync.WaitGroup
@@ -3836,6 +3837,7 @@ func (nmgr *NatsManager) ExecuteStart(ctx context.Context) error {
 	// stays set after oncreate returns, for constructors called later, and ExecuteStop
 	// cancels it.
 	nmgr.setRunContext(ctx)
+	nmgr.finalRepairs = nil // Each OnCreate binds its own processors.
 	if err := nmgr.oncreate(nmgr); err != nil {
 		return err
 	}
