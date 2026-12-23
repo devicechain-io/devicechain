@@ -210,8 +210,7 @@ var claimsPaths = []claimsPath{
 	// Wake and every later exchange rotate the nonce through CD again.
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "sendFenced", "", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "sendFenced", "claim", nil},
-	{claimsLW + "downlink/route_fence.go", "Dispatcher.confirmOperation", "claimer.ClaimDispatch", "", nil},
-	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmOperation", nil},
+	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmed.Send", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", nil},
@@ -227,6 +226,8 @@ var claimsPaths = []claimsPath{
 	// publishes only inside the SendOnce.Consume callback.
 	{claimsSP + "downlink/handoff.go", "Dispatcher.beginHandoff", "send", "", nil},
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "send", "", nil},
+	// Enforcing automatic repair takes one single-use permit through the guarded publish.
+	{claimsSP + "host/host.go", "Client.publishRebirth", "PublishRebirth", "", nil},
 	{claimsSP + "host/host.go", "Client.publishRebirth", "publishCommand", "",
 		&claimsException{1, "Automatic Sparkplug session repair requests a fresh BIRTH declaration using Node Control/Rebirth."}},
 	{claimsOC + "lpwan/adapter.go", "Adapter.handle", "Enqueue", "claimer.ClaimDispatch", nil},

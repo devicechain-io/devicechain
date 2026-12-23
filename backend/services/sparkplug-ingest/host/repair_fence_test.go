@@ -84,3 +84,40 @@ func TestSparkplugAutomaticRepairRequiresGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestSparkplugAutomaticRepairSpendsGrantOnce(t *testing.T) {
+	r := newSpRig(t, spWindow, 0)
+	c := r.client(r.writer, newSpMetrics())
+	c.requireRepairGrant = true
+	var once sync.Once
+	permit := testCommandPermit(func(send func(time.Time) error) error {
+		err := ErrCommandAuthorization
+		once.Do(func() { err = send(time.Now().Add(time.Second)) })
+		return err
+	})
+	c.SetRepairBegin(func(_ context.Context, w CommandWire) (CommandPermit, error) {
+		assert.Equal(t, wireNodeT.Topic(), w.Topic)
+		assert.Equal(t, nodeControlRebirthMetric, w.Name)
+		return permit, nil
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	peer, err := handoffqual.NewPeer(handoffqual.SparkplugWake)
+	require.NoError(t, err)
+	opts := mqtt.NewClientOptions().AddBroker(r.mqttURL).SetClientID("repair-observer")
+	sub, err := peer.SubscribeSparkplug(ctx, *opts, wireNodeT.Topic(), "observe/repair")
+	require.NoError(t, err)
+	t.Cleanup(sub.Close)
+	stop := sync.OnceFunc(func() { stopWithin(t, c, 10*time.Second) })
+	t.Cleanup(stop)
+	r.online(c)
+
+	require.True(t, c.publishRebirth(wireNodeT.Group, wireNodeT.Node))
+	require.False(t, c.publishRebirth(wireNodeT.Group, wireNodeT.Node))
+	stop()
+	window, err := sub.Finish(ctx)
+	require.NoError(t, err)
+	require.True(t, window.Complete)
+	require.Len(t, window.Frames, 1)
+}
