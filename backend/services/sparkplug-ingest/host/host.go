@@ -334,8 +334,8 @@ type Client struct {
 	// to speak and never force-disconnect a node whose rebirth never went out.
 	rebirthPub func(group, node string) bool
 
-	// Fixed at construction. Tests exercise the enforcing build per source.
 	requireRepairGrant bool
+	repairBegin        func(context.Context, CommandWire) (CommandPermit, error)
 
 	// recovery is the set of nodes whose births could not be registered, and the timings it is
 	// worked on; see birthrecovery.go.
@@ -1769,20 +1769,31 @@ func (c *Client) rebirthWorker(ctx context.Context) {
 // account for which nodes it actually asked to speak (a node whose rebirth was dropped
 // must not be force-disconnected for staying silent).
 func (c *Client) publishRebirth(group, node string) bool {
-	// Gap recovery, registration retries and presence probes all issue a real
-	// NCMD, even on ingest-only sources. They have no command row to claim.
-	// Until CD can grant a repair, refuse at publication (including queued
-	// work). Returning false also keeps the probe from judging a silent node.
-	if c.requireRepairGrant {
+	if c.requireRepairGrant && c.repairBegin == nil {
 		return false
 	}
 	target := CommandTarget{Group: group, Node: node}
-	payload, err := rebirthCommand(c.now().UnixMilli())
-	if err != nil {
-		log.Error().Err(err).Str("group", group).Str("node", node).Msg("Failed to encode rebirth command.")
-		return false
+	var err error
+	if c.requireRepairGrant {
+		c.mu.Lock()
+		ctx := c.runCtx
+		c.mu.Unlock()
+		if ctx == nil {
+			return false
+		}
+		// Automatic repair has no awaiting row. Authorize its exact bytes
+		// after putOnWire has pinned the session.
+		_, err = c.PublishRebirth(ctx, target, func(CommandWire) error { return nil },
+			func(w CommandWire) (CommandPermit, error) { return c.repairBegin(ctx, w) })
+	} else {
+		payload, encodeErr := rebirthCommand(c.now().UnixMilli())
+		if encodeErr != nil {
+			log.Error().Err(encodeErr).Str("group", group).Str("node", node).Msg("Failed to encode rebirth command.")
+			return false
+		}
+		err = c.publishCommand(target, payload, nil)
 	}
-	if err := c.publishCommand(target, payload, nil); err != nil {
+	if err != nil {
 		if errors.Is(err, errCommandNotConnected) {
 			log.Warn().Str("tenant", c.tenant).Str("group", group).Str("node", node).Msg("Not connected; dropping rebirth command.")
 		} else {

@@ -1270,12 +1270,14 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 
 	var err error
 	var begin []host.CommandBegin
+	shadowBegun := false
 	if j.handoff != nil {
 		begin = []host.CommandBegin{func(w host.CommandWire) (host.CommandPermit, error) {
 			return d.beginHandoff(ctx, j, w)
 		}}
 	} else if j.shadow != nil {
 		begin = []host.CommandBegin{func(host.CommandWire) (host.CommandPermit, error) {
+			shadowBegun = true
 			return j.shadow, nil
 		}}
 	}
@@ -1291,7 +1293,7 @@ func (d *Dispatcher) send(ctx context.Context, j *job, p plan) {
 		}
 		if !errors.Is(err, host.ErrTableMoved) ||
 			j.handoff != nil && j.handoff.beginCalled ||
-			j.shadow != nil && j.shadow.used.Load() {
+			shadowBegun {
 			break
 		}
 		undo()

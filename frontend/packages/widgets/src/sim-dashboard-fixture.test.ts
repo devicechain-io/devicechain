@@ -58,6 +58,7 @@ const HARBORPULSE_LOFTS = 'hp-lofts-dashboard';
 // Officepulse's smart-office board. The generic per-board block covers it; the block at the end of
 // this file holds the options that make it that board.
 const OFFICEPULSE = 'op-dashboard';
+const CAMPUSPULSE = 'cp-dashboard';
 
 // Every fixture on disk. The per-board block below walks THIS list rather than a
 // hand-written one, so a board added by any scenario is covered by every generic
@@ -127,7 +128,7 @@ describe('the sim dashboard fixtures', () => {
   // side's manifest/disk equality and by the named tests below failing to read a file
   // that moved.
   it('are exactly the boards this file knows about', () => {
-    expect(fixtureTokens()).toEqual(['ap-dashboard', BUILDINGPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
+    expect(fixtureTokens()).toEqual(['ap-dashboard', BUILDINGPULSE, CAMPUSPULSE, GALLERY, HARBORPULSE, HARBORPULSE_LOFTS, OFFICEPULSE, SITEPULSE, STRESS, TOWERPULSE, TOWERPULSE_ANNEX].sort());
   });
 
   it('parse without throwing', () => {
@@ -499,6 +500,59 @@ describe('the officepulse board', () => {
       .toContain('op-energy-by-hour:compareTooo');
     expect(issues((b) => { b.widgets.find((w) => w.id === 'op-room-air')!.options.showBandLabel = 'yes'; }))
       .toContain('op-room-air:showBandLabel');
+  });
+});
+
+describe('the campus energy board', () => {
+  const def = () => parsed(CAMPUSPULSE);
+  const widget = (id: string) => {
+    const found = def().widgets.find((w) => w.id === id);
+    if (!found) throw new Error(`the campus energy board has no widget ${id}`);
+    return found;
+  };
+
+  it('totals only building demand and compares hourly electricity with the previous day', () => {
+    expect(def().canvas.depth).toBe('solid');
+    expect(widget('cp-demand')).toMatchObject({
+      frame: { header: 'hide', elevation: 'raised' },
+      type: 'fleet-total', datasource: { kind: 'fleet', target: { kind: 'deviceType', token: 'cp-building-meter' } },
+    });
+    expect(widget('cp-electricity').options).toMatchObject({
+      seriesType: 'bar', bucketResolution: '60', bucketStatistic: 'sum', compareTo: 'previousPeriod', unit: 'kWh',
+    });
+    expect(widget('cp-electricity-change').options).toMatchObject({ previousPeriodDelta: true, deltaPolarity: 'lowerIsBetter' });
+  });
+
+  it('selects the same building from the plan, ranked list and alarms', () => {
+    for (const id of ['cp-plan', 'cp-buildings', 'cp-alarms']) {
+      expect(widget(id).options?.selectionTarget).toBe('building');
+    }
+    expect(widget('cp-buildings').options).toMatchObject({ sortBy: 'electric_demand', sortDescending: true });
+    const spots = widget('cp-plan').options?.hotspots as Array<Record<string, unknown>>;
+    expect(new Set(spots.map((spot) => spot.deviceToken)).size).toBe(8);
+    for (const spot of spots) {
+      expect(spot).toMatchObject({ action: 'device', measurement: 'building_status' });
+      expect(spot.label).not.toMatch(/^cp-/);
+    }
+    expect(widget('cp-building-load').datasource).toMatchObject({
+      kind: 'slot', slot: 'building', measurements: ['electric_demand', 'demand_limit'],
+    });
+  });
+
+  it('fits two laptop screens and rejects a misspelled chart option', () => {
+    for (const w of def().widgets) {
+      expect(w.layout.wide, w.id).toBeDefined();
+      for (const bp of ['base', 'wide']) {
+        const p = w.layout[bp] as { row: number; rows: number };
+        expect(p.row + p.rows).toBeLessThanOrEqual(16);
+      }
+    }
+    const board = JSON.parse(JSON.stringify(raw(CAMPUSPULSE))) as {
+      widgets: Array<{ id: string; options: Record<string, unknown> }>;
+    };
+    board.widgets.find((w) => w.id === 'cp-electricity')!.options.compareTooo = 'previousPeriod';
+    expect(validateDefinitionOptions(parseDashboardDefinition(board)).map((issue) => `${issue.widgetId}:${issue.key}`))
+      .toContain('cp-electricity:compareTooo');
   });
 });
 

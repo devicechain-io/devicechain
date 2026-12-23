@@ -8,6 +8,7 @@ var purgeCoverageUpdateManagement = purgeCoverageArea{
 		{"update-management.control_issuer_fences", `"update-management".control_issuer_fences`, "tenant_id = ?", 1},
 		{"update-management.control_issuer_receipts", `"update-management".control_issuer_receipts`, "tenant_id = ?", 1},
 		{"update-management.control_issuer_work", `"update-management".control_issuer_work`, "tenant_id = ?", 1},
+		{"update-management.device_deletion_works", `"update-management".device_deletion_works`, "tenant_id = ?", 1},
 		{"update-management.unit_admission_gates", `"update-management".unit_admission_gates`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{

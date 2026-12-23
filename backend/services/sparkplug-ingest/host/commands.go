@@ -246,6 +246,12 @@ func (c *Client) Commands() config.SourceCommands { return c.commands }
 // SetCommandHooks attaches the dispatcher's callbacks. Set at wiring time before Connect.
 func (c *Client) SetCommandHooks(h CommandHooks) { c.hooks = h }
 
+// SetRepairBegin sets the issuer for automatic rebirth on this tenant-bound source.
+// Set before Connect. The issuer must bind its one-shot permit to this source and the wire.
+func (c *Client) SetRepairBegin(begin func(context.Context, CommandWire) (CommandPermit, error)) {
+	c.repairBegin = begin
+}
+
 // SetTokenResolver binds the resolver that builds the reverse index. Set at wiring time before
 // Connect. A client with no resolver keeps no index, and every command to it reads as not located.
 func (c *Client) SetTokenResolver(r TokenResolver) { c.resolver = r }

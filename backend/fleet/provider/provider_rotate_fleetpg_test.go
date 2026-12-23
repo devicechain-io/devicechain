@@ -402,8 +402,20 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 	t.Run("a holder ending dcctl's sessions gets the administrator's step", func(t *testing.T) {
 		t.Parallel()
 		f, roots, user := setup(t)
+		// On success the last fence runs after the password change is visible
+		// and before settleSessions opens its candidate-password connection.
+		// Use the server clock so the fence and backend_start are comparable.
+		var fencedAt time.Time
+		stampFence := func(ctx context.Context) error {
+			var err error
+			fencedAt, err = rdb.WallNow(f.fleet.Gorm.WithContext(ctx), time.Now)
+			return err
+		}
 		var holders []*pgx.Conn
 		killer := func(ctx context.Context) error {
+			if err := stampFence(ctx); err != nil {
+				return err
+			}
 			c, err := f.Fleet.connect(ctx, roots, user, f.Fleet.RuntimePassword)
 			if err != nil {
 				return nil
@@ -429,15 +441,49 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 			require.ErrorIs(t, err, ErrRuntimeSessionsHeld)
 			// The administrator's step: end the role's sessions as a superuser.
 			require.NoError(t, f.fleet.Gorm.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ?", user).Error)
-			changed, err = f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
+			// If the first attempt stopped before commit, a holder can log
+			// in again before the retry. Leave that session open for the drain.
+			reconnected, reconnectErr := f.Fleet.connect(t.Context(), roots, user, f.Fleet.RuntimePassword)
+			if reconnectErr == nil {
+				t.Logf("the holder reconnected before the retry (pid %d)", reconnected.PgConn().PID())
+				t.Cleanup(func() { reconnected.Close(context.Background()) })
+			} else {
+				require.True(t, rdb.IsInvalidPassword(reconnectErr), "checking the holder's reconnect: %v", reconnectErr)
+			}
+			fencedAt = time.Time{}
+			changed, err = f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, stampFence)
 			require.NoError(t, err)
 			require.True(t, changed)
 		}
 		require.NotEmpty(t, holders, "the holder never connected")
-		// The holder's own loop uses its connection, so ask the server.
-		var left int64
-		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE usename = ?", user).Scan(&left).Error)
-		require.Zero(t, left, "a holder session survived the rotation")
+		require.False(t, fencedAt.IsZero(), "successful rotation never reached the offline fence")
+
+		// The candidate connection can still be listed while PostgreSQL
+		// processes its close. An old-password backend started before the
+		// post-commit fence, even if it finished authentication later.
+		var sessions []struct {
+			PID             int32 `gorm:"column:pid"`
+			BackendStart    time.Time
+			State           string
+			BackendType     string
+			ApplicationName string
+		}
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT pid, backend_start, state, backend_type, application_name
+FROM pg_stat_activity WHERE usename = ? ORDER BY pid`, user).Scan(&sessions).Error)
+		oldSessions := 0
+		for _, s := range sessions {
+			t.Logf("pid=%d backend_start=%s state=%q backend_type=%q application_name=%q",
+				s.PID, s.BackendStart.Format(time.RFC3339Nano), s.State, s.BackendType, s.ApplicationName)
+			if !s.BackendStart.After(fencedAt) {
+				oldSessions++
+			}
+		}
+		require.Zero(t, oldSessions, "a session started at or before the post-commit fence (%s) survived the rotation", fencedAt.Format(time.RFC3339Nano))
+		old, err := f.Fleet.connect(t.Context(), roots, user, f.Fleet.RuntimePassword)
+		if old != nil {
+			old.Close(t.Context())
+		}
+		require.True(t, rdb.IsInvalidPassword(err), "the server did not reject a new login with the old password: %v", err)
 	})
 
 	// Nobody ends dcctl's connections here, so the refusal must not say so.
