@@ -13,6 +13,7 @@ import { decodeToken } from '@devicechain/client';
 import { useToast } from '@/components/ui/toast';
 import { errMessage } from '@/routes/common';
 import { TenantChoice } from '@/routes/TenantChoice';
+import { useTenantNames } from '@/routes/useTenantNames';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import {
   DropdownMenu,
@@ -49,6 +50,7 @@ export function AdminUser() {
   const [busy, setBusy] = useState(false);
   const [choosingTenant, setChoosingTenant] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
+  const tenantNames = useTenantNames(identityToken, memberships.length, choosingTenant);
   // Metrics (Grafana) is instance-level + cross-tenant, so it belongs in the
   // superuser-only admin console — and is the ONLY account menu a membership-less
   // operator ever sees (they cannot enter a tenant). The whole /admin area is already
@@ -144,7 +146,7 @@ export function AdminUser() {
             {memberships.length ? t('login:chooseTenantSubtitle') : t('noTenantMemberships')}
           </DialogDescription>
           {memberships.map((m) => (
-            <TenantChoice key={m.tenant} membership={m} disabled={busy} onSelect={enterTenant} />
+            <TenantChoice key={m.tenant} tenant={m.tenant} name={tenantNames[m.tenant]} disabled={busy} onSelect={enterTenant} />
           ))}
         </DialogContent>
       </Dialog>

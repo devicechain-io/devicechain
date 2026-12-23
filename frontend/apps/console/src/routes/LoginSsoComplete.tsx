@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { TenantChoice } from '@/routes/TenantChoice';
+import { useTenantNames } from '@/routes/useTenantNames';
 import { Logo } from '@/components/brand/Logo';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -67,6 +68,7 @@ export default function LoginSsoCompletePage() {
 
   const [error, setError] = useState<string | null>(null);
   const [identity, setIdentity] = useState<IdentityAuth | null>(null);
+  const tenantNames = useTenantNames(identity?.identityToken, identity?.memberships.length ?? 0);
   const [returnTo, setReturnTo] = useState('/');
   const [entering, setEntering] = useState(false);
   // Whether a session already existed when this page opened: such a person is sent on
@@ -201,7 +203,7 @@ export default function LoginSsoCompletePage() {
             <>
               <p className="text-sm text-muted-foreground">{t('chooseTenantSubtitle')}</p>
               {identity.memberships.map((m) => (
-                <TenantChoice key={m.tenant} membership={m} disabled={entering} onSelect={choose} />
+                <TenantChoice key={m.tenant} tenant={m.tenant} name={tenantNames[m.tenant]} disabled={entering} onSelect={choose} />
               ))}
             </>
           ) : error ? (

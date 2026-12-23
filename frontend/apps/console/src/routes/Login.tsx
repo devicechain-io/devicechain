@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth, consumeSessionExpired } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { TenantChoice } from '@/routes/TenantChoice';
+import { useTenantNames } from '@/routes/useTenantNames';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Logo } from '@/components/brand/Logo';
@@ -73,6 +74,7 @@ export default function LoginPage() {
   const [ssoUrl, setSsoUrl] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const [identity, setIdentity] = useState<IdentityAuth | null>(null);
+  const tenantNames = useTenantNames(identity?.identityToken, identity?.memberships.length ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // The second-factor step: the challenge login held the sign-in for. Component state only.
@@ -302,7 +304,8 @@ export default function LoginPage() {
             {identity.memberships.map((m) => (
               <TenantChoice
                 key={m.tenant}
-                membership={m}
+                tenant={m.tenant}
+                name={tenantNames[m.tenant]}
                 disabled={submitting || m.ssoRequired}
                 onSelect={handleSelectTenant}
                 status={m.ssoRequired ? t('ssoRequiredBadge') : undefined}

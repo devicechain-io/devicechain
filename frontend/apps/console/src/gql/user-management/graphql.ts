@@ -356,7 +356,7 @@ export type AcceptInvitationMutationVariables = Exact<{
 }>;
 
 
-export type AcceptInvitationMutation = { acceptInvitation: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, tenantName: string | null, roles: Array<string>, ssoRequired: boolean }> } };
+export type AcceptInvitationMutation = { acceptInvitation: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> } };
 
 export type BeginTotpEnrollmentMutationVariables = Exact<{
   identityToken: string;
@@ -373,7 +373,7 @@ export type ConfirmTotpEnrollmentMutationVariables = Exact<{
 }>;
 
 
-export type ConfirmTotpEnrollmentMutation = { confirmTotpEnrollment: { codes: Array<string>, auth: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, tenantName: string | null, roles: Array<string>, ssoRequired: boolean }> } } };
+export type ConfirmTotpEnrollmentMutation = { confirmTotpEnrollment: { codes: Array<string>, auth: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> } } };
 
 export type RegenerateRecoveryCodesMutationVariables = Exact<{
   identityToken: string;
@@ -465,7 +465,7 @@ export type LoginMutationVariables = Exact<{
 }>;
 
 
-export type LoginMutation = { login: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, tenantName: string | null, roles: Array<string>, ssoRequired: boolean }> } };
+export type LoginMutation = { login: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> } };
 
 export type VerifyMfaMutationVariables = Exact<{
   challenge: string;
@@ -473,7 +473,7 @@ export type VerifyMfaMutationVariables = Exact<{
 }>;
 
 
-export type VerifyMfaMutation = { verifyMfa: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, tenantName: string | null, roles: Array<string>, ssoRequired: boolean }> } };
+export type VerifyMfaMutation = { verifyMfa: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> } };
 
 export type BeginSsoMutationVariables = Exact<{
   email?: string | null | undefined;
@@ -491,7 +491,7 @@ export type CompleteSsoMutationVariables = Exact<{
 }>;
 
 
-export type CompleteSsoMutation = { completeSso: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, tenantName: string | null, roles: Array<string>, ssoRequired: boolean }> } };
+export type CompleteSsoMutation = { completeSso: { identityToken: string, expiresAt: string, superuser: boolean, memberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> } };
 
 export type BeginSsoLinkMutationVariables = Exact<{
   identityToken: string;
@@ -524,7 +524,14 @@ export type IdentityMembershipsQueryVariables = Exact<{
 }>;
 
 
-export type IdentityMembershipsQuery = { identityMemberships: Array<{ tenant: string, tenantName: string | null, roles: Array<string>, ssoRequired: boolean }> };
+export type IdentityMembershipsQuery = { identityMemberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> };
+
+export type IdentityMembershipNamesQueryVariables = Exact<{
+  identityToken: string;
+}>;
+
+
+export type IdentityMembershipNamesQuery = { identityMemberships: Array<{ tenant: string, tenantName: string | null }> };
 
 export type RefreshMutationVariables = Exact<{
   refreshToken: string;
@@ -863,7 +870,6 @@ export const AcceptInvitationDocument = new TypedDocumentString(`
     superuser
     memberships {
       tenant
-      tenantName
       roles
       ssoRequired
     }
@@ -893,7 +899,6 @@ export const ConfirmTotpEnrollmentDocument = new TypedDocumentString(`
       superuser
       memberships {
         tenant
-        tenantName
         roles
         ssoRequired
       }
@@ -1036,7 +1041,6 @@ export const LoginDocument = new TypedDocumentString(`
     superuser
     memberships {
       tenant
-      tenantName
       roles
       ssoRequired
     }
@@ -1051,7 +1055,6 @@ export const VerifyMfaDocument = new TypedDocumentString(`
     superuser
     memberships {
       tenant
-      tenantName
       roles
       ssoRequired
     }
@@ -1078,7 +1081,6 @@ export const CompleteSsoDocument = new TypedDocumentString(`
     superuser
     memberships {
       tenant
-      tenantName
       roles
       ssoRequired
     }
@@ -1117,12 +1119,19 @@ export const IdentityMembershipsDocument = new TypedDocumentString(`
     query IdentityMemberships($identityToken: String!) {
   identityMemberships(identityToken: $identityToken) {
     tenant
-    tenantName
     roles
     ssoRequired
   }
 }
     `) as unknown as TypedDocumentString<IdentityMembershipsQuery, IdentityMembershipsQueryVariables>;
+export const IdentityMembershipNamesDocument = new TypedDocumentString(`
+    query IdentityMembershipNames($identityToken: String!) {
+  identityMemberships(identityToken: $identityToken) {
+    tenant
+    tenantName
+  }
+}
+    `) as unknown as TypedDocumentString<IdentityMembershipNamesQuery, IdentityMembershipNamesQueryVariables>;
 export const RefreshDocument = new TypedDocumentString(`
     mutation Refresh($refreshToken: String!) {
   refresh(refreshToken: $refreshToken) {

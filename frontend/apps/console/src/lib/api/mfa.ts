@@ -62,7 +62,6 @@ const CONFIRM_TOTP = graphql(`
         superuser
         memberships {
           tenant
-          tenantName
           roles
           ssoRequired
         }

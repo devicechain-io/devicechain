@@ -13,10 +13,8 @@ import type {
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
-type LoginResult = LoginMutation['login'];
-// Stored sign-ins can predate tenantName.
-export type Membership = Omit<LoginResult['memberships'][number], 'tenantName'> & { tenantName?: string | null };
-export type IdentityAuth = Omit<LoginResult, 'memberships'> & { memberships: Membership[] };
+export type IdentityAuth = LoginMutation['login'];
+export type Membership = IdentityAuth['memberships'][number];
 export type AuthToken = SelectTenantMutation['selectTenant'];
 export type CurrentTenant = CurrentTenantQuery['tenant'];
 export type CurrentUser = MeQuery['me'];
@@ -35,7 +33,6 @@ const LOGIN = graphql(`
       superuser
       memberships {
         tenant
-        tenantName
         roles
         ssoRequired
       }
@@ -59,7 +56,6 @@ const VERIFY_MFA = graphql(`
       superuser
       memberships {
         tenant
-        tenantName
         roles
         ssoRequired
       }
@@ -114,7 +110,6 @@ const COMPLETE_SSO = graphql(`
       superuser
       memberships {
         tenant
-        tenantName
         roles
         ssoRequired
       }
@@ -222,12 +217,35 @@ const IDENTITY_MEMBERSHIPS = graphql(`
   query IdentityMemberships($identityToken: String!) {
     identityMemberships(identityToken: $identityToken) {
       tenant
-      tenantName
       roles
       ssoRequired
     }
   }
 `);
+
+// A tenant's display name is read by its own query, apart from sign-in, because a
+// service of the previous release refuses any document that selects the field and sign-in
+// must keep working while old and new pods run side by side. getIdentityMembershipNames
+// never throws: a refused or failed read returns no names and every list shows tenant IDs.
+const IDENTITY_MEMBERSHIP_NAMES = graphql(`
+  query IdentityMembershipNames($identityToken: String!) {
+    identityMemberships(identityToken: $identityToken) {
+      tenant
+      tenantName
+    }
+  }
+`);
+
+export async function getIdentityMembershipNames(identityToken: string): Promise<Record<string, string>> {
+  try {
+    const data = await gql('user-management', IDENTITY_MEMBERSHIP_NAMES, { identityToken }, { anonymous: true });
+    const names: Record<string, string> = {};
+    for (const m of data.identityMemberships) if (m.tenantName) names[m.tenant] = m.tenantName;
+    return names;
+  } catch {
+    return {};
+  }
+}
 
 // getIdentityMemberships re-reads the caller's live memberships from a valid
 // identity token so the tenant picker reflects a mid-session membership change

@@ -32,30 +32,28 @@ function ActiveTenant() {
   return <div>{useAuth().claims?.tenant}</div>;
 }
 
-it('refreshes a renamed membership and enters it with the original ID', async () => {
+it('lists IDs first, adds names when they arrive and enters with the original ID', async () => {
   await i18n.changeLanguage('en');
   const jwt = (claims: Record<string, string>) =>
     'h.' + btoa(JSON.stringify({ ...claims, exp: Math.floor(Date.now() / 1000) + 3600 })) + '.s';
   const identityToken = jwt({ username: 'operator@example.com' });
   const tenant = 'legacy-tenant-id';
-  const membership = { tenant, tenantName: 'Old Works', roles: [], ssoRequired: false };
-  localStorage.setItem('dc-identity', JSON.stringify({ identityToken, superuser: true, memberships: [membership] }));
+  const membership = { tenant, roles: [], ssoRequired: false };
+  localStorage.setItem('dc-identity', JSON.stringify({ identityToken, superuser: true, memberships: [membership, { ...membership, tenant: 'other-tenant' }] }));
   const accessToken = jwt({ tenant });
   const refreshToken = jwt({ tenant, jti: 'refresh' });
   const request = vi.mocked(gql);
   let finishEarlier!: () => void;
   const earlier = new Promise<void>((resolve) => { finishEarlier = resolve; });
-  request.mockImplementationOnce(async () => {
-    await earlier;
-    return { identityMemberships: [membership] };
+  request.mockImplementation(async (_service, document) => {
+    const text = String(document);
+    if (text.includes('IdentityMembershipNames')) {
+      await earlier;
+      return { identityMemberships: [{ tenant, tenantName: 'New Works' }, { tenant: 'other-tenant', tenantName: null }] };
+    }
+    if (text.includes('IdentityMemberships')) return { identityMemberships: [membership, { ...membership, tenant: 'other-tenant' }] };
+    return { selectTenant: { accessToken, refreshToken } };
   });
-  request.mockImplementationOnce(async (_service, document) => {
-    await earlier;
-    return { identityMemberships: [String(document).includes('tenantName')
-      ? { ...membership, tenantName: 'New Works' }
-      : { ...membership, tenantName: null }] };
-  });
-  request.mockResolvedValueOnce({ selectTenant: { accessToken, refreshToken } });
 
   render(
     <MemoryRouter initialEntries={['/admin']}>
@@ -73,6 +71,8 @@ it('refreshes a renamed membership and enters it with the original ID', async ()
   fireEvent.keyDown(screen.getByRole('button', { name: /operator@example.com/ }), { key: 'Enter' });
   fireEvent.click(await screen.findByRole('menuitem', { name: switchLabel }));
   expect(await screen.findByRole('dialog', { name: switchLabel })).toBeTruthy();
+  // The IDs are listed and usable before the names answer.
+  expect(screen.getByRole('button', { name: tenant })).toBeTruthy();
   await act(async () => finishEarlier());
   fireEvent.click(await screen.findByRole('button', { name: 'New Works', description: tenant }));
   await waitFor(() => expect(request).toHaveBeenLastCalledWith(

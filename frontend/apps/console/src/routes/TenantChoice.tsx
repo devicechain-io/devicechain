@@ -5,20 +5,20 @@ import { useId } from 'react';
 import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
 import { tenantName } from '@/routes/admin/tenants/TenantName';
-import type { Membership } from '@/lib/api/user-management';
 
 export function TenantChoice({
-  membership,
+  tenant,
+  name,
   disabled,
   onSelect,
   status,
 }: {
-  membership: Membership;
+  tenant: string;
+  name?: string | null;
   disabled?: boolean;
   onSelect: (tenant: string) => void;
   status?: string;
 }) {
-  const { tenant, tenantName: name } = membership;
   const label = tenantName({ token: tenant, name });
   const copyId = useId();
 

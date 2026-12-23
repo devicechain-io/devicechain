@@ -514,16 +514,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // cached login snapshot, so a membership added/removed elsewhere (the admin
   // console) shows in the tenant picker without a re-login. Best-effort: a
   // missing session or a failed call leaves the current snapshot untouched.
-  const membershipRefreshGeneration = useRef(0);
   const refreshMemberships = useCallback(async () => {
     const current = identityRef.current;
     if (!current || isExpired(current.identityToken, 0)) return;
-    const generation = ++membershipRefreshGeneration.current;
     try {
       const memberships = await apiIdentityMemberships(current.identityToken);
-      if (generation === membershipRefreshGeneration.current && identityRef.current === current) {
-        applyIdentity({ ...current, memberships });
-      }
+      applyIdentity({ ...current, memberships });
     } catch {
       // best-effort — keep the existing snapshot
     }

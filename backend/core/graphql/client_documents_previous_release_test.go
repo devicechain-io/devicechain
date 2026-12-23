@@ -57,6 +57,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/user-management/graphql.ts#IdentityMembershipNames": {
+		Probe:  "frontend/apps/console/src/lib/api/user-management.ts",
+		Symbol: "getIdentityMembershipNames",
+		Why:    "An older pod refuses the whole document because it does not serve tenantName. The names are read by this one query, apart from sign-in, and getIdentityMembershipNames catches any failure and returns no names, so every tenant list shows IDs until the upgrade completes. Sign-in, MFA, SSO and invitation documents do not select the field.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#UpdateDashboardWithClearSettings": {
 		Probe:  "frontend/apps/console/src/lib/api/dashboards.ts",
 		Symbol: "CLEAR_SETTINGS_UNSERVED",
