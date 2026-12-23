@@ -6,10 +6,10 @@
 package model
 
 import (
+	"context"
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -96,29 +96,28 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 		{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}})
 	require.NoError(t, err)
 
-	// Stage the real publish and sync in one transaction. The poster still reads
-	// v1, and committing at the effect boundary makes v2 and its revision visible
-	// before the poster takes the configuration lock.
-	publish := f.db.Begin()
-	require.NoError(t, publish.Error)
-	defer publish.Rollback()
-	publisher := NewApi(&rdb.RdbManager{Database: publish})
-	_, err = publisher.PublishDeviceProfile(f.ctx, "prof", nil, nil, "tester")
-	require.NoError(t, err)
-	_, v2, err := activeConfigurationDeclaration(publish, e.dev.ID)
-	require.NoError(t, err)
-	require.NotEqual(t, *v1, *v2)
-	synced, err := publisher.SyncDeviceConfiguration(f.ctx, e.dev.Token, 0)
-	require.NoError(t, err)
-	require.NotNil(t, synced)
-	require.Equal(t, *v2, *synced.ProfileVersionId)
-
+	// Publish and sync through the pool at the effect boundary: the poster has already
+	// read v1 by then, and the publish commits before it takes the configuration lock.
+	var v2 *uint
+	var synced *DeviceConfigurationRevision
 	committed := false
 	fleetEffectHook = func() {
-		if !committed {
-			require.NoError(t, publish.Commit().Error)
-			committed = true
+		if committed {
+			return
 		}
+		committed = true
+		// A short deadline turns a lock mistake into a failure rather than a hang.
+		ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+		defer cancel()
+		_, err := f.api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+		require.NoError(t, err)
+		_, v2, err = activeConfigurationDeclaration(f.db, e.dev.ID)
+		require.NoError(t, err)
+		require.NotEqual(t, *v1, *v2)
+		synced, err = f.api.SyncDeviceConfiguration(ctx, e.dev.Token, 0)
+		require.NoError(t, err)
+		require.NotNil(t, synced)
+		require.Equal(t, *v2, *synced.ProfileVersionId)
 	}
 	defer func() { fleetEffectHook = nil }()
 	posted, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
