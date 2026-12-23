@@ -58,24 +58,6 @@ func (s *Store) RotateSessionEpoch(ctx context.Context, id *Identity) error {
 	return nil
 }
 
-// SsoEnforcedAmong returns which of the given tenant tokens require single sign-on.
-func (s *Store) SsoEnforcedAmong(ctx context.Context, tokens []string) (map[string]bool, error) {
-	out := map[string]bool{}
-	if len(tokens) == 0 {
-		return out, nil
-	}
-	var enforced []string
-	if err := s.sys(ctx).Model(&Tenant{}).
-		Where("token IN ? AND sso_enforced = ?", tokens, true).
-		Pluck("token", &enforced).Error; err != nil {
-		return nil, err
-	}
-	for _, t := range enforced {
-		out[t] = true
-	}
-	return out, nil
-}
-
 // CountEnabledConnectionsServing counts the enabled tenant connections that serve tenant:
 // the ways a person could sign in once the tenant requires single sign-on. A non-zero except
 // leaves that connection out of the count, so a caller about to disable, delete or narrow it
