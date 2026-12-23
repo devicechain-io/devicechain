@@ -1,0 +1,622 @@
+{
+  "canvas": {
+    "breakpoints": {
+      "base": 0,
+      "wide": 1500
+    },
+    "depth": "solid",
+    "grid": {
+      "columns": 16,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 12
+    },
+    "sizing": "fill"
+  },
+  "schemaVersion": 3,
+  "slots": {
+    "battery": {
+      "defaultBinding": {
+        "deviceToken": "cp-battery",
+        "kind": "device"
+      },
+      "label": "Campus battery",
+      "type": "device"
+    },
+    "building": {
+      "defaultBinding": {
+        "deviceToken": "cp-library",
+        "kind": "device"
+      },
+      "label": "Selected building",
+      "scope": {
+        "parent": "campus",
+        "strategy": "manual"
+      },
+      "type": "device"
+    },
+    "campus": {
+      "defaultBinding": {
+        "anchor": {
+          "relationship": "assigned",
+          "targetToken": "cp-campus",
+          "targetType": "area"
+        },
+        "kind": "anchor"
+      },
+      "label": "Alderbank Campus",
+      "type": "anchor"
+    },
+    "electricity": {
+      "defaultBinding": {
+        "deviceToken": "cp-electricity-summary",
+        "kind": "device"
+      },
+      "label": "Campus electricity",
+      "type": "device"
+    },
+    "pool": {
+      "defaultBinding": {
+        "deviceToken": "cp-pool",
+        "kind": "device"
+      },
+      "label": "Pool",
+      "type": "device"
+    },
+    "roof": {
+      "defaultBinding": {
+        "deviceToken": "cp-solar-roof",
+        "kind": "device"
+      },
+      "label": "Workshop solar roof",
+      "type": "device"
+    }
+  },
+  "timeRange": {
+    "defaultSeconds": 1440
+  },
+  "title": "Alderbank Campus energy",
+  "widgets": [
+    {
+      "frame": {
+        "variant": "none"
+      },
+      "id": "cp-demand-label",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 1
+        },
+        "wide": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 1
+        }
+      },
+      "options": {
+        "align": "center",
+        "fontSize": 16,
+        "text": "Campus demand now"
+      },
+      "type": "label"
+    },
+    {
+      "datasource": {
+        "kind": "fleet",
+        "measurements": [
+          "electric_demand"
+        ],
+        "target": {
+          "kind": "deviceType",
+          "token": "cp-building-meter"
+        }
+      },
+      "frame": {
+        "elevation": "raised",
+        "header": "hide"
+      },
+      "id": "cp-demand",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 1,
+          "rows": 3
+        },
+        "wide": {
+          "col": 0,
+          "cols": 3,
+          "mode": "grid",
+          "row": 1,
+          "rows": 3
+        }
+      },
+      "options": {
+        "fleetMaxAgeSeconds": 60,
+        "precision": 0,
+        "stat": "sum",
+        "title": "Campus demand now"
+      },
+      "type": "fleet-total"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "solar_share"
+        ],
+        "slot": "electricity"
+      },
+      "id": "cp-share",
+      "layout": {
+        "base": {
+          "col": 3,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        },
+        "wide": {
+          "col": 3,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        }
+      },
+      "options": {
+        "measurement": "solar_share",
+        "precision": 0,
+        "sparkline": true,
+        "stat": "last",
+        "title": "Solar share now",
+        "unit": "%"
+      },
+      "type": "stat-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "battery_charge"
+        ],
+        "slot": "battery"
+      },
+      "id": "cp-charge",
+      "layout": {
+        "base": {
+          "col": 6,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        },
+        "wide": {
+          "col": 6,
+          "cols": 3,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        }
+      },
+      "options": {
+        "max": 100,
+        "measurement": "battery_charge",
+        "min": 0,
+        "precision": 0,
+        "style": "bar",
+        "title": "Battery charge",
+        "unit": "%"
+      },
+      "type": "linear-gauge"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [],
+        "slot": "campus"
+      },
+      "id": "cp-alarms",
+      "layout": {
+        "base": {
+          "col": 9,
+          "cols": 7,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        },
+        "wide": {
+          "col": 9,
+          "cols": 7,
+          "mode": "grid",
+          "row": 0,
+          "rows": 4
+        }
+      },
+      "options": {
+        "flashOnChange": true,
+        "maxRows": 8,
+        "precision": 1,
+        "selectionTarget": "building",
+        "state": "ACTIVE",
+        "title": "Open alarms"
+      },
+      "type": "alarm-table"
+    },
+    {
+      "id": "cp-plan",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 7,
+          "mode": "grid",
+          "row": 4,
+          "rows": 5
+        },
+        "wide": {
+          "col": 0,
+          "cols": 7,
+          "mode": "grid",
+          "row": 4,
+          "rows": 5
+        }
+      },
+      "options": {
+        "alt": "A campus plan with eight buildings. The pins show building status.",
+        "fit": "contain",
+        "hotspots": [
+          {
+            "action": "device",
+            "deviceToken": "cp-library",
+            "label": "Library",
+            "measurement": "building_status",
+            "x": 0.477,
+            "y": 0.197
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-labs",
+            "label": "Science labs",
+            "measurement": "building_status",
+            "x": 0.76,
+            "y": 0.226
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-dining",
+            "label": "Dining hall",
+            "measurement": "building_status",
+            "x": 0.447,
+            "y": 0.763
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-workshop",
+            "label": "Workshop",
+            "measurement": "building_status",
+            "x": 0.81,
+            "y": 0.751
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-arts",
+            "label": "Arts centre",
+            "measurement": "building_status",
+            "x": 0.173,
+            "y": 0.349
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-residence",
+            "label": "Residence",
+            "measurement": "building_status",
+            "x": 0.153,
+            "y": 0.774
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-pool",
+            "label": "Pool",
+            "measurement": "building_status",
+            "x": 0.806,
+            "y": 0.463
+          },
+          {
+            "action": "device",
+            "deviceToken": "cp-teaching",
+            "label": "Teaching hall",
+            "measurement": "building_status",
+            "x": 0.465,
+            "y": 0.449
+          }
+        ],
+        "selectionTarget": "building",
+        "thresholds": [
+          {
+            "label": "Normal",
+            "level": "normal",
+            "measurement": "building_status",
+            "value": 0
+          },
+          {
+            "label": "Possible water leak",
+            "level": "major",
+            "measurement": "building_status",
+            "value": 1
+          },
+          {
+            "label": "Demand above agreed limit",
+            "level": "major",
+            "measurement": "building_status",
+            "value": 2
+          },
+          {
+            "label": "Solar inverter tripped",
+            "level": "minor",
+            "measurement": "building_status",
+            "value": 3
+          }
+        ],
+        "title": "Alderbank Campus · select a building",
+        "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MjAiIGhlaWdodD0iMzUwIiB2aWV3Qm94PSIwIDAgNjIwIDM1MCIgZm9udC1mYW1pbHk9InN5c3RlbS11aSxzYW5zLXNlcmlmIj4KPHJlY3QgeD0iMTIiIHk9IjEyIiB3aWR0aD0iNTk2IiBoZWlnaHQ9IjMyNiIgcng9IjE5IiBmaWxsPSIjNjQ4MjZiIiBmaWxsLW9wYWNpdHk9Ii4wOSIgc3Ryb2tlPSIjODI5NDg3IiBzdHJva2Utb3BhY2l0eT0iLjQ2Ii8+CjxwYXRoIGQ9Ik0xNiAxODdIMTc1UTE5NCAxODcgMTk0IDIxNUgzNzdRMzg0IDIxNSAzODQgMTk5VjE0TTM3NyAyMTVINjA0TTE3NSAxODdWMzMyIiBmaWxsPSJub25lIiBzdHJva2U9IiM5MjllOTYiIHN0cm9rZS13aWR0aD0iMTMiIHN0cm9rZS1vcGFjaXR5PSIuMjUiLz4KPHBhdGggZD0iTTE2IDE4N0gxNzVRMTk0IDE4NyAxOTQgMjE1SDM3N1EzODQgMjE1IDM4NCAxOTlWMTRNMzc3IDIxNUg2MDRNMTc1IDE4N1YzMzIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzgyOTQ4NyIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1kYXNoYXJyYXk9IjUgNyIgc3Ryb2tlLW9wYWNpdHk9Ii42NSIvPgo8cGF0aCBkPSJNMzAgMzFIMTY2VjcwSDMwWk00MyAxODdIMTU0VjIxMEg0M1pNMjM5IDMwN0gzODNWMzI2SDIzOVoiIGZpbGw9IiM3MjkzNzIiIGZpbGwtb3BhY2l0eT0iLjE2Ii8+CjxwYXRoIGQ9Ik01NzEgNThWMzJtLTUgOSA1LTkgNSA5IiBzdHJva2U9IiM4NDk1ODgiIHN0cm9rZS13aWR0aD0iMS44IiBmaWxsPSJub25lIi8+Cjx0ZXh0IHg9IjU3MSIgeT0iNzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM4NDk1ODgiIGZvbnQtc2l6ZT0iMTQiPk48L3RleHQ+CjxnIGZpbGw9IiM3MjkzNzIiIGZpbGwtb3BhY2l0eT0iLjMyIj48Y2lyY2xlIGN4PSI0NCIgY3k9IjUwIiByPSI4Ii8+PGNpcmNsZSBjeD0iNjQiIGN5PSI0NyIgcj0iNiIvPjxjaXJjbGUgY3g9Ijg4IiBjeT0iNTEiIHI9IjkiLz48Y2lyY2xlIGN4PSIxMTYiIGN5PSI0NCIgcj0iNyIvPjxjaXJjbGUgY3g9IjEzOSIgY3k9IjU0IiByPSI4Ii8+PGNpcmNsZSBjeD0iMTg2IiBjeT0iMTA0IiByPSI3Ii8+PGNpcmNsZSBjeD0iNDExIiBjeT0iMTM5IiByPSI5Ii8+PGNpcmNsZSBjeD0iNDEyIiBjeT0iMTYzIiByPSI2Ii8+PGNpcmNsZSBjeD0iMzY4IiBjeT0iMjQ5IiByPSI5Ii8+PGNpcmNsZSBjeD0iMzkwIiBjeT0iMjU5IiByPSI3Ii8+PGNpcmNsZSBjeD0iMzc3IiBjeT0iMjc3IiByPSI4Ii8+PGNpcmNsZSBjeD0iNTgxIiBjeT0iMTQzIiByPSI4Ii8+PGNpcmNsZSBjeD0iNTc5IiBjeT0iMTY1IiByPSI3Ii8+PC9nPjxyZWN0IHg9IjIzNCIgeT0iMzgiIHdpZHRoPSIxMjUiIGhlaWdodD0iNTIiIHJ4PSI2IiBmaWxsPSIjNjY4MDg1IiBmaWxsLW9wYWNpdHk9Ii4yMiIgc3Ryb2tlPSIjODE5Mzk2IiBzdHJva2Utd2lkdGg9IjEuNSIvPjx0ZXh0IHg9IjI5NiIgeT0iMTEwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjN2M5MTg3IiBmb250LXNpemU9IjE3IiBmb250LXdlaWdodD0iNjUwIj5MaWJyYXJ5PC90ZXh0PjxyZWN0IHg9IjM5OSIgeT0iNDAiIHdpZHRoPSIxNDQiIGhlaWdodD0iNjUiIHJ4PSI2IiBmaWxsPSIjNjY4MDg1IiBmaWxsLW9wYWNpdHk9Ii4yMiIgc3Ryb2tlPSIjODE5Mzk2IiBzdHJva2Utd2lkdGg9IjEuNSIvPjx0ZXh0IHg9IjQ3MSIgeT0iMTI1IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjN2M5MTg3IiBmb250LXNpemU9IjE3IiBmb250LXdlaWdodD0iNjUwIj5TY2llbmNlIGxhYnM8L3RleHQ+PHJlY3QgeD0iMjIzIiB5PSIyMzgiIHdpZHRoPSIxMDgiIGhlaWdodD0iNDkiIHJ4PSI2IiBmaWxsPSIjNjY4MDg1IiBmaWxsLW9wYWNpdHk9Ii4yMiIgc3Ryb2tlPSIjODE5Mzk2IiBzdHJva2Utd2lkdGg9IjEuNSIvPjx0ZXh0IHg9IjI3NyIgeT0iMzA3IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjN2M5MTg3IiBmb250LXNpemU9IjE3IiBmb250LXdlaWdodD0iNjUwIj5EaW5pbmcgaGFsbDwvdGV4dD48cmVjdCB4PSI0MzMiIHk9IjIyNiIgd2lkdGg9IjEzOCIgaGVpZ2h0PSI2MyIgcng9IjYiIGZpbGw9IiM2NjgwODUiIGZpbGwtb3BhY2l0eT0iLjIyIiBzdHJva2U9IiM4MTkzOTYiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHJlY3QgeD0iNDQ5IiB5PSIyMzMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxMSIgcng9IjEiIGZpbGw9IiM0ZTdmOGEiIGZpbGwtb3BhY2l0eT0iLjY1Ii8+PHJlY3QgeD0iNDc3IiB5PSIyMzMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxMSIgcng9IjEiIGZpbGw9IiM0ZTdmOGEiIGZpbGwtb3BhY2l0eT0iLjY1Ii8+PHJlY3QgeD0iNTA1IiB5PSIyMzMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxMSIgcng9IjEiIGZpbGw9IiM0ZTdmOGEiIGZpbGwtb3BhY2l0eT0iLjY1Ii8+PHJlY3QgeD0iNTMzIiB5PSIyMzMiIHdpZHRoPSIyMiIgaGVpZ2h0PSIxMSIgcng9IjEiIGZpbGw9IiM0ZTdmOGEiIGZpbGwtb3BhY2l0eT0iLjY1Ii8+PHRleHQgeD0iNTAyIiB5PSIzMDkiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3YzkxODciIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI2NTAiPldvcmtzaG9wPC90ZXh0PjxyZWN0IHg9IjUwIiB5PSI5MSIgd2lkdGg9IjExNSIgaGVpZ2h0PSI1MyIgcng9IjYiIGZpbGw9IiM2NjgwODUiIGZpbGwtb3BhY2l0eT0iLjIyIiBzdHJva2U9IiM4MTkzOTYiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHRleHQgeD0iMTA3IiB5PSIxNjQiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3YzkxODciIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI2NTAiPkFydHMgY2VudHJlPC90ZXh0PjxyZWN0IHg9IjM5IiB5PSIyMjgiIHdpZHRoPSIxMTMiIGhlaWdodD0iNzMiIHJ4PSI2IiBmaWxsPSIjNjY4MDg1IiBmaWxsLW9wYWNpdHk9Ii4yMiIgc3Ryb2tlPSIjODE5Mzk2IiBzdHJva2Utd2lkdGg9IjEuNSIvPjx0ZXh0IHg9Ijk1IiB5PSIzMjEiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3YzkxODciIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI2NTAiPlJlc2lkZW5jZTwvdGV4dD48cmVjdCB4PSI0NDIiIHk9IjEzMiIgd2lkdGg9IjExNiIgaGVpZ2h0PSI1MSIgcng9IjYiIGZpbGw9IiM2NjgwODUiIGZpbGwtb3BhY2l0eT0iLjIyIiBzdHJva2U9IiM4MTkzOTYiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHRleHQgeD0iNTAwIiB5PSIyMDMiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3YzkxODciIGZvbnQtc2l6ZT0iMTciIGZvbnQtd2VpZ2h0PSI2NTAiPlBvb2w8L3RleHQ+PHJlY3QgeD0iMjExIiB5PSIxMjYiIHdpZHRoPSIxNTQiIGhlaWdodD0iNTMiIHJ4PSI2IiBmaWxsPSIjNjY4MDg1IiBmaWxsLW9wYWNpdHk9Ii4yMiIgc3Ryb2tlPSIjODE5Mzk2IiBzdHJva2Utd2lkdGg9IjEuNSIvPjx0ZXh0IHg9IjI4OCIgeT0iMTk5IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjN2M5MTg3IiBmb250LXNpemU9IjE3IiBmb250LXdlaWdodD0iNjUwIj5UZWFjaGluZyBoYWxsPC90ZXh0Pjwvc3ZnPg=="
+      },
+      "type": "image"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "electric_demand",
+          "demand_limit",
+          "heat_demand",
+          "water_flow"
+        ],
+        "slot": "campus"
+      },
+      "id": "cp-buildings",
+      "layout": {
+        "base": {
+          "col": 7,
+          "cols": 9,
+          "mode": "grid",
+          "row": 4,
+          "rows": 5
+        },
+        "wide": {
+          "col": 7,
+          "cols": 9,
+          "mode": "grid",
+          "row": 4,
+          "rows": 5
+        }
+      },
+      "options": {
+        "columns": [
+          {
+            "label": "Demand",
+            "measurement": "electric_demand",
+            "precision": 0,
+            "unit": "kW"
+          },
+          {
+            "label": "Agreed limit",
+            "measurement": "demand_limit",
+            "precision": 0,
+            "unit": "kW"
+          },
+          {
+            "label": "Heat",
+            "measurement": "heat_demand",
+            "precision": 0,
+            "unit": "kW"
+          },
+          {
+            "label": "Water flow",
+            "measurement": "water_flow",
+            "precision": 0,
+            "unit": "L/h"
+          }
+        ],
+        "selectionTarget": "building",
+        "sortBy": "electric_demand",
+        "sortDescending": true,
+        "staleAfterSeconds": 60,
+        "thresholds": [
+          {
+            "level": "normal",
+            "measurement": "water_flow",
+            "value": 0
+          },
+          {
+            "level": "major",
+            "measurement": "water_flow",
+            "value": 451
+          }
+        ],
+        "title": "Buildings by electricity demand"
+      },
+      "type": "fleet-table"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "electricity_used"
+        ],
+        "slot": "electricity"
+      },
+      "id": "cp-electricity",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 9,
+          "rows": 4
+        },
+        "wide": {
+          "col": 0,
+          "cols": 7,
+          "mode": "grid",
+          "row": 9,
+          "rows": 4
+        }
+      },
+      "options": {
+        "bucketResolution": "60",
+        "bucketStatistic": "sum",
+        "compareTo": "previousPeriod",
+        "precision": 0,
+        "seriesType": "bar",
+        "title": "Hourly electricity vs previous day",
+        "unit": "kWh"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "electricity_used"
+        ],
+        "slot": "electricity"
+      },
+      "id": "cp-electricity-change",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 3,
+          "mode": "grid",
+          "row": 9,
+          "rows": 4
+        },
+        "wide": {
+          "col": 7,
+          "cols": 3,
+          "mode": "grid",
+          "row": 9,
+          "rows": 4
+        }
+      },
+      "options": {
+        "bucketResolution": "60",
+        "deltaPolarity": "lowerIsBetter",
+        "measurement": "electricity_used",
+        "precision": 0,
+        "previousPeriodDelta": true,
+        "stat": "sum",
+        "title": "Electricity over one day",
+        "unit": "kWh"
+      },
+      "type": "stat-card"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "electric_demand",
+          "demand_limit"
+        ],
+        "slot": "building"
+      },
+      "id": "cp-building-load",
+      "layout": {
+        "base": {
+          "col": 11,
+          "cols": 5,
+          "mode": "grid",
+          "row": 9,
+          "rows": 4
+        },
+        "wide": {
+          "col": 10,
+          "cols": 6,
+          "mode": "grid",
+          "row": 9,
+          "rows": 4
+        }
+      },
+      "options": {
+        "bucketResolution": "60",
+        "min": 0,
+        "seriesType": "area",
+        "title": "Building demand and agreed limit",
+        "unit": "kW"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "water_flow"
+        ],
+        "slot": "pool"
+      },
+      "id": "cp-pool-water",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 13,
+          "rows": 3
+        },
+        "wide": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 13,
+          "rows": 3
+        }
+      },
+      "options": {
+        "min": 0,
+        "title": "Pool water flow",
+        "unit": "L/h"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "solar_output",
+          "solar_expected"
+        ],
+        "slot": "roof"
+      },
+      "id": "cp-roof-output",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 8,
+          "mode": "grid",
+          "row": 13,
+          "rows": 3
+        },
+        "wide": {
+          "col": 8,
+          "cols": 8,
+          "mode": "grid",
+          "row": 13,
+          "rows": 3
+        }
+      },
+      "options": {
+        "bucketResolution": "60",
+        "min": 0,
+        "seriesType": "area",
+        "title": "Workshop solar roof output",
+        "unit": "kW"
+      },
+      "type": "timeseries-chart"
+    }
+  ]
+}

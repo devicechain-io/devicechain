@@ -9,6 +9,30 @@
       "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"bp-over-temp\"},\"type\":\"raiseAlarm\"}],\"name\":\"Building Pulse over-temperature\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"temperature\",\"op\":\"gt\",\"threshold\":30}}"
     },
     {
+      "producer": "campuspulse",
+      "ruleToken": "cp-inverter-trip",
+      "profileToken": "cp-building-meter-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MINOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"inverter-trip\"},\"type\":\"raiseAlarm\"}],\"name\":\"Solar inverter tripped\",\"severity\":\"minor\",\"type\":\"threshold\",\"when\":{\"metric\":\"solar_output_lost\",\"op\":\"gt\",\"threshold\":0}}"
+    },
+    {
+      "producer": "campuspulse",
+      "ruleToken": "cp-morning-demand",
+      "profileToken": "cp-building-meter-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MAJOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"demand-limit\"},\"type\":\"raiseAlarm\"}],\"name\":\"Demand above agreed limit\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"above_limit\",\"op\":\"gt\",\"threshold\":0}}"
+    },
+    {
+      "producer": "campuspulse",
+      "ruleToken": "cp-night-water",
+      "profileToken": "cp-building-meter-profile",
+      "enabled": true,
+      "alarmSeverityWire": "MAJOR",
+      "definition": "{\"actions\":[{\"raiseAlarm\":{\"alarmKey\":\"water-leak\"},\"type\":\"raiseAlarm\"}],\"name\":\"Possible water leak\",\"severity\":\"major\",\"type\":\"threshold\",\"when\":{\"metric\":\"after_hours_flow\",\"op\":\"gt\",\"threshold\":450}}"
+    },
+    {
       "producer": "harborpulse",
       "ruleToken": "hp-attribute-well",
       "profileToken": "hp-pump-profile",
