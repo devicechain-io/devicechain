@@ -46,6 +46,7 @@ registry_pin='registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1
 event=''
 image_ref="$registry_pin"
 binding=127.0.0.1:5000
+# shellcheck disable=SC2329 # called by the scripts under test
 docker() {
   case "$*" in
     'ps -a --format {{.Names}}'|'exec minio mkdir -p /data/rdb /data/tsdb') ;;
@@ -159,3 +160,88 @@ own_cluster=0 registry_state='' registry_connected=false
 deploy_sinks # Existing instance supplies its own registry.
 expect_calls need-ko sink
 echo 'Clean-host and repeat startup checks passed'
+
+# Two clusters publish identical tags to a fake daemon.
+# shellcheck source=lib/rig-registry.sh
+source lib/rig-registry.sh
+# shellcheck source=/dev/null
+source <(sed -n '/^client_registry=/p; /^client_ref() {/,/^}/p; /^ensure_clients() {/,/^}/p' tokceil-rig.sh)
+root="$repo_root"
+winpath() { printf '%s\n' "$1"; }
+kind() { [[ "$*" == 'get clusters' ]] && printf '%s\n' "${live_cluster:-}"; }
+docker() {
+  local id name label ref="${*: -1}" tag="${4:-}"
+  case "$1" in
+    run)
+      [[ "$*" == *'--publish 127.0.0.1::5000'* && "$6" == --name && "$8" == --label ]] ||
+        fail "unexpected registry arguments: $*"
+      mkdir "$root/$7" "$root/localhost-5000$lane"
+      printf '%s\n' "$lane" "${9#*=}" >"$root/$7/container" ;;
+    ps)
+      name="${5#name=^/}"; name="${name%\$}"
+      [[ -f "$root/$name/container" ]] || return 0
+      { read -r id; read -r label; } <"$root/$name/container"
+      # shellcheck disable=SC2154 # assigned by lib/rig-registry.sh
+      if [[ $# == 5 || "$7" == "label=$rig_registry_label=$label" ]]; then printf '%s\r\n' "$id"; fi ;;
+    port) printf '127.0.0.1:5000%s\n' "$2" ;;
+    build) tag="${tag//:/-}"; printf '%s\n' "$bytes" >"$root/${tag//\//-}" ;;
+    push) ref="${ref//:/-}"; cp "$root/${ref//\//-}" "$root/$ref" ;;
+    cp)
+      if [[ "$2" == - ]]; then cat >"$root/localhost-5000${ref%%:*}/dc-tokceil-tahu-local"
+      else cat "$root/localhost-5000${2%%:*}/dc-tokceil-tahu-local"; fi ;;
+    rm)
+      for name in "$root"/*-registry/container; do
+        read -r id <"$name"
+        if [[ "$ref" == "$id" ]]; then
+          rm -rf "${name%/container}" "$root/localhost-5000$id"
+          return
+        fi
+      done
+      fail "no registry with ID $ref" ;;
+    *) fail "unexpected private registry command: $*" ;;
+  esac
+}
+curl() {
+  local ref="${!#}"
+  ref="${ref#http://}"; ref="${ref//:/-}"; ref="${ref/\/v2\//\/}"
+  ref="${ref/\/manifests\//-}"
+  [[ -s "$root/$ref" ]] || fail "fake registry has no manifest at $ref"
+  printf 'Docker-Content-Digest: sha256:%s\n' "$(<"$root/$ref")"
+}
+(lane=1 bytes=first; rig_registry_start one "$root"; rig_registry_load one; ensure_clients)
+(lane=2 bytes=second; rig_registry_start two "$root"; rig_registry_load two; ensure_clients)
+assert_client() {
+  local actual
+  rig_registry_load "$1"
+  actual="$(client_ref tahu)" || return
+  # shellcheck disable=SC2154 # client_registry comes from the sourced client_ref
+  [[ "$actual" == "$client_registry/dc-tokceil-tahu@sha256:$2" ]] ||
+    fail "cluster $1 read another registry's bytes: expected sha256:$2, got ${actual##*@}"
+}
+assert_client one first
+assert_client two second
+bytes=fresh ensure_clients
+assert_client two fresh
+rig_registry_export one >"$root/archive"
+rig_registry_import two <"$root/archive"
+actual="$(rig_registry_export two)"
+[[ "$actual" == first ]] || fail "archive imported into the wrong registry: expected first in two, got $actual"
+
+if (live_cluster=one rig_registry_prepare one) >"$root/refusal" 2>&1; then fail 'second up was allowed'; fi
+[[ "$(<"$root/refusal")" == *'kind cluster one already exists'* ]] || fail 'second up did not refuse the live cluster'
+assert_client one first
+rig_registry_prepare one # Orphaned registry can be reclaimed at up.
+[[ -z "$(rig_registry_owned one)" ]] || fail 'up left the orphaned registry behind'
+rig_registry_remove two old-id
+[[ "$(rig_registry_owned two)" == 2 ]] || fail 'old teardown removed its replacement'
+rig_registry_remove two # Down can run after the cluster has gone.
+[[ -z "$(rig_registry_owned two)" ]] || fail 'down left the registry behind'
+rig_registry_remove two # Repeated down is harmless.
+lane=3 rig_registry_start three "$root"
+printf '3\nforeign\n' >"$root/three-registry/container"
+if (rig_registry_prepare three) >"$root/refusal" 2>&1; then fail 'up accepted a foreign registry'; fi
+[[ "$(<"$root/refusal")" == *'three-registry is occupied without label'* ]] || fail 'up did not explain the foreign registry'
+if (rig_registry_export three) >"$root/refusal" 2>&1; then fail 'export accepted a foreign registry'; fi
+rig_registry_remove three
+[[ -d "$root/three-registry" ]] || fail 'cleanup removed a foreign registry'
+echo 'Private registry isolation, fresh clients, archive handoff, and cleanup passed'

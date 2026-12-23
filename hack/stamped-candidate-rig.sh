@@ -17,14 +17,6 @@ esac
 clusters="$(kind get clusters)"
 [[ -z "$clusters" ]] || { echo "Candidate rig requires a clean kind runner" >&2; exit 1; }
 
-# These pull-mode rigs still publish their test clients or planted images to
-# the kind mirror. The release images themselves come from the CLI's stamp.
-if [[ "$phase" == decoder || "$phase" == tokceil ]]; then
-  docker network inspect kind >/dev/null 2>&1 || docker network create kind
-  registry="$(bash hack/docker-pull.sh registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2)"
-  docker run -d --network kind --name kind-registry -p 127.0.0.1:5000:5000 "$registry"
-fi
-
 case "$phase" in
   v117-refusal)
     DC_UPGRADE_IMAGES=pull DC_UPGRADE_TAG="$DC_RIG_STAMPED_TAG" \

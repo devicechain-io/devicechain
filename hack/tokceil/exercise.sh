@@ -348,7 +348,7 @@ cmd_skew() {
   record_driver_leg K0 observe "$old_images" fresh
 
   tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
-  REGISTRY=localhost:5000 TAG="$tag" bash "$root/deploy/local/build-images.sh"
+  rig_registry_build "$root" "$tag"
   bash "$root/hack/ensure-operand-image.sh" "$cluster_name"
   # The baseline's CRD stores v1beta1, so this install is a storage flip: it needs a verified
   # control-plane snapshot receipt first (hack/lib/instance-storage-receipt.sh).
