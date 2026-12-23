@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
 	pgx "github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -333,8 +334,8 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	}
 	// Admission and destroy include every relational area, the affinity bootstrap owner, the fence
 	// owner and both fence logins.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+4; got != want {
-		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner and the fence logins", got, want)
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+4+len(stagedWriterKeys); got != want {
+		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner, fence and writer roles", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
 		t.Error("a role that only shares an instance's prefix is named as one of its area logins")
@@ -974,7 +975,7 @@ func TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin(t *testing.T) {
 // 🔴 A RE-MINT FOLLOWED BY A FAILED RELEASE STILL RESTARTS THE AREA'S PODS. The login was given its
 // new password before the release; a release that then fails never rolls the pods through their
 // generation stamp, so they would keep a password the login no longer takes. dcctl patches the stamp
-// onto the Deployment itself and says so. Controls: a run that minted nothing, and a release that
+// onto the Deployment itself and says so. Controls: a matching generation, and a release that
 // succeeded, touch nothing; a first install (no Deployment yet) is not an error.
 func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	ctx := context.Background()
@@ -991,7 +992,7 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	c := fake.NewClientset(dep)
 	failed := errors.New("helm: pre-upgrade hooks failed")
 
-	// The control first: the Secret already exists, so nothing is minted and nothing restarted.
+	// Control: the Deployment already carries the current generation.
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
 		t.Fatal(err)
 	}
@@ -1001,8 +1002,8 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, fresh, need.Areas); err != nil {
 		t.Fatal(err)
 	}
-	if got := restartAreasOnNewLogins(ctx, c, fresh, map[string]string{standInArea: "g"}, failed); got != failed {
-		t.Fatalf("a run that minted nothing changed the failure: %v", got)
+	if got := restartAreasOnNewLogins(ctx, c, fresh, map[string]string{standInArea: "old-generation"}, failed); got != failed {
+		t.Fatalf("a matching generation changed the failure: %v", got)
 	}
 
 	// The re-mint: the Secret is gone, this run mints a new password.
@@ -1086,4 +1087,107 @@ func TestALockLostBetweenFailedReleaseRestartPatchesStopsTheNextPatch(t *testing
 	if !errors.Is(err, failed) || !errors.Is(err, ErrClaimLost) || !slices.Equal(patched, []string{first}) {
 		t.Fatalf("restart patches %v, err %v; want only %s patched and both Helm failure and Lease loss reported", patched, err, first)
 	}
+}
+
+func TestWriterRetryAfterStagingFailure(t *testing.T) {
+	testWriterRetry(t, false)
+}
+
+func TestWriterRetryAfterActivePasswordCrash(t *testing.T) {
+	testWriterRetry(t, true)
+}
+
+func testWriterRetry(t *testing.T, crash bool) {
+	ctx := t.Context()
+	c := uidAssigningClientset()
+	fresh := func() *State {
+		st := automationChartState(t, "full")
+		st.Instance = "guide"
+		st.Install = &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}}
+		return st
+	}
+	st := fresh()
+	ns := InstanceNamespace(st.Instance)
+	deployments := c.AppsV1().Deployments(ns)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "automation", Namespace: ns}}
+	dep.Spec.Template.Annotations = map[string]string{areaDatabaseGenerationAnnotation: "old"}
+	_, err := deployments.Create(ctx, dep, metav1.CreateOptions{})
+	require.NoError(t, err)
+	generation := func() string {
+		d, err := deployments.Get(ctx, dep.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		return d.Spec.Template.Annotations[areaDatabaseGenerationAnnotation]
+	}
+
+	q := newDropScript(t).main
+	reads := q.reads
+	q.reads = func(sql string) (scriptedRow, bool) {
+		switch {
+		case sql == grantedLimitsSQL:
+			return scriptedRow{vals: []any{[]string{}, []int32{}}}, true
+		case strings.Contains(sql, "'CONNECT'"):
+			return scriptedRow{vals: []any{true}}, true
+		}
+		return reads(sql)
+	}
+	open, read := upgradeLoginSession, areaDatabaseLogins
+	t.Cleanup(func() { upgradeLoginSession, areaDatabaseLogins = open, read })
+	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(q) }
+	areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) ([]areaLogin, error) {
+		return ensureAreaDatabaseSecrets(ctx, c, st, want)
+	}
+
+	first, changed := true, false
+	q.execErr = func(sql string) error {
+		// A fails staging on the first run, B on the retry.
+		failStaging := (first && !crash) || (!first && crash)
+		if failStaging && strings.HasPrefix(sql, `ALTER ROLE "guide_cd-purge"`) {
+			return errors.New("staging failed")
+		}
+		if strings.HasPrefix(sql, `ALTER ROLE "guide_automation"`) && strings.Contains(sql, "PASSWORD") {
+			changed = true
+		} else if first && crash && changed && strings.HasPrefix(sql, "SET ROLE") {
+			panic("crash after ALTER ROLE")
+		}
+		return nil
+	}
+	// Stop the first process before Helm. Only the Secret and database survive.
+	grow := func() { err = resizeUpgradeLogin(ctx, st, loginResizeGrow) }
+	if crash {
+		require.PanicsWithValue(t, "crash after ALTER ROLE", grow)
+	} else {
+		grow()
+		require.ErrorContains(t, err, "cd-purge")
+		require.ErrorIs(t, restartAreasOnNewLogins(ctx, c, st, nil, err), err)
+	}
+	require.Equal(t, crash, changed)
+	require.Equal(t, "old", generation())
+	gens, err := areaDatabaseLoginGenerations(ctx, c, st)
+	require.NoError(t, err)
+	pw := secretPassword(t, c, st, dep.Name)
+
+	first, st = false, fresh()
+	st.Claim, err = AcquireClaim(ctx, c, testClaimNS, st.Instance, testKubeContext)
+	require.NoError(t, err)
+	releaseOnCleanup(t, st.Claim)
+	hook := errors.New("pre-upgrade hook failed")
+	err = rolloutWithLoginResize(ctx, st, func() error {
+		require.False(t, crash, "retry should have failed staging before Helm")
+		require.True(t, changed)
+		require.Equal(t, "old", generation(), "Helm should roll the pods on success")
+		return applyRelease(ctx, c, st, nil, nil, instanceConfigSecretSet{}, map[string]interface{}{},
+			func(context.Context, map[string]interface{}) error { return hook })
+	})
+	if crash {
+		require.ErrorContains(t, err, "cd-purge")
+		inst := upgrading(t)
+		inst.Name = st.Instance
+		err = finishUpgradePhase(ctx, declaring(t, inst), st.Instance, st, st.Claim, err)
+		require.ErrorContains(t, err, "cd-purge")
+	} else {
+		require.ErrorIs(t, err, hook)
+	}
+	require.True(t, pw == secretPassword(t, c, st, dep.Name))
+	require.Equal(t, gens[dep.Name], generation(), "old pods cannot reconnect after retry")
+	require.ErrorContains(t, err, "rollout status deployment/automation")
 }

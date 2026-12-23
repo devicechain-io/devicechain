@@ -1266,6 +1266,11 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	// A rehearsal recorded no Upgrading (recordUpgradedVersion returns early under
 	// --dry-run), so it has nothing to close out and must write nothing.
 	if !st.DryRun {
+		// A crash may have left an earlier rotation pending. Even a retry
+		// that fails before Helm must reconcile it before releasing the Lease.
+		if runErr != nil && claim != nil && !errors.Is(runErr, ErrClaimLost) {
+			runErr = restartAreasOnNewLogins(cleanup, claim.client, st, nil, runErr)
+		}
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)
 		// The renewal loop can also detect a takeover while the stamp is in flight.
 		// After a failed rollout too: the loss is joined to the rollout's error, not dropped by it.

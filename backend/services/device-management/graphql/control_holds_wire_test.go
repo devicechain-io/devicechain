@@ -14,6 +14,8 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -437,4 +439,32 @@ func TestALiveHoldRefusesNoEffect(t *testing.T) {
 	after := serve(t, operator, claimDoc, map[string]any{"t": hold["token"]})
 	requireServed(t, after, "the hold after the effects")
 	require.Equal(t, hold, after.data["controlClaim"])
+}
+
+type shadowAttributeFacts struct{ calls int }
+
+func (f *shadowAttributeFacts) PublishDeviceAttribute(context.Context, *model.DeviceAttributeEvent) {
+	f.calls++
+}
+
+// Pin the served answer and statement count for a write covered by another person's hold.
+func TestShadowAttributeWriteWireAndCost(t *testing.T) {
+	require.False(t, control.Enforced)
+	f := newControlHoldFixture(t)
+	placeHold(t, f.operator(), deviceHoldRequest("acme-pump"))
+	counter := rdbtest.NewStatementCounter("control_writer_")
+	f.db.Logger = counter
+	facts := &shadowAttributeFacts{}
+	f.api.DeviceAttributePublisher = facts
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	resp := schema.Exec(f.person("colleague", auth.DeviceRead, auth.DeviceWrite),
+		`mutation($r: EntityAttributeSetRequest!) { setEntityAttribute(request: $r) { attrKey scope valueType value } }`, "",
+		map[string]any{"r": map[string]any{"entityType": "device", "entity": "acme-pump", "scope": "SHARED",
+			"attrKey": "setpoint", "valueType": "DOUBLE", "value": "21.5"}})
+	require.Empty(t, resp.Errors)
+	require.Equal(t, `{"setEntityAttribute":{"attrKey":"setpoint","scope":"SHARED","valueType":"DOUBLE","value":"21.5"}}`, string(resp.Data))
+	all, writer := counter.Counts()
+	require.Zero(t, writer)
+	require.EqualValues(t, 11, all)
+	require.Equal(t, 1, facts.calls)
 }
