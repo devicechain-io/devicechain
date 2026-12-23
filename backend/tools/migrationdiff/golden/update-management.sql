@@ -297,7 +297,8 @@ CREATE TABLE "update-management".ota_assignment_receipts (
  assignment_token character varying(128) NOT NULL,
  attempt_token character varying(128) NOT NULL,
  refusal_code character varying(64) NOT NULL,
- refusal_detail text NOT NULL
+ refusal_detail text NOT NULL,
+ signer_token character varying(128) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "update-management".purged_tenants (
  token character varying(128) NOT NULL,

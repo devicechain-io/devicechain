@@ -137,8 +137,9 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		// settlement which committed after the hint read must not be overwritten.
 		changes := map[string]any{
 			"target_key": "", "prior": nil, "posted_value": nil, "claim_verdict": nil, "detail": "", "redacted_at": now,
-			"posting":    gorm.Expr("CASE WHEN posting = 'PLANNED' THEN 'SKIPPED' ELSE posting END"),
-			"code":       gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS')) THEN 'TARGET_ERASED' ELSE code END"),
+			"ota_source_instance": nil, "ota_assignment_token": nil, "ota_attempt_token": nil,
+			"posting":    gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL) THEN 'SKIPPED' ELSE posting END"),
+			"code":       gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL) OR (posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS')) THEN 'TARGET_ERASED' ELSE code END"),
 			"settlement": gorm.Expr("CASE WHEN posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') THEN 'AMBIGUOUS' ELSE settlement END"),
 			"settled_at": gorm.Expr("CASE WHEN posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') THEN ? ELSE settled_at END", now),
 		}

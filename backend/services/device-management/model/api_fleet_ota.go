@@ -35,6 +35,7 @@ type FleetOTAArtifact struct {
 	Digest        string `json:"digest"`
 	Component     string `json:"component"`
 	MinimumTrust  string `json:"minimumTrust"`
+	SignerToken   string `json:"signerToken"`
 }
 
 type fleetOTAContractIntent struct {
@@ -65,7 +66,7 @@ func FleetOTAEligibilityReader(peer svcclient.Seam) func(context.Context, string
 			} `json:"otaAssignmentEligibility"`
 		}
 		const query = `query($token:String!){ otaAssignmentEligibility(artifactToken:$token){
-			artifactId artifactToken digest component minimumTrust compatibleProfiles
+			artifactId artifactToken digest component minimumTrust signerToken compatibleProfiles
 		} }`
 		err := peer.Client.Query(ctx, peer.URL, tenant, query, map[string]any{"token": token}, &out)
 		return out.Eligibility.FleetOTAArtifact, out.Eligibility.Profiles, err
@@ -94,7 +95,9 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 	id, err := strconv.ParseInt(artifact.ArtifactID, 10, 64)
 	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != artifact.ArtifactID || artifact.ArtifactToken != in.ArtifactToken ||
 		!fleetOTADigest.MatchString(artifact.Digest) || artifact.Component == "" || len(artifact.Component) > 64 ||
-		(artifact.MinimumTrust != ota.TrustSigned && artifact.MinimumTrust != ota.TrustUnverified) || len(profiles) == 0 {
+		(artifact.MinimumTrust != ota.TrustSigned && artifact.MinimumTrust != ota.TrustUnverified) ||
+		(artifact.MinimumTrust == ota.TrustSigned && core.ValidateToken(artifact.SignerToken) != nil) ||
+		(artifact.MinimumTrust == ota.TrustUnverified && artifact.SignerToken != "") || len(profiles) == 0 {
 		return nil, unavailable
 	}
 	compatible := make(map[string]bool, len(profiles))

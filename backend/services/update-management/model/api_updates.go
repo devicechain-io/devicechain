@@ -641,7 +641,7 @@ const (
 )
 
 func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string, artifact *Artifact,
-	facts DeviceFacts, mode assignmentMode) (*UpdateAssignmentView, error) {
+	facts DeviceFacts, mode assignmentMode, approvedSigner ...string) (*UpdateAssignmentView, error) {
 	// Without an identity we cannot prove this writer may replace any current assignment.
 	if facts.Incarnation == 0 {
 		return nil, refuse(CodeDeviceLookupUnavailable, "device %q has no known incarnation", deviceToken)
@@ -723,6 +723,9 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	if err != nil {
 		return nil, err
 	}
+	if pin != nil && len(approvedSigner) != 0 && approvedSigner[0] != pin.Signer.Token {
+		return nil, ErrOTASignedArtifactRequired
+	}
 	if pin == nil && mode == assignmentCreateSigned {
 		return nil, ErrOTASignedArtifactRequired
 	}
@@ -762,13 +765,17 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 // REVOKED, or it waits until this transaction commits and the pin it leaves behind is the one
 // every later message uses. The lock is a no-op on SQLite, which the unit tests run on.
 func (api *Api) pinSignature(tx *gorm.DB, artifact *Artifact) (*SignaturePin, error) {
+	return api.selectSignature(tx, artifact, true)
+}
+
+func (api *Api) selectSignature(tx *gorm.DB, artifact *Artifact, lock bool) (*SignaturePin, error) {
 	var sigs []ArtifactSignature
 	if err := tx.Where("artifact_id = ?", artifact.ID).Order("created_at ASC, id ASC").Find(&sigs).Error; err != nil {
 		return nil, err
 	}
 	for _, sig := range sigs {
 		q := tx
-		if tx.Dialector.Name() == "postgres" {
+		if lock && tx.Dialector.Name() == "postgres" {
 			q = tx.Clauses(clause.Locking{Strength: "SHARE"})
 		}
 		var signers []ArtifactSigner
