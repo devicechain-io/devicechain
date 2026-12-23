@@ -1120,7 +1120,7 @@ func initSessionKickDrain() error {
 const agentProposalReaperInterval = time.Minute
 
 // initAgentProposalReaper builds the agent-proposal reaper. Every replica runs it: the transition
-// is one conditional update, so two passes at once each move what the other has not.
+// is conditional, so overlapping passes each move what the other has not.
 func initAgentProposalReaper() error {
 	AgentProposalReaper = core.NewPeriodicTask(Microservice.FunctionalArea, "agent-proposal-reaper", agentProposalReaperInterval,
 		func(ctx context.Context) error {
@@ -1132,12 +1132,12 @@ func initAgentProposalReaper() error {
 }
 
 // alarmPositionClassifierInterval is how often unclassified alarms are classified: the longest an
-// alarm written by an older replica during a rolling upgrade stays withheld from a caller without
+// alarm written by an older replica during a rolling upgrade normally stays withheld from a caller without
 // location:read when it need not be.
 const alarmPositionClassifierInterval = time.Minute
 
 // initAlarmPositionClassifier builds the alarm position classifier. Every replica runs it: a pass
-// is one conditional UPDATE of the unclassified rows, so two passes at once each classify what the
+// conditionally updates pages of unclassified rows, so two passes at once each classify what the
 // other has not, and a pass with nothing to do is a probe of a partial index. It runs a first pass
 // at start, so the alarms an older replica wrote before this one started wait no longer.
 func initAlarmPositionClassifier() error {

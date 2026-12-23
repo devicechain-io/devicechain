@@ -18,6 +18,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
+| discover tenants with rows matching a sweep's work filter | `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` | `backend/core/rdb` |
 | expire unsent tenant messages waiting in a local publish queue | `messaging.PublishQueueExpired` | `backend/core/messaging` |
 | hold a PostgreSQL session advisory lock across a job | `rdb.RdbManager.WithAdvisoryLock`, `rdb.RdbManager.SingletonPass`, `rdb.RdbManager.SingletonPassSession`, `rdb.RdbManager.TryAdvisoryLock`, `rdb.RdbManager.TryAdvisoryLockSession` | `backend/core/rdb` |
 | hold off a tenant purge until a transaction that read the incarnation commits | `controljournal.LockCaptureFence` | `backend/core/controljournal` |
@@ -214,6 +215,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
 - **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 - **Tags:** keyset pagination, cursor, lookahead, live window
+
+### discover tenants with rows matching a sweep's work filter
+
+- **Use:** `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` (`backend/core/rdb`)
+- **Replaces:** hand-written system-scope distinct tenant queries, or scanning every tenant's historical rows when only a subset needs work
+- **Example:** backend/services/device-management/model/tenant_row_sweep.go api.RDB.TenantsWithMatching(ctx, model, filter)
+- **Not for:** reading work across tenants or writing rows under system authority; use ForEachTenant to visit the returned IDs
+- **Tags:** tenant sweep, distinct tenant IDs, work discovery
 
 ### hold a PostgreSQL session advisory lock across a job
 

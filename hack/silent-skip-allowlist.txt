@@ -105,6 +105,9 @@ github.com/devicechain-io/dcctl/bootstrap TestTofuExecStreamsProgressNotReads # 
 github.com/devicechain-io/dcctl/bootstrap TestTofuInitMovesTheLockToThePins # Windows cannot execute the POSIX fake tofu.
 github.com/devicechain-io/dcctl/bootstrap TestAFailedProgressCommandStillQuietsStdout # Windows cannot execute the POSIX fake tofu.
 github.com/devicechain-io/dc-device-management/model TestWritePreSemanticSnapshotFixture # Historical pre-semantic fixture writer; only run on the pre-change commit (snapshot_identity_seed_test.go:143).
+github.com/devicechain-io/dc-device-management/model TestPostgresAlarmClassificationIsolatesTenantFailure # Requires the PostgreSQL integration suite.
+github.com/devicechain-io/dc-device-management/model TestPostgresProposalReaperIsolatesTenantFailure # Requires the PostgreSQL integration suite.
+github.com/devicechain-io/dc-device-management/model TestPostgresProposalReaperIgnoresFastReplicaClock # Requires the PostgreSQL integration suite.
 github.com/devicechain-io/dcctl/internal/kubeisolation TestLeakOnPurpose # Parent/child harness instrument runs only in the designated subprocess.
 github.com/devicechain-io/dcctl/internal/kubeisolation TestABlindInstrumentIsRefused # Parent/child harness instrument runs only in the designated subprocess.
 github.com/devicechain-io/dcctl/backup TestSymlinkEscape # Windows symlink creation may require privileges.
