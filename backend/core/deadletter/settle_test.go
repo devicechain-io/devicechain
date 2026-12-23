@@ -54,11 +54,13 @@ func TestSettle(t *testing.T) {
 		err                         error
 		nilSink, failWrite, deleted bool
 		max                         int
+		custom                      bool
 		want                        messaging.Disposition
 		ack, writes                 int
 	}{
 		{name: "retry", attempts: 1, err: boom, want: messaging.Retry},
 		{name: "exhausted whole", attempts: messaging.MaxDeliver, err: boom, want: messaging.Exhausted, ack: 1, writes: 1},
+		{name: "caller reason detail nonce", attempts: messaging.MaxDeliver, err: boom, custom: true, want: messaging.Exhausted, ack: 1, writes: 1},
 		{name: "bounded", attempts: messaging.MaxDeliver, err: boom, max: 3, want: messaging.Exhausted, ack: 1, writes: 1},
 		{name: "nil sink", attempts: messaging.MaxDeliver, err: boom, nilSink: true, want: messaging.Exhausted, ack: 1},
 		{name: "failed write", attempts: messaging.MaxDeliver, err: boom, failWrite: true, want: messaging.Exhausted, writes: 3},
@@ -93,7 +95,11 @@ func TestSettle(t *testing.T) {
 			msg := messaging.NewConsumedMessage("test.acme.raise-alarm", payload, tc.attempts, nil, a).
 				WithOrigin(messaging.Origin{Suffix: streams.RaiseAlarm, Stream: "s", Consumer: "c", Seq: 42}).WithCorrelationID("corr")
 			before := time.Now().UTC()
-			d, lettered := sink.Settle(core.WithTenant(context.Background(), "acme"), msg, tc.err, deadletter.Exhausted{Summary: "summary", Reference: "ref", MaxPayload: tc.max})
+			x := deadletter.Exhausted{Summary: "summary", Reference: "ref", MaxPayload: tc.max}
+			if tc.custom {
+				x.Reason, x.Detail, x.DispatchNonce = deadletter.ReasonUnprocessable, "custom detail", "nonce-1"
+			}
+			d, lettered := sink.Settle(core.WithTenant(context.Background(), "acme"), msg, tc.err, x)
 			if d != tc.want || a.calls != tc.ack || len(w.got) != tc.writes || lettered != ((tc.writes > 0 && !tc.failWrite) || tc.deleted) {
 				t.Fatalf("disposition=%v ack=%d writes=%d lettered=%v", d, a.calls, len(w.got), lettered)
 			}
@@ -110,6 +116,12 @@ func TestSettle(t *testing.T) {
 				wantPayload := "abcdef"
 				if tc.max > 0 {
 					wantPayload = wantPayload[:tc.max]
+				}
+				if tc.custom {
+					if e.Reason != deadletter.ReasonUnprocessable || e.Detail != "custom detail" || e.DispatchNonce != "nonce-1" {
+						t.Fatalf("caller fields not carried: %+v", e)
+					}
+					return
 				}
 				if e.Reason != deadletter.ReasonExhausted || e.Summary != "summary" || e.Reference != "ref" || e.Detail != tc.err.Error() || string(e.Payload) != wantPayload || e.OccurredAt.Before(before) || e.OccurredAt.After(time.Now().UTC()) || e.Sequence != 42 || e.Attempts != tc.attempts || e.Correlation != "corr" || w.got[0].DedupID != "mdl.s.c.42" {
 					t.Fatalf("letter changed: %+v", e)

@@ -425,17 +425,28 @@ func (np *NotificationProcessor) dispatchOne(ctx context.Context, msg messaging.
 		if disposition == messaging.Exhausted {
 			log.Error().Str("correlation", msg.CorrelationID()).Str("alarm", event.AlarmToken).
 				Msgf("Dead-lettering notification after %d failed attempts; nobody was paged", msg.NumDelivered)
+			x := deadletter.Exhausted{
+				Summary: "an alarm could not be delivered to any configured channel after every " +
+					"delivery attempt, so nobody was paged about it",
+				Reference: event.AlarmToken,
+			}
 			if errors.Is(err, ErrUnknownAlarmEventType) {
 				// An event type this build never learned in a whole redelivery budget: not a
 				// delivery failure but work it cannot process. Retried first, because during a
 				// rolling upgrade the type may simply not have been rolled out here yet.
-				np.deadLetterAs(msgctx, msg, event.AlarmToken, err, deadletter.ReasonUnprocessable,
-					"an alarm event carried a type this service does not recognise, so nobody was paged about it")
-			} else {
-				np.deadLetter(msgctx, msg, event.AlarmToken, err)
+				x.Reason = deadletter.ReasonUnprocessable
+				x.Summary = "an alarm event carried a type this service does not recognise, so nobody was paged about it"
 			}
-			msg.Ack()
-			done(core.ResultFailed)
+			// A failed letter write leaves the message unacked for the max-delivery recorder.
+			_, lettered := np.dead.Settle(msgctx, msg, err, x)
+			if lettered && np.deadLettered != nil {
+				np.deadLettered.Inc()
+			}
+			if lettered || np.dead == nil {
+				done(core.ResultFailed)
+			} else {
+				done(core.ResultRetry)
+			}
 		} else {
 			// Transient: leave it UNACKED (do not nak) so AckWait paces redelivery —
 			// an immediate nak would burn MaxDeliver in ~1.4ms inside an outage.
@@ -511,25 +522,8 @@ func (np *NotificationProcessor) ExecuteTerminate(context.Context) error {
 	return nil
 }
 
-// deadLetter records an alarm that reached nobody.
-//
-// 🔴 IT RUNS ONLY AT THE REDELIVERY CAP, so JetStream will not redeliver whatever this
-// consumer does — leaving the message unacked would strand it rather than buy another
-// attempt. The write therefore gets its own bounded in-process retries (core/deadletter),
-// and one that still fails is counted as a LOSS instead of logged as a retry.
-//
-// The alarm token is the reference an operator searches by; the delivery error is the
-// detail. Both are recorded, and what a reader is allowed to SEE of the detail is the read
-// surface's decision, not this one's.
-func (np *NotificationProcessor) deadLetter(ctx context.Context, msg messaging.Message,
-	alarm string, cause error) {
-	np.deadLetterAs(ctx, msg, alarm, cause, deadletter.ReasonExhausted,
-		"an alarm could not be delivered to any configured channel after every "+
-			"delivery attempt, so nobody was paged about it")
-}
-
-// deadLetterAs is deadLetter with the reason and summary chosen by the caller, for the
-// give-ups that are decided on the first delivery rather than at the cap.
+// deadLetterAs records a partial notification as a letter: final on its first delivery,
+// so it cannot go through Sink.Settle, which letters only at the redelivery cap.
 func (np *NotificationProcessor) deadLetterAs(ctx context.Context, msg messaging.Message,
 	alarm string, cause error, reason deadletter.Reason, summary string) error {
 	if np.dead == nil {
