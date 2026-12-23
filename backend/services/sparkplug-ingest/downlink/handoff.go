@@ -9,11 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-sparkplug-ingest/host"
@@ -69,21 +69,25 @@ func (d *Dispatcher) dispatchAvailable(tenant string) bool {
 }
 
 func (d *Dispatcher) claimLive(ctx context.Context, j *job) (string, bool, error) {
-	if (d.handoffs != nil || d.fenceClaims) && j.nonce == "" {
-		return "", false, errors.New("live Sparkplug dispatch has no broker nonce")
-	}
 	if d.handoffs != nil {
+		if j.nonce == "" {
+			return "", false, errors.New("live Sparkplug dispatch has no broker nonce")
+		}
 		return d.reserveHandoff(ctx, j, handoff.SiteSparkplugLive)
 	}
-	next, won, err := d.claimer.ClaimDispatch(ctx, j.tenant, j.token, j.nonce)
-	if !d.fenceClaims || err != nil || !won {
-		return next, won, err
+	if !d.fenceClaims {
+		return d.claimer.ClaimDispatch(ctx, j.tenant, j.token, j.nonce)
 	}
-	if next == "" || next == j.nonce {
-		return "", false, errors.New("Sparkplug confirmation did not rotate the dispatch nonce")
+	ref := cmddownlink.DispatchRef{Tenant: j.tenant, Token: j.token, PriorNonce: j.nonce}
+	confirmed, err := cmddownlink.ConfirmOnce(ctx, d.claimer, ref)
+	if err == cmddownlink.ErrDispatchLost {
+		return "", false, nil
 	}
-	j.shadow = &shadowPermit{job: j, nonce: next}
-	return next, true, nil
+	if err != nil {
+		return "", false, err
+	}
+	j.shadow = &shadowPermit{ctx: ctx, job: j, confirmed: confirmed}
+	return confirmed.Nonce(), true, nil
 }
 
 func (d *Dispatcher) claimWake(ctx context.Context, j *job) (string, bool, error) {
@@ -100,24 +104,29 @@ func (d *Dispatcher) claimWake(ctx context.Context, j *job) (string, bool, error
 	return d.claimLive(ctx, j)
 }
 
-// A SHADOW confirmation covers one wire attempt. It cannot stand in for
-// BeginSend on an activated tenant. Never start after the awaiting record
-// would already have timed out, even if the KV write stalled.
+// The awaiting record supplies the Sparkplug publish deadline.
 type shadowPermit struct {
-	job     *job
-	nonce   string
-	startBy time.Time
-	used    atomic.Bool
+	ctx       context.Context
+	job       *job
+	confirmed *cmddownlink.ConfirmedDispatch
+	startBy   time.Time
 }
 
 func (p *shadowPermit) Consume(send func(time.Time) error) error {
-	if !p.used.CompareAndSwap(false, true) || p.job.nonce != p.nonce || p.startBy.IsZero() {
-		return host.ErrCommandAuthorization
+	outcome, err := p.confirmed.Send(p.ctx, func(context.Context) (handoff.Outcome, error) {
+		if p.job.nonce != p.confirmed.Nonce() || p.startBy.IsZero() {
+			return handoff.DefinitiveNoSend, host.ErrCommandAuthorization
+		}
+		if !p.job.stillLocated() {
+			return handoff.DefinitiveNoSend, host.ErrSessionDown
+		}
+		// The host classifies the MQTT result.
+		return handoff.Indeterminate, send(p.startBy)
+	})
+	if outcome == handoff.DefinitiveNoSend && err != nil && err == p.ctx.Err() {
+		return host.ErrTermEnded
 	}
-	if !p.job.stillLocated() {
-		return host.ErrSessionDown
-	}
-	return send(p.startBy)
+	return err
 }
 
 func (j *job) stillLocated() bool {
