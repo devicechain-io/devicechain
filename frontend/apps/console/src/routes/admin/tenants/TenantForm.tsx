@@ -107,7 +107,8 @@ export function TenantForm({
   const key = attemptKey(identityToken);
   const [attempt, setAttempt] = useState(() => (tenant ? { token: tenant.token } : openAttempt(key)));
   const token = attempt.token;
-  // Set once a request has gone out under this id, so a failed answer is retried, not replaced.
+  // True when this id can never be ours (a deleted tenant's, or another tenant's): Create waits
+  // for the operator to start a new attempt. A failed or unanswered send leaves it false and is resent.
   const [retired, setRetired] = useState(false);
   const { fields, baseline, saved: record, edit, accept } = useEditFields(tenant, tenantFields, tenantValues);
   const {
@@ -183,6 +184,9 @@ export function TenantForm({
         clearAttempt(key);
         onDone(t('tenantCreatedToast', { token }));
       } else if (found) {
+        // Someone else's id stays theirs: resending would only be refused again, so the
+        // operator is offered a new attempt (never made one automatically).
+        setRetired(true);
         setFormError(t('idTakenByOther', { id: token }));
       } else {
         setFormError(t('idConflictUnresolved', { id: token }));

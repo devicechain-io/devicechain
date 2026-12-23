@@ -416,6 +416,27 @@ describe('creating a tenant', () => {
     await screen.findByText(`The ID ${id} is already used by a different tenant, so this one was not created. Nothing was replaced.`);
     expect(onDone).not.toHaveBeenCalled();
     expect(shownId()).toBe(id);
+    // Resending would be refused again, so Create waits and a new attempt is the operator's choice.
+    expect(((await screen.findByRole('button', { name: 'Create tenant' })) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new attempt' }));
+    await waitFor(() => expect(shownId()).not.toBe(id));
+    expect(shownId()).toMatch(UUID);
+  });
+
+  it('keeps resending the same id when the lookup after a conflict failed', async () => {
+    render(<TenantForm onDone={vi.fn()} />);
+    await fillAndPick();
+    const id = shownId();
+    const base = gqlMock.getMockImplementation()!;
+    gqlMock.mockImplementation((...args: unknown[]) =>
+      String(args[1]).includes('query Tenants') ? Promise.reject(new Error('registry down')) : base(...args),
+    );
+    gqlMock.mockRejectedValueOnce(refusal('CONFLICT'));
+    await clickCreate();
+    await screen.findByText(/could not confirm whose it is/);
+    expect(screen.queryByRole('button', { name: 'Start a new attempt' })).toBeNull();
+    expect(((await screen.findByRole('button', { name: 'Create tenant' })) as HTMLButtonElement).disabled).toBe(false);
+    expect(shownId()).toBe(id);
   });
 
   it('offers a new attempt, with a new id, when the id belonged to a deleted tenant', async () => {
