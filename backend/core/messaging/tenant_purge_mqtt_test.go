@@ -95,15 +95,7 @@ func connectDevice(t *testing.T, broker, tenant, device string) string {
 	clientID, err := DeviceClientID(mqttInstance, tenant, device)
 	require.NoError(t, err)
 
-	opts := mqtt.NewClientOptions().
-		AddBroker(broker).
-		SetClientID(clientID).
-		SetCleanSession(false).
-		SetConnectTimeout(10 * time.Second)
-	c := mqtt.NewClient(opts)
-	tok := c.Connect()
-	require.True(t, tok.WaitTimeout(10*time.Second), "connecting %q timed out", clientID)
-	require.NoErrorf(t, tok.Error(), "connecting %q", clientID)
+	c, _ := dctest.ConnectPersistentMQTT(t, mqtt.NewClientOptions().AddBroker(broker).SetClientID(clientID))
 
 	topic := fmt.Sprintf("%s/%s/devices/%s/commands", mqttInstance, tenant, device)
 	require.NoErrorf(t,
