@@ -21,9 +21,10 @@
 //     still agrees: the assignment is the device's current one, its
 //     attempt is live and not being cancelled, the artifact is the assignment's own and still
 //     available (403 / 410).
-//  4. Only then open the object, for exactly the requested window, and stream it. The artifact is
-//     never buffered: the body is copied in small chunks with a write deadline re-armed on each, so
-//     a stalled client costs one slot for one idle period and no memory.
+//  4. Open the object for exactly the requested window. Recheck authorization and expiry before
+//     sending headers. The artifact is never buffered: the body is copied in small chunks with a
+//     write deadline re-armed on each, so a stalled client costs one slot for one idle period and
+//     no memory.
 //
 // Range requests are honoured with a single `bytes=` range (206), which is what lets a device
 // that lost its connection at 40% continue from where it was. The ETag is the artifact's digest, so
@@ -32,6 +33,7 @@
 package download
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -74,6 +76,8 @@ const (
 	ResultBusy         = "busy"
 	ResultError        = "error"
 )
+
+const expiredCapabilityMessage = "download capability expired; request a new one"
 
 // Results lists every label value, so each series exists at zero from startup.
 var Results = []string{ResultServed, ResultAborted, ResultCapMalformed, ResultCapInvalid, ResultCapExpired,
@@ -187,7 +191,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 	case errors.Is(err, model.ErrCapabilityExpired):
-		h.refuse(w, http.StatusForbidden, ResultCapExpired, "download capability expired; request a new one")
+		h.refuse(w, http.StatusForbidden, ResultCapExpired, expiredCapabilityMessage)
 		return
 	case errors.Is(err, model.ErrCapabilityMalformed):
 		h.refuse(w, http.StatusForbidden, ResultCapMalformed, "download refused")
@@ -212,23 +216,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 3. The state it refers to.
 	ctx := core.WithTenant(r.Context(), c.Tenant)
-	target, err := h.api.ResolveDownload(ctx, c)
-	switch {
-	case err == nil:
-	case errors.Is(err, model.ErrDownloadStale):
-		h.refuse(w, http.StatusForbidden, ResultStale, "download refused")
-		return
-	case errors.Is(err, model.ErrDownloadDisabled):
-		// The device was disabled after it was granted this capability. Same answer as a stale
-		// one on the wire: the device learns nothing it could not learn by asking again.
-		h.refuse(w, http.StatusForbidden, ResultDisabled, "download refused")
-		return
-	case errors.Is(err, model.ErrDownloadGone):
-		h.refuse(w, http.StatusGone, ResultGone, "the artifact is no longer available")
-		return
-	default:
-		log.Error().Err(err).Str("artifact", artifactToken).Msg("resolving a download failed")
-		h.refuse(w, http.StatusInternalServerError, ResultError, "internal error")
+	target := h.resolveDownload(w, ctx, c)
+	if target == nil {
 		return
 	}
 	if h.api.Blobs == nil {
@@ -274,6 +263,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Opening the object can block. Read current authorization again, then check expiry after
+	// the lookups so a grant that expires during either wait cannot start a response.
+	current := h.resolveDownload(w, ctx, c)
+	if current == nil {
+		return
+	}
+	if current.Artifact.ID != target.Artifact.ID || current.Ref != target.Ref {
+		h.refuse(w, http.StatusForbidden, ResultStale, "download refused")
+		return
+	}
+	if h.api.CapabilityExpired(c.Expires) {
+		h.refuse(w, http.StatusForbidden, ResultCapExpired, expiredCapabilityMessage)
+		return
+	}
+
 	hdr := w.Header()
 	setInertHeaders(hdr)
 	hdr.Set("Accept-Ranges", "bytes")
@@ -303,6 +307,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		h.metrics.result(ResultAborted)
 	}
+}
+
+// resolveDownload resolves a verified capability or writes the corresponding refusal.
+func (h *Handler) resolveDownload(w http.ResponseWriter, ctx context.Context, c *model.Capability) *model.DownloadTarget {
+	target, err := h.api.ResolveDownload(ctx, c)
+	switch {
+	case err == nil:
+		return target
+	case errors.Is(err, model.ErrDownloadStale):
+		h.refuse(w, http.StatusForbidden, ResultStale, "download refused")
+	case errors.Is(err, model.ErrDownloadDisabled):
+		// A disabled device sees the same answer as for a stale grant.
+		h.refuse(w, http.StatusForbidden, ResultDisabled, "download refused")
+	case errors.Is(err, model.ErrDownloadGone):
+		h.refuse(w, http.StatusGone, ResultGone, "the artifact is no longer available")
+	default:
+		log.Error().Err(err).Str("artifact", c.ArtifactTok).Msg("resolving a download failed")
+		h.refuse(w, http.StatusInternalServerError, ResultError, "internal error")
+	}
+	return nil
 }
 
 // refuse answers a refusal with a short plain-text body and counts it. Nothing of the artifact has

@@ -247,7 +247,7 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "model/api_updates.go", "Api.publishSyncAnswer", "publishAssignment", "", nil},
 	{claimsOTA + "processor/reports_consumer.go", "ReportsConsumer.grant", "GrantDownload", "", nil},
 	{claimsOTA + "processor/reports_consumer.go", "ReportsConsumer.grant", "PublishGrant", "GrantDownload", nil},
-	{claimsOTA + "download/download.go", "Handler.ServeHTTP", "ResolveDownload", "", nil},
+	{claimsOTA + "download/download.go", "Handler.resolveDownload", "ResolveDownload", "", nil},
 	// TODO(OTA assignment): wire firmware claim admission in v2.1.
 	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "",
 		&claimsException{1, "OTA assignment is deferred to v2.1. Both assignment paths call admitUpdate, whose reader exists only in activation fixtures."}},

@@ -308,10 +308,15 @@ func (api *Api) VerifyCapability(ctx context.Context, raw, artifactToken string)
 		return nil, ErrCapabilityInvalid
 	}
 	exp := time.Unix(p.E, 0).UTC()
-	if !api.now().Before(exp) {
+	if api.CapabilityExpired(exp) {
 		return nil, ErrCapabilityExpired
 	}
 	return &Capability{Tenant: p.T, DeviceToken: p.D, AssignmentID: p.A, Digest: p.G, ArtifactTok: p.X, Expires: exp}, nil
+}
+
+// CapabilityExpired reports whether a verified grant has reached its expiry.
+func (api *Api) CapabilityExpired(expires time.Time) bool {
+	return !api.now().Before(expires)
 }
 
 // DownloadURL is the capability URL a device fetches: the configured public base, the artifact
