@@ -25,6 +25,7 @@ func isBusyRefusal(err error) bool {
 	var busy *DeviceBusyError
 	var stale *rdb.StaleWriteError
 	return errors.As(err, &busy) || errors.As(err, &stale) ||
+		errors.Is(err, ErrProvisioningBusy) ||
 		errors.Is(err, errDevicesBusy) || errors.Is(err, errDeviceBusy) || errors.Is(err, errDeviceOfTypeBusy)
 }
 

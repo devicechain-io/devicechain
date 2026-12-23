@@ -285,7 +285,7 @@ func (c *CalloutResponder) unknownX509Pin(ctx context.Context, req jwt.Authoriza
 		},
 	})
 	if err != nil {
-		if errors.Is(err, model.ErrX509RenewalBusy) {
+		if errors.Is(err, model.ErrProvisioningBusy) {
 			return nil, x509ResultJitBusy
 		}
 		var refusal *model.ProvisioningRefusal
