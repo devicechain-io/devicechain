@@ -219,7 +219,7 @@ v20_interrupt() (
       # The lock the killed run left. A holder that renewed less than a lease ago is waited out; the stranded
       # one is taken with the reclaim command dcctl names, typing its holder back as that command asks.
       sleep 70
-      holder="$(k -n dc-k8s-system get lease dcctl -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the cluster lock"
+      holder="$(read_lease_holder dc-k8s-system lease/dcctl)" || fail "could not read the cluster lock"
       [[ -n "$holder" ]] || fail "the cluster lock has no holder to type back"
       printf '%s\n' "$holder" | "$1" instances reclaim --kube-context "$kube_context" >"$v20_dir/reclaim.log" 2>&1 ||
         fail "dcctl instances reclaim failed (see $v20_dir/reclaim.log)"
