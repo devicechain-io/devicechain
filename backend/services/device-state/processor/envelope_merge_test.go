@@ -38,8 +38,7 @@ func envelopeFrom(t *testing.T, delivered int, ack messaging.Acknowledger, msgs 
 }
 
 // Gate (b): a member that cannot be merged costs its neighbours nothing. They are projected;
-// the envelope is left unacknowledged while the member has deliveries left, and acknowledged
-// once, with the member dropped alone, on its last.
+// the envelope is left unacknowledged for redelivery or, at the cap, advisory recovery.
 func TestAPoisonMemberDoesNotBlockItsEnvelopeMates(t *testing.T) {
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -49,7 +48,7 @@ func TestAPoisonMemberDoesNotBlockItsEnvelopeMates(t *testing.T) {
 		wantResult string
 	}{
 		{"with deliveries left, the envelope is redelivered whole", 1, 0, core.ResultRetry},
-		{"on the last delivery, the member is dropped and the envelope acknowledged", messaging.MaxDeliver, 1, core.ResultDropped},
+		{"on the last delivery, the envelope is left for advisory recovery", messaging.MaxDeliver, 0, core.ResultRetry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			built, _, _ := newFencedStateProcessor(t)
@@ -73,7 +72,7 @@ func TestAPoisonMemberDoesNotBlockItsEnvelopeMates(t *testing.T) {
 			assertProjectedAt(t, built, "ea", t0)
 			assertProjectedAt(t, built, "eb", t0)
 			// The RED counters count MEMBERS, as device-management's do: the poison member under
-			// its own result (so a drop is never hidden behind a neighbour's result) and each
+			// its own result (so a retry is never hidden behind a neighbour's result) and each
 			// healthy member as ok.
 			if v, _, _, _ := gathered(t, reg, "state_messages_total", tc.wantResult); v != 1 {
 				t.Errorf("state_messages_total{result=%s} = %v; want 1 (the poison member)", tc.wantResult, v)
