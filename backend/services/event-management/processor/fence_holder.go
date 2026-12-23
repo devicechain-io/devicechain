@@ -14,7 +14,8 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// maxFenceHeld bounds the events held for one tenant's fence conflict across every writer. The
+// maxFenceHeld bounds the events held for ONE tenant's fence conflict across every writer, so
+// one tenant's conflict cannot push another tenant's events into the failed record. The
 // reader allows 65536 unacknowledged messages, so this never stops delivery; it only decides
 // when a conflict stops being held and starts being reported.
 var maxFenceHeld = 512
@@ -64,8 +65,21 @@ func (ep *EventPersistenceWorker) fenceHolder() *fenceHolder {
 // take holds p and reports true, or reports false when the cap is reached. An event already
 // held once (fenceConflict) is taking its place back and is never refused.
 func (h *fenceHolder) take(ep *EventPersistenceWorker, p pendingEvent) bool {
+	select {
+	case <-h.rw.Halt:
+		return true // stopping: the event stays unacknowledged for the next pod, nothing starts
+	default:
+	}
 	h.mu.Lock()
-	full := !p.fenceConflict && len(h.held)+len(h.inflight) >= maxFenceHeld
+	mine := 0
+	for _, list := range [][]pendingEvent{h.held, h.inflight} {
+		for i := range list {
+			if list[i].tenant == p.tenant {
+				mine++
+			}
+		}
+	}
+	full := !p.fenceConflict && mine >= maxFenceHeld
 	h.mu.Unlock()
 	if full {
 		return false
@@ -74,6 +88,11 @@ func (h *fenceHolder) take(ep *EventPersistenceWorker, p pendingEvent) bool {
 	ep.prepareHeld(&p) // a broker call: not under the lock
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	select {
+	case <-h.rw.Halt:
+		return true
+	default:
+	}
 	h.held = append(h.held, p)
 	h.syncGauge()
 	h.started.Do(func() {
@@ -120,6 +139,7 @@ func (h *fenceHolder) beatLoop() {
 
 // run retries the held events on a jittered, doubling backoff, one at a time.
 func (h *fenceHolder) run() {
+	defer h.release()
 	wait := holdTuning.ProbeMin
 	for {
 		h.mu.Lock()
@@ -134,7 +154,6 @@ func (h *fenceHolder) run() {
 		}
 		select {
 		case <-h.rw.Halt:
-			h.release()
 			return
 		case <-time.After(storehold.Jitter(wait)):
 		}
@@ -142,7 +161,16 @@ func (h *fenceHolder) run() {
 		batch := h.held
 		h.held, h.inflight = nil, batch
 		h.mu.Unlock()
-		for i, p := range batch {
+		for i := range batch {
+			select {
+			case <-h.rw.Halt:
+				return
+			default:
+			}
+			// The beat loop writes progressAt in this array under the lock: copy under it too.
+			h.mu.Lock()
+			p := batch[i]
+			h.mu.Unlock()
 			h.rw.persistOne(p)
 			// Whatever this retry left is no longer held for the fence: it is stored, settled, held
 			// again above, or held for a store outage by the retry writer.

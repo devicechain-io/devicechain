@@ -384,8 +384,8 @@ func (ep *EventPersistenceWorker) dispose(p pendingEvent, err error) {
 	// store is, and acking-and-reporting an event on its fifth delivery because the disk was
 	// full for five minutes throws away data the platform already acknowledged.
 	if !errors.Is(err, ErrDeterministic) && ep.outage(p.ctx, err) {
-		// Whatever fence conflict it was held for, the store is what failed now.
-		p.fenceConflict = false
+		// An event already held for a fence keeps its place: when the store is back and the
+		// fence still stands it is taken again, and a held event is never refused its place.
 		ep.hold(p, err)
 		return
 	}

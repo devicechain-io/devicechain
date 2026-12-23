@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -51,6 +52,8 @@ type batchRig struct {
 	acks    *ackLog
 	reg     *prometheus.Registry
 	lookup  tenantLifecycleLookup
+	// stop is the processor stopping: it closes Halt, once.
+	stop func()
 
 	mu       sync.Mutex
 	failures []failure
@@ -70,8 +73,10 @@ func newBatchRig(t *testing.T, maxBatch int) *batchRig {
 	// The fence holder's goroutines stop with the test.
 	halt := make(chan struct{})
 	ep.Halt = halt
+	var once sync.Once
+	r.stop = func() { once.Do(func() { close(halt) }) }
 	t.Cleanup(func() {
-		close(halt)
+		r.stop()
 		if ep.fence != nil {
 			ep.fence.goroutines.Wait() // the holder reads global tuning that other tests reset
 		}
@@ -1140,22 +1145,121 @@ func TestAnEventPastTheFenceCapIsReportedThenAcknowledged(t *testing.T) {
 	require.Len(t, r.acks.acked(), 3, "and acknowledged after their report")
 }
 
-// When a retry of a fenced event fails only because the store is out, it is no longer a fence
-// conflict: the conflict gauge clears, the store hold takes it, and it is stored on recovery.
-func TestAHeldEventWhoseRetryFindsTheStoreOutIsNoLongerAFenceConflict(t *testing.T) {
+// STOPPING DURING A RETRY with several events held: the holder finishes the one it is on, tries
+// no more, and leaves every held event unacknowledged and unreported. The next pod gets them.
+func TestStoppingDuringAFenceRetryTriesNoMoreHeldEvents(t *testing.T) {
 	fastProbes(t)
+	r := newBatchRig(t, 8)
+	gate := make(chan struct{})
+	var blocking atomic.Bool
+	var calls atomic.Int32
+	r.lookup = func(ctx context.Context, _ string) error {
+		if blocking.Load() {
+			calls.Add(1)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}
+		return nil // active tenant: held
+	}
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 5, fenceCostTenant, true))
+	require.EqualValues(t, 5, r.gauge(t, metricFenceHeld))
+	blocking.Store(true)
+	waitUntil(t, "the holder to be inside a retry", func() bool { return calls.Load() >= 1 })
+	r.stop()
+	close(gate)
+	r.ep.fence.goroutines.Wait()
+	require.EqualValues(t, 1, calls.Load(), "the retry went on past the stop")
+	require.Zero(t, r.gauge(t, metricFenceHeld))
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+}
+
+// An event handed to the holder after the stop is left unacknowledged and starts nothing.
+func TestAnEventTakenAfterTheStopStartsNothing(t *testing.T) {
+	r := newBatchRig(t, 4)
+	r.stop()
+	ctx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, r.lookup)
+	p, ok := r.ep.admit(ctx, r.messages(t, 1, fenceCostTenant, true)[0], func(string) {})
+	require.True(t, ok)
+	require.True(t, r.ep.fenceHolder().take(r.ep, p))
+	r.ep.fence.mu.Lock()
+	kept := len(r.ep.fence.held)
+	r.ep.fence.mu.Unlock()
+	require.Zero(t, kept, "an event taken after the stop is not even held")
+	r.ep.fence.goroutines.Wait()
+	require.Zero(t, r.gauge(t, metricFenceHeld))
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+}
+
+// The retry loop copies each held event while the beat loop writes its progress time: under the
+// race detector the copy has to be taken under the lock.
+func TestRetryingHeldEventsWhileTheyAreBeatenIsRaceFree(t *testing.T) {
+	fastProbes(t)
+	old := holdTuning.ProgressEvery
+	holdTuning.ProgressEvery = 2 * time.Millisecond
+	t.Cleanup(func() { holdTuning.ProgressEvery = old })
+	r := newBatchRig(t, 64)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	r.run(r.messages(t, 40, fenceCostTenant, true))
+	time.Sleep(300 * time.Millisecond) // sleep-ok: several retry passes under the beat
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "every held event to be stored", func() bool { return len(r.acks.acked()) == 40 })
+}
+
+// The cap is per tenant: one tenant at its cap does not push another tenant's events into the
+// failed record.
+func TestTheFenceCapIsPerTenant(t *testing.T) {
+	fastProbes(t)
+	old := maxFenceHeld
+	maxFenceHeld = 2
+	t.Cleanup(func() { maxFenceHeld = old })
+	r := newBatchRig(t, 8)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, "tenant-a")
+	plantFence(t, r.db, fenceCostTenant)
+	var msgs []messaging.Message
+	for i := 0; i < 2; i++ {
+		msgs = append(msgs, consumed(t, r.acks, i, "tenant-a", 1, batchEvent(i, true, batchT0)))
+	}
+	for i := 2; i < 4; i++ {
+		msgs = append(msgs, consumed(t, r.acks, i, fenceCostTenant, 1, batchEvent(i, true, batchT0)))
+	}
+	r.run(msgs)
+	require.EqualValues(t, 4, r.gauge(t, metricFenceHeld), "both tenants hold their two")
+	require.Empty(t, r.reported())
+	require.Empty(t, r.acks.acked())
+}
+
+// A held event whose retry meets a store outage keeps its place: when the store is back and the
+// fence still stands it is taken again even though the holder is full.
+func TestAHeldEventWhoseRetryMeetsAnOutageIsNeverRefusedItsPlace(t *testing.T) {
+	fastProbes(t)
+	old := maxFenceHeld
+	maxFenceHeld = 1
+	t.Cleanup(func() { maxFenceHeld = old })
 	r := newBatchRig(t, 4)
 	r.lookup = func(context.Context, string) error { return nil }
 	plantFence(t, r.db, fenceCostTenant)
-	r.run(r.messages(t, 1, fenceCostTenant, true))
-	waitUntil(t, "the event to be held for the fence", func() bool { return r.gauge(t, metricFenceHeld) == 1 })
+	ctx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, r.lookup)
+	msgs := r.messages(t, 2, fenceCostTenant, true)
+	filler, ok := r.ep.admit(ctx, msgs[1], func(string) {})
+	require.True(t, ok)
+	require.True(t, r.ep.fenceHolder().take(r.ep, filler), "the holder is now full for this tenant")
+	held, ok := r.ep.admit(ctx, msgs[0], func(string) {})
+	require.True(t, ok)
+	held.fenceConflict = true // it was held for the fence before
 	r.api.storeErr = &pgconn.PgError{Code: "53100", Message: "No space left on device"}
 	r.api.storeDown.Store(true)
-	liftFence(t, r.db, fenceCostTenant)
-	waitUntil(t, "the store hold to take it", func() bool { return r.gauge(t, metricHeld) == 1 })
-	require.Zero(t, r.gauge(t, metricFenceHeld))
+	r.ep.persistOne(held)
+	require.Len(t, r.ep.held, 1, "the store hold took it")
+	require.True(t, r.ep.held[0].fenceConflict, "and it still remembers the fence")
 	r.api.storeDown.Store(false)
-	waitUntil(t, "the event to be stored", func() bool { return len(r.acks.acked()) == 1 })
-	waitUntil(t, "the store hold to clear", func() bool { return r.gauge(t, metricHeld) == 0 })
-	require.Empty(t, r.reported())
+	r.ep.settleHeld(context.Background()) // the store is back; the fence still stands
+	require.EqualValues(t, 2, r.gauge(t, metricFenceHeld))
+	require.Empty(t, r.reported(), "a held event is never refused its place")
 }

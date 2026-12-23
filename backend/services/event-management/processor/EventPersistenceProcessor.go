@@ -93,6 +93,8 @@ type EventPersistenceProcessor struct {
 	procCancel context.CancelFunc
 	readerWG   sync.WaitGroup
 	workerWG   sync.WaitGroup
+	// fence is the shared holder of events a tenant write fence refused; stop waits for its goroutines.
+	fence      *fenceHolder
 	outboundWG sync.WaitGroup
 
 	// readPacer spaces out the retries after a non-EOF read error and ends the loop once
@@ -487,6 +489,7 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 			fence = newFenceHolder(resolver)
 		}
 		resolver.fence = fence
+		eproc.fence = fence
 		eproc.workers = append(eproc.workers, resolver)
 		eproc.workerWG.Add(1)
 		go func(r *EventPersistenceWorker) {
@@ -606,6 +609,9 @@ func (eproc *EventPersistenceProcessor) ExecuteStop(context.Context) error {
 	eproc.readerWG.Wait()   // reader stopped: no more sends to messages
 	close(eproc.messages)   //
 	eproc.workerWG.Wait()   // workers drained + exited: no more sends to failed
+	if eproc.fence != nil { // the fence holder reports to failed too: it ends before the channel closes
+		eproc.fence.goroutines.Wait()
+	}
 	close(eproc.failed)     //
 	eproc.outboundWG.Wait() // outbound loop drained + exited
 	return nil
