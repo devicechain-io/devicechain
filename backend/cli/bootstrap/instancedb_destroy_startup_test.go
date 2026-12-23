@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -97,8 +98,8 @@ func TestInstanceDatabaseDestroyWaitsForASessionStillStarting(t *testing.T) {
 		if err == nil {
 			c.Close(context.Background())
 		}
-		// The waiting drop may end the session the moment it is listed (57P01): that is still a login that came up.
-		up <- err == nil || pgErrorCode(err) == "57P01"
+		// The waiting drop may end the session the moment it is listed (admin shutdown): that is still a login that came up.
+		up <- err == nil || rdb.IsServerUnavailable(err)
 	}()
 	require.Eventually(t, func() bool {
 		var waiting bool
