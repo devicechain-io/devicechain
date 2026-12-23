@@ -7,6 +7,7 @@ import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth, consumeSessionExpired } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
+import { TenantChoice } from '@/routes/TenantChoice';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Logo } from '@/components/brand/Logo';
@@ -299,20 +300,13 @@ export default function LoginPage() {
           <div className="space-y-3 rounded-lg border border-border bg-card p-6">
             {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
             {identity.memberships.map((m) => (
-              <Button
+              <TenantChoice
                 key={m.tenant}
-                variant="outline"
-                className="w-full justify-between"
-                // Shown so the tenant does not silently vanish, but a password sign-in
-                // cannot enter it: the server would refuse it (SSO_REQUIRED).
+                membership={m}
                 disabled={submitting || m.ssoRequired}
-                onClick={() => handleSelectTenant(m.tenant)}
-              >
-                <span>{m.tenant}</span>
-                {m.ssoRequired && (
-                  <span className="text-xs text-muted-foreground">{t('ssoRequiredBadge')}</span>
-                )}
-              </Button>
+                onSelect={handleSelectTenant}
+                status={m.ssoRequired ? t('ssoRequiredBadge') : undefined}
+              />
             ))}
             <Button
               variant="ghost"

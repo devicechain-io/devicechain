@@ -13,8 +13,10 @@ import type {
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
-export type IdentityAuth = LoginMutation['login'];
-export type Membership = IdentityAuth['memberships'][number];
+type LoginResult = LoginMutation['login'];
+// Stored sign-ins can predate tenantName.
+export type Membership = Omit<LoginResult['memberships'][number], 'tenantName'> & { tenantName?: string | null };
+export type IdentityAuth = Omit<LoginResult, 'memberships'> & { memberships: Membership[] };
 export type AuthToken = SelectTenantMutation['selectTenant'];
 export type CurrentTenant = CurrentTenantQuery['tenant'];
 export type CurrentUser = MeQuery['me'];
@@ -33,6 +35,7 @@ const LOGIN = graphql(`
       superuser
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }
@@ -56,6 +59,7 @@ const VERIFY_MFA = graphql(`
       superuser
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }
@@ -110,6 +114,7 @@ const COMPLETE_SSO = graphql(`
       superuser
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }
@@ -217,6 +222,7 @@ const IDENTITY_MEMBERSHIPS = graphql(`
   query IdentityMemberships($identityToken: String!) {
     identityMemberships(identityToken: $identityToken) {
       tenant
+      tenantName
       roles
       ssoRequired
     }

@@ -86,9 +86,13 @@ account can belong to more than one.
 - If your account belongs to no tenant yet, the console says so. Ask an administrator to add you
   to one.
 
+The tenant picker shows names with copyable IDs underneath. Use the IDs to tell tenants with the same name apart. A tenant without a name appears by ID.
+
 Instance operators (superusers) do not choose a tenant at sign-in. They land in the admin
 console, which is covered in
 [Administering the instance](/user-guide/administering-the-instance).
+
+Use **Switch to tenant** in the admin user menu to choose one of your memberships.
 
 ## When your session expires
 

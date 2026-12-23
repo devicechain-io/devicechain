@@ -9,6 +9,7 @@ import { MfaCodeStep } from '@/components/mfa/MfaCodeStep';
 import { MFA_CODE, mfaChallengeOf, type MfaChallenge } from '@/lib/mfaChallenge';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
+import { TenantChoice } from '@/routes/TenantChoice';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -212,21 +213,18 @@ export default function AcceptInvitationPage() {
               {accepted.memberships
                 .filter((m) => !m.ssoRequired)
                 .map((m) => (
-                  <Button
+                  <TenantChoice
                     key={m.tenant}
-                    variant="outline"
-                    className="w-full justify-start"
+                    membership={m}
                     disabled={busy}
-                    onClick={() => {
+                    onSelect={(tenant) => {
                       setBusy(true);
-                      enter(accepted, m.tenant).catch((err) => {
+                      enter(accepted, tenant).catch((err) => {
                         setError(t(signInErrorKey(err, 'login:enterTenantFailed')));
                         setBusy(false);
                       });
                     }}
-                  >
-                    {m.tenant}
-                  </Button>
+                  />
                 ))}
             </>
           ) : identityToken ? (

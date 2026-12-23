@@ -12,7 +12,7 @@
 
 import '@/i18n/config';
 import { GraphQLRequestError } from '@devicechain/client';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -47,7 +47,12 @@ beforeEach(async () => {
   await i18n.changeLanguage('en');
 });
 
-afterEach(cleanup);
+const initialClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+afterEach(() => {
+  cleanup();
+  if (initialClipboard) Object.defineProperty(navigator, 'clipboard', initialClipboard);
+  else Reflect.deleteProperty(navigator, 'clipboard');
+});
 
 function renderLogin() {
   render(
@@ -134,6 +139,52 @@ describe('entering a tenant', () => {
     await submitCredentials();
     fireEvent.click(await screen.findByRole('button', { name: 'acme' }));
   };
+
+  it('distinguishes duplicate names and selects the exact ID', async () => {
+    login.mockResolvedValue({
+      ...TWO_TENANTS,
+      memberships: TWO_TENANTS.memberships.map((m) => ({ ...m, tenantName: 'Shared Works' })),
+    });
+    renderLogin();
+    await submitCredentials();
+
+    const choices = await screen.findAllByRole('button', { name: 'Shared Works' });
+    expect(choices).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Shared Works', description: 'acme' })).toBeTruthy();
+    const copy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
+    for (const value of ['acme', 'globex']) {
+      const button = screen.getByRole('button', { name: i18n.t('common:copyAria', { value }) });
+      expect(within(button).getByText(value)).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common:copyAria', { value: 'globex' }) }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith('globex'));
+    expect(selectTenant).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shared Works', description: 'globex' }));
+    await waitFor(() => expect(selectTenant).toHaveBeenCalledWith(TWO_TENANTS.identityToken, 'globex'));
+  });
+
+  it('uses the ID as the name for an unnamed tenant', async () => {
+    login.mockResolvedValue({
+      ...TWO_TENANTS,
+      memberships: [{ ...TWO_TENANTS.memberships[0], tenantName: null }, TWO_TENANTS.memberships[1]],
+    });
+    renderLogin();
+    await submitCredentials();
+    expect(await screen.findByRole('button', { name: 'acme' })).toBeTruthy();
+  });
+
+  it('enters a sole named membership immediately by ID', async () => {
+    login.mockResolvedValue({
+      ...TWO_TENANTS,
+      memberships: [{ ...TWO_TENANTS.memberships[0], tenantName: 'Acme Works' }],
+    });
+    renderLogin();
+    await submitCredentials();
+    await waitFor(() => expect(selectTenant).toHaveBeenCalledExactlyOnceWith(TWO_TENANTS.identityToken, 'acme'));
+    expect(screen.queryByRole('button', { name: 'Acme Works' })).toBeNull();
+  });
 
   it('reports the tenant failure when the server evaluated it and refused', async () => {
     selectTenant.mockRejectedValue(REJECTED);

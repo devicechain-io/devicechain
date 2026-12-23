@@ -88,16 +88,13 @@ Todas las páginas tienen una barra de cabecera. A la izquierda está el nombre 
 que estás. En una página de detalle, como la de un dispositivo, un enlace a la derecha te lleva
 de vuelta a la lista.
 
-En el extremo derecho está el distintivo de inquilino. Muestra en qué inquilino estás trabajando:
-el nombre del inquilino y, debajo, su token.
+En el extremo derecho, el distintivo muestra el nombre del inquilino actual. Selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, el distintivo muestra su ID, que puedes copiar.
 
 <GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'acme (sim)' y, debajo, el token 'sim-acme' en letra monoespaciada." />
 
 Si tu inquilino ha subido un logotipo, el distintivo muestra el logotipo en lugar del icono de
 edificio.
-Si tu acceso está limitado a algunos de los clientes del inquilino, la segunda línea nombra esos
-clientes y tu rol en lugar del token: por ejemplo **Acme · viewer**, el nombre del cliente y después
-el token de tu rol.
+Si tu acceso está limitado a algunos de los clientes del inquilino, el distintivo también muestra esos clientes y tu rol, por ejemplo **Acme · viewer**.
 Todo lo que ves y cambias en la consola pertenece a este inquilino. Para trabajar en
 otro inquilino, cierra sesión y elígelo al volver a iniciarla.
 

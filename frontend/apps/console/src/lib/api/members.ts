@@ -350,6 +350,7 @@ const ACCEPT_INVITATION = graphql(`
       superuser
       memberships {
         tenant
+        tenantName
         roles
         ssoRequired
       }
