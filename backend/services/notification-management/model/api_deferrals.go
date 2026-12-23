@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -27,7 +29,8 @@ func (api *Api) DeferNotifications(ctx context.Context, deferrals []*Notificatio
 	for _, d := range deferrals {
 		d.HoldUntil = sql.NullTime{Time: d.ReleaseAt, Valid: true}
 	}
-	return api.RDB.DB(ctx).Clauses(clause.OnConflict{
+	db := api.RDB.DB(ctx)
+	return db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "alarm_token"}, {Name: "policy_id"}},
 		DoUpdates: clause.Assignments(map[string]any{
 			// The audit follows the held event: a newer event replaces it (with NULL when the
@@ -38,7 +41,7 @@ func (api *Api) DeferNotifications(ctx context.Context, deferrals []*Notificatio
 				"THEN NULL ELSE notification_deferrals.lease_until END"},
 			"release_at": clause.Column{Table: "excluded", Name: "release_at"},
 			"hold_until": clause.Column{Table: "excluded", Name: "hold_until"},
-			"updated_at": clause.Column{Table: "excluded", Name: "updated_at"},
+			"updated_at": deferralVersionFloor(db, "notification_deferrals.updated_at", clause.Column{Table: "excluded", Name: "updated_at"}),
 			"attempts":   clause.Column{Table: "excluded", Name: "attempts"},
 			// The event columns move together, and only forward in event time.
 			"alarm_key":     newerOf("alarm_key"),
@@ -60,35 +63,34 @@ func newerOf(column string) clause.Expr {
 // ended at `now`, earliest first, at most limit of them. The scheduler releases them.
 func (api *Api) DueNotificationDeferrals(ctx context.Context, now time.Time, limit int) ([]*NotificationDeferral, error) {
 	found := make([]*NotificationDeferral, 0)
+	db := api.RDB.DB(ctx)
 	// An older policy editor can bring release_at forward during a send.
-	err := api.RDB.DB(ctx).Where("release_at <= ? AND (lease_until IS NULL OR lease_until <= ?)", now, now).
+	// Sample the clock in the statement so the release_at index can use the bound.
+	clock := gorm.Expr("(SELECT ?)", rdb.WallNowExpr(db, func() time.Time { return now }))
+	err := dueDeferrals(db, clock).
 		Order("release_at ASC, id ASC").Limit(limit).Find(&found).Error
 	return found, err
 }
 
-// ClaimNotificationDeferral takes a deferral by DELETING it, and reports
-// whether this caller won. It is a compare-and-swap on (id, updated_at): two replicas
-// releasing the same row race on the delete and exactly one sees a row affected — and a
-// row a newer event REPLACED since it was read is not claimed at all (its updated_at moved),
-// so the next pass releases the newer event instead of this caller sending the stale one.
-//
-// It is the DROP path's claim. A release that SENDS leases the row instead (see
-// LeaseNotificationDeferral), because deleting the only page about an alarm before it is
-// sent loses it if the sender dies.
+func dueDeferrals(db *gorm.DB, now any) *gorm.DB {
+	return db.Where("release_at <= ? AND (lease_until IS NULL OR lease_until <= ?)", now, now)
+}
+
+func unchangedDeferral(db *gorm.DB, d *NotificationDeferral) *gorm.DB {
+	return db.Where("updated_at = ? AND occurred_time = ? AND release_at = ?", d.UpdatedAt, d.OccurredTime, d.ReleaseAt).
+		Where(clause.Eq{Column: "lease_until", Value: d.LeaseUntil})
+}
+
+// ClaimNotificationDeferral takes a due deferral by deleting the snapshot the
+// worker read. This is the drop path. A worker that sends must lease instead.
 func (api *Api) ClaimNotificationDeferral(ctx context.Context, d *NotificationDeferral) (bool, error) {
-	// occurred_time is in the guard as well as updated_at: a replacement by a newer event
-	// always moves it, so a stale copy loses even where the store's clock is too coarse for
-	// updated_at to have moved (SQLite keeps milliseconds).
-	result := api.RDB.DB(ctx).Where("updated_at = ? AND occurred_time = ?", d.UpdatedAt, d.OccurredTime).
+	result := unchangedDeferral(api.RDB.DB(ctx), d).
 		Delete(&NotificationDeferral{ID: d.ID})
 	return result.RowsAffected == 1, result.Error
 }
 
-// LeaseNotificationDeferral takes a deferral for release WITHOUT deleting it: its release
-// time moves to `until`, a lease long enough to send it, and the caller reports whether it
-// won. It is a compare-and-swap on (id, updated_at), so two replicas releasing the same
-// row race on the update and exactly one wins, and a row a newer event REPLACED since it
-// was read is not leased at all.
+// LeaseNotificationDeferral takes a deferral for release WITHOUT deleting it.
+// On success d carries the exact deadline stored by the DB.
 //
 // 🔴 WHY A LEASE AND NOT A DELETE. A held notification is the ONLY page about its alarm:
 // nothing went out when it was raised. Deleting it before sending (the escalation claim's
@@ -99,41 +101,82 @@ func (api *Api) ClaimNotificationDeferral(ctx context.Context, d *NotificationDe
 // the lease runs out and is sent then. The cost is the other direction, a page sent twice
 // if the pod dies between the send and the finish, and for an alerting service a
 // duplicate page is the failure to prefer.
-func (api *Api) LeaseNotificationDeferral(ctx context.Context, d *NotificationDeferral, until time.Time) (bool, error) {
-	// release_at is in the guard as well as updated_at: the lease always moves it (from due
-	// to the end of the lease), so a second lease from the same read loses even where the
-	// store's clock is too coarse for updated_at to have moved (SQLite keeps milliseconds).
-	result := api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
-		Where("updated_at = ? AND release_at = ?", d.UpdatedAt, d.ReleaseAt).
-		Updates(map[string]any{"release_at": until, "lease_until": until})
+func (api *Api) LeaseNotificationDeferral(ctx context.Context, d *NotificationDeferral,
+	duration time.Duration, clock func() time.Time) (bool, error) {
+	db := api.RDB.DB(ctx)
+	leased := NotificationDeferral{ID: d.ID}
+	claim := unchangedDeferral(db.Model(&leased), d)
+	now := rdb.WallNowExpr(db, clock)
+	var result *gorm.DB
+	if db.Dialector.Name() == "postgres" {
+		// Lock the candidate before sampling the clock in the UPDATE. Returning
+		// reads the token in that same statement, including PostgreSQL's precision.
+		locked := unchangedDeferral(db.Model(&NotificationDeferral{}), d).
+			Where(clause.Eq{Column: "id", Value: d.ID}).
+			Select("id", "release_at", "lease_until").Limit(1).Clauses(clause.Locking{Strength: "UPDATE"})
+		candidate := gorm.Expr("(SELECT id FROM (?) AS locked WHERE release_at <= ? AND (lease_until IS NULL OR lease_until <= ?))",
+			locked, now, now)
+		claim = claim.Where(clause.Eq{Column: clause.PrimaryColumn, Value: candidate})
+		deadline := gorm.Expr(`(SELECT deadline, deadline FROM (
+			SELECT GREATEST(? + ? * INTERVAL '1 microsecond',
+			                updated_at + INTERVAL '1 microsecond',
+			                lease_until + INTERVAL '1 microsecond') AS deadline OFFSET 0
+		) AS stamp)`, now, max(1, duration.Microseconds()))
+		result = claim.Clauses(clause.Returning{Columns: []clause.Column{{Name: "lease_until"}}},
+			clause.Set{
+				{Column: clause.Column{Name: "(release_at, lease_until)", Raw: true}, Value: deadline},
+				{Column: clause.Column{Name: "updated_at"}, Value: deferralVersionFloor(db, "updated_at", now)},
+			}).Updates(map[string]any{})
+	} else {
+		at := now.(time.Time)
+		until := at.Add(max(time.Microsecond, duration))
+		result = claim.Where("lease_until IS NULL OR lease_until <= ?", at).Updates(map[string]any{"release_at": until, "lease_until": until,
+			"updated_at": deferralVersionFloor(db, "updated_at", at)})
+		leased.LeaseUntil = sql.NullTime{Time: until, Valid: true}
+	}
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	d.LeaseUntil = leased.LeaseUntil
+	return true, nil
+}
+
+// deferralVersionFloor preserves the last cleared lease's deadline in updated_at.
+// Even after clearing a lease and stepping the clock back, a new deadline cannot
+// repeat the token of an earlier lease on this event.
+func deferralVersionFloor(db *gorm.DB, column string, value any) clause.Expr {
+	if db.Dialector.Name() == "postgres" {
+		return gorm.Expr("GREATEST("+column+", ?)", value)
+	}
+	return gorm.Expr("MAX("+column+", ?)", value)
+}
+
+func ownedDeferral(db *gorm.DB, d *NotificationDeferral) *gorm.DB {
+	return db.Where("occurred_time = ? AND lease_until = ?", d.OccurredTime, d.LeaseUntil)
+}
+
+// FinishNotificationDeferral removes the held event only while this worker owns
+// its lease. A later lease or a replacement event makes settlement a no-op.
+func (api *Api) FinishNotificationDeferral(ctx context.Context, d *NotificationDeferral) (bool, error) {
+	result := ownedDeferral(api.RDB.DB(ctx), d).Delete(&NotificationDeferral{ID: d.ID})
 	return result.RowsAffected == 1, result.Error
 }
 
-// FinishNotificationDeferral removes a leased deferral once its release is decided (sent,
-// or given up on). It is keyed on the held event's occurred time, not on updated_at: the
-// lease itself moved updated_at, and a NEWER event that replaced the row while it was
-// being sent must stay held, while a redelivery of the same or an older event (which the
-// upsert never lets replace it) changes nothing that matters.
-func (api *Api) FinishNotificationDeferral(ctx context.Context, d *NotificationDeferral) error {
-	return api.RDB.DB(ctx).Where("occurred_time = ?", d.OccurredTime).
-		Delete(&NotificationDeferral{ID: d.ID}).Error
-}
-
-// RetryNotificationDeferral puts a leased deferral whose release reached no channel back
-// for another try at `at`, with its attempt count raised. Keyed like
-// FinishNotificationDeferral: a newer event that replaced the row is left as it is.
+// RetryNotificationDeferral returns our lease and spends one attempt.
 func (api *Api) RetryNotificationDeferral(ctx context.Context, d *NotificationDeferral, at time.Time) error {
-	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
-		Where("occurred_time = ?", d.OccurredTime).
-		Updates(map[string]any{"release_at": at, "hold_until": at, "lease_until": nil, "attempts": d.Attempts + 1}).Error
+	return api.returnDeferral(ctx, d, at, map[string]any{"attempts": d.Attempts + 1})
 }
 
-// ReturnUnattemptedDeferral releases only our lease and leaves the retry
-// count alone. A replacement event or a later sender must keep its schedule.
+// ReturnUnattemptedDeferral returns our lease without spending an attempt.
 func (api *Api) ReturnUnattemptedDeferral(ctx context.Context, d *NotificationDeferral, now time.Time) error {
-	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
-		Where("occurred_time = ? AND lease_until = ?", d.OccurredTime, d.LeaseUntil.Time).
-		Updates(map[string]any{"release_at": now, "hold_until": now, "lease_until": nil}).Error
+	return api.returnDeferral(ctx, d, now, make(map[string]any))
+}
+
+func (api *Api) returnDeferral(ctx context.Context, d *NotificationDeferral, at time.Time, updates map[string]any) error {
+	db := api.RDB.DB(ctx)
+	updates["release_at"], updates["hold_until"], updates["lease_until"] = at, at, nil
+	updates["updated_at"] = deferralVersionFloor(db, "updated_at", d.LeaseUntil)
+	return ownedDeferral(db.Model(&NotificationDeferral{ID: d.ID}), d).Updates(updates).Error
 }
 
 // ResolveNotificationDeferrals deletes what is held for an alarm that was acknowledged or
@@ -187,9 +230,10 @@ func (api *Api) SupersedeNotificationDeferralsWithAudit(ctx context.Context, ala
 // event's write already set the release it needs.
 func (api *Api) RescheduleNotificationDeferral(ctx context.Context, d *NotificationDeferral, at time.Time) error {
 	// The model carries the row's id so the audit journal records which row moved.
-	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).
-		Where("updated_at = ?", d.UpdatedAt).
-		Updates(map[string]any{"release_at": at, "hold_until": at}).Error
+	db := api.RDB.DB(ctx)
+	return unchangedDeferral(db.Model(&NotificationDeferral{ID: d.ID}), d).
+		Updates(map[string]any{"release_at": at, "hold_until": at,
+			"updated_at": deferralVersionFloor(db, "updated_at", db.NowFunc())}).Error
 }
 
 // DistinctDeferralTenants lists the tenants holding any deferred notification. It runs
@@ -215,8 +259,10 @@ func (api *Api) NotificationDeferralsByAlarmToken(ctx context.Context, alarmToke
 // the window responsible for this re-hold. It does not change the held event or a
 // concurrent replacement; callers re-hold only after a successful live suppression lookup.
 func (api *Api) RescheduleSuppressedNotificationDeferral(ctx context.Context, d *NotificationDeferral, at time.Time, window string) error {
-	return api.RDB.DB(ctx).Model(&NotificationDeferral{ID: d.ID}).Where("updated_at = ?", d.UpdatedAt).
-		Updates(map[string]any{"release_at": at, "hold_until": at, "held_by_window": window}).Error
+	db := api.RDB.DB(ctx)
+	return unchangedDeferral(db.Model(&NotificationDeferral{ID: d.ID}), d).
+		Updates(map[string]any{"release_at": at, "hold_until": at, "held_by_window": window,
+			"updated_at": deferralVersionFloor(db, "updated_at", db.NowFunc())}).Error
 }
 
 // ResolveNotificationDeferralsWithAudit returns the window-held subset actually deleted,

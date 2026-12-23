@@ -308,8 +308,8 @@ func (api *Api) UpdateNotificationPolicy(ctx context.Context, token string,
 			now := time.Now()
 			if err := tx.Model(&NotificationDeferral{}).Where("policy_id = ?", policy.ID).
 				Where("release_at = hold_until").
-				Where("lease_until IS NULL OR lease_until <= ?", now).
-				Update("release_at", now).Error; err != nil {
+				Where("lease_until IS NULL OR lease_until <= ?", rdb.WallNowExpr(tx, func() time.Time { return now })).
+				Updates(map[string]any{"release_at": now, "updated_at": deferralVersionFloor(tx, "updated_at", now)}).Error; err != nil {
 				return err
 			}
 		}

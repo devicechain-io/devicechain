@@ -24,7 +24,7 @@ func TestDeferralLeaseSurvivesPolicyEditsDuringRollout(t *testing.T) {
 		AlarmToken: "a1", PolicyId: p.ID, AlarmKey: "k", OccurredTime: now, ReleaseAt: now, Event: datatypes.JSON(`{}`),
 	}}))
 	row := mustOneDeferral(t, api)
-	won, err := api.LeaseNotificationDeferral(ctx, row, until)
+	won, err := api.LeaseNotificationDeferral(ctx, row, time.Hour, func() time.Time { return now })
 	require.NoError(t, err)
 	require.True(t, won)
 	req := &NotificationPolicyUpdateRequest{}
@@ -113,10 +113,10 @@ func TestDeferralLeaseFinishRetryAndResolve(t *testing.T) {
 	read := mustOneDeferral(t, api)
 	stale := *read
 
-	if won, err := api.LeaseNotificationDeferral(ctx, read, release.Add(time.Minute)); err != nil || !won {
+	if won, err := api.LeaseNotificationDeferral(ctx, read, time.Minute, func() time.Time { return release }); err != nil || !won {
 		t.Fatalf("first lease: won=%v err=%v", won, err)
 	}
-	if won, _ := api.LeaseNotificationDeferral(ctx, &stale, release.Add(time.Minute)); won {
+	if won, _ := api.LeaseNotificationDeferral(ctx, &stale, time.Minute, func() time.Time { return release }); won {
 		t.Fatal("a second replica's lease of the same read won")
 	}
 	if due, _ := api.DueNotificationDeferrals(ctx, release, 10); len(due) != 0 {
@@ -127,7 +127,7 @@ func TestDeferralLeaseFinishRetryAndResolve(t *testing.T) {
 	if err := api.DeferNotifications(ctx, []*NotificationDeferral{held("MAJOR", t0.Add(time.Minute))}); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.FinishNotificationDeferral(ctx, read); err != nil {
+	if _, err := api.FinishNotificationDeferral(ctx, read); err != nil {
 		t.Fatal(err)
 	}
 	if err := api.RetryNotificationDeferral(ctx, read, release); err != nil {
