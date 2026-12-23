@@ -389,6 +389,24 @@ func (s *Store) TenantByToken(ctx context.Context, token string) (*Tenant, error
 	return &t, nil
 }
 
+// MembershipTenants reads the tenant fields used by the sign-in roster in one
+// statement. The membership subquery keeps the SQL parameter count fixed.
+func (s *Store) MembershipTenants(ctx context.Context, identityID uint) (map[string]*Tenant, error) {
+	db := s.sys(ctx)
+	memberTokens := db.Model(&Membership{}).Select("tenant_id").Where("identity_id = ?", identityID)
+	var tenants []Tenant
+	if err := db.Select("iam_tenants.token, iam_tenants.name, iam_tenants.enabled, "+
+		"iam_tenants.purge_state, iam_tenants.sso_enforced, iam_tenants.mfa_required").
+		Joins("Tier").Where("iam_tenants.token IN (?)", memberTokens).Find(&tenants).Error; err != nil {
+		return nil, err
+	}
+	byToken := make(map[string]*Tenant, len(tenants))
+	for i := range tenants {
+		byToken[tenants[i].Token] = &tenants[i]
+	}
+	return byToken, nil
+}
+
 // MembershipByIdentityTenant resolves an identity's membership in a tenant (with
 // its tenant roles preloaded), or returns gorm.ErrRecordNotFound.
 func (s *Store) MembershipByIdentityTenant(ctx context.Context, identityID uint, tenant string) (*Membership, error) {

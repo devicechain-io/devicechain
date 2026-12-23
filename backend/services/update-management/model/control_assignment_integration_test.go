@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
@@ -27,6 +28,63 @@ type sqlFilter = gorm.ParamsFilter
 type assignmentTrace struct {
 	*rdbtest.StatementCounter
 	sqlFilter
+}
+
+func TestClaimsV20OTAObservingAssignmentPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	api := e.replica()
+	api.issuerEnabledForTest = true
+	require.NoError(t, api.StartControlIssuer(t.Context(), e.tenant))
+	reads := 0
+	api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+		require.Equal(t, e.tenant, tenant)
+		reads++
+		return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
+	})
+	v, err := api.AssignArtifact(e.ctx(), "dev-0", "fw-2")
+	require.NoError(t, err)
+	require.Equal(t, string(ota.StateQueued), v.Attempt.State)
+	admitted, err := api.AssignArtifact(e.ctx(), "dev-0", "fw-2")
+	require.NoError(t, err)
+	require.Equal(t, v.Attempt.Token, admitted.Attempt.Token)
+	require.Len(t, e.desired.sent, 2)
+	require.Equal(t, 4, reads, "read policy for each write and publish, including retries")
+}
+
+func TestClaimsV20OTAMissingAssignmentAdmissionPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	api := e.replica()
+	api.issuerEnabledForTest = true
+	require.NoError(t, api.StartControlIssuer(t.Context(), e.tenant))
+	deferred := func(t *testing.T) {
+		t.Helper()
+		_, err := api.AssignArtifact(e.ctx(), "dev-0", "fw-2")
+		require.ErrorIs(t, err, errUpdateDeferred)
+		var reason interface{ Extensions() map[string]any }
+		require.ErrorAs(t, err, &reason)
+		require.Equal(t, "UPDATE_CONTROL_DEFERRED", reason.Extensions()["code"])
+		require.Empty(t, e.inFlightAttempts(t, api))
+		require.Empty(t, e.desired.sent)
+	}
+	t.Run("no reader", deferred)
+	t.Run("enforcing without evidence", func(t *testing.T) {
+		api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+			return cj.Policy{TenantId: tenant, Requested: control.ModeEnforce, Effective: control.ModeEnforce, Revision: 3}, nil
+		})
+		deferred(t)
+	})
+	t.Run("stale SHADOW answer", func(t *testing.T) {
+		api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+			return cj.Policy{TenantId: tenant, Requested: control.ModeEnforce, Effective: control.ModeShadow, Revision: 3}, nil
+		})
+		deferred(t)
+	})
+	t.Run("unavailable policy", func(t *testing.T) {
+		api.SetControlPolicySource(func(context.Context, string) (cj.Policy, error) {
+			return cj.Policy{}, context.DeadlineExceeded
+		})
+		deferred(t)
+	})
 }
 
 func TestClaimsV20OTAAssignmentDormantPostgres(t *testing.T) {

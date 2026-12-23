@@ -208,6 +208,24 @@ type AuditEvent struct {
 	Proposal *string
 }
 
+// A service that records restricted events adds this nullable column to its own
+// journal. Other services still write AuditEvent against the common schema.
+type restrictedAuditEvent struct {
+	AuditEvent
+	ReadAuthority auth.Authority
+}
+
+func (restrictedAuditEvent) TableName() string { return auditEventsTable }
+func (restrictedAuditEvent) AuditExempt() bool { return true }
+
+type auditReadAuthorityKey struct{}
+
+// WithAuditReadAuthority requires an additional authority to read the audit rows
+// written under ctx. Scope it to mutations of the restricted resource only.
+func WithAuditReadAuthority(ctx context.Context, authority auth.Authority) context.Context {
+	return context.WithValue(ctx, auditReadAuthorityKey{}, authority)
+}
+
 // auditSchemaName is the gorm schema (struct) name used by the recursion guard so
 // the journal's own inserts do not generate further audit rows.
 const auditSchemaName = "AuditEvent"
@@ -366,7 +384,11 @@ func auditCallback(operation string) func(*gorm.DB) {
 		// scoping callbacks see the same tenant/system marker. A failure is added to
 		// this statement's error, so the commit callback rolls the mutation back with it.
 		session := db.Session(&gorm.Session{NewDB: true, Context: db.Statement.Context})
-		if err := session.Create(row).Error; err != nil {
+		var event any = row
+		if authority, _ := db.Statement.Context.Value(auditReadAuthorityKey{}).(auth.Authority); authority != "" {
+			event = &restrictedAuditEvent{AuditEvent: *row, ReadAuthority: authority}
+		}
+		if err := session.Create(event).Error; err != nil {
 			_ = db.AddError(err)
 		}
 	}

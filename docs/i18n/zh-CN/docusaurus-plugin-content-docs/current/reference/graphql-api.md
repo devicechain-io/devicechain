@@ -36,6 +36,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## 端点 {#endpoints}
 
+密码登录、MFA 验证、单点登录、接受邀请或调用 `identityMemberships` 时，可以在 user-management 返回的成员关系列表中同时请求 `tenantName` 和 `tenant`。界面显示租户名称，并继续将 `tenant` 作为 ID 传给 `selectTenant`。如果租户未命名、不存在、处于非活动状态，或当前登录会话无法选择它，名称就会返回 null，此时可显示 ID。租户更名后，再次调用 `identityMemberships` 即可读取新名称。
+
 控制台和仪表盘查看器在已认证的 HTTP 请求收到 401 时，会强制刷新一次租户令牌，
 并重放一次相同操作。如果服务器拒绝刷新或再次收到 401，则结束该会话。
 如果刷新暂时失败（没有响应、5xx 或 429），请求会以该错误失败，会话保持不变，因此服务中断不会让任何人退出登录。

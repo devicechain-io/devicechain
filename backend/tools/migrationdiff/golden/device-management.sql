@@ -2137,7 +2137,8 @@ CREATE TABLE "device-management".audit_events (
  client_id text,
  session_id text,
  on_behalf_of text,
- proposal text
+ proposal text,
+ read_authority text
 );
 CREATE TABLE "device-management".automation_review_break_glass (
  id bigint NOT NULL,

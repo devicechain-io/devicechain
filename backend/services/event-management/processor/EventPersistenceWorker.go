@@ -76,6 +76,9 @@ type EventPersistenceWorker struct {
 	writeStart time.Time
 	// hold_ is the shared hold machinery (persist_hold.go holder()).
 	hold_ *storehold.Holder
+	// fence holds what a tenant write fence refused (fence_holder.go). The processor shares one
+	// across its writers; a worker built by literal makes its own.
+	fence *fenceHolder
 
 	// metrics records RED-style instrumentation for each message handled by this
 	// worker (ADR-022 E13) and the batch signals. Shared by reference with sibling

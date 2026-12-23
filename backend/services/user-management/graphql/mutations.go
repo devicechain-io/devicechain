@@ -51,6 +51,8 @@ func (r *MembershipResolver) Roles() []string   { return r.m.Roles }
 func (r *MembershipResolver) SsoRequired() bool { return r.m.SsoRequired }
 func (r *MembershipResolver) MfaRequired() bool { return r.m.MfaRequired }
 
+func (r *MembershipResolver) TenantName() *string { return r.m.TenantName }
+
 // Login authenticates an email/password and returns an identity token + the
 // identity's memberships (ADR-033). The caller then picks a tenant via
 // selectTenant to obtain a tenant-scoped token pair.
