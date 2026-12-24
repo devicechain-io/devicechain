@@ -119,6 +119,40 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	return out, err
 }
 
+// CheckRelease proves this store's part of a release before it is renewed.
+func (api *Api) CheckRelease(ctx context.Context) error {
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	return api.ControlJournal.CheckRelease(ctx, controljournal.CommandDelivery, commandGuardTriggers, inspectReleaseCatalog,
+		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			tx = tx.WithContext(context.WithValue(tx.Statement.Context, checkedCatalogKey{}, true))
+			incarnation, err := controljournal.EvidenceIncarnation(tx, out.Tenant, now)
+			if err != nil {
+				return err
+			}
+			key := dispatchEpoch(out.Tenant, placement, incarnation)
+			route, err := controljournal.FloorRoute(ctx, controljournal.CommandDelivery, out.Tenant, key.epoch, placement, now)
+			if err != nil {
+				return err
+			}
+			key.pin = route.Pin
+			return commandRouteEvidence(tx, out, key)
+		})
+}
+
+// inspectReleaseCatalog covers the guard and every table commandRouteEvidence would inspect.
+func inspectReleaseCatalog(tx *gorm.DB) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
+	for _, check := range []func(*gorm.DB) error{inspectHandoffGuard, CheckControlRouteExclusions, checkHTTPPullExclusions, checkExternalHistory} {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // commandGuardTriggers are the triggers inspectHandoffGuard requires.
 var commandGuardTriggers = []string{"dc_enforce_dispatch_control", "dc_enforce_dispatch_control_v2",
 	"dc_lock_dispatch_coverage", "dc_require_control_batch_enqueue", "dc_require_control_enqueue", "count_usage_commands",

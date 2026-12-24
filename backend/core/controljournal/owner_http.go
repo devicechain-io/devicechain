@@ -40,6 +40,9 @@ type OwnerAPI interface {
 	AnswerControlFloor(context.Context, *OwnerProcess, []byte) ([]byte, error)
 	AnswerControlOperation(context.Context, *OwnerProcess, []byte) ([]byte, error)
 	AnswerDelivery(context.Context, *OwnerProcess, []byte) ([]byte, error)
+	// CheckRelease refuses a renewal this owner can see is no longer earned.
+	// The context carries the tenant and the verified release.
+	CheckRelease(context.Context) error
 }
 type registryAPI interface {
 	AnswerRegistered(context.Context, *OwnerProcess, []byte) ([]byte, error)

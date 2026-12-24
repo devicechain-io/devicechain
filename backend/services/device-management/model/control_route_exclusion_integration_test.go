@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1617,6 +1618,53 @@ func TestClaimsV20DMRouteSettleAgreesWithReadinessPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, RouteClosed, settled.State)
 	require.True(t, deviceRoutes(t, api, ctx)[RouteHTTPPull].Excluded)
+}
+
+// Device-management checks its own closures before each renewal. This build cannot close OTA.
+func TestReleaseCheckReadsTheDeviceClosuresPostgres(t *testing.T) {
+	api, ctx, tenant, sys, _ := routeExclusionPG(t)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	open := func(want string) {
+		t.Helper()
+		err := api.CheckRelease(ctx)
+		require.ErrorIs(t, err, controljournal.ErrOwnerProof)
+		require.True(t, strings.HasSuffix(err.Error(), "not excluded: "+want), "%v", err)
+	}
+	open("DESIRED_CONFIGURATION HTTP_PULL MQTT5 OTA")
+	routes := []string{RouteHTTPPull, RouteMQTT5, RouteDesiredConfiguration}
+	for _, route := range routes {
+		_, err := api.CloseDeviceRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+	}
+	open("DESIRED_CONFIGURATION HTTP_PULL MQTT5 OTA")
+	require.NoError(t, sys.Exec(`UPDATE "device-management".control_route_exclusions SET closing_at = closing_at - interval '1 hour' WHERE tenant_id = ?`, tenant).Error)
+	for _, route := range routes {
+		_, err := api.SettleDeviceRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	open("OTA")
+	// Two user-management pods renew at once, each one tenant at a time.
+	const passes = 250
+	started := time.Now()
+	var pods sync.WaitGroup
+	for range 2 {
+		pods.Go(func() {
+			for range passes {
+				if err := api.CheckRelease(ctx); errors.Is(err, controljournal.ErrStoreUnavailable) {
+					t.Errorf("a renewal waited out its budget: %v", err)
+				}
+			}
+		})
+	}
+	pods.Wait()
+	t.Logf("%s of the evidence connection per check", time.Since(started)/(2*passes))
+	// A pod that ignores the record puts a type back on the route.
+	require.NoError(t, sys.Exec(`INSERT INTO "device-management".device_types (tenant_id, token, command_channel, created_at, updated_at)
+ VALUES (?, 'returned', ?, now(), now())`, tenant, CommandChannelHTTPPull).Error)
+	open("HTTP_PULL OTA")
+	other := core.WithTenant(t.Context(), tenant+"-other")
+	err := api.CheckRelease(other)
+	require.True(t, strings.HasSuffix(err.Error(), "not excluded: DESIRED_CONFIGURATION HTTP_PULL MQTT5 OTA"), "%v", err)
 }
 
 // A closure becomes a part of the route manifest only once older logins cannot write past it, and
