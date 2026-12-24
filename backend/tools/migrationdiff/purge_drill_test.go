@@ -188,6 +188,8 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		// device the sweep then deletes. Sweeping without it re-creates the very rows being erased.
 		_, err = tenantpurge.PlantFence(ctx, db, plan, tenant, drillEpoch, time.Now().UTC(), nil)
 		require.NoError(t, err)
+		mustExec(t, db, `UPDATE "update-management".purged_tenants
+			SET planted_at = clock_timestamp() - interval '1 hour' WHERE token = ? AND epoch = ?`, tenant, drillEpoch)
 		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, drillEpoch, nil)
 		require.NoError(t, err)
 		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
@@ -319,9 +321,14 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	assert.Contains(t, matEntry.Describe(), "measurement_rollups",
 		"the generated relation name means nothing on its own; the plan must carry the aggregate")
 
+	plan.WitnessDownloadFence = true
 	_, err = tenantpurge.PlantFence(ctx, db, plan, victim, drillEpoch, time.Now().UTC(), nil)
 	require.NoError(t, err, "a purge plants its erasure fence before it sweeps")
 	t.Cleanup(func() { _ = tenantpurge.LiftFence(context.Background(), db, plan, victim, time.Now().UTC(), nil) })
+	_, err = tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
+	require.ErrorAs(t, err, new(*tenantpurge.SweepHold))
+	mustExec(t, db, `UPDATE "update-management".purged_tenants
+		SET planted_at = clock_timestamp() - interval '1 hour' WHERE token = ? AND epoch = ?`, victim, drillEpoch)
 	res, err := tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
 	require.NoError(t, err, "the sweep must survive the real foreign-key graph")
 	// The instance evidence key rides the empty-tenant sentinel in a direct

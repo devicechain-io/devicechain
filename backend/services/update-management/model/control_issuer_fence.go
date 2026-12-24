@@ -217,6 +217,10 @@ func (s issuerStore) downloadWitnesses() *sync.Map {
 	return &issuerDownloadWaits
 }
 
+func issuerDownloads(tx *gorm.DB, tenant string) *gorm.DB {
+	return tx.Model(&issuerWork{}).Where("tenant_id = ? AND work_id LIKE ?", tenant, cj.DownloadWorkPrefix+"%")
+}
+
 func (s issuerStore) reapDownloads(ctx context.Context, p cj.ActivationProof, g int64, window time.Duration) error {
 	return s.change(ctx, p, false, func(tx *gorm.DB, r *issuerRound) error {
 		f := r.f
@@ -235,13 +239,14 @@ func (s issuerStore) reapDownloads(ctx context.Context, p cj.ActivationProof, g 
 		if r.now.Sub(f.FencedAt) < window || time.Since(w.started) < window {
 			return errIssuerDownloads
 		}
-		return tx.Where("tenant_id = ? AND erasure_epoch = ? AND work_id LIKE ?",
-			p.TenantId, *p.ErasureEpoch, downloadWorkPrefix+"%").Delete(&issuerWork{}).Error
+		// The closed fence and full window cover every download for this token,
+		// including tickets restored from an earlier erasure epoch.
+		return issuerDownloads(tx, p.TenantId).Delete(&issuerWork{}).Error
 	})
 }
 
 func (s issuerStore) idle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle) (issuerWait, error) {
-	return s.joinAndRecordIdle(ctx, p, g, reports, IssuerDownloadWindow+2*cj.OwnerClockSkew)
+	return s.joinAndRecordIdle(ctx, p, g, reports, cj.IssuerDownloadDrainWindow)
 }
 
 func (s issuerStore) joinAndRecordIdle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle, window time.Duration) (issuerWait, error) {
@@ -285,7 +290,7 @@ func (s issuerStore) recordIdle(ctx context.Context, p cj.ActivationProof, g int
 			return err
 		}
 		if pending != 0 {
-			if err := tx.Model(&issuerWork{}).Where("tenant_id = ? AND work_id LIKE ?", p.TenantId, downloadWorkPrefix+"%").Count(&pending).Error; err != nil {
+			if err := issuerDownloads(tx, p.TenantId).Count(&pending).Error; err != nil {
 				return err
 			}
 			if pending != 0 {

@@ -8,6 +8,7 @@ package main
 import (
 	"testing"
 
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -18,7 +19,7 @@ func seedTenantUpdateManagement(t *testing.T, db *gorm.DB, tenant string, base i
 		VALUES (?, 'FENCED', 1, 1, 1, sha256('binding'), sha256('census'), now(), NULL, NULL, NULL)`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".control_issuer_receipts
 		VALUES (?, 'pod', 'drill', 1, 1, 1, 1, sha256('census'), 'proof', now(), now()+interval '1 minute')`, tenant)
-	mustExec(t, db, `INSERT INTO "update-management".control_issuer_work VALUES (?, 'work', 'drill', 0)`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".control_issuer_work VALUES (?, 'work', 'drill', 0), (?, ?, 'drill', 0)`, tenant, tenant, cj.DownloadWorkPrefix+"drill")
 	mustExec(t, db, `INSERT INTO "update-management".device_deletion_works
 		(tenant_id, device_token, device_incarnation, deleted_at, claim_id) VALUES (?,?,?,CURRENT_TIMESTAMP,'drill')`, tenant, "deleted-device", base)
 	mustExec(t, db, `INSERT INTO "update-management".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)

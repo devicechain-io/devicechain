@@ -74,7 +74,9 @@ func (c *Coordinator) storesOnSession(session *gorm.DB) []Store {
 		switch s := store.(type) {
 		case *Relational:
 			if s.db == c.db {
-				stores[i] = NewRelational(s.name, pinned, s.pre)
+				relational := *s
+				relational.db = pinned
+				stores[i] = &relational
 			}
 		case *Detect:
 			if s.db == c.db {
