@@ -155,6 +155,9 @@ type SendOnce interface {
 	// verifies the envelope and Grants before Consume. If either fails it does
 	// not send, and settles NOT_SENT with the digest of its begin.
 	Authorization() Envelope[Authorization]
+	// Consume runs send at most once and returns only after send has returned
+	// (or without running it). Callers read what send recorded as soon as
+	// Consume returns, so an implementation must not run it in the background.
 	Consume(send func(startBy time.Time) error) error
 }
 

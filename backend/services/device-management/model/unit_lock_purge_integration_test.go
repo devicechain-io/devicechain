@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // A tenant purge locks the devices, then deletes the definitions, and reaches types and profiles
@@ -82,7 +83,11 @@ func TestParentHeldWritersYieldToPurgePostgres(t *testing.T) {
 			require.NoError(t, awaitResult(t, ctx, swept, "the sweep"))
 			err = awaitResult(t, ctx, written, "the write")
 			// A retry that starts after the sweep committed finds its parent gone.
-			require.True(t, errors.Is(err, c.busy) || errors.Is(err, gorm.ErrRecordNotFound), "got %v", err)
+			// A re-point whose three attempts run out while the sweep still holds the profile is
+			// refused as stale: it writes nothing and asks the caller to reload. That is the
+			// retry-exhaustion answer, not a committed delete.
+			repointRefused := c.name == "device type re-point" && errors.Is(err, ErrDeviceTypeProfileMoved)
+			require.True(t, errors.Is(err, c.busy) || errors.Is(err, gorm.ErrRecordNotFound) || repointRefused, "got %v", err)
 			require.Zero(t, deadlocks.Load(), "the writer waited for a row the sweep held")
 			for _, table := range []string{"devices", "device_types", "device_profiles", "device_profile_versions", "command_definitions", "detection_rules"} {
 				var left int64
@@ -96,4 +101,34 @@ func TestParentHeldWritersYieldToPurgePostgres(t *testing.T) {
 func deleteGoneProfile(f *pgFixture, ctx context.Context) error {
 	_, err := f.api.DeleteDeviceProfile(ctx, "gone")
 	return err
+}
+
+// A type re-point whose profile stays held past all of its attempts is refused with the stale
+// answer and writes nothing: the type keeps its profile and the caller reloads and retries.
+func TestTypeRepointRefusedAndUnchangedWhileTheProfileStaysHeld(t *testing.T) {
+	f := newPgFixture(t)
+	_, err := f.api.CreateDeviceProfile(f.ctx, &DeviceProfileCreateRequest{Token: "gone"})
+	require.NoError(t, err)
+	f.device("member")
+	before, err := f.api.DeviceTypesByToken(f.ctx, []string{"dt-a"})
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	ctx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
+	defer cancel()
+	holder := f.mgr.DB(core.WithSystemContext(ctx)).Begin()
+	defer holder.Rollback()
+	var held []DeviceProfile
+	require.NoError(t, holder.Clauses(clause.Locking{Strength: "UPDATE"}).Find(&held).Error)
+	require.NotEmpty(t, held, "the holder locked no profile")
+
+	_, err = f.api.UpdateDeviceType(ctx, "dt-a", &DeviceTypeUpdateRequest{ProfileToken: dcgraphql.OptionalStringOf("gone")})
+	require.ErrorIs(t, err, ErrDeviceTypeProfileMoved)
+	require.NoError(t, holder.Rollback().Error)
+
+	after, err := f.api.DeviceTypesByToken(f.ctx, []string{"dt-a"})
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	require.Equal(t, before[0].ProfileId, after[0].ProfileId, "a refused re-point wrote nothing")
+	require.Equal(t, before[0].UpdatedAt, after[0].UpdatedAt)
 }

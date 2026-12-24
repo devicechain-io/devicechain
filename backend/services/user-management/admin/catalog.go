@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -618,7 +619,16 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 	}
 	in.applyTo(t)
 	if control.Enforced {
-		err = s.iam.ProvisionTenant(ctx, t, in.Token != nil, s.initializeTenant)
+		var match func(*iam.Tenant) bool
+		if in.Token != nil {
+			match = func(row *iam.Tenant) bool {
+				return row.TierID == t.TierID && row.Name == t.Name &&
+					reflect.DeepEqual(row.Config, t.Config) &&
+					reflect.DeepEqual(row.AiExternalEnabled, t.AiExternalEnabled) &&
+					reflect.DeepEqual((&TenantUpdateRequest{}).governanceFor(row), in.GovernanceOverrides)
+			}
+		}
+		err = s.iam.ProvisionTenant(ctx, t, match, s.initializeTenant)
 	} else {
 		err = s.iam.CreateTenant(ctx, t)
 	}
@@ -643,7 +653,16 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		}
 		return nil, err
 	}
-	return s.iam.TenantByToken(ctx, token)
+	created, err := s.iam.TenantByToken(ctx, token)
+	if control.Enforced {
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (created.ID != t.ID || created.PurgeState.Deleted())) {
+			err = iam.ErrTenantPurging
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tenant ID %q: %w", token, err)
+		}
+	}
+	return created, err
 }
 
 // resolveTier maps a tier token to its row, rejecting an empty or unknown tier.

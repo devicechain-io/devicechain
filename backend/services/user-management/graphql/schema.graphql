@@ -561,10 +561,9 @@ type TenantGovernance {
     """
     subscriptionsPerTenant: Int
     """
-    Where the tenant is in its deletion lifecycle: `active` for a normal tenant, or
-    `purging` once the tenant has been deleted and its data is being erased. Never null.
+    The tenant lifecycle: `active` for a normal tenant, `creation_pending` while
+    the creation handoff is unfinished, or `purging` while data is being erased.
     """
-    # Where this tenant sits in the ADR-077 deletion lifecycle: "active" or "purging".
     # Read by the data-plane services that must stop acting on behalf of a tenant an
     # operator has deleted — device connect-auth, ingest auto-registration, command
     # dispatch — none of which has any other way to learn it (a device credential and a

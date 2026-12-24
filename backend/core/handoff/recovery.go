@@ -16,6 +16,9 @@ const (
 	NoHandoff DispositionKind = "NONE"
 	// Confirmed records completion at the transport boundary only.
 	Confirmed DispositionKind = "CONFIRMED"
+	// HolderStopped spends the attempt with delivery unknown. DecisionHash
+	// identifies the evidence that this boot can no longer send.
+	HolderStopped DispositionKind = "HOLDER_STOPPED"
 	// OperatorAssumed spends the attempt despite a gap in delivery evidence.
 	// It proves neither delivery nor failure and never permits a retry.
 	OperatorAssumed DispositionKind = "OPERATOR_ASSUMED"
@@ -35,8 +38,8 @@ const (
 )
 
 // Disposition carries only the decision reference in a status. DecisionHash
-// covers the complete signed UM envelope. CD keeps the original for audit
-// until tenant erasure, after which only ID, time, kind and outcome survive.
+// identifies the boot proof or covers the signed UM envelope. CD keeps
+// the original operator decision for audit until tenant erasure.
 type Disposition struct {
 	Kind         DispositionKind
 	DecisionID   string
@@ -52,6 +55,9 @@ func (s Status) Valid() bool {
 	case Reserved, InFlight, Unknown, NotSent:
 		return d == (Disposition{Kind: NoHandoff})
 	case HandedOff:
+		if d.Kind == HolderStopped {
+			return d.DecisionHash != (Digest{}) && d == (Disposition{Kind: HolderStopped, DecisionHash: d.DecisionHash})
+		}
 		return s.MayFollow() || d.Kind == OperatorAssumed && strings.TrimSpace(d.DecisionID) != "" &&
 			d.DecisionHash != (Digest{}) && (d.Quiescence == NodeConfirmedTermination || d.Quiescence == NodeOffOrIsolated)
 	}

@@ -186,8 +186,18 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 		if o, ok := r.client.proofs.(interface{ PublicationStarted(handoff.Attempt) }); ok {
 			o.PublicationStarted(r.attempt)
 		}
+		// A panic leaves nothing known. Say so, or the attempt stays marked
+		// running and this boot could never settle it, even as Indeterminate.
+		returned := false
+		defer func() {
+			if !returned {
+				r.client.observe(handoff.Settlement{Attempt: r.attempt, SendHash: sendHash,
+					Outcome: handoff.Indeterminate, EvidenceHash: sha256.Sum256([]byte("dispatch publish panicked"))})
+			}
+		}()
 		var err error
 		report.Outcome, report.EvidenceHash, err = publish(startBy)
+		returned = true
 		if err != nil && report.Outcome == handoff.ConfirmedHandoff {
 			report.Outcome = handoff.Indeterminate // a failed send confirms nothing
 		}
