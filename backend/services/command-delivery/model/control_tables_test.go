@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"gorm.io/gorm"
 )
@@ -20,7 +19,7 @@ func controlTables(t testing.TB, db *gorm.DB) {
 	t.Helper()
 	controltest.Tables(t, db)
 	if err := db.AutoMigrate(&dispatchReservation{}, &handoffReceipt{}, &externalRouteHistory{},
-		&httpPullExclusion{}, &CommandRouteExclusion{}, &rdb.PurgedTenant{}); err != nil {
+		&httpPullExclusion{}, &CommandRouteExclusion{}); err != nil {
 		t.Fatalf("control tables: %v", err)
 	}
 }

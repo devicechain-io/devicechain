@@ -266,7 +266,7 @@ BEGIN SELECT RAISE(ABORT, 'planted history failure'); END`).Error)
 func TestSparkplugTenantClaims(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	enableRouteExclusion(t, true)
-	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&externalRouteHistory{}))
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&externalRouteHistory{}))
 	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	for _, tenant := range []string{"acme", "shadow"} {
 		ctx := gateCtx(tenant)
