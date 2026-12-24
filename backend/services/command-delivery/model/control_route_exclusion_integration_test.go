@@ -425,3 +425,52 @@ func TestClaimsV20CDRouteFenceUnderActivationPostgres(t *testing.T) {
 	require.NoError(t, maintenance.Rollback().Error)
 	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "s2"))
 }
+
+// The store reports each part it can prove, and never the HTTP responses it cannot.
+func TestClaimsV20CDRouteComponentsPostgres(t *testing.T) {
+	api, ctx, sys := historyPostgres(t, "dcclaimscomponents")
+	key := historyKey(t, api, ctx)
+	require.NoError(t, initializeCleanHistory(api.RDB.DB(ctx), key))
+	closed := map[string]CommandRouteExclusion{}
+	for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull} {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+		closed[route], err = api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	parts := func(tx *gorm.DB) []controljournal.RouteComponentEvidence {
+		t.Helper()
+		out := adapterEvidence(key, true)
+		require.NoError(t, commandRouteEvidence(tx, &out, key))
+		return out.RouteComponents
+	}
+	require.Empty(t, parts(sys), "an older login can still write past the closure")
+
+	tx := sys.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
+	require.NoError(t, tx.Exec(`UPDATE "command-delivery".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error)
+	var admission int64
+	require.NoError(t, tx.Raw(`SELECT generation FROM "command-delivery".control_writer_admission`).Scan(&admission).Error)
+	part := func(route, name string) controljournal.RouteComponentEvidence {
+		return controljournal.RouteComponentEvidence{Route: route, Part: name, Generation: closed[route].Generation,
+			Digest: closed[route].EvidenceDigest, AdmissionGeneration: admission}
+	}
+	claims := []controljournal.RouteComponentEvidence{part(RouteMarkCommandSent, "CLOSED"),
+		part(RouteConfirmCommandDispatch, "CLOSED"), part(RouteHTTPPull, "CLAIMS_CLOSED")}
+	clean := func(generation int64) (out []controljournal.RouteComponentEvidence) {
+		row := key.historyRow(externalClean)
+		row.Generation = generation
+		for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
+			c, err := row.cleanComponent(route)
+			require.NoError(t, err)
+			c.AdmissionGeneration = admission
+			out = append(out, c)
+		}
+		return out
+	}
+	require.ElementsMatch(t, append(clean(1), claims...), parts(tx))
+
+	require.NoError(t, tx.Exec(`UPDATE control_external_route_history SET state = 'EXPOSED', generation = 2`).Error)
+	require.ElementsMatch(t, claims, parts(tx), "an exposed history clears no adapter")
+}

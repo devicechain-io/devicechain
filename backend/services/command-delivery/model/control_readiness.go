@@ -217,6 +217,7 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 	if err != nil {
 		return err
 	}
+	var proven []controljournal.RouteComponentEvidence
 	for _, check := range []struct {
 		route, operation string
 		statuses         []string
@@ -226,7 +227,8 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 	} {
 		// A closed route is refused for this tenant. What it handed out earlier
 		// has settled, and nothing can take another command through it.
-		if excluded[check.route] {
+		if closure, ok := excluded[check.route]; ok {
+			proven = append(proven, closure.component("CLOSED"))
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: check.route, Excluded: true})
 			continue
 		}
@@ -240,11 +242,19 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 		}
 	}
 	if routeExclusionEnabled {
-		evidence, err := httpPullEvidence(tx, key)
+		evidence, closure, err := httpPullEvidence(tx, key)
 		if err != nil {
 			return err
 		}
 		out.Routes = append(out.Routes, evidence)
+		// RESPONSES_CLEAR has no evidence here: a response already written leaves none.
+		if closure != nil {
+			proven = append(proven, closure.component("CLAIMS_CLOSED"))
+		}
 	}
-	return adapterRouteEvidence(tx, out, key, excluded)
+	clean, err := adapterRouteEvidence(tx, out, key, excluded)
+	if err != nil {
+		return err
+	}
+	return out.ProveComponents(tx, controljournal.CommandDelivery, append(proven, clean...)...)
 }

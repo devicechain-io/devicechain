@@ -9132,10 +9132,26 @@ type ControlRouteEvidence {
     excluded: Boolean!
 }
 
+"""Proof of one part of a closed route, reported only while the closure stands."""
+type ControlRouteComponent {
+    """Route the part belongs to."""
+    route: String!
+    """Part of the route this store proves closed or clear."""
+    part: String!
+    """Generation of the closure or history record, as a decimal number."""
+    generation: String!
+    """SHA-256 digest of that record, base64 encoded."""
+    digest: String!
+    """Generation of the writer floor that keeps older releases out, as a decimal number."""
+    admissionGeneration: String!
+}
+
 """Evidence for the platform's observe-only control admission readiness check."""
 type ControlAdmissionReadinessEvidence {
     """Durable route observations from the full read. Empty on a capability probe."""
     routes: [ControlRouteEvidence!]!
+    """Proven parts of closed routes, from the same read. Empty on a capability probe."""
+    routeComponents: [ControlRouteComponent!]!
     """Tenant whose store was examined."""
     tenant: String!
     """Identity of the probed Kubernetes pod, when available."""

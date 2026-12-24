@@ -163,6 +163,11 @@ func (e CommandRouteExclusion) verifyClosed() error {
 	return nil
 }
 
+// component identifies the closure by its generation and digest. Callers verified it.
+func (e CommandRouteExclusion) component(part string) controljournal.RouteComponentEvidence {
+	return controljournal.RouteComponentEvidence{Route: e.Route, Part: part, Generation: e.Generation, Digest: e.EvidenceDigest}
+}
+
 type legacyRouteKey struct{}
 
 // withLegacyRoute marks a claim as taken through one of the routes above, so applyDispatch
@@ -509,8 +514,8 @@ func validRouteNote(s string, limit int) bool {
 
 // excludedCommandRoutes reads the CLOSED records bound to key. Only these clear a route
 // in readiness; CLOSING and stale records leave its blocker in place.
-func excludedCommandRoutes(tx *gorm.DB, key dispatchTenantEpoch) (map[string]bool, error) {
-	out := map[string]bool{}
+func excludedCommandRoutes(tx *gorm.DB, key dispatchTenantEpoch) (map[string]CommandRouteExclusion, error) {
+	out := map[string]CommandRouteExclusion{}
 	// A build that cannot close a route has no record to read.
 	if !routeExclusionEnabled || (tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&CommandRouteExclusion{})) {
 		return out, nil
@@ -524,7 +529,7 @@ func excludedCommandRoutes(tx *gorm.DB, key dispatchTenantEpoch) (map[string]boo
 		if err != nil || !r.boundTo(key) || string(digest) != string(r.EvidenceDigest) {
 			continue
 		}
-		out[r.Route] = true
+		out[r.Route] = r
 	}
 	if len(out) != 0 && tx.Dialector.Name() == "postgres" {
 		if err := CheckControlRouteExclusions(tx); err != nil {
