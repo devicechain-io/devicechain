@@ -805,7 +805,8 @@ func (r *FleetOperationLineResolver) PostedRevision() *int32 {
 	return nullable32(r.M.PostedRevision.Valid, clampInt32(r.M.PostedRevision.Int64))
 }
 func (r *FleetOperationLineResolver) PostedAt() *string {
-	return fleetTime(r.M.PostedAt.Valid, r.M.PostedAt.Time)
+	// An OTA reservation stamps posted_at to age it out; it was not posted until the line says so.
+	return fleetTime(r.M.PostedAt.Valid && r.M.Posting == "POSTED", r.M.PostedAt.Time)
 }
 func (r *FleetOperationLineResolver) SettleBy() *string {
 	return fleetTime(r.M.SettleBy.Valid, r.M.SettleBy.Time)
