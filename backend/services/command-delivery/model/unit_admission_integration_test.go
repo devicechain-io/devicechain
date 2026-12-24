@@ -358,7 +358,7 @@ func testBatchUnitRacePostgres(t *testing.T, size int) {
 		}
 		return pause.Hit(ctx, handoffqual.Mark{Point: handoffqual.BeforeSettlement})
 	}}
-	binding := unitswap.Binding{Tenant: tenant, DeviceID: 1, Operation: uuid.NewString()}
+	binding := unitswap.Binding{Tenant: tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 1, Next: 7, Operation: uuid.NewString()}
 	closed := make(chan error, 1)
 	checked := make(chan struct{})
 	start := make(chan struct{})
@@ -383,7 +383,16 @@ func testBatchUnitRacePostgres(t *testing.T, size int) {
 		t.Fatal("batch did not capture its units")
 	}
 	go func() { _, err := owner.Close(ctx, binding); closed <- err }()
-	require.NoError(t, pause.Wait(ctx))
+	// A Close that refuses never reaches the checkpoint; fail on its error, not on the deadline.
+	paused := make(chan error, 1)
+	go func() { paused <- pause.Wait(ctx) }()
+	select {
+	case err := <-paused:
+		require.NoError(t, err)
+	case err := <-closed:
+		require.NoError(t, err, "close ended before the checkpoint")
+		t.Fatal("close finished before the checkpoint")
+	}
 	close(start)
 	require.Eventually(t, func() bool {
 		var blocked bool
@@ -423,7 +432,7 @@ func TestBatchUnitPartialReplayPostgres(t *testing.T) {
 	v := batchUnitTargets{resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: tenant}}}
 	api.Replacement = v
 	owner := unitswap.Owner{Store: api.RDB, CloseWork: func(*gorm.DB, unitswap.Binding) error { return nil }}
-	binding := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
+	binding := unitswap.Binding{Tenant: tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 4, Next: 9, Operation: uuid.NewString()}
 	_, err := owner.Close(ctx, binding)
 	require.NoError(t, err)
 	_, err = owner.Release(ctx, binding, 9)
