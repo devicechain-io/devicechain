@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-user-management/internal/iamtest"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,7 @@ func newMintTestEnv(t *testing.T) *mintTestEnv {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	iamtest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(

@@ -328,7 +328,10 @@ func (c *fakeClaimer) ClaimDispatch(_ context.Context, _, token, nonce string) (
 	c.log.add("claim:%s:%s", token, nonce)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.liveNonce, c.liveWon, c.liveErr
+	if !c.liveWon {
+		return "", false, c.liveErr // a lost claim hands out no nonce
+	}
+	return c.liveNonce, true, c.liveErr
 }
 
 func (c *fakeClaimer) Claim(_ context.Context, _, token string) (string, bool, error) {

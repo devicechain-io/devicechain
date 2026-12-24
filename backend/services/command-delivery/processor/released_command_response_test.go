@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,7 @@ func sqliteApi(t testing.TB) *model.Api {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
