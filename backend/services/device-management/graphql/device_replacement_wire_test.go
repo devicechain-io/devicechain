@@ -88,15 +88,15 @@ func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {
 	if len(result.errs) != 1 || result.errs[0].Message != unitswap.ErrUnavailable.Error() {
 		t.Fatalf("expected replacement to fail closed, got %v", result.errs)
 	}
-	api.RDB = nil // The new operations must stop before accessing storage.
-	for _, document := range []string{
-		`{ deviceReplacementOperation(deviceToken: "dozer-01") { operation } }`,
-		`mutation { resumeDeviceReplacement(operation:"unavailable", request:{deviceToken:"dozer-01"}) { replacement { id } } }`,
-	} {
-		run := serve(t, ctx, document, nil)
-		require.Len(t, run.errs, 1)
-		require.Equal(t, unitswap.ErrUnavailable.Error(), run.errs[0].Message)
-	}
+	// Reading does not need the replacement services: the upgrade drill reads every query with
+	// the feature off and takes an error for a failure.
+	read := serve(t, ctx, `{ deviceReplacementOperation(deviceToken: "dozer-01") { operation } }`, nil)
+	require.Empty(t, read.errs)
+	require.Equal(t, map[string]any{"deviceReplacementOperation": nil}, any(read.data))
+	api.RDB = nil // Resuming must stop before accessing storage.
+	run := serve(t, ctx, `mutation { resumeDeviceReplacement(operation:"unavailable", request:{deviceToken:"dozer-01"}) { replacement { id } } }`, nil)
+	require.Len(t, run.errs, 1)
+	require.Equal(t, unitswap.ErrUnavailable.Error(), run.errs[0].Message)
 }
 
 func authorityStrings(authorities []auth.Authority) []string {

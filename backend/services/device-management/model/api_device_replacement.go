@@ -107,6 +107,10 @@ func (api *Api) ResumeReplacementByOperation(ctx context.Context, request *Devic
 	if operation == "" {
 		return nil, errors.New("a replacement operation ID is required")
 	}
+	// The read below answers with replacement off; resuming does not.
+	if api.Replacement == nil {
+		return nil, unitswap.ErrUnavailable
+	}
 	op, err := api.DeviceReplacementOperation(ctx, request.DeviceToken, operation)
 	if err != nil {
 		return nil, err
