@@ -245,6 +245,7 @@ type dispatchCapture struct {
 	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
 	// even if the floor revision moved during the claim.
 	resyncHold   bool
+	shadow       *shadowDispatch
 	reservedPull bool
 	directPull   bool // unmanaged claim or reclaim, never a reserved handoff
 	pullUnit     *unitswap.ResolvedUnit
@@ -264,7 +265,7 @@ func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context
 
 // Include only the receipt inputs in the existing winning UPDATE's result.
 func (c dispatchCapture) returning(q *gorm.DB) *gorm.DB {
-	if c.incarnation == nil && c.provenance == "" {
+	if c.incarnation == nil && c.provenance == "" && c.shadow == nil {
 		return q
 	}
 	return q.Clauses(clause.Returning{Columns: []clause.Column{
@@ -371,8 +372,12 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		route = RouteHTTPPull
 	}
 	fenced := routeExclusionEnabled && route != "" && (q.Dialector.Name() == "postgres" || route == RouteHTTPPull)
+	// A new HTTP handout may not replace an unresolved broker or pull nonce.
+	if (api.checksControl() && capture.directPull) || capture.shadow != nil {
+		q = q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(q.Statement.Context)))
+	}
 	// A claim that records its route cannot take the one-statement path.
-	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil {
+	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil {
 		return api.claimRow(q, updates, capture)
 	}
 	opts := api.activationTx(q)
@@ -410,6 +415,11 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			// private participant needed to claim under enforcement.
 			if (participant != nil) != active.Verified {
 				return errControlDeferred
+			}
+		}
+		if capture.shadow != nil {
+			if err := capture.shadow.lock(tx); err != nil {
+				return err
 			}
 		}
 		if active.Verified {
@@ -465,6 +475,11 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		won = result.RowsAffected == 1
 		if won && result.Error == nil && capture.provenance != "" {
 			if err := capture.recordAttempt(tx, claim.Statement.Model.(*Command), updates["dispatch_nonce"].(sql.NullString).String); err != nil {
+				return err
+			}
+		}
+		if capture.shadow != nil && won && result.Error == nil {
+			if err := capture.shadow.record(tx, claim.Statement.Model.(*Command), updates["dispatch_nonce"].(sql.NullString).String); err != nil {
 				return err
 			}
 		}

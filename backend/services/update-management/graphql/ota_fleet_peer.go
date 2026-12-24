@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-update-management/model"
 )
 
@@ -67,4 +68,30 @@ func (r *SchemaResolver) OTAFleetHandoff(ctx context.Context, args struct{ Reque
 	}
 	decision, err := api.AssignWithOTAReceipt(ctx, req)
 	return &otaFleetDecision{decision}, err
+}
+
+type otaFleetStatus struct{ ota.FleetAttemptStatus }
+
+func (s *otaFleetStatus) State() string         { return string(s.FleetAttemptStatus.State) }
+func (s *otaFleetStatus) Version() string       { return strconv.FormatInt(s.FleetAttemptStatus.Version, 10) }
+func (s *otaFleetStatus) FailureCode() string   { return s.FleetAttemptStatus.FailureCode }
+func (s *otaFleetStatus) FailureDetail() string { return s.FleetAttemptStatus.FailureDetail }
+
+func (r *SchemaResolver) OTAFleetAttemptStatus(ctx context.Context, args struct {
+	Request                       otaFleetRequest
+	AssignmentToken, AttemptToken string
+}) (*otaFleetStatus, error) {
+	api, err := r.otaFleetAPI(ctx, auth.OTAFleetHandoff)
+	if err != nil {
+		return nil, err
+	}
+	req, err := args.Request.request()
+	if err != nil {
+		return nil, err
+	}
+	status, err := api.ReadOTAAttemptStatus(ctx, req.OTAReceiptKey, args.AssignmentToken, args.AttemptToken)
+	if status == nil || err != nil {
+		return nil, err
+	}
+	return &otaFleetStatus{*status}, nil
 }

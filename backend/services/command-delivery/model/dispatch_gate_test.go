@@ -19,7 +19,9 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -38,12 +40,14 @@ type dispatchFixture struct {
 	// proof is the authority's verdict on any evidence. wants and signedTo
 	// record its last expectation and addressee per operation.
 	proof           error
+	provedSend      h.Send
 	wants, signedTo sync.Map
 	// lapse ages a hand-out past PullAckWait.
 	lapse func(*testing.T, uint)
 	// observedAt, when set, is the primary's observation time for every
 	// read, as when concurrent reads are answered from one DM snapshot.
-	observedAt time.Time
+	observedAt      time.Time
+	primaryDeviceID uint64
 }
 
 func testDigest(x any) h.Digest {
@@ -107,7 +111,8 @@ func (f *dispatchFixture) Sign(_ context.Context, _ h.Binding, op h.Operation, t
 func (f *dispatchFixture) ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error {
 	return f.proof
 }
-func (f *dispatchFixture) ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Digest, h.AttemptState) error {
+func (f *dispatchFixture) ProveReconciliation(_ context.Context, _ h.Envelope[h.Reconciliation], send h.Send, _ h.Digest, _ h.AttemptState) error {
+	f.provedSend = send
 	return f.proof
 }
 
@@ -127,6 +132,9 @@ func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, 
 	}
 	v := commandControlVerdict{ReadAt: now, RefreshAfter: now.Add(2 * time.Second), Generation: 7, CoverageEpoch: 4, Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
 	stampReadinessDecision(&v)
+	if f.primaryDeviceID != 0 {
+		v.Decision.DeviceCoverage.Device = f.primaryDeviceID
+	}
 	return DispatchObservation{Binding: r.Binding, Clear: !f.pending, Floor: control.ClaimFloor{Tenant: "acme", Generation: 7, CoverageEpoch: 4, ObservedAt: now, Presence: control.FloorPresent}, Decision: v.Decision}, nil
 }
 
@@ -138,6 +146,7 @@ func newDispatchFixture(t *testing.T) *dispatchFixture {
 	c := enqueueFor(t, api, ctx, "command", "pump")
 	f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: h.GateOpen}}
 	f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
+	require.NoError(t, f.db.AutoMigrate(&CommandUnit{}, &unitswap.Gate{}))
 	require.NoError(t, f.db.Create(&f.gate).Error)
 	f.lapse = func(t *testing.T, id uint) {
 		t.Helper()
@@ -582,6 +591,14 @@ func TestDispatchCompensationHonoursCancelledBatch(t *testing.T) {
 			_, err = f.Seal(f.ctx, f.seal)
 			require.NoError(t, err)
 			got := loadOrFail(t, f.API, f.ctx, send.Body.Attempts[0].CommandID)
+			if repull {
+				// An earlier pull did hand it out: cancelling leaves a sent command alone,
+				// and NOT_DELIVERED would say it is safe to send again.
+				require.Equal(t, CommandSent.String(), got.Status)
+				require.False(t, got.Outcome.Valid, "no verdict on a command that may have reached the device")
+				require.True(t, got.SentTime.Valid)
+				return
+			}
 			require.Equal(t, CommandCancelled.String(), got.Status)
 			require.Equal(t, OutcomeNotDelivered.String(), got.Outcome.String)
 			require.False(t, got.SentTime.Valid)
@@ -940,7 +957,7 @@ func TestBrokerSettlementSurvivesLostStatus(t *testing.T) {
 		calls++
 		row, err := storedAttempt(f.db, a.Request.Binding)
 		require.NoError(t, err)
-		require.Equal(t, h.InFlight, row.State)
+		require.Equal(t, h.Unknown, row.State)
 		return context.DeadlineExceeded
 	}
 	require.ErrorIs(t, right.Consume(publish), context.DeadlineExceeded)
@@ -1031,4 +1048,129 @@ func TestBrokerSendRightRefusesAfterReconciliation(t *testing.T) {
 	err = right.Consume(func(time.Time) error { calls++; return nil })
 	require.ErrorIs(t, err, errControlDeferred)
 	require.Zero(t, calls)
+}
+
+// A right is spent against every member of a pull, not only the first: any one of them
+// may have been moved on since the right was granted.
+func TestDispatchPullRightRechecksEveryMember(t *testing.T) {
+	f := newDispatchFixture(t)
+	enqueueFor(t, f.API, f.ctx, "second", "pump")
+	f.at(h.HTTPPull, h.SiteHTTPPull)
+	send := f.reserve(t)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.CommandToken = "second"
+	second := f.reserve(t).Body.Attempts[0]
+	send.Body.Attempts = append(send.Body.Attempts, second)
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	// Only the second member moves (as a takeover's recovery would leave it).
+	require.NoError(t, f.db.Model(&dispatchReservation{}).Where("command_id = ?", second.CommandID).
+		UpdateColumn("state", h.Unknown).Error)
+	sends := 0
+	require.ErrorIs(t, right.Consume(func(time.Time) error { sends++; return nil }), errControlDeferred)
+	require.Zero(t, sends, "no wire send once any member has moved on")
+}
+
+// A command that is no longer the one the attempt recorded is never repaired
+// as if it were: the discharge says so instead of reporting success.
+func TestDispatchRepairRefusesAChangedCommand(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	id := send.Body.Attempts[0].CommandID
+	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", id).UpdateColumn("name", "changed").Error)
+	_, err := f.Seal(f.ctx, f.seal)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.Equal(t, CommandSent.String(), loadOrFail(t, f.API, f.ctx, id).Status, "a changed command is left as it was found")
+}
+
+func TestBrokerSettlementRetriesExactReceiptAfterWriteFailure(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	a := send.Body.Attempts[0]
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	calls := 0
+	require.NoError(t, right.Consume(func(time.Time) error { calls++; return nil }))
+	report := h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{
+		Attempt: a, SendHash: testDigest(send), Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{2},
+	}}
+	writes := 0
+	require.NoError(t, f.db.Callback().Create().Before("gorm:create").Register("test:transient", func(tx *gorm.DB) {
+		if tx.Statement.Table == (handoffReceipt{}).TableName() {
+			writes++
+			if writes == 1 {
+				tx.AddError(&pgconn.PgError{Code: "40001"})
+			}
+		}
+	}))
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, (BrokerSettlementOutbox{Store: f.DispatchStore}).Save(ctx, report))
+	row, err := storedAttempt(f.db, a.Request.Binding)
+	require.NoError(t, err)
+	require.Equal(t, h.HandedOff, row.State)
+	saved, err := receiptAt(f.db, a.Request.Binding, string(h.OpSettle)+"/"+string(h.HandedOff))
+	require.NoError(t, err)
+	digest := testDigest(report)
+	require.Equal(t, digest[:], saved.Digest)
+	require.Equal(t, 2, writes)
+	require.Equal(t, 1, calls)
+}
+
+func TestConsumeRefusesChangedDevice(t *testing.T) {
+	for _, change := range []string{"primary deletion", "reused device token", "deletion floor", "unit closure", "replacement gate"} {
+		t.Run(change, func(t *testing.T) {
+			f := newDispatchFixture(t)
+			send := f.reserve(t)
+			a := send.Body.Attempts[0]
+			right, err := f.BeginSend(f.ctx, send)
+			require.NoError(t, err)
+			switch change {
+			case "primary deletion":
+				f.pending = true
+			case "reused device token":
+				f.primaryDeviceID = a.DeviceID + 1
+			case "deletion floor":
+				_, err := f.API.CancelDeletedDeviceCommands(f.ctx, a.DeviceToken, a.DeviceID, time.Now())
+				require.NoError(t, err)
+			case "unit closure":
+				require.NoError(t, f.db.Model(&Command{}).Where("id = ?", a.CommandID).
+					Updates(terminalUpdate(CommandFailed, OutcomeUnknown, nil)).Error)
+			case "replacement gate":
+				require.NoError(t, f.db.Create(&unitswap.Gate{TenantId: a.Request.Binding.Activation.Tenant,
+					DeviceID: uint(a.DeviceID), Generation: 42}).Error)
+			}
+			calls := 0
+			err = right.Consume(func(time.Time) error { calls++; return nil })
+			require.ErrorIs(t, err, errControlDeferred)
+			require.Zero(t, calls)
+		})
+	}
+}
+
+// Reconciliation is judged against the whole recorded send, and the members of one
+// response cannot be reconciled to opposite outcomes.
+func TestDispatchReconcileJudgesTheWholeSendAndItsSiblingsAgree(t *testing.T) {
+	f := newDispatchFixture(t)
+	enqueueFor(t, f.API, f.ctx, "second", "pump")
+	f.at(h.HTTPPull, h.SiteHTTPPull)
+	send := f.reserve(t)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.CommandToken = "second"
+	second := f.reserve(t).Body.Attempts[0]
+	send.Body.Attempts = append(send.Body.Attempts, second)
+	_, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	first := send.Body.Attempts[0]
+	_, err = f.ReconcileAttempt(f.ctx, reconciled(first, h.ConfirmedHandoff))
+	require.NoError(t, err)
+	require.Len(t, f.provedSend.Attempts, 2, "the evidence sees every member of the send")
+	require.Equal(t, send.Body.WireHash, f.provedSend.WireHash)
+	_, err = f.ReconcileAttempt(f.ctx, reconciled(second, h.DefinitiveNoSend))
+	require.ErrorIs(t, err, errControlDeferred, "one response cannot be both sent and not sent")
+	row, err := storedAttempt(f.db, second.Request.Binding)
+	require.NoError(t, err)
+	require.Equal(t, h.InFlight, row.State)
+	_, err = f.ReconcileAttempt(f.ctx, reconciled(second, h.ConfirmedHandoff))
+	require.NoError(t, err)
 }

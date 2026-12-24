@@ -40,6 +40,7 @@ var scopedRefusals = map[string]string{
 	// Only the device-management peer can check eligibility.
 	"otaAssignmentEligibility": `{ otaAssignmentEligibility(artifactToken: "fw") { digest } }`,
 	"otaFleetReceipt":          `{ otaFleetReceipt(request:` + scopedOTARequest + `){ attemptToken } }`,
+	"otaFleetAttemptStatus":    `{ otaFleetAttemptStatus(request:` + scopedOTARequest + `,assignmentToken:"a",attemptToken:"b"){ state } }`,
 	"otaFleetHandoff":          `mutation { otaFleetHandoff(request:` + scopedOTARequest + `){ attemptToken } }`,
 	// A rollout spans a group of devices, most of them outside any one member's scope.
 	"updateRollout":             `{ updateRollout(token: "r") { token } }`,
