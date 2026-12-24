@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
-	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 
 	"github.com/stretchr/testify/assert"
@@ -318,17 +317,20 @@ func lifecyclePeersFixture(t *testing.T, user config.UserManagementConfiguration
 	}, "command-delivery")
 }
 
-func TestLifecycleGateHoldsAnUnverifiedBirthWithEnforcement(t *testing.T) {
-	r := lifecycleWith((&fixedLifecycle{state: "creation_pending"}).fetch)
-	require.Equal(t, control.Enforced, r.Deleted("new-tenant"))
-	quiesce(t, r)
-	require.True(t, r.Deleted("new-tenant"))
+// An unknown tenant passes, user-management down or not configured; a tenant known to be
+// pending or being deleted is held.
+func TestLifecycleGateHoldsOnlyWhatItKnows(t *testing.T) {
+	down := lifecycleWith((&fixedLifecycle{err: errors.New("down")}).fetch)
+	require.False(t, down.Deleted("ordinary"), "a cold cache with user-management down")
+	quiesce(t, down)
+	require.False(t, down.Deleted("ordinary"), "after a failed read")
 
-	gate := NewTenantLifecycleGateFor(lifecyclePeersFixture(t, config.UserManagementConfiguration{}, ""), nil)
-	if control.Enforced {
-		require.NotNil(t, gate)
-		require.True(t, gate("new-tenant"))
-	} else {
-		require.Nil(t, gate)
+	for _, state := range []string{"creation_pending", "purging"} {
+		r := lifecycleWith((&fixedLifecycle{state: state}).fetch)
+		r.Deleted("held")
+		quiesce(t, r)
+		require.True(t, r.Deleted("held"), state)
 	}
+
+	require.Nil(t, NewTenantLifecycleGateFor(lifecyclePeersFixture(t, config.UserManagementConfiguration{}, ""), nil))
 }
