@@ -56,7 +56,10 @@ func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd c
 // Census binds the assessed evidence to the very same inventory. A second
 // enumeration could drop an unverified replica between the two calls.
 type Census struct {
-	mqtt5 mqtt5Observation
+	// Set together only from the independently pinned production manifest.
+	RoutePin *controljournal.RoutePin
+	Routes   controljournal.RouteProof
+	mqtt5    mqtt5Observation
 	// The collector forwards Continuity with every owner operation, using
 	// the pinned local floor and (for the CD gate) the independent DM floor.
 	Continuity []byte

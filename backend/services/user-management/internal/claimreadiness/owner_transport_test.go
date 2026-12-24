@@ -158,13 +158,17 @@ func TestRegisteredAsksTheCommandOwnerForAnIdleReadback(t *testing.T) {
 	})
 }
 
-// The transport is nothing but the capability scan, the abort calls and the readback.
-func TestOwnersLeaveCollectUnset(t *testing.T) {
-	owners := newWiring(t).owners
-	require.Nil(t, owners.Collect)
-	require.NotNil(t, owners.Capabilities)
-	require.NotNil(t, owners.Abort)
-	require.NotNil(t, owners.Registered)
+// The transport carries every owner step, and asks no owner for a receipt while the census
+// has no pinned route manifest.
+func TestOwnersCollectNothingWithoutAPinnedManifest(t *testing.T) {
+	w := newWiring(t)
+	require.NotNil(t, w.owners.Capabilities)
+	require.NotNil(t, w.owners.Abort)
+	require.NotNil(t, w.owners.Registered)
+	require.Nil(t, w.census.RoutePin)
+	_, err := w.owners.Collect(t.Context(), w.census, w.proof, Requirement{cj.CommandDelivery, cj.ReceiptAck, cj.StoreSubject}, nil)
+	require.ErrorIs(t, err, cj.ErrOwnerProof)
+	require.Empty(t, *w.calls)
 }
 
 // A pod that has just gone away fails the attempt that named it, and nothing is remembered: the

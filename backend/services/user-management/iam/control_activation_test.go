@@ -498,7 +498,10 @@ func TestDrainCoversBothBootsBeforeStoreCheck(t *testing.T) {
 			calls = append(calls, w.Subject)
 			delete(missing, w.Subject)
 			if len(calls) == 1 {
-				return cj.ActivationReceipt{}, errors.New("first pod's reply lost")
+				// Even plausible columns must never reach the journal if the
+				// transport refused the owner's evidence.
+				receipt, _ := ownerFixture(ctx, v, p, w, d)
+				return receipt, cj.ErrOwnerProof
 			}
 		case cj.ReceiptGrantsClear:
 			// Store requests always land on cd1, even after a retry.
@@ -510,7 +513,11 @@ func TestDrainCoversBothBootsBeforeStoreCheck(t *testing.T) {
 		}
 		return ownerFixture(ctx, v, p, w, d)
 	}
-	require.Error(t, c.Resume(ctx))
+	err = c.Resume(ctx)
+	var refused int64
+	require.NoError(t, c.store.sys(ctx).Model(&journalReceipt{}).Where("kind = ? AND subject = ?", cj.ReceiptHandoffsClear, "k1").Count(&refused).Error)
+	require.Zero(t, refused, "refused evidence must leave the durable slot empty")
+	require.ErrorContains(t, err, cj.ErrOwnerProof.Error())
 	require.NoError(t, c.store.sys(ctx).Model(&journalRequest{}).Where("tenant_id = ?", in.Tenant).
 		UpdateColumn("lease_until", time.Now().Add(-time.Minute)).Error)
 	require.NoError(t, c.Resume(ctx))

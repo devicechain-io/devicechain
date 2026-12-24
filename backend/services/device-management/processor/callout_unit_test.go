@@ -199,8 +199,8 @@ func TestPasswordUnitCheckAfterMatch(t *testing.T) {
 	}
 }
 
-// The fence is after lookup (and unit admission) but before signing. Commit a
-// change there, then inspect the permissions on the actual signed grant.
+// Move or withdraw the credential after lookup. The off path keeps its
+// legacy grant and the installed boundary refuses the stale credential.
 func TestReportAddressAtSigning(t *testing.T) {
 	for _, change := range []string{"move", "delete"} {
 		t.Run(change, func(t *testing.T) {
@@ -246,7 +246,9 @@ func TestReportAddressAtSigning(t *testing.T) {
 						return err
 					}
 					if mode == "on" {
-						check(history.ID)
+						signed, why := r.resp.authorize(req)
+						require.Empty(t, signed)
+						require.Equal(t, genericAuthFailure, why)
 					} else {
 						check(0)
 					}

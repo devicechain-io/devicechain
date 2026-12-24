@@ -324,6 +324,15 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 			"replay would have been a no-op and passed vacuously", id, res.RowsAffected)
 	}
 
+	// A refresh policy that this prefix added must not be refreshing while the migration runs
+	// again; see jobQuiescer.
+	end = progress("stop background jobs")
+	err = quiesceTimescaleJobs(admin)
+	end()
+	if err != nil {
+		return &harnessError{fmt.Errorf("stopping the TimescaleDB jobs before the replay: %w", err)}
+	}
+
 	end = progress("reapply migration")
 	err = migrateSome(ctx, a.name, prefix, host, port, user, password, db)
 	end()

@@ -129,6 +129,7 @@ func referenceMarshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFo
 		AltId:                event.AltId,
 		SourceDeviceToken:    event.SourceDeviceToken,
 		DeviceIncarnation:    event.DeviceIncarnation,
+		UnitGeneration:       event.UnitGeneration,
 		Anchors:              anchors,
 		DeviceTypeToken:      referenceOptionalString(event.DeviceTypeToken),
 		ProfileVersionToken:  referenceOptionalString(event.ProfileVersionToken),

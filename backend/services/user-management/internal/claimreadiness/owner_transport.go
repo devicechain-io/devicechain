@@ -5,23 +5,22 @@ package claimreadiness
 
 import (
 	"context"
-	"errors"
 	"net"
 	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 )
 
-// NewOwners is the coordinator's owner transport: the capability scan, the abort,
-// recovery and delivery calls and the registry readback, all over the one signed
-// owner client. It is nil unless the build enforces, because the client is. It leaves
-// Collect unset, so a coordinator built from it is still not armed and every tenant
-// that needs an owner still answers RECOVERY_REQUIRED; whoever sets Collect arms it.
+// NewOwners is the coordinator's owner transport: the capability scan, the receipt
+// collection, the abort, recovery and delivery calls and the registry readback, all
+// over the one signed owner client. It is nil unless the build enforces, because the
+// client is, and then the coordinator is not armed. Collect refuses every census that
+// carries no pinned route manifest.
 func NewOwners(client *OwnerClient, capabilities Capabilities) *Owners {
 	if client == nil || capabilities == nil {
 		return nil
 	}
-	return &Owners{Capabilities: capabilities, Abort: client, Registered: client.Registered}
+	return &Owners{Capabilities: capabilities, Collect: client.Collect, Abort: client, Registered: client.Registered}
 }
 
 // A writer is asked only when it is the area's own, trusted pod with an address. The census
@@ -35,12 +34,6 @@ func firstOwner(writers []Writer) (Writer, bool) {
 	return Writer{}, false
 }
 
-// transientOwnerError is a refusal worth one more try within the same deadline.
-func transientOwnerError(ctx context.Context, err error) bool {
-	var dial *net.OpError
-	return ctx.Err() == nil && (errors.Is(err, cj.ErrStoreUnavailable) || errors.As(err, &dial))
-}
-
 // Resolve proves the process key of the census's own pod for the area.
 func (c *OwnerClient) Resolve(ctx context.Context, census Census, _ cj.ActivationProof, area string) (AbortTarget, error) {
 	w, ok := firstOwner(census.Writers[area])
@@ -48,7 +41,7 @@ func (c *OwnerClient) Resolve(ctx context.Context, census Census, _ cj.Activatio
 		return AbortTarget{}, cj.ErrOwnerProof
 	}
 	target, err := c.Identify(ctx, area, w)
-	if transientOwnerError(ctx, err) {
+	if retryOwner(ctx, err) {
 		target, err = c.Identify(ctx, area, w)
 	}
 	return target, err

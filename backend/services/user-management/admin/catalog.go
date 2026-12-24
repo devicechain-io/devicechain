@@ -618,7 +618,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 	}
 	in.applyTo(t)
 	if control.Enforced {
-		err = s.iam.ProvisionTenant(ctx, t, s.initializeTenant)
+		err = s.iam.ProvisionTenant(ctx, t, in.Token != nil, s.initializeTenant)
 	} else {
 		err = s.iam.CreateTenant(ctx, t)
 	}

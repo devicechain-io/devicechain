@@ -15,6 +15,7 @@ var sanctionedAdvisoryTryLockCallers = map[singletonLockSite]singletonLockSancti
 	{"backend/services/command-delivery/model/api.go", "Api.TrySweepLock", "TryAdvisoryLock"}:                                             {1, "API seam faked by processor tests"},
 	{"backend/services/command-delivery/model/api.go", "Api.TryReconcileLock", "TryAdvisoryLock"}:                                         {1, "API seam faked by processor tests"},
 	{"backend/services/command-delivery/model/api_stranded.go", "Api.TryStrandedLock", "TryAdvisoryLock"}:                                 {1, "API seam faked by processor tests"},
+	{"backend/services/device-management/model/unit_replacement.go", "Api.installClearedUnit", "TryAdvisoryLockSession"}:                  {1, "per-device replacement lock; a concurrent resume is refused, not a sweep"},
 	{"backend/services/device-management/model/api_attribute_orphans.go", "Api.SweepAllDeviceAttributeOrphans", "TryAdvisoryLockSession"}: {1, "literal dcorphan lock key shared with older replicas"},
 	{"backend/services/event-management/processor/backfill/tail.go", "TailSweeper.refreshWithLock", "TryAdvisoryLockSession"}:             {1, "per-window lock inside the loop, not a whole pass"},
 	{"backend/services/event-management/processor/usage_rollup_sweep.go", "UsageRollupSweep.RunOnce", "TryAdvisoryLockSession"}:           {1, "injected session-lock seam"},

@@ -326,9 +326,11 @@ func TestESIMReplacementSession(t *testing.T) {
 		return api.ApplyDeviceESIMReport(WithDeviceReportPublishTime(WithDeviceReportAppendTime(ctx, stamp), stamp), segment, report)
 	}
 	require.NoError(t, apply(device.Token, at.Add(-time.Second)))
-	api.SessionKicker = &recordingKicker{err: context.DeadlineExceeded}
+	kicker := &recordingKicker{err: context.DeadlineExceeded}
+	api.SessionKicker = kicker
 	first, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, "operator", at)
-	require.ErrorIs(t, err, ErrSessionsNotEnded)
+	require.NoError(t, err)
+	require.Empty(t, kicker.calls)
 	require.Empty(t, storedESIM(t, api, ctx, device.ID))
 
 	_, err = api.AuthenticateDeviceConnect(ctx, accessToken(old.IssuedCredentialId), time.Now())

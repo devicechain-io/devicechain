@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -698,16 +697,19 @@ func registerAdminHandler() {
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})
-		// The owner transport exists only in a build that enforces, and even then it carries no
-		// Collect yet, so the coordinator is not armed: a tenant that would need an owner is
-		// reported as RECOVERY_REQUIRED, exactly as with no transport.
+		// The owner transport exists only in a build that enforces. Without it the coordinator is
+		// not armed: a tenant that would need an owner is reported as RECOVERY_REQUIRED.
 		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
 		owners := claimreadiness.NewOwners(
-			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, func(ctx context.Context) controljournal.CollectorKeys {
-				return controljournal.CollectorKeys{Live: func(kid string) (ed25519.PublicKey, error) { return ControlActivationSigner.ActiveKey(ctx, kid) }}
-			}),
+			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys),
 			claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
-		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
+		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
+		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
+		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
+		// ProvisionTenant refuses an unwired initializer before its first commit.
+		if AdminService != nil {
+			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
+		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }
@@ -944,7 +946,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	// Enrolment returns 503 until the first signing key commits.
-	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
+	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner, IdentityManager)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
 	}

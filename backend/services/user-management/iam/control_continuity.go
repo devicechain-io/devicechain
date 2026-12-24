@@ -149,7 +149,7 @@ func (o observation) verify(db *gorm.DB, keys cr.Keys, p cj.ActivationProof, now
 
 func (c *Coordinator) resolveOwner(ctx context.Context, v cr.Census, p cj.ActivationProof, area string) (observation, error) {
 	var o observation
-	if !c.armed() || !v.HasOwnerInventory(area) {
+	if !c.canEnforce || c.discovery == nil || c.keys == nil || !v.HasOwnerInventory(area) {
 		return o, errOwnersNeeded
 	}
 	target, err := c.discovery.Resolve(ctx, v, p, area)

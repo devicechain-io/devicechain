@@ -1,9 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Dormant. Wiring must quiesce external writers and reconcilers, prevent force
-// deletion, and revalidate the stop immediately before dispatching migrations.
-
 package bootstrap
 
 import (
@@ -229,7 +226,7 @@ func (p v2Pause) stop(ctx context.Context, instance, ns, kubeContext string, rec
 			if err := resizeUpgradeLogin(ctx, st, loginResizeGrow); err != nil {
 				return err
 			}
-			if st.bridgeWriters != nil {
+			if st.checkPauseWriterIsolation {
 				if err := checkBridgeIsolation(ctx, p.dynamic, st); err != nil {
 					return err
 				}

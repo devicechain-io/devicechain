@@ -313,6 +313,76 @@ func serveWire(t *testing.T, tr *OwnerTransport, override http.Handler) string {
 	return l.Addr().String()
 }
 
+func TestRouteOperationTLS(t *testing.T) {
+	f := newOperationFixture(t)
+	m := manifestFixture()
+	q := routeRequest(t, f, m)
+	payload, err := q.Encode(m.RoutePin, f.keys().Live, f.now)
+	require.NoError(t, err)
+	request := signed(t, PurposeActivationBinding, f.issuer, payload)
+	tr := NewOwnerTransport(f.p, &wireAPI{observed: f.now})
+	closed := serveWire(t, tr, nil)
+	_, _, err = callOwner(t.Context(), closed, q.Operation.Boot, f.keys(), "route-operation", request)
+	require.ErrorIs(t, err, ErrOwnerProof, "the route has no production manifest handler")
+
+	tr = NewOwnerTransport(f.p, nil)
+	tr.RouteOperation = func(_ context.Context, p *OwnerProcess, raw []byte) ([]byte, error) {
+		return p.AnswerRouteOperation(raw, m.RoutePin, q.ManifestHash, func(got RouteOperation, _ RouteContinuity) (time.Time, error) {
+			if got.Operation.Authenticated() {
+				return time.Time{}, ErrOwnerProof
+			}
+			return f.now, nil
+		})
+	}
+	addr := serveWire(t, tr, nil)
+	answer, peer, err := callOwner(t.Context(), addr, q.Operation.Boot, f.keys(), "route-operation", request)
+	require.NoError(t, err)
+	require.Equal(t, q.Operation.Boot, peer)
+	_, err = q.VerifyReceipt(request, answer, f.keys(), m.RoutePin, f.now)
+	require.NoError(t, err)
+
+	// The same peer replays its answer to an earlier request.
+	next := routeRequest(t, f, m)
+	payload, err = next.Encode(m.RoutePin, f.keys().Live, f.now)
+	require.NoError(t, err)
+	replay := serveWire(t, tr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ownerMedia)
+		_, _ = w.Write(answer)
+	}))
+	_, _, err = callOwner(t.Context(), replay, q.Operation.Boot, f.keys(), "route-operation", signed(t, PurposeActivationBinding, f.issuer, payload))
+	require.ErrorIs(t, err, ErrOwnerProof, "an answer to another request left the transport")
+
+	// The owner applies nothing for a manifest it does not hold, and signs
+	// nothing when apply fails or commits too late.
+	applied := 0
+	answerWith := func(hash []byte, at time.Time, failure error) error {
+		_, err := f.p.AnswerRouteOperation(request, m.RoutePin, hash, func(RouteOperation, RouteContinuity) (time.Time, error) {
+			applied++
+			return at, failure
+		})
+		return err
+	}
+	require.ErrorIs(t, answerWith(make([]byte, 32), f.now, nil), ErrOwnerProof)
+	require.Zero(t, applied)
+	require.ErrorIs(t, answerWith(q.ManifestHash, f.now, ErrStoreUnavailable), ErrStoreUnavailable)
+	require.ErrorIs(t, answerWith(q.ManifestHash, q.Operation.Deadline, nil), ErrOwnerProof)
+	require.Equal(t, 2, applied)
+
+	// A new key on the same pod cannot take over the original boot's slot.
+	f.p = NewOwner(nil, q.Operation.Owner)
+	boot := q.Operation.Boot
+	boot.KeyID = f.p.KeyID()
+	f.enrol(t, boot, f.issuer)
+	var reached atomic.Bool
+	addr = serveWire(t, NewOwnerTransport(f.p, nil), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Store(true)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	_, _, err = callOwner(t.Context(), addr, q.Operation.Boot, f.keys(), "route-operation", request)
+	require.Error(t, err)
+	require.False(t, reached.Load(), "a restart under the same pod was accepted by TLS")
+}
+
 func TestOwnerPublisherBrokerLook(t *testing.T) {
 	f := newOperationFixture(t)
 	tr := NewOwnerTransport(f.p, nil)
