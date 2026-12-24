@@ -244,13 +244,41 @@ func (api *Api) signingKey(ctx context.Context, tenant string) ([]byte, error) {
 // MintCapability signs a capability for one (device, assignment, artifact). The digest is the
 // artifact's, so a capability for one build of a component can never fetch another.
 func (api *Api) MintCapability(ctx context.Context, c Capability) (string, error) {
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return "", err
+	}
+	return api.mintCapability(ctx, scope, c)
+}
+
+func (api *Api) mintCapability(ctx context.Context, scope issuerScope, c Capability) (string, error) {
 	if err := core.ValidateToken(c.Tenant); err != nil {
 		return "", err
 	}
+	if api.issuers().enabled && scope.TenantId != c.Tenant {
+		return "", errUpdateDeferred
+	}
+	var token string
+	_, err := api.runIssuerWork(ctx, scope, func() error {
+		key, err := api.signingKey(ctx, c.Tenant)
+		if err != nil {
+			return notIssued(err) // nothing was signed: the ticket is settled, not left open
+		}
+		token, err = api.signCapabilityWith(key, c)
+		return err
+	})
+	return token, err
+}
+
+func (api *Api) signCapability(ctx context.Context, c Capability) (string, error) {
 	key, err := api.signingKey(ctx, c.Tenant)
 	if err != nil {
 		return "", err
 	}
+	return api.signCapabilityWith(key, c)
+}
+
+func (api *Api) signCapabilityWith(key []byte, c Capability) (string, error) {
 	p := capabilityPayload{V: capabilityVersion, T: c.Tenant, D: c.DeviceToken, A: c.AssignmentID,
 		G: c.Digest, X: c.ArtifactTok, E: c.Expires.Unix()}
 	body, err := json.Marshal(p)

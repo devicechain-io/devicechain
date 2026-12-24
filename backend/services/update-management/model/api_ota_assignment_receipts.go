@@ -170,6 +170,16 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 			decision, err = prior.replay(req)
 			return err
 		}
+		if issuers.enabled {
+			var err error
+			scope, _, err = issuers.readScope(tx, tenant)
+			if err != nil {
+				return err
+			}
+			if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
+				return err
+			}
+		}
 		// The unique key arbitrates across replicas. A loser waits for the winner's
 		// commit and then reads its finalized decision in a new READ COMMITTED statement.
 		row := otaAssignmentReceipt{OTAAssignmentRequest: req}
@@ -193,16 +203,6 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 			return err
 		}
 		if err := api.requireUpdatePlane(); err != nil {
-			return err
-		}
-		if issuers.enabled {
-			var err error
-			scope, _, err = issuers.readScope(tx, tenant)
-			if err != nil {
-				return err
-			}
-		}
-		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
 			return err
 		}
 		// A refusal can follow a supersede CAS, and a PostgreSQL conflict aborts

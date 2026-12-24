@@ -531,13 +531,9 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		return nil, refuse(CodeInvalidAssignment, "deviceToken: %v", err)
 	}
 	issuers := api.issuers()
-	var scope issuerScope
-	if issuers.enabled {
-		pinned, _, err := issuers.readScope(api.RDB.DB(ctx), tenant)
-		if err != nil {
-			return nil, err
-		}
-		scope = pinned
+	scope, err := issuers.capture(ctx)
+	if err != nil {
+		return nil, err
 	}
 	artifact, err := api.ArtifactByToken(ctx, artifactToken)
 	if err != nil {
@@ -791,22 +787,39 @@ func (api *Api) selectSignature(tx *gorm.DB, artifact *Artifact, lock bool) (*Si
 
 // saveAttempt writes the columns a reducer step decided, only if nobody changed the row since it
 // was read. It reports whether it won; a loser re-reads and tries again.
-func (api *Api) saveAttempt(ctx context.Context, row UpdateAttempt, next ota.Attempt, guards ...clause.Expression) (bool, error) {
+func (api *Api) saveAttempt(db *gorm.DB, row UpdateAttempt, next ota.Attempt, guards ...clause.Expression) (bool, error) {
 	if api.beforeSave != nil {
 		api.beforeSave(row)
 	}
 	cols := otaColumns(next)
 	if next.State == ota.StateUpdated && ota.State(row.State) != ota.StateUpdated {
-		cols["updated_observed_at"] = api.observedAt(ctx)
+		cols["updated_observed_at"] = api.observedAt(db.Statement.Context)
 	}
 	cols["version"] = row.Version + 1
 	cols["updated_at"] = api.now()
-	res := api.RDB.DB(ctx).Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).Clauses(guards...).
+	res := db.Model(&UpdateAttempt{ID: row.ID, Token: row.Token}).Clauses(guards...).
 		Where("id = ? AND version = ?", row.ID, row.Version).Updates(cols)
 	if res.Error != nil {
 		return false, res.Error
 	}
 	return res.RowsAffected == 1, nil
+}
+
+func (api *Api) saveIssuerAttempt(ctx context.Context, scope issuerScope, row UpdateAttempt, next ota.Attempt) (bool, error) {
+	s := api.issuers()
+	if !s.enabled {
+		return api.saveAttempt(api.RDB.DB(ctx), row, next)
+	}
+	var won bool
+	err := s.transaction(ctx, func(tx *gorm.DB) error {
+		if err := s.admitInTx(tx, api.issuerBoot, scope); err != nil {
+			return err
+		}
+		var err error
+		won, err = api.saveAttempt(tx, row, next)
+		return err
+	})
+	return won, err
 }
 
 // CancelUpdate stops an update. From QUEUED it takes effect at once; while the device is before
@@ -831,6 +844,10 @@ func (api *Api) CancelUpdate(ctx context.Context, assignmentToken string) (*Upda
 }
 
 func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment, publish bool) (*UpdateAssignmentView, error) {
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return nil, err
+	}
 	assignmentToken := asg.Token
 	for range casRetries {
 		view, err := api.AssignmentByToken(ctx, assignmentToken)
@@ -851,7 +868,7 @@ func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment, publ
 		case err != nil:
 			return nil, err
 		}
-		won, err := api.saveAttempt(ctx, view.Attempt, next)
+		won, err := api.saveIssuerAttempt(ctx, scope, view.Attempt, next)
 		if err != nil {
 			return nil, err
 		}
@@ -859,7 +876,7 @@ func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment, publ
 			continue
 		}
 		if publish {
-			api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token)
+			api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token, scope)
 		}
 		return api.AssignmentByToken(ctx, assignmentToken)
 	}
@@ -884,6 +901,10 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 	if reason == "" {
 		return nil, refuse(CodeInvalidReason, "a reason is required to abandon an update whose outcome is unknown")
 	}
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for range casRetries {
 		view, err := api.AssignmentByToken(ctx, assignmentToken)
 		if err != nil {
@@ -902,7 +923,7 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 		case err != nil:
 			return nil, refuse(CodeInvalidReason, "%v", err)
 		}
-		won, err := api.saveAttempt(ctx, view.Attempt, next)
+		won, err := api.saveIssuerAttempt(ctx, scope, view.Attempt, next)
 		if err != nil {
 			return nil, err
 		}
@@ -911,7 +932,7 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 		}
 		log.Warn().Str("assignment", assignmentToken).Str("device", view.Assignment.DeviceToken).Str("by", actorOf(ctx)).
 			Str("reason", reason).Msg("An UNKNOWN update was abandoned by an operator; the device state is not known.")
-		api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token)
+		api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token, scope)
 		return api.AssignmentByToken(ctx, assignmentToken)
 	}
 	return nil, fmt.Errorf("update %q changed too often to abandon; try again", assignmentToken)
@@ -979,39 +1000,33 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
 		return nil
 	}
-	// Shared by the post-commit path and every sync answer. Cancellation
-	// stays available while new effects and grants are fenced.
+	// Shared by the post-commit path and every sync answer.
 	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
 		api.Undelivered.Add(1)
 		return nil
 	}
-	// Admission for the write ended at commit. Reserve again at the last
-	// boundary, after the device and policy rechecks. Callers without a
-	// pinned scope (receipt, rollout, sync) fail closed when enforcing.
-	issuers := api.issuers()
-	work, err := issuers.begin(ctx, api.issuerBoot, scope)
-	if err != nil {
+	started, err := api.runIssuerWork(ctx, scope, func() error {
+		return api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+	})
+	if !started {
 		api.Undelivered.Add(1)
-		return nil
-	}
-	err = api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
-	// Only a synchronous acknowledgement clears the obligation. A failed
-	// send or settlement leaves it blocking idle, even across a restart.
-	if err == nil && issuers.enabled {
-		if err := issuers.finish(ctx, work); err != nil {
-			log.Error().Err(err).Msg("Unable to settle an acknowledged OTA assignment publication.")
-		}
 	}
 	return err
 }
 
-func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
+func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string, scope issuerScope) error {
 	body, err := ota.EncodeUpdateCancel(attemptToken, assignmentToken)
 	if err != nil {
 		log.Error().Err(err).Str("assignment", assignmentToken).Msg("An update cancel could not be framed; it is not delivered.")
 		return err
 	}
-	return api.publish(ctx, deviceToken, body, "update.cancel")
+	_, err = api.runIssuerWork(ctx, scope, func() error {
+		if api.Desired == nil {
+			return notIssued(refuse(CodeDeviceChannelUnwired, "the device channel is not available"))
+		}
+		return api.publish(ctx, deviceToken, body, "update.cancel")
+	})
+	return err
 }
 
 func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) error {
@@ -1029,7 +1044,11 @@ func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, ki
 // PublishCancelFor tells a device to drop an assignment the platform no longer holds for it. The
 // attempt may be unknown (empty).
 func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
-	return api.publishCancel(ctx, deviceToken, attemptToken, assignmentToken)
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return err
+	}
+	return api.publishCancel(ctx, deviceToken, attemptToken, assignmentToken, scope)
 }
 
 // ApplyReport folds one update.progress or update.inventory report from a device into its attempt
@@ -1075,7 +1094,7 @@ func (api *Api) ApplyReport(ctx context.Context, deviceToken string, rep ota.Rep
 			}
 			return verdict, nil
 		}
-		won, err := api.saveAttempt(ctx, *row, next)
+		won, err := api.saveAttempt(api.RDB.DB(ctx), *row, next)
 		if err != nil {
 			return "", err
 		}
@@ -1146,7 +1165,7 @@ func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.
 		// lost to newer inventory, or another replica may have overtaken it since. A redelivery
 		// of the winning observation can still finish an interrupted reconciliation.
 		evidence := api.inventoryStillCurrent(ctx, deviceToken, facts.Incarnation, rep.Component, *rep.Running, observed)
-		won, err := api.saveAttempt(WithObservedAt(ctx, observed), *row, next, gorm.Expr("EXISTS (?)", evidence))
+		won, err := api.saveAttempt(api.RDB.DB(WithObservedAt(ctx, observed)), *row, next, gorm.Expr("EXISTS (?)", evidence))
 		if err != nil {
 			return "", err
 		}
@@ -1181,6 +1200,10 @@ func terminalAttemptStates() []ota.State {
 // CurrentUpdates returns the device's current assignments whose attempt is still live, for a sync
 // to answer with. A cancel-requested attempt is included so the device is told again.
 func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]UpdateAssignmentView, error) {
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return nil, err
+	}
 	current := api.RDB.DB(ctx).Model(&UpdateAssignment{}).
 		Joins("JOIN update_attempts ON update_attempts.assignment_id = update_assignments.id AND update_attempts.tenant_id = update_assignments.tenant_id").
 		Where("update_assignments.device_token = ? AND update_assignments.superseded_at IS NULL", deviceToken).
@@ -1213,6 +1236,7 @@ func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]Updat
 	live := views[:0]
 	for _, v := range views {
 		if !ota.State(v.Attempt.State).Terminal() {
+			v.issuerScope = scope
 			live = append(live, v)
 		}
 	}
@@ -1238,9 +1262,9 @@ func (api *Api) publishSyncAnswer(ctx context.Context, deviceToken string, views
 		v := &views[i]
 		var err error
 		if v.Attempt.CancelRequested {
-			err = api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
+			err = api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token, v.issuerScope)
 		} else {
-			err = api.publishAssignment(ctx, v, issuerScope{})
+			err = api.publishAssignment(ctx, v, v.issuerScope)
 		}
 		if err != nil && retryPublish {
 			failed = err
@@ -1276,8 +1300,9 @@ func (g *GrantRefusal) Error() string { return "download grant refused: " + g.Re
 
 // Grant is a minted capability URL and when it stops working.
 type Grant struct {
-	URL       string
-	ExpiresAt time.Time
+	URL         string
+	ExpiresAt   time.Time
+	issuerScope issuerScope
 }
 
 // GrantDownload mints a capability for a device's CURRENT assignment. Identity cannot change by
@@ -1287,6 +1312,10 @@ func (api *Api) GrantDownload(ctx context.Context, deviceToken, assignmentToken 
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return nil, errors.New("a download grant requires a tenant")
+	}
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return nil, err
 	}
 	facts, found, err := api.freshDeviceGate(ctx, deviceToken)
 	if err != nil {
@@ -1335,12 +1364,12 @@ func (api *Api) GrantDownload(ctx context.Context, deviceToken, assignmentToken 
 		return nil, err
 	}
 	exp := api.now().Add(ttl).Truncate(time.Second)
-	capability, err := api.MintCapability(ctx, Capability{Tenant: tenant, DeviceToken: deviceToken,
+	capability, err := api.mintCapability(ctx, scope, Capability{Tenant: tenant, DeviceToken: deviceToken,
 		AssignmentID: asg.Token, Digest: row.TargetDigest, ArtifactTok: artifact.Token, Expires: exp})
 	if err != nil {
 		return nil, err
 	}
-	return &Grant{URL: DownloadURL(api.DownloadBaseURL, artifact.Token, capability), ExpiresAt: exp}, nil
+	return &Grant{URL: DownloadURL(api.DownloadBaseURL, artifact.Token, capability), ExpiresAt: exp, issuerScope: scope}, nil
 }
 
 // PublishGrant sends a minted capability and returns any error to the reports consumer.
@@ -1357,7 +1386,10 @@ func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken s
 	if err := api.admitUpdate(ctx, deviceToken, assignmentToken); err != nil {
 		return err
 	}
-	return api.Desired.PublishDesired(ctx, deviceToken, body)
+	_, err = api.runIssuerWork(ctx, g.issuerScope, func() error {
+		return api.Desired.PublishDesired(ctx, deviceToken, body)
+	})
+	return err
 }
 
 // DownloadTarget is what a verified capability resolves to once the database agrees with it.
@@ -1582,6 +1614,10 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 // tickOne applies Tick to one attempt under its tenant's context and returns the state it moved to,
 // or "" when it did not move.
 func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota.State, error) {
+	scope, err := api.issuers().capture(ctx)
+	if err != nil {
+		return "", err
+	}
 	for range casRetries {
 		var rows []UpdateAttempt
 		if err := rdb.FindByKeys(api.RDB.DB(ctx), &rows, "id", []uint{attemptID}); err != nil {
@@ -1605,7 +1641,7 @@ func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota
 		if !moved {
 			return "", nil
 		}
-		won, err := api.saveAttempt(ctx, row, next)
+		won, err := api.saveIssuerAttempt(ctx, scope, row, next)
 		if err != nil {
 			return "", err
 		}
@@ -1613,7 +1649,7 @@ func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota
 			continue
 		}
 		if next.State == ota.StateTimedOut {
-			api.publishCancel(ctx, row.DeviceToken, row.Token, asg[0].Token)
+			api.publishCancel(ctx, row.DeviceToken, row.Token, asg[0].Token, scope)
 		}
 		return next.State, nil
 	}

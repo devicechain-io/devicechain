@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -206,8 +207,8 @@ func TestClaimsV20OTAAssignmentPublishPostgres(t *testing.T) {
 	_, err = api.AssignArtifact(ctx, "dev-0", "fw-2")
 	require.ErrorIs(t, err, errUpdateDeferred, "idempotent retry cannot bypass the fence")
 	_, err = api.CancelUpdate(ctx, v.Assignment.Token)
-	require.NoError(t, err)
-	require.Equal(t, []string{ota.KindUpdateCancel}, e.desired.kinds(t, "dev-0"))
+	require.ErrorIs(t, err, errUpdateDeferred)
+	require.Empty(t, e.desired.sent)
 
 	// Same registry and boot, different tenant.
 	peer := newPGRollouts(t, 1)
@@ -292,8 +293,10 @@ func TestClaimsV20OTAAssignmentWorkPostgres(t *testing.T) {
 				require.ErrorIs(t, idle(), errUpdateDeferred, "uncertain publication still blocks idle")
 			case "settlement failed":
 				require.Len(t, e.desired.sent, 1)
-				require.ErrorIs(t, idle(), errUpdateDeferred)
-				require.Contains(t, logs.String(), "Unable to settle an acknowledged OTA assignment publication.")
+				// Settlement runs on its own context, so the caller's cancellation after the
+				// acknowledgement strands nothing.
+				require.NoError(t, idle())
+				require.NotContains(t, logs.String(), "Unable to settle completed OTA issuer work.")
 			default:
 				require.NoError(t, idle(), "acknowledgement settles through a later fence")
 			}
@@ -376,6 +379,9 @@ func TestClaimsV20OTARolloutCancelDormantPostgres(t *testing.T) {
 	require.Equal(t, []string{ota.KindUpdateAssignment}, e.desired.kinds(t, "dev-0"))
 	require.Zero(t, api.Undelivered.Load())
 	require.EqualValues(t, wantRolloutStatements, rolloutCount, rollout)
+	// Scan interpolates the generated rollout ID. The baseline used ID 1.
+	rollout = strings.ReplaceAll(rollout, fmt.Sprintf("update_rollout_targets.rollout_id IN (%d)", id),
+		"update_rollout_targets.rollout_id IN (1)")
 	require.Equal(t, wantRolloutDigest, digestOf([]byte(rollout)), rollout)
 
 	var asg UpdateAssignment
