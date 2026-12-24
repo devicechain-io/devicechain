@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -139,6 +140,23 @@ func TestMQTTDownlinksAcrossPersistentReconnect(t *testing.T) {
 				return err == nil && len(conns.Conns) == 0
 			}, downlinkWait, 10*time.Millisecond, "broker still sees the original device online")
 
+			// The broker sends the CONNACK of a resumed session before it restores the session's
+			// subscriptions, one topic after another, and a native publish in between finds no
+			// subscriber and is dropped. So the test waits until the server lists each topic's
+			// subscription for the client before it publishes. restored is false for a client
+			// that is connected and has nothing restored, which the publishers below check.
+			restored := func(client string) bool {
+				conns, err := srv.Connz(&natsserver.ConnzOptions{MQTTClient: client, Subscriptions: true})
+				if err != nil || len(conns.Conns) != 1 {
+					return false
+				}
+				for _, ch := range topics {
+					if !slices.Contains(conns.Conns[0].Subs, ch.subject) {
+						return false
+					}
+				}
+				return true
+			}
 			publishers := []string{downlinkDeviceUser, LoginUser(downlinkMQTTArea)}
 			if legacy {
 				publishers = append(publishers, ServiceUser)
@@ -147,6 +165,7 @@ func TestMQTTDownlinksAcrossPersistentReconnect(t *testing.T) {
 				c := mqtt.NewClient(options(user, "publisher-"+user))
 				require.NoError(t, mqtt.WaitTokenTimeout(c.Connect(), downlinkWait), user)
 				t.Cleanup(func() { c.Disconnect(250) })
+				require.False(t, restored("publisher-"+user), "a connected client with nothing restored must not count as restored")
 				for topic := range topics {
 					for _, qos := range []byte{0, 1, 2} {
 						for _, retain := range []bool{false, true} {
@@ -180,6 +199,10 @@ func TestMQTTDownlinksAcrossPersistentReconnect(t *testing.T) {
 			replacement, resumed := dctest.ConnectPersistentMQTT(t, deviceOpts)
 			require.True(t, resumed, "broker did not restore the persistent session for %q", id)
 			payload := "native-online"
+			if !legacy {
+				require.Eventually(t, func() bool { return restored(id) }, downlinkWait, 5*time.Millisecond,
+					"the broker never listed the restored subscriptions")
+			}
 			if legacy {
 				subscribe(replacement) // Ask for retained values, independently of queued copies.
 				payload = ServiceUser
