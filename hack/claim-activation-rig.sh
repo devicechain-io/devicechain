@@ -332,6 +332,7 @@ selftest_candidate() (
   local DC_CLAIMS_TARGET_REGISTRY=reg DC_CLAIMS_TARGET_TAG=rc ref=reg/device-management:rc digest
   printf -v digest '%064d' 1
   k() {
+    if [[ -s "${late:-}" ]]; then : > "$late"; echo '{"items":[]}'; return; fi
     jq -n --arg ref "$ref@sha256:$digest" --arg id "containerd://sha256:$digest" '
       {items:[{metadata:{name:"rc"},spec:{containers:[{name:"device-management",image:$ref}]},
         status:{conditions:[{type:"Ready",status:"True"}],
@@ -342,7 +343,16 @@ selftest_candidate() (
   ref=reg/device-management:v1.18.0
   [[ "$(candidate "$dm" claim-copy=old "$ref")" == rc ]] || die "pinned bridge refused"
   if ref=reg/device-management:rc candidate "$dm" claim-copy=old reg/device-management:v1.18.0; then die "candidate stood in for bridge"; fi
+  # Evidence that arrives late is waited for; a wrong image is still refused once the wait is over.
+  local late; late="$(mktemp)"
+  sleep() { :; }
+  echo miss > "$late"; ref=reg/device-management:rc
+  [[ "$(candidate_wait device-management)" == rc ]] || die "late image evidence not waited for"
+  echo miss > "$late"; ref=reg/device-management:old
+  if candidate_wait device-management; then die "wrong image admitted after the wait"; fi
+  rm -f "$late"
 )
+
 
 selftest() {
   selftest_evidence
@@ -1066,7 +1076,7 @@ census() {
       jq --arg run "$run" '.metadata.labels["claim-rig"]=$run' | k create -f -
   done
   clone "$um" census
-  [[ "$(candidate "$um" "claim-copy=$name")" == "$pod" ]] || die "census pod has no candidate image evidence"
+  [[ "$(candidate_wait "$um" "claim-copy=$name")" == "$pod" ]] || die "census pod has no candidate image evidence"
   forward "$pod"
   um_url="$url"
   admin_url="${url%/graphql}/admin/graphql"
@@ -1085,6 +1095,18 @@ candidate() {
       | if ($app.image|release_image($ref)) and
           any(.status.containerStatuses[]?; .name==$app.name and .ready and (.imageID|runtime_digest)!=null)
         then .metadata.name else error("unexpected writer image: " + $app.image) end] | first' | tr -d '\r'
+}
+
+# A pod reports Ready and its image digest in one status update, but a single read made the instant a rollout
+# returns can still come back empty (queue run 51471207630). Ask again for a bounded time; a pod with another
+# image still fails, with candidate's own error, once the time is up.
+candidate_wait() {
+  local out i
+  for i in {1..20}; do
+    if out="$(candidate "$@" 2>/dev/null)" && [[ -n "$out" ]]; then printf '%s\n' "$out"; return 0; fi
+    sleep .5
+  done
+  candidate "$@"
 }
 
 clone() {
@@ -1518,7 +1540,7 @@ mixed() {
         v*|relabeled)
           tag="$kind"
           if [[ "$kind" == relabeled ]]; then tag="$legacy_tag"; fi
-          [[ "$(candidate "$area" "claim-copy=$copy" "$registry/$area:$tag")" == "$pod" ]] ||
+          [[ "$(candidate_wait "$area" "claim-copy=$copy" "$registry/$area:$tag")" == "$pod" ]] ||
             die "no ready $tag $area image evidence for $pod"
           forward "$pod"
           write_effect "$area" "$url" "$tag" ;;
