@@ -16,7 +16,9 @@ import (
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -30,6 +32,8 @@ type DownloadIssuerFixture struct {
 	Close     func()
 	Join      func(context.Context) error
 	OpenCount func() (int64, error)
+	// OtherTicket takes an uncertain ticket that is not a download's.
+	OtherTicket func() error
 }
 
 func NewDownloadIssuerFixture(t *testing.T) DownloadIssuerFixture {
@@ -46,7 +50,7 @@ func NewDownloadIssuerFixture(t *testing.T) DownloadIssuerFixture {
 	require.NoError(t, err)
 	u, err := url.Parse(grant.URL)
 	require.NoError(t, err)
-	f := downloadRecoveryFixture(t, s, e.tenant, IssuerDownloadWindow+2*cj.OwnerClockSkew)
+	f := downloadRecoveryFixture(t, s, e.tenant, cj.IssuerDownloadDrainWindow)
 	f.API, f.URL = api, u
 	return f
 }
@@ -54,14 +58,20 @@ func NewDownloadIssuerFixture(t *testing.T) DownloadIssuerFixture {
 func RecoverKilledDownload(t *testing.T, tenant string) DownloadIssuerFixture {
 	t.Helper()
 	e := newPGRollouts(t, 1)
-	return downloadRecoveryFixture(t, e.issuerReplica().issuers(), tenant, 600*time.Millisecond)
+	api := e.issuerReplica()
+	f := downloadRecoveryFixture(t, api.issuers(), tenant, 600*time.Millisecond)
+	f.API = api
+	return f
 }
 
 func downloadRecoveryFixture(t *testing.T, s issuerStore, tenant string, window time.Duration) DownloadIssuerFixture {
 	ctx, p := tenantCtx(tenant), issuerProof(tenant)
 	var g int64
 	var reports []issuerIdle
-	return DownloadIssuerFixture{Tenant: tenant, Close: func() {
+	return DownloadIssuerFixture{Tenant: tenant, OtherTicket: func() error {
+		_, err := s.begin(ctx, firstIssuer, issuerScope{TenantId: tenant})
+		return err
+	}, Close: func() {
 		var err error
 		g, err = s.close(ctx, p, []issuerBoot{firstIssuer})
 		require.NoError(t, err)
@@ -93,7 +103,7 @@ func TestClaimsV20OTADeadDownloadPostgres(t *testing.T) {
 	}))
 	a, err := api.PrepareDownload(ctx)
 	require.NoError(t, err)
-	body, cancel := context.WithTimeout(ctx, IssuerDownloadWindow)
+	body, cancel := context.WithTimeout(ctx, cj.IssuerDownloadWindow)
 	defer cancel()
 	_, err = a.Begin(body)
 	require.NoError(t, err)
@@ -170,7 +180,7 @@ func TestClaimsV20OTADeadDownloadKeepsOtherWorkPostgres(t *testing.T) {
 	require.NoError(t, err)
 	a, err := api.PrepareDownload(ctx)
 	require.NoError(t, err)
-	body, cancel := context.WithTimeout(ctx, IssuerDownloadWindow)
+	body, cancel := context.WithTimeout(ctx, cj.IssuerDownloadWindow)
 	defer cancel()
 	_, err = a.Begin(body)
 	require.NoError(t, err)
@@ -196,18 +206,69 @@ func TestClaimsV20OTADownloadWindowIsBoundedPostgres(t *testing.T) {
 	require.NoError(t, err)
 	_, err = a.Begin(ctx)
 	require.ErrorIs(t, err, errUpdateDeferred, "no deadline")
-	long, cancel := context.WithTimeout(ctx, IssuerDownloadWindow+time.Minute)
+	long, cancel := context.WithTimeout(ctx, cj.IssuerDownloadWindow+time.Minute)
 	defer cancel()
 	_, err = a.Begin(long)
 	require.ErrorIs(t, err, errUpdateDeferred, "longer than the window")
 	var open int64
 	require.NoError(t, s.db.DB(ctx).Model(&issuerWork{}).Count(&open).Error)
 	require.Zero(t, open, "a refused download takes no ticket")
-	ok, stop := context.WithTimeout(ctx, IssuerDownloadWindow)
+	ok, stop := context.WithTimeout(ctx, cj.IssuerDownloadWindow)
 	defer stop()
 	finish, err := a.Begin(ok)
 	require.NoError(t, err)
 	finish()
 	require.NoError(t, s.db.DB(ctx).Model(&issuerWork{}).Count(&open).Error)
 	require.Zero(t, open, "a finished download settles its ticket")
+}
+
+func TestClaimsV20OTARestoredDownloadBeforeCurrentEpochPostgres(t *testing.T) {
+	s, ctx, p := issuerPG(t)
+	db := s.db.DB(ctx)
+	old, err := s.beginWork(ctx, firstIssuer, issuerScope{TenantId: p.TenantId}, cj.DownloadWorkPrefix)
+	require.NoError(t, err)
+	otherCtx := tenantCtx(p.TenantId + "-other")
+	other, err := s.beginWork(otherCtx, firstIssuer, issuerScope{TenantId: p.TenantId + "-other"}, cj.DownloadWorkPrefix)
+	require.NoError(t, err)
+
+	sys := core.WithSystemContext(t.Context())
+	admin := s.db.Database
+	plan, err := tenantpurge.Classify(sys, admin)
+	require.NoError(t, err)
+	epoch, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	_, err = tenantpurge.PlantFence(sys, admin, plan, p.TenantId, epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(sys, admin, plan, p.TenantId, epoch, nil)
+	require.ErrorAs(t, err, new(*tenantpurge.SweepHold))
+	require.NoError(t, admin.Exec(`UPDATE "update-management".purged_tenants
+		SET planted_at = clock_timestamp() - interval '1 hour' WHERE token = ? AND epoch = ?`, p.TenantId, epoch).Error)
+	_, err = tenantpurge.Sweep(sys, admin, plan, p.TenantId, epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(sys, admin, plan, p.TenantId, epoch, nil))
+	var rows []issuerWork
+	require.NoError(t, db.Find(&rows).Error)
+	require.Empty(t, rows, "ordinary purge and reuse cannot carry a download ticket across epochs")
+
+	// A partial restore can bring back a ticket without rewinding the durable purge floor.
+	require.NoError(t, db.Create(&old).Error)
+	require.Error(t, s.finish(ctx, old), "the old scope cannot settle against the successor floor")
+	floor := epoch.UnixMicro()
+	p.ErasureEpoch = &floor
+	g, err := s.close(ctx, p, []issuerBoot{firstIssuer})
+	require.NoError(t, err)
+	reports := []issuerIdle{s.report(t, ctx, p, g, firstIssuer)}
+	const window = 500 * time.Millisecond
+	_, err = s.recordIdle(ctx, p, g, reports)
+	require.ErrorIs(t, err, errIssuerDownloads)
+	require.ErrorIs(t, s.reapDownloads(ctx, p, g, window), errIssuerDownloads)
+	require.NoError(t, db.Find(&rows).Error)
+	require.Equal(t, []issuerWork{old}, rows, "an earlier epoch alone cannot pay for the download window")
+
+	_, err = s.joinAndRecordIdle(ctx, p, g, reports, window)
+	require.NoError(t, err, "the fence must drain the same download tickets that it counts")
+	require.NoError(t, db.Find(&rows).Error)
+	require.Empty(t, rows)
+	require.NoError(t, s.db.DB(otherCtx).Find(&rows).Error)
+	require.Equal(t, []issuerWork{other}, rows)
 }

@@ -6,15 +6,9 @@ package model
 import (
 	"context"
 	"time"
+
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 )
-
-// IssuerDownloadWindow caps a fenced download from before admission through
-// the last response write. Devices can resume a larger transfer by range.
-const IssuerDownloadWindow = 2 * time.Minute
-
-// rand.Text produces only base32 characters. The prefix distinguishes bounded
-// HTTP work in the existing ticket table from external effects of unknown duration.
-const downloadWorkPrefix = "download:"
 
 // DownloadAdmission binds a verified request to its initial tenant incarnation.
 type DownloadAdmission struct {
@@ -40,10 +34,10 @@ func (api *Api) PrepareDownload(ctx context.Context) (*DownloadAdmission, error)
 // The returned function must run after the last write, including on cancellation.
 func (a *DownloadAdmission) Begin(ctx context.Context) (func(), error) {
 	deadline, ok := ctx.Deadline()
-	if !ok || time.Until(deadline) > IssuerDownloadWindow {
+	if !ok || time.Until(deadline) > cj.IssuerDownloadWindow {
 		return nil, errUpdateDeferred
 	}
-	work, err := a.store.beginWork(ctx, a.boot, a.scope, downloadWorkPrefix)
+	work, err := a.store.beginWork(ctx, a.boot, a.scope, cj.DownloadWorkPrefix)
 	if err != nil {
 		return nil, err
 	}

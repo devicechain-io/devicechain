@@ -8,6 +8,7 @@ package purge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -16,11 +17,13 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/prometheus/client_golang/prometheus"
@@ -283,4 +286,90 @@ func TestPurgeTwoSlotsCancellationAndLegacyPeer(t *testing.T) {
 	require.Nil(t, rec.ErasedAt)
 	require.Nil(t, rec.CompletedAt)
 	require.Empty(t, h.ledger("acme", h.clock))
+}
+
+func TestPostgresPurgeDownloadHoldSurvivesWorkerReplacement(t *testing.T) {
+	h := twoSlotPurge(t)
+	ctx, mgr := t.Context(), h.coord.db
+	db := mgr.Database
+	for _, stmt := range []string{
+		`CREATE SCHEMA "update-management"`,
+		`CREATE TABLE "update-management".update_management_migrations (id text)`,
+		`CREATE TABLE "update-management".purged_tenants (token varchar, epoch timestamptz,
+			planted_at timestamptz, completed_at timestamptz, PRIMARY KEY (token, epoch))`,
+		`CREATE TABLE "update-management".control_issuer_work (tenant_id varchar, work_id varchar,
+			PRIMARY KEY (tenant_id, work_id))`,
+	} {
+		require.NoError(t, db.Exec(stmt).Error)
+	}
+	require.NoError(t, db.Exec(`INSERT INTO "update-management".control_issuer_work
+		VALUES ('acme', ?), ('other', ?), ('acme', 'publish'), ('plain', 'publish')`, cj.DownloadWorkPrefix+"dead", cj.DownloadWorkPrefix+"live").Error)
+	plain, err := NewRelational(StoreRelational, mgr, nil).Erase(ctx, "plain", h.clock)
+	require.NoError(t, err)
+	require.True(t, plain.Clean(), "an ordinary publish ticket alone must not hold the purge")
+	require.EqualValues(t, 1, plain.Rows)
+	relational := NewRelational(StoreRelational, mgr, StillPurging)
+	relational.witnessDownloadFence = true
+	h.coord.stores = []Store{relational}
+	epoch := h.clock
+	waiting := func() {
+		t.Helper()
+		line := h.ledger("acme", epoch)[StoreRelational]
+		require.False(t, line.Complete)
+		require.Empty(t, line.Failure)
+		require.Contains(t, line.Deferred, "waiting for open firmware downloads")
+		require.Nil(t, line.CleanSince)
+	}
+	h.pass()
+	waiting()
+	var first, again time.Time
+	const stamp = `SELECT planted_at FROM "update-management".purged_tenants WHERE token = 'acme' AND epoch = ?`
+	require.NoError(t, db.Raw(stamp, epoch).Scan(&first).Error)
+	require.False(t, first.IsZero(), "the window has a durable post-commit timestamp")
+	replacement := func() *Coordinator {
+		ms := &core.Microservice{FunctionalArea: "user-management"}
+		ms.UseMetricsRegistry(prometheus.NewRegistry())
+		c := NewCoordinator(ms, iam.NewStore(mgr), mgr, h.coord.stores, time.Minute, settleWindow, tokenHoldWindow, core.NewNoOpLifecycleCallbacks())
+		// Purge-worker wall time is intentionally past the window.
+		c.now = func() time.Time { return epoch.Add(time.Hour) }
+		return c
+	}
+	worker, peer := replacement(), replacement()
+	done := make(chan error, 2)
+	go func() { done <- worker.RunOnce(ctx) }()
+	go func() { done <- peer.RunOnce(ctx) }()
+	firstPass, secondPass := <-done, <-done
+	require.True(t, firstPass == nil || secondPass == nil, "at least one replica must run a pass")
+	for _, err := range []error{firstPass, secondPass} {
+		if !errors.Is(err, core.ErrPassSkipped) {
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, peer.RunOnce(ctx))
+	waiting()
+	require.NoError(t, db.Raw(stamp, epoch).Scan(&again).Error)
+	require.Equal(t, first, again)
+	readWork := func() []string {
+		t.Helper()
+		var work []string
+		require.NoError(t, db.Raw(`SELECT tenant_id || ':' || work_id
+			FROM "update-management".control_issuer_work ORDER BY tenant_id, work_id`).Scan(&work).Error)
+		return work
+	}
+	require.Equal(t, []string{"acme:download:dead", "acme:publish", "other:download:live"}, readWork())
+	require.NoError(t, db.Exec(`UPDATE "update-management".purged_tenants SET planted_at = ?
+		WHERE token = 'acme' AND epoch = ?`, time.Time{}, epoch).Error)
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, "acme", epoch, StillPurging("acme"))
+	require.ErrorAs(t, err, new(*tenantpurge.SweepHold), "a committed fence can still be awaiting its clock stamp")
+	require.NoError(t, worker.RunOnce(ctx))
+	waiting()
+	require.NoError(t, db.Raw(stamp, epoch).Scan(&again).Error)
+	require.False(t, again.IsZero(), "the replacement repairs a missed post-commit stamp")
+	require.NoError(t, db.Exec(`UPDATE "update-management".purged_tenants
+		SET planted_at = clock_timestamp() - interval '1 hour' WHERE token = 'acme' AND epoch = ?`, epoch).Error)
+	require.NoError(t, worker.RunOnce(ctx))
+	require.True(t, h.ledger("acme", epoch)[StoreRelational].Complete)
+	require.Equal(t, []string{"other:download:live"}, readWork())
 }
