@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"context"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // DownloadIssuerFixture exposes the existing model rig to the real HTTP
@@ -23,6 +26,7 @@ import (
 type DownloadIssuerFixture struct {
 	API       *Api
 	URL       *url.URL
+	Tenant    string
 	Close     func()
 	Join      func(context.Context) error
 	OpenCount func() (int64, error)
@@ -31,7 +35,7 @@ type DownloadIssuerFixture struct {
 func NewDownloadIssuerFixture(t *testing.T) DownloadIssuerFixture {
 	t.Helper()
 	e, api, s := assignmentIssuerPG(t)
-	ctx, p := e.ctx(), issuerProof(e.tenant)
+	ctx := e.ctx()
 	v, err := api.AssignArtifact(ctx, "dev-0", "fw-2")
 	require.NoError(t, err)
 	kp, err := secrets.NewInstanceKeyProvider(bytes.Repeat([]byte{7}, 32))
@@ -42,16 +46,30 @@ func NewDownloadIssuerFixture(t *testing.T) DownloadIssuerFixture {
 	require.NoError(t, err)
 	u, err := url.Parse(grant.URL)
 	require.NoError(t, err)
+	f := downloadRecoveryFixture(t, s, e.tenant, IssuerDownloadWindow+2*cj.OwnerClockSkew)
+	f.API, f.URL = api, u
+	return f
+}
+
+func RecoverKilledDownload(t *testing.T, tenant string) DownloadIssuerFixture {
+	t.Helper()
+	e := newPGRollouts(t, 1)
+	return downloadRecoveryFixture(t, e.issuerReplica().issuers(), tenant, 600*time.Millisecond)
+}
+
+func downloadRecoveryFixture(t *testing.T, s issuerStore, tenant string, window time.Duration) DownloadIssuerFixture {
+	ctx, p := tenantCtx(tenant), issuerProof(tenant)
 	var g int64
 	var reports []issuerIdle
-	return DownloadIssuerFixture{api, u, func() {
+	return DownloadIssuerFixture{Tenant: tenant, Close: func() {
+		var err error
 		g, err = s.close(ctx, p, []issuerBoot{firstIssuer})
 		require.NoError(t, err)
 		reports = []issuerIdle{s.report(t, ctx, p, g, firstIssuer)}
-	}, func(ctx context.Context) error {
-		_, err := s.idle(core.WithTenant(ctx, e.tenant), p, g, reports)
+	}, Join: func(ctx context.Context) error {
+		_, err := s.joinAndRecordIdle(core.WithTenant(ctx, tenant), p, g, reports, window)
 		return err
-	}, func() (int64, error) {
+	}, OpenCount: func() (int64, error) {
 		var count int64
 		err := s.db.DB(ctx).Model(&issuerWork{}).Count(&count).Error
 		return count, err
@@ -61,26 +79,85 @@ func NewDownloadIssuerFixture(t *testing.T) DownloadIssuerFixture {
 func TestClaimsV20OTADeadDownloadPostgres(t *testing.T) {
 	e, api, s := assignmentIssuerPG(t)
 	ctx, p := e.ctx(), issuerProof(e.tenant)
+	db := s.db.DB(ctx)
+	var clock atomic.Int32
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("ota-issuer-clock-step", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SELECT clock_timestamp()" {
+			switch clock.Load() {
+			case 1:
+				tx.Statement.SQL.WriteString(" + interval '1 hour'")
+			case -1:
+				tx.Statement.SQL.WriteString(" - interval '1 hour'")
+			}
+		}
+	}))
 	a, err := api.PrepareDownload(ctx)
 	require.NoError(t, err)
 	body, cancel := context.WithTimeout(ctx, IssuerDownloadWindow)
 	defer cancel()
 	_, err = a.Begin(body)
 	require.NoError(t, err)
-	// Lose the replica with its finish callback. A distinct store observes
-	// the still-durable ticket with a shortened monotonic window.
 	cancel()
-	g, err := s.close(ctx, p, []issuerBoot{firstIssuer})
+	scope, err := s.capture(ctx)
 	require.NoError(t, err)
-	reports := []issuerIdle{s.report(t, ctx, p, g, firstIssuer)}
-	const window = 25 * time.Millisecond
-	started := time.Now()
-	_, err = s.joinAndRecordIdle(ctx, p, g, reports, window)
-	require.NoError(t, err, "abandoned download must stop blocking quiescence")
-	require.GreaterOrEqual(t, time.Since(started), window)
-	require.Less(t, time.Since(started), window+2*time.Second)
+	work, err := s.begin(ctx, firstIssuer, scope)
+	require.NoError(t, err)
+	replacement := issuerBoot{firstIssuer.PodUID, "replacement"}
+	require.NoError(t, s.register(t.Context(), replacement, firstIssuer.BootID))
+	g, err := s.close(ctx, p, []issuerBoot{replacement})
+	require.NoError(t, err)
+	reports := []issuerIdle{s.report(t, ctx, p, g, replacement)}
+	const window = 800 * time.Millisecond
+	tickets := func() []issuerWork {
+		var rows []issuerWork
+		require.NoError(t, db.Find(&rows).Error)
+		return rows
+	}
+	shortCall := func() error {
+		probe, stop := context.WithTimeout(ctx, 120*time.Millisecond)
+		defer stop()
+		_, err := s.joinAndRecordIdle(probe, p, g, reports, window)
+		return err
+	}
+	clock.Store(1)
+	require.Error(t, shortCall())
+	require.Len(t, tickets(), 2, "a forward database clock step must not clear work")
+	// Let the original witness nearly mature, then replace the observing
+	// process. The replacement still owes the full window.
+	matured := time.Now()
+	for time.Since(matured) < 500*time.Millisecond {
+		require.Error(t, shortCall())
+	}
+	s.downloadWaits = &sync.Map{}
+	restarted := time.Now()
+	for time.Since(restarted) < 450*time.Millisecond {
+		require.Error(t, shortCall())
+		require.Len(t, tickets(), 2, "a new process cannot inherit elapsed time")
+	}
+	clock.Store(-1)
+	for time.Since(restarted) < window+120*time.Millisecond {
+		require.Error(t, shortCall())
+	}
+	require.Len(t, tickets(), 2, "a backward database clock step still blocks cleanup after the monotonic wait")
+	clock.Store(0)
+	// Expired reports must not undo the download deletion. The surviving
+	// publish ticket still blocks idle for the retired boot.
+	expired := reports[0].ObservedAt
+	reports[0].ValidUntil = &expired
+	require.ErrorIs(t, shortCall(), errUpdateDeferred)
+	rows := tickets()
+	require.Len(t, rows, 1)
+	require.Equal(t, work.WorkID, rows[0].WorkID)
+	require.Equal(t, firstIssuer.BootID, rows[0].BootID)
+	wrong := work
+	wrong.BootID = replacement.BootID
+	require.ErrorIs(t, s.finish(ctx, wrong), errUpdateDeferred)
+	require.Len(t, tickets(), 1, "the successor's identity alone is not completion evidence")
+	require.NoError(t, s.finish(ctx, work), "the exact definitively completed ticket can still settle")
+	reports[0] = s.report(t, ctx, p, g, replacement)
+	require.NoError(t, shortCall())
 	var f issuerFence
-	require.NoError(t, s.db.DB(ctx).Where("tenant_id = ?", p.TenantId).Take(&f).Error)
+	require.NoError(t, db.Where("tenant_id = ?", p.TenantId).Take(&f).Error)
 	require.Equal(t, cj.OwnerQuiesced, f.State)
 }
 

@@ -47,6 +47,54 @@ func TestClaimsV20OTAReceiptClosurePostgres(t *testing.T) {
 	require.Len(t, e.desired.sent, 1)
 }
 
+func TestClaimsV20OTAReceiptLockOrderPostgres(t *testing.T) {
+	e, api, s := assignmentIssuerPG(t)
+	ctx := e.ctx()
+	req := otaRequest(t, ctx, api, "dev-0", "fw-2")
+	db := s.db.DB(ctx)
+	holder := db.Begin()
+	defer holder.Rollback()
+	var pid int
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+	require.NoError(t, holder.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 20270415000001))", e.tenant).Error)
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := api.AssignWithOTAReceipt(ctx, req)
+		result <- err
+	}()
+	var locks []struct{ Registry, Purge bool }
+	require.Eventually(t, func() bool {
+		err := db.Raw(`SELECT
+			EXISTS (SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.locktype = 'advisory' AND l.granted
+				AND l.classid::bigint = (20270415000001::bigint >> 32)
+				AND l.objid::bigint = (20270415000001::bigint & 4294967295)) AS registry,
+			EXISTS (SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.relation = 'purged_tenants'::regclass
+				AND l.mode = 'ShareLock' AND l.granted) AS purge
+			FROM pg_stat_activity a WHERE ? = ANY(pg_blocking_pids(a.pid)) AND a.wait_event = 'advisory'`, pid).Scan(&locks).Error
+		return err == nil && len(locks) == 1
+	}, 450*time.Millisecond, 5*time.Millisecond)
+	require.True(t, locks[0].Registry, "registry must be held before waiting for tenant")
+	require.False(t, locks[0].Purge, "purge protection must follow tenant admission")
+	require.NoError(t, holder.Rollback().Error)
+	require.NoError(t, <-result)
+}
+
+func TestClaimsV20OTAReceiptPreflightPostgres(t *testing.T) {
+	e, api, s := assignmentIssuerPG(t)
+	req := otaRequest(t, e.ctx(), api, "dev-0", "fw-2")
+	read := api.updateControl
+	api.updateControl = func(ctx context.Context, tenant, device, target string) (updateAdmission, error) {
+		closeOTAIssuer(t, e, s)
+		return read(ctx, tenant, device, target)
+	}
+	_, err := api.AssignWithOTAReceipt(e.ctx(), req)
+	require.ErrorIs(t, err, errUpdateDeferred)
+	receipt, err := api.ReadOTAReceipt(e.ctx(), req)
+	require.NoError(t, err)
+	require.Nil(t, receipt, "a closure during the policy lookup must win before receipt admission")
+}
+
 func TestClaimsV20OTARolloutClosurePostgres(t *testing.T) {
 	t.Run("open", func(t *testing.T) {
 		e, api, _ := assignmentIssuerPG(t)

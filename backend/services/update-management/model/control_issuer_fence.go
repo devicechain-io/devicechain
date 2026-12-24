@@ -11,12 +11,13 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-update-management/schema"
-	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -194,6 +195,51 @@ func (w issuerWait) elapsed(f issuerFence, dbNow, localNow time.Time) bool {
 
 var errIssuerDownloads = errors.New("OTA issuer downloads are still open")
 
+type downloadWaitKey struct {
+	db     *rdb.RdbManager
+	tenant string
+}
+
+type downloadWait struct {
+	binding           string
+	generation        int64
+	fencedAt, started time.Time
+}
+
+// Only the continuous process that observed this fence can attest elapsed
+// monotonic time. The database still has to agree that the fence is old enough.
+var issuerDownloadWaits sync.Map
+
+func (s issuerStore) downloadWitnesses() *sync.Map {
+	if s.downloadWaits != nil {
+		return s.downloadWaits
+	}
+	return &issuerDownloadWaits
+}
+
+func (s issuerStore) reapDownloads(ctx context.Context, p cj.ActivationProof, g int64, window time.Duration) error {
+	return s.change(ctx, p, false, func(tx *gorm.DB, r *issuerRound) error {
+		f := r.f
+		if f.Generation != g || f.State != cj.OwnerFenced {
+			return errUpdateDeferred
+		}
+		key := downloadWaitKey{s.db, p.TenantId}
+		waits := s.downloadWitnesses()
+		current := downloadWait{string(f.BindingHash), g, f.FencedAt, time.Now()}
+		v, _ := waits.LoadOrStore(key, current)
+		w := v.(downloadWait)
+		if w.binding != current.binding || w.generation != g || !w.fencedAt.Equal(f.FencedAt) {
+			waits.Store(key, current)
+			w = current
+		}
+		if r.now.Sub(f.FencedAt) < window || time.Since(w.started) < window {
+			return errIssuerDownloads
+		}
+		return tx.Where("tenant_id = ? AND erasure_epoch = ? AND work_id LIKE ?",
+			p.TenantId, *p.ErasureEpoch, downloadWorkPrefix+"%").Delete(&issuerWork{}).Error
+	})
+}
+
 func (s issuerStore) idle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle) (issuerWait, error) {
 	return s.joinAndRecordIdle(ctx, p, g, reports, IssuerDownloadWindow+2*cj.OwnerClockSkew)
 }
@@ -201,40 +247,26 @@ func (s issuerStore) idle(ctx context.Context, p cj.ActivationProof, g int64, re
 func (s issuerStore) joinAndRecordIdle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle, window time.Duration) (issuerWait, error) {
 	ctx, cancel := context.WithTimeout(ctx, window+2*time.Second)
 	defer cancel()
-	w, err := s.recordIdle(ctx, p, g, reports)
-	if !errors.Is(err, errIssuerDownloads) {
-		return w, err
-	}
-	// The fence was already visible when we saw the open tickets. A full
-	// monotonic response window from this observation also covers lost
-	// finish replies and dead processes, regardless of wall-clock steps.
-	started := time.Now()
-	log.Info().Str("tenant", p.TenantId).Dur("window", window).Msg("Waiting for OTA issuer downloads.")
-	poll := time.NewTicker(time.Second)
+	poll := time.NewTicker(min(time.Second, max(time.Millisecond, window/4)))
 	defer poll.Stop()
-	expiry := time.NewTimer(window)
-	defer expiry.Stop()
 	for {
+		w, err := s.recordIdle(ctx, p, g, reports)
+		if !errors.Is(err, errIssuerDownloads) {
+			return w, err
+		}
+		// Commit cleanup independently of the receipts. A retry can supply
+		// fresh reports after cleanup, even when the old reports expired.
+		err = s.reapDownloads(ctx, p, g, window)
+		if err == nil {
+			return s.recordIdle(ctx, p, g, reports)
+		}
+		if !errors.Is(err, errIssuerDownloads) {
+			return issuerWait{}, err
+		}
 		select {
 		case <-ctx.Done():
 			return issuerWait{}, errors.Join(errIssuerDownloads, ctx.Err())
-		case <-expiry.C:
-			err = s.change(ctx, p, false, func(tx *gorm.DB, r *issuerRound) error {
-				if r.f.Generation != g {
-					return errUpdateDeferred
-				}
-				return tx.Where("tenant_id = ? AND work_id LIKE ?", p.TenantId, downloadWorkPrefix+"%").Delete(&issuerWork{}).Error
-			})
-			if err != nil {
-				return issuerWait{}, err
-			}
-			log.Info().Str("tenant", p.TenantId).Dur("elapsed", time.Since(started)).Msg("OTA issuer download window elapsed.")
-			return s.recordIdle(ctx, p, g, reports)
 		case <-poll.C:
-			w, err = s.recordIdle(ctx, p, g, reports)
-			if !errors.Is(err, errIssuerDownloads) {
-				return w, err
-			}
 		}
 	}
 }
@@ -245,7 +277,7 @@ func (s issuerStore) recordIdle(ctx context.Context, p cj.ActivationProof, g int
 	var wait issuerWait
 	err := s.change(ctx, p, false, func(tx *gorm.DB, r *issuerRound) error {
 		f := &r.f
-		if f.Generation != g || (f.State != cj.OwnerFenced && f.State != cj.OwnerQuiesced) || len(reports) != len(r.boots) || r.now.Before(f.FencedAt) {
+		if f.Generation != g || (f.State != cj.OwnerFenced && f.State != cj.OwnerQuiesced) {
 			return errUpdateDeferred
 		}
 		var pending int64
@@ -259,6 +291,11 @@ func (s issuerStore) recordIdle(ctx context.Context, p cj.ActivationProof, g int
 			if pending != 0 {
 				return errIssuerDownloads
 			}
+			s.downloadWitnesses().Delete(downloadWaitKey{s.db, p.TenantId})
+			return errUpdateDeferred
+		}
+		s.downloadWitnesses().Delete(downloadWaitKey{s.db, p.TenantId})
+		if len(reports) != len(r.boots) || r.now.Before(f.FencedAt) {
 			return errUpdateDeferred
 		}
 		for _, a := range reports {

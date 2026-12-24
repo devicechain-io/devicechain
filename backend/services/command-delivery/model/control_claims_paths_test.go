@@ -260,7 +260,11 @@ var claimsPaths = []claimsPath{
 	{claimsOTA + "model/api_updates.go", "Api.assignInTx", "write UpdateAssignment", "", nil},
 	{claimsOTA + "model/api_updates.go", "Api.AssignArtifact", "assignInTx", "admitUpdate", nil},
 	{claimsOTA + "model/api_rollouts.go", "Api.dispatchOne", "assignInTx", "admitUpdate", nil},
-	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "admitUpdate", nil},
+	// The receipt path admits in prepareOTAReceiptAssignment, which ends in admitUpdate so that the
+	// lookup is made before the receipt takes its locks. TestClaimsV20OTAReceiptPreflightPostgres
+	// holds that call; these rows hold that it comes before the write.
+	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.assignOTAInTx", "assignInTx", "", nil},
+	{claimsOTA + "model/api_ota_assignment_receipts.go", "Api.AssignWithOTAReceipt", "assignOTAInTx", "prepareOTAReceiptAssignment", nil},
 	// The edge agent redelivers commands from its own durable inbox, where no cloud fence reaches.
 	// Reviewed exemption: no cloud service publishes on a gateway's command subject, so the inbox
 	// stays empty. The GatewayDeviceSubject entries hold that premise. Routing commands to devices
