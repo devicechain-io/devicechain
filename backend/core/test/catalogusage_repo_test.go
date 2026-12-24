@@ -54,6 +54,10 @@ var indirectCatalogUses = []catalogUse{
 		Pos: "core/messaging/failed_replay.go: opens the device lifecycle fence for the replay worker"},
 	{Area: "device-management", Role: useBucket, Name: kv.BucketLocks,
 		Pos: "core/messaging/failed_replay.go: OpenReplayDeviceLifecycleLock opens the lifecycle fence's lock on the manager device-management hands it"},
+	// The claim-owner transport watches the placement mirror on the manager its service hands it.
+	// It does nothing while control.Enforced is false, so no service source names the bucket yet.
+	{Area: "command-delivery", Role: useBucket, Name: kv.BucketPartitionPlacement,
+		Pos: "core/controljournal/owner_mirror.go: OwnerTransport.watch opens the placement mirror on command-delivery's manager"},
 	// The subscription allowance: core/service opens the bucket for every service whose schema
 	// has a Subscription root, so that none can leave it out. Which services those are is held
 	// to the bucket's declaration by TestSubscriptionOccupancyBucketNamesEveryAreaThatServesSubscriptions.
