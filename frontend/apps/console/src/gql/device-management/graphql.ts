@@ -1248,11 +1248,37 @@ export type DeviceProfileUpdateRequest = {
 };
 
 /**
+ * An operator's confirmation of a replacement. An open command send or a device session that is not
+ * proven ended still refuses the replacement. In a tenant that does not enforce claims it covers two
+ * things: a command that was fetched over HTTP or taken by an adapter before the replacement, which may
+ * still run on the old or the new device and may be shown as failed, and what reaches the device outside
+ * its own MQTT session, for example through a gateway. A refusal without a confirmation names those
+ * routes, and warns when the instance does not require device authentication. A tenant that enforces
+ * claims gets no such warning when there is nothing to confirm.
+ */
+export type DeviceReplaceConfirmation = {
+  /**
+   * The tickets of the firmware messages accepted as still open, exactly as a refusal lists them.
+   * Every one that is still open must be named. Firmware meant for the old device may still be
+   * offered to the new one, without a time limit while the process of the listed pod could be
+   * running, so stop its node first.
+   */
+  openUpdates?: Array<string> | null | undefined;
+  /** Why the replacement goes ahead. Not blank, at most 1024 characters. */
+  reason: string;
+};
+
+/**
  * What a caller sends to swap the physical unit behind a device identity. It carries no device
  * identity fields on purpose: there is no token, external id, device type or name, so a replacement
  * cannot move the identity, the business key or the profile binding. Rotate credentials, not identity.
  */
 export type DeviceReplaceRequest = {
+  /**
+   * Accepts what the server cannot exclude about the old device. Needed when the tenant does not
+   * enforce claims, or when a refusal lists firmware messages that have not ended. Leave it out otherwise.
+   */
+  confirmation?: DeviceReplaceConfirmation | null | undefined;
   /**
    * The identifier the new unit presents at connect time. Optional only for ACCESS_TOKEN, where a
    * random token is minted and returned once in newCredential; required for every other type, since
@@ -1285,6 +1311,13 @@ export type DeviceReplaceRequest = {
    */
   unitIdentifier?: string | null | undefined;
 };
+
+/** What the server knew, at a replacement, about work meant for the old device. */
+export type DeviceReplacementGuarantee =
+  /** Nothing meant for the old device can reach the new one. */
+  | 'FULL'
+  /** The actor accepted what the server could not exclude, see DeviceReplaceConfirmation. */
+  | 'OPERATOR_CONFIRMED';
 
 /** Criteria for listing device replacement records. */
 export type DeviceReplacementSearchCriteria = {
@@ -3714,7 +3747,14 @@ export type DeviceReplacementsQueryVariables = Exact<{
 }>;
 
 
-export type DeviceReplacementsQuery = { deviceReplacements: { results: Array<{ id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null, retiredCredentialTokens: Array<string>, newCredentialToken: string, newCredentialType: string, device: { id: string, token: string } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type DeviceReplacementsQuery = { deviceReplacements: { results: Array<{ id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null, retiredCredentialTokens: Array<string>, newCredentialToken: string, newCredentialType: string, guarantee: DeviceReplacementGuarantee | null, confirmationReason: string | null, openUpdates: Array<{ ticket: string, podUid: string }> | null, device: { id: string, token: string } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type DeviceReplacementsPreviousQueryVariables = Exact<{
+  criteria: DeviceReplacementSearchCriteria;
+}>;
+
+
+export type DeviceReplacementsPreviousQuery = { deviceReplacements: { results: Array<{ id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null, retiredCredentialTokens: Array<string>, newCredentialToken: string, newCredentialType: string, device: { id: string, token: string } }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type ReplaceDeviceMutationVariables = Exact<{
   request: DeviceReplaceRequest;
@@ -7048,6 +7088,12 @@ export const DeviceReplacementsDocument = new TypedDocumentString(`
       retiredCredentialTokens
       newCredentialToken
       newCredentialType
+      guarantee
+      confirmationReason
+      openUpdates {
+        ticket
+        podUid
+      }
       device {
         id
         token
@@ -7061,6 +7107,31 @@ export const DeviceReplacementsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceReplacementsQuery, DeviceReplacementsQueryVariables>;
+export const DeviceReplacementsPreviousDocument = new TypedDocumentString(`
+    query DeviceReplacementsPrevious($criteria: DeviceReplacementSearchCriteria!) {
+  deviceReplacements(criteria: $criteria) {
+    results {
+      id
+      occurredTime
+      actor
+      reason
+      unitIdentifier
+      retiredCredentialTokens
+      newCredentialToken
+      newCredentialType
+      device {
+        id
+        token
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceReplacementsPreviousQuery, DeviceReplacementsPreviousQueryVariables>;
 export const ReplaceDeviceDocument = new TypedDocumentString(`
     mutation ReplaceDevice($request: DeviceReplaceRequest!) {
   replaceDevice(request: $request) {

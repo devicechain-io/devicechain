@@ -134,6 +134,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "DEVICE_ESIM_REFUSALS",
 		Why:    "The standalone inventory read recognises the old schema's missing Device.esim field. The base device read still works and the eSIM tab stays hidden.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacements": {
+		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
+		Symbol: "GUARANTEE_REFUSALS",
+		Why:    "An older pod refuses the whole document because it does not record guarantee, confirmationReason or openUpdates. listDeviceReplacements recognises exactly that refusal and reads the same page with DeviceReplacementsPrevious, whose rows show as not recorded.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevicePrevious": {
+		Probe:          "frontend/apps/console/src/lib/api/replacements.ts",
+		Symbol:         "ReplaceDeviceRequest",
+		Why:            "DeviceReplaceRequest gained the optional confirmation, which only an API caller sends; the console's own ReplaceDeviceRequest has no such field, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		OnlyInputField: "DeviceReplaceRequest.confirmation",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReplaceDevice": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "REPLACE_DEVICE_REFUSALS",

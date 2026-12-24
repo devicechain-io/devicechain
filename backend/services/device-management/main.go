@@ -650,6 +650,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
 	api.DeviceSecretKey = key
+	api.DeviceAuthMode = cfg.DeviceAuthMode
 	api.EnrollmentKeys = enrollment
 	api.MisconfiguredSecrets = CredentialMisconfigured
 	// HTTP device uplinks need the same shared attempt store even with the callout disabled.

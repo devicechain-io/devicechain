@@ -90,6 +90,16 @@ type DeviceReplacement struct {
 	// rotation.
 	RetiredCredentialTokens datatypes.JSON `gorm:"not null"`
 
+	// Guarantee is a ReplacementGuarantee. NULL means that this record does not say, as for
+	// every replacement made before it was kept, and is never to be read as FULL.
+	Guarantee sql.NullString `gorm:"size:32"`
+	// ConfirmationReason and OpenUpdates (a JSON array of unitswap.OpenUpdate) are what Actor
+	// confirmed. Both are NULL unless Guarantee is OPERATOR_CONFIRMED.
+	ConfirmationReason sql.NullString `gorm:"size:1024"`
+	OpenUpdates        datatypes.JSON
+	// CoveredRoutes (a JSON array) are the routes a confirmation without enforcement covered, read in the swap.
+	CoveredRoutes datatypes.JSON
+
 	// NewCredentialToken names the credential row minted for the incoming unit.
 	NewCredentialToken string `gorm:"not null;size:128"`
 	// NewCredentialType is that credential's type, denormalized so a reader does not
@@ -164,6 +174,9 @@ type DeviceReplaceRequest struct {
 	// the DeviceReplacement fields of the same names.
 	Reason         *string
 	UnitIdentifier *string
+
+	// Confirmation accepts what the server cannot exclude about the outgoing unit.
+	Confirmation *ReplacementConfirmation
 }
 
 // DeviceReplaceResult is what ReplaceDevice hands back.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
@@ -191,7 +192,7 @@ func (api *Api) replaceInSlot(ctx context.Context, request *DeviceReplaceRequest
 
 	var op UnitReplacement
 	if pinned {
-		op, err = api.prepareUnit(ctx, device, actor, resume)
+		op, err = api.prepareUnit(ctx, device, actor, resume, request.Confirmation)
 		if err != nil {
 			return nil, err
 		}
@@ -234,7 +235,7 @@ func (api *Api) replaceInSlot(ctx context.Context, request *DeviceReplaceRequest
 	}
 
 	if !pinned {
-		op, err = api.prepareUnit(ctx, device, actor, nil)
+		op, err = api.prepareUnit(ctx, device, actor, nil, request.Confirmation)
 		if err != nil {
 			return nil, err
 		}
@@ -246,7 +247,11 @@ func (api *Api) replaceInSlot(ctx context.Context, request *DeviceReplaceRequest
 	if err := api.checkPreparedUnit(ctx, op.binding()); err != nil {
 		return nil, err
 	}
-	if err := api.Replacement.Drain(ctx, op.binding(), op.activation); err != nil {
+	open, err := api.Replacement.Drain(ctx, op.binding(), device.Token, op.activation)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.Confirmation.record(replacement, op, open); err != nil {
 		return nil, err
 	}
 
@@ -344,6 +349,15 @@ func (api *Api) replaceInSlot(ctx context.Context, request *DeviceReplaceRequest
 		*credential, *replacement = initialCredential, initialReplacement
 		if err := api.qualifyUnit(tx, op.binding(), op.activation); err != nil {
 			return err
+		}
+		if op.activation == (control.PolicyStamp{}) {
+			routes, err := api.unitRoutesInUse(tx, device.ID)
+			if err != nil {
+				return err
+			}
+			if replacement.CoveredRoutes, err = json.Marshal(routes); err != nil {
+				return err
+			}
 		}
 		if err := boundedUnitWrite(tx, func() error { return writeReplacement(tx) }); err != nil {
 			return err

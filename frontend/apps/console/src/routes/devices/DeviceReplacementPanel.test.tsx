@@ -245,6 +245,50 @@ describe('DeviceReplacementPanel', () => {
     expect(screen.queryByText(BEARER)).toBeNull();
   });
 
+  const past = {
+    occurredTime: '2026-03-04T15:04:05Z',
+    actor: 'tech@acme.example',
+    retiredCredentialTokens: [],
+    device: { id: '1', token: 'dozer-01' },
+  };
+  const journalOf = (...results: object[]) => ({
+    deviceReplacements: { results, pagination: { pageStart: 1, pageEnd: results.length, totalRecords: results.length } },
+  });
+
+  it('says what was known about the old device, and never closed off without a record', async () => {
+    routeGql(
+      replaceResult,
+      journalOf(
+        { ...past, id: '7', guarantee: 'FULL' },
+        {
+          ...past,
+          id: '8',
+          guarantee: 'OPERATOR_CONFIRMED',
+          confirmationReason: 'node is off',
+          openUpdates: [{ ticket: 't-1', podUid: 'pod-1' }],
+        },
+        { ...past, id: '9', guarantee: null },
+      ),
+    );
+    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+
+    expect(await screen.findAllByText('Closed off')).toHaveLength(1);
+    expect(screen.getByText(/Confirmed by the operator: node is off/)).toBeTruthy();
+    expect(screen.getByText('Firmware messages still open: t-1')).toBeTruthy();
+    expect(screen.getAllByText('Not recorded')).toHaveLength(1);
+  });
+
+  it('lists the history of an older pod as not recorded', async () => {
+    const refusal = 'Cannot query field "guarantee" on type "DeviceReplacement".';
+    gqlMock.mockImplementation((_service: string, doc: string) =>
+      String(doc).includes('DeviceReplacementsPrevious')
+        ? Promise.resolve(journalOf({ ...past, id: '7' }))
+        : Promise.reject(new GraphQLRequestError(refusal, 200, [{ message: refusal }])),
+    );
+    render(<DeviceReplacementPanel deviceToken="dozer-01" />);
+    expect(await screen.findByText('Not recorded')).toBeTruthy();
+  });
+
   it('reports a refusal instead of claiming the swap happened', async () => {
     gqlMock.mockImplementation((_service: string, doc: string) =>
       String(doc).includes('mutation ReplaceDevice')
