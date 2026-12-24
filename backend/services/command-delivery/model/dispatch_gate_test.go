@@ -928,3 +928,107 @@ func TestReleaseStartByKeepsDatabaseBudget(t *testing.T) {
 	_, err = releaseStartBy(sample.Add(-2*time.Second), db, db.Add(time.Second))
 	require.ErrorIs(t, err, errControlDeferred, "paused sender regained expired database budget")
 }
+
+func TestBrokerSettlementSurvivesLostStatus(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	a := send.Body.Attempts[0]
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	calls := 0
+	publish := func(time.Time) error {
+		calls++
+		row, err := storedAttempt(f.db, a.Request.Binding)
+		require.NoError(t, err)
+		require.Equal(t, h.InFlight, row.State)
+		return context.DeadlineExceeded
+	}
+	require.ErrorIs(t, right.Consume(publish), context.DeadlineExceeded)
+	report := h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{
+		Attempt: a, SendHash: testDigest(send), Outcome: h.Indeterminate, EvidenceHash: h.Digest{2},
+	}}
+	f.failSign = true
+	require.NoError(t, (BrokerSettlementOutbox{Store: f.DispatchStore}).Save(f.ctx, report))
+	_, err = f.SettleDispatch(f.ctx, report)
+	require.Error(t, err)
+
+	f.failSign = false
+	restarted := DispatchStore{API: f.API, Authority: f, Primary: f}
+	status, err := restarted.InspectAttempt(f.ctx, h.Envelope[h.AttemptQuery]{
+		Certificate: h.Certification{Producer: h.Producer{Workload: h.WorkloadReconciler, BootID: "successor"}},
+		Body:        h.AttemptQuery{Binding: a.Request.Binding, Nonce: uuid.NewString()},
+	})
+	require.NoError(t, err)
+	require.Equal(t, h.Unknown, status.Body.State)
+	require.Equal(t, a, status.Body.Attempt)
+	saved, err := receiptAt(f.db, a.Request.Binding, string(h.OpSettle)+"/"+string(h.Unknown))
+	require.NoError(t, err)
+	digest := testDigest(report)
+	require.Equal(t, digest[:], saved.Digest)
+	// The budget has run out, so expiry recovery would match a RESERVED attempt; the attempt that
+	// may already have reached the wire is UNKNOWN and is left to the broker's proof.
+	require.NoError(t, f.db.Model(&dispatchReservation{}).Where("command_id = ?", a.CommandID).UpdateColumn("start_before", time.Now().Add(-time.Hour)).Error)
+	require.NoError(t, restarted.RecoverExpired(f.ctx, a.Request.Binding))
+	left, err := storedAttempt(f.db, a.Request.Binding)
+	require.NoError(t, err)
+	require.Equal(t, h.Unknown, left.State, "expiry recovery discharged an attempt that may have reached the wire")
+	_, released, err := f.API.ReleaseClaim(f.ctx, a.CommandID, a.WinningNonce)
+	require.NoError(t, err)
+	require.False(t, released)
+	// Put the command where the site could claim it, so only the unresolved attempt refuses.
+	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", a.CommandID).
+		Updates(map[string]any{"status": CommandQueued.String(), "dispatch_nonce": nil}).Error)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Certificate.Producer.BootID = "successor"
+	f.request.Body.PreviousNonce = ""
+	_, err = restarted.ReserveDispatch(f.ctx, f.request)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.Equal(t, CommandQueued.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status, "the refused reservation claimed the command")
+	status, err = restarted.SettleDispatch(f.ctx, report)
+	require.NoError(t, err)
+	require.Equal(t, h.Unknown, status.Body.State)
+	require.Equal(t, 1, calls)
+}
+
+func TestBrokerSettlementRequeuesProvenNoSend(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	a := send.Body.Attempts[0]
+	_, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	report := h.Envelope[h.Settlement]{Certificate: send.Certificate, Body: h.Settlement{
+		Attempt: a, SendHash: testDigest(send), Outcome: h.DefinitiveNoSend, EvidenceHash: h.Digest{2},
+	}}
+	outbox := BrokerSettlementOutbox{Store: f.DispatchStore}
+	f.proof = errors.New("holder cannot prove the send was excluded")
+	require.Error(t, outbox.Save(f.ctx, report))
+	require.Equal(t, CommandSent.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status)
+
+	f.proof = nil
+	require.NoError(t, outbox.Save(f.ctx, report))
+	require.Equal(t, CommandQueued.String(), loadOrFail(t, f.API, f.ctx, a.CommandID).Status)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Certificate.Producer.BootID = "successor"
+	f.request.Body.PreviousNonce = a.WinningNonce
+	retry := f.reserve(t)
+	require.NotEqual(t, a.WinningNonce, retry.Body.Attempts[0].WinningNonce)
+	right, err := f.BeginSend(f.ctx, retry)
+	require.NoError(t, err)
+	calls := 0
+	require.NoError(t, right.Consume(func(time.Time) error { calls++; return nil }))
+	require.Equal(t, 1, calls)
+}
+
+func TestBrokerSendRightRefusesAfterReconciliation(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	status, err := f.ReconcileAttempt(f.ctx, reconciled(send.Body.Attempts[0], h.DefinitiveNoSend))
+	require.NoError(t, err)
+	require.Equal(t, h.NotSent, status.Body.State)
+	calls := 0
+	err = right.Consume(func(time.Time) error { calls++; return nil })
+	require.ErrorIs(t, err, errControlDeferred)
+	require.Zero(t, calls)
+}

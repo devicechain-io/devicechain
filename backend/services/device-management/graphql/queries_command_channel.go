@@ -5,10 +5,12 @@ package graphql
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 )
 
 // CommandChannelAccessResolver exposes what the HTTP command endpoints learn about a device.
@@ -21,6 +23,23 @@ func (r *CommandChannelAccessResolver) CommandChannel() *string {
 		return nil
 	}
 	return &r.M.CommandChannel
+}
+
+type commandPullUnitResolver struct{ unit *unitswap.ResolvedUnit }
+
+func (r *commandPullUnitResolver) Tenant() string { return r.unit.Tenant }
+func (r *commandPullUnitResolver) DeviceId() string {
+	return strconv.FormatUint(uint64(r.unit.DeviceID), 10)
+}
+func (r *commandPullUnitResolver) Generation() string {
+	return strconv.FormatUint(uint64(r.unit.Generation), 10)
+}
+
+func (r *CommandChannelAccessResolver) Unit() *commandPullUnitResolver {
+	if r.M.Unit == nil {
+		return nil
+	}
+	return &commandPullUnitResolver{r.M.Unit}
 }
 
 // AuthenticateCommandChannel proves a device's access token for the HTTP command endpoints.

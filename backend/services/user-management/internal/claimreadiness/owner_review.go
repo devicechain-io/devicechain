@@ -67,8 +67,7 @@ func (c *clusterReview) open(dir string, ca []byte) (*http.Client, *releasecatal
 
 // inClusterReview returns the check that needs only the mounts, and the full review.
 func inClusterReview(instance, dir string) (checkOwner, reviewOwner, reviewPublisher) {
-	var shared clusterReview
-	accounts := map[string]string{cj.DeviceManagement: os.Getenv("DC_OWNER_DM_ACCOUNT"), cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT")}
+	open, accounts := inClusterOwnerReviewer(instance, dir)
 	check := func(token string, q cj.OwnerHello) error {
 		access, err := readCluster(dir)
 		if err != nil {
@@ -77,18 +76,6 @@ func inClusterReview(instance, dir string) (checkOwner, reviewOwner, reviewPubli
 		_, err = ownerReviewer{namespace: access.namespace, accounts: accounts}.claims(token, q)
 		return err
 	}
-	open := func() (ownerReviewer, error) {
-		access, err := readCluster(dir)
-		if err != nil {
-			return ownerReviewer{}, errReview
-		}
-		client, catalogue, err := shared.open(dir, access.ca)
-		if err != nil {
-			return ownerReviewer{}, errReview
-		}
-		return ownerReviewer{client, access.base, access.namespace, access.token, instance, accounts, catalogue}, nil
-	}
-
 	return check, func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
 			r, err := open()
 			if err != nil {
@@ -102,6 +89,22 @@ func inClusterReview(instance, dir string) (checkOwner, reviewOwner, reviewPubli
 			}
 			return r.publisher(ctx, token, q)
 		}
+}
+
+func inClusterOwnerReviewer(instance, dir string) (func() (ownerReviewer, error), map[string]string) {
+	var shared clusterReview
+	accounts := map[string]string{cj.DeviceManagement: os.Getenv("DC_OWNER_DM_ACCOUNT"), cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT")}
+	return func() (ownerReviewer, error) {
+		access, err := readCluster(dir)
+		if err != nil {
+			return ownerReviewer{}, errReview
+		}
+		client, catalogue, err := shared.open(dir, access.ca)
+		if err != nil {
+			return ownerReviewer{}, errReview
+		}
+		return ownerReviewer{client, access.base, access.namespace, access.token, instance, accounts, catalogue}, nil
+	}, accounts
 }
 
 func (r ownerReviewer) api(ctx context.Context, path string, post []byte, out any) error {
@@ -195,34 +198,61 @@ func (r ownerReviewer) reviewWorkload(ctx context.Context, token string, q cj.Ow
 		len(names) != 1 || names[0] != q.PodName || len(uids) != 1 || uids[0] != q.PodUID {
 		return zero, time.Time{}, errReview
 	}
-	var p pod
-	if r.api(ctx, "/api/v1/namespaces/"+url.PathEscape(r.namespace)+"/pods/"+url.PathEscape(q.PodName), nil, &p) != nil ||
-		p.Metadata.Namespace != r.namespace || p.Metadata.Name != q.PodName || p.Metadata.UID != q.PodUID ||
-		p.Spec.ServiceAccountName != account || p.Metadata.Labels["devicechain.io/instance"] != r.instance ||
-		p.Metadata.Labels["devicechain.io/functional-area"] != q.Area || len(p.Spec.Containers) != 1 ||
-		p.Spec.Containers[0].Name != q.Area || len(p.Spec.EphemeralContainers) != 0 || len(p.Spec.InitContainers) != 0 {
-		return zero, time.Time{}, errReview
-	}
-	if _, ok := attestContainers(r.catalogue, p, start == nil); !ok {
-		return zero, time.Time{}, errReview
-	}
-	status := p.Status.ContainerStatuses[0]
-	image, ok := runningImage(r.catalogue, status.ImageID)
-	if !ok || image != q.Area || status.ContainerID == "" || status.State.Running.StartedAt.IsZero() {
-		return zero, time.Time{}, errReview
+	boot, p, err := r.podBoot(ctx, q.Area, q.PodName, q.PodUID, s.User.UID, start == nil)
+	if err != nil {
+		return zero, time.Time{}, err
 	}
 	if start != nil {
 		// A pod-bound projection names the node UID too. A recreated node
 		// with the same name must never become this process's original node.
 		nodes := s.User.Extra["authentication.kubernetes.io/node-name"]
 		ids := s.User.Extra["authentication.kubernetes.io/node-uid"]
+		status := p.Status.ContainerStatuses[0]
 		if len(nodes) != 1 || nodes[0] != p.Spec.NodeName || len(ids) != 1 || status.State.Terminated != nil || status.State.Waiting != nil ||
 			r.readyNode(ctx, p.Spec.NodeName, ids[0]) != nil {
 			return zero, time.Time{}, errReview
 		}
 		start.NodeName, start.NodeUID = p.Spec.NodeName, ids[0]
 	}
+	boot.KeyID = cj.ActivationKeyID(q.PublicKey)
+	return boot, claims.ExpiresAt.Time.UTC(), nil
+}
+
+// podBoot gets the coordinates shared by token review and independent RPC discovery.
+func (r ownerReviewer) podBoot(ctx context.Context, area, name, uid, accountUID string, requireReady bool) (cj.OwnerBoot, pod, error) {
+	var p pod
+	var zero cj.OwnerBoot
+	account := r.accounts[area]
+	if account == "" || uid == "" || !podName.MatchString(name) || r.catalogue == nil || r.instance == "" {
+		return zero, p, errReview
+	}
+	base := "/api/v1/namespaces/" + url.PathEscape(r.namespace)
+	if r.api(ctx, base+"/pods/"+url.PathEscape(name), nil, &p) != nil ||
+		p.Metadata.Namespace != r.namespace || p.Metadata.Name != name || p.Metadata.UID != uid ||
+		p.Spec.ServiceAccountName != account || p.Metadata.Labels["devicechain.io/instance"] != r.instance ||
+		p.Metadata.Labels["devicechain.io/functional-area"] != area || len(p.Spec.Containers) != 1 ||
+		p.Spec.Containers[0].Name != area || len(p.Spec.EphemeralContainers) != 0 || len(p.Spec.InitContainers) != 0 {
+		return zero, p, errReview
+	}
+	if _, ok := attestContainers(r.catalogue, p, requireReady); !ok {
+		return zero, p, errReview
+	}
+	status := p.Status.ContainerStatuses[0]
+	image, ok := runningImage(r.catalogue, status.ImageID)
+	if !ok || image != area || status.ContainerID == "" || status.State.Running.StartedAt.IsZero() {
+		return zero, p, errReview
+	}
+	if accountUID == "" {
+		var sa struct {
+			Metadata struct{ Namespace, Name, UID string }
+		}
+		if r.api(ctx, base+"/serviceaccounts/"+url.PathEscape(account), nil, &sa) != nil ||
+			sa.Metadata.Namespace != r.namespace || sa.Metadata.Name != account || sa.Metadata.UID == "" {
+			return zero, p, errReview
+		}
+		accountUID = sa.Metadata.UID
+	}
 	_, digest := splitRef(status.ImageID)
-	return cj.OwnerBoot{Instance: r.instance, Namespace: r.namespace, ServiceAccount: account, AccountUID: s.User.UID, PodName: q.PodName, PodUID: q.PodUID,
-		Area: q.Area, Release: r.catalogue.Release, ImageDigest: digest, ContainerID: status.ContainerID, StartedAt: status.State.Running.StartedAt.UTC(), KeyID: cj.ActivationKeyID(q.PublicKey)}, claims.ExpiresAt.Time.UTC(), nil
+	return cj.OwnerBoot{Instance: r.instance, Namespace: r.namespace, ServiceAccount: account, AccountUID: accountUID, PodName: name, PodUID: uid,
+		Area: area, Release: r.catalogue.Release, ImageDigest: digest, ContainerID: status.ContainerID, StartedAt: status.State.Running.StartedAt.UTC()}, p, nil
 }

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/failedevents"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
@@ -177,8 +176,11 @@ func runEventsFailed(cmd *cobra.Command, args []string) error {
 	}
 
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
-	session := apiclient.NewTenantSession(nil, endpoints.UserGraphQL, evEmail, evPassword, evTenant, recordedEndpointVersions(cmd, opts.Endpoint)...).
-		WithOTP(otpFunc(otpFlag(cmd)))
+	session, err := pinnedTenantSession(cmd, server, tls, endpoints.UserGraphQL, evEmail, evPassword, &evTenant, false,
+		recordedEndpointVersions(cmd, opts.Endpoint)...)
+	if err != nil {
+		return err
+	}
 	out := cmd.OutOrStdout()
 
 	if evSummary {

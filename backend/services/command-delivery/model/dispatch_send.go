@@ -170,6 +170,12 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			if err != nil || g.Sequence != b.GateSequence || g.State != h.GateOpen || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
+			if first.Request.Site == h.SiteMQTT {
+				r, err := storedAttempt(tx, b)
+				if err != nil || r.State != h.InFlight || !sameAttempt(r.Attempt, first) || !bytes.Equal(r.SendHash, reply.Body.SendHash[:]) {
+					return errors.Join(errControlDeferred, err)
+				}
+			}
 			window, err := s.deliveryWindow(tx, g)
 			if control.Enforced && window.Before(until) {
 				until = window
@@ -258,12 +264,21 @@ func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.
 // whose holder is gone, needs the reconciler.
 func (s *DispatchStore) SettleDispatch(ctx context.Context, in h.Envelope[h.Settlement]) (h.Envelope[h.Status], error) {
 	var out h.Envelope[h.Status]
+	if err := s.settle(ctx, in, &out); err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	return out, nil
+}
+
+// settle commits the authenticated report under the gate lock. The local
+// MQTT outbox can commit without depending on the ability to sign a reply.
+func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement], out *h.Envelope[h.Status]) error {
 	report := in.Body
 	if !report.Valid() {
-		return out, errControlDeferred
+		return errControlDeferred
 	}
 	next := h.AttemptState(report.Outcome)
-	err := s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+	return s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
 		r, err := storedAttempt(tx, report.Attempt.Request.Binding)
 		if err != nil || !sameAttempt(r.Attempt, report.Attempt) || in.Certificate.Producer != r.Attempt.Holder {
 			return errors.Join(errControlDeferred, err)
@@ -308,14 +323,13 @@ func (s *DispatchStore) SettleDispatch(ctx context.Context, in h.Envelope[h.Sett
 			}
 			r.State = next
 		}
+		if out == nil {
+			return nil
+		}
 		out.Body = attemptStatus(r)
-		_, err = s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, &out)
+		_, err = s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, out)
 		return err
 	})
-	if err != nil {
-		return h.Envelope[h.Status]{}, err
-	}
-	return out, nil
 }
 
 // discharge ends an attempt, or leaves it UNKNOWN. Only a send that never

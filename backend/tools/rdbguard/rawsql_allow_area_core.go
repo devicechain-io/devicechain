@@ -21,6 +21,12 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "the test plants fixed trigger and grant defects inside rollback-only transactions",
 		},
 		{
+			Path: "backend/core/test/writeradmission/floor.go", Func: "FloorRaise", Count: 8,
+			Why: "a disposable owner database: the schema name is formatted into statements that create and drop " +
+				"one fixture login, read and clear the instance floor and registrations (always-NULL tenant marker), " +
+				"and plant one never-firing guard inside a rollback-only transaction",
+		},
+		{
 			Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 25,
 			Why: "legacy upserts and readback bind the literal tenant peer in a disposable database. " +
 				"Other probes change only the instance floor and login registrations, whose tenant marker " +

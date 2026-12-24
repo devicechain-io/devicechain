@@ -211,7 +211,7 @@ func TestCommandPullWiringPreservesItsMintAndSharedClient(t *testing.T) {
 	device, err := route.Backend.Authenticate(context.Background(), "acme", "access-token")
 	require.NoError(t, err)
 	require.NotNil(t, device)
-	_, err = route.Backend.Pull(context.Background(), "acme", device.Token, 1)
+	_, err = route.Backend.Pull(context.Background(), *device, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, dmCalls.Load())
 	require.EqualValues(t, 1, cdCalls.Load())

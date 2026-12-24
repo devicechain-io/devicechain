@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
+import { tenantName } from './TenantName';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,11 +22,13 @@ import { errMessage } from '@/routes/common';
 // refresh.
 export function TenantMfaPanel({
   tenant,
+  name,
   required,
   byTier,
   onChanged,
 }: {
   tenant: string;
+  name?: string | null;
   required: boolean;
   byTier: boolean;
   onChanged: () => void;
@@ -41,8 +44,8 @@ export function TenantMfaPanel({
     if (
       !required &&
       !(await confirm({
-        title: t('mfaEnableConfirmTitle', { token: tenant }),
-        description: t('mfaEnableConfirm', { token: tenant }),
+        title: t('mfaEnableConfirmTitle', { name: tenantName({ token: tenant, name }) }),
+        description: t('mfaEnableConfirm', { name: tenantName({ token: tenant, name }) }),
         confirmLabel: t('mfaRequire'),
         destructive: false,
       }))
@@ -52,7 +55,7 @@ export function TenantMfaPanel({
     setBusy(true);
     try {
       await setTenantMfaRequired(tenant, !required);
-      toast(t(required ? 'mfaDisabledToast' : 'mfaEnabledToast', { token: tenant }));
+      toast(t(required ? 'mfaDisabledToast' : 'mfaEnabledToast', { name: tenantName({ token: tenant, name }) }));
       onChanged();
     } catch (err) {
       setError(errMessage(err));

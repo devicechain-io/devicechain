@@ -11,7 +11,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/presence"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/fatih/color"
@@ -152,8 +151,11 @@ func runPresenceDemote(cmd *cobra.Command, args []string) error {
 		},
 	}
 
-	session := apiclient.NewTenantSession(nil, endpoints.UserGraphQL, presenceEmail, presencePassword, presenceTenant, recordedEndpointVersions(cmd, opts.Endpoint)...).
-		WithOTP(otpFunc(otpFlag(cmd)))
+	session, err := pinnedTenantSession(cmd, server, tls, endpoints.UserGraphQL, presenceEmail, presencePassword, &presenceTenant, !presenceDryRun,
+		recordedEndpointVersions(cmd, opts.Endpoint)...)
+	if err != nil {
+		return err
+	}
 	sum, err := presence.Run(cmd.Context(), session, opts)
 	if errors.Is(err, presence.ErrDeclined) {
 		fmt.Fprintln(cmd.OutOrStdout(), color.YellowString("Aborted."))

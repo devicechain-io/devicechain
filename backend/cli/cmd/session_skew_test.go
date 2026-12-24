@@ -50,7 +50,7 @@ func TestTenantCommandUsesRecordedRelease(t *testing.T) {
 					expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 					switch {
 					case strings.Contains(body.Query, "login("):
-						_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"login": map[string]any{"identityToken": "identity", "expiresAt": expires}}})
+						_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"login": map[string]any{"identityToken": "identity", "expiresAt": expires, "memberships": []map[string]any{{"tenant": "tenant", "roles": []string{}}}}}})
 					case strings.Contains(body.Query, "selectTenant("):
 						_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"selectTenant": map[string]any{"accessToken": "access", "refreshToken": "refresh", "expiresAt": expires}}})
 					default:

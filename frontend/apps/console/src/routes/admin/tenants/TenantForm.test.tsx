@@ -3,7 +3,7 @@
 
 // Exercise the real form and transport variables. Only changed keys belong in an
 // edit, while create still has to account for every governance field.
-import '@/i18n/config';
+import i18n from '@/i18n/config';
 import { GraphQLRequestError } from '@devicechain/client';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -370,6 +370,14 @@ describe('creating a tenant', () => {
     // Every governance key present and null (nothing was typed), plus the two the
     // create path owns. Asserted whole, so a key the form stops sending fails here.
     expectRequest(await clickCreate(), { ...CLEARED, tierToken: 'gold', name: 'NewCo', token: id });
+  });
+
+  it('reports a created tenant by its name, not its generated ID', async () => {
+    const onDone = vi.fn();
+    render(<TenantForm onDone={onDone} />);
+    await fillAndPick();
+    await clickCreate();
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(i18n.t('tenants:tenantCreatedToast', { name: 'NewCo' })));
   });
 
   it('keeps the same id across a reload', async () => {

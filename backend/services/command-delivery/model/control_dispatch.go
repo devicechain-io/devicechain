@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -246,6 +247,7 @@ type dispatchCapture struct {
 	resyncHold   bool
 	reservedPull bool
 	directPull   bool // unmanaged claim or reclaim, never a reserved handoff
+	pullUnit     *unitswap.ResolvedUnit
 	// settle makes this a confirmation. It locks the quoted dispatch, decides whether it may
 	// start, and takes a refused one out of SENT, all in the claim's transaction.
 	settle func(tx *gorm.DB) (startable bool, err error)
@@ -370,7 +372,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	}
 	fenced := routeExclusionEnabled && route != "" && (q.Dialector.Name() == "postgres" || route == RouteHTTPPull)
 	// A claim that records its route cannot take the one-statement path.
-	if !api.checksControl() && !external && !fenced && capture.provenance == "" {
+	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil {
 		return api.claimRow(q, updates, capture)
 	}
 	opts := api.activationTx(q)
@@ -384,6 +386,11 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		var generation int64
 		if fenced {
 			if err := fenceLegacyRoute(tx, route, &generation); err != nil {
+				return err
+			}
+		}
+		if capture.pullUnit != nil {
+			if err := unitswap.AdmitResolved(tx, *capture.pullUnit); err != nil {
 				return err
 			}
 		}
