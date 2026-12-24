@@ -39,13 +39,25 @@ func TestShadowBrokerReal(t *testing.T) {
 		Look: cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "boot-long"}, LookID: "enrolment"},
 		Pods: map[string]string{"dc-nats-0": "uid"},
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), cj.OwnerRPCTimeout)
-	defer cancel()
-	topology, err := f.resp.ObservePublisherBrokers(ctx, q)
+	ask := func(q cj.PublisherBrokerLook) (cj.ShadowBrokerObservation, error) {
+		// Each look must fit the owner call's own budget.
+		ctx, cancel := context.WithTimeout(t.Context(), cj.OwnerRPCTimeout)
+		defer cancel()
+		return f.resp.ObservePublisherBrokers(ctx, q)
+	}
+	topology, err := ask(q)
 	require.NoError(t, err, "enrolment allows a connected publisher")
 	require.Equal(t, cj.ShadowServerObservation{ID: f.srv.ID(), PodUID: "uid"}, topology.Servers[f.srv.Name()])
+	absent := q
+	absent.Absent = true
+	_, err = ask(absent)
+	require.ErrorContains(t, err, "disconnect", "topology alone cannot stand for absence")
+	absent.Look.BootID = "boot"
+	gone, err := ask(absent)
+	require.NoError(t, err)
+	require.True(t, gone.Servers[f.srv.Name()].Absent)
 	q.Pods["dc-nats-0"] = "replaced"
-	_, err = f.resp.ObservePublisherBrokers(ctx, q)
+	_, err = ask(q)
 	require.Error(t, err, "topology must independently agree with the expected broker pod UID")
 	for _, id := range []string{"boot", "boot-long"} {
 		look := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: id}, LookID: "attempt"}
