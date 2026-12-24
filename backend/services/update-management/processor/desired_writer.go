@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -30,13 +31,14 @@ func NewDesiredWriter(writer messaging.MessageWriter, failures prometheus.Counte
 	return &DesiredWriter{writer: writer, failures: failures}
 }
 
-// PublishDesired implements model.DesiredPublisher.
+// PublishDesired implements model.DesiredPublisher. A failure says which connection carried it.
 func (w *DesiredWriter) PublishDesired(ctx context.Context, deviceToken string, body []byte) error {
-	if err := w.writer.WriteToDevice(ctx, deviceToken, messaging.Message{Value: body}); err != nil {
+	barrier, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, messaging.Message{Value: body})
+	if err != nil {
 		if w.failures != nil {
 			w.failures.Inc()
 		}
-		return err
+		return model.PublishFailure(barrier, notSent, err)
 	}
 	return nil
 }
