@@ -9,8 +9,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-user-management/iam"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -19,8 +19,7 @@ import (
 // ordinary account holding it is refused, an agent account is not, and a tenant with no policy
 // requires nothing (the rule is opt-in, never a default).
 func TestAgentFlagRequiredForRefusesAnOrdinaryAccount(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}, &iam.AgentPolicyVersion{}))
 	store := iam.NewStore(&rdb.RdbManager{Database: db})
 	ctx := context.Background()
@@ -30,7 +29,7 @@ func TestAgentFlagRequiredForRefusesAnOrdinaryAccount(t *testing.T) {
 
 	require.NoError(t, requireAgentFlag(ctx, store, "acme", false, writer), "no policy: nothing is required")
 
-	_, err = store.PublishAgentPolicy(ctx, "acme", "test", func(*iam.AgentPolicy, *iam.AgentPolicyVersion) (string, string, bool, error) {
+	_, err := store.PublishAgentPolicy(ctx, "acme", "test", func(*iam.AgentPolicy, *iam.AgentPolicyVersion) (string, string, bool, error) {
 		return `{"serviceAccounts":{"agentFlagRequiredFor":["command:write"]}}`, iam.AgentPolicyOriginPublish, false, nil
 	})
 	require.NoError(t, err)
@@ -67,8 +66,7 @@ func TestAgentAccountRefusedWhileActuationIsOff(t *testing.T) {
 // rule enforced on this pod (the key is frozen across versions); a damaged one in this release's
 // version is an error, so the rule never lapses.
 func TestAgentFlagRuleAndDocumentVersions(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}, &iam.AgentPolicyVersion{}))
 	store := iam.NewStore(&rdb.RdbManager{Database: db})
 	ctx := context.Background()
