@@ -22,7 +22,8 @@
 #                           was derived from the ingress host
 #   hack/ota-rig.sh run     provision, build the device images, start the device, then the
 #                           positive update, N1-N7, the four-device rollout and the failure
-#                           matrix M1-M7
+#                           matrix M1-M7, then the fleet ledger on a fresh tenant
+#   hack/ota-rig.sh ledger  the fleet ledger stage alone on an instance from 'up'
 #   hack/ota-rig.sh matrix  the failure matrix alone, on a fresh tenant with four devices on
 #                           1.0.0 (DC_OTA_RIG_CASES="m3 m7" narrows it while a case is worked on;
 #                           a narrowed run ends PARTIAL with status 3, never green)
@@ -81,10 +82,14 @@
 #      bytes that do not hash, an offline period mid-download and one before the assignment,
 #      cancellation (in flight and queued), a deadline, and a rollout that pauses at its
 #      failure threshold with one device unable to take the image
+#   9  FLEET LEDGER: bulk-change OTA, with a committed reservation across a device-management
+#      kill, canary-first cap-one delivery, signed evidence, an unknown device that holds its
+#      slot, abort while in flight, and a reader without artifact:read. Evidence is kept under
+#      DC_OTA_RIG_STATE/<ledger-tenant>.
 #
 # OFFLINE CONTROLS run first, with no cluster: the rollout-overlap check must reject a fabricated
 # overlapping timeline (including one a naive string compare of timestamps would pass) and accept
-# a fabricated sequential one.
+# a fabricated sequential one. The ledger judges also run on good evidence and seven defects.
 #
 # EVIDENCE. `run` prints the git HEAD, the number of dirty paths, `git hash-object` of this script
 # and the update-management image, and refuses an image whose tag is not the one `up` recorded.
@@ -177,10 +182,15 @@ n4_watcher=""
 n7_restore_rev=""
 cleanup() {
   local rc=$?
-  # N7 holds the release with downloads disabled; a failure while it does must not leave the
-  # instance that way.
+  if [[ -n "${ledger_peer_replicas:-}" ]]; then
+    k -n "$namespace" scale deploy/update-management --replicas="$ledger_peer_replicas" >/dev/null ||
+      echo "cleanup: restore update-management to $ledger_peer_replicas replicas"
+  fi
+  if [[ -n "${ledger_stopped:-}" ]]; then dx kill -KILL "$ledger_stopped" 2>/dev/null || true; fi
+  if [[ -n "${ledger_stopped2:-}" ]]; then dx kill -KILL "$ledger_stopped2" 2>/dev/null || true; fi
+  # N7, M6 and the ledger use temporary Helm overrides.
   if [[ -n "$n7_restore_rev" ]]; then
-    echo "cleanup: rolling $helm_release back to revision $n7_restore_rev (N7 did not finish)"
+    echo "cleanup: rolling $helm_release back to revision $n7_restore_rev (rig override did not finish)"
     helm --kubeconfig "$kubeconfig" --kube-context "$kube_context" -n "$helm_ns" rollback "$helm_release" "$n7_restore_rev" >/dev/null 2>&1 ||
       echo "cleanup: the rollback FAILED; restore it by hand: helm -n $helm_ns rollback $helm_release $n7_restore_rev"
   fi
@@ -389,8 +399,8 @@ curl_revoke=()
 [[ "$(curl -V 2>/dev/null)" != *[Ss]channel* ]] || curl_revoke=(--ssl-no-revoke)
 curl_api() { curl -sS "${curl_revoke[@]}" --resolve "$host:$https_port:127.0.0.1" --cacert "$(winpath "$ingress_ca")" "$@"; }
 
-# gql <url> <token|-> <query> [variables-json] prints .data; a GraphQL error prints to stderr, returns 1.
-gql() {
+# gql_response preserves the full envelope for checks that must inspect both errors and data.
+gql_response() {
   local url="$1" token="$2" query="$3" vars="${4:-}" body resp auth=()
   [[ -n "$vars" ]] || vars='{}'
   [[ "$token" == "-" ]] || auth=(-H "Authorization: Bearer $token")
@@ -400,6 +410,13 @@ gql() {
     echo "transport: no GraphQL response from $url: ${resp:0:200}" >&2
     return 1
   fi
+  printf '%s\n' "$resp"
+}
+
+# gql prints .data; a GraphQL error prints to stderr and returns 1.
+gql() {
+  local resp
+  resp="$(gql_response "$@")" || return
   if jq -e '.errors' >/dev/null 2>&1 <<<"$resp"; then
     jq -c '.errors' <<<"$resp" >&2
     return 1
@@ -463,7 +480,7 @@ um_metric() {
 
 assignment_json() {
   updq 'query($t:String!){updateAssignment(token:$t){token current deviceToken artifact{token version}
-    attempt{state targetVersion targetDigest cancelRequested progress{bytes total} failure{stage code detail platform}}}}' \
+    attempt{token state targetVersion targetDigest cancelRequested progress{bytes total} failure{stage code detail platform}}}}' \
     "$(jq -n --arg t "$1" '{t:$t}')" | jq -c '.updateAssignment'
 }
 
@@ -1193,7 +1210,7 @@ n7_downloads_disabled() {
 # dispatched just ahead of it made its last report (two updates overlapping in time). Instants are
 # compared as RFC 3339 values, [epoch seconds, nanoseconds], never as strings: "...:05Z" sorts
 # after "...:05.1Z" as text although it is the earlier instant.
-OVERLAP_JQ='
+RFC3339_JQ='
 def inst:
   if . == null then error("a missing timestamp") else
   (capture("^(?<b>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
@@ -1201,7 +1218,8 @@ def inst:
   | (($c.b + "Z") | fromdateiso8601) as $s
   | ($c.z | if . == "Z" then 0 else (((.[1:3] | tonumber) * 3600 + (.[4:6] | tonumber) * 60) * (if .[0:1] == "+" then -1 else 1 end)) end) as $off
   | [$s + $off, ((($c.f // "") + "000000000")[0:9] | tonumber)]
-  end;
+  end;'
+OVERLAP_JQ="$RFC3339_JQ"'
 [ (if length != 4 then "expected 4 targets, got \(length)" else empty end),
   (.[] | select(.dispatchedAt == null or .lastReportAt == null) | "\(.device) has no dispatchedAt or lastReportAt"),
   ( [.[] | select(.dispatchedAt != null and .lastReportAt != null)] | sort_by(.dispatchedAt | inst) | . as $t
@@ -1269,6 +1287,9 @@ offline_controls() {
   [[ "$frc" == 3 ]] || fail "a run of m3 and m7 alone closed with status $frc, not 3 (PARTIAL)"
   (mx_ran=("${MX_CASES[@]}"); mx_finish "GREEN") >/dev/null 2>&1 || fail "a run of all seven cases did not close green"
   red "closing banner: a narrowed matrix exits 3, never green"
+  local ledger_fixtures="$state_dir/ledger-controls"
+  mkdir -p "$ledger_fixtures"
+  ledger_controls "$repo_root/hack/testdata/ota-ledger.json" "$ledger_fixtures"
 }
 
 # last_report_at <assignment> prints the attempt's lastReportAt, or nothing.
@@ -2047,14 +2068,19 @@ cmd_run() {
   n7_downloads_disabled
   step7_fleet
   step8_matrix
+  step9_ledger
   mx_finish "OTA RIG GREEN: a separately built device took 1.0.1 over the instance's broker and ingress,
 proved by three discriminating sources (the platform's UPDATED, the confirmed slot's hash, the
 running binary's describe) and three liveness signals (PID, bootId, applied reports). Every
 planted defect (N1-N7) turned its verdict red for the reason it was planted, while the device
 kept running what it ran before; the four-device rollout completed 4/4 and was serial by its
 own timestamps; and the failure matrix (M1-M7: bad signature, bad hash, offline mid-update and
-before assignment, cancellation, timeout, a rollout paused by one failed device) held."
+before assignment, cancellation, timeout, a rollout paused by one failed device) held.
+The fleet ledger passed L1-L7."
 }
+
+# shellcheck source=hack/lib/ota-ledger.sh
+source "$repo_root/hack/lib/ota-ledger.sh"
 
 rig_cmd="${1:-}"
 case "$rig_cmd" in
@@ -2063,7 +2089,8 @@ case "$rig_cmd" in
   all) cmd_up; cmd_run ;;
   down) cmd_down ;;
   matrix) cmd_matrix ;;
+  ledger) cmd_ledger ;;
   noobject) cmd_noobject ;;
   controls) offline_controls; offline_controls_resume ;;
-  *) fail "usage: hack/ota-rig.sh up | run | matrix | noobject | all | down | controls" ;;
+  *) fail "usage: hack/ota-rig.sh up | run | matrix | ledger | noobject | all | down | controls" ;;
 esac
