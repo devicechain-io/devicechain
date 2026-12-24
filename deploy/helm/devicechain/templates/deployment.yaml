@@ -760,7 +760,22 @@ spec:
             - name: evidence-spool
               mountPath: /var/run/dc-evidence-spool
             {{- end }}
+            {{- if and $owner (eq $area "command-delivery") }}
+            - name: publisher-key
+              mountPath: /var/run/devicechain/publisher
+            {{- end }}
+          {{- if and $owner (eq $area "command-delivery") }}
+          {{- /* The process leaves its key ID here for the census. FallbackToLogsOnError would
+          put log lines in its place. */}}
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          {{- end }}
       volumes:
+        {{- if and $owner (eq $area "command-delivery") }}
+        - name: publisher-key
+          emptyDir:
+            sizeLimit: 1Mi
+        {{- end }}
         {{- if $owner }}
         - name: owner-enrolment
           projected:
