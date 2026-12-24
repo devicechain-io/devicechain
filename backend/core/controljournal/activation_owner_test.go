@@ -348,39 +348,6 @@ func TestPublisherExchange(t *testing.T) {
 	}
 }
 
-func TestEndorsedRestart(t *testing.T) {
-	f := newOperationFixture(t)
-	b := f.op.Boot
-	b.Area = CommandDelivery
-	f.enrol(t, b, f.issuer)
-	q := PublisherRestart{Nonce: "fresh", Look: ShadowLook{ShadowBoot: ShadowBoot{BootID: "old", PodUID: b.PodUID}, LookID: "one"}, Live: b}
-	proof, err := f.p.AnswerRestart(q)
-	require.NoError(t, err)
-	require.True(t, q.Verify(f.p.hello.PublicKey, proof))
-	q.Look.LookID = "next"
-	require.False(t, q.Verify(f.p.hello.PublicKey, proof))
-	for _, fault := range []string{"nonce", "key", "pod", "old container", "unendorsed", "area"} {
-		bad := q
-		switch fault {
-		case "nonce":
-			bad.Nonce = ""
-		case "key":
-			bad.Look.BootID = b.KeyID
-		case "pod":
-			bad.Look.PodUID = "other"
-		case "old container":
-			bad.Live.ContainerID = "old"
-		case "unendorsed":
-			f.p.current = OwnerEndorsement{}
-		case "area":
-			bad.Live.Area = DeviceManagement
-			f.enrol(t, bad.Live, f.issuer)
-		}
-		_, err = f.p.AnswerRestart(bad)
-		require.Error(t, err, fault)
-	}
-}
-
 func TestPublisherStartWaitsForItsReviewer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls := 0

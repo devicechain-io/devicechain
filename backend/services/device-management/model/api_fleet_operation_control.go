@@ -569,14 +569,19 @@ func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
 // (operation_id) range. As one OR'd predicate no index served the AMBIGUOUS arm, so the count read
 // every retained line under the admission locks. The literals are the index's predicate, spelled
 // as it is, so the planner can prove the index applies. An OTA operation adds its reservations as
-// a third statement.
+// a third statement. The statements run earliest state first (plans, reservations, open lines).
 func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	if op.TargetKind == fleetTargetKindSnapshot {
 		return fleetSnapshotExposure(tx, op.ID)
 	}
+	// A line moves PLANNED -> reserved -> POSTED while these statements run, under no admission lock,
+	// so count the EARLIER state first: a line that moves between two statements is then counted twice,
+	// which only refuses a little early, and never in neither, which would let the cap be exceeded.
 	var open, planned, reserved int64
-	if err := fleetOpenEvidenceLines(tx).Count(&open).Error; err != nil {
-		return 0, err
+	if !fleetServerAppliedKind(op.Kind) {
+		if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error; err != nil {
+			return 0, err
+		}
 	}
 	if fleetOTAExplicit(op) {
 		var err error
@@ -584,10 +589,7 @@ func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 			return 0, err
 		}
 	}
-	if fleetServerAppliedKind(op.Kind) {
-		return open + reserved, nil
-	}
-	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
+	err := fleetOpenEvidenceLines(tx).Count(&open).Error
 	return open + planned + reserved, err
 }
 
@@ -912,17 +914,22 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		if op.Dispatch != FleetDispatchPaused {
 			return nil, nil, illegal(op, "resumed")
 		}
+		// The digest comes first: only a caller who holds the current contract learns the canary's outcome.
+		if contractDigest != op.ContractDigest {
+			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
+		}
 		if fleetOTAExplicit(op) {
 			canary, err := fleetOTACanary(tx.Clauses(clause.Locking{Strength: "SHARE"}), op)
 			if err != nil {
 				return nil, nil, err
 			}
-			if reason := fleetOTACanaryFailure(canary); reason != "" {
+			switch reason := fleetOTACanaryFailure(canary); reason {
+			case "":
+			case fleetOTACanaryAmbiguous:
+				return nil, nil, fleetErr(FleetCodeIllegalTransition, "the canary line is ambiguous; resolve it before resuming")
+			default:
 				return nil, nil, fleetErr(FleetCodeIllegalTransition, "%s requires a new operation and approval", reason)
 			}
-		}
-		if contractDigest != op.ContractDigest {
-			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
 		}
 		rate, failure, ambiguity, err := effectiveSafety(op, in)
 		if err != nil {

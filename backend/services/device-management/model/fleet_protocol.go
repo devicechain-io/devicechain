@@ -140,9 +140,34 @@ func (api *Api) fleetDriverScope(db *gorm.DB) *gorm.DB {
 	if api.OTAHandoff == nil {
 		return db.Where("dispatch = ?", FleetDispatchRunning)
 	}
+	return api.fleetOTADriverScope(db)
+}
+
+// fleetOrdinaryDriverScope is the driver's scope for every kind but firmware: exactly the predicate
+// of a service with no OTA handoff wired, so ordinary operations never pay for a firmware term.
+func (api *Api) fleetOrdinaryDriverScope(db *gorm.DB) *gorm.DB {
+	scope := "(" + fleetDrivableSQL + ")"
+	if api.snapshotActivated() {
+		scope += " OR (" + fleetSnapshotV2SQL + " AND active_wave IS NOT NULL)"
+	}
+	return db.Where("("+scope+")").Where("dispatch = ?", FleetDispatchRunning)
+}
+
+// fleetOTAOnlyDriverScope is the firmware part of fleetDriverScope, for a query of its own.
+func (api *Api) fleetOTAOnlyDriverScope(db *gorm.DB) *gorm.DB {
+	// The literal evidence predicate is the partial index's own (ix_fleet_operations_ota_open): a
+	// firmware operation the driver still has work for is OPEN, and the index holds only those, so the
+	// pass reads them and not the retained headers.
+	return api.fleetOTADriverScope(db.Where("(" + fleetOTASQL + ") AND evidence = 'OPEN'"))
+}
+
+func (api *Api) fleetOTADriverScope(db *gorm.DB) *gorm.DB {
+	// Closing admission suppresses new reservations, but the worker still
+	// needs the original operation to recover a committed handoff or attempt.
+	running := "dispatch = ?"
 	lines := fleetSettlementTable(db, "FleetOperationLine")
-	return db.Where("(dispatch = ? OR (("+fleetOTASQL+") AND evidence = 'OPEN' AND (dispatch IN ('ABORTED','DISPATCHED') OR "+
-		"(dispatch = 'PAUSED' AND EXISTS (SELECT 1 FROM "+lines+
+	return db.Where("(("+running+") OR (("+fleetOTASQL+") AND evidence = 'OPEN' AND (dispatch IN ('ABORTED','DISPATCHED') OR "+
+		"(dispatch IN ('RUNNING','PAUSED') AND EXISTS (SELECT 1 FROM "+lines+
 		" l WHERE l.tenant_id = fleet_operations.tenant_id AND l.operation_id = fleet_operations.id AND "+fleetOTAUnresolved+")))))", FleetDispatchRunning)
 }
 

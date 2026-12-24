@@ -291,5 +291,4 @@ examples/ota-device/internal/download/download_test.go:TestSilentServerIsCutByTh
 examples/ota-device/internal/download/download_test.go:TestStalledTransferIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_outage_test.go:TestPublishOutageRestartStillUsesStartupWait # grandfathered: bounded-wait/deadline behaviour
 backend/services/user-management/iam/control_policy_check_witnesses_integration_test.go:TestClaimsV20PolicyCheckLockTimeoutResumes # bounded-wait behaviour: the failure must come only after the fixed 5 s lock timeout; integration-tagged
-backend/services/update-management/model/control_issuer_download_integration_test.go:TestClaimsV20OTADeadDownloadPostgres # bounded-wait behaviour: an abandoned download ticket is reaped only after the full download window, so the test measures a 25 ms window on the monotonic clock; integration-tagged
 backend/services/device-management/processor/unit_mqtt_clearance_test.go:testReplacementMQTTClearance # bounded-wait behaviour: asserts the 35 s authorization settle is waited out between the two broker walks, which only the real broker walk can show
