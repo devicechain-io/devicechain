@@ -254,6 +254,11 @@ func (s *DispatchStore) checkDeviceAtSend(ctx context.Context, a h.Attempt, orig
 func (s *DispatchStore) checkSendCandidate(tx *gorm.DB, r dispatchReservation) (Command, error) {
 	a := r.Attempt
 	var c Command
+	if a.Request.Site == h.SiteMQTT {
+		if err := checkUndecided(tx, a.Holder.BootID); err != nil {
+			return c, err
+		}
+	}
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ? AND dispatch_nonce = ? AND delivered_time IS NULL", a.CommandID, CommandSent.String(), a.WinningNonce).Take(&c).Error; err != nil || !sameCommand(c, r.Original) || a.PayloadHash != payloadHash(c) {
 		return c, errors.Join(errControlDeferred, err)
 	}
