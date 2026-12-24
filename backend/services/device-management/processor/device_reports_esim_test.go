@@ -133,19 +133,28 @@ func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding) err
 func (acceptingReplacementBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	return nil
 }
+func (acceptingReplacementBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof, error) {
+	return model.ReplacementProof{
+		DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
+		HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
+		LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
+	}, nil
+}
 func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return nil }
 
 // The ID is public. Only a broker denial proves that an outgoing connection
 // cannot choose the next unit's topic, even if it guesses the exact ID.
 func TestESIMReplacementGrantAtBroker(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &rdb.PurgedTenant{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceType{}, &model.DeviceAlias{}, &model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceConfigurationRevision{}, &rdb.PurgedTenant{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()
 	api.Replacement = acceptingReplacementBoundary{}
 	ctx := core.WithTenant(t.Context(), "acme")
-	device := model.Device{TokenReference: rdb.TokenReference{Token: "modem"}}
+	dt := model.DeviceType{TokenReference: rdb.TokenReference{Token: "radio"}}
+	require.NoError(t, db.WithContext(ctx).Create(&dt).Error)
+	device := model.Device{TokenReference: rdb.TokenReference{Token: "modem"}, DeviceTypeId: dt.ID}
 	require.NoError(t, db.WithContext(ctx).Create(&device).Error)
 	replace := func() (string, string) {
 		res, err := api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: device.Token}, "operator", time.Now())

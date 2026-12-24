@@ -31,8 +31,8 @@ import (
 // and renewing its certificate read the table either way.)
 //
 // Owed before any build wires it:
-//   - Both owners close admission, commands are reissued, and prepare
-//     refuses routes or historical writers outside the MQTT proof.
+//   - Both owners close admission, commands are reissued, and rollout
+//     supplies authoritative installation and historical writer evidence.
 //   - Command writes take the authoritative generation in their transaction,
 //     and replacements recorded before closure existed are reconciled.
 //   - Rollout qualification excludes overlapping pods that have no boundary.
@@ -48,6 +48,9 @@ type ReplacementBoundary interface {
 }
 
 type ReplacementOwners interface {
+	// RouteProof must pin local rollout/owner evidence for this tenant incarnation
+	// and locked device through tx. Never call another service under these locks.
+	RouteProof(*gorm.DB, *Device) (ReplacementProof, error)
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
 	Drain(context.Context, unitswap.Binding) error
 	// Qualify pins current compatibility and settlement evidence through commit.
@@ -638,6 +641,9 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		if err != nil {
 			return err
 		}
+		if err := api.requireUnitMQTT(tx, d.ID); err != nil {
+			return err
+		}
 		if resume != nil {
 			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
 				return unitswap.ErrBlocked
@@ -834,6 +840,9 @@ func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
 	}
 	if op.CommandsClosed == nil || op.UpdatesClosed == nil {
 		return unitswap.ErrBlocked
+	}
+	if err := api.requireUnitMQTT(tx, b.DeviceID); err != nil {
+		return err
 	}
 	if err := api.Replacement.Qualify(tx, b); err != nil {
 		return err
