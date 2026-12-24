@@ -341,17 +341,19 @@ func TestIntentReadRefusesBeforeOutput(t *testing.T) {
 }
 
 func TestIntentEndpoint(t *testing.T) {
+	f := newRelationshipFixture(t)
 	parent := newIntentCommand()
 	c, _, err := parent.Find([]string{"get"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.InheritedFlags()
-	if err := c.ParseFlags([]string{"--server", "example.invalid", "--tls", "--tenant", "tenant", "--email", "fixture", "--password", "fixture"}); err != nil {
+	c.SetContext(t.Context())
+	if err := c.ParseFlags(f.credentials()); err != nil {
 		t.Fatal(err)
 	}
 	client, endpoint, err := newIntentSession(c)
-	if err != nil || client == nil || endpoint != "https://example.invalid/api/automation/graphql" {
+	if err != nil || client == nil || endpoint != f.server.URL+"/api/automation/graphql" {
 		t.Fatalf("wrong endpoint %s %v", endpoint, err)
 	}
 }

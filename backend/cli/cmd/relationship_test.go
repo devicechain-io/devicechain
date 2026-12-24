@@ -75,7 +75,7 @@ func newRelationshipFixture(t *testing.T) *relationshipFixture {
 		case strings.Contains(body.Query, "login("):
 			f.logins++
 			assert.Equal(t, "/api/user-management/graphql", r.URL.Path)
-			fmt.Fprintf(w, `{"data":{"login":{"identityToken":"identity","expiresAt":%q}}}`, expires)
+			fmt.Fprintf(w, `{"data":{"login":{"identityToken":"identity","expiresAt":%q,"memberships":[{"tenant":"acme"}]}}}`, expires)
 		case strings.Contains(body.Query, "selectTenant("):
 			assert.Equal(t, "/api/user-management/graphql", r.URL.Path)
 			fmt.Fprintf(w, `{"data":{"selectTenant":{"accessToken":"tenant-access","expiresAt":%q}}}`, expires)

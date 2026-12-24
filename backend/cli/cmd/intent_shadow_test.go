@@ -56,7 +56,7 @@ func runIntentShadow(t *testing.T, areaOff bool, respond func(string, map[string
 		switch {
 		case strings.Contains(body.Query, "login("):
 			assert.Equal(t, "/api/user-management/graphql", r.URL.Path)
-			fmt.Fprintf(w, `{"data":{"login":{"identityToken":"identity","expiresAt":%q}}}`, expiry)
+			fmt.Fprintf(w, `{"data":{"login":{"identityToken":"identity","expiresAt":%q,"memberships":[{"tenant":"acme"}]}}}`, expiry)
 		case strings.Contains(body.Query, "selectTenant("):
 			assert.Equal(t, "/api/user-management/graphql", r.URL.Path)
 			fmt.Fprintf(w, `{"data":{"selectTenant":{"accessToken":"tenant-access","expiresAt":%q}}}`, expiry)

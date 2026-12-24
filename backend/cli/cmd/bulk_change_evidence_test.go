@@ -91,9 +91,9 @@ func noSignIn(t *testing.T) {
 	t.Helper()
 	session, admin := bulkChangeSession, bulkChangeAdminSession
 	t.Cleanup(func() { bulkChangeSession, bulkChangeAdminSession = session, admin })
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		t.Fatal("the command tried to sign in to a tenant")
-		return nil, "", nil
+		return nil, "", "tenant", nil
 	}
 	bulkChangeAdminSession = func(*cobra.Command) (bulkchange.AdminQuerier, error) {
 		t.Fatal("the command tried to sign in as the operator")

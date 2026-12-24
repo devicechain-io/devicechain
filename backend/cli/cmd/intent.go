@@ -15,27 +15,18 @@ import (
 var intentSession = newIntentSession
 
 func newIntentSession(cmd *cobra.Command) (intent.Client, string, error) {
-	tenant, _ := cmd.Flags().GetString("tenant")
-	email, _ := cmd.Flags().GetString("email")
-	password, _ := cmd.Flags().GetString("password")
-	if strings.TrimSpace(tenant) == "" {
-		return nil, "", fmt.Errorf("--tenant is required: intents are per-tenant, and there is no default")
-	}
-	if strings.TrimSpace(email) == "" || strings.TrimSpace(password) == "" {
-		return nil, "", fmt.Errorf("--email and --password are required: intents are authorized as the signed-in tenant member")
-	}
-	sessions, endpoint, err := tenantSessions(cmd)
+	session, _, endpoint, err := tenantSessions(cmd, cmd.Annotations["tenant-write"] == "true")
 	if err != nil {
 		return nil, "", err
 	}
 	endpoint = strings.TrimSuffix(endpoint, "/api/device-management/graphql") + "/api/automation/graphql"
-	return intent.NewClient(sessions(otpFunc(otpFlag(cmd)))), endpoint, nil
+	return intent.NewClient(session), endpoint, nil
 }
 
 func newIntentCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "intent", Short: "Read and change tenant intents", Long: "Read and change tenant intents using your own tenant identity. Reading requires intent:read and changing requires intent:write; scoped members and service tokens are refused. Intents observe the desired record and never act on devices in this release."}
 	flags := parent.PersistentFlags()
-	flags.StringP("tenant", "t", "", "tenant whose intents to read or change (required)")
+	flags.StringP("tenant", "t", "", "tenant ID or visible name (exact ID required for changes without a terminal)")
 	flags.StringP("server", "s", "localhost", "instance host for platform API calls")
 	addInstanceTargetFlags(parent)
 	flags.Bool("tls", false, "use https for platform endpoints")
@@ -123,6 +114,7 @@ var intentWrites = []struct{ use, short, long string }{
 func addIntentWriteCommands(parent *cobra.Command) {
 	for _, w := range intentWrites {
 		c := &cobra.Command{Use: w.use, Short: w.short, Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runIntentWrite}
+		c.Annotations = map[string]string{"tenant-write": "true"}
 		c.Long = w.short + ". " + w.long + " Requires intent:write unless stated; scoped members, agents and service tokens are refused.\n\nUse -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade."
 		switch c.Name() {
 		case "create":
