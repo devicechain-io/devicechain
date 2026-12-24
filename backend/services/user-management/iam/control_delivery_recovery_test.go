@@ -20,7 +20,7 @@ import (
 
 func lostParticipation(context.Context, string, string) cr.Census {
 	v := cleanCensus()
-	delete(v.Writers, cj.CommandDelivery)
+	v.Writers[cj.CommandDelivery][0].Trusted = false
 	return v
 }
 
@@ -290,11 +290,11 @@ func checkDeliveryHoldRecovery(t *testing.T, c *Coordinator, in ControlRequest) 
 	original := map[string]cj.ActivationBinding{dm: *f.stores[dm].stage, cd: *f.stores[cd].stage}
 	f.stores[cd].stage, f.stores[cd].identity = nil, "released"
 	require.Equal(t, "prepared", f.stores[dm].identity)
-	f.missing = cd
+	c.scan = lostParticipation
 	require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
 	var decision deliveryRecovery
 	require.NoError(t, db.Take(&decision).Error)
-	f.missing = ""
+	c.scan = f.census
 	stores := map[string]*gorm.DB{}
 	for _, area := range []string{dm, cd} {
 		stores[area] = newTestStore(t).sys(ctx)
@@ -372,9 +372,9 @@ func TestDeliveryHoldRefusals(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			ctx := t.Context()
 			c, f, in := abortFixture(t, 3)
-			f.missing = cd
+			c.scan = lostParticipation
 			require.ErrorContains(t, c.Resume(ctx), errActivationFenced.Error())
-			f.missing = ""
+			c.scan = f.census
 			var d deliveryRecovery
 			require.NoError(t, f.db.Take(&d).Error)
 			switch fault {

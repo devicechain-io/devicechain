@@ -106,6 +106,13 @@ func TestReleasedContinuityKeepsPin(t *testing.T) {
 	release, err := tr.CurrentRelease(ctx, DeviceManagement, place, f.now)
 	require.NoError(t, err)
 	require.Equal(t, s.Deadline, release.Deadline)
+	// Two user-management pods renewed at once and the older statement arrived last.
+	older := s
+	older.IssuedAt, older.Deadline = s.IssuedAt.Add(-time.Microsecond), s.Deadline.Add(-time.Second)
+	require.ErrorIs(t, renew(older), ErrOwnerProof)
+	release, err = tr.CurrentRelease(ctx, DeviceManagement, place, f.now)
+	require.NoError(t, err)
+	require.Equal(t, s.Deadline, release.Deadline, "the newer release stays")
 	_, err = tr.CurrentRelease(ctx, DeviceManagement, place, s.Deadline)
 	require.Error(t, err)
 	_, err = RequirePlacement(bound, DeviceManagement, f.op.ActivationBinding, place, s.Deadline)
