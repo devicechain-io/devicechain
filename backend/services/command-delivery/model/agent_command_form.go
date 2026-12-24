@@ -17,6 +17,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deviceidentity"
 )
 
 type commandIntent struct {
@@ -26,10 +27,20 @@ type commandIntent struct {
 	PayloadPresent bool            `json:"payloadPresent"`
 	ExpiresAt      *string         `json:"expiresAt"`
 }
+
+func (i commandIntent) payloadForValidation() []byte {
+	if !i.PayloadPresent {
+		return nil
+	}
+	return i.Payload
+}
+
 type commandDependencies struct {
 	Incarnation string `json:"incarnation"`
 	Definition  string `json:"definition"`
 	Impact      string `json:"impact"`
+	// Incarnation is the device row ID. An explicit zero generation pins its original hardware.
+	UnitGeneration *uint `json:"unitGeneration,omitempty"`
 }
 type commandEffective struct {
 	Cutoff string `json:"cutoff"`
@@ -293,8 +304,13 @@ func verifyCommandProposal(p *AgentProposal) (*commandForm, error) {
 	if _, err := time.Parse(time.RFC3339, f.Effective.Cutoff); err != nil {
 		return nil, err
 	}
-	if _, err := strconv.ParseUint(f.Effective.Incarnation, 10, 63); err != nil {
+	incarnation, err := strconv.ParseUint(f.Effective.Incarnation, 10, 63)
+	if err != nil {
 		return nil, err
+	}
+	if gen := f.Effective.UnitGeneration; gen != nil && (deviceidentity.ValidateID(incarnation) != nil ||
+		*gen != 0 && deviceidentity.ValidateID(uint64(*gen)) != nil) {
+		return nil, errors.New("invalid stored command unit")
 	}
 	if f.Effective.Definition == "" || f.Effective.Impact != p.Impact {
 		return nil, errors.New("invalid stored dependencies")
