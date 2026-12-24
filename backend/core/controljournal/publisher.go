@@ -194,26 +194,3 @@ func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Clien
 	p.mu.Unlock()
 	return PublisherIdentity{NodeUID: c.NodeUID, ContainerID: b.ContainerID, ContainerStartedAt: b.StartedAt, ProcessStartedAt: c.ProcessStartedAt, Brokers: c.Brokers}, nil
 }
-
-// PublisherRestart binds a fresh challenge to the old look and the current,
-// independently attested container. The owner transport remains dark.
-type PublisherRestart struct {
-	Look  ShadowLook
-	Nonce string
-	Live  OwnerBoot
-}
-
-func (p *OwnerProcess) AnswerRestart(q PublisherRestart) ([]byte, error) {
-	boot, _, _, err := p.endorsed(time.Now())
-	if err != nil || boot.Area != CommandDelivery || q.Live != boot || q.Nonce == "" || q.Look.PodUID != boot.PodUID || q.Look.BootID == boot.KeyID {
-		return nil, ErrOwnerProof
-	}
-	raw, err := ownerBytes(q)
-	if err != nil {
-		return nil, err
-	}
-	return SignActivationEvidence(PurposePublisherRestart, p.key, raw)
-}
-func (q PublisherRestart) Verify(pub ed25519.PublicKey, proof []byte) bool {
-	return q.Live.KeyID == ActivationKeyID(pub) && verifyPublisher(PurposePublisherRestart, q, pub, proof)
-}
