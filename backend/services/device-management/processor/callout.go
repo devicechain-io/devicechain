@@ -921,8 +921,20 @@ func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.Authorizati
 	var generation uint
 	if !unit.Checked {
 		generation = c.api.ConnectReplacement(ctx, device)
-	} else if !unit.Prior {
-		generation = unit.Generation
+	} else {
+		// A credential lookup can precede prepare, even if signing follows it.
+		// The broker's authorization deadline bounds the remaining race after
+		// this read. Clearance waits out that window before its final scan.
+		if err := c.api.CheckConnectUnit(ctx, device); err != nil {
+			c.logAuthFailure(tenant, err)
+			return "", grantRefusedSwap
+		}
+		if device.ConnectUnit != unit || ctx.Err() != nil {
+			return "", grantRefusedSwap
+		}
+		if !unit.Prior {
+			generation = unit.Generation
+		}
 	}
 	options = append(options, natsauth.WithReplacement(generation), natsauth.WithDeviceUplink(c.deviceUplinks))
 	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl, options...)

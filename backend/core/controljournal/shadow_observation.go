@@ -83,8 +83,18 @@ func (o ShadowBrokerObservation) Pin(l ShadowLook, g BrokerGeneration) (BrokerPi
 }
 
 func (p BrokerPin) Valid() bool {
+	_, err := p.Generation()
+	return err == nil
+}
+
+// Generation decodes a pin from a trusted source. The caller still needs a
+// fresh signed look for each census.
+func (p BrokerPin) Generation() (BrokerGeneration, error) {
 	var g BrokerGeneration
-	return decodeOwner([]byte(p), &g) == nil && g.valid()
+	if decodeOwner([]byte(p), &g) != nil || !g.valid() {
+		return BrokerGeneration{}, ErrOwnerProof
+	}
+	return g, nil
 }
 
 // ShadowLook is issued by the command owner before each fresh census.
