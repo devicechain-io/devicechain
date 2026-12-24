@@ -10,13 +10,17 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -125,11 +129,13 @@ func TestDesiredPublishObligationPurge(t *testing.T) {
 	})
 	require.ErrorIs(t, err, proofUnavailable)
 	require.False(t, removed)
-	removed, err = cleanupDesiredPublishObligation(db, row, func(_ context.Context, pinned desiredPublishObligation) (bool, error) {
-		return pinned == row, nil
-	})
+	enableRouteExclusion(t, true)
+	broker, writer, _ := desiredBroker(t)
+	publish := context.WithValue(attributeTestTenant(row.TenantId), desiredAttemptKey{}, row.AttemptID)
+	msg, err := DesiredConfigurationMessage(publish, &DeviceConfigurationRevision{Revision: row.Revision, Digest: row.Digest, Document: "{}"})
 	require.NoError(t, err)
-	require.True(t, removed, "positive proof clears the row with the erasure fence still standing")
+	require.NoError(t, writer.WriteToDevice(publish, row.DeviceToken, msg))
+	require.NoError(t, NewApi(&rdb.RdbManager{Database: db}).SweepDesiredPublishObligations(ctx, broker))
 
 	erased, err := tenantpurge.Sweep(ctx, db, plan, row.TenantId, epoch, nil)
 	require.NoError(t, err)
@@ -141,4 +147,65 @@ func TestDesiredPublishObligationPurge(t *testing.T) {
 	require.True(t, again.Complete())
 	require.Zero(t, again.Rows, "a second purge pass changes nothing")
 	require.Empty(t, again.Redacted)
+}
+
+func TestDesiredPublishBrokerReadbackPostgres(t *testing.T) {
+	for _, scenario := range []string{"matching", "later-same-revision", "missing-history", "replacement-broker", "different-payload", "different-subject"} {
+		t.Run(scenario, func(t *testing.T) {
+			api, ctx, tenant, db, _ := routeExclusionPG(t)
+			rev := desiredRouteRevision(t, api, ctx, "d-arid")
+			broker, writer, proxy := desiredBroker(t)
+			var lost *nats.RawStreamMsg
+			api.DeviceDesiredPublisher = desiredPublishFunc(func(publish context.Context) DesiredPublishOutcome {
+				lost = loseDesiredPubAck(t, publish, tenant, rev, writer, proxy)
+				return DesiredPublishUnknown
+			})
+			require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", rev))
+			rows, err := listPendingDesiredPublishObligations(db, tenant, "", 2)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			t.Cleanup(func() { _, _ = deleteProvenDesiredPublishObligation(db, rows[0]) })
+			js, err := broker.Conn().JetStream()
+			require.NoError(t, err)
+			name := messaging.StreamName(broker.Microservice.InstanceId, streams.DeviceDesired)
+			if scenario == "later-same-revision" || scenario == "matching" {
+				api.DeviceDesiredPublisher = desiredPublishFunc(func(publish context.Context) DesiredPublishOutcome {
+					msg, err := DesiredConfigurationMessage(publish, rev)
+					require.NoError(t, err)
+					require.NoError(t, writer.WriteToDevice(publish, "d-arid", msg))
+					return DesiredSentAndFlushed
+				})
+				require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", rev))
+			}
+			switch scenario {
+			case "later-same-revision", "missing-history", "different-payload", "different-subject":
+				require.NoError(t, js.DeleteMsg(name, lost.Sequence))
+			case "replacement-broker":
+				broker, _, _ = desiredBroker(t)
+			}
+			switch scenario {
+			case "different-payload":
+				data := []byte(strings.Replace(string(lost.Data), `"{}"`, `"[]"`, 1))
+				require.NotEqual(t, lost.Data, data)
+				_, err := js.PublishMsg(&nats.Msg{Subject: lost.Subject, Header: lost.Header, Data: data})
+				require.NoError(t, err)
+			case "different-subject":
+				subject := messaging.DeviceScopedSubject(broker.Microservice.InstanceId, tenant, streams.DeviceDesired, "other-device")
+				_, err := js.PublishMsg(&nats.Msg{Subject: subject, Header: lost.Header, Data: lost.Data})
+				require.NoError(t, err)
+			}
+			peer := NewApi(api.RDB)
+			_, err = peer.CloseDeviceRoute(ctx, RouteDesiredConfiguration, "ops", "retire")
+			require.NoError(t, err)
+			requireDesiredClosing(t, peer, ctx)
+			require.NoError(t, peer.SweepDesiredPublishObligations(t.Context(), broker))
+			if scenario == "matching" {
+				got, err := peer.SettleDeviceRoute(ctx, RouteDesiredConfiguration)
+				require.NoError(t, err)
+				require.Equal(t, RouteClosed, got.State)
+			} else {
+				requireDesiredClosing(t, peer, ctx)
+			}
+		})
+	}
 }

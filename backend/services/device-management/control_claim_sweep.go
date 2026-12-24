@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -34,9 +35,11 @@ func newControlClaimSweep(ms *core.Microservice, interval time.Duration, pass fu
 		core.WithImmediateFirstPass())
 }
 
-// Every replica schedules the task; the pass admits one at a time. It marks lapsed claims and
-// nothing else: scheduling it enforces nothing.
+// Every replica schedules the task. Desired publish recovery also runs here so it can
+// discharge obligations independently of route settlement or the tenant lifecycle.
 func initControlClaimSweep() error {
-	ControlClaimSweep = newControlClaimSweep(Microservice, controlClaimSweepInterval, Api.SweepAllExpiredControlClaims)
+	ControlClaimSweep = newControlClaimSweep(Microservice, controlClaimSweepInterval, func(ctx context.Context) error {
+		return errors.Join(Api.SweepAllExpiredControlClaims(ctx), Api.SweepDesiredPublishObligations(ctx, NatsManager))
+	})
 	return ControlClaimSweep.Initialize(context.Background())
 }
