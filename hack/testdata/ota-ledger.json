@@ -1,0 +1,47 @@
+{
+  "complete": {
+    "samples": [{"bulkChange":{"dispatch":"RUNNING","evidence":"OPEN","progress":{"dispatching":1,"awaitingEvidence":0,"ambiguous":0,"confirmed":0}},"bulkChangeLines":{"results":[{"targetToken":"ota-dev-4","posting":"DISPATCHING","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null},{"targetToken":"ota-dev-1","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null},{"targetToken":"ota-dev-2","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null},{"targetToken":"ota-dev-3","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null}]}},{"bulkChange":{"dispatch":"DISPATCHED","evidence":"CLOSED","progress":{"dispatching":0,"awaitingEvidence":0,"ambiguous":0,"confirmed":4}},"bulkChangeLines":{"results":[{"targetToken":"ota-dev-4","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a4","otaAttemptToken":"u4"},{"targetToken":"ota-dev-1","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a1","otaAttemptToken":"u1"},{"targetToken":"ota-dev-2","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a2","otaAttemptToken":"u2"},{"targetToken":"ota-dev-3","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a3","otaAttemptToken":"u3"}]}}],
+    "history": [
+      {"deviceToken":"ota-dev-1","token":"a1","createdAt":"2026-12-24T14:00:04Z","attempt":{"token":"u1","state":"UPDATED","lastReportAt":"2026-12-24T14:00:05Z"}},
+      {"deviceToken":"ota-dev-2","token":"a2","createdAt":"2026-12-24T14:00:06Z","attempt":{"token":"u2","state":"UPDATED","lastReportAt":"2026-12-24T14:00:07Z"}},
+      {"deviceToken":"ota-dev-3","token":"a3","createdAt":"2026-12-24T14:00:08Z","attempt":{"token":"u3","state":"UPDATED","lastReportAt":"2026-12-24T14:00:09Z"}},
+      {"deviceToken":"ota-dev-4","token":"a4","createdAt":"2026-12-24T14:00:00Z","attempt":{"token":"u4","state":"UPDATED","lastReportAt":"2026-12-24T14:00:03.14Z"}}
+    ],
+    "binaries": [{"version":"1.0.1","digest":"b8f95c50b3868abf7a48f03cdf91bb4dd65d7cb0862c36f102d445c694a0ed0e","boots":1},{"version":"1.0.1","digest":"b8f95c50b3868abf7a48f03cdf91bb4dd65d7cb0862c36f102d445c694a0ed0e","boots":1},{"version":"1.0.1","digest":"b8f95c50b3868abf7a48f03cdf91bb4dd65d7cb0862c36f102d445c694a0ed0e","boots":1},{"version":"1.0.1","digest":"b8f95c50b3868abf7a48f03cdf91bb4dd65d7cb0862c36f102d445c694a0ed0e","boots":1}],
+    "digest": "b8f95c50b3868abf7a48f03cdf91bb4dd65d7cb0862c36f102d445c694a0ed0e",
+    "exportState": "CLOSED"
+  },
+  "restart": {
+    "before": "container-a",
+    "after": "container-b",
+    "reserved": {"bulkChange":{"dispatch":"RUNNING","evidence":"OPEN","progress":{"dispatching":1,"awaitingEvidence":0,"ambiguous":0,"confirmed":0}},"bulkChangeLines":{"results":[{"targetToken":"ota-dev-4","posting":"DISPATCHING","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null},{"targetToken":"ota-dev-1","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null},{"targetToken":"ota-dev-2","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null},{"targetToken":"ota-dev-3","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null}]}}
+  },
+  "unknown": {
+    "held": [{"bulkChange":{"dispatch":"RUNNING","evidence":"OPEN","progress":{"dispatching":0,"awaitingEvidence":0,"ambiguous":1,"confirmed":1}},"bulkChangeLines":{"results":[{"targetToken":"ota-dev-1","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a1b","otaAttemptToken":"u1b"},{"targetToken":"ota-dev-2","posting":"POSTED","settlement":"AMBIGUOUS","code":"UNKNOWN","evidenceRevision":10,"otaAssignmentToken":"a2b","otaAttemptToken":"u2b"},{"targetToken":"ota-dev-4","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null}]}},{"bulkChange":{"dispatch":"RUNNING","evidence":"OPEN","progress":{"dispatching":0,"awaitingEvidence":0,"ambiguous":1,"confirmed":1}},"bulkChangeLines":{"results":[{"targetToken":"ota-dev-1","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a1b","otaAttemptToken":"u1b"},{"targetToken":"ota-dev-2","posting":"POSTED","settlement":"AMBIGUOUS","code":"UNKNOWN","evidenceRevision":10,"otaAssignmentToken":"a2b","otaAttemptToken":"u2b"},{"targetToken":"ota-dev-4","posting":"PLANNED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null}]}}],
+    "history": [
+      {"deviceToken":"ota-dev-1","token":"a1b","createdAt":"2026-12-24T14:00:20Z","attempt":{"token":"u1b","state":"UPDATED","lastReportAt":"2026-12-24T14:00:22Z"}},
+      {"deviceToken":"ota-dev-2","token":"a2b","createdAt":"2026-12-24T14:00:24Z","attempt":{"token":"u2b","state":"UNKNOWN","lastReportAt":"2026-12-24T14:00:25Z"}}
+    ],
+    "running": "",
+    "canaryVersion": "1.0.4",
+    "queuedVersion": "1.0.1"
+  },
+  "abort": {
+    "before": {"token":"u3b","state":"REBOOTING"},
+    "cut": {"dispatch":"ABORTED","evidence":"OPEN","progress":{"dispatching":0,"awaitingEvidence":0,"ambiguous":0,"confirmed":0}},
+    "final": {"bulkChange":{"dispatch":"ABORTED","evidence":"CLOSED","progress":{"dispatching":0,"awaitingEvidence":0,"ambiguous":0,"confirmed":1}},"bulkChangeLines":{"results":[{"targetToken":"ota-dev-3","posting":"POSTED","settlement":"CONFIRMED","code":"UPDATED","evidenceRevision":10,"otaAssignmentToken":"a3b","otaAttemptToken":"u3b"},{"targetToken":"ota-dev-4","posting":"CANCELLED","settlement":null,"code":null,"evidenceRevision":null,"otaAssignmentToken":null,"otaAttemptToken":null}]}},
+    "history": [{"deviceToken":"ota-dev-3","token":"a3b","createdAt":"2026-12-24T14:00:12Z","attempt":{"token":"u3b","state":"UPDATED","lastReportAt":"2026-12-24T14:00:19Z"}}],
+    "runningVersion": "1.0.4",
+    "queuedVersion": "1.0.1"
+  },
+  "visibility": {
+    "readerDevice": "ota-dev-1",
+    "detail": {"data":{"bulkChange":null},"errors":[{"message":"forbidden: missing required authority"}]},
+    "lines": {"data":null,"errors":[{"message":"forbidden: missing required authority"}]},
+    "list": {"results":[],"pagination":{"totalRecords":0}},
+    "filtered": {"results":[],"pagination":{"totalRecords":0}},
+    "export": {"ready":false,"code":"forbidden","downloadRoute":null,"evidenceState":""},
+    "http": "403",
+    "body": "forbidden"
+  }
+}
