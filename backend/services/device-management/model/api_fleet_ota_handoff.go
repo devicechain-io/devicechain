@@ -67,7 +67,7 @@ func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOper
 		if err := fleetOTACanaryLine(tx, op.ID, &canary); err != nil {
 			return "", err
 		}
-		if canary.Settlement.String != string(ledger.SettlementConfirmed) {
+		if !fleetOTACanaryPassed(&canary) {
 			return FleetPostCapacity, nil
 		}
 	}

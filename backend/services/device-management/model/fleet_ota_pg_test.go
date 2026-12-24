@@ -745,26 +745,50 @@ func TestFleetPGOTAUnansweredReservationBecomesAmbiguousAndResolvable(t *testing
 // A canary no one can read the outcome of holds the operation for a person; and a resumer learns the
 // canary's state only after presenting the contract's current digest.
 func TestFleetPGOTAAmbiguousCanaryPausesAndResumeChecksTheDigestFirst(t *testing.T) {
-	api, ctx, op, lines, lease, peer := runningOTAHandoff(t, true)
-	outcome, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
-	require.NoError(t, err)
-	require.Equal(t, FleetPostReserved, outcome.Outcome)
-	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
-	require.NoError(t, err)
-	attempt := ota.Attempt{State: ota.StateUpdating, Target: ota.Target{Version: "2", RequiresReboot: true},
-		Component: "firmware", InstallBootID: "before"}
-	policy := ota.Policy{Acknowledge: time.Second, Download: time.Second, Verify: time.Second, Install: time.Second, Confirm: time.Second}
-	attempt, _, err = ota.Tick(attempt, policy, time.Now())
-	require.NoError(t, err)
-	peer.status = &ota.FleetAttemptStatus{State: attempt.State, Version: 4} // UNKNOWN after the install
-	require.NoError(t, api.RunFleetDriver(ctx))
-	require.NoError(t, api.RDB.DB(ctx).First(op, op.ID).Error)
-	require.Equal(t, FleetDispatchPaused, op.Dispatch)
-	require.Equal(t, fleetOTACanaryAmbiguous, op.PauseReason)
-	_, err = api.ResumeFleetOperation(ctx, op.Token, "sha256:"+strings.Repeat("0", 64), nil, alice)
-	requireFleetCode(t, err, FleetCodeContractDigestMismatch)
-	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
-	require.ErrorContains(t, err, "resolve it before resuming")
+	for _, verdict := range []string{"CONFIRMED", "FAILED"} {
+		t.Run(verdict, func(t *testing.T) {
+			api, ctx, op, lines, lease, peer := runningOTAHandoff(t, true)
+			outcome, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+			require.NoError(t, err)
+			require.Equal(t, FleetPostReserved, outcome.Outcome)
+			_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+			require.NoError(t, err)
+			attempt := ota.Attempt{State: ota.StateUpdating, Target: ota.Target{Version: "2", RequiresReboot: true},
+				Component: "firmware", InstallBootID: "before"}
+			policy := ota.Policy{Acknowledge: time.Second, Download: time.Second, Verify: time.Second, Install: time.Second, Confirm: time.Second}
+			attempt, _, err = ota.Tick(attempt, policy, time.Now())
+			require.NoError(t, err)
+			peer.status = &ota.FleetAttemptStatus{State: attempt.State, Version: 4} // UNKNOWN after the install
+			require.NoError(t, api.RunFleetDriver(ctx))
+			require.NoError(t, api.RDB.DB(ctx).First(op, op.ID).Error)
+			require.Equal(t, FleetDispatchPaused, op.Dispatch)
+			require.Equal(t, fleetOTACanaryAmbiguous, op.PauseReason)
+			_, err = api.ResumeFleetOperation(ctx, op.Token, "sha256:"+strings.Repeat("0", 64), nil, alice)
+			requireFleetCode(t, err, FleetCodeContractDigestMismatch)
+			_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
+			require.ErrorContains(t, err, "resolve it before resuming")
+			person := auth.WithClaims(ctx, &auth.Claims{Username: "resolver", TokenType: auth.TokenTypeAccess,
+				Authorities: []string{string(auth.DeviceWrite), string(auth.FleetOperate), string(auth.ArtifactWrite)},
+				Amr:         auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now()),
+				RegisteredClaims: jwt.RegisteredClaims{IssuedAt: jwt.NewNumericDate(time.Now())}})
+			_, err = api.ResolveAmbiguousFleetLines(person, FleetAmbiguityResolution{Token: op.Token, AllAmbiguous: true, Verdict: verdict, Note: "checked"})
+			require.NoError(t, err)
+			_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
+			if verdict == "FAILED" {
+				require.ErrorContains(t, err, "OTA_CANARY_RESOLVED_FAILED requires a new operation and approval")
+				return
+			}
+			require.NoError(t, err)
+			db := api.RDB.DB(ctx)
+			require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Update("control_requested_at", nil).Error)
+			peer.status = nil
+			_, err = api.DriveFleetOperation(ctx, op.Token, DefaultFleetCaps)
+			require.NoError(t, err)
+			var second FleetOperationLine
+			require.NoError(t, db.First(&second, lines[1].ID).Error)
+			require.NotEqual(t, FleetPostingPlanned, second.Posting, "the second device was not sent the update")
+		})
+	}
 }
 
 // A week-old reservation is retried before it is handed over: one the update service now answers is
