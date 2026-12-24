@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
@@ -604,4 +605,40 @@ func TestDeviceReplacementsFilterByDevice(t *testing.T) {
 	})
 	require.NoError(t, err, "query all replacements")
 	require.Len(t, all.Results, 2, "the unfiltered journal lost a record")
+}
+
+// Reading the latest swap does not depend on the replacement services: with them off it answers
+// null, or the operation an instance recorded while they were on. Resuming still refuses.
+func TestReplacementOperationReadsWithTheFeatureOff(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	device := seedReplacementDevice(t, api, ctx, "off")
+	seedCredential(t, api, ctx, device.Token, "off-cred", "off-credential-id-0000000001", true, nil)
+	api.Replacement = nil
+
+	for _, token := range []string{device.Token, "no-such-device"} {
+		op, err := api.DeviceReplacementOperation(ctx, token, "")
+		require.NoError(t, err, token)
+		require.Nil(t, op, token)
+	}
+
+	stored := &UnitReplacement{Operation: "00000000-0000-4000-8000-000000000001",
+		DeviceID: device.ID, Actor: "operator", PreparedAt: time.Now().UTC()}
+	require.NoError(t, api.RDB.DB(ctx).Create(stored).Error)
+	op, err := api.DeviceReplacementOperation(ctx, device.Token, "")
+	require.NoError(t, err)
+	require.Equal(t, stored.Operation, op.Operation)
+
+	_, err = api.ResumeReplacementByOperation(ctx, &DeviceReplaceRequest{DeviceToken: device.Token},
+		"operator", time.Now(), stored.Operation)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	after, err := api.DeviceReplacementOperation(ctx, device.Token, "")
+	require.NoError(t, err)
+	require.Equal(t, op, after)
+	var swaps, enabled, credentials int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceReplacement{}).Count(&swaps).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceCredential{}).Count(&credentials).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceCredential{}).Where("enabled").Count(&enabled).Error)
+	require.Zero(t, swaps)
+	require.EqualValues(t, 1, credentials)
+	require.EqualValues(t, 1, enabled)
 }

@@ -8608,7 +8608,7 @@ type Query {
         """The facets the listed device replacements must match, and the page to return."""
         criteria: DeviceReplacementSearchCriteria!
     ): DeviceReplacementSearchResults!
-    """The latest swap operation for this device, if any. Requires device:read and qualified replacement services."""
+    """The latest swap operation for this device, if any. Requires device:read."""
     deviceReplacementOperation("""The token of the logical device.""" deviceToken: String!): DeviceReplacementOperation
     """
     A device's configuration: its latest revision, its last report and whether they

@@ -626,7 +626,7 @@ func requireReleased(tx *gorm.DB, id uint) error {
 // DeviceReplacementOperation reads the latest operation, or the named operation
 // if supplied, for the current device. A reused device token cannot find old work.
 func (api *Api) DeviceReplacementOperation(ctx context.Context, deviceToken, operation string) (*UnitReplacement, error) {
-	if _, ok := core.TenantFromContext(ctx); api.Replacement == nil || !ok || core.IsSystemContext(ctx) {
+	if _, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) {
 		return nil, unitswap.ErrUnavailable
 	}
 	db := api.RDB.DB(ctx)
