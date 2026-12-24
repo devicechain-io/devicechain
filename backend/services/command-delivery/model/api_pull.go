@@ -445,17 +445,20 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 // matches nothing: the device is told so (false), and delivered_time stays what it was.
 func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken string) (bool, error) {
 	var recorded bool
-	err := api.withPullUnit(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit) (err error) {
-		recorded, err = api.acknowledgeDelivery(ctx, db, token, deviceToken, unit)
+	err := api.withPullAck(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit, closed bool) (err error) {
+		recorded, err = api.acknowledgeDelivery(ctx, db, token, deviceToken, unit, closed)
 		return err
 	})
 	return recorded && err == nil, err
 }
 
-func (api *Api) acknowledgeDelivery(ctx context.Context, db *gorm.DB, token, deviceToken string, unit *unitswap.ResolvedUnit) (bool, error) {
+func (api *Api) acknowledgeDelivery(ctx context.Context, db *gorm.DB, token, deviceToken string, unit *unitswap.ResolvedUnit, closed bool) (bool, error) {
 	found, err := api.pulledCommand(ctx, db, token, deviceToken, unit)
 	if err != nil {
 		return false, err
+	}
+	if closed {
+		return false, refuseClosedAck(db, found)
 	}
 	if found.DeliveredTime.Valid {
 		return true, nil

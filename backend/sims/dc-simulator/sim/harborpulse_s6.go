@@ -508,7 +508,12 @@ func (s *harborpulse) pollS6Lamp(ctx context.Context, rt *Runtime, d DeviceInsta
 	s.s6.pending[d.Token] = pending
 	for len(pending) > 0 {
 		c := &pending[0]
-		if err := s6HTTP(ctx, rt, d, http.MethodPost, base+"/"+c.Token+"/ack", nil, nil); err != nil {
+		if err := s6HTTP(ctx, rt, d, http.MethodPost, base+"/"+c.Token+"/ack", nil, nil); errors.Is(err, errS6Refused) {
+			// The platform no longer wants it. Only an accepted ACK permits acting.
+			pending = pending[1:]
+			s.s6.pending[d.Token] = pending
+			continue
+		} else if err != nil {
 			errs = append(errs, err)
 			break
 		}
@@ -537,6 +542,9 @@ func (s *harborpulse) pollS6Lamp(ctx context.Context, rt *Runtime, d DeviceInsta
 	return errors.Join(errs...)
 }
 
+// errS6Refused is a 409: the command does not await this request.
+var errS6Refused = errors.New("HTTP pull: the platform refused the request for this command")
+
 func s6HTTP(ctx context.Context, rt *Runtime, d DeviceInstance, method, endpoint string, body []byte, out *s6PullBatch) error {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -562,6 +570,9 @@ func s6HTTP(ctx context.Context, rt *Runtime, d DeviceInstance, method, endpoint
 	want := http.StatusNoContent
 	if method == http.MethodGet {
 		want = http.StatusOK
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return errS6Refused
 	}
 	if resp.StatusCode != want {
 		return fmt.Errorf("HTTP pull %s %s: status %d", method, d.Token, resp.StatusCode)

@@ -301,7 +301,7 @@ El dispositivo usa tres solicitudes en el listener de ingesta HTTP, cada una con
 | Solicitud | Significado | Respuestas |
 | --- | --- | --- |
 | `GET /{instanceId}/{tenant}/devices/{device}/commands?wait=25` | Reclama los comandos que esperan al dispositivo. `wait` son los segundos que se mantiene abierta la solicitud cuando no hay ninguno: de 0 a 30, 25 por defecto. | `200` con `{"commands": [...]}`, o `204` si no llegó ninguno. |
-| `POST .../commands/{command}/ack` | El comando llegó al dispositivo. Envíala **antes** de actuar sobre el comando. | `204`. |
+| `POST .../commands/{command}/ack` | El comando llegó al dispositivo. Envíala **antes** de actuar sobre el comando y actúa solo cuando se acepte. | `204`. |
 | `POST .../commands/{command}/response` | Lo que hizo el dispositivo: `{"success": true, "payload": ..., "error": "..."}`. | `204`. |
 
 El cuerpo del `200` y el de una respuesta se publican como [command-pull.schema.json](pathname:///schema/device/command-pull.schema.json) y [command-pull-response.schema.json](pathname:///schema/device/command-pull-response.schema.json). `401` significa que no se aceptó el token, `403` que pertenece a otro dispositivo o que el tipo del dispositivo no se ha acogido, `404` que el comando no es de este dispositivo, `409` que el comando no está esperando esa solicitud y `429` que el inquilino o el dispositivo ya tiene tantas solicitudes abiertas como se le permiten (reintenta tras el `Retry-After`, 5 segundos) o que la dirección de origen hace demasiadas solicitudes. `503` significa reintentar.
@@ -315,6 +315,8 @@ Cada comando que entrega una consulta queda reclamado por ella, de modo que dos 
 Si no se puede resolver el canal de un comando, sigue `QUEUED` para la siguiente pasada; un comando que ya está `HELD` sigue retenido. El reconciliador continúa por páginas con liberaciones hasta la mitad de su intervalo y se detiene en la primera página sin liberaciones.
 
 **Acuse de recibo.** Un comando cuyo acuse no llega en 60 segundos se entrega de nuevo en la siguiente consulta, con un `attempt` mayor, hasta agotar sus `maxAttempts` (3 salvo que el comando fije otro, hasta 10). Después falla con el resultado [`NOT_DELIVERED`](#outcome) y sin hora de entrega. Esto descansa en que el dispositivo acuse antes de actuar: un comando sin acuse es uno sobre el que no se ha visto actuar al dispositivo, así que enviarlo otra vez es seguro. Un dispositivo que actúa primero y acusa después puede recibir un comando dos veces y no debe apoyarse en el acuse para evitarlo.
+
+**Actúa sobre un comando solo después de que su acuse se acepte con `204`.** Ante un `409` o un `404`, descarta el comando: la plataforma ya no quiere que se ejecute. Ante cualquier otra respuesta, o ninguna, vuelve a enviar el acuse antes de actuar. Un `409` también puede responder a un acuse repetido que ya se había aceptado. Si ese comando era unidireccional, su resultado pasa a ser `FAILED` con el resultado [`UNKNOWN`](#outcome), porque la plataforma no puede saber si el dispositivo lo ejecutó.
 
 **Comandos unidireccionales.** Un comando creado con `deliveryMode: ONEWAY` se completa con su acuse: pasa a `SUCCESSFUL` y el dispositivo no envía respuesta. `deliveryMode` y `maxAttempts` solo se aceptan para un dispositivo del canal `HTTP_PULL`; para cualquier otro, el comando se rechaza con `DELIVERY_OPTION_NOT_APPLICABLE`.
 

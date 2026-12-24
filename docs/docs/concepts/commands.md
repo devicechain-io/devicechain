@@ -289,7 +289,7 @@ The device uses three requests on the HTTP ingest listener, each with `Authoriza
 | Request | Meaning | Answers |
 | --- | --- | --- |
 | `GET /{instanceId}/{tenant}/devices/{device}/commands?wait=25` | Claim the commands waiting for the device. `wait` is how many seconds to hold the request open when none are waiting: 0 to 30, 25 by default. | `200` with `{"commands": [...]}`, or `204` when none arrived. |
-| `POST .../commands/{command}/ack` | The command reached the device. Send it **before** acting on the command. | `204`. |
+| `POST .../commands/{command}/ack` | The command reached the device. Send it **before** acting on the command, and act only once it is accepted. | `204`. |
 | `POST .../commands/{command}/response` | What the device did: `{"success": true, "payload": ..., "error": "..."}`. | `204`. |
 
 The body of the `200` and of a response are published as [command-pull.schema.json](pathname:///schema/device/command-pull.schema.json) and [command-pull-response.schema.json](pathname:///schema/device/command-pull-response.schema.json). `401` means the token was not accepted, `403` that it belongs to another device or the device's type has not opted in, `404` that the command is not this device's, `409` that the command is not waiting for that request, and `429` that the tenant or the device already has as many requests being held open as it may (retry after the `Retry-After`, 5 seconds) or the source address is making too many requests. `503` means retry.
@@ -303,6 +303,8 @@ Each command a pull hands out is claimed by that pull, so two requests, two repl
 When a command's channel cannot be resolved, it stays `QUEUED` for the next delivery sweep; an existing `HELD` command stays held. The reconciler continues through releasable pages within half its interval, stopping at the first page with no releases.
 
 **Acknowledging.** A command whose acknowledgement does not arrive within 60 seconds is handed out again by the next pull, with a higher `attempt`, until its `maxAttempts` are spent (3 unless the command sets another, up to 10). After that it fails with outcome [`NOT_DELIVERED`](#outcome) and no delivery time. This rests on the device acknowledging before it acts: an unacknowledged command is one the device has not been seen to act on, so sending it again is safe. A device that acts first and acknowledges afterwards can be handed a command twice and should not rely on the acknowledgement for that.
+
+**Act on a command only after its acknowledgement is accepted with `204`.** On `409` or `404`, discard the command: the platform no longer wants it carried out. On any other answer, or none, send the acknowledgement again before acting. A `409` can also answer a repeated acknowledgement that was accepted earlier. If that command was one-way, its result becomes `FAILED` with outcome [`UNKNOWN`](#outcome), because the platform cannot tell whether the device carried it out.
 
 **One-way commands.** A command created with `deliveryMode: ONEWAY` is completed by its acknowledgement: it becomes `SUCCESSFUL` and the device sends no response. `deliveryMode` and `maxAttempts` are accepted only for a device on the `HTTP_PULL` channel; for any other device the command is refused with `DELIVERY_OPTION_NOT_APPLICABLE`.
 

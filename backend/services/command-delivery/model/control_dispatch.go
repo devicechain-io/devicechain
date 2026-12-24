@@ -405,7 +405,9 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	// first, in its own read committed transaction (control_route_exclusion.go). Only a
 	// build that can close a route takes the fence: otherwise the claim is today's.
 	route := legacyRouteOf(q.Statement.Context)
-	external := routeExclusionEnabled && (route != "" || capture.directPull)
+	// Adapter history is about commands handed to an adapter. A direct pull hands
+	// the command to the device itself, and HTTP_PULL's own closure accounts for it.
+	external := routeExclusionEnabled && route != ""
 	if capture.directPull || capture.reservedPull {
 		route = RouteHTTPPull
 	}

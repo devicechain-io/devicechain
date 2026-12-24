@@ -148,10 +148,11 @@ public sealed class HttpCommandPuller
     }
 
     /// <summary>
-    /// Tells the platform the command reached the device. Send it <i>before</i> acting on the command.
-    /// A repeated acknowledgement is accepted. Throws <see cref="GraphQlRequestException"/> on any
-    /// answer but 204: 404 (not this device's command), 409 (the command is no longer waiting for an
-    /// acknowledgement, for instance because it already failed as not delivered).
+    /// Tells the platform the command reached the device. Send it <i>before</i> acting on the command,
+    /// and act only when this returns. Throws <see cref="GraphQlRequestException"/> on any answer but
+    /// 204: 404 (not this device's command), 409 (the platform no longer wants the command carried
+    /// out, for instance because it already failed as not delivered: discard it). After any other
+    /// failure, acknowledge again before acting. A repeated acknowledgement is normally accepted.
     /// </summary>
     public async Task AcknowledgeAsync(string commandToken, CancellationToken cancellationToken = default)
     {

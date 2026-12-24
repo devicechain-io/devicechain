@@ -277,48 +277,35 @@ func TestClaimsV20CDCreationCleanPostgres(t *testing.T) {
 	checkAdapters(t, api.RDB.DB(peer), historyKey(t, api, peer), true, false)
 }
 
-// A grant already in flight on either entry point must be visible to a birth: the
-// legacy routes by their own route lock, and HTTP pull by the owner lock the birth shares.
+// A legacy grant already in flight must be visible to a birth, by its own route lock.
 func TestClaimsV20CDCreationLosesToConcurrentGrantPostgres(t *testing.T) {
-	for _, tc := range []struct{ name, route, database string }{
-		{"legacy", RouteMarkCommandSent, "dcclaimscreationrace"},
-		{"http pull", RouteHTTPPull, "dcclaimscreationracepull"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			api, ctx, sys := historyPostgres(t, tc.database)
-			db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
-			grant := db.Begin()
-			defer grant.Rollback()
-			var generation int64
-			require.NoError(t, fenceLegacyRoute(grant, tc.route, &generation))
-			if tc.route == RouteHTTPPull {
-				// The claim takes the owner lock shared, after its route record.
-				_, err := api.commandActivation(grant)
-				require.NoError(t, err)
-			}
-			capture := dispatchCapture{placement: key.placement, incarnation: &rdb.TenantIncarnation{Known: true}}
-			require.NoError(t, api.recordExternalGrant(grant, &capture))
+	api, ctx, sys := historyPostgres(t, "dcclaimscreationrace")
+	db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
+	grant := db.Begin()
+	defer grant.Rollback()
+	var generation int64
+	require.NoError(t, fenceLegacyRoute(grant, RouteMarkCommandSent, &generation))
+	capture := dispatchCapture{placement: key.placement, incarnation: &rdb.TenantIncarnation{Known: true}}
+	require.NoError(t, api.recordExternalGrant(grant, &capture))
 
-			op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
-			op.Action, op.CreationChallenge = controljournal.ReceiptCreationClean, "birth"
-			owner := ownerqual.New(t, op.Boot)
-			api.PlacementMirror = owner.Mirror
-			owner.Bind(t, ctx, &op)
-			raw, err := op.Encode()
-			require.NoError(t, err)
-			request := owner.Sign(t, controljournal.PurposeActivationBinding, raw)
-			result := make(chan error, 1)
-			go func() {
-				_, err := api.AnswerControlOperation(t.Context(), owner.OwnerProcess, request)
-				result <- err
-			}()
-			waitForWaiterUnlessReturned(t, sys, result, "birth behind a legacy grant")
-			require.NoError(t, grant.Commit().Error)
-			require.ErrorIs(t, <-result, errControlDeferred)
-			checkExposure(t, db, 1)
-			checkAdapters(t, db, key, true, false)
-		})
-	}
+	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+	op.Action, op.CreationChallenge = controljournal.ReceiptCreationClean, "birth"
+	owner := ownerqual.New(t, op.Boot)
+	api.PlacementMirror = owner.Mirror
+	owner.Bind(t, ctx, &op)
+	raw, err := op.Encode()
+	require.NoError(t, err)
+	request := owner.Sign(t, controljournal.PurposeActivationBinding, raw)
+	result := make(chan error, 1)
+	go func() {
+		_, err := api.AnswerControlOperation(t.Context(), owner.OwnerProcess, request)
+		result <- err
+	}()
+	waitForWaiterUnlessReturned(t, sys, result, "birth behind a legacy grant")
+	require.NoError(t, grant.Commit().Error)
+	require.ErrorIs(t, <-result, errControlDeferred)
+	checkExposure(t, db, 1)
+	checkAdapters(t, db, key, true, false)
 }
 
 // A grant whose key cannot be known leaves no row to find. An empty history reads as

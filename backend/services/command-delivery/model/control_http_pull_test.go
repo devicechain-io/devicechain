@@ -76,7 +76,7 @@ func TestHTTPPullDormantQueries(t *testing.T) {
 	}
 }
 
-func TestHTTPPullReadinessDoesNotProveResponse(t *testing.T) {
+func TestHTTPPullReadinessNeverExcludesTheRoute(t *testing.T) {
 	api, ctx, db, key := historyFixture(t, true)
 	evidence := func() controljournal.RouteEvidence {
 		t.Helper()
