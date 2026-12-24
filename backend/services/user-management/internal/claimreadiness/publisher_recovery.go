@@ -132,7 +132,7 @@ func (p *PublisherRecovery) recover(ctx context.Context, b cj.ShadowBoot, pods [
 			Msg("The pod of this command publisher is gone, so its end cannot be confirmed. It keeps blocking claims activation.")
 		return nil
 	}
-	if s := pods[i].Status.ContainerStatuses; len(s) != 1 || s[0].State.Terminated == nil {
+	if s := pods[i].Status.ContainerStatuses; len(s) != 1 || s[0].State.Terminated == nil && s[0].ended().Message != b.BootID {
 		if len(s) != 1 || s[0].State.Running == nil || s[0].RestartCount < 1 {
 			return nil // still its first container, or between two
 		}

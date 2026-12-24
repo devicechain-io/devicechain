@@ -187,6 +187,9 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 		if e.ContainerID != look.Registered.ContainerID || !e.ContainerStartedAt.Equal(look.Registered.ContainerStartedAt) || e.LiveKeyID != "" {
 			return errors.New("verify termination of the command container and repeat the pod census")
 		}
+		if e.EndedKeyID != look.BootID {
+			return errors.New("the container that ended did not leave this publisher's process key, so its end cannot be attributed to it")
+		}
 		if !look.Registered.Ended(e.ContainerFinishedAt) {
 			return errors.New("this termination is not later than the start of the registered process, so it can belong to the container before it: wait for a verified restart")
 		}

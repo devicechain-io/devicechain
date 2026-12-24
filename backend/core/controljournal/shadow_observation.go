@@ -132,6 +132,7 @@ type ShadowCensusObservation struct {
 	ContainerID, LiveKeyID string
 	ContainerStartedAt     time.Time
 	ContainerFinishedAt    time.Time // POD_TERMINATED only
+	EndedKeyID             string    // POD_TERMINATED only: the process key that container left in its termination message
 
 	StatefulSetUID string
 	Restarts       int

@@ -8,10 +8,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"net/http"
-	"os"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -24,9 +22,10 @@ import (
 // on the same node stamps a container's end with that clock too, so no skew
 // between machines enters the comparison (see PublisherIdentity.Ended). Owner
 // enrolment keeps OwnerHello as it is: an earlier release refuses new fields.
+// PreviousKeyID names the process before this one in the pod, empty for none.
 type PublisherHello struct {
 	OwnerHello
-	ContainerID      string
+	PreviousKeyID    string
 	ProcessStartedAt time.Time
 }
 
@@ -37,6 +36,7 @@ type PublisherChallenge struct {
 	Nonce             string
 	Boot              OwnerBoot
 	NodeName, NodeUID string
+	PreviousKeyID     string    // what the container before this one left in the pod status
 	ProcessStartedAt  time.Time // the publisher's own claim, signed with the rest
 	Brokers           BrokerPin `json:",omitempty"`
 }
@@ -54,37 +54,6 @@ func verifyPublisher[T any](purpose ActivationPurpose, expected T, pub ed25519.P
 	return err == nil && bytes.Equal(want, payload)
 }
 
-// A Kubernetes Running status can lag arbitrarily many restarts. Neither
-// restartCount nor matching wall-clock seconds can distinguish the two
-// containers. Require a full runtime scope on this process's own cgroup,
-// independent of the API. Never guess from an ancestor, a pod or a short ID.
-// A private cgroup namespace reporting "/" cannot qualify a publisher.
-var publisherScope = regexp.MustCompile(`^/(?:[^/]+/)*(cri-containerd|crio|docker)-([a-f0-9]{64})\.scope$`)
-
-func publisherContainer(data string) (string, error) {
-	var id string
-	for line := range strings.Lines(data) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), ":", 3)
-		if len(fields) != 3 {
-			return "", ErrOwnerProof
-		}
-		match := publisherScope.FindStringSubmatch(fields[2])
-		if match == nil {
-			return "", ErrOwnerProof
-		}
-		runtime := map[string]string{"cri-containerd": "containerd", "crio": "cri-o", "docker": "docker"}[match[1]]
-		current := runtime + "://" + match[2]
-		if id != "" && current != id {
-			return "", ErrOwnerProof
-		}
-		id = current
-	}
-	if id == "" {
-		return "", ErrOwnerProof
-	}
-	return id, nil
-}
-
 // PinPublisher runs before registration. Only the chart's proof-capable
 // deployment projects the owner identity. Never fall back after a refusal.
 func (p *OwnerProcess) PinPublisher(ctx context.Context, ms *core.Microservice, pod, uid, node string) (PublisherIdentity, error) {
@@ -96,17 +65,12 @@ func (p *OwnerProcess) PinPublisher(ctx context.Context, ms *core.Microservice, 
 	if p.hello.Area != CommandDelivery || ms.FunctionalArea != CommandDelivery || ms.BrokerBootID != p.KeyID() || pod != p.hello.PodName || uid != p.hello.PodUID || node == "" || cfg.Port != 4222 {
 		return pin, ErrOwnerProof
 	}
+	if p.recordErr != nil {
+		return pin, fmt.Errorf("record the key of this command publisher: %w", p.recordErr)
+	}
 	err := retryPublisher(ctx, func(ctx context.Context) error {
-		return ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) error {
-			raw, err := os.ReadFile("/proc/self/cgroup")
-			if err != nil {
-				return err
-			}
-			container, err := publisherContainer(string(raw))
-			if err != nil {
-				return errors.New("publisher cannot verify its runtime ID from /proc/self/cgroup")
-			}
-			pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, container, ms.StartTime, control.Enforced)
+		return ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) (err error) {
+			pin, err = p.publisherExchange(ctx, client, base, token, node, cfg.Hostname, ms.StartTime, control.Enforced)
 			return err
 		})
 	})
@@ -177,10 +141,10 @@ func retryPublisher(ctx context.Context, attempt func(context.Context) error) er
 	}
 }
 
-func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host, container string, started time.Time, requireBrokers bool) (PublisherIdentity, error) {
+func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Client, base, token, node, host string, started time.Time, requireBrokers bool) (PublisherIdentity, error) {
 	var none PublisherIdentity
 	started = started.UTC().Truncate(time.Microsecond) // the precision of the database
-	hello, err := ownerBytes(PublisherHello{OwnerHello: p.hello, ContainerID: container, ProcessStartedAt: started})
+	hello, err := ownerBytes(PublisherHello{OwnerHello: p.hello, PreviousKeyID: p.previous, ProcessStartedAt: started})
 	if err != nil {
 		return none, err
 	}
@@ -197,7 +161,7 @@ func (p *OwnerProcess) publisherExchange(ctx context.Context, client *http.Clien
 	if requireBrokers && !c.Brokers.Valid() {
 		return none, ErrOwnerProof
 	}
-	if container == "" || b.ContainerID != container || b.StartedAt.Sub(started).Abs() > OwnerClockSkew || c.Nonce == "" || c.NodeUID == "" || c.NodeName != node || started.IsZero() || !c.ProcessStartedAt.Equal(started) || !b.valid() || b.Area != CommandDelivery || b.Instance != p.instance ||
+	if !publisherContainer.MatchString(b.ContainerID) || c.PreviousKeyID != p.previous || b.StartedAt.Sub(started).Abs() > OwnerClockSkew || c.Nonce == "" || c.NodeUID == "" || c.NodeName != node || started.IsZero() || !c.ProcessStartedAt.Equal(started) || !b.valid() || b.Area != CommandDelivery || b.Instance != p.instance ||
 		b.PodUID != p.hello.PodUID || b.PodName != p.hello.PodName || b.KeyID != p.KeyID() || !p.sameContainer(b) ||
 		(host != "dc-nats" && host != "dc-nats."+b.Namespace && host != "dc-nats."+b.Namespace+".svc" && host != "dc-nats."+b.Namespace+".svc.cluster.local") {
 		return none, ErrOwnerProof

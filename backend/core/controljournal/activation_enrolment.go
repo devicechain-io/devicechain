@@ -82,6 +82,9 @@ type OwnerProcess struct {
 	evidence []byte
 	issuer   ed25519.PublicKey // the registry key that signed evidence
 	task     *core.PeriodicTask
+
+	previous  string // the publisher key recorded before this one in the pod
+	recordErr error  // PinPublisher refuses while this is set
 }
 
 var (
@@ -102,6 +105,9 @@ func NewOwner(ms *core.Microservice, area string) *OwnerProcess {
 	p := &OwnerProcess{key: key, hello: OwnerHello{Area: area, PodUID: os.Getenv("DC_POD_UID"), PodName: os.Getenv("DC_OWNER_POD_NAME"), PublicKey: pub}}
 	if p.hello.PodName != "" {
 		p.instance = ms.InstanceId
+		if area == CommandDelivery {
+			p.previous, p.recordErr = recordPublisherKey(publisherKeyDir, publisherTermination, p.KeyID())
+		}
 		p.task = core.NewPeriodicTask(area, "claims_owner_enrolment", 30*time.Second, p.renew, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("claims_owner_enrolment"))
 	}
 	return p

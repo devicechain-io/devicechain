@@ -189,16 +189,20 @@ func (e *enrolment) reviewStart(ctx context.Context, token string, q cj.OwnerHel
 // endorsement, use the activation registry, or relax the normal ready check.
 func (e *enrolment) startPublisher(ctx context.Context, token string, h cj.PublisherHello) (cj.PublisherChallenge, error) {
 	q := h.OwnerHello
-	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ContainerID == "" || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
+	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
 		return cj.PublisherChallenge{}, errReview
 	}
 	c, _, err := e.reviewStart(ctx, token, q)
 	if err != nil {
 		return cj.PublisherChallenge{}, err
 	}
-	// This ID comes from the executing process. An identical stale review
-	// at bind time cannot repair a mismatch here.
-	if c.Boot.ContainerID != h.ContainerID {
+	// The executing process names the one before it. If the container that ended
+	// last in the status is another one, the status lags and the container ID in
+	// it is not this process's. An identical stale review at bind time cannot
+	// repair a mismatch here.
+	if c.PreviousKeyID != h.PreviousKeyID {
+		zlog.Info().Str("pod", q.PodName).Str("container", c.Boot.ContainerID).
+			Msg("The pod status does not show the previous command publisher as the last to end. Its container ID is not accepted for the new one. If this lasts, the container before it stopped before it recorded its key, and one more restart clears it.")
 		return cj.PublisherChallenge{}, errReview
 	}
 	c.ProcessStartedAt = h.ProcessStartedAt
