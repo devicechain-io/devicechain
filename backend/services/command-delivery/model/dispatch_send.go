@@ -170,9 +170,11 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			if err != nil || g.Sequence != b.GateSequence || g.State != h.GateOpen || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
-			if first.Request.Site == h.SiteMQTT {
-				r, err := storedAttempt(tx, b)
-				if err != nil || r.State != h.InFlight || !sameAttempt(r.Attempt, first) || !bytes.Equal(r.SendHash, reply.Body.SendHash[:]) {
+			// Every member, on every site: a hold or a settlement can have moved any
+			// one of them since the right was granted.
+			for _, a := range list {
+				r, err := storedAttempt(tx, a.Request.Binding)
+				if err != nil || r.State != h.InFlight || !sameAttempt(r.Attempt, a) || !bytes.Equal(r.SendHash, reply.Body.SendHash[:]) {
 					return errors.Join(errControlDeferred, err)
 				}
 			}
@@ -365,11 +367,19 @@ func (s *DispatchStore) repairCancelled(tx *gorm.DB, r dispatchReservation) erro
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}
-	if err != nil || !sameCommand(c, r.Original) || payloadHash(c) != r.Attempt.PayloadHash {
+	if err != nil {
 		return err
+	}
+	if !sameCommand(c, r.Original) || payloadHash(c) != r.Attempt.PayloadHash {
+		// Not the command this attempt recorded: say so, never report a repair that did not happen.
+		return errControlDeferred
 	}
 	updates := map[string]any{"status": r.Original.Status, "sent_time": nil}
 	switch {
+	case !live && r.Original.Status == CommandSent.String():
+		// An earlier send did hand it out. Cancelling leaves a sent command alone, and
+		// NOT_DELIVERED would say it is safe to send again.
+		updates["sent_time"] = r.Original.SentTime
 	case !live:
 		updates = terminalUpdate(CommandCancelled, OutcomeNotDelivered, updates)
 	case r.Original.Status != CommandSent.String():
