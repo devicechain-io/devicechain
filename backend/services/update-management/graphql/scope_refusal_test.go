@@ -42,6 +42,8 @@ var scopedRefusals = map[string]string{
 	"otaFleetReceipt":          `{ otaFleetReceipt(request:` + scopedOTARequest + `){ attemptToken } }`,
 	"otaFleetAttemptStatus":    `{ otaFleetAttemptStatus(request:` + scopedOTARequest + `,assignmentToken:"a",attemptToken:"b"){ state } }`,
 	"otaFleetHandoff":          `mutation { otaFleetHandoff(request:` + scopedOTARequest + `){ attemptToken } }`,
+	"otaFleetUnitClose":        `mutation { otaFleetUnitClose(tenant:"acme",tenantEpoch:"0001-01-01T00:00:00Z",deviceId:"1",expected:"0",next:"7",operation:"00000000-0000-4000-8000-000000000001"){ owner } }`,
+	"otaFleetUnitRelease":      `mutation { otaFleetUnitRelease(tenant:"acme",tenantEpoch:"0001-01-01T00:00:00Z",deviceId:"1",expected:"0",next:"7",operation:"00000000-0000-4000-8000-000000000001"){ owner } }`,
 	// A rollout spans a group of devices, most of them outside any one member's scope.
 	"updateRollout":             `{ updateRollout(token: "r") { token } }`,
 	"updateRollouts":            `{ updateRollouts(criteria: {pageNumber: 1, pageSize: 5}) { results { token } } }`,
