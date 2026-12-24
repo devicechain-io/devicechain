@@ -248,9 +248,6 @@ type dispatchScopes struct {
 }
 
 func (d dispatchScopes) Prepare(_ context.Context, s controljournal.DispatchScope) error {
-	if d.prepared[s.Operation] {
-		panic("credential preparation repeated inside store")
-	}
 	d.prepared[s.Operation] = true
 	return nil
 }
@@ -790,4 +787,82 @@ func TestBrokerPublishPanicClearsTheRunningMark(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.SettleDispatch(f.ctx, unsure)
 	require.NoError(t, err)
+}
+
+// renewingScopes answers Local with a cert that has run out until Prepare renews it.
+type renewingScopes struct {
+	stale, fresh h.Certification
+	prepared     map[h.Operation]int
+}
+
+func (r *renewingScopes) Prepare(_ context.Context, s controljournal.DispatchScope) error {
+	r.prepared[s.Operation]++
+	return nil
+}
+
+func (r *renewingScopes) Local(s controljournal.DispatchScope, _ time.Time) (h.Certification, error) {
+	if r.prepared[s.Operation] == 0 {
+		return r.stale, nil
+	}
+	return r.fresh, nil
+}
+
+// A replay only reads back what an earlier credential did, so it must still be
+// answered after that credential ended or its key rotated out of use for new work.
+func TestBrokerProofsTrustAReplayAfterTheCredentialEnds(t *testing.T) {
+	f := newDispatchFixture(t)
+	b := f.request.Body.Binding
+	p, _, _ := newBrokerProofsForIssuer(t, f, "um", []h.Operation{h.OpReserve}, h.OpReserve)
+	c, err := p.local(b, h.OpReserve, time.Now())
+	require.NoError(t, err)
+	after := c.ValidUntil.Add(time.Hour)
+	_, _, err = p.Trust(f.ctx, b, h.OpReserve, c.Producer, c.IssuerKeyID, false, after)
+	require.ErrorIs(t, err, controljournal.ErrOwnerProof, "a new message needs a live credential")
+	issuer, key, err := p.Trust(f.ctx, b, h.OpReserve, c.Producer, c.IssuerKeyID, true, after)
+	require.NoError(t, err, "a replay does not")
+	require.Equal(t, "um", issuer)
+	require.NotNil(t, key)
+	// An older boot's producer is read back the same way.
+	old := c.Producer
+	old.BootID = "an earlier boot"
+	_, _, err = p.Trust(f.ctx, b, h.OpReserve, old, c.IssuerKeyID, true, after)
+	require.NoError(t, err)
+	p.key = func(string) *rsa.PublicKey { return nil }
+	_, _, err = p.Trust(f.ctx, b, h.OpReserve, c.Producer, c.IssuerKeyID, true, after)
+	require.ErrorIs(t, err, controljournal.ErrOwnerProof, "a key this process no longer trusts")
+}
+
+// The settle credential was prepared before the publish. By the time the answer
+// is signed it may have run out, so signing renews it first.
+func TestBrokerSettlementRenewsANearlyExpiredCredential(t *testing.T) {
+	f := newDispatchFixture(t)
+	request := f.request.Body
+	b := request.Binding
+	p, boot, _ := newBrokerProofsForIssuer(t, f, "um", nil, h.OpReserve, h.OpReserved, h.OpBegin, h.OpAuthorize, h.OpSettle, h.OpStatus)
+	f.Authority = NewSignedDispatchAuthority(p)
+	in, err := p.SignReserve(f.ctx, request)
+	require.NoError(t, err)
+	out, err := f.ReserveDispatch(f.ctx, in)
+	require.NoError(t, err)
+	settlement := h.Settlement{Attempt: out.Body.Attempt, Outcome: h.DefinitiveNoSend, EvidenceHash: h.Digest{1}}
+
+	fresh := boot.certs[h.OpSettle]
+	stale := fresh
+	stale.ValidUntil = time.Now().Add(time.Second) // inside the clock-skew margin
+	_, err = p.local(b, h.OpSettle, time.Now())
+	require.NoError(t, err)
+	r := &renewingScopes{stale: stale, fresh: fresh, prepared: map[h.Operation]int{}}
+	p.client = r
+	_, err = p.local(b, h.OpSettle, time.Now())
+	require.ErrorIs(t, err, controljournal.ErrOwnerProof, "the credential in hand has run out")
+	_, err = p.SignSettlement(f.ctx, settlement)
+	require.NoError(t, err)
+	require.Equal(t, 1, r.prepared[h.OpSettle], "the credential was renewed before signing")
+
+	// A credential that is still good is used as it is.
+	r2 := &renewingScopes{stale: fresh, fresh: fresh, prepared: map[h.Operation]int{}}
+	p.client = r2
+	_, err = p.SignSettlement(f.ctx, settlement)
+	require.NoError(t, err)
+	require.Zero(t, r2.prepared[h.OpSettle])
 }
