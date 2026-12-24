@@ -57,8 +57,9 @@ Crear un inquilino añade un registro al registro de inquilinos de la instancia.
 instalar para cada cliente.
 
 1. Abre **Inquilinos → Lista** y elige **Nuevo inquilino**.
-2. Escribe el nombre del cliente y revisa el **Token** generado, aquí `acme`. El token identifica al
-   inquilino en toda la plataforma y no se puede cambiar después.
+2. Escribe el nombre del cliente. DeviceChain genera el **ID del inquilino** (un UUID), que identifica
+   al inquilino en toda la plataforma y no se puede cambiar después; cópialo desde la página del
+   inquilino. El resto de esta página llama `acme` al inquilino de ejemplo para facilitar la lectura.
 3. Elige su **Nivel**.
 4. Deja en blanco los límites individuales siempre que el inquilino deba heredar el valor de su
    nivel.

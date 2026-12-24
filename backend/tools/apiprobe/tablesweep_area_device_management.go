@@ -40,6 +40,14 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"alarm:review-delegated-ack grant, neither available to the probe. The purge coverage gate " +
 			"proves the table's tenant column.",
 
+		"device-management.desired_publish_obligations": "a pending record of one desired-configuration publish, which " +
+			"exists only between the commit that stores it and the moment the attempt's outcome is known, and is " +
+			"deleted then. Nothing writes it in this build yet, and once the send path does, only a send made " +
+			"with route enforcement on does, which is compiled off in every shipped build; the probe's " +
+			"configuration sets therefore leave the table empty, correctly. TestDesiredPublishObligationStorage " +
+			"writes, lists and clears a row, and TestDesiredPublishObligationPurge proves that a pending row " +
+			"blocks the tenant purge until it is cleared; the purge coverage gate proves the tenant column.",
+
 		// ---- the device plane, which the load harness owns ------------------------
 		//
 		// Presence alone can populate device_states even without measurements. The rig

@@ -24,6 +24,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.control_activation_aborts", `"device-management".control_activation_aborts`, "tenant_id = ?", 1},
 		{"device-management.control_delivery_holds", `"device-management".control_delivery_holds`, "tenant_id = ?", 1},
 		{"device-management.control_route_exclusions", `"device-management".control_route_exclusions`, "tenant_id = ?", 1},
+		{"device-management.desired_publish_obligations", `"device-management".desired_publish_obligations`, "tenant_id = ?", 1},
 		{"device-management.control_activation_releases", `"device-management".control_activation_releases`, "tenant_id = ?", 1},
 		{"device-management.control_hold_intents", `"device-management".control_hold_intents`, "tenant_id = ?", 1},
 		{"device-management.area_types", `"device-management".area_types`, "tenant_id = ?", 1},

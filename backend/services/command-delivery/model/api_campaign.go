@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/maintwindow"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/schedule"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
@@ -858,6 +860,17 @@ func (api *Api) materializeCycle(ctx context.Context, c *Campaign, trigger *sche
 		return err
 	}
 
+	var units map[string]unitswap.ResolvedUnit
+	if api.Replacement != nil && len(targets.deviceTokens) != 0 {
+		// One owner snapshot per bounded read supplies the unit for every step.
+		// The owner returns the unit even if the vocabulary refuses the command.
+		rctx, cancel := context.WithTimeout(ctx, campaignPlanBudget)
+		_, _, units, err = api.validateBatchTargets(rctx, targets.deviceTokens, steps[0].Name, []byte(steps[0].Payload))
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	now := api.campaignClock()
 	cycle := &CampaignCycle{
 		CreatedAt:    now,
@@ -886,6 +899,10 @@ func (api *Api) materializeCycle(ctx context.Context, c *Campaign, trigger *sche
 				CampaignId: c.ID, Step: i, DeviceToken: device,
 				UpdatedAt: now, Status: string(ElementPending),
 				OriginClass: originClassOf(control.ClassSchedule),
+			}
+			if unit, found := units[device]; found {
+				e.PlannedDeviceID = nullableIncarnation(uint64(unit.DeviceID))
+				e.PlannedUnitGeneration = sql.NullInt64{Int64: int64(unit.Generation), Valid: true}
 			}
 			if fire.Skipped != "" {
 				e.Status = string(ElementSkipped)
@@ -921,6 +938,9 @@ func (api *Api) materializeCycle(ctx context.Context, c *Campaign, trigger *sche
 		}
 		for i := range elements {
 			elements[i].CycleId = cycle.ID
+		}
+		if api.Replacement == nil {
+			tx = tx.Omit("PlannedDeviceID", "PlannedUnitGeneration")
 		}
 		return tx.CreateInBatches(elements, campaignRowChunk).Error
 	})
@@ -1699,7 +1719,35 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 	acct := batchAccounting{targetKind: requestTargetKindLabel(req)}
 	// SCHEDULE, never a class derived from the context: the scheduler fires on the campaign's
 	// schedule, whoever's pass claimed the elements.
-	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, campaign: true, refusals: &refusals, receipt: &receipt})
+	opts := &batchOptions{fence: fence, campaign: true, refusals: &refusals, receipt: &receipt}
+	if api.Replacement != nil {
+		opts.expected = make(map[string]frozenUnit, len(members))
+		for _, m := range members {
+			opts.expected[m.DeviceToken] = frozenUnit{m.PlannedDeviceID, m.PlannedUnitGeneration}
+		}
+		opts.settleReplaced = func(tx *gorm.DB, refusals []BatchDeviceRefusal) error {
+			var devices []string
+			for _, refusal := range refusals {
+				if refusal.Code == RejectDeviceReplaced {
+					devices = append(devices, refusal.DeviceToken)
+				}
+			}
+			if len(devices) == 0 {
+				return nil
+			}
+			// Persist every replacement verdict with the batch, even beyond its refusal sample.
+			slices.Sort(devices)
+			for chunk := range slices.Chunk(devices, rdb.MaxLookupKeys) {
+				if err := tx.Model(&CampaignElement{}).
+					Where("campaign_id = ? AND batch_token = ? AND status = ? AND device_token IN ?", c.ID, token, ElementClaimed, chunk).
+					Updates(map[string]any{"status": ElementSkipped, "reason": RejectDeviceReplaced, "updated_at": now}).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, opts)
 	switch {
 	case errors.Is(err, errCampaignGone):
 		// Nothing was written; settle the claims as the delete asked, under the lock as always.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 )
 
@@ -77,6 +78,7 @@ type CommandChannelAccess struct {
 	DeviceTypeToken string
 	// CommandChannel is the type's command channel, empty for the default.
 	CommandChannel string
+	Unit           *unitswap.ResolvedUnit
 }
 
 // AuthenticateCommandChannel proves an access token on behalf of the HTTP command endpoints
@@ -85,14 +87,20 @@ type CommandChannelAccess struct {
 // or a device an operator has disabled), which the caller turns into one 401 for all of them, and
 // an error for anything that is the platform's own failure.
 //
-// 🔴 IT READS THE DATABASE EVERY TIME, THROUGH AuthenticateDeviceConnect AND NEVER THE CACHED
+// 🔴 IT READS THE DATABASE EVERY TIME, THROUGH authenticateCredential AND NEVER THE CACHED
 // CHECK. A poll that is answered with a command is an actuation, so a revoked token must stop
 // receiving commands on the next request on every replica, not when a cached copy ages out.
 func (api *Api) AuthenticateCommandChannel(ctx context.Context, credentialId string,
 	now time.Time) (*CommandChannelAccess, error) {
-	device, err := api.AuthenticateDeviceConnect(ctx, &PresentedCredential{
+	cred, device, err := api.authenticateCredential(ctx, &PresentedCredential{
 		CredentialType: string(CredentialAccessToken), CredentialId: credentialId,
 	}, now)
+	var unit *unitswap.ResolvedUnit
+	if err == nil && api.Replacement != nil {
+		var generation uint
+		generation, err = api.connectUnit(ctx, withConnectExpiry(device, cred))
+		unit = &unitswap.ResolvedUnit{Tenant: device.TenantId, DeviceID: device.ID, Generation: generation}
+	}
 	if err != nil {
 		if IsCredentialRefusal(err) {
 			return nil, nil
@@ -113,6 +121,7 @@ func (api *Api) AuthenticateCommandChannel(ctx context.Context, credentialId str
 		DeviceToken:     device.Token,
 		DeviceTypeToken: types[0].Token,
 		CommandChannel:  types[0].CommandChannel.String,
+		Unit:            unit,
 	}, nil
 }
 

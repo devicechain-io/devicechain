@@ -69,11 +69,7 @@ func (api *Api) readProposalTarget(ctx context.Context, i commandIntent, cutoff 
 	if api.ProposalTargets == nil {
 		return nil, errValidationUnavailable
 	}
-	var payload []byte
-	if i.PayloadPresent {
-		payload = i.Payload
-	}
-	t, err := api.ProposalTargets.ReadProposalTarget(ctx, i.DeviceToken, i.Command, payload, cutoff)
+	t, err := api.ProposalTargets.ReadProposalTarget(ctx, i.DeviceToken, i.Command, i.payloadForValidation(), cutoff)
 	if err != nil {
 		// A refusal of the caller's own authority, or a coded refusal, is the answer. Anything
 		// else (a network or HTTP failure, an oversized or incomplete upstream answer) means the
@@ -93,8 +89,7 @@ func (api *Api) readProposalTarget(ctx context.Context, i commandIntent, cutoff 
 	return t, nil
 }
 
-// ProposeCommand uses only the caller-token target reader. Direct enqueue's validator,
-// scheduler, pull-channel and window-opening seams present service credentials.
+// ProposeCommand checks target authority with the caller-token reader before resolving the physical unit.
 func (api *Api) ProposeCommand(ctx context.Context, proposer actiongate.Proposer, req CommandProposalRequest) (*CommandProposalOutcome, error) {
 	if !api.CommandProposalsEnabled {
 		return nil, errCommandProposalsDisabled
@@ -131,7 +126,15 @@ func (api *Api) ProposeCommand(ctx context.Context, proposer actiongate.Proposer
 	}
 	dec := actiongate.ActuationDecision{Verdict: actiongate.VerdictRefuse}
 	reason := targetRefusal(target)
+	var generation *uint
 	if reason == "" {
+		if api.Replacement != nil {
+			unit, err := api.Replacement.ValidateUnitEnqueue(ctx, i.DeviceToken, i.Command, i.payloadForValidation())
+			if err != nil || unit.Tenant != proposer.Tenant || unit.DeviceID == 0 || uint64(unit.DeviceID) != target.Incarnation {
+				return nil, errValidationUnavailable
+			}
+			generation = &unit.Generation
+		}
 		dec, err = api.AgentDecider.Actuation(ctx, actiongate.ActuationRequest{Kind: actiongate.KindCommandSend, Impact: target.Impact, TargetCount: 1, Command: i.Command})
 		if err != nil {
 			if errors.Is(err, auth.ErrForbidden) {
@@ -142,6 +145,7 @@ func (api *Api) ProposeCommand(ctx context.Context, proposer actiongate.Proposer
 		reason = commandDecisionRefusal(dec.Verdict, dec.GroupRestriction, target.Impact, dec.RequiredApprovals)
 	}
 	f := commandForm{V: 1, Intent: i, Effective: commandEffective{Cutoff: cutoff.Format(time.RFC3339), commandDependencies: commandDependencies{Incarnation: strconv.FormatUint(target.Incarnation, 10), Definition: target.DefinitionFingerprint, Impact: target.Impact}}}
+	f.Effective.UnitGeneration = generation
 	payload, targets, deps, digest, err := f.canonical()
 	if err != nil {
 		return nil, err

@@ -55,8 +55,9 @@ Creating a tenant adds a record to the instance's registry. There is nothing to 
 customer.
 
 1. Open **Tenants → List** and choose **New tenant**.
-2. Enter the customer's name and check the generated **Token**, here `acme`. The token identifies
-   the tenant across the platform and cannot change later.
+2. Enter the customer's name. DeviceChain generates the **Tenant ID** (a UUID), which identifies the
+   tenant across the platform and cannot change later; copy it from the tenant's page. The rest of
+   this page calls the example tenant `acme` for readability.
 3. Choose its **Tier**.
 4. Leave the individual limits blank wherever the tenant should inherit its tier's value.
 5. Choose **Create tenant**.

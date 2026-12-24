@@ -1512,7 +1512,7 @@ dcctl dead-letters list [flags]
       --pages int           how many pages to fetch before stopping (default 4)
       --since string        only records from this RFC3339 time onward (e.g. 2026-09-04T00:00:00Z)
       --source string       only records written by this functional area
-  -t, --tenant string       only this tenant's records
+  -t, --tenant string       only this tenant's records (ID or visible name)
 ```
 
 ### Options inherited from parent commands

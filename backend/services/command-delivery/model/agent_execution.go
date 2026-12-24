@@ -46,16 +46,24 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		return api.refuseCommandCutoff(ctx, p, a.Principal)
 	}
 	incarnation, _ := strconv.ParseUint(f.Effective.Incarnation, 10, 63)
+	generation := f.Effective.UnitGeneration
 	var unit unitswap.ResolvedUnit
 	if api.Replacement != nil {
-		var payload []byte
-		if f.Intent.PayloadPresent {
-			payload = f.Intent.Payload
+		// Legacy proposals can still target the original unit. An explicitly bound
+		// proposal must match both the device row and its approved hardware.
+		var expected uint
+		if generation != nil {
+			expected = *generation
 		}
-		unit, err = api.Replacement.ValidateUnitEnqueue(ctx, f.Intent.DeviceToken, f.Intent.Command, payload)
-		if err != nil || uint64(unit.DeviceID) != incarnation {
+		unit, err = api.Replacement.ValidateUnitEnqueue(ctx, f.Intent.DeviceToken, f.Intent.Command, f.Intent.payloadForValidation())
+		if unit.Tenant == p.TenantId && unit.DeviceID != 0 && (uint64(unit.DeviceID) != incarnation || unit.Generation != expected) {
+			return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{string(RejectDeviceReplaced)}, time.Now().UTC())
+		}
+		if err != nil || unit.Tenant != p.TenantId || unit.DeviceID == 0 {
 			return nil, errProposalControlUnavailable
 		}
+	} else if generation != nil {
+		return nil, errProposalControlUnavailable
 	}
 	// Ruling 3: this fresh caller-token read checks the frozen snapshot. The
 	// remote read is NOT a lock: a remote republish can still overtake COMMIT.
@@ -68,20 +76,6 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	}
 	if target.ScheduleRefusal != nil {
 		return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{targetRefusal(target)}, time.Now().UTC())
-	}
-	if api.Replacement != nil {
-		validate := originalUnitValidator(api.Replacement.ValidateUnitEnqueue)
-		unit, err := validate.ValidateUnitEnqueue(ctx, f.Intent.DeviceToken, f.Intent.Command, f.Intent.Payload)
-		if unit.Tenant != p.TenantId || uint64(unit.DeviceID) != incarnation {
-			return nil, errProposalControlUnavailable
-		}
-		var refusal *EnqueueRejected
-		if errors.As(err, &refusal) && refusal.Code == RejectDeviceReplaced {
-			return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{string(refusal.Code)}, time.Now().UTC())
-		}
-		if err != nil {
-			return nil, errProposalControlUnavailable
-		}
 	}
 	// As in direct enqueue, gather remote evidence before opening the transaction and
 	// validate it under the local policy and claim-floor locks before inserting.
@@ -144,20 +138,6 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		if err := rdb.ReadFenceIfEnforced(attrCtx, tx, tenant); err != nil {
 			return err
 		}
-		if api.Replacement != nil {
-			// The proposal pins the logical device but has no physical generation.
-			// Take the original unit's gate before inserting any work.
-			err := unitswap.AdmitResolved(tx, unitswap.ResolvedUnit{
-				Tenant: tenant, DeviceID: uint(incarnation), Anchors: target.Anchors,
-			})
-			if errors.Is(err, unitswap.ErrBlocked) {
-				reasons = []string{string(RejectDeviceReplaced)}
-				return errRefusedAtCommitPoint
-			}
-			if err != nil {
-				return errProposalControlUnavailable
-			}
-		}
 		if api.KillFeed == nil || !api.KillFeed.Fresh(api.KillFeed.Now()) {
 			return actiongate.ErrFenceUnavailable
 		}
@@ -182,6 +162,10 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		prepared := []enqueueTarget{{Command: cmd, unit: unit, hold: target.Hold}}
 		if _, err := api.admitEnqueue(tx, receipt, prepared, nil); err != nil {
+			if errors.Is(err, unitswap.ErrBlocked) {
+				reasons = []string{string(RejectDeviceReplaced)}
+				return errRefusedAtCommitPoint
+			}
 			var refusal *EnqueueRejected
 			if !errors.As(err, &refusal) {
 				return errProposalControlUnavailable

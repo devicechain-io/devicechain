@@ -37,8 +37,9 @@ func TestAlarmDisplayUnknown(t *testing.T) {
 
 func TestAlarmDisplayAuthority(t *testing.T) {
 	f := suppressionWireFixture(t)
-	f.seedAlarmDisplayVersion(t, 1, "Poor air quality", "ppm")
-	f.raiseDisplayAlarm(t, "acme-pump", "display-authority", "air@1")
+	publishedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	f.seedAlarmDisplayVersion(t, 1, "Poor air quality", "ppm", publishedAt)
+	f.raiseDisplayAlarm(t, "acme-pump", "display-authority", "air@1", publishedAt.Add(time.Second))
 	selection := `{ alarms(criteria:{pageNumber:1,pageSize:1}) { results { alarmName lastValueMetricKey unit originatorName } } }`
 	for _, caller := range []struct {
 		name string
@@ -65,7 +66,7 @@ func TestAlarmDisplayAuthority(t *testing.T) {
 	}
 }
 
-func (f scopeFixture) seedAlarmDisplayVersion(t *testing.T, version int32, name, unit string) {
+func (f scopeFixture) seedAlarmDisplayVersion(t *testing.T, version int32, name, unit string, publishedAt time.Time) {
 	t.Helper()
 	db := f.db.WithContext(f.operator())
 	profile := model.DeviceProfile{TokenReference: rdb.TokenReference{Token: "air"}}
@@ -79,22 +80,22 @@ func (f scopeFixture) seedAlarmDisplayVersion(t *testing.T, version int32, name,
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&model.DeviceProfileVersion{
+		Model:           gorm.Model{CreatedAt: publishedAt},
 		DeviceProfileId: profile.ID, Version: version, Snapshot: snapshot,
 	}).Error)
 }
 
-func (f scopeFixture) raiseDisplayAlarm(t *testing.T, device, key, version string) uint {
+func (f scopeFixture) raiseDisplayAlarm(t *testing.T, device, key, version string, triggeredAt time.Time) uint {
 	t.Helper()
 	ctx := f.operator()
 	devices, err := f.api.DevicesByToken(ctx, []string{device})
 	require.NoError(t, err)
 	require.Len(t, devices, 1)
 	require.NoError(t, f.db.WithContext(ctx).Model(devices[0]).Update("name", device+" name").Error)
-	now := time.Now().UTC()
 	value := 1364.0
 	require.NoError(t, f.api.ApplyRaiseAlarmRequest(ctx, devices[0].ID, &contract.RaiseAlarmRequest{
-		AlarmKey: key, RuleID: "air/hot", MetricKey: "watched", Value: &value, OccurredTime: now, RequiresPosition: new(bool),
-		DisplaySource: &contract.AlarmDisplaySource{ProfileVersionToken: version, TriggeredAt: now, ValueMetricKey: "co2", UsesMetricUnit: true},
+		AlarmKey: key, RuleID: "air/hot", MetricKey: "watched", Value: &value, OccurredTime: triggeredAt, RequiresPosition: new(bool),
+		DisplaySource: &contract.AlarmDisplaySource{ProfileVersionToken: version, TriggeredAt: triggeredAt, ValueMetricKey: "co2", UsesMetricUnit: true},
 	}, "MAJOR"))
 	return devices[0].ID
 }
@@ -102,17 +103,19 @@ func (f scopeFixture) raiseDisplayAlarm(t *testing.T, device, key, version strin
 func TestAlarmDisplayBatchesPage(t *testing.T) {
 	f := suppressionWireFixture(t)
 	ctx := f.operator()
-	f.seedAlarmDisplayVersion(t, 1, "Poor air quality", "ppm")
-	f.seedAlarmDisplayVersion(t, 2, "Air quality", "ppb")
-	device := f.raiseDisplayAlarm(t, "acme-pump", "air-quality", "air@1")
-	f.raiseDisplayAlarm(t, "globex-pump", "air-quality", "air@2")
-	now := time.Now().UTC()
+	// A detection must strictly postdate its profile version for display provenance to be accepted.
+	publishedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	f.seedAlarmDisplayVersion(t, 1, "Poor air quality", "ppm", publishedAt)
+	device := f.raiseDisplayAlarm(t, "acme-pump", "air-quality", "air@1", publishedAt.Add(time.Second))
+	f.seedAlarmDisplayVersion(t, 2, "Air quality", "ppb", publishedAt.Add(2*time.Second))
+	f.raiseDisplayAlarm(t, "globex-pump", "air-quality", "air@2", publishedAt.Add(3*time.Second))
+	silenceAt := publishedAt.Add(4 * time.Second)
 	require.NoError(t, f.api.ApplyRaiseAlarmRequest(ctx, device, &contract.RaiseAlarmRequest{
-		AlarmKey: "air-quality", RuleID: "air/silent", OccurredTime: now, RequiresPosition: new(bool),
-		DisplaySource: &contract.AlarmDisplaySource{ProfileVersionToken: "air@2", TriggeredAt: now},
+		AlarmKey: "air-quality", RuleID: "air/silent", OccurredTime: silenceAt, RequiresPosition: new(bool),
+		DisplaySource: &contract.AlarmDisplaySource{ProfileVersionToken: "air@2", TriggeredAt: silenceAt},
 	}, "MAJOR"))
 	require.NoError(t, f.api.ApplyRaiseAlarmRequest(ctx, device, &contract.RaiseAlarmRequest{
-		AlarmKey: "air-quality", RuleID: "air/hot", Edge: "resolved", OccurredTime: now, RequiresPosition: new(bool),
+		AlarmKey: "air-quality", RuleID: "air/hot", Edge: "resolved", OccurredTime: silenceAt, RequiresPosition: new(bool),
 	}, "MAJOR"))
 
 	var deviceReads, versionReads atomic.Int32

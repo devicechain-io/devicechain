@@ -881,6 +881,11 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 	if err := api.requireUpdatePlane(); err != nil {
 		return res, err
 	}
+	issuers := api.issuers()
+	scope, err := issuers.capture(ctx)
+	if err != nil {
+		return res, err
+	}
 	var pre []UpdateRollout
 	if err := rdb.FindByKeys(api.RDB.DB(ctx), &pre, "id", []uint{id}); err != nil {
 		return res, err
@@ -955,6 +960,9 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 
 	var toPublish []*UpdateAssignmentView
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
+			return err
+		}
 		r, locked, err := api.lockRollout(tx, id, true)
 		if err != nil || !locked || r.State != RolloutRunning {
 			return err
@@ -1080,7 +1088,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v, issuerScope{})
+		api.publishCurrentAssignment(ctx, v, scope)
 	}
 	if lookupErr != nil {
 		return res, lookupErr

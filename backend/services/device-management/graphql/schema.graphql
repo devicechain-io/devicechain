@@ -1245,6 +1245,14 @@ type CommandChannelAccess {
     deviceTypeToken: String!
     """The type's command channel: PUBLISH, HTTP_PULL, or null for the default (PUBLISH)."""
     commandChannel: String
+    """The physical unit proved by the credential when replacement admission is active.""" unit: CommandPullUnit
+}
+
+"""The authenticated unit for internal HTTP command delivery."""
+type CommandPullUnit {
+    """Tenant that owns the unit.""" tenant: String!
+    """Immutable device row ID in decimal.""" deviceId: String!
+    """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
 }
 
 """

@@ -202,8 +202,14 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 
 type enqueueTarget struct {
 	*Command
-	hold *DispatchHold
-	unit unitswap.ResolvedUnit
+	hold     *DispatchHold
+	unit     unitswap.ResolvedUnit
+	expected *frozenUnit
+}
+
+func replacedUnitRefusal(device string) BatchDeviceRefusal {
+	return BatchDeviceRefusal{DeviceToken: device, Code: RejectDeviceReplaced,
+		Reason: "the checked physical unit is no longer admitting commands"}
 }
 
 // Caller fences come first. Take unit gates before control locks and command writes.
@@ -219,15 +225,15 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, targets []en
 		}
 		accepted := targets[:0]
 		for i, target := range targets {
-			if admitted[i] {
+			if admitted[i] && (target.expected == nil || target.expected.matches(target.unit.DeviceID, target.unit.Generation)) {
 				accepted = append(accepted, target)
 				continue
 			}
-			refusal := rejected(RejectDeviceReplaced, "the checked physical unit is no longer admitting commands")
+			refusal := replacedUnitRefusal(target.DeviceToken)
 			if partial == nil {
-				return nil, errors.Join(unitswap.ErrBlocked, refusal)
+				return nil, errors.Join(unitswap.ErrBlocked, rejected(refusal.Code, "%s", refusal.Reason))
 			}
-			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: target.DeviceToken, Code: refusal.Code, Reason: refusal.Reason})
+			*partial = append(*partial, refusal)
 		}
 		targets = accepted
 	}

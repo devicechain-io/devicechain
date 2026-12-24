@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/failedevents"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
@@ -96,8 +95,11 @@ func runFailedReplay(cmd *cobra.Command, opts failedevents.ReplayOptions, output
 	}
 	opts.Endpoint = sim.EventManagementGraphQL(server, tls)
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
-	client := apiclient.NewTenantSession(nil, endpoints.UserGraphQL, evEmail, evPassword, evTenant, recordedEndpointVersions(cmd, opts.Endpoint)...).
-		WithOTP(otpFunc(otpFlag(cmd)))
+	client, err := pinnedTenantSession(cmd, server, tls, endpoints.UserGraphQL, evEmail, evPassword, &evTenant, !opts.DryRun,
+		recordedEndpointVersions(cmd, opts.Endpoint)...)
+	if err != nil {
+		return err
+	}
 	ctx := cmd.Context()
 	result, err := failedevents.Replay(ctx, client, opts)
 	if !opts.DryRun {

@@ -13,14 +13,15 @@ import (
 )
 
 // The owner step that stages an ENFORCE activation pins both closed routes to its request in
-// the stage's own transaction, and an abort clears the pin it set. Only a build that closes
+// the stage's own transaction, an abort clears the pin it set, and the commit of a SHADOW return
+// releases whatever pin the tenant still holds. Only a build that closes
 // routes does either; with enforcement compiled off, and for a SHADOW return, the step issues
 // the statements it always did.
 
 // routePinned reports whether this step of the owner transaction takes the route locks.
 func routePinned(tx *gorm.DB, step controljournal.ReceiptKind, target control.Mode, probe bool) bool {
 	return routeFenced(tx) && (step == controljournal.ReceiptStaged && target == control.ModeEnforce ||
-		step == controljournal.ReceiptAborted && !probe)
+		step == controljournal.ReceiptAborted && !probe || step == ownerCommit && target == control.ModeShadow)
 }
 
 // lockPinRoutes takes the route locks exclusively, before the owner lock, in the order every
@@ -63,5 +64,13 @@ func pinRoutesForPrepare(tx *gorm.DB, tenant, requestID string, placement rdb.Ev
 // pin of any other request stays.
 func clearRoutePins(tx *gorm.DB, tenant, requestID string) error {
 	return tx.Model(&DeviceRouteExclusion{}).Where("tenant_id = ? AND eligibility_request_id = ?", tenant, requestID).
+		Update("eligibility_request_id", nil).Error
+}
+
+// releaseRoutePins frees every pin the tenant holds. The SHADOW return that ends enforcement
+// calls it in its own commit, with the route locks held: the pin guarded an ENFORCE request that
+// is over, and left in place it would refuse a reopen and every later stage with a new request.
+func releaseRoutePins(tx *gorm.DB, tenant string) error {
+	return tx.Model(&DeviceRouteExclusion{}).Where("tenant_id = ? AND eligibility_request_id IS NOT NULL", tenant).
 		Update("eligibility_request_id", nil).Error
 }

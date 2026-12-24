@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/attr"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/fatih/color"
@@ -140,8 +139,11 @@ func attrSession(cmd *cobra.Command) (attr.Client, string, error) {
 		return nil, "", fmt.Errorf("--email and --password are required: the change is authorized as the identity that makes it")
 	}
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
-	session := apiclient.NewTenantSession(nil, endpoints.UserGraphQL, attrEmail, attrPassword, attrTenant, recordedEndpointVersions(cmd, endpoints.DeviceMgmtGraphQL)...).
-		WithOTP(otpFunc(otpFlag(cmd)))
+	session, err := pinnedTenantSession(cmd, server, tls, endpoints.UserGraphQL, attrEmail, attrPassword, &attrTenant, cmd.Name() != "get",
+		recordedEndpointVersions(cmd, endpoints.DeviceMgmtGraphQL)...)
+	if err != nil {
+		return nil, "", err
+	}
 	return session, endpoints.DeviceMgmtGraphQL, nil
 }
 

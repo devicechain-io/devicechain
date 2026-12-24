@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -156,6 +158,18 @@ type issuerScope struct {
 	PlacementEpoch int64
 }
 
+func (s issuerStore) capture(ctx context.Context) (issuerScope, error) {
+	if !s.enabled {
+		return issuerScope{}, nil
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return issuerScope{}, errUpdateDeferred
+	}
+	scope, _, err := s.readScope(s.db.DB(ctx), tenant)
+	return scope, err
+}
+
 func (s issuerStore) locked(tx *gorm.DB, k issuerScope, exclusive bool) (time.Time, error) {
 	ctx := tx.Statement.Context
 	tenant, ok := core.TenantFromContext(ctx)
@@ -277,8 +291,8 @@ func (s issuerStore) begin(ctx context.Context, boot issuerBoot, k issuerScope) 
 	return w, nil
 }
 
-// finish consumes only the original ticket after definitive completion.
-// A retiring boot can settle its own work, never start another operation.
+// finish removes an issued ticket after definitive completion. Absence under
+// the same scope means the ticket was already settled, including after reply loss.
 func (s issuerStore) finish(ctx context.Context, w issuerWork) error {
 	if !s.enabled {
 		return nil
@@ -291,9 +305,66 @@ func (s issuerStore) finish(ctx context.Context, w issuerWork) error {
 		if res.Error != nil {
 			return res.Error
 		}
-		if res.RowsAffected != 1 {
+		if res.RowsAffected != 0 {
+			return nil
+		}
+		var pending int64
+		if err := tx.Model(&issuerWork{}).Where("tenant_id = ? AND work_id = ?", w.TenantId, w.WorkID).Count(&pending).Error; err != nil {
+			return err
+		}
+		if pending != 0 {
 			return errUpdateDeferred
 		}
 		return nil
 	})
+}
+
+// A failed effect leaves its ticket outstanding. Retry settlement with the
+// same ticket if the first reply was lost, without repeating the effect.
+func (api *Api) runIssuerWork(ctx context.Context, scope issuerScope, effect func() error) (started bool, err error) {
+	s := api.issuers()
+	work, err := s.begin(ctx, api.issuerBoot, scope)
+	if err != nil {
+		return false, err
+	}
+	if err := effect(); err != nil {
+		var ni *notIssuedError
+		if errors.As(err, &ni) {
+			s.settle(ctx, work) // the effect refused before anything was sent
+			return true, ni.error
+		}
+		return true, err
+	}
+	s.settle(ctx, work)
+	return true, nil
+}
+
+// notIssuedError marks an effect that failed before it sent anything. Its ticket is settled, since
+// no uncertain effect exists for it to guard; any other failure leaves the ticket outstanding.
+type notIssuedError struct{ error }
+
+func notIssued(err error) error { return &notIssuedError{err} }
+
+func (e *notIssuedError) Unwrap() error { return e.error }
+
+// settleAttempts and settleBackoff bound the retry of a ticket's removal after its effect has
+// completed. A refused NOWAIT lock (a purge of any tenant is mid-flight) clears in milliseconds.
+const settleAttempts = 4
+
+var settleBackoff = 50 * time.Millisecond
+
+// settle removes a ticket whose effect completed. It runs on a context detached from the caller's:
+// a client that disconnected or timed out after the effect must not strand the ticket, which would
+// keep the tenant from ever reporting idle.
+func (s issuerStore) settle(ctx context.Context, work issuerWork) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var err error
+	for i := 0; i < settleAttempts; i++ {
+		if err = s.finish(ctx, work); err == nil {
+			return
+		}
+		time.Sleep(settleBackoff << i)
+	}
+	log.Error().Err(err).Str("work", work.WorkID).Msg("Unable to settle completed OTA issuer work.")
 }

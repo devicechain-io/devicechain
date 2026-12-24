@@ -119,7 +119,7 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 		// reply still states the budget at reservation.
 		prior.Body = h.Reservation{Attempt: old.Attempt, Remaining: old.StartBefore.Sub(now)}
 		replay = true
-		_, err = s.Authority.Sign(ctx, h.OpReserved, old.Attempt.Holder, &prior)
+		_, err = s.Authority.Sign(ctx, b, h.OpReserved, old.Attempt.Holder, &prior)
 		return err
 	})
 	if err != nil {
@@ -307,7 +307,7 @@ func (p *reservationClaim) persist(tx *gorm.DB, c Command, nonce string, row *co
 		return err
 	}
 	p.out.Body = h.Reservation{Attempt: a, Remaining: deadline.Sub(now)}
-	digest, err := p.store.Authority.Sign(tx.Statement.Context, h.OpReserved, a.Holder, &p.out)
+	digest, err := p.store.Authority.Sign(tx.Statement.Context, b, h.OpReserved, a.Holder, &p.out)
 	if err != nil {
 		return err
 	}

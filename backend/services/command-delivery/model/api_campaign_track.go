@@ -314,6 +314,9 @@ func (api *Api) retryCampaignBatch(ctx context.Context, batchToken string, cy *C
 	for _, e := range elements {
 		switch CampaignElementStatus(e.Status) {
 		case ElementRefused:
+			if api.Replacement != nil {
+				continue // No command child could have bound the refused target.
+			}
 			// The element IS the evidence that this batch was asked for the device and did not
 			// admit it: it was settled REFUSED from this very batch. That is what the batch
 			// record's refusal sample proves for at most a hundred devices a code; the element

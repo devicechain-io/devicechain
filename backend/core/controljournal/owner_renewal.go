@@ -18,17 +18,31 @@ import (
 	"gorm.io/gorm"
 )
 
-// OwnerChallengeRequest is signed under PurposeIdentify (no statement)
-// or PurposeRenew (the original ReleasedContinuity envelope).
+// OwnerChallengeRequest is signed under PurposeIdentify (optionally with a
+// publisher look) or PurposeRenew (the original ReleasedContinuity envelope).
 type OwnerChallengeRequest struct {
 	Boot       OwnerBoot
 	Nonce      [32]byte
 	Deadline   time.Time
 	Continuity []byte
+	BrokerLook *PublisherBrokerLook `json:",omitempty"`
+}
+
+// PublisherBrokerLook asks DM for topology only, even if the publisher is connected.
+type PublisherBrokerLook struct {
+	Look ShadowLook
+	Pods map[string]string
 }
 
 func NewOwnerChallenge(boot OwnerBoot, deadline time.Time, statement []byte) ([]byte, error) {
-	q := OwnerChallengeRequest{Boot: boot, Deadline: deadline, Continuity: statement}
+	return newOwnerChallenge(OwnerChallengeRequest{Boot: boot, Deadline: deadline, Continuity: statement})
+}
+
+func NewPublisherBrokerChallenge(boot OwnerBoot, deadline time.Time, look PublisherBrokerLook) ([]byte, error) {
+	return newOwnerChallenge(OwnerChallengeRequest{Boot: boot, Deadline: deadline, BrokerLook: &look})
+}
+
+func newOwnerChallenge(q OwnerChallengeRequest) ([]byte, error) {
 	rand.Read(q.Nonce[:])
 	return ownerBytes(q)
 }
@@ -37,6 +51,7 @@ type ownerAcknowledgement struct {
 	Request     [32]byte
 	Endorsement []byte
 	Protocol    int32
+	Brokers     *ShadowBrokerObservation `json:",omitempty"`
 }
 
 func challengePurposes(renew bool) (ActivationPurpose, ActivationPurpose) {
@@ -63,35 +78,54 @@ func openOwnerChallenge(raw []byte, boot OwnerBoot, renew bool, live KeyLookup, 
 	if q.Boot != expected {
 		return q, ErrOwnerProof
 	}
+	if l := q.BrokerLook; l != nil && (renew || boot.Area != DeviceManagement || len(l.Pods) == 0 ||
+		l.Look.BootID == "" || l.Look.PodName == "" || l.Look.PodUID == "" || l.Look.LookID == "") {
+		return q, ErrOwnerProof
+	}
 	return q, nil
 }
 
 // VerifyOwnerChallenge requires the independent boot and the outstanding
 // request. A protocol version alone never qualifies a writer.
 func VerifyOwnerChallenge(boot OwnerBoot, renew bool, request, answer []byte, live KeyLookup, now time.Time) ([]byte, error) {
+	a, err := verifyOwnerChallenge(boot, renew, request, answer, live, now)
+	return a.Endorsement, err
+}
+
+func VerifyPublisherBrokerLook(boot OwnerBoot, request, answer []byte, live KeyLookup, now time.Time) (ShadowBrokerObservation, error) {
+	a, err := verifyOwnerChallenge(boot, false, request, answer, live, now)
+	if err != nil || a.Brokers == nil {
+		return ShadowBrokerObservation{}, ErrOwnerProof
+	}
+	return *a.Brokers, nil
+}
+
+func verifyOwnerChallenge(boot OwnerBoot, renew bool, request, answer []byte, live KeyLookup, now time.Time) (ownerAcknowledgement, error) {
+	var none ownerAcknowledgement
 	q, err := openOwnerChallenge(request, boot, renew, live, now)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	if renew {
 		s, err := verifyContinuity(PurposeReleasedContinuity, q.Continuity, live, now)
 		if err != nil || s.Floors == nil || s.Target != control.ModeEnforce || s.Instance != boot.Instance || s.PlacementGroup != 0 {
-			return nil, ErrOwnerProof
+			return none, ErrOwnerProof
 		}
 	}
 	var a ownerAcknowledgement
-	if len(answer) <= activationEvidenceHeader || decodeOwner(answer[activationEvidenceHeader:], &a) != nil || a.Protocol != WriterProtocol || a.Request != sha256.Sum256(request) {
-		return nil, ErrOwnerProof
+	if len(answer) <= activationEvidenceHeader || decodeOwner(answer[activationEvidenceHeader:], &a) != nil ||
+		a.Protocol != WriterProtocol || a.Request != sha256.Sum256(request) || (a.Brokers != nil) != (q.BrokerLook != nil) {
+		return none, ErrOwnerProof
 	}
 	c, err := VerifyOwnerEndorsement(boot, a.Endorsement, live, now)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	_, purpose := challengePurposes(renew)
 	if _, err := VerifyActivationEvidence(purpose, answer, func(string) (ed25519.PublicKey, error) { return c.PublicKey, nil }); err != nil {
-		return nil, err
+		return none, err
 	}
-	return a.Endorsement, nil
+	return a, nil
 }
 
 func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) ([]byte, error) {
@@ -104,6 +138,8 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithDeadline(ctx, q.Deadline)
+	defer cancel()
 	if renew {
 		bound := t.process.WithPlacement(ctx, b, t.Mirror, q.Continuity)
 		check := bound.Value(placementKey{}).(placementCheck)
@@ -119,9 +155,20 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 			return nil, err
 		}
 	}
+	a := ownerAcknowledgement{Request: sha256.Sum256(raw), Endorsement: endorsement, Protocol: WriterProtocol}
+	if q.BrokerLook != nil {
+		if t.PublisherBrokers == nil {
+			return nil, ErrStoreUnavailable
+		}
+		o, err := t.PublisherBrokers(ctx, *q.BrokerLook)
+		if err != nil {
+			return nil, err
+		}
+		a.Brokers = &o
+	}
 	_, purpose := challengePurposes(renew)
-	data, err := ownerBytes(ownerAcknowledgement{sha256.Sum256(raw), endorsement, WriterProtocol})
-	if err != nil || !time.Now().Before(q.Deadline) {
+	data, err := ownerBytes(a)
+	if err != nil || ctx.Err() != nil || !time.Now().Before(q.Deadline) {
 		return nil, ErrOwnerProof
 	}
 	return SignActivationEvidence(purpose, t.process.key, data)

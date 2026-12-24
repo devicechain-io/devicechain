@@ -36,6 +36,25 @@ func (c *CalloutResponder) ObserveShadowBoot(ctx context.Context, look cj.Shadow
 
 var errTopology = errors.New("broker topology or pod identity could not be qualified")
 
+// ObservePublisherBrokers shares the clearance topology scan. Enrolment can
+// run with a connected publisher, so this look doesn't claim CONNZ absence.
+func (c *CalloutResponder) ObservePublisherBrokers(ctx context.Context, q cj.PublisherBrokerLook) (cj.ShadowBrokerObservation, error) {
+	conn := c.publisherObserver
+	if conn == nil || !conn.IsConnected() {
+		return cj.ShadowBrokerObservation{}, cj.ErrStoreUnavailable
+	}
+	members, err := directServers(ctx, q.Pods, NewCompleteSystemGather(conn, DefaultIssuerPinGatherWindow), conn.RequestWithContext)
+	if err != nil || ctx.Err() != nil {
+		return cj.ShadowBrokerObservation{}, cj.ErrStoreUnavailable
+	}
+	out := cj.ShadowBrokerObservation{BootID: q.Look.BootID, LookID: q.Look.LookID, Direct: true,
+		Servers: make(map[string]cj.ShadowServerObservation, len(members))}
+	for id, name := range members {
+		out.Servers[name] = cj.ShadowServerObservation{ID: id, PodUID: q.Pods[name]}
+	}
+	return out, nil
+}
+
 func scanShadowBrokers(ctx context.Context, look cj.ShadowLook, pods map[string]string, gather IssuerPinGather, request connzRequest) (cj.ShadowBrokerObservation, error) {
 	var none cj.ShadowBrokerObservation
 	before, err := directServers(ctx, pods, gather, request)

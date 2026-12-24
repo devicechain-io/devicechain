@@ -10,7 +10,6 @@ import (
 	"text/tabwriter"
 
 	"github.com/devicechain-io/dc-microservice/userclient"
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
 )
@@ -122,8 +121,11 @@ func relationshipSession(cmd *cobra.Command) (*userclient.TenantSession, string,
 		return nil, "", fmt.Errorf("--email and --password are required")
 	}
 	e := sim.ResolveEndpoints(server, "", "", tls)
-	session := apiclient.NewTenantSession(nil, e.UserGraphQL, email, password, tenant, recordedEndpointVersions(cmd, e.DeviceMgmtGraphQL)...).
-		WithOTP(otpFunc(otpFlag(cmd)))
+	session, err := pinnedTenantSession(cmd, server, tls, e.UserGraphQL, email, password, &tenant, cmd.Name() != "list" && cmd.Name() != "get",
+		recordedEndpointVersions(cmd, e.DeviceMgmtGraphQL)...)
+	if err != nil {
+		return nil, "", err
+	}
 	return session, e.DeviceMgmtGraphQL, nil
 }
 

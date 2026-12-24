@@ -7,11 +7,14 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -157,4 +160,125 @@ func TestOldAgentProposalRefusedAfterReplacement(t *testing.T) {
 			require.Empty(t, rig.commands(t))
 		})
 	}
+}
+
+func TestBoundAgentProposalRefusedAfterReplacement(t *testing.T) {
+	for _, change := range []string{"generation", "gate after lookup", "device row"} {
+		t.Run(change, func(t *testing.T) {
+			rig := newCommandRig(t)
+			rig.dec.act.RequiredApprovals = 2
+			rig.dec.exec = execApprove(2, "boss", "second")
+			db := rig.api.RDB.DB(rig.ctx)
+			require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+			unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
+			rig.api.Replacement = resolvedTarget{ResolvedUnit: unit}
+			proposal := rig.pending(t)
+			form, err := verifyCommandProposal(proposal)
+			require.NoError(t, err)
+			require.Equal(t, "42", form.Effective.Incarnation)
+			require.Equal(t, new(uint), form.Effective.UnitGeneration)
+			first, err := rig.approve(proposal)
+			require.NoError(t, err)
+			require.Equal(t, string(actiongate.StateProposed), first.State)
+
+			if change == "device row" {
+				unit.DeviceID = 43
+				rig.targets.target.Incarnation = 43
+			} else {
+				// Owner state after closing generation zero and releasing journal entry 88.
+				now := time.Now().UTC()
+				require.NoError(t, db.Create(&unitswap.Gate{TenantId: unit.Tenant, DeviceID: unit.DeviceID,
+					Expected: unit.Generation, Generation: 88, Operation: uuid.NewString(), ClosedAt: &now, ReleasedAt: &now}).Error)
+				if change == "generation" {
+					unit.Generation = 88
+				}
+			}
+			rig.api.Replacement = resolvedTarget{ResolvedUnit: unit}
+			replay := rig.propose(t, commandReq("one"))
+			require.Equal(t, proposal.Digest, replay.Digest)
+			second := approver("second", time.Now())
+			ctx := auth.WithBearer(auth.WithClaims(rig.ctx, second.Claims), "second-bearer")
+			out, err := rig.api.ApproveAgentProposal(ctx, second, proposal.Token, proposal.Digest)
+			require.NoError(t, err)
+			require.Equal(t, string(actiongate.StateRefused), out.State)
+			require.JSONEq(t, `["DEVICE_REPLACED"]`, string(out.Reasons))
+			var count int64
+			require.NoError(t, db.Unscoped().Model(&Command{}).Count(&count).Error)
+			require.Zero(t, count)
+			require.NoError(t, db.Model(&CommandUnit{}).Count(&count).Error)
+			require.Zero(t, count)
+		})
+	}
+}
+
+func TestBoundAgentProposalExecutesCurrentUnit(t *testing.T) {
+	rig := newCommandRig(t)
+	db := rig.api.RDB.DB(rig.ctx)
+	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+	unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42, Generation: 88}
+	require.NoError(t, db.Create(&unitswap.Gate{TenantId: unit.Tenant, DeviceID: unit.DeviceID, Generation: unit.Generation}).Error)
+	rig.api.Replacement = resolvedTarget{ResolvedUnit: unit}
+	proposal := rig.pending(t)
+	nudger := &visibleNudger{t: t, r: rig, token: proposal.EffectToken}
+	rig.api.Nudger = nudger
+
+	out, err := rig.approve(proposal)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), out.State)
+	require.Equal(t, proposal.EffectToken, *out.ResultRef)
+	command := rig.commands(t)
+	require.Len(t, command, 1)
+	require.EqualValues(t, unit.DeviceID, command[0].DeviceIncarnation.Int64)
+	var row CommandUnit
+	require.NoError(t, db.Where("command_id = ?", command[0].ID).Take(&row).Error)
+	require.Equal(t, sql.NullInt64{Int64: 88, Valid: true}, row.UnitGeneration)
+
+	decisions := len(rig.dec.execReqs)
+	_, err = rig.approve(proposal)
+	require.Len(t, rig.dec.execReqs, decisions, "replay must stop before asking for another execution decision")
+	require.ErrorIs(t, err, actiongate.ErrNotPending)
+	require.Equal(t, 1, nudger.calls)
+	require.Len(t, rig.commands(t), 1)
+}
+
+func TestHTTPPullReplacement(t *testing.T) {
+	api, ctx := pullApi(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+	owner := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "A", DeviceID: 17}}
+	api.Replacement = owner
+	a := WithPullUnit(ctx, owner.ResolvedUnit)
+	enqueuePull(t, api, ctx, "old", nil, nil)
+	rows, err := api.PullCommands(a, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	ok, err := api.AcknowledgeDelivery(a, "old", "d")
+	require.NoError(t, err)
+	require.True(t, ok)
+	enqueuePull(t, api, ctx, "old-queued", nil, nil)
+	stale := commandRow(t, api, ctx, "old-queued")
+
+	// A's authentication and a candidate read both preceded CD's release to B.
+	require.NoError(t, db.Model(&unitswap.Gate{}).Where("device_id = ?", 17).Update("generation", 42).Error)
+	owner.Generation = 42
+	api.Replacement = owner
+	b := WithPullUnit(ctx, owner.ResolvedUnit)
+	enqueuePull(t, api, ctx, "new", nil, nil)
+	rows, err = api.PullCommands(a, "d", 1)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	won, err := api.claimForPull(a, stale, "d")
+	require.NoError(t, err)
+	require.Nil(t, won)
+	won, err = api.claimForPull(b, stale, "d")
+	require.NoError(t, err)
+	require.Nil(t, won)
+	rows, err = api.PullCommands(b, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new", rows[0].Command.Token)
+	_, err = api.AcknowledgeDelivery(b, "old", "d")
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "B must not receive an idempotent ACK for A")
+	_, err = api.RecordPulledResponse(b, "old", "d", true, nil, nil)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "B must not answer A's command")
 }

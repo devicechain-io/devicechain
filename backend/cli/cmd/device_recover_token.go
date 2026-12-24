@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/userclient"
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
 )
@@ -47,8 +46,11 @@ Both operations are audited. Strict MQTT still requires the broker drain.`,
 				return err
 			}
 			endpoints := sim.ResolveEndpoints(server, "", "", tls)
-			session := apiclient.NewTenantSession(nil, endpoints.UserGraphQL, email, password, tenant,
-				recordedEndpointVersions(cmd, endpoints.DeviceMgmtGraphQL)...).WithOTP(otpFunc(otpFlag(cmd)))
+			session, err := pinnedTenantSession(cmd, server, tls, endpoints.UserGraphQL, email, password, &tenant, true,
+				recordedEndpointVersions(cmd, endpoints.DeviceMgmtGraphQL)...)
+			if err != nil {
+				return err
+			}
 			token := args[0]
 			if certificate {
 				const recoverCertificate = `mutation RecoverCertificateToken($token: String!, $fingerprint: String!, $generation: ID!) {

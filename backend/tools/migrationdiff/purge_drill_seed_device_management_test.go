@@ -22,6 +22,10 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "device-management".control_route_exclusions
  (tenant_id,route,state,generation,placement_group,placement_epoch,erasure_epoch,closing_at,actor,reason)
  VALUES (?,'DESIRED_CONFIGURATION','CLOSING',1,0,0,0,now(),'drill','drill')`, tenant)
+	// The model's PostgreSQL purge test covers the pending-row veto and proof cleanup.
+	mustExec(t, db, `INSERT INTO "device-management".desired_publish_obligations
+ (tenant_id,route,attempt_id,boot_id,placement_group,placement_epoch,erasure_epoch,device_token,revision,digest,cleared)
+ VALUES (?,'DESIRED_CONFIGURATION','drill','drill',0,0,0,'drill',1,'sha256:' || repeat('0',64),true)`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_identities
  (tenant_id,incarnation,placement_group,placement_epoch,erasure_epoch,epoch,revision,request_id,target,binding_hash,state,prepared_at,committed_at,released_at)
  VALUES (?,1,0,0,0,1,1,'drill','SHADOW',sha256('binding'),'RELEASED',now(),now(),now())`, tenant)
