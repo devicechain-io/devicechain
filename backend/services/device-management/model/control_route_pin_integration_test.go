@@ -154,4 +154,36 @@ func TestClaimsV20DMRouteLockComesBeforeTheOwnerLock(t *testing.T) {
 		}))
 		require.Empty(t, routePins(t, api, tenant))
 	})
+	t.Run("shadow commit", func(t *testing.T) {
+		back := ownerFixture(ctx, 18, 4, control.ModeShadow)
+		require.NoError(t, ownerStep(api, ctx, controljournal.ReceiptStaged, back))
+		require.NoError(t, ownerStep(api, ctx, controljournal.ReceiptWritersIdle, back))
+		require.NoError(t, lockOrderWitness(t, api, ctx, tenant, RouteHTTPPull, func() error {
+			return ownerStep(api, ctx, ownerCommit, back)
+		}))
+	})
+}
+
+// The pin an ENFORCE activation set outlives its request. The SHADOW return that ends enforcement
+// releases it in its own commit, so a route can reopen and a later ENFORCE stage with a new request
+// can pin again.
+func TestClaimsV20DMShadowReturnReleasesTheRoutePins(t *testing.T) {
+	api, ctx, tenant, _, _ := routeExclusionPG(t)
+	settleEligibilityRoutes(t, api, ctx)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	require.Len(t, routePins(t, api, tenant), 2, "an enforced tenant keeps its pins")
+	_, err := api.ReopenDeviceRoute(ctx, RouteHTTPPull, "ops", "restore")
+	require.ErrorIs(t, err, ErrDeviceRouteFenced)
+
+	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+	require.Empty(t, routePins(t, api, tenant), "the SHADOW commit released the pins")
+	_, err = api.ReopenDeviceRoute(ctx, RouteHTTPPull, "ops", "restore")
+	require.NoError(t, err)
+	_, err = api.CloseDeviceRoute(ctx, RouteHTTPPull, "ops", "again")
+	require.NoError(t, err)
+	_, err = api.SettleDeviceRoute(ctx, RouteHTTPPull)
+	require.NoError(t, err)
+
+	require.NoError(t, ownerStep(api, ctx, controljournal.ReceiptStaged, ownerFixture(ctx, 19, 5, control.ModeEnforce)))
+	require.Len(t, routePins(t, api, tenant), 2)
 }
