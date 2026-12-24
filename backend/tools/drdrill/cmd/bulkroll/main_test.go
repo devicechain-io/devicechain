@@ -29,7 +29,7 @@ func recorded(t *testing.T, final bool) (fixture, journal, checkpoint) {
 	// header, PLANNED lines and CREATE. Start sets started_at and RUNNING
 	// (api_fleet_operation_control.go:349-361), with no active wave.
 	intent := map[string]any{"key": "br-mode", "valueType": "STRING", "value": "bulk-br-main", "unset": false}
-	rate := int64(10)
+	rate := int64(candidateRate)
 	safety := ledger.Safety{MaxPostsPerSecond: &rate, SettleDeadlineSeconds: 3600}
 	req, err := ledger.RequestDigest(ledger.RequestDigestInput{Kind: "config.set", Intent: intent, TargetTokens: f.Devices, Safety: safety})
 	if err != nil {
@@ -79,7 +79,7 @@ func recorded(t *testing.T, final bool) (fixture, journal, checkpoint) {
 	base.ObservedUS = 200
 	base.Owner = fence{"dc", "2026-12-15T00:00:01Z", key(id.Tenant, id.ID), 123}
 	base.Approval = approval{Initiator: "alice", Grantee: "alice", GrantBoundAt: id.StartedAt,
-		Intent: string(raw), Rate: 10, EffectiveRate: 10, Deadline: 3600, ThresholdsUnset: true, DriverProtocol: 1, ClaimsRequired: "false"}
+		Intent: string(raw), Rate: candidateRate, EffectiveRate: candidateRate, Deadline: 3600, ThresholdsUnset: true, DriverProtocol: 1, ClaimsRequired: "false"}
 	base.Contracts = []contract{{ID: 17, Version: 1, PolicyVersion: 1, Body: string(body), Digest: digest, ApprovalKind: "HUMAN_DIRECT",
 		ProposedBy: "alice", ApprovedBy: "alice", Authorities: "device:write fleet:operate",
 		ApprovedAt: id.StartedAt, ActivatedAt: id.StartedAt, ExpiresAt: "2026-12-16T00:00:00Z"}}
@@ -406,10 +406,10 @@ func evidence(t *testing.T) map[string]any {
 		"start":         f.Start,
 		"write-old":     fixture{Prefix: "brold", Devices: []string{"brold-00001"}},
 		"write-new":     fixture{Prefix: "brnew", Devices: []string{"brnew-00001"}},
-		"release":       300,
+		"stopped":       300,
 		"first-journal": first,
 	}
-	for _, stage := range []string{"base", "old", "new", "held", "final"} {
+	for _, stage := range []string{"base", "old", "new", "final"} {
 		c := held
 		if stage == "final" {
 			c = done
@@ -419,7 +419,8 @@ func evidence(t *testing.T) map[string]any {
 	return files
 }
 
-const transcript = "start wait status lines status lines status lines status lines wait wait status lines"
+const started = "start wait status lines status lines"
+const transcript = started + " wait wait status lines"
 
 func save(t *testing.T, dir string, files map[string]any, requests string) {
 	t.Helper()
@@ -446,8 +447,8 @@ func TestCandidateReplay(t *testing.T) {
 		{"no progress", "CONTINUATION", func(j *journal) { j.Rows = nil }},
 		{"still locked", "CONTINUATION", func(j *journal) { j.Owner.PID = 123 }},
 		{"already posted", "CONTINUATION", func(j *journal) { j.Rows[0].Ordinal = 1 }},
-		{"late", "LIVENESS", func(j *journal) { j.ObservedUS = 60000301 }},
-		{"before release", "CONTINUATION,LIVENESS", func(j *journal) { j.Rows[0].PostedUS = 299 }},
+		{"read before it was posted", "LIVENESS", func(j *journal) { j.ObservedUS = 399 }},
+		{"before the stop", "CONTINUATION,LIVENESS", func(j *journal) { j.Rows[0].PostedUS = 299 }},
 		{"moved grant", "APPROVAL", func(j *journal) { j.Approval.Grantee = "eve" }},
 		{"silent handover", "CONTROL_HISTORY", func(j *journal) { j.Controls[1].Kind = "HANDOVER" }},
 		{"wrong effect", "CONTINUATION", func(j *journal) { j.Rows[0].Device.Generation++ }},
@@ -468,37 +469,37 @@ func TestCandidateReplay(t *testing.T) {
 
 func TestAllBarriers(t *testing.T) {
 	dir, files := t.TempDir(), evidence(t)
-	save(t, dir, files, "start wait status lines status lines status lines status lines")
+	save(t, dir, files, started)
 	if got, err := check(dir, "first", true); err != nil || len(got) != 0 {
 		t.Fatalf("first progress: %q %v", got, err)
 	}
-	held := files["held-journal"].(journal)
+	base := files["base-journal"].(journal)
 	first := files["first-journal"].(journal)
 	first.Rows = slices.Clone(first.Rows)
 	first.Rows[0].Device.Generation++
-	save(t, dir, map[string]any{"first-journal": first}, "start wait status lines status lines status lines status lines")
+	save(t, dir, map[string]any{"first-journal": first}, started)
 	if got, err := check(dir, "first", true); err != nil || got.String() != "CONTINUATION" {
 		t.Fatalf("first effect disagrees with device: %q %v", got, err)
 	}
-	first.Rows = []entry{held.Rows[0]}
+	first.Rows = []entry{base.Rows[0]}
 	first.Rows[0].PostedUS = 400
-	save(t, dir, map[string]any{"first-journal": first}, "start wait status lines status lines status lines status lines")
+	save(t, dir, map[string]any{"first-journal": first}, started)
 	if got, err := check(dir, "first", true); err != nil || got.String() != "CONTINUATION" {
-		t.Fatalf("valid effect but already posted under the fence: %q %v", got, err)
+		t.Fatalf("valid effect but already posted before the stop: %q %v", got, err)
 	}
 	save(t, dir, files, transcript+" RESUME")
 	if got, err := check(dir, "final", true); err != nil || got.String() != "AUTOMATIC" {
 		t.Fatalf("resume in transcript: %q %v", got, err)
 	}
 	files["write-new"] = fixture{Prefix: "brnew"}
-	j := files["held-journal"].(journal)
+	j := files["old-journal"].(journal)
 	j.Owner.BackendStart = "replaced"
-	files["held-journal"] = j
+	files["old-journal"] = j
 	s := files["final-status"].(status)
 	s.Progress["posted"]--
 	s.Progress["refused"]++
 	save(t, dir, files, transcript)
-	if got, err := check(dir, "final", true); err != nil || got.String() != "ACCOUNTING,FENCE_OWNER,OVERLAP_WRITE" {
+	if got, err := check(dir, "final", true); err != nil || got.String() != "ACCOUNTING,FENCE_OWNER,VERSION_WRITE" {
 		t.Fatalf("independent barriers: %q %v", got, err)
 	}
 }
@@ -511,6 +512,9 @@ func TestEvidenceRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "new-") {
+			continue // only the v1.18 rehearsal reads both versions side by side
+		}
 		path := filepath.Join(dir, e.Name())
 		original, err := os.ReadFile(path)
 		if err != nil {
@@ -532,7 +536,7 @@ func TestEvidenceRequired(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"held-status.json", "held-lines.json", "held-journal.json", "release.json", "requests.txt", "first-journal.json"} {
+	for _, name := range []string{"stopped.json", "requests.txt", "first-journal.json"} {
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}

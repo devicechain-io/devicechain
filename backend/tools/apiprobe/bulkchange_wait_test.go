@@ -15,6 +15,13 @@ import (
 
 func TestReachedNamesEachPointAndRefusesAPause(t *testing.T) {
 	c := bcChange{Token: "t", Dispatch: "RUNNING", Evidence: "OPEN", TargetCount: 10}
+	if ok, _ := bcReached(c, "tenth-posted"); ok {
+		t.Fatal("0 of 10 read as a tenth posted")
+	}
+	c.Progress.Posted = 1
+	if ok, _ := bcReached(c, "tenth-posted"); !ok {
+		t.Fatal("1 of 10 did not read as a tenth posted")
+	}
 	c.Progress.Posted = 4
 	if ok, _ := bcReached(c, "half-posted"); ok {
 		t.Fatal("4 of 10 read as half posted")

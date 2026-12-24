@@ -9,6 +9,10 @@ v20_watch_pid=''
 overlap_pid='' overlap_forward='' overlap_dir=''
 overlap_probe="$repo_root/hack/lib/upgrade-overlap.py"
 
+# From v1.18 the upgrade stops the instance, so no old pod serves beside a new one and dcctl refuses a
+# retained copy. The live overlap probe is for a rolling upgrade.
+v20_stops_first() { [[ "$baseline_tag" == v1.18.* ]]; }
+
 v20_pause_count() {
   python3 "$repo_root/hack/lib/upgrade-pause-count.py" "$@"
 }
@@ -131,7 +135,7 @@ cmd_v20_report() {
   [[ -n "$session" ]] || fail "could not identify this v2.0 session"
   v118_build
   local rc=0
-  if [[ "$mode" == continuity ]]; then
+  if [[ "$mode" == continuity ]] && ! v20_stops_first; then
     python3 "$overlap_probe" report "$v20_dir" "$session" || rc=1
   fi
   for stage in $stages; do
@@ -258,6 +262,7 @@ v20_gql() {
 # Open an ephemeral forward so an unrelated process cannot impersonate a witness.
 v20_forward() {
   local target="$1" remote="$2" log="$3" deadline=$((SECONDS + 30))
+  : >"$log" # the first read can come before the background job has created it
   kubectl --context "$kube_context" -n "$(instance_namespace)" port-forward --address 127.0.0.1 "$target" ":$remote" >"$log" 2>&1 &
   forward_pid=$!
   while kill -0 "$forward_pid" 2>/dev/null && ((SECONDS < deadline)); do
@@ -525,6 +530,10 @@ v20_queue_held() (
 )
 
 v20_held_before() {
+  if v20_stops_first; then
+    v20_queue_held
+    return
+  fi
   local au_dir="$v20_dir/overlap" au_names=() forward_pid forward_port pg deadline
   need python3
   mkdir -m 700 "$au_dir" "$au_dir/refresh"
