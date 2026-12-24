@@ -177,8 +177,13 @@ func TestCredentialUnitMove(t *testing.T) {
 	// Recreate an unreconciled historical journal. Moving a legacy credential
 	// remains possible and cannot manufacture a generation.
 	require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", dst.ID).Delete(&UnitReplacement{}).Error)
+	api.Replacement = nil
+	stmts := countQueries(t, api)
 	moved, err := api.UpdateDeviceCredential(ctx, "legacy", &DeviceCredentialUpdateRequest{DeviceToken: dcgraphql.OptionalStringOf(dst.Token)})
 	require.NoError(t, err)
+	reads := strings.Join(stmts.taken(), "\n")
+	require.Equal(t, 2, strings.Count(reads, "FROM `unit_replacements`"), "existing owner admission only")
+	require.NotContains(t, reads, "advisory")
 	require.Equal(t, dst.ID, moved.DeviceId)
 	require.Nil(t, moved.ReplacementGeneration)
 }
