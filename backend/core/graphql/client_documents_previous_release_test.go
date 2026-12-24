@@ -57,6 +57,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
+		Probe:  "frontend/apps/dashboard/src/queries.ts",
+		Symbol: "readMembershipNames",
+		Why:    "An older pod refuses the whole document because it does not serve tenantName. The names are read by this one query, apart from sign-in, and readMembershipNames catches any failure and returns no names, so the tenant chooser shows IDs until the upgrade completes. The sign-in, MFA and SSO documents do not select the field.",
+	},
 	"frontend/apps/console/src/gql/user-management/graphql.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/console/src/lib/api/user-management.ts",
 		Symbol: "getIdentityMembershipNames",

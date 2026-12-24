@@ -30,6 +30,8 @@ Links created before Depth support keep the flat look. Create a new link to shar
 The viewer has its own sign-in form, with **Email**, **Password**, **Sign in** and **Sign in with
 SSO**, and a language switch. For single sign-on, type your email address first, then choose **Sign
 in with SSO**. If your account belongs to several tenants, the viewer asks you to choose one.
+Each choice shows the tenant name with the tenant ID below it. If two names match, use the IDs
+to tell them apart. A tenant without a name appears by its ID.
 
 <GuideShot id="dash-signin" alt="The /dash sign-in card with an Email field holding sam.rivera@widgetlab.example, an empty Password field, a Sign in button, a Sign in with SSO button, and EN English and ES Español language buttons." />
 
