@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,20 @@ func claimRaceFixture(t *testing.T) (*Api, context.Context) {
 	_, err = api.InitiateDeviceClaim(ctx, &DeviceClaimInitiateRequest{DeviceToken: "race-device", ClaimSecret: "old-secret"})
 	require.NoError(t, err)
 	return api, ctx
+}
+
+func TestClaimWithReplacementOffUsesExistingAdmission(t *testing.T) {
+	api, ctx := claimRaceFixture(t)
+	require.Nil(t, api.Replacement)
+	stmts := countQueries(t, api)
+	_, err := api.ClaimDevice(ctx, &DeviceClaimRequest{
+		DeviceToken: "race-device", ClaimSecret: "old-secret", CustomerToken: "race-customer",
+	}, time.Now())
+	require.NoError(t, err)
+	sql := strings.Join(stmts.taken(), "\n")
+	require.Equal(t, 1, strings.Count(sql, "FROM `unit_replacements`"), "one existing admission read")
+	require.Equal(t, 2, strings.Count(sql, "FROM `device_replacements`"), "initial and locked generation")
+	require.NotContains(t, sql, "advisory")
 }
 
 // Park cancellation after its claim read, or reopening after it resolves

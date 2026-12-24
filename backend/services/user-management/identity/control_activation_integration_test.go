@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	dispatchidentity "github.com/devicechain-io/dc-microservice/handoff/identity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -290,4 +291,27 @@ func TestClaimsV20ActivationSignerOldPodPostgres(t *testing.T) {
 	require.EqualValues(t, 2, keys)
 	require.EqualValues(t, 1, active)
 	require.Equal(t, 2, len(storedSecrets(t, registry(ctx, signer))), "one sealed half for each signer")
+}
+
+func TestDispatchTenantLockPostgres(t *testing.T) {
+	db := activationPostgres(t)().Database
+	f := dispatchOn(t, db)
+	grant, req, _ := f.registered(t, f.boot)
+	q := controljournal.DispatchRequest{DispatchScope: f.scope, Producer: req.Producer, Endorsement: grant.Endorsement}
+	issue := func() error {
+		_, err := f.manager.IssueReviewedDispatch(t.Context(), q, grant.Boot, grant.ValidUntil)
+		return err
+	}
+	require.NoError(t, issue())
+	tx := db.WithContext(core.WithSystemContext(t.Context())).Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec("UPDATE iam_tenants SET enabled=false WHERE id=?", q.Incarnation).Error)
+	result := make(chan error, 1)
+	go func() { result <- issue() }()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return tx.Raw("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))").Scan(&blocked).Error == nil && blocked
+	}, time.Second, 10*time.Millisecond)
+	require.NoError(t, tx.Commit().Error)
+	require.ErrorIs(t, <-result, dispatchidentity.ErrWorkload)
 }

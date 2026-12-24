@@ -6,12 +6,6 @@
 # shellcheck disable=SC2154,SC2034,SC2030,SC2031,SC2329
 
 v20_watch_pid=''
-overlap_pid='' overlap_forward='' overlap_dir=''
-overlap_probe="$repo_root/hack/lib/upgrade-overlap.py"
-
-# From v1.18 the upgrade stops the instance, so no old pod serves beside a new one and dcctl refuses a
-# retained copy. The live overlap probe is for a rolling upgrade.
-v20_stops_first() { [[ "$baseline_tag" == v1.18.* ]]; }
 
 v20_pause_count() {
   python3 "$repo_root/hack/lib/upgrade-pause-count.py" "$@"
@@ -23,7 +17,7 @@ selftest_v20() {
 }
 
 selftest_v20_shell() (
-  python3 "$overlap_probe" selftest
+  python3 "$repo_root/hack/lib/upgrade-overlap.py" selftest
   local v20_dir target_tag=v2.0.0-rc.1 baseline_tag=v1.18.0
   local instance=fixture oldpod_label=fixture-copy image=ghcr.io/devicechain-io/automation:v2.0.0-rc.1 digest
   v20_dir="$(mktemp -d)"
@@ -93,7 +87,6 @@ v20_stop_watch() {
     wait "$v20_watch_pid" 2>/dev/null || true
     v20_watch_pid=''
   fi
-  v20_overlap_stop || true
 }
 
 v20_stages() {
@@ -135,9 +128,6 @@ cmd_v20_report() {
   [[ -n "$session" ]] || fail "could not identify this v2.0 session"
   v118_build
   local rc=0
-  if [[ "$mode" == continuity ]] && ! v20_stops_first; then
-    python3 "$overlap_probe" report "$v20_dir" "$session" || rc=1
-  fi
   for stage in $stages; do
     verdict="$v20_dir/$stage.verdict.json"
     if [[ ! -s "$verdict" ]] || ! jq -e --argjson run "$session" --arg stage "$stage" \
@@ -373,16 +363,9 @@ v20_automation_deployment() {
 }
 
 v20_automation_watch() {
-  local au_dir="$v20_dir/overlap/refresh" renew=$((SECONDS + 180))
   while [[ ! -e "$v20_dir/automation.stop" ]]; do
     v20_automation_deployment >>"$v20_dir/automation.during.jsonl" ||
       printf '%s\n' '{"uid":"","image":"","enabled":false,"ready":[]}' >>"$v20_dir/automation.during.jsonl"
-    if [[ -s "$v20_dir/overlap/ready" && $SECONDS -ge $renew ]]; then
-      if au_login; then
-        mv "$au_dir/auth.hdr" "$v20_dir/overlap/auth.hdr"
-        renew=$((SECONDS + 180))
-      fi
-    fi
     sleep 2
   done
 }
@@ -529,53 +512,6 @@ v20_queue_held() (
   v20_held_wait rc-held-expire HELD 120 >"$v20_dir/held.expired-before.json"
 )
 
-v20_held_before() {
-  if v20_stops_first; then
-    v20_queue_held
-    return
-  fi
-  local au_dir="$v20_dir/overlap" au_names=() forward_pid forward_port pg deadline
-  need python3
-  mkdir -m 700 "$au_dir" "$au_dir/refresh"
-  overlap_dir="$au_dir"
-  # The v2 writer drain must replace every device-management pod. Retain
-  # command-delivery only, with a separate target outside the MQTT capture.
-  au_copy command-delivery rc-overlap
-  au_login || fail "could not sign in for v1.18 batch traffic"
-  v20_gql device-management 'mutation($r:DeviceCreateRequest!){createDevice(request:$r){token}}' \
-    '{"r":{"token":"rc-overlap-device","name":"RC batch overlap","deviceTypeToken":"rc-held-type"}}' >/dev/null
-  v20_forward deployment/rc-overlap 8080 "$au_dir/forward.log"
-  overlap_forward=$forward_pid
-  pg="$(pg_pod)"
-  local dm cd
-  dm="$(rdb_database "$pg" fleet_operation_lines)"
-  cd="$(rdb_database "$pg" command_batches)"
-  python3 "$overlap_probe" live "$v20_dir" "$kube_context" "$(instance_namespace)" \
-    "$pg" "$dm" "$cd" "$forward_port" "$receipt" "$published_registry" "$target_registry" "$oldpod_label" &
-  overlap_pid=$!
-  deadline=$((SECONDS + 90))
-  until [[ -s "$au_dir/ready" ]]; do
-    kill -0 "$overlap_pid" 2>/dev/null && ((SECONDS < deadline)) || fail "overlap did not warm up"
-    sleep 0.2
-  done
-  v20_queue_held
-}
-
-v20_overlap_stop() {
-  local rc=0
-  [[ -n "$overlap_dir" ]] || return 0
-  touch "$overlap_dir/stop"
-  if [[ -n "$overlap_pid" ]]; then wait "$overlap_pid" || rc=1; fi
-  if [[ -n "$overlap_forward" ]]; then
-    kill "$overlap_forward" 2>/dev/null || true
-    wait "$overlap_forward" 2>/dev/null || true
-  fi
-  rm -f "$overlap_dir/auth.hdr" "$overlap_dir/refresh/auth.hdr"
-  oldpod_cleanup rc-overlap
-  overlap_dir=''
-  return "$rc"
-}
-
 v20_held_after() (
   local au_dir="$v20_dir/held-auth" mqtt_pid='' forward_pid='' forward_port='' deadline start window log="$v20_dir/mqtt-replay.log"
   trap v20_stop_mqtt EXIT
@@ -614,7 +550,6 @@ v20_finish() {
   touch "$v20_dir/automation.stop"
   wait "$v20_watch_pid" || fail "the automation monitor did not complete"
   v20_watch_pid=''
-  v20_overlap_stop || rc=1
   # Run each collection in an errexit-enabled subshell, even if another stage
   # has gone red. Capture failures and verdicts independently.
   v20_automation_after & pid=$!

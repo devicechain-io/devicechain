@@ -35,7 +35,7 @@ func (e *Engine) applySession(ev Event, r Rule) {
 		pa = &paneAgg{}
 		e.session[ev.Key] = pa
 	}
-	pa.add(ev.Value)
+	pa.addEvent(ev)
 	e.wheel.scheduleForward(ev.Key, ev.Time.Add(r.Gap))
 }
 
@@ -48,12 +48,14 @@ type snapSession struct {
 	Sum    float64 `json:"sum"`
 	Min    float64 `json:"min"`
 	Max    float64 `json:"max"`
+
+	Unit *SourceUnit `json:"unit,omitempty"`
 }
 
 func (e *Engine) snapshotSessions() []snapSession {
 	out := make([]snapSession, 0, len(e.session))
 	for k, pa := range e.session {
-		out = append(out, snapSession{Rule: k.Rule, Series: k.Series, Count: pa.count, Sum: pa.sum, Min: pa.min, Max: pa.max})
+		out = append(out, snapSession{Rule: k.Rule, Series: k.Series, Count: pa.count, Sum: pa.sum, Min: pa.min, Max: pa.max, Unit: pa.unit})
 	}
 	sortByRuleSeries(out, func(i int) (string, string) { return out[i].Rule, out[i].Series })
 	return out
@@ -61,6 +63,6 @@ func (e *Engine) snapshotSessions() []snapSession {
 
 func (e *Engine) restoreSessions(in []snapSession) {
 	for _, s := range in {
-		e.session[SeriesKey{Rule: s.Rule, Series: s.Series}] = &paneAgg{count: s.Count, sum: s.Sum, min: s.Min, max: s.Max}
+		e.session[SeriesKey{Rule: s.Rule, Series: s.Series}] = &paneAgg{count: s.Count, sum: s.Sum, min: s.Min, max: s.Max, unit: s.Unit}
 	}
 }

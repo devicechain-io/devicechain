@@ -107,7 +107,7 @@ func TestDirectUnitAdmissionRollsBackWithInsert(t *testing.T) {
 	require.Zero(t, n)
 }
 
-func TestOldReactActionRefusedAfterReplacement(t *testing.T) {
+func TestReactActionUnitAdmission(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
 	db := api.RDB.DB(ctx)
@@ -115,26 +115,85 @@ func TestOldReactActionRefusedAfterReplacement(t *testing.T) {
 	unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
 	api.Replacement = resolvedTarget{ResolvedUnit: unit}
 	react := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
-	req := &CommandCreateRequest{Token: "first", DeviceToken: "dev", Name: "reboot"}
-	first, err := api.CreateCommandFromCaller(react, req)
+	req := &CommandCreateRequest{Token: "first", DeviceToken: "dev", Name: "reboot",
+		SourceUnit: &CommandSourceUnitInput{DeviceID: "42", Generation: "0"}}
+	first, err := api.CreateCommand(react, req)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&unitswap.Gate{}).Where("device_id = ?", unit.DeviceID).Update("generation", 88).Error)
-	unit.Generation = 88
-	api.Replacement = resolvedTarget{ResolvedUnit: unit}
-	replay, err := api.CreateCommandFromCaller(react, req)
+	replay, err := api.CreateCommand(react, req)
 	require.NoError(t, err)
 	require.Equal(t, first.ID, replay.ID)
 
-	// The same rule applies when REACT retries a cause-less request.
 	req.Token = "delayed"
-	_, err = api.CreateCommandFromCaller(react, req)
-	var refusal *EnqueueRejected
-	require.ErrorAs(t, err, &refusal)
-	require.Equal(t, RejectDeviceReplaced, refusal.Code)
-	rows, err := api.CommandsByToken(ctx, []string{req.Token})
+	refused := func(t *testing.T) {
+		t.Helper()
+		_, err := api.CreateCommand(react, req)
+		var refusal *EnqueueRejected
+		require.ErrorAs(t, err, &refusal)
+		require.Equal(t, RejectDeviceReplaced, refusal.Code)
+		var count int64
+		require.NoError(t, db.Model(&Command{}).Count(&count).Error)
+		require.EqualValues(t, 1, count)
+		require.NoError(t, db.Model(&CommandUnit{}).Count(&count).Error)
+		require.EqualValues(t, 1, count)
+	}
+	t.Run("gate after lookup", refused)
+	unit.Generation = 88
+	api.Replacement = resolvedTarget{ResolvedUnit: unit}
+	t.Run("generation", refused)
+	req.SourceUnit.Generation, req.SourceUnit.DeviceID = "88", "41"
+	t.Run("row", refused)
+	req.SourceUnit = nil
+	t.Run("old action", refused)
+
+	req.SourceUnit = &CommandSourceUnitInput{DeviceID: "42", Generation: "88"}
+	current, err := api.CreateCommand(react, req)
 	require.NoError(t, err)
-	require.Empty(t, rows)
-	_, err = api.CreateCommandFromCaller(ctx, req)
+	replayed, err := api.CreateCommand(react, req)
+	require.NoError(t, err)
+	require.Equal(t, current.ID, replayed.ID)
+	var count int64
+	require.NoError(t, db.Model(&CommandUnit{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
+
+	api.Replacement, req.SourceUnit, req.Token = nil, nil, "legacy"
+	_, err = api.CreateCommand(react, req)
+	require.NoError(t, err)
+}
+
+// Automation is a request with a cause, a source unit, or the event-processing service token.
+// Once the unit has been replaced, none of them may run without the unit it was frozen to, while
+// an operator's fresh command still reaches the incoming unit.
+func TestAutomationWithoutFrozenUnitIsRefused(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+	api.Replacement = resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42, Generation: 88}}
+	service := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
+	operator := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "operator", Tenant: "acme"})
+	cause := ruleCause()
+	cause.RuleId = "acme/profile@1/overheat"
+	for name, c := range map[string]struct {
+		ctx   context.Context
+		cause *CommandCauseInput
+	}{
+		"a cause from an operator token":    {operator, cause},
+		"a cause from the service token":    {service, cause},
+		"the service token without a cause": {service, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := api.CreateCommand(c.ctx, &CommandCreateRequest{Token: "t-" + name, DeviceToken: "dev", Name: "reboot", Cause: c.cause})
+			var refusal *EnqueueRejected
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, RejectDeviceReplaced, refusal.Code)
+		})
+	}
+	var count int64
+	require.NoError(t, db.Model(&Command{}).Count(&count).Error)
+	require.Zero(t, count, "a refused automation request wrote a command")
+	require.NoError(t, db.Create(&unitswap.Gate{TenantId: "acme", DeviceID: 42, Generation: 88}).Error)
+	_, err := api.CreateCommand(operator, &CommandCreateRequest{Token: "fresh", DeviceToken: "dev", Name: "reboot"})
 	require.NoError(t, err, "a fresh operator command can target the incoming unit")
 }
 

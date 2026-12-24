@@ -66,6 +66,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
 		Symbol: "REISSUE_UNSERVED",
 		Why:    "An older pod does not serve reissueCommand. The only sender is the reissue dialog, which is rendered only when the details query answers canReissue true, a field an older pod cannot answer, so the mutation is never sent to a pod that lacks it.",
+	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CreateCommand": {
+		Probe:          "frontend/apps/console/src/lib/api/command-delivery.ts",
+		Symbol:         "createCommand",
+		Why:            "CommandCreateRequest gained the optional sourceUnit, which only a platform service sends; the console never sets it, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		OnlyInputField: "CommandCreateRequest.sourceUnit",
+	},
+	"frontend/packages/dashboards/src/internal/command-doc.ts#DashboardCreateCommand": {
+		Probe:          "frontend/packages/dashboards/src/internal/command-doc.ts",
+		Symbol:         "CREATE_COMMAND",
+		Why:            "CommandCreateRequest gained the optional sourceUnit, which only a platform service sends; the console never sets it, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		OnlyInputField: "CommandCreateRequest.sourceUnit",
 	},
 	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/dashboard/src/queries.ts",

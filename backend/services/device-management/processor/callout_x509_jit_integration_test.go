@@ -77,6 +77,13 @@ func newPostgresJitRig(t *testing.T, o jitRigOpts) *jitRig {
 	return newJitRig(t, o)
 }
 
+func TestReplacementMQTTClearancePostgres(t *testing.T) {
+	testReplacementMQTTClearance(t, fixtureOpts{
+		tenant: fmt.Sprintf("replacement%d", time.Now().UnixNano()),
+		newApi: newPostgresJitApi,
+	})
+}
+
 // admitting is a bucket that admits its first n charges and refuses every one after.
 type admitting struct {
 	mu   sync.Mutex

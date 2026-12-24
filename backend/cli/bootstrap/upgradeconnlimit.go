@@ -478,13 +478,6 @@ func rolloutWithLoginResize(ctx context.Context, st *State, rollout func() error
 	if err := resizeUpgradeLogin(ctx, st, loginResizeGrow); err != nil {
 		return err
 	}
-	if st.bridgeWriters != nil {
-		doing("restarting device-management to refresh PostgreSQL sessions")
-		if err := st.bridgeWriters.drain(ctx, st); err != nil {
-			return fail("restarting device-management", err)
-		}
-		done()
-	}
 	// 🔴 THE GROW AND THE SHRINK ARE WRITES TO THE DATABASE ROLE, AND THE ROLLOUT BETWEEN THEM
 	// IS MINUTES LONG: the lock is asked again before Helm and before the shrink.
 	if err := stillHoldsTheCluster(ctx, st, "rolling out the instance's services"); err != nil {

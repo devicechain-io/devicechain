@@ -49,6 +49,17 @@ type paneAgg struct {
 	count    int
 	sum      float64
 	min, max float64
+
+	unit *SourceUnit
+}
+
+func (p *paneAgg) addEvent(ev Event) {
+	if p.count == 0 {
+		p.unit = ev.Unit
+	} else {
+		p.unit = sharedUnit(p.unit, ev.Unit)
+	}
+	p.add(ev.Value)
 }
 
 func (p *paneAgg) add(v float64) {
@@ -357,7 +368,7 @@ func (e *Engine) applyAggregate(ev Event, r Rule) {
 		heap.Push(&e.closes, &closeItem{end: end, pk: pk})
 	}
 	if ev.Match {
-		pa.add(ev.Value)
+		pa.addEvent(ev)
 	}
 }
 
@@ -402,7 +413,7 @@ func (e *Engine) finalizeCountWindow(key SeriesKey, r Rule, s pendingSample) {
 		// breaches). Reset the accumulator either way; the entry stays, because `last` is what tells
 		// hold that a sample older than this window is late.
 		if cmp(r.Op, st.value(r.Agg), r.Thresh) {
-			e.emitValue(r, key, s.t, st.value(r.Agg))
+			e.emitValue(r, key, s.t, st.value(r.Agg), s.unit)
 		} else {
 			e.resolve(r, key, s.t)
 		}
@@ -446,7 +457,7 @@ func (e *Engine) closePanes(wm time.Time) bool {
 		if r, ok := e.rules[top.pk.Rule]; ok {
 			key := SeriesKey{Rule: r.ID, Series: top.pk.Series}
 			if pa.count > 0 && cmp(r.Op, pa.value(r.Agg), r.Thresh) {
-				e.emitValue(r, key, top.end, pa.value(r.Agg))
+				e.emitValue(r, key, top.end, pa.value(r.Agg), pa.unit)
 			} else {
 				e.resolve(r, key, top.end)
 			}
@@ -472,6 +483,8 @@ type snapPane struct {
 	Sum    float64 `json:"sum"`
 	Min    float64 `json:"min"`
 	Max    float64 `json:"max"`
+
+	Unit *SourceUnit `json:"unit,omitempty"`
 }
 
 func (e *Engine) snapshotWindows() ([]snapSliding, []snapPane) {
@@ -487,7 +500,7 @@ func (e *Engine) snapshotWindows() ([]snapSliding, []snapPane) {
 	})
 	panes := make([]snapPane, 0, len(e.panes))
 	for k, pa := range e.panes {
-		panes = append(panes, snapPane{Rule: k.Rule, Series: k.Series, Start: k.Start, Count: pa.count, Sum: pa.sum, Min: pa.min, Max: pa.max})
+		panes = append(panes, snapPane{Rule: k.Rule, Series: k.Series, Start: k.Start, Count: pa.count, Sum: pa.sum, Min: pa.min, Max: pa.max, Unit: pa.unit})
 	}
 	sort.Slice(panes, func(i, j int) bool {
 		if panes[i].Rule != panes[j].Rule {
@@ -670,7 +683,7 @@ func (e *Engine) restoreWindows(sliding []snapSliding, panes []snapPane) {
 	}
 	for _, p := range panes {
 		pk := paneKey{Rule: p.Rule, Series: p.Series, Start: p.Start}
-		e.panes[pk] = &paneAgg{count: p.Count, sum: p.Sum, min: p.Min, max: p.Max}
+		e.panes[pk] = &paneAgg{count: p.Count, sum: p.Sum, min: p.Min, max: p.Max, unit: p.Unit}
 		if r, ok := e.rules[p.Rule]; ok {
 			end := time.Unix(0, p.Start).UTC().Add(r.Window)
 			heap.Push(&e.closes, &closeItem{end: end, pk: pk})

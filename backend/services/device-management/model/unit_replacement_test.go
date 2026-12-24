@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 type testBoundary struct {
 	reply          func(unitswap.Receipt) (unitswap.Receipt, error)
+	clear          func(unitswap.Binding) error
 	drain, qualify error
 }
 
@@ -27,7 +29,44 @@ func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Bindi
 	return ack, nil
 }
 func (f testBoundary) Drain(context.Context, unitswap.Binding) error { return f.drain }
-func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return f.qualify }
+func (f testBoundary) ClearMQTT(_ context.Context, b unitswap.Binding, _ string, _ func(context.Context) error) error {
+	if f.clear != nil {
+		return f.clear(b)
+	}
+	return nil
+}
+func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return f.qualify }
+
+func TestReplacementRechecksFenceAfterMQTTClearance(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "dozer")
+	seedCredential(t, api, ctx, d.Token, "old", "old-unit-0123456789abcdefghij", true, nil)
+	req := &DeviceReplaceRequest{DeviceToken: d.Token}
+	db := api.RDB.DB(ctx)
+	unexpected := errors.New("qualification ran after the operation changed")
+	var binding unitswap.Binding
+	api.Replacement = testBoundary{qualify: unexpected, clear: func(b unitswap.Binding) error {
+		binding = b
+		return operationRow(db, b).Update("operation", "different").Error
+	}}
+	result, err := api.ReplaceDevice(ctx, req, "tech", time.Now())
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Nil(t, result)
+	require.NoError(t, db.Model(&UnitReplacement{}).Where("operation = ?", "different").
+		Update("operation", binding.Operation).Error)
+	proofs := 0
+	api.Replacement = testBoundary{clear: func(b unitswap.Binding) error {
+		proofs++
+		require.Equal(t, binding, b)
+		return nil
+	}}
+	_, err = api.ResumeReplacement(ctx, req, "tech", time.Now(), binding)
+	require.NoError(t, err)
+	require.Equal(t, 1, proofs)
+	_, err = api.ResumeReplacement(ctx, req, "tech", time.Now(), binding)
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	require.Equal(t, 1, proofs)
+}
 
 func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
 	api, ctx := replacementTestApi(t)

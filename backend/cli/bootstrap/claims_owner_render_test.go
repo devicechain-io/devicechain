@@ -34,7 +34,7 @@ func TestClaimsOwnerChart(t *testing.T) {
 			}
 			manifest, err := renderChart(t, vals)
 			require.NoError(t, err)
-			ports, private := map[string]bool{}, map[string]bool{}
+			ports, private, gates := map[string]bool{}, map[string]map[string]bool{}, 0
 			var accountGrant bool
 			for _, raw := range splitManifests(manifest) {
 				var obj struct{ Kind string }
@@ -55,7 +55,13 @@ func TestClaimsOwnerChart(t *testing.T) {
 					var svc corev1.Service
 					require.NoError(t, yaml.Unmarshal([]byte(raw), &svc))
 					for _, p := range svc.Spec.Ports {
-						require.NotEqual(t, "owner-rpc", p.TargetPort.StrVal)
+						if p.TargetPort.StrVal == "owner-rpc" {
+							// The one name for Command Delivery's gate: headless, so no virtual IP.
+							require.Equal(t, "command-delivery-gate", svc.Name)
+							require.Equal(t, corev1.ClusterIPNone, svc.Spec.ClusterIP)
+							require.Equal(t, "command-delivery", svc.Spec.Selector["devicechain.io/functional-area"])
+							gates++
+						}
 					}
 				case "NetworkPolicy":
 					var policy networkingv1.NetworkPolicy
@@ -70,10 +76,16 @@ func TestClaimsOwnerChart(t *testing.T) {
 						for _, port := range rule.Ports {
 							require.Nil(t, port.EndPort)
 							if port.Port.String() == controljournal.OwnerRPCPort {
-								require.Equal(t, []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-									"devicechain.io/instance": "dctest", "devicechain.io/functional-area": "user-management",
-								}}}}, rule.From, "an unlisted pod can reach the owner listener")
-								private[area] = true
+								require.Len(t, rule.From, 1, "an unlisted pod can reach the owner listener")
+								peer := rule.From[0]
+								require.Nil(t, peer.NamespaceSelector)
+								require.Nil(t, peer.IPBlock)
+								require.Equal(t, "dctest", peer.PodSelector.MatchLabels["devicechain.io/instance"])
+								require.Len(t, peer.PodSelector.MatchLabels, 2)
+								if private[area] == nil {
+									private[area] = map[string]bool{}
+								}
+								private[area][peer.PodSelector.MatchLabels["devicechain.io/functional-area"]] = true
 							}
 							if port.Port.IntVal == 8082 {
 								require.Equal(t, []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}, rule.From,
@@ -109,11 +121,18 @@ func TestClaimsOwnerChart(t *testing.T) {
 			if enabled {
 				owners := map[string]bool{"device-management": true, "command-delivery": true}
 				require.Equal(t, owners, ports)
-				require.Equal(t, owners, private)
+				// Only user-management reaches device-management; command-delivery also answers
+				// device-management's handoff, through the one headless name.
+				require.Equal(t, map[string]map[string]bool{
+					"device-management": {"user-management": true},
+					"command-delivery":  {"user-management": true, "device-management": true},
+				}, private)
+				require.Equal(t, 1, gates)
 				require.True(t, accountGrant)
 			} else {
 				require.Empty(t, ports, "claims off rendered a new listener")
 				require.Empty(t, private)
+				require.Zero(t, gates)
 				require.False(t, accountGrant)
 			}
 		})

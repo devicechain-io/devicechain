@@ -65,9 +65,8 @@ func Mark(tx *gorm.DB) error {
 // row lock on before it touches a device's child rows.
 const DevicesTable = "devices"
 
-// RegisterPurge makes a tenant purge plan that deletes the protocol's tables mark its
-// transaction, and then lock the tenant's device rows, before any deletion. A plan that touches
-// neither table is left unchanged; an existing BeforeDelete runs first.
+// RegisterPurge marks a device-management purge and locks its parents before any
+// deletion. An existing BeforeDelete runs first.
 //
 // 🔴 PARENTS FIRST. The purge deletes tables in foreign-key order and then alphabetically, so
 // the device-management children (device_configuration_*, ...) go before devices. A writer
@@ -77,41 +76,76 @@ const DevicesTable = "devices"
 // the first DELETE makes the purge wait for every in-flight writer while it still holds no child
 // row. Row locks are kept on the rows themselves, so this does not grow the lock table the way an
 // advisory lock per device would.
+//
+// Proposals come even before devices. An approval, of either kind, locks its proposal, then
+// devices or alarms.
+//
+// A contributor past its fence read can still lock an alarm, then its cycle owner.
+// Take all alarms in bulk-clear token order before any owner, including detached
+// owners awaiting cleanup. Only plans that saw the new table need these locks,
+// so a new purge executor can still sweep a pre-upgrade database.
 func RegisterPurge(plan *tenantpurge.Plan) {
 	if plan == nil {
 		return
 	}
+	var devices, cycles, agentProposals, delegatedProposals bool
 	for _, entry := range plan.Entries {
-		if entry.Table.Schema != Schema || (entry.Table.Name != AttributesTable && entry.Table.Name != GenerationsTable && entry.Table.Name != DevicesTable) {
+		if entry.Table.Schema != Schema {
 			continue
 		}
-		previous := plan.BeforeDelete
-		plan.BeforeDelete = func(tx *gorm.DB, tenant string) error {
-			if previous != nil {
-				if err := previous(tx, tenant); err != nil {
-					return err
-				}
-			}
-			if err := Mark(tx); err != nil {
-				return err
-			}
-			if tx.Dialector.Name() == "postgres" {
-				if err := tx.Exec("SELECT set_config(?, ?, true)", PurgeTenantSetting, tenant).Error; err != nil {
-					return err
-				}
-			}
-			return lockTenantDevices(tx, tenant)
+		switch entry.Table.Name {
+		case AttributesTable, GenerationsTable, DevicesTable:
+			devices = true
+		case "alarm_cycle_owners":
+			cycles = true
+		case "agent_proposals":
+			agentProposals = true
+		case "delegated_alarm_proposals":
+			delegatedProposals = true
 		}
+	}
+	if !devices && !cycles {
 		return
 	}
-}
-
-// lockTenantDevices takes every device row of tenant FOR UPDATE, in id order, inside the purge
-// transaction. PostgreSQL only: the SQLite fixtures have a single writer.
-func lockTenantDevices(tx *gorm.DB, tenant string) error {
-	if tx.Dialector.Name() != "postgres" {
+	previous := plan.BeforeDelete
+	plan.BeforeDelete = func(tx *gorm.DB, tenant string) error {
+		if previous != nil {
+			if err := previous(tx, tenant); err != nil {
+				return err
+			}
+		}
+		if err := Mark(tx); err != nil || tx.Dialector.Name() != "postgres" {
+			return err
+		}
+		if err := tx.Exec("SELECT set_config(?, ?, true)", PurgeTenantSetting, tenant).Error; err != nil {
+			return err
+		}
+		if agentProposals {
+			if err := tx.Exec(`SELECT id FROM "device-management".agent_proposals
+				WHERE tenant_id = ? ORDER BY id FOR UPDATE`, tenant).Error; err != nil {
+				return err
+			}
+		}
+		if delegatedProposals {
+			if err := tx.Exec(`SELECT id FROM "device-management".delegated_alarm_proposals
+				WHERE tenant_id = ? ORDER BY id FOR UPDATE`, tenant).Error; err != nil {
+				return err
+			}
+		}
+		if devices {
+			if err := tx.Exec(`SELECT id FROM "device-management".devices
+				WHERE tenant_id = ? ORDER BY id FOR UPDATE`, tenant).Error; err != nil {
+				return err
+			}
+		}
+		if cycles {
+			if err := tx.Exec(`SELECT id FROM "device-management".alarms
+				WHERE tenant_id = ? ORDER BY token, id FOR UPDATE`, tenant).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`SELECT alarm_id FROM "device-management".alarm_cycle_owners
+				WHERE tenant_id = ? ORDER BY alarm_id FOR UPDATE`, tenant).Error
+		}
 		return nil
 	}
-	var ids []int64
-	return tx.Raw(`SELECT id FROM "device-management".devices WHERE tenant_id = ? ORDER BY id FOR UPDATE`, tenant).Scan(&ids).Error
 }

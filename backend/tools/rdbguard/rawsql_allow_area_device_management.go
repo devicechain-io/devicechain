@@ -17,6 +17,7 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 		{dmMigration + "control_identity_v20.go", "<package-level>", 1, "verify both new owner tables together"},
 		{dmMigration + "control_recovery.go", "NewControlRecoverySchema", 1, "verify the new recovery tables together"},
 		{dmMigration + "control_route_exclusions.go", "NewControlRouteExclusionSchema", 1, "verify the new route exclusion table"},
+		{dmMigration + "alarm_cycles.go", "refuseBusyAlarmOwners", 1, "NOWAIT on the owners table inside the alarms lock, so a purge that holds owners makes this attempt retry instead of deadlock"},
 
 		// --- metering ---
 		{
@@ -204,6 +205,20 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 				"TRIGGER waits for the transaction. (2) the one facts SELECT over pg_catalog (pg_trigger, pg_class, " +
 				"pg_proc, pg_db_role_setting) and current_setting; the name entity_attributes appears only as a " +
 				"relname literal compared against pg_class, so it reads no tenant data. Both SQL texts are constants.",
+		},
+		{
+			Path: "backend/services/device-management/model/alarm_cycle_maintenance.go", Func: "Api.backfillAlarmCycles", Count: 1,
+			Why: "the bounded SKIP LOCKED selection binds the required context tenant and excludes owners by tenant " +
+				"and alarm ID. The seed function copies only the locked row's own tenant and stamps.",
+		},
+		{
+			Path: "backend/services/device-management/model/alarm_cycle_maintenance.go", Func: "Api.expireAlarmCycles", Count: 1,
+			Why: "the CLEAR selection and the parent delete both bind the same required context tenant. " +
+				"The join, milestone locks and cascading FK pair tenant_id with cycle_id.",
+		},
+		{
+			Path: "backend/services/device-management/model/alarm_cycle_maintenance.go", Func: "Api.removeDetachedCycles", Count: 2,
+			Why: "both detached-owner queries and deletes bind the fenced context tenant, joining cycles and milestones by tenant and ID.",
 		},
 		{
 			Path: "backend/services/device-management/model/position_classify.go", Func: "Api.ClassifyUnclassifiedAlarms", Count: 1,

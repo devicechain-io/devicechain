@@ -32,13 +32,13 @@ type routeTestPublisher struct {
 	pause  chan struct{}
 }
 
-func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, token string, _ *DeviceConfigurationRevision) DesiredPublishResult {
+func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, token string, _ *DeviceConfigurationRevision) DesiredPublishOutcome {
 	if p.pause != nil {
 		close(p.inside)
 		<-p.pause
 	}
 	p.sent <- token
-	return DesiredPublishResult{Outcome: DesiredSentAndFlushed}
+	return DesiredSentAndFlushed
 }
 
 func routeExclusionPG(t *testing.T) (*Api, context.Context, string, *gorm.DB, *routeTestPublisher) {
@@ -536,12 +536,13 @@ func TestDesiredPublishObligationSurvivesSenderPostgres(t *testing.T) {
 				}
 				var rev DeviceConfigurationRevision
 				require.NoError(t, api.RDB.DB(ctx).Take(&rev).Error)
-				api.DeviceDesiredPublisher = desiredPublishFunc(func(publish context.Context) DesiredPublishResult {
+				api.DeviceDesiredPublisher = desiredPublishFunc(func(publish context.Context) DesiredPublishOutcome {
 					if point == "before-broker" {
 						os.Exit(42)
 					}
-					loseDesiredPubAck(t, publish, tenant, rev.Document)
-					return DesiredPublishResult{}
+					_, writer, proxy := desiredBroker(t)
+					loseDesiredPubAck(t, publish, tenant, &rev, writer, proxy)
+					return DesiredPublishUnknown
 				})
 				require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", &rev))
 				os.Exit(42)

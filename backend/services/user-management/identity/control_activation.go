@@ -108,13 +108,7 @@ func (s *ActivationSigner) Sign(ctx context.Context, purpose controljournal.Acti
 	return evidence, nil
 }
 
-// DispatchScope names one tenant incarnation and direction of a handoff.
-type DispatchScope struct {
-	Tenant      string
-	Incarnation uint
-	Operation   handoff.Operation
-	Audience    string
-}
+type DispatchScope = controljournal.DispatchScope
 
 type DispatchCredentialRequest struct {
 	DispatchScope
@@ -136,10 +130,32 @@ type DispatchGrant struct {
 
 var errDispatchIssuance = errors.New("could not issue dispatch credential")
 
+// IssueReviewedDispatch consumes the enrolment listener's live TokenReview and
+// running container registration. The endorsement pins the process within it.
+func (m *Manager) IssueReviewedDispatch(ctx context.Context, q controljournal.DispatchRequest, boot controljournal.OwnerBoot, until time.Time) (handoff.Certification, error) {
+	scope := q.DispatchScope
+	if !dispatchidentity.OwnerScope(scope.Expected(q.Producer)) {
+		return handoff.Certification{}, dispatchidentity.ErrWorkload
+	}
+	req := DispatchCredentialRequest{DispatchScope: scope, Producer: q.Producer, ProcessStartedAt: boot.StartedAt}
+	grant := DispatchGrant{DispatchScope: scope, Boot: boot, ProcessStartedAt: boot.StartedAt, Endorsement: q.Endorsement, ValidUntil: until}
+	return m.issueDispatchCredential(core.WithTenant(ctx, scope.Tenant), req, grant, func(i dispatchidentity.Certifier, g dispatchidentity.Grant, now time.Time) (handoff.Certification, error) {
+		return i.CertifyReviewed(g, now, until)
+	})
+}
+
 // IssueDispatchCredential runs after live owner review. It only uses an
 // existing activation key, and only returns public certificate material. The
 // local certifier uses the instance signing key and the trusted cluster key.
 func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer string, clusterKey *rsa.PublicKey, projection string, req DispatchCredentialRequest, grant DispatchGrant) (handoff.Certification, error) {
+	return m.issueDispatchCredential(ctx, req, grant, func(i dispatchidentity.Certifier, g dispatchidentity.Grant, now time.Time) (handoff.Certification, error) {
+		i.ClusterIssuer, i.ClusterKey = clusterIssuer, clusterKey
+		return i.Certify(projection, g, now)
+	})
+}
+
+func (m *Manager) issueDispatchCredential(ctx context.Context, req DispatchCredentialRequest, grant DispatchGrant,
+	certify func(dispatchidentity.Certifier, dispatchidentity.Grant, time.Time) (handoff.Certification, error)) (handoff.Certification, error) {
 	if m.providerOnly {
 		return handoff.Certification{}, errInstanceOnly
 	}
@@ -151,7 +167,7 @@ func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer str
 		return handoff.Certification{}, dispatchidentity.ErrWorkload
 	}
 	m.mu.RLock()
-	certifier := dispatchidentity.Certifier{Issuer: m.issuerName, Key: m.activeKey, ClusterIssuer: clusterIssuer, ClusterKey: clusterKey}
+	certifier := dispatchidentity.Certifier{Issuer: m.issuerName, Key: m.activeKey}
 	m.mu.RUnlock()
 	signer := NewActivationSigner(m.db, m.secrets)
 	db := m.db.DB(ctx)
@@ -160,11 +176,11 @@ func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer str
 		if err := actiongate.SetExecutionTimeouts(tx, activationKeyLockWait, activationKeyStatement); err != nil {
 			return err
 		}
-		tenant, err := rdb.LockPinned[iam.Tenant](tx, grant.Incarnation, "SHARE")
+		tenant, err := iam.NewStore(&rdb.RdbManager{Database: tx}).LockTenant(ctx, tenantToken)
 		if err != nil {
 			return err
 		}
-		if tenant.Token != grant.Tenant {
+		if tenant.Token != grant.Tenant || tenant.ID != req.Incarnation {
 			return dispatchidentity.ErrWorkload
 		}
 		var lifecycle dispatchidentity.Lifecycle
@@ -181,8 +197,7 @@ func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer str
 			return dispatchidentity.ErrWorkload
 		}
 		boot := owner.Boot
-		producer := handoff.Producer{Workload: boot.Area, Release: boot.Release, PodUID: boot.PodUID,
-			BootID: boot.KeyID, KeyID: dispatchidentity.BootKeyID(owner.PublicKey)}
+		producer := dispatchidentity.OwnerProducer(boot, owner.PublicKey)
 		if req.Producer != producer {
 			return dispatchidentity.ErrWorkload
 		}
@@ -197,7 +212,7 @@ func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer str
 		if grant.ValidUntil.Before(expires) {
 			expires = grant.ValidUntil
 		}
-		credential, err = certifier.Certify(projection, dispatchidentity.Grant{
+		credential, err = certify(certifier, dispatchidentity.Grant{
 			Namespace: boot.Namespace, ServiceAccount: boot.ServiceAccount, AccountUID: boot.AccountUID, PodName: boot.PodName,
 			Producer: producer, PublicKey: owner.PublicKey, Tenant: tenant.Token, Incarnation: tenant.ID,
 			Lifecycle: lifecycle, Operation: grant.Operation, Audience: grant.Audience, ValidUntil: expires,
@@ -304,8 +319,14 @@ func (s *ActivationSigner) Active(ctx context.Context) error {
 
 // ActiveKey resolves the key in use for distribution to owners. A retired one is refused.
 func (s *ActivationSigner) ActiveKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+	return s.OwnerKeys(ctx).Live(kid)
+}
+
+// OwnerKeys reads the instance registry for evidence on the owner transport. A signed release
+// or abort may outlive a rotation, so it needs the retired keys as well as the active one.
+func (s *ActivationSigner) OwnerKeys(ctx context.Context) controljournal.CollectorKeys {
 	// System context: a public key belongs to the instance, not to a tenant.
-	return s.CollectorKeys(s.db.DB(core.WithSystemContext(ctx))).Live(kid)
+	return s.CollectorKeys(s.db.DB(core.WithSystemContext(ctx)))
 }
 
 func activationPublicKey(db *gorm.DB, kid string) (ed25519.PublicKey, error) {

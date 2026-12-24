@@ -149,13 +149,18 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 		return res
 	}
 
+	var unit *core.SourceUnit
+	if ev.UnitGeneration != nil && ev.DeviceIncarnation != 0 {
+		unit = &core.SourceUnit{DeviceID: ev.DeviceIncarnation, Generation: *ev.UnitGeneration}
+	}
+
 	// A presence StateChange (ADR-067 S3b) is authoritative connectivity, NOT a data heartbeat:
 	// it feeds ONLY Connectivity rules a typed connect/disconnect edge and never enters the
 	// measurement/heartbeat path (BuildInputs returns nil for it, so a DISCONNECT can't reset an
 	// absence timer). Translating here in Plan — not in the persist loop — means the ADR-053
 	// preview runner, which also calls Plan, previews connectivity rules for free.
 	if ev.EventType == eventtype.StateChange {
-		res.planConnectivity(seq, ev, occurred, scoped)
+		res.planConnectivity(seq, ev, occurred, scoped, unit)
 		return res
 	}
 
@@ -211,6 +216,7 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 				res.EvalErrors++
 				continue
 			}
+			e.Unit = unit
 			res.Events = append(res.Events, e)
 		}
 	}
@@ -231,7 +237,7 @@ func ReceiptOf(ev *resolvedevent.ResolvedEvent, stored time.Time) core.Receipt {
 // Event.Value (a float64 loses a UnixNano-scale epoch). Non-Connectivity rules never see a
 // StateChange (a measurement rule has nothing to do with presence). One edge per rule, keyed on the
 // source device; the engine's per-series cursor orders it via presence.Decide.
-func (res *PlanResult) planConnectivity(seq uint64, ev *resolvedevent.ResolvedEvent, occurred time.Time, scoped []*ScopedRule) {
+func (res *PlanResult) planConnectivity(seq uint64, ev *resolvedevent.ResolvedEvent, occurred time.Time, scoped []*ScopedRule, unit *core.SourceUnit) {
 	p, ok := ev.Payload.(*resolvedevent.ResolvedStateChangePayload)
 	if !ok {
 		return // malformed presence payload: nothing to feed (the persist/projection paths log it)
@@ -254,6 +260,7 @@ func (res *PlanResult) planConnectivity(seq uint64, ev *resolvedevent.ResolvedEv
 			Key:      core.SeriesKey{Rule: sr.Compiled.ID, Series: ev.SourceDeviceToken},
 			Time:     occurred,
 			Presence: edge,
+			Unit:     unit,
 		})
 	}
 }

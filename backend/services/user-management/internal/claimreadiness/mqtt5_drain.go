@@ -16,9 +16,13 @@ import (
 // deployment and broker roster, retiring listeners included. A boot it cannot qualify (an older
 // listener among them) must stay in the set or fail the read. ValidUntil bounds the inventory and
 // every process key's qualification.
+//
+// NoListener is the one way a roster may be empty: MQTT5Absence.Inventory sets it from a positive
+// reading of the deployment, never from a failed or silent one. It excludes any listener.
 type MQTT5Inventory struct {
 	Closure    cj.MQTT5Closure
 	Listeners  map[string]MQTT5Listener // by pod name
+	NoListener bool
 	ValidUntil time.Time
 }
 
@@ -51,7 +55,9 @@ const mqtt5PerListener = 3 * time.Second
 // simply unproven, and the previous attempt is always invalidated first.
 //
 // The roster is resolved before and after the challenges and must be identical, with the same closure.
-// An empty roster, a duplicated boot, expired evidence or a closure other than expected is unproven.
+// An empty roster without the inventory's positive no-listener proof, a duplicated boot, expired
+// evidence or a closure other than expected is unproven. The proof must hold on both reads, so a
+// listener switched on between them is not forgotten.
 func (c *Census) CollectMQTT5Drain(ctx context.Context, expected cj.MQTT5Closure, m MQTT5Collector) bool {
 	c.mqtt5 = mqtt5Observation{}
 	if m.Resolve == nil || m.Sign == nil || m.Live == nil || m.Probe == nil {
@@ -60,7 +66,7 @@ func (c *Census) CollectMQTT5Drain(ctx context.Context, expected cj.MQTT5Closure
 	ctx, cancel := context.WithTimeout(ctx, cj.MQTT5DrainLifetime)
 	defer cancel()
 	before, err := m.Resolve(ctx, expected.Tenant)
-	if err != nil || before.Closure != expected || len(before.Listeners) == 0 {
+	if err != nil || before.Closure != expected || before.NoListener != (len(before.Listeners) == 0) {
 		return false
 	}
 	until, _ := ctx.Deadline()
@@ -104,7 +110,7 @@ func (c *Census) CollectMQTT5Drain(ctx context.Context, expected cj.MQTT5Closure
 		responses = append(responses, exchange{q, raw, reply})
 	}
 	after, err := m.Resolve(ctx, expected.Tenant)
-	if err != nil || after.Closure != expected || !maps.Equal(roster, after.Listeners) {
+	if err != nil || after.Closure != expected || after.NoListener != before.NoListener || !maps.Equal(roster, after.Listeners) {
 		return false
 	}
 	if after.ValidUntil.Before(until) {

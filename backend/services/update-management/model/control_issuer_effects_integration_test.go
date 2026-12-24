@@ -8,12 +8,14 @@ package model
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 )
 
@@ -212,11 +214,38 @@ func TestClaimsV20OTACancelWithoutChannelTakesNoTicketPostgres(t *testing.T) {
 	e, api, _ := assignmentIssuerPG(t)
 	ctx := e.ctx()
 	api.Desired = nil
-	err := api.publishCancel(ctx, "dev-0", "attempt", "assignment", issuerScope{TenantId: e.tenant})
+	err := api.publishCancel(ctx, UpdateAssignment{DeviceToken: "dev-0", Token: "assignment"}, "attempt", issuerScope{TenantId: e.tenant})
 	require.Error(t, err)
 	var pending int64
 	require.NoError(t, e.mgr.DB(ctx).Model(&issuerWork{}).Count(&pending).Error)
 	require.Zero(t, pending)
+}
+
+// vanishingDevice reports the device gone on every unit lookup, as a replacement between the
+// grant of the work and the check inside its ticket would. The check inside the ticket is the
+// only one, so its lookup is the first.
+type vanishingDevice struct {
+	DeviceLookup
+	tenant string
+}
+
+func (d *vanishingDevice) DeviceUnitOf(_ context.Context, tenant, _ string) (DeviceFacts, bool, error) {
+	return DeviceFacts{}, false, nil
+}
+
+// A publication the unit check refuses sent nothing, so it leaves no ticket.
+func TestClaimsV20OTARefusedPublicationLeavesNoTicketPostgres(t *testing.T) {
+	e, api, _ := assignmentIssuerPG(t)
+	ctx := e.ctx()
+	api.PhysicalUnits = true
+	asg := UpdateAssignment{DeviceToken: "dev-0", Token: "assignment", UnitGeneration: sql.NullInt64{Valid: true},
+		DeviceIncarnation: sql.NullInt64{Valid: true, Int64: 1}}
+	api.Devices = &vanishingDevice{DeviceLookup: api.Devices, tenant: e.tenant}
+	err := api.publishCancel(ctx, asg, "attempt", issuerScope{TenantId: e.tenant})
+	require.ErrorIs(t, err, unitswap.ErrBlocked, "the check inside the ticket refused")
+	var pending int64
+	require.NoError(t, e.mgr.DB(ctx).Model(&issuerWork{}).Count(&pending).Error)
+	require.Zero(t, pending, "a refused check settles the ticket it took")
 }
 
 func TestClaimsV20OTAEffectsDormantPostgres(t *testing.T) {

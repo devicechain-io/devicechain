@@ -216,6 +216,8 @@ export type CommandCreateRequest = {
    * (PAYLOAD_TOO_LARGE). Optional.
    */
   payload?: string | null | undefined;
+  /** The physical source of a rule-triggered command. Accepted only from a platform service. */
+  sourceUnit?: CommandSourceUnitInput | null | undefined;
   /**
    * Idempotency key for the command, unique within the tenant. Re-sending a token you already
    * used returns the original command instead of creating a second one.
@@ -264,6 +266,14 @@ export type CommandSearchCriteria = {
    * both. An empty list is ignored rather than matching nothing.
    */
   statuses?: Array<string> | null | undefined;
+};
+
+/** The physical unit a rule-triggered command was frozen to: the device row ID and the replacement generation. */
+export type CommandSourceUnitInput = {
+  /** The device row ID, as a decimal string. */
+  deviceId: string;
+  /** The unit generation, as a decimal string; 0 is the original unit. */
+  generation: string;
 };
 
 export type CommandsQueryVariables = Exact<{

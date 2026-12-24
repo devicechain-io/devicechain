@@ -126,8 +126,10 @@ type Api struct {
 	// Devices resolves a device's profile in device-management; Desired puts messages on a
 	// device's desired-state channel; Secrets holds each tenant's capability key.
 	Devices DeviceLookup
-	Desired DesiredPublisher
-	Secrets secrets.SecretStore
+	// PhysicalUnits stays off until the replacement boundary and issuer drain are qualified.
+	PhysicalUnits bool
+	Desired       DesiredPublisher
+	Secrets       secrets.SecretStore
 	// Policy is how long the platform waits in each phase of an attempt.
 	Policy ota.Policy
 	// AllowUnverified is the FIXED config updates.allowUnverifiedArtifacts. False means only an

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -20,18 +21,18 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ReplacementBoundary is deliberately unwired until closure, transport
-// drainage and rollout qualification ship. Exchange contacts the named owner
-// outside DM transactions. Qualify must pin current compatibility and drain
-// evidence locally through commit. No flag or elapsed time can provide it.
+// ReplacementBoundary is deliberately unwired until closure and rollout
+// qualification ship. Drain settles earlier sends. ClearMQTT checks the
+// outgoing unit on the brokers, using the supplied fence check before each
+// kick. Exchanges and both drains run outside DM transactions.
 //
 // While it is nil, a slow, locked or missing unit_replacements must not affect
 // a connect with an existing credential or a service start. (Adopting a device
 // and renewing its certificate read the table either way.)
 //
 // Owed before any build wires it:
-//   - Both owners close admission, commands are reissued, and transport
-//     sessions of the outgoing unit are drained.
+//   - Both owners close admission, commands are reissued, and prepare
+//     refuses routes or historical writers outside the MQTT proof.
 //   - Command writes take the authoritative generation in their transaction,
 //     and replacements recorded before closure existed are reconciled.
 //   - Rollout qualification excludes overlapping pods that have no boundary.
@@ -42,8 +43,14 @@ import (
 //     checked today, because nothing can qualify one and the read would make
 //     startup depend on this table.
 type ReplacementBoundary interface {
+	ReplacementOwners
+	ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error
+}
+
+type ReplacementOwners interface {
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
 	Drain(context.Context, unitswap.Binding) error
+	// Qualify pins current compatibility and settlement evidence through commit.
 	Qualify(*gorm.DB, unitswap.Binding) error
 }
 
@@ -122,6 +129,7 @@ type ConnectUnit struct {
 	Prior      bool
 	Pending    bool
 	Checked    bool
+	Bound      bool // credential proves this exact generation
 }
 
 // CheckConnectUnit is called only after proof of the password or token. MQTT
@@ -171,7 +179,9 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 	if row.Qualified && !currentCredential(&row.DeviceCredential, row.UnitGeneration) {
 		return 0, ErrCredentialNotResolved
 	}
-	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true}
+	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true,
+		Bound: !row.Pending && (currentCredential(&row.DeviceCredential, row.UnitGeneration) ||
+			row.UnitGeneration == 0 && !row.PriorUnit && row.ReplacementGeneration == nil)}
 	return row.UnitGeneration, nil
 }
 
@@ -189,6 +199,15 @@ type CommandUnitVerdict struct {
 // CommandUnits resolves each target, its current journal head, ownership and
 // published vocabulary in a single tenant-scoped snapshot.
 func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, payload []byte) ([]CommandUnitVerdict, error) {
+	return api.unitTargets(ctx, tokens, &key, payload)
+}
+
+// DeviceUnits returns the same unit snapshot used for command admission.
+func (api *Api) DeviceUnits(ctx context.Context, tokens []string) ([]CommandUnitVerdict, error) {
+	return api.unitTargets(ctx, tokens, nil, nil)
+}
+
+func (api *Api) unitTargets(ctx context.Context, tokens []string, key *string, payload []byte) ([]CommandUnitVerdict, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if api.Replacement == nil || !ok || core.IsSystemContext(ctx) {
 		return nil, unitswap.ErrUnavailable
@@ -212,7 +231,7 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 			byToken[device.Token] = device
 			tokenOf[device.ID] = device.Token
 			ids = append(ids, device.ID)
-			if !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
+			if key != nil && !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
 				types = append(types, device.DeviceTypeId)
 			}
 		}
@@ -220,11 +239,15 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 		if err != nil {
 			return err
 		}
-		decisions, err := commandUnitDecisions(tx, types, key, payload)
-		if err != nil {
-			return err
+		var decisions map[uint]vocabularyDecision
+		var freeForm vocabularyDecision
+		if key != nil {
+			decisions, err = commandUnitDecisions(tx, types, *key, payload)
+			if err != nil {
+				return err
+			}
+			freeForm = decideAgainstVocabulary(vocabularyOf(nil), *key, payload)
 		}
-		freeForm := decideAgainstVocabulary(vocabularyOf(nil), key, payload)
 		for _, token := range dedupeTokens(tokens) {
 			row := CommandUnitVerdict{DeviceToken: token}
 			device, found := byToken[token]
@@ -232,6 +255,10 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 				row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceNotFound, "%s", deviceNotFoundReason(token))
 			} else {
 				row.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: device.ID, Generation: device.UnitGeneration, Anchors: anchors[token]}
+				if key == nil {
+					out = append(out, row)
+					continue
+				}
 				decision, ok := decisions[device.DeviceTypeId]
 				if !ok {
 					decision = freeForm
@@ -667,7 +694,10 @@ func operationRow(tx *gorm.DB, b unitswap.Binding) *gorm.DB {
 // deleters respect the outstanding operation across that gap, so rollout
 // qualification must still exclude older writers before enablement.
 func (api *Api) checkPreparedUnit(ctx context.Context, b unitswap.Binding) error {
-	db := api.RDB.DB(ctx)
+	return checkPreparedUnitOn(api.RDB.DB(ctx), b)
+}
+
+func checkPreparedUnitOn(db *gorm.DB, b unitswap.Binding) error {
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return gorm.ErrInvalidTransaction
 	}
@@ -815,6 +845,36 @@ func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
 		return operationRow(tx, b).Update("qualified_xid", gorm.Expr("pg_current_xact_id()::text")).Error
 	}
 	return nil
+}
+
+// Hold one session from the outgoing-unit check through installation. A
+// concurrent resume must not start another kick walk once the unit can connect.
+func (api *Api) installClearedUnit(ctx context.Context, b unitswap.Binding, token string, install func(*gorm.DB) error) error {
+	run := func(db *gorm.DB) error {
+		check := func(ctx context.Context) error {
+			return checkPreparedUnitOn(db.WithContext(ctx), b)
+		}
+		if err := check(ctx); err != nil {
+			return err
+		}
+		if err := api.Replacement.ClearMQTT(ctx, b, token, check); err != nil {
+			return fmt.Errorf("replacement %s remains pending: %w", b.Operation, err)
+		}
+		// One transaction per proof. An operator retry starts a fresh broker walk.
+		return db.Transaction(install, readCommittedTx(db)...)
+	}
+	db := api.RDB.DB(ctx)
+	if db.Dialector.Name() != "postgres" {
+		return retryUnitWrite(ctx, false, func() error { return run(db) })
+	}
+	key := rdb.AdvisoryLockKey(fmt.Sprintf("device-management/replacement/%d", b.DeviceID))
+	ran, err := api.RDB.TryAdvisoryLockSession(ctx, key, func(pinned *gorm.DB) error {
+		return retryUnitWrite(ctx, false, func() error { return run(pinned) })
+	})
+	if err == nil && !ran {
+		return fmt.Errorf("%w: replacement %s is being cleared. Resume after the current attempt ends", unitswap.ErrBlocked, b.Operation)
+	}
+	return err
 }
 
 func commitUnit(tx *gorm.DB, b unitswap.Binding, generation uint) error {

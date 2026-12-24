@@ -277,11 +277,10 @@ var rawAllowCore = rawAreaAllowList{
 				"tenant and returns no row content; the tables are constants quoted by Table.quoted",
 		},
 		{
-			Path: "backend/core/attrprotocol/attrprotocol.go", Func: "lockTenantDevices", Count: 1,
-			Why: "the tenant purge's BeforeDelete hook: locks the purged tenant's device rows FOR UPDATE in id " +
-				"order before the sweep deletes them, so the purge and a device attribute writer take the device " +
-				"row first and cannot deadlock. The tenant is a bound parameter; it reads only ids, under the " +
-				"purge's system context",
+			Path: "backend/core/attrprotocol/attrprotocol.go", Func: "RegisterPurge", Count: 5,
+			Why: "the purge locks the bound tenant's alarm proposals and devices in id order, alarms in token " +
+				"order, then cycle owners in alarm id order before deleting children. All five queries discard the ids and run " +
+				"under the purge's system context",
 		},
 	},
 }
