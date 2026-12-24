@@ -12,6 +12,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/userclient"
+	"github.com/devicechain-io/dcctl/apiclient"
+	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
 )
 
@@ -59,4 +61,23 @@ func resolveTenant(cmd *cobra.Command, selection string, identity userclient.Ide
 		slices.Sort(ids)
 		return "", fmt.Errorf("tenant name %q is ambiguous (IDs %q); specify the exact ID", name, ids)
 	}
+}
+
+// pinnedTenantSession signs in once, resolves the --tenant selection with resolveTenant (a bare ID
+// stays literal, a visible name becomes its ID), writes the resolved ID back to *tenant so the rest
+// of the command prints and uses it, and returns a session that reuses that sign-in. It is the one
+// door for the commands that open their own session.
+func pinnedTenantSession(cmd *cobra.Command, server string, tls bool, userGraphQL, email, password string, tenant *string, writes bool, versions ...apiclient.EndpointVersion) (*userclient.TenantSession, error) {
+	otp := otpFunc(otpFlag(cmd))
+	identity, err := userclient.LoginWithOTP(cmd.Context(), nil, userGraphQL, email, password, otp)
+	if err != nil {
+		return nil, err
+	}
+	id, err := resolveTenant(cmd, *tenant, identity, userGraphQL, sim.AdminURL(server, tls), writes)
+	if err != nil {
+		return nil, err
+	}
+	*tenant = id
+	return apiclient.NewTenantSession(nil, userGraphQL, email, password, id, versions...).
+		WithInitialIdentity(identity.IdentityToken).WithOTP(otp), nil
 }
