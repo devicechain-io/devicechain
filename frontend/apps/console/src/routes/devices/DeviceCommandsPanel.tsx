@@ -23,6 +23,7 @@ import { HintText } from '@/components/ui/hint-text';
 import { FormField } from '@/components/ui/form-field';
 import { CommandParameterForm } from './CommandParameterForm';
 import { HeldWhileDisabledNotice } from './HeldWhileDisabledNotice';
+import { CommandReissueDetails } from './CommandReissueDetails';
 import { EMPTY_SPARKPLUG_WRITE, SparkplugWriteForm, type SparkplugWriteValues } from './SparkplugWriteForm';
 import { SparkplugOutcomeNote } from './SparkplugOutcomeNote';
 import { SPARKPLUG_WRITE_KEY, buildSparkplugWritePayload, type SparkplugWriteErrors } from './sparkplugCommands';
@@ -48,6 +49,7 @@ import { errMessage, useReload } from '@/routes/common';
 import {
   listCommands,
   getCommandByToken,
+  getCommandById,
   createCommand,
   cancelCommand,
   type Command,
@@ -67,8 +69,7 @@ export const COMMAND_HIGHLIGHT_MS = 2500;
 
 // The command a URL fragment names: `#command-<token>`, the token percent-encoded as the approvals
 // inbox writes it. Anything else, or a fragment that does not decode, names none.
-export function commandAnchor(hash: string): string | undefined {
-  const prefix = '#command-';
+export function commandAnchor(hash: string, prefix = '#command-'): string | undefined {
   if (!hash.startsWith(prefix) || hash.length === prefix.length) return undefined;
   try {
     return decodeURIComponent(hash.slice(prefix.length));
@@ -109,16 +110,22 @@ export function commandAnchor(hash: string): string | undefined {
 // loaded page is read by token and shown above the history, and one that is gone is said so.
 export function DeviceCommandsPanel({
   deviceToken,
+  deviceName = deviceToken,
   canRead = true,
   canIssue,
   canCancel,
   anchorToken,
+  anchorId,
+  onSelectCommand,
 }: {
   deviceToken: string;
+  deviceName?: string;
   canRead?: boolean;
   canIssue: boolean;
   canCancel: boolean;
   anchorToken?: string;
+  anchorId?: string;
+  onSelectCommand?: (token: string) => void;
 }) {
   // A number box holding text that is not a number would be left out of the command, so the
   // button waits until it is fixed.
@@ -180,39 +187,44 @@ export function DeviceCommandsPanel({
   // shown above the history and is not polled; a command that is not this device's, or that no
   // longer exists, is reported rather than quietly ignored.
   const [linked, setLinked] = useState<
-    { token: string; state: 'loading' | 'gone' | 'failed' } | { token: string; state: 'found'; command: Command } | null
+    { key: string; state: 'loading' | 'gone' | 'failed' } | { key: string; state: 'found'; command: Command } | null
   >(null);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const handledAnchor = useRef<string | null>(null);
-  const anchorOnPage = anchorToken != null && commands.some((c) => c.token === anchorToken);
+  const anchor = anchorId ?? anchorToken;
+  const key = anchor && JSON.stringify([deviceToken, anchorId != null, anchor]);
+  const selectedCommand = anchor ? commands.find((c) => anchorId != null ? c.id === anchorId : c.token === anchorToken) : undefined;
+  const selectedToken = selectedCommand?.token;
   useEffect(() => {
-    if (!anchorToken || !history) return;
-    // The device is part of the key: the same token on another device's page is another link.
-    const key = `${deviceToken}/${anchorToken}`;
-    if (handledAnchor.current === key) return;
-    handledAnchor.current = key;
-    if (anchorOnPage) {
-      setLinked(null);
-      setHighlighted(anchorToken);
+    if (!key || !anchor || !history) {
+      handledAnchor.current = null;
       return;
     }
-    setLinked({ token: anchorToken, state: 'loading' });
+    if (handledAnchor.current === key && (selectedToken || linked?.key === key)) return;
+    handledAnchor.current = key;
+    if (selectedToken) {
+      setLinked(null);
+      setHighlighted(selectedToken);
+      return;
+    }
+    setLinked({ key, state: 'loading' });
     // An answer that arrives after the link moved on is ignored.
     const current = () => handledAnchor.current === key;
-    getCommandByToken(anchorToken).then(
+    const lookup = anchorId != null ? getCommandById : getCommandByToken;
+    lookup(anchor).then(
       (command) => {
         if (!current()) return;
         if (command && command.deviceToken === deviceToken) {
-          setLinked({ token: anchorToken, state: 'found', command });
-          setHighlighted(anchorToken);
+          setLinked({ key, state: 'found', command });
+          setHighlighted(command.token);
         } else {
-          setLinked({ token: anchorToken, state: 'gone' });
+          setLinked({ key, state: 'gone' });
         }
       },
-      () => current() && setLinked({ token: anchorToken, state: 'failed' }),
+      () => current() && setLinked({ key, state: 'failed' }),
     );
-  }, [anchorToken, history != null, anchorOnPage, deviceToken]);
-  const shownLinked = linked && linked.token === anchorToken ? linked : null;
+  }, [key, anchor, history != null, selectedToken, deviceToken, anchorId, linked?.key]);
+  const shownLinked = !selectedCommand && linked?.key === key ? linked : null;
 
   // Scroll once the row is in the document, then let the highlight fade.
   useEffect(() => {
@@ -397,7 +409,12 @@ export function DeviceCommandsPanel({
             {formatTime(command.queuedTime)}
           </DataTableCell>
           <DataTableCell className="font-medium text-foreground">
-            {command.name}
+            {onSelectCommand ? (
+              <Button variant="link" size="inline" className="whitespace-normal text-left text-foreground max-sm:min-h-0 max-sm:min-w-0"
+                onClick={() => onSelectCommand(command.token)}>
+                {command.name}
+              </Button>
+            ) : command.name}
             {/* 🔴 THE LINK IS GATED ON `batchToken` BEING NON-NULL, and on nothing
                 else. That field is the service's own record of which fleet write
                 minted this command; a command issued one at a time has it null.
@@ -434,6 +451,9 @@ export function DeviceCommandsPanel({
               <Button variant="outline" size="sm" onClick={() => cancel(command)}>
                 {t('cancel')}
               </Button>
+            )}
+            {(pinned || command === selectedCommand) && (
+              <CommandReissueDetails command={command} deviceName={deviceName} canIssue={canIssue} onOpenNew={reload} />
             )}
           </DataTableCell>
     </DataTableRow>
@@ -558,7 +578,7 @@ export function DeviceCommandsPanel({
               : shownLinked.state === 'gone'
                 ? 'linkedCommandGone'
                 : 'linkedCommandFailed',
-            { token: shownLinked.token },
+            { token: anchor },
           )}
         </p>
       )}
