@@ -176,7 +176,7 @@ func (s *Service) vouch(ctx context.Context, tenant string, who model.PrincipalS
 
 // checkStanding asks user-management whether the sign-in who's token descends from is still
 // open and holds both authorities now.
-func (s *Service) checkStanding(ctx context.Context, who model.PrincipalSession) error {
+func (s *Service) checkStanding(ctx context.Context, who model.PrincipalSession, extra ...string) error {
 	var standing model.PrincipalSessionStandingChecker
 	if s.opts.Standing != nil {
 		standing = s.opts.Standing()
@@ -185,7 +185,7 @@ func (s *Service) checkStanding(ctx context.Context, who model.PrincipalSession)
 		return model.ErrFleetEvidenceUnavailable
 	}
 	answer, err := standing.PrincipalSessionStanding(ctx, []model.PrincipalSession{who},
-		[]string{string(auth.DeviceRead), string(auth.FleetExportEvidence)})
+		append([]string{string(auth.DeviceRead), string(auth.FleetExportEvidence)}, extra...))
 	if err != nil {
 		return model.ErrFleetEvidenceUnavailable
 	}
@@ -432,6 +432,18 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant st
 		refuse(w, err)
 		return
 	}
+	// A firmware change's evidence names the artifact it installs, so the caller's standing now must
+	// include reading artifacts as well.
+	var extra []string
+	if firmware, ok := s.opts.Source.(interface {
+		FleetEvidenceExtraAuthorities(ctx context.Context, token string) ([]string, error)
+	}); ok {
+		var err error
+		if extra, err = firmware.FleetEvidenceExtraAuthorities(captureCtx, token); err != nil {
+			refuse(w, err)
+			return
+		}
+	}
 	file, err := s.stage(captureCtx, tenant, token)
 	if err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Msg("Bulk-change evidence download refused before any byte was sent.")
@@ -458,7 +470,7 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant st
 		refuse(w, err)
 		return
 	}
-	if err := s.recheckStanding(ctx, tenant, who); err != nil {
+	if err := s.recheckStanding(ctx, tenant, who, extra...); err != nil {
 		refuse(w, err)
 		return
 	}
@@ -470,13 +482,13 @@ func (s *Service) download(ctx context.Context, w http.ResponseWriter, tenant st
 }
 
 // recheckStanding is the standing half of vouch again, under the tenant's gate.
-func (s *Service) recheckStanding(ctx context.Context, tenant string, who model.PrincipalSession) error {
+func (s *Service) recheckStanding(ctx context.Context, tenant string, who model.PrincipalSession, extra ...string) error {
 	done, err := s.enterVouch(ctx, tenant)
 	if err != nil {
 		return err
 	}
 	defer done()
-	return s.checkStanding(ctx, who)
+	return s.checkStanding(ctx, who, extra...)
 }
 
 // stage captures, commits, signs and stages the complete file. The capture's transaction

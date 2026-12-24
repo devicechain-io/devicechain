@@ -653,6 +653,7 @@ type FleetOperationProgress struct {
 	ServerApplied                                      int32
 	AwaitingEvidence                                   int32
 	Retrying                                           int32
+	Dispatching                                        int32
 }
 
 // FleetOperationProgressOf counts the lines of an operation by state with one grouped query.
@@ -675,6 +676,8 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 		case ledger.PostingPlanned:
 			p.Planned += n
 			p.Retrying += int32(r.Retries)
+		case ledger.PostingDispatching:
+			p.Dispatching += n
 		case ledger.PostingRefused:
 			p.Refused += n
 		case ledger.PostingSkipped:
