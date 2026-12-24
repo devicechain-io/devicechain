@@ -6,6 +6,8 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -15,8 +17,11 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
+	handoffidentity "github.com/devicechain-io/dc-microservice/handoff/identity"
+	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -72,6 +77,82 @@ type holdAnswer = handoff.Envelope[handoff.Decision]
 
 type holdCoordinates struct {
 	Sequence, Erasure int64
+	peer              *handoff.Binding
+}
+
+// ControlHoldRequest is the local request whose standing and scope must be
+// rechecked before signing a seal and again before committing the hold.
+type ControlHoldRequest = holdRequest
+
+// ControlHoldEvidence supplies the trusted CD gate view and the credentials
+// already obtained from workload registration. Only ReadGate may perform I/O.
+// It must authenticate a fresh primary observation for this tenant in any
+// gate state, with an empty RequestID. Authorize rechecks live standing, scope
+// and lifecycle, including evidence for holder loss or purge. DrainIssuer
+// supplies the independently trusted signing boot for this drain. Those
+// methods and SigningKey use local evidence and refuse missing or expired data.
+type ControlHoldEvidence interface {
+	ReadGate(context.Context) (handoff.Binding, error)
+	Authorize(context.Context, ControlHoldRequest, handoff.Binding, time.Time) (bool, error)
+	SigningKey(handoff.Binding, handoff.Operation, time.Time) (handoff.Certification, ed25519.PrivateKey, error)
+	DrainIssuer(context.Context, handoff.Binding, time.Time) (string, *rsa.PublicKey, handoff.Producer, error)
+}
+
+type signedHoldAuthority struct{ evidence ControlHoldEvidence }
+
+// ConfigureControlHoldCoordination installs the CD client and its evidence
+// provider before serving requests. Ordinary installs leave the feature off.
+func (api *Api) ConfigureControlHoldCoordination(gate handoff.Gate, evidence ControlHoldEvidence) {
+	if attributeClaimsEnabled && gate != nil && evidence != nil {
+		api.holds = holdCoordinator{gate: gate, authority: signedHoldAuthority{evidence}}
+	}
+}
+
+func (a signedHoldAuthority) Coordinates(ctx context.Context) (holdCoordinates, error) {
+	b, err := a.evidence.ReadGate(ctx)
+	if err != nil {
+		return holdCoordinates{}, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) || b.Activation.Tenant != tenant || b.RequestID != "" {
+		return holdCoordinates{}, errControlDeferred
+	}
+	return holdCoordinates{Sequence: b.GateSequence, Erasure: b.CDErasureEpoch, peer: &b}, nil
+}
+
+func (a signedHoldAuthority) Current(ctx context.Context, req holdRequest, c holdCoordinates, now time.Time) (bool, error) {
+	return a.evidence.Authorize(ctx, req, *c.peer, now)
+}
+
+func signControlHold[T handoff.Intent | handoff.Decision](source ControlHoldEvidence, b handoff.Binding, op handoff.Operation, body T, now time.Time) (handoff.Envelope[T], error) {
+	cert, key, err := source.SigningKey(b, op, now)
+	if err != nil {
+		return handoff.Envelope[T]{}, err
+	}
+	return handoffidentity.Sign(key, cert, body, now, cert.ValidUntil)
+}
+
+func (a signedHoldAuthority) SignSeal(body handoff.Intent, now time.Time) (holdSeal, error) {
+	return signControlHold(a.evidence, body.Binding, handoff.OpSeal, body, now)
+}
+
+func (a signedHoldAuthority) SignDecision(body handoff.Decision, now time.Time) (holdAnswer, error) {
+	return signControlHold(a.evidence, body.Intent.Binding, handoff.OpDecision, body, now)
+}
+
+func (a signedHoldAuthority) Verify(ctx context.Context, proof holdProof, intent handoff.Intent, sealHash handoff.Digest, now time.Time) error {
+	issuer, key, producer, err := a.evidence.DrainIssuer(ctx, intent.Binding, now)
+	if err != nil {
+		return err
+	}
+	if proof.Certificate.Operation != handoff.OpDrained || producer.Workload != controljournal.CommandDelivery {
+		return errControlDeferred
+	}
+	_, err = handoffidentity.Verify(ctx, proof, handoffidentity.Expected{
+		Issuer: issuer, Key: key, Producer: producer, Audience: controljournal.DeviceManagement,
+		Binding: intent.Binding, Intent: intent, SealHash: sealHash,
+	}, now, nil)
+	return err
 }
 
 // Coordinates is the ONLY method allowed to perform I/O. It runs outside
@@ -123,7 +204,7 @@ func (row *holdIntent) decode() (holdSeal, error) {
 		s.Body.Binding.Activation.Tenant != row.TenantId || sha256.Sum256(row.Request) != s.Body.RequestHash {
 		return holdSeal{}, errControlDeferred
 	}
-	canonical, err := json.Marshal(s)
+	canonical, err := workload.Canonical(s)
 	if err != nil || !bytes.Equal(canonical, row.Seal) {
 		return holdSeal{}, errControlDeferred
 	}
@@ -259,7 +340,7 @@ func (api *Api) runHoldRound(ctx context.Context, group bool, id string, mutate 
 	if api.holds.gate == nil {
 		return nil, errControlDeferred
 	}
-	proof, err := api.holds.gate.Seal(controlFactContext(ctx), r.seal)
+	proof, err := r.drain(ctx)
 	if err != nil {
 		return nil, r.wait(ctx, err)
 	}
@@ -370,6 +451,18 @@ func (r *holdRound) admit(tx *gorm.DB, now time.Time, req holdRequest) (bool, er
 		return false, errControlDeferred
 	}
 	seq, epoch := r.coordinates.Sequence, r.coordinates.Erasure
+	if seq <= 0 || epoch < 0 || owner.Incarnation == 0 {
+		return false, errControlDeferred
+	}
+	binding := handoff.Binding{Activation: active.PolicyStamp, Incarnation: owner.Incarnation, PlacementGroup: owner.PlacementGroup,
+		PlacementEpoch: owner.PlacementEpoch, DMErasureEpoch: owner.ErasureEpoch, CDErasureEpoch: epoch, GateSequence: seq, RequestID: r.id}
+	if peer := r.coordinates.peer; peer != nil {
+		expected := binding
+		expected.RequestID = ""
+		if *peer != expected {
+			return false, errHoldChanged
+		}
+	}
 	allowed, err := api.holds.authority.Current(ctx, req, *r.coordinates, now)
 	if err != nil {
 		return false, err
@@ -377,11 +470,6 @@ func (r *holdRound) admit(tx *gorm.DB, now time.Time, req holdRequest) (bool, er
 	if !allowed {
 		return false, errHoldChanged
 	}
-	if seq <= 0 || epoch < 0 || owner.Incarnation == 0 {
-		return false, errControlDeferred
-	}
-	binding := handoff.Binding{Activation: active.PolicyStamp, Incarnation: owner.Incarnation, PlacementGroup: owner.PlacementGroup,
-		PlacementEpoch: owner.PlacementEpoch, DMErasureEpoch: owner.ErasureEpoch, CDErasureEpoch: epoch, GateSequence: seq, RequestID: r.id}
 	scopeBytes, err := json.Marshal([]any{req.Scoped, req.Scope, req.Anchors})
 	if err != nil {
 		return false, err
@@ -403,7 +491,7 @@ func (r *holdRound) admit(tx *gorm.DB, now time.Time, req holdRequest) (bool, er
 	if seal.Body != intent || seal.Signature == "" || !validHoldWindow(seal.Certificate, seal.IssuedAt, seal.ValidUntil, now, binding, handoff.OpSeal) {
 		return false, errControlDeferred
 	}
-	raw, err := json.Marshal(seal)
+	raw, err := workload.Canonical(seal)
 	if err != nil {
 		return false, err
 	}
@@ -470,7 +558,7 @@ func (r *holdRound) FinalizeHold(ctx context.Context, proof holdProof) (holdAnsw
 		if err := db.Take(&head).Error; err != nil {
 			return err
 		}
-		raw, err := json.Marshal(proof)
+		raw, err := workload.Canonical(proof)
 		if err != nil {
 			return err
 		}
@@ -532,7 +620,7 @@ func (r *holdRound) decide(db *gorm.DB, now time.Time, d handoff.Decision, drain
 	if answer.Signature == "" || answer.Body != d || !validHoldWindow(answer.Certificate, answer.IssuedAt, answer.ValidUntil, now, d.Intent.Binding, handoff.OpDecision) {
 		return holdAnswer{}, errControlDeferred
 	}
-	raw, err := json.Marshal(answer)
+	raw, err := workload.Canonical(answer)
 	if err != nil {
 		return holdAnswer{}, err
 	}
@@ -607,6 +695,12 @@ func (api *Api) deliverHold(ctx context.Context, row holdIntent) error {
 		return fmt.Errorf("hold %s decision pending delivery: %w", row.RequestID, err)
 	}
 	return api.passDB(ctx).Model(&holdIntent{}).Where("request_id = ? AND decision = ?", row.RequestID, row.Decision).Update("reopened", true).Error
+}
+
+// CD owns the outstanding attempt count and returns the receipt only once its
+// gate is drained. Hold preparation and purge use the same tenant-only call.
+func (r *holdRound) drain(ctx context.Context) (holdProof, error) {
+	return r.api.holds.gate.Seal(controlFactContext(ctx), r.seal)
 }
 
 // A Seal error carries no authority. An optional count is display-only.
