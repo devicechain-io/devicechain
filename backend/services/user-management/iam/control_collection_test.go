@@ -89,9 +89,9 @@ func lostRoute(t *testing.T, steps int) (*Coordinator, *fakeAbortOwners, Control
 	c, f, in := abortFixture(t, steps)
 	c.scan = withoutRoute(f.census)
 	if steps == 6 {
-		status, err := c.Status(t.Context(), in.Tenant)
-		require.NoError(t, err)
-		require.True(t, status.Fenced)
+		var released journalRequest
+		require.NoError(t, f.db.Take(&released).Error)
+		require.NoError(t, c.fenceRelease(t.Context(), released, "EXCLUSION_LOST"))
 	} else {
 		require.ErrorContains(t, c.Resume(t.Context()), errActivationFenced.Error())
 		ExpireLeaseForTest(t, c.store)

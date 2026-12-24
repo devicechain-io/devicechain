@@ -310,6 +310,11 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				observed.ProofRound != proof.ProofRound || scanRevision != revision) {
 				return errActivationFenced
 			}
+			// Only the caller's current policy revisions can authorize a
+			// delivery loss decision for this committed operation.
+			if source.committedEnforce() && !in.current(p) {
+				return ErrControlAdmissionPolicyRevision
+			}
 			held, err := source.deliveryFenced(tx)
 			if err != nil {
 				return err
@@ -323,8 +328,10 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 			}
 			if source.committedEnforce() {
 				if reason := deliveryLoss(*writers, in.Tenant); reason != "" {
-					// Commit the fence independently. A stale caller or
-					// competing return must not roll back an observed loss.
+					if !source.onPolicy(p) {
+						return ErrControlAdmissionPolicyRevision
+					}
+					// Commit the fence independently of queueing the return.
 					lossRecorded = true
 					return c.recordDeliveryLoss(tx, source, reason)
 				}
