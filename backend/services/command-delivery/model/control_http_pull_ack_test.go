@@ -106,6 +106,9 @@ func TestHTTPPullAckIsRefusedOnlyOnAClosedRoute(t *testing.T) {
 	again, err := api.PullCommands(ctx, "pump-0000", 1)
 	require.NoError(t, err)
 	require.Empty(t, again)
+	require.False(t, ack(oneway, "pump-0000"), "a refused command stays refused")
+	require.Equal(t, first, row(oneway))
+	require.True(t, ack(twoway, "pump-0001"), "a repeat of an accepted ACK is still accepted")
 }
 
 // The correction and the refusal are one transaction: when the write fails there is no answer.

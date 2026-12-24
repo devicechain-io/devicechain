@@ -461,7 +461,7 @@ func (api *Api) acknowledgeDelivery(ctx context.Context, db *gorm.DB, token, dev
 		return false, refuseClosedAck(db, found)
 	}
 	if found.DeliveredTime.Valid {
-		return true, nil
+		return ackStands(found), nil
 	}
 	if found.Status != CommandSent.String() {
 		return false, nil
@@ -491,9 +491,17 @@ func (api *Api) acknowledgeDelivery(ctx context.Context, db *gorm.DB, token, dev
 		if _, err := api.responseOnTerminal(ctx, current); err != nil {
 			return false, err
 		}
-		return current.DeliveredTime.Valid, nil
+		return ackStands(current), nil
 	}
 	return true, nil
+}
+
+// ackStands reports whether a repeated acknowledgement is still accepted. A ONEWAY command that
+// was delivered and is no longer SUCCESSFUL was refused on a closed route (refuseClosedAck): the
+// device stays refused after the route opens again.
+func ackStands(c *Command) bool {
+	refused := c.DeliveryMode.String == DeliveryModeOneway && c.Status != CommandSuccessful.String()
+	return c.DeliveredTime.Valid && !refused
 }
 
 // RecordPulledResponse records what a pull-channel device did with a command, settling it
