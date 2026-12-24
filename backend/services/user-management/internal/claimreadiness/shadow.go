@@ -328,17 +328,28 @@ func (r ownerReviewer) publisherState(ctx context.Context, l cj.ShadowLook, pods
 	}
 	s := p.Status.ContainerStatuses[0]
 	e := cj.ShadowCensusObservation{ShadowLook: l, ContainerID: s.ContainerID}
-	if t := s.State.Terminated; t != nil {
+	// The next container moves this one's end to LastState. There it counts only
+	// with this process's key, or the successor below has to prove itself.
+	t := s.ended()
+	if s.State.Terminated != nil || t.Message == l.BootID {
 		// Kubernetes writes ContainerStatusUnknown when the kubelet can no longer
 		// find the container, which is not a report that the process ended.
 		if t.Reason == "ContainerStatusUnknown" || (p.Status.Phase != "Running" && p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed") {
 			return none, errInconclusive
 		}
-		if s.State.Running != nil || s.State.Waiting != nil || s.ContainerID != l.Registered.ContainerID || t.ContainerID != s.ContainerID ||
-			!t.StartedAt.Equal(l.Registered.ContainerStartedAt) || t.FinishedAt.Before(t.StartedAt) || !l.Registered.Ended(t.FinishedAt) {
+		if s.State.Terminated != nil && (s.State.Running != nil || s.State.Waiting != nil || t.ContainerID != s.ContainerID) {
+			return none, errInconclusive
+		}
+		if named, same := t.Message == l.BootID, t.ContainerID == l.Registered.ContainerID; named != same {
+			return none, fmt.Errorf("%w: %s ended with process key %q, and this publisher registered container %s. "+
+				"A container that stopped before it recorded its key can cause this. It keeps blocking claims activation and needs an operator decision",
+				errInconclusive, t.ContainerID, t.Message, l.Registered.ContainerID)
+		}
+		if t.ContainerID != l.Registered.ContainerID || !t.StartedAt.Equal(l.Registered.ContainerStartedAt) || t.FinishedAt.Before(t.StartedAt) || !l.Registered.Ended(t.FinishedAt) {
 			return none, errInconclusive
 		}
 		e.PodState, e.ContainerStartedAt, e.ContainerFinishedAt = "POD_TERMINATED", t.StartedAt.UTC(), t.FinishedAt.UTC()
+		e.ContainerID, e.EndedKeyID = t.ContainerID, t.Message
 		return e, nil
 	}
 	if s.State.Running == nil || s.State.Waiting != nil || s.RestartCount < 1 || s.ContainerID == l.Registered.ContainerID ||

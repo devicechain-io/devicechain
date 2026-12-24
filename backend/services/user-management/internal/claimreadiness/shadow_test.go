@@ -157,7 +157,7 @@ func TestBrokerMembership(t *testing.T) {
 }
 
 func TestRawPublisherCensus(t *testing.T) {
-	for _, fault := range []string{"", "deleting", "force deleted", "replacement", "duplicate pod", "node lost", "pod gc", "wrong node", "other name", "namespace", "running", "waiting", "container", "terminated id", "start", "finish", "missing status", "other status", "node denied", "set denied", "page denied", "missing page", "node changed", "node deleted", "stale", "future", "unreachable", "not ready", "missing ready", "ambiguous ready", "broker error", "unmarked", "server restarted during scan", "server started again during scan", "set replaced", "set changed", "revision changed", "broker replaced", "lost termination during scan", "restarted during scan", "gone during scan", "node replaced during scan", "missing pin", "no process start", "no observer", "previous container", "same second", "status unknown", "phase unknown", "phase pending", "phase empty", "still running phase", "lease denied", "lease of another node", "lease of the old node", "unowned lease", "lease holder", "lease leaving", "lease lapsed", "long lease lapsed", "lease from the future", "lease without duration"} {
+	for _, fault := range []string{"", "deleting", "force deleted", "replacement", "duplicate pod", "node lost", "pod gc", "wrong node", "other name", "namespace", "running", "waiting", "container", "terminated id", "start", "finish", "missing status", "other status", "node denied", "set denied", "page denied", "missing page", "node changed", "node deleted", "stale", "future", "unreachable", "not ready", "missing ready", "ambiguous ready", "broker error", "unmarked", "server restarted during scan", "server started again during scan", "set replaced", "set changed", "revision changed", "broker replaced", "lost termination during scan", "restarted during scan", "gone during scan", "node replaced during scan", "missing pin", "no process start", "no observer", "no key in the message", "key of another process", "container of another process", "end of another container", "previous container", "same second", "status unknown", "phase unknown", "phase pending", "phase empty", "still running phase", "lease denied", "lease of another node", "lease of the old node", "unowned lease", "lease holder", "lease leaving", "lease lapsed", "long lease lapsed", "lease from the future", "lease without duration"} {
 		t.Run(fault, func(t *testing.T) {
 			l := publisherLook()
 			set, broker := stableBrokers()
@@ -166,7 +166,7 @@ func TestRawPublisherCensus(t *testing.T) {
 			s := &p.Status.ContainerStatuses[0]
 			s.ContainerID = "old"
 			s.State.Running = nil
-			s.State.Terminated = &terminatedState{ContainerID: "old", StartedAt: l.Registered.ContainerStartedAt, FinishedAt: time.Now(), Reason: "Error"}
+			s.State.Terminated = &terminatedState{ContainerID: "old", StartedAt: l.Registered.ContainerStartedAt, FinishedAt: time.Now(), Reason: "Error", Message: l.BootID}
 			now := time.Now()
 			heartbeat, status, uid := now, "True", "node-uid"
 			renewed, duration, holder := now.Add(-20*time.Second), 40, "node"
@@ -180,6 +180,14 @@ func TestRawPublisherCensus(t *testing.T) {
 				l.Registered.ProcessStartedAt = now.Add(time.Second)
 			case "same second":
 				l.Registered.ProcessStartedAt = s.State.Terminated.FinishedAt
+			case "no key in the message":
+				s.State.Terminated.Message = ""
+			case "key of another process":
+				s.State.Terminated.Message = "peer"
+			case "container of another process": // it registered the ID of the container before it
+				l.Registered.ContainerID = "before"
+			case "end of another container":
+				s.ContainerID, s.State.Terminated.ContainerID, s.State.Terminated.Message = "peer", "peer", "peer"
 			case "status unknown":
 				s.State.Terminated.Reason = "ContainerStatusUnknown"
 			case "phase unknown":
@@ -370,14 +378,63 @@ func TestRawPublisherCensus(t *testing.T) {
 			if fault != "" && fault != "deleting" && fault != "still running phase" {
 				require.Error(t, err)
 				require.Empty(t, out)
+				switch fault {
+				case "no key in the message", "key of another process", "container of another process":
+					require.ErrorIs(t, err, errInconclusive)
+					require.ErrorContains(t, err, "needs an operator decision")
+				}
 				return
 			}
 			require.NoError(t, err)
+			require.Equal(t, "old", out.EndedKeyID)
 			require.Equal(t, fault != "still running phase", terminalPod(p))
 			require.True(t, out.NodeRenewedAt.Equal(renewed))
 			require.True(t, out.ContainerFinishedAt.Equal(s.State.Terminated.FinishedAt))
 			require.Equal(t, "POD_TERMINATED", out.PodState)
 			require.True(t, out.NodeReady)
+		})
+	}
+}
+
+// The kubelet moves the end of a container to LastState when it waits for or
+// starts the next one. The process key there still names the one that ended.
+func TestPublisherEndInLastState(t *testing.T) {
+	for _, fault := range []string{"", "waiting", "other key", "no key", "other container", "other start", "ended before the process", "status unknown"} {
+		t.Run(fault, func(t *testing.T) {
+			l := publisherLook()
+			p := releasePod(testCatalogue("v2.0.0"), "cd", cj.CommandDelivery)
+			p.Metadata.Namespace, p.Spec.NodeName, p.Status.Phase = "ns", "node", "Running"
+			s := &p.Status.ContainerStatuses[0]
+			s.ContainerID, s.RestartCount, s.State.Running.StartedAt = "new", 1, time.Now().UTC()
+			end := &terminatedState{ContainerID: "old", StartedAt: l.Registered.ContainerStartedAt, FinishedAt: time.Now().UTC(), Message: l.BootID}
+			s.LastState.Terminated = end
+			switch fault {
+			case "waiting":
+				s.ContainerID, s.State.Running, s.State.Waiting = "old", nil, &struct{}{}
+			case "other key":
+				end.Message = "peer"
+			case "no key":
+				end.Message = ""
+			case "other container":
+				end.ContainerID = "peer"
+			case "other start":
+				end.StartedAt = end.StartedAt.Add(time.Second)
+			case "ended before the process":
+				end.FinishedAt = l.Registered.ProcessStartedAt
+			case "status unknown":
+				end.Reason = "ContainerStatusUnknown"
+			}
+			r := ownerReviewer{namespace: "ns"}
+			out, err := r.publisherState(t.Context(), l, []pod{p}, ShadowSources{}) // no successor can be asked
+			if fault != "" && fault != "waiting" {
+				require.ErrorIs(t, err, errInconclusive)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "POD_TERMINATED", out.PodState)
+			require.Equal(t, "old", out.ContainerID)
+			require.Equal(t, l.BootID, out.EndedKeyID)
+			require.True(t, r.confirmPublisher(t.Context(), out, []pod{p}))
 		})
 	}
 }
@@ -468,7 +525,7 @@ func TestPublisherBrokerBinding(t *testing.T) {
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	b := cj.OwnerBoot{Namespace: "ns", PodName: "cd", PodUID: "cd-uid", KeyID: cj.ActivationKeyID(pub), ContainerID: "cd"}
-	h := cj.PublisherHello{OwnerHello: cj.OwnerHello{Area: cj.CommandDelivery, PublicKey: pub, PodName: b.PodName, PodUID: b.PodUID}, ContainerID: b.ContainerID, ProcessStartedAt: time.Now().UTC()}
+	h := cj.PublisherHello{OwnerHello: cj.OwnerHello{Area: cj.CommandDelivery, PublicKey: pub, PodName: b.PodName, PodUID: b.PodUID}, ProcessStartedAt: time.Now().UTC()}
 	for _, fault := range []string{"legacy", "stable", "restart during scan", "changed before bind", "missing observer", "blind pod first", "replayed bind reply"} {
 		t.Run(fault, func(t *testing.T) {
 			e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)

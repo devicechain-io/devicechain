@@ -70,7 +70,7 @@ func TestOwnerEnrolmentIsOffWithoutTheCensusAndItsCatalogue(t *testing.T) {
 			if (strings.TrimSpace(files[ownerTemplate]) != "") != on {
 				t.Fatalf("owner objects rendered: %s", files[ownerTemplate])
 			}
-			for _, mark := range []string{"DC_OWNER_", "DC_PUBLISHER_OBSERVER_PASSWORD", "owner-enrolment", "8444", "-owner-"} {
+			for _, mark := range []string{"DC_OWNER_", "DC_PUBLISHER_OBSERVER_PASSWORD", "owner-enrolment", "8444", "-owner-", "publisher-key", "terminationMessage"} {
 				found := false
 				for file, body := range files {
 					found = found || (!strings.HasSuffix(file, "NOTES.txt") && strings.Contains(body, mark))
@@ -196,6 +196,28 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 		}
 		if !reflect.DeepEqual(env, want) {
 			t.Errorf("%s env: %v", area, env)
+		}
+		// Only command-delivery leaves its process key. Without File, a crash could
+		// put log lines in its place. An emptyDir lives exactly as long as the pod.
+		publisher, volume := area == "command-delivery", false
+		wantPath, wantPolicy := "", corev1.TerminationMessagePolicy("")
+		if publisher {
+			wantPath, wantPolicy = "/dev/termination-log", corev1.TerminationMessageReadFile
+		}
+		if c.TerminationMessagePath != wantPath || c.TerminationMessagePolicy != wantPolicy {
+			t.Errorf("%s termination message: %q %q", area, c.TerminationMessagePath, c.TerminationMessagePolicy)
+		}
+		for _, v := range pod.Volumes {
+			volume = volume || v.Name == "publisher-key" && v.EmptyDir != nil
+		}
+		for _, m := range c.VolumeMounts {
+			if m.Name == "publisher-key" && (!publisher || m.MountPath != "/var/run/devicechain/publisher" || m.ReadOnly) {
+				t.Errorf("%s mounts the publisher key: %+v", area, m)
+			}
+			publisher = publisher && m.Name != "publisher-key"
+		}
+		if publisher || volume != (area == "command-delivery") {
+			t.Errorf("%s: publisher key volume %v, mount missing %v", area, volume, publisher)
 		}
 		mounted, listens := false, false
 		for _, m := range c.VolumeMounts {

@@ -212,7 +212,7 @@ func (r ownerReviewer) reviewWorkload(ctx context.Context, token string, q cj.Ow
 			r.readyNode(ctx, p.Spec.NodeName, ids[0]) != nil {
 			return zero, time.Time{}, errReview
 		}
-		start.NodeName, start.NodeUID = p.Spec.NodeName, ids[0]
+		start.NodeName, start.NodeUID, start.PreviousKeyID = p.Spec.NodeName, ids[0], status.ended().Message
 	}
 	boot.KeyID = cj.ActivationKeyID(q.PublicKey)
 	return boot, claims.ExpiresAt.Time.UTC(), nil

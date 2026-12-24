@@ -648,7 +648,7 @@ func TestPublisherStartScope(t *testing.T) {
 	token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"aud": []string{cj.OwnerAudience}, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "sub": "system:serviceaccount:ns:cd",
 		"kubernetes.io": map[string]any{"namespace": "ns", "serviceaccount": map[string]string{"name": "cd", "uid": "account"}, "pod": map[string]string{"name": "cd", "uid": "cd-uid"}}}).SignedString(cluster)
 	require.NoError(t, err)
-	for _, fault := range []string{"", "wrong area", "wrong projection", "missing node", "other node", "node replaced", "terminated", "waiting", "deleting", "bad image", "wrong purpose", "wrong key", "new token", "expired", "old container", "wrong scope", "no reviewer", "no process start"} {
+	for _, fault := range []string{"", "wrong area", "wrong projection", "missing node", "other node", "node replaced", "terminated", "waiting", "deleting", "bad image", "wrong purpose", "wrong key", "new token", "expired", "old container", "wrong scope", "no reviewer", "no process start", "restart", "first start in the status", "status one restart behind", "previous container changed"} {
 		t.Run(fault, func(t *testing.T) {
 			catalogue := testCatalogue("v2.0.0")
 			p := releasePod(catalogue, "cd", cj.CommandDelivery)
@@ -656,6 +656,15 @@ func TestPublisherStartScope(t *testing.T) {
 			p.Status.Conditions = nil // no readiness before registration
 			s := &p.Status.ContainerStatuses[0]
 			s.ContainerID, s.State.Running.StartedAt = "container", now
+			previous := ""
+			switch fault {
+			case "restart", "previous container changed":
+				previous, s.LastState.Terminated = "before", &terminatedState{Message: "before"}
+			case "first start in the status":
+				previous = "before"
+			case "status one restart behind":
+				previous, s.LastState.Terminated = "before", &terminatedState{Message: "two before"}
+			}
 			var tr reviewResponse
 			tr.Status.Authenticated, tr.Status.Audiences = true, []string{cj.OwnerAudience}
 			tr.Status.User.Username, tr.Status.User.UID = "system:serviceaccount:ns:cd", "account"
@@ -671,6 +680,9 @@ func TestPublisherStartScope(t *testing.T) {
 				case "/api/v1/namespaces/ns/pods/cd":
 					if reads.Add(1) == 2 && fault == "old container" {
 						s.ContainerID = "replacement"
+					}
+					if reads.Load() == 2 && fault == "previous container changed" {
+						s.LastState.Terminated.Message = "other"
 					}
 					_ = enc.Encode(p)
 				case "/api/v1/nodes/node":
@@ -694,7 +706,7 @@ func TestPublisherStartScope(t *testing.T) {
 				e.ServeHTTP(w, req)
 				return w
 			}
-			hello := cj.PublisherHello{OwnerHello: q, ContainerID: "container", ProcessStartedAt: now.Add(time.Millisecond)}
+			hello := cj.PublisherHello{OwnerHello: q, PreviousKeyID: previous, ProcessStartedAt: now.Add(time.Millisecond)}
 			reject := true
 			credential := token
 			switch fault {
@@ -718,6 +730,7 @@ func TestPublisherStartScope(t *testing.T) {
 				p.Metadata.DeletionTimestamp = new(string)
 			case "bad image":
 				s.ImageID = "unknown"
+			case "first start in the status", "status one restart behind":
 			case "no reviewer":
 				e.publisher = nil
 			default:
@@ -756,7 +769,7 @@ func TestPublisherStartScope(t *testing.T) {
 			require.NoError(t, err)
 			answer := cj.OwnerAnswer{Nonce: c.Nonce, Proof: proof}
 			w = post(path, credential, answer)
-			if fault != "" {
+			if fault != "" && fault != "restart" {
 				require.Equal(t, 403, w.Code)
 				return
 			}
@@ -764,7 +777,10 @@ func TestPublisherStartScope(t *testing.T) {
 			var bound cj.PublisherChallenge
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &bound))
 			require.Equal(t, c, bound)
-			require.Equal(t, int32(3), reads.Load())
+			require.Equal(t, previous, bound.PreviousKeyID)
+			if fault == "" {
+				require.Equal(t, int32(3), reads.Load())
+			}
 			require.Equal(t, 403, post(path, credential, answer).Code)
 		})
 	}
@@ -779,13 +795,13 @@ func TestPublisherRejectsTwoIdenticalStaleReviews(t *testing.T) {
 	ended := previous.Add(2 * time.Second)
 	process := ended.Add(400 * time.Millisecond) // the next container, 2.4 s after the previous one started
 	boot := cj.OwnerBoot{ContainerID: "previous", StartedAt: previous, PodUID: "cd-uid", KeyID: cj.ActivationKeyID(pub)}
-	reviews := 0
+	reviews, shown := 0, "before the previous one"
 	e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)
 	e.publisher = func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
 		reviews++
-		return cj.PublisherChallenge{Boot: boot, NodeName: "node", NodeUID: "node-uid"}, time.Now().Add(time.Hour), nil
+		return cj.PublisherChallenge{Boot: boot, PreviousKeyID: shown, NodeName: "node", NodeUID: "node-uid"}, time.Now().Add(time.Hour), nil
 	}
-	hello := cj.PublisherHello{ContainerID: "current", ProcessStartedAt: process,
+	hello := cj.PublisherHello{PreviousKeyID: "previous key", ProcessStartedAt: process,
 		OwnerHello: cj.OwnerHello{Area: cj.CommandDelivery, PodName: "cd", PodUID: "cd-uid", PublicKey: pub}}
 	for _, start := range []time.Time{previous, process.Truncate(time.Second)} {
 		boot.StartedAt = start
@@ -797,7 +813,7 @@ func TestPublisherRejectsTwoIdenticalStaleReviews(t *testing.T) {
 		}
 	}
 	require.Equal(t, 4, reviews)
-	boot.ContainerID = hello.ContainerID
+	boot.ContainerID, shown = "current", hello.PreviousKeyID
 	c, err := e.startPublisher(t.Context(), "token", hello)
 	require.NoError(t, err)
 	raw, err := json.Marshal(c)
@@ -818,7 +834,7 @@ func TestLegacyPublisherPinRejectsEarlierTermination(t *testing.T) {
 	p.Metadata.Namespace, p.Spec.NodeName, p.Status.Phase = "ns", "node", "Running"
 	s := &p.Status.ContainerStatuses[0]
 	s.ContainerID, s.State.Running = "previous", nil
-	s.State.Terminated = &terminatedState{ContainerID: "previous", StartedAt: previous, FinishedAt: ended}
+	s.State.Terminated = &terminatedState{ContainerID: "previous", StartedAt: previous, FinishedAt: ended, Message: l.BootID}
 	r := ownerReviewer{namespace: "ns"}
 	_, err := r.publisherState(t.Context(), l, []pod{p}, ShadowSources{})
 	require.ErrorIs(t, err, errInconclusive, "the previous container's end cleared a running process")
