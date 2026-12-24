@@ -49,7 +49,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 使用具有 `tenant:write` 权限的运维身份，运行 `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"`，并用 `--instance` 或 `--server` 选择实例。CLI 会在发送前保存名称、层级和生成的 UUIDv4。可用 `--id` 指定 ID。如果答复丢失，请使用相同的目标及登录选项运行 `dcctl tenant create --resume` 重新发送同一请求。如果服务器明确拒绝请求（例如层级拼写错误），则没有创建任何租户，已保存的请求会被删除，下次运行将重新开始；`--resume` 例外：当无法读取注册表或注册表已列出该 ID 时会保留它。出现冲突时，只有具备 `tenant:read` 权限并确认该 ID 对应的租户处于活动且启用状态、名称和层级均匹配，才会报告成功。允许使用重复名称，CLI 查到同名租户时会给出提示。
 
-批量变更、意图以及设备凭据或令牌隔离状态查询均可使用 `--tenant "Acme Manufacturing"`。精确匹配的租户 ID 优先于可见名称。若两个租户同名，dcctl 会列出它们的 ID 供你选择。按名称匹配时，dcctl 会将名称和 ID 写入标准错误。没有终端时，更改状态或导出证据的命令要求提供确切的 ID。离线验证证据也需要 ID。重新运行命令时请使用 ID，因为名称可以更改或被其他租户重新使用。
+批量变更、意图、设备凭据或令牌隔离状态查询，以及自行登录的命令（`attr`、`events`（含重放）、`presence`、`product`、`relationship`、`rule test` 和设备令牌恢复）均可使用 `--tenant "Acme Manufacturing"`。精确匹配的租户 ID 优先于可见名称。若两个租户同名，dcctl 会列出它们的 ID 供你选择。按名称匹配时，dcctl 会将名称和 ID 写入标准错误。没有终端时，更改状态或导出证据的命令要求提供确切的 ID。离线验证证据也需要 ID。重新运行命令时请使用 ID，因为名称可以更改或被其他租户重新使用。
 
 ### 租户页面 {#a-tenants-page}
 
