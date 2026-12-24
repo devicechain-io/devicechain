@@ -23,8 +23,12 @@ type Documents = {
     "\n  fragment BulkChangeLineFields on BulkChangeLine {\n    ordinal\n    targetToken\n    redacted\n    posting\n    settlement\n    code\n    detail\n    lastErrorCode\n  }\n": typeof types.BulkChangeLineFieldsFragmentDoc,
     "\n  query BulkChangeLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n        lastErrorAt\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.BulkChangeLinesDocument,
     "\n  query BulkChangeLinesWithoutErrorTime($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.BulkChangeLinesWithoutErrorTimeDocument,
-    "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) {\n      admittedCount\n      refusedCount\n      refusals { ordinal token code }\n      planDigest\n    }\n  }\n": typeof types.PlanBulkChangeDocument,
-    "\n  mutation CreateBulkChange($request: BulkChangeCreateRequest!) {\n    createBulkChange(request: $request) { token planDigest }\n  }\n": typeof types.CreateBulkChangeDocument,
+    "\n  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n": typeof types.BulkChangeOtaLinesDocument,
+    "\n  query BulkChangeOTAReadiness {\n    bulkChangeReadiness { kindAvailability { kind requiredDriverProtocol available } }\n  }\n": typeof types.BulkChangeOtaReadinessDocument,
+    "\n  fragment BulkChangePlanFields on BulkChangePlan {\n    admittedCount\n    refusedCount\n    refusals { ordinal token code }\n    planDigest\n    contractDigest\n  }\n": typeof types.BulkChangePlanFieldsFragmentDoc,
+    "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields }\n  }\n": typeof types.PlanBulkChangeDocument,
+    "\n  query PlanOTABulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields otaContract }\n  }\n": typeof types.PlanOtaBulkChangeDocument,
+    "\n  mutation CreateBulkChange($request: BulkChangeCreateRequest!) {\n    createBulkChange(request: $request) { token planDigest contractDigest }\n  }\n": typeof types.CreateBulkChangeDocument,
     "\n  mutation StartBulkChange($token: String!, $contractDigest: String!) {\n    startBulkChange(token: $token, contractDigest: $contractDigest) { dispatch }\n  }\n": typeof types.StartBulkChangeDocument,
     "\n  mutation PauseBulkChange($token: String!) {\n    pauseBulkChange(token: $token) { dispatch }\n  }\n": typeof types.PauseBulkChangeDocument,
     "\n  mutation AbortBulkChange($token: String!) {\n    abortBulkChange(token: $token) { dispatch }\n  }\n": typeof types.AbortBulkChangeDocument,
@@ -42,8 +46,12 @@ const documents: Documents = {
     "\n  fragment BulkChangeLineFields on BulkChangeLine {\n    ordinal\n    targetToken\n    redacted\n    posting\n    settlement\n    code\n    detail\n    lastErrorCode\n  }\n": types.BulkChangeLineFieldsFragmentDoc,
     "\n  query BulkChangeLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n        lastErrorAt\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.BulkChangeLinesDocument,
     "\n  query BulkChangeLinesWithoutErrorTime($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results {\n        ...BulkChangeLineFields\n      }\n      pagination {\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.BulkChangeLinesWithoutErrorTimeDocument,
-    "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) {\n      admittedCount\n      refusedCount\n      refusals { ordinal token code }\n      planDigest\n    }\n  }\n": types.PlanBulkChangeDocument,
-    "\n  mutation CreateBulkChange($request: BulkChangeCreateRequest!) {\n    createBulkChange(request: $request) { token planDigest }\n  }\n": types.CreateBulkChangeDocument,
+    "\n  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n": types.BulkChangeOtaLinesDocument,
+    "\n  query BulkChangeOTAReadiness {\n    bulkChangeReadiness { kindAvailability { kind requiredDriverProtocol available } }\n  }\n": types.BulkChangeOtaReadinessDocument,
+    "\n  fragment BulkChangePlanFields on BulkChangePlan {\n    admittedCount\n    refusedCount\n    refusals { ordinal token code }\n    planDigest\n    contractDigest\n  }\n": types.BulkChangePlanFieldsFragmentDoc,
+    "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields }\n  }\n": types.PlanBulkChangeDocument,
+    "\n  query PlanOTABulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields otaContract }\n  }\n": types.PlanOtaBulkChangeDocument,
+    "\n  mutation CreateBulkChange($request: BulkChangeCreateRequest!) {\n    createBulkChange(request: $request) { token planDigest contractDigest }\n  }\n": types.CreateBulkChangeDocument,
     "\n  mutation StartBulkChange($token: String!, $contractDigest: String!) {\n    startBulkChange(token: $token, contractDigest: $contractDigest) { dispatch }\n  }\n": types.StartBulkChangeDocument,
     "\n  mutation PauseBulkChange($token: String!) {\n    pauseBulkChange(token: $token) { dispatch }\n  }\n": types.PauseBulkChangeDocument,
     "\n  mutation AbortBulkChange($token: String!) {\n    abortBulkChange(token: $token) { dispatch }\n  }\n": types.AbortBulkChangeDocument,
@@ -88,11 +96,27 @@ export function graphql(source: "\n  query BulkChangeLinesWithoutErrorTime($toke
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) {\n      admittedCount\n      refusedCount\n      refusals { ordinal token code }\n      planDigest\n    }\n  }\n"): typeof import('./graphql').PlanBulkChangeDocument;
+export function graphql(source: "\n  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {\n    bulkChangeLines(token: $token, criteria: $criteria) {\n      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }\n      pagination { pageEnd totalRecords }\n    }\n  }\n"): typeof import('./graphql').BulkChangeOtaLinesDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation CreateBulkChange($request: BulkChangeCreateRequest!) {\n    createBulkChange(request: $request) { token planDigest }\n  }\n"): typeof import('./graphql').CreateBulkChangeDocument;
+export function graphql(source: "\n  query BulkChangeOTAReadiness {\n    bulkChangeReadiness { kindAvailability { kind requiredDriverProtocol available } }\n  }\n"): typeof import('./graphql').BulkChangeOtaReadinessDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  fragment BulkChangePlanFields on BulkChangePlan {\n    admittedCount\n    refusedCount\n    refusals { ordinal token code }\n    planDigest\n    contractDigest\n  }\n"): typeof import('./graphql').BulkChangePlanFieldsFragmentDoc;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query PlanBulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields }\n  }\n"): typeof import('./graphql').PlanBulkChangeDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query PlanOTABulkChange($request: BulkChangeCreateRequest!) {\n    planBulkChange(request: $request) { ...BulkChangePlanFields otaContract }\n  }\n"): typeof import('./graphql').PlanOtaBulkChangeDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation CreateBulkChange($request: BulkChangeCreateRequest!) {\n    createBulkChange(request: $request) { token planDigest contractDigest }\n  }\n"): typeof import('./graphql').CreateBulkChangeDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
