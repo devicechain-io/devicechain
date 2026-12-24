@@ -42,6 +42,11 @@ func validProducer(p h.Producer) bool {
 		strings.TrimSpace(p.BootID) != "" && decode(p.KeyID, 32) != nil
 }
 
+// OwnerScope restricts the protocol table to the two v2.0 owners. Only CD holds MQTT.
+func OwnerScope(c h.Certification) bool {
+	return (c.Producer.Workload == cd || c.Producer.Workload == dm) && (c.Audience == cd || c.Audience == dm) && validScope(c)
+}
+
 func validScope(c h.Certification) bool {
 	if strings.TrimSpace(c.Tenant) == "" || c.Incarnation == 0 || !validProducer(c.Producer) {
 		return false

@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/handoff"
 )
 
 // OwnerIssuer is the activation key registry (identity.ActivationSigner). It has no
@@ -51,6 +52,7 @@ type pendingChallenge struct {
 // Challenges stay on the issuing replica. The owner reuses one TLS connection.
 // A disconnect, replica change or restart requires a fresh challenge.
 type enrolment struct {
+	dispatch  DispatchIssuer
 	issuer    OwnerIssuer
 	publisher reviewPublisher
 	brokers   func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error)
@@ -200,6 +202,10 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 	return c, nil
 }
 
+type DispatchIssuer interface {
+	IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) (handoff.Certification, error)
+}
+
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	source := cj.OwnerSource(r.RemoteAddr)
@@ -211,7 +217,8 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
+	dispatch := r.URL.Path == cj.DispatchPath && e.dispatch != nil
+	if !dispatch && r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -223,7 +230,24 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Read and decode all of it before the registry or Kubernetes hears of the request.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, cj.MaxOwnerBytes))
 	var work func(context.Context) (any, error)
-	if err == nil && (r.URL.Path == "/challenge" || r.URL.Path == "/publisher/challenge") {
+	if err == nil && dispatch {
+		var q cj.DispatchRequest
+		err = cj.DecodeEnrolment(body, &q)
+		work = func(ctx context.Context) (any, error) {
+			if len(q.PublicKey) != ed25519.PublicKeySize || (q.Area != cj.DeviceManagement && q.Area != cj.CommandDelivery) {
+				return nil, errReview
+			}
+			boot, until, err := e.review(ctx, token, q.OwnerHello)
+			if err != nil {
+				return nil, errReview
+			}
+			cert, err := e.dispatch.IssueReviewedDispatch(ctx, q, boot, until)
+			if err != nil {
+				return nil, errReview
+			}
+			return cert, nil
+		}
+	} else if err == nil && (r.URL.Path == "/challenge" || r.URL.Path == "/publisher/challenge") {
 		var h cj.PublisherHello
 		if r.URL.Path == "/challenge" {
 			err = cj.DecodeEnrolment(body, &h.OwnerHello)
