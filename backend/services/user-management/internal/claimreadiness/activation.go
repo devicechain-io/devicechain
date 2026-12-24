@@ -283,7 +283,13 @@ func (c Census) Unanswered() bool {
 			return false
 		}
 	}
-	return len(c.Evidence) == 0 && !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
+	// Another area's evidence says nothing about the owners.
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		if _, ok := c.Evidence[area]; ok {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
 }
 
 // Include every replica, even when only one returned full store evidence.
