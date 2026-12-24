@@ -68,14 +68,17 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 	return context.WithValue(ctx, gqlcore.ContextApiKey, api)
 }
 
-type wireBoundary struct{}
+type wireBoundary struct{ clear func() }
 
 func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
 	return unitswap.NewReceipt(b, owner, g), nil
 }
 func (wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error)                        { return control.PolicyStamp{}, nil }
 func (wireBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error { return nil }
-func (wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
+func (w wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
+	if w.clear != nil {
+		w.clear()
+	}
 	return nil
 }
 func (wireBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof, error) {
@@ -87,12 +90,41 @@ func (wireBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof,
 }
 func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error { return nil }
 
+func TestReplaceDeviceBusyRefusal(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	api.Replacement = wireBoundary{clear: func() {
+		result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`, nil)
+		require.Len(t, result.errs, 1)
+		require.Equal(t, model.ErrReplacementBusy.Error(), result.errs[0].Message)
+		require.Contains(t, result.errs[0].Message, "try again")
+		// A resume by operation is refused before it looks the operation up.
+		resumed := serve(t, ctx, `mutation { resumeDeviceReplacement(operation:"none", request:{deviceToken:"dozer-01"}) { replacement { id } } }`, nil)
+		require.Len(t, resumed.errs, 1)
+		require.Equal(t, model.ErrReplacementBusy.Error(), resumed.errs[0].Message)
+	}}
+	_, err := api.ReplaceDevice(ctx, &model.DeviceReplaceRequest{DeviceToken: "dozer-01"}, "tech", time.Now())
+	require.NoError(t, err)
+}
+
 func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {
 	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
 	seedReplacementWireDevice(t, ctx)
 	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	const mutation = `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`
+	result := serve(t, ctx, mutation, nil)
+	require.Len(t, result.errs, 1)
+	require.Contains(t, result.errs[0].Message, "maxOpenConnections")
+	var rows int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.UnitReplacement{}).Count(&rows).Error)
+	require.Zero(t, rows)
+
 	api.Replacement = nil
-	result := serve(t, ctx, `mutation { replaceDevice(request:{deviceToken:"dozer-01"}) { device { token } } }`, nil)
+	result = serve(t, ctx, mutation, nil)
 	// Exactly the message: the harborpulse scenario recognizes the withheld refusal by it.
 	if len(result.errs) != 1 || result.errs[0].Message != unitswap.ErrUnavailable.Error() {
 		t.Fatalf("expected replacement to fail closed, got %v", result.errs)
@@ -463,6 +495,8 @@ func TestResumeDeviceReplacementWire(t *testing.T) {
 	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
 	seedReplacementWireDevice(t, ctx)
 	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&rdb.AuditEvent{}))
+	require.NoError(t, rdb.RegisterAuditJournal(api.RDB.Database))
 	api.Replacement = waitingUpdatesBoundary{}
 	run := serve(t, ctx, replaceDeviceMutation, map[string]any{"request": map[string]any{"deviceToken": "dozer-01"}})
 	require.Len(t, run.errs, 1)
@@ -498,16 +532,44 @@ func TestResumeDeviceReplacementWire(t *testing.T) {
 	run = resume(withAuthorities(ctx, auth.DeviceRead), request)
 	require.Len(t, run.errs, 1)
 	require.Equal(t, auth.ErrForbidden.Error(), run.errs[0].Message)
-	run = resume(withAuthorities(ctx, auth.DeviceWrite), request)
+	as := func(c context.Context, username string, authorities ...auth.Authority) context.Context {
+		return auth.WithClaims(c, &auth.Claims{Username: username, Authorities: authorityStrings(authorities)})
+	}
+	run = resume(as(ctx, "", auth.DeviceWrite), request)
 	require.Len(t, run.errs, 1)
-	require.Contains(t, run.errs[0].Message, "only the operator who prepared")
+	require.Contains(t, run.errs[0].Message, "named operator")
+	run = resume(as(core.WithTenant(ctx, "globex"), "other@globex.example", auth.DeviceRead, auth.DeviceWrite), request)
+	require.Len(t, run.errs, 1)
+	require.Contains(t, run.errs[0].Message, "not found for this device")
+	resumed := func() (n int64) {
+		require.NoError(t, api.RDB.DB(ctx).Model(&rdb.AuditEvent{}).
+			Where("table_name = ? AND operation = ? AND actor = ?", "unit_replacements", "update", "second@acme.example").
+			Count(&n).Error)
+		return n
+	}
+	require.Zero(t, resumed())
 
-	run = resume(ctx, request)
+	second := as(ctx, "second@acme.example", auth.DeviceRead, auth.DeviceWrite)
+	run = resume(second, request)
 	require.Empty(t, run.errs)
 	committed := run.data["resumeDeviceReplacement"].(map[string]any)
 	credential := committed["newCredential"].(map[string]any)
 	require.Equal(t, "replacement-unit", credential["credentialId"])
 	require.Nil(t, credential["credentialValue"])
+
+	// The journal names who resumed; the operation still names who prepared.
+	require.Positive(t, resumed())
+	var journal model.DeviceReplacement
+	require.NoError(t, api.RDB.DB(ctx).Take(&journal).Error)
+	require.Equal(t, "second@acme.example", journal.Actor)
+	run = serve(t, ctx, status, nil)
+	require.Equal(t, "tech@acme.example", run.data["deviceReplacementOperation"].(map[string]any)["actor"])
+
+	// A retry after commit by a third operator is recorded too.
+	before := resumed()
+	run = resume(second, map[string]any{"deviceToken": "dozer-01"})
+	require.Empty(t, run.errs)
+	require.Greater(t, resumed(), before)
 
 	run = resume(ctx, map[string]any{"deviceToken": "dozer-01", "credentialType": "invalid"})
 	require.Empty(t, run.errs)

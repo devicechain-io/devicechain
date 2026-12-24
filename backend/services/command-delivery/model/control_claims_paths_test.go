@@ -278,7 +278,7 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
-	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteToDevice", "", nil},
+	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteTracked", "", nil},
 }
 
 // claimsPassed names the calls that must be given the caller's admission check, as admit.
