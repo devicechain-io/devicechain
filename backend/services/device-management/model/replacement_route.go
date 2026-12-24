@@ -80,7 +80,8 @@ func (api *Api) requireUnitMQTT(tx *gorm.DB, id uint) error {
 	if err != nil {
 		return err
 	}
-	excluded := map[string]bool{}
+	// Presence is closure: excludedDeviceRoutes lists only CLOSED, bound, verified records.
+	excluded := map[string]DeviceRouteExclusion{}
 	if (!proof.MQTT5ListenerAbsent || latest != nil) && routeFenced(tx) {
 		// Use the same incarnation-bound, drained closure as readiness. Pin
 		// it through commit so the listener cannot reopen behind the read.
@@ -97,6 +98,8 @@ func (api *Api) requireUnitMQTT(tx *gorm.DB, id uint) error {
 			return err
 		}
 	}
+	_, configurationClosed := excluded[RouteDesiredConfiguration]
+	_, mqtt5Closed := excluded[RouteMQTT5]
 	switch {
 	case !proof.LwM2MExcluded:
 		return routeRefusal(RouteLwM2M, "Remove the endpoint binding and retire the adapter session")
@@ -108,9 +111,9 @@ func (api *Api) requireUnitMQTT(tx *gorm.DB, id uint) error {
 		return routeRefusal("HTTP ingest", "Exclude this device from HTTP event and report ingestion")
 	case !proof.DelegatedWritersExcluded:
 		return routeRefusal("delegated writer", "Revoke delegated telemetry, report, reply and downlink access for this device")
-	case latest != nil && !excluded[RouteDesiredConfiguration]:
+	case latest != nil && !configurationClosed:
 		return routeRefusal(RouteDesiredConfiguration, "Close and settle desired configuration delivery before resuming")
-	case !proof.MQTT5ListenerAbsent && !excluded[RouteMQTT5]:
+	case !proof.MQTT5ListenerAbsent && !mqtt5Closed:
 		return routeRefusal(RouteMQTT5, "Disable the MQTT 5 listener or close and settle the tenant's MQTT 5 route")
 	case !proof.DirectMQTT:
 		return routeRefusal("unclassified transport", "Verify that only the device's own broker MQTT session can carry its traffic")
