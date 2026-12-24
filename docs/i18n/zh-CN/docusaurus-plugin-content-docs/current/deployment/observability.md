@@ -674,6 +674,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 | `devicechain_eventmanagement_persist_collect_full_total` | 未等满等待时间就达到 `persistence.maxBatch` 的批次数。占 `persist_batch_size` 观测的比例接近 100% 表示有积压。 |
 | `devicechain_eventmanagement_persist_handoff_depth` | 写入器接收完一批时，交接通道中仍在等待的事件数。接近通道大小且批次已满，说明限制在写入器或事件库；接近 0 且很少满批是涓流，属正常。 |
 | `devicechain_eventmanagement_persist_store_held_events` | 因事件库无法写入而被保留、尚未确认的事件数。正常时为 0；见[事件库无法写入时](#event-store-down)。 |
+| `devicechain_eventmanagement_persist_fence_conflict_held_events` | 租户写入屏障仍然存在且租户处于活跃状态或无法核实其状态时，保留但尚未确认的事件数。 |
 
 `persist_duration_seconds` 从写入器取得事件计到批提交，包括最多 `persistence.lingerMillis` 的填批等待以及等待其他写入器接收完它那一批的时间，因此轻载中位数比关闭等待约高十毫秒。
 
@@ -696,6 +697,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 | 告警 | 严重级别 | 含义 | 处理方式 |
 | --- | --- | --- | --- |
 | `EventStoreRefusingWrites` | 严重 | `event-management` 已保留其数据库拒绝的事件 2 分钟（`devicechain_eventmanagement_persist_store_held_events` 大于 0）。目前没有任何新事件入库。 | 查明数据库为何拒绝写入。常见原因是卷已满（`DatabaseVolumeCritical`；在数据库 Pod 日志中查找 `No space left on device`）：为其扩卷，见[事件库容量规划](./tuning-an-instance.md#event-store-sizing)。否则检查是否有只读的主库或连接数耗尽。期间应避免重启 `event-management`：每次重启都会用掉每个被保留事件五次投递中的一次。 |
+| `EventPersistenceFenceConflict` | 严重 | 租户写入屏障冲突已导致事件保留 2 分钟。 | 检查租户状态，以及租户注册库和事件库各自的恢复点。 |
 | `EventPersistBacklogGrowing` | 警告 | `event-management` 消费者有超过 1000 个事件在等待，且积压已持续稳定增长 10 分钟。 | 要么事件库宕机（`EventStoreRefusingWrites`），要么接入速度超过持久化速度：见[调优](#tuning-it-1)。 |
 | `ConsumerHoldingForDatabase` | 严重 | 某个服务已保留其数据库拒绝的消息 2 分钟（`devicechain_<服务>_store_held_messages` 大于 0）。该消费者没有进展：根据 `consumer`，表现为设备事件未解析、告警边沿未应用、命令未应答、通知未发送，或更新上报未记录。 | 查明该服务的数据库为何拒绝写入。常见原因是卷已满（`DatabaseVolumeCritical`；在数据库 Pod 日志中查找 `No space left on device`）：为其扩卷（`spec.storage.size`）。否则检查是否有只读的主库或连接数耗尽。期间应避免重启该服务：每次重启都会用掉每条被保留消息五次投递中的一次。 |
 

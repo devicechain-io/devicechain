@@ -1149,6 +1149,14 @@ Events are arriving faster than the event store persists them
 
 **Qué significa y qué hacer.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**Gravedad:** `critical` · **Grupo de reglas:** `devicechain.jetstream-delivery`
+
+Un bloqueo de escritura de un inquilino está reteniendo eventos
+
+**Qué significa y qué hacer.** En los registros de event-management, busca tenant_token y fence_epoch si aparece. Comprueba si user-management puede verificar el estado del inquilino. Si está activo, comprueba que el registro y el almacén de eventos se hayan restaurado a puntos coherentes. Sigue la guía de recuperación y conserva el bloqueo mientras determinas qué decisión de borrado es válida. Evita reiniciar el consumidor. La retención de JetStream y los intentos de entrega restantes limitan la recuperación.
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.jetstream-delivery`
