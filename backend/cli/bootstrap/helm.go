@@ -19,6 +19,7 @@ import (
 	"github.com/fatih/color"
 
 	assets "github.com/devicechain-io/dc-deploy"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"helm.sh/helm/v3/pkg/action"
@@ -1618,9 +1619,8 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	if err := writeMQTT5PreviewSecrets(ctx, typed, st); err != nil {
 		return err
 	}
-	// ...and every area-bound area's mint credential, minted when absent and never replaced,
-	// mounted by that area and user-management only, with the stamp that rolls both onto a
-	// credential this run minted (see areaMintCredentialStamps).
+	// ...and the bound mint credentials, minted when absent and stamped so
+	// both recipients roll onto a new credential (see areaMintCredentialStamps).
 	mintStamps, err := prepareAreaMintCredentials(ctx, typed, st, vals)
 	if err != nil {
 		return err
@@ -1662,7 +1662,13 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 			// interruption. Read the rollout before finishing the Secret work.
 			mintBaseline = nil
 		}
-		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changedAreaMintStamps(mintBaseline, mintStamps), started.Add(helmTimeout))
+		changed := changedAreaMintStamps(mintBaseline, mintStamps)
+		// Helm records the stamp before the strict wait below finishes. A retry
+		// must still confirm the OTA credential's rollout with an unchanged stamp.
+		if mintStamps[auth.FleetOTACaller] != "" && !slices.Contains(changed, auth.FleetOTACaller) {
+			changed = append(changed, auth.FleetOTACaller)
+		}
+		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changed, started.Add(helmTimeout))
 	}
 	if releaseErr == nil && calloutPost.run != nil {
 		releaseErr = awaitCredentialRollouts(ctx, typed, st, []string{"device-management"},

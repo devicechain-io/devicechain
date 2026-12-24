@@ -389,10 +389,10 @@ device-management
 {{- end -}}
 
 {{/*
-The Secret holding one area-bound area's mint credential (key `credential`), mounted into that
-area's Deployment and into user-management (which checks it) at /etc/dci-mint/<area>, and into
-nothing else. dcctl writes it under dci-<id>-mint-<area>; instance.areaMintSecrets (area to name)
-overrides one for an install that manages its Secrets itself.
+The Secret holding a bound mint credential (key `credential`), mounted into the caller's
+Deployment and user-management at /etc/dci-mint/<subject>. Device-management hosts fleet-ota.
+dcctl writes it under dci-<id>-mint-<subject>; instance.areaMintSecrets can name a Secret for
+an install that manages its own credentials.
 
 Takes (dict "root" . "area" <area>). The name is spelled in Go too (areaMintSecretName in
 backend/cli/bootstrap/areamintsecret.go); TestTheChartMountsAreaMintCredentials holds the two together.
