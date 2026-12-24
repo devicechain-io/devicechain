@@ -397,21 +397,22 @@ func testOwnershipReplacement(t *testing.T, scenario string) {
 		store.Down.Store(true)
 		probes = store.Probes.Load()
 		require.Eventually(t, func() bool {
-			info, err := js.ConsumerInfo(capture, durable)
-			return err == nil && info.Delivered.Consumer == messaging.MaxDeliver && info.NumAckPending == 1 && store.Probes.Load() > probes
+			info, err := js.ConsumerInfo(capture, durable+"_retry")
+			return err == nil && info.NumAckPending == 1 && store.Probes.Load() > probes
 		}, 5*time.Second, 10*time.Millisecond, "recorder never held the final advisory")
 		require.NoError(t, replacement.Stop(ctx))
 		require.NoError(t, next.Stop(ctx))
 		store.Down.Store(false)
 		third, healthy := pod()
 		require.NoError(t, healthy.Start(ctx))
-		time.Sleep(time.Second)
 		js, err := third.Conn().JetStream()
 		require.NoError(t, err)
-		info, err := js.ConsumerInfo(capture, durable)
-		require.NoError(t, err)
-		require.EqualValues(t, messaging.MaxDeliver, info.Delivered.Consumer)
-		require.Zero(t, store.calls.Load(), "broker unexpectedly retried an exhausted advisory")
+		// The advisory was held, unfinished, when the pods stopped. The retry consumer has no
+		// delivery cap, so the replacement settles it instead of leaving it stranded.
+		require.Eventually(t, func() bool {
+			info, err := js.ConsumerInfo(capture, durable+"_retry")
+			return err == nil && info.NumAckPending == 0 && info.NumPending == 0
+		}, 8*time.Second, 25*time.Millisecond, "the unfinished final advisory was not settled after the restart")
 		repair()
 		return
 	}
@@ -436,7 +437,9 @@ func testOwnershipReplacement(t *testing.T, scenario string) {
 	}
 	pod()
 	time.Sleep(1500 * time.Millisecond) // Three ack windows with another puller.
-	info, err := js.ConsumerInfo(capture, durable)
+	// The recorder moves the advisory to its retry consumer, which has no delivery cap: the hold
+	// still must not cost it another delivery.
+	info, err := js.ConsumerInfo(capture, durable+"_retry")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, info.Delivered.Consumer, "the hold spent another advisory delivery")
 	require.Equal(t, 1, info.NumAckPending)
@@ -523,7 +526,7 @@ func testHungOwnershipRepair(t *testing.T, pod func() (*messaging.NatsManager, *
 	require.NoError(t, err, "the later advisory must already be in the capture stream")
 	// sleep-ok: exercise the full retry budget even after the repair's three-second deadline.
 	time.Sleep(3*time.Second + (messaging.MaxDeliver+1)*ownershipTestAckWait)
-	info, err := js.ConsumerInfo(capture, durable)
+	info, err := js.ConsumerInfo(capture, durable+"_retry")
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, info.Delivered.Consumer, "a hung repair spent the later advisory's delivery budget")
 	assert.EqualValues(t, 1, info.NumPending, "the later advisory must remain available to pull")
@@ -533,11 +536,12 @@ func testHungOwnershipRepair(t *testing.T, pod func() (*messaging.NatsManager, *
 	case <-time.After(5 * time.Second):
 		t.Fatal("missing ownership repair for globex")
 	}
-	// Inspect B while it is the only pending ACK. A can redeliver as its ACK arrives.
+	// B reached its callback while A was hung. The retry consumer has no delivery cap, so A may be
+	// redelivered meanwhile; B must still be in flight on its own delivery.
 	require.Eventually(t, func() bool {
-		info, err := js.ConsumerInfo(capture, durable)
-		return err == nil && info.Delivered.Stream == 2 && info.NumAckPending == 1 && info.NumRedelivered == 0
-	}, 2*time.Second, 10*time.Millisecond, "B must reach its callback on advisory delivery one")
+		info, err := js.ConsumerInfo(capture, durable+"_retry")
+		return err == nil && info.Delivered.Consumer >= 2 && info.NumAckPending >= 1
+	}, 2*time.Second, 10*time.Millisecond, "B must be in flight while A is hung")
 	releaseLater()
 
 	for _, tenant := range []context.Context{a, b} {

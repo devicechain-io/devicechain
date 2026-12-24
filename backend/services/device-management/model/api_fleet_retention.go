@@ -76,6 +76,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 				if err != nil {
 					return err
 				}
+				tx = fleetOperationAudit(tx, op.Kind)
 				if !fleetOperationMaintainable(&op) && !fleetRetainSnapshot(&op) {
 					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
 					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {

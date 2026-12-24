@@ -142,6 +142,26 @@ func TestRedeliveringAWholeEnvelopeStoresEachEventOnce(t *testing.T) {
 	require.Equal(t, map[int]int{0: 3}, r.acks.acked(), "each delivery was acknowledged once it was stored")
 }
 
+func TestFencedLiveEnvelopeSettlesOnlyAfterItsMembersCommit(t *testing.T) {
+	fastProbes(t)
+	r := newBatchRig(t, 16)
+	r.lookup = func(context.Context, string) error { return nil }
+	plantFence(t, r.db, fenceCostTenant)
+	done := r.runAsync([]messaging.Message{
+		envelopeOf(t, r.acks, 0, fenceCostTenant, 77, messaging.MaxDeliver, envelopeEvents(3)...),
+	})
+	t.Cleanup(func() { r.finishWithin(t, done) })
+	waitUntil(t, "the envelope members to be held", func() bool { return r.gauge(t, metricFenceHeld) == 3 })
+	require.Empty(t, r.acks.acked())
+	require.Empty(t, r.reported())
+	liftFence(t, r.db, fenceCostTenant)
+	waitUntil(t, "the envelope to be acknowledged", func() bool { return len(r.acks.acked()) == 1 })
+	waitUntil(t, "the held gauge to clear", func() bool { return r.gauge(t, metricFenceHeld) == 0 })
+	require.EqualValues(t, 3, tenantEvents(t, r.db, fenceCostTenant))
+	require.Equal(t, map[int]int{0: 1}, r.acks.acked())
+	require.Empty(t, r.reported())
+}
+
 // An envelope no reader can open is poison: reported once, acknowledged, and costs the others
 // nothing.
 func TestAnUnreadableEnvelopeIsPoison(t *testing.T) {

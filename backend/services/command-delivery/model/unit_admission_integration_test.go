@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 
@@ -223,7 +225,7 @@ func TestUnitAdmissionPostgres(t *testing.T) {
 		require.NoError(t, NewUnitAdmissionSchema().Migrate(sys))
 	}
 	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: uuid.NewString()}
-	owner := unitswap.Owner{Store: mgr, CloseWork: func(tx *gorm.DB, b unitswap.Binding) error { return nil }}
+	owner := NewApi(mgr).ReplacementCommandOwner()
 	db := mgr.DB(ctx)
 	tx := db.Begin()
 	defer tx.Rollback()
@@ -320,6 +322,14 @@ func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
 	require.NoError(t, <-done)
 	require.NoError(t, <-done)
 	require.Equal(t, []uint{4, 7, 4, 7}, order)
+	// The gates are locked in device order, but each batch writes its commands in the order its
+	// caller named them: sorting the targets in place instead of a copy would show here.
+	for token, want := range map[string][]string{"forward": {"low", "high"}, "reverse": {"high", "low"}} {
+		var written []string
+		require.NoError(t, db.Model(&Command{}).Joins("JOIN command_batches ON command_batches.id = commands.batch_id").
+			Where("command_batches.token = ?", token).Order("commands.id").Pluck("commands.device_token", &written).Error)
+		require.Equal(t, want, written, "batch %s wrote its commands out of its caller's order", token)
+	}
 	var bindings int64
 	require.NoError(t, db.Model(&CommandUnit{}).Where("unit_generation = 0").Count(&bindings).Error)
 	require.EqualValues(t, 4, bindings)
@@ -454,4 +464,125 @@ func TestBatchUnitPartialReplayPostgres(t *testing.T) {
 	require.Equal(t, batch.ID, replay.ID)
 	require.Equal(t, batch.Accepted, replay.Accepted)
 	require.Equal(t, rows, commandsOf(t, api, ctx, replay.Token))
+}
+
+func TestReplacementClosurePostgres(t *testing.T) {
+	const instance = "dcreplaceclosure"
+	const restartReceipt = "DC_TEST_COMMAND_CLOSURE_RECEIPT"
+	if encoded := os.Getenv(restartReceipt); encoded != "" {
+		t.Run("restart", func(t *testing.T) {
+			var receipt unitswap.Receipt
+			require.NoError(t, json.Unmarshal([]byte(encoded), &receipt))
+			restarted := reopenPostgresApi(t, instance, len(Migrations))
+			var writes int64
+			count := func(tx *gorm.DB) { writes += tx.RowsAffected }
+			require.NoError(t, restarted.RDB.Database.Callback().Update().After("gorm:update").
+				Register("test:count-replayed-updates", count))
+			require.NoError(t, restarted.RDB.Database.Callback().Create().After("gorm:create").
+				Register("test:count-replayed-inserts", count))
+			ctx := core.WithTenant(t.Context(), receipt.Tenant)
+			again, err := restarted.ReplacementCommandOwner().Close(ctx, receipt.Binding)
+			require.NoError(t, err)
+			require.Equal(t, receipt, again)
+			require.Zero(t, writes)
+		})
+		return
+	}
+	api := reopenPostgresApi(t, instance, len(Migrations))
+	ctx := core.WithTenant(t.Context(), fmt.Sprintf("closure%d", time.Now().UnixNano()))
+	tenant, _ := core.TenantFromContext(ctx)
+	b := unitswap.Binding{Tenant: tenant, DeviceID: 42, Operation: uuid.NewString()}
+	v := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: b.Tenant, DeviceID: b.DeviceID}}
+	api.Replacement = v
+	create := func(token string) *Command {
+		row, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: token, DeviceToken: "dev", Name: "reset"})
+		require.NoError(t, err)
+		return row
+	}
+	inflight, requeued, waiting := create("inflight"), create("requeued"), create("waiting")
+	pulled, err := api.PullCommands(ctx, "dev", 1)
+	require.NoError(t, err)
+	require.Len(t, pulled, 1)
+	require.Equal(t, inflight.ID, pulled[0].Command.ID)
+	nonce := pulled[0].Command.DispatchNonce.String
+	ok, err := api.AcknowledgeDelivery(ctx, inflight.Token, "dev")
+	require.NoError(t, err)
+	require.True(t, ok)
+	retryNonce, claimed, err := api.MarkSent(ctx, requeued.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	status, retired, err := api.ReleaseClaim(ctx, requeued.ID, retryNonce)
+	require.NoError(t, err)
+	require.True(t, retired)
+	require.Equal(t, CommandQueued, status)
+	finished := create("finished")
+	finishedNonce, claimed, err := api.MarkSent(ctx, finished.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	finished, err = api.MarkResponse(ctx, finished.Token, "dev", finishedNonce, true, ReachAnswered, nil, nil)
+	require.NoError(t, err)
+	// Legacy command with a pinned device ID and no unit companion.
+	legacy := pgCommand(t, api, ctx, "legacy", "dev", CommandHeld, time.Time{}, time.Time{}, "")
+	require.NoError(t, api.RDB.DB(ctx).Model(legacy).Update("device_incarnation", b.DeviceID).Error)
+	other := pgCommand(t, api, ctx, "other", "dev", CommandQueued, time.Time{}, time.Time{}, "")
+	require.NoError(t, api.RDB.DB(ctx).Model(other).Update("device_incarnation", b.DeviceID+1).Error)
+
+	api.shadow.boot.BootID = "publisher"
+	_, leave, err := api.EnterShadowSend(ctx)
+	require.NoError(t, err)
+	owner := api.ReplacementCommandOwner()
+	receipt, err := owner.Close(ctx, b)
+	require.NoError(t, err)
+	require.Error(t, api.DrainReplacementPublisher(ctx, b, "publisher"))
+	leave()
+	require.ErrorIs(t, api.DrainReplacementPublisher(ctx, b, "other-publisher"), unitswap.ErrUnavailable)
+	require.NoError(t, api.DrainReplacementPublisher(ctx, b, "publisher"))
+
+	t.Run("different outcomes", func(t *testing.T) {
+		for _, want := range []struct {
+			token   string
+			outcome CommandOutcome
+		}{
+			{waiting.Token, OutcomeNotDelivered}, {legacy.Token, OutcomeNotDelivered},
+			{inflight.Token, OutcomeUnknown}, {requeued.Token, OutcomeUnknown},
+		} {
+			row := commandRow(t, api, ctx, want.token)
+			require.Equal(t, CommandFailed.String(), row.Status)
+			require.Equal(t, want.outcome.String(), row.Outcome.String)
+			var unit CommandUnit
+			require.NoError(t, api.RDB.DB(ctx).Where("command_id = ?", row.ID).Take(&unit).Error)
+			require.Equal(t, b.Operation, unit.ClosingOperation.String)
+			require.Equal(t, string(RejectDeviceReplaced), unit.ClosureReason.String)
+			require.Equal(t, row.ID != legacy.ID, unit.UnitGeneration.Valid)
+		}
+		require.Equal(t, finished, commandRow(t, api, ctx, finished.Token))
+		assertStatus(t, api, ctx, other.Token, CommandQueued)
+	})
+	t.Run("late answer", func(t *testing.T) {
+		before := commandRow(t, api, ctx, inflight.Token)
+		payload := "late"
+		_, err := api.MarkResponse(ctx, inflight.Token, "dev", nonce, true, ReachAnswered, &payload, nil)
+		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		_, err = api.RecordPulledResponse(ctx, inflight.Token, "dev", true, &payload, nil)
+		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		ok, err := api.AcknowledgeDelivery(ctx, inflight.Token, "dev")
+		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		require.False(t, ok)
+		require.True(t, before.DeliveredTime.Valid)
+		require.False(t, before.RespondedTime.Valid)
+		require.Equal(t, before, commandRow(t, api, ctx, inflight.Token))
+		_, err = api.MarkResponse(ctx, finished.Token, "dev", finishedNonce, false, ReachAnswered, nil, nil)
+		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		require.Equal(t, finished, commandRow(t, api, ctx, finished.Token))
+	})
+	t.Run("restart", func(t *testing.T) {
+		before := commandRow(t, api, ctx, waiting.Token)
+		encoded, err := json.Marshal(receipt)
+		require.NoError(t, err)
+		cmd := dctest.Subprocess(t.Context(), t)
+		cmd.Env = append(os.Environ(), restartReceipt+"="+string(encoded))
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Equal(t, before, commandRow(t, api, ctx, waiting.Token))
+	})
 }

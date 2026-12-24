@@ -27,7 +27,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="admin-tenants" alt="Tenants 列表，共三行。harbor-view-pilot（名称 Harbor View pilot）属于 pilot 层级，显示 Disabled 徽章和红色的 Deleting since 10/14/2026 徽章。sim-acme 和 sim-widgets 属于 silver 层级，状态为 Enabled。三行的 Config 列均为空。右上角有“New tenant”按钮。" />
 
-每一行显示租户的令牌和名称、以彩色标签表示的层级、状态以及任何自由格式的配置。正在删除的租户保留其行，标记为 **Deleting**（删除中）及删除开始的日期，直到删除完成。
+点击租户名称打开详情。名称相同时，可使用**租户 ID** 列中的复制按钮区分租户。
+没有名称的租户以 ID 作为链接。详情页和顶部栏也显示租户名称。
+删除期间，列表中的租户会标记为 **Deleting**（删除中），并显示删除开始的日期。
 
 ### 创建租户 {#creating-a-tenant}
 
@@ -44,6 +46,8 @@ import GuideShot from '@site/src/components/GuideShot';
 如果未收到响应，请在同一标签页中重试，以继续使用同一个 ID。如果该 ID 对应的租户仍处于正常状态，且所有提交的设置都与首次请求一致，控制台会确认创建成功。如果你后来修改了表单，控制台会显示该租户的名称和页面链接，供你在那里进行更改。如果该 ID 属于其他租户或已删除的租户，可选择 **开始新的尝试**来生成新 ID。
 
 <GuideShot id="admin-tenant-new" alt="New tenant 表单。Tenant ID 字段显示生成的 UUID 和复制按钮。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
+
+使用具有 `tenant:write` 权限的运维身份，运行 `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"`，并用 `--instance` 或 `--server` 选择实例。CLI 会在发送前保存名称、层级和生成的 UUIDv4。可用 `--id` 指定 ID。如果答复丢失，请使用相同的目标及登录选项运行 `dcctl tenant create --resume` 重新发送同一请求。如果服务器明确拒绝请求（例如层级拼写错误），则没有创建任何租户，已保存的请求会被删除，下次运行将重新开始；`--resume` 例外：当无法读取注册表或注册表已列出该 ID 时会保留它。出现冲突时，只有具备 `tenant:read` 权限并确认该 ID 对应的租户处于活动且启用状态、名称和层级均匹配，才会报告成功。允许使用重复名称，CLI 查到同名租户时会给出提示。
 
 ### 租户页面 {#a-tenants-page}
 
@@ -71,7 +75,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 删除租户 {#deleting-a-tenant}
 
-**Delete** 会打开确认框。请仔细阅读：删除无法撤销。租户的登录会立即被吊销，其设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。租户的令牌永久停用。
+**Delete** 会打开确认框，显示租户名称和 ID。确认前请核对 ID，尤其是在多个租户同名时。
+登录权限会立即撤销，且删除无法撤销。设备、仪表板和历史记录会在后台清除，至少需要 12 小时。租户 ID 将永久停用。
 
 删除进行期间，租户页面不再有 **Disable** 和 **Delete** 按钮以及单点登录面板，同时出现一个 **Deletion**（删除）选项卡。该选项卡以一行状态开头，说明删除正在等待什么。依次为：
 
@@ -203,6 +208,8 @@ AI 提供商界面需要可选的 AI 服务。这些截图中的实例没有运�
 **Audit** 是实例范围的日志。它记录登录、失败的登录和会话刷新（**Auth**（认证）类别），以及跨所有租户对身份、角色、租户和身份提供商的变更（**Mutation**（变更）类别）。每行显示时间、类别、执行者、操作、租户和目标。
 
 可用 **All tenants**（已完成删除的租户也会连同日期一起列出，因此其日志仍可访问）、**All categories**（全部类别）和 **Filter by actor…**（按执行者筛选）筛选。**Export CSV**（导出 CSV）下载所有符合条件的内容，方式与租户的[审计](/user-guide/audit#exporting)导出相同。
+
+成员资格和身份提供商的选择器会同时显示租户名称和 ID。审计租户筛选器和现有租户的审计行也会显示两者。已完成的删除记录和保留的审计行会显示租户 ID 及发出删除请求的时间戳。
 
 <GuideShot id="admin-audit" alt="按 Mutation 类别和执行者 superuser@devicechain.local 过滤的 Audit 页面。每一行都是 superuser@devicechain.local 的 Mutation：对 iam_identities lee.park@acme-properties.example 的一次 Update，对 iam_memberships 和 iam_membership_tenant_roles 的 Create，对 iam_tenants harbor-view-pilot 的一次 Create 和一次 Update，以及对 acme-google 身份提供商连接及其租户和域的多次 Create 和一次 Update。Tenant 列显示短横线。右上角有“Export CSV”按钮。" />
 

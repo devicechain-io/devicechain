@@ -37,8 +37,6 @@ const (
 	// a profile change, while one refused for headroom will succeed once the backlog
 	// drains. A single code cannot say both, so it says neither and defers to the list.
 	RejectBatchPartialRefused RejectionCode = "BATCH_PARTIAL_REFUSED"
-	// RejectDeviceReplaced: the checked unit's gate closed or advanced before enqueue.
-	RejectDeviceReplaced RejectionCode = "DEVICE_REPLACED"
 	// RejectTokenInUse: the command token names a row this caller does not own — in
 	// practice, one the platform minted for a batch. Permanent for this token; pick
 	// another.

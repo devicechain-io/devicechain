@@ -41,6 +41,7 @@ How to choose:
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
+| connect a test MQTT client and report whether the broker resumed its session | `test.ConnectPersistentMQTT` | `backend/core/test` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | discover tenants with rows matching a sweep's work filter | `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` | `backend/core/rdb` |
@@ -61,6 +62,7 @@ How to choose:
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
 | report a broker connection error without disclosing credentials | `messaging.SanitizeNATSError` | `backend/core/messaging` |
 | restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
+| restrict the audit rows produced by a sensitive mutation | `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` | `backend/core/rdb` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
 | sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
@@ -250,6 +252,14 @@ How to choose:
 - **Not for:** random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 - **Tags:** keyset pagination, cursor, lookahead, live window
 
+### restrict the audit rows produced by a sensitive mutation
+
+- **Use:** `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` (`backend/core/rdb`)
+- **Replaces:** inferring an audit row's visibility from an entity that retention may have deleted, or filtering after paging
+- **Example:** backend/services/device-management/model/fleet_kinds.go rdb.WithAuditReadAuthority
+- **Not for:** journals without a read_authority column; the service adds it in a migration and sets VisibleTo from verified grants
+- **Tags:** audit, permissions, pagination, totals
+
 ### discover tenants with rows matching a sweep's work filter
 
 - **Use:** `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` (`backend/core/rdb`)
@@ -328,6 +338,13 @@ How to choose:
 - **Example:** backend/services/event-processing/processor/logsink_test.go dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker)
 - **Not for:** work inside a test (go test's -timeout covers it), a teardown that may legitimately take minutes (raise the limit instead), or abandoning a hung call: expiry only panics with every goroutine stack
 - **Tags:** TestMain, teardown, shutdown, watchdog, goroutine dump, hang, embedded server
+
+### connect a test MQTT client and report whether the broker resumed its session
+
+- **Use:** `test.ConnectPersistentMQTT` (`backend/core/test`)
+- **Replaces:** repeating the persistent-session setup, bounded CONNECT and CONNACK checks in broker tests
+- **Example:** backend/core/messaging/tenant_purge_mqtt_test.go connectDevice opens a session for a device to leave behind
+- **Not for:** tests of rejected CONNECTs or clean sessions
 
 ### start a fresh copy of the current test binary
 

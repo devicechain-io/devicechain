@@ -411,6 +411,9 @@ func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken stri
 		if err != nil {
 			return false, err
 		}
+		if _, err := api.responseOnTerminal(ctx, current); err != nil {
+			return false, err
+		}
 		return current.DeliveredTime.Valid, nil
 	}
 	return true, nil
@@ -445,7 +448,7 @@ func (api *Api) pulledCommand(ctx context.Context, token, deviceToken string) (*
 	if !matches[0].DeliveryAttempts.Valid {
 		return nil, ErrCommandNotPulled
 	}
-	return matches[0], nil
+	return api.responseOnTerminal(ctx, matches[0])
 }
 
 // FailUnacknowledgedPulls ends the commands a pull handed out as many times as their attempts

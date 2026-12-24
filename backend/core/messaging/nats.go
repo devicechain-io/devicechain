@@ -354,6 +354,7 @@ type NatsManager struct {
 	recordBuild    func(*NatsManager) (MaxDeliveryFunc, error)
 	finalRepairs   map[string]func(context.Context, MaxDelivery) error
 	recorder       *natsReader
+	recorderRetry  *natsReader
 	recorderCancel context.CancelFunc
 	recorderWg     sync.WaitGroup
 
@@ -2238,6 +2239,9 @@ func (r *natsReader) consumerConfig() *nats.ConsumerConfig {
 	if len(r.filters) > 0 {
 		cfg.FilterSubject = ""
 		cfg.FilterSubjects = r.filters
+	}
+	if r.suffix == streams.MaxDeliveries && r.subject != "" {
+		cfg.MaxDeliver = -1
 	}
 	// DeliverPolicy is otherwise left at its zero value (DeliverAll) so AddConsumer
 	// stays idempotent against durables older builds created without setting it; a

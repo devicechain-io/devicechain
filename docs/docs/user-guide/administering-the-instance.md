@@ -36,9 +36,10 @@ something it provisions: creating one takes effect at once, with no new servers 
 
 <GuideShot id="admin-tenants" alt="The Tenants list with three rows. harbor-view-pilot, named Harbor View pilot, is on the pilot tier and shows a Disabled badge and a red Deleting since 10/14/2026 badge. sim-acme and sim-widgets are on the silver tier and Enabled. The Config column is empty for all three. A New tenant button is at the top right." />
 
-Each row shows the tenant's token and name, its tier as a coloured pill, its status and any freeform
-configuration. A tenant that is being deleted keeps its row, marked **Deleting** with the date the
-deletion started, until the deletion finishes.
+Open a tenant by its name. Use the copy button in the **Tenant ID** column to distinguish
+tenants with the same name. A tenant without a name uses its ID as the link. The detail page
+and its top bar also use the name. A tenant that is being deleted stays in the list with the
+**Deleting** badge and start date until deletion finishes.
 
 ### Creating a tenant
 
@@ -63,6 +64,8 @@ the changes there. If the ID belongs to a different tenant or a deleted tenant, 
 attempt** generates a new ID.
 
 <GuideShot id="admin-tenant-new" alt="The New tenant form. The Tenant ID field shows a generated UUID with a copy button. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
+
+With an operator identity that has `tenant:write`, run `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"` and select the instance with `--instance` or `--server`. The CLI saves the name, tier and generated UUIDv4 before sending. Use `--id` to supply an ID. After a lost answer, repeat the target and sign-in flags with `dcctl tenant create --resume` to resend the same request. If the server answers with a refusal, such as a mistyped tier, nothing was created and the saved request is removed so the next run starts clean; the exception is `--resume`, which keeps it when the registry cannot be read or already lists that ID. A conflict stays unresolved unless `tenant:read` confirms an enabled, active tenant with that ID, name and tier. Duplicate names are allowed and trigger a warning when visible.
 
 ### A tenant's page
 
@@ -112,9 +115,10 @@ limits and entitlement work, see [Tenant tiers](/concepts/tenant-tiers) and
 
 ### Deleting a tenant
 
-**Delete** opens a confirmation. Read it: deletion cannot be undone. Sign-in to the tenant is revoked
-at once, and its devices, dashboards and history are erased in the background afterwards, which
-takes at least 12 hours. The tenant's token is permanently retired.
+**Delete** opens a confirmation with the tenant's name and ID. Check the ID before confirming,
+especially if several tenants share the name. Sign-in is revoked immediately and deletion cannot
+be undone. Devices, dashboards and history are erased in the background, which takes at least
+12 hours. The ID is permanently retired.
 
 While a deletion runs, the tenant's page loses its **Disable** and **Delete** buttons and the
 single sign-on panel, and gains a **Deletion** tab. The tab starts with a one-line status that says
@@ -333,9 +337,11 @@ See [AI providers](/concepts/ai-authoring#ai-providers-are-operator-configuratio
 **Mutation** category), across every tenant. Each row shows the time, category, actor, operation,
 tenant and target.
 
-Filter with **All tenants** (a tenant whose deletion has completed is listed too, with the date, so
-its journal stays reachable), **All categories** and **Filter by actor…**. **Export CSV** downloads everything that matches, the same way
-as the tenant [Audit](/user-guide/audit#exporting) export.
+Membership and identity provider pickers show the tenant's name and ID. The **All tenants**
+filter and live audit rows do the same. Completed deletions and retained audit rows identify
+the tenant by ID and deletion epoch (the time deletion was requested). Filter by category or
+actor to narrow the journal. **Export CSV** downloads everything that matches, the same way as
+the tenant [Audit](/user-guide/audit#exporting) export.
 
 <GuideShot id="admin-audit" alt="The Audit page filtered to the Mutation category and the actor superuser@devicechain.local. Every row is a Mutation by superuser@devicechain.local: an Update to iam_identities lee.park@acme-properties.example, Creates on iam_memberships and iam_membership_tenant_roles, a Create and an Update on iam_tenants harbor-view-pilot, and Creates and an Update on the acme-google identity provider connection and its tenants and domains. The Tenant column shows a dash. An Export CSV button is at the top right." />
 

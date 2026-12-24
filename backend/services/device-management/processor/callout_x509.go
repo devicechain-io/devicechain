@@ -314,7 +314,7 @@ func (c *CalloutResponder) grantX509(ctx context.Context, req jwt.AuthorizationR
 		}
 		c.countX509(okResult)
 		return userJWT, ""
-	case grantRefusedDevice:
+	case grantRefusedDevice, grantRefusedSwap:
 		// A disabled device is a withdrawal like a disabled credential.
 		return c.refuseX509(obs, x509ResultRevoked)
 	case grantRefusedClient:

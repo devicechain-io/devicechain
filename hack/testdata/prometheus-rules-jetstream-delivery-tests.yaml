@@ -1990,6 +1990,36 @@ tests:
         exp_alerts: []
 
   # ------------------------------------------------------------------
+  # EventPersistenceFenceConflict: event-management is HOLDING events a tenant write fence
+  # refused while the tenant is active or its lifecycle cannot be verified. Zero normally.
+  # ------------------------------------------------------------------
+  - name: events held by a tenant write fence page, and release clears the alert
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_persist_fence_conflict_held_events{namespace="dci-devicechain", pod="dc-event-management-7c9f-aaaaa", job="devicechain/event-management"}'
+        values: '0x3 3x10 0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#eventpersistencefenceconflict"
+              summary: "A tenant write fence is holding events"
+              description: "event-management is holding 3 events for tenants that are active or whose lifecycle could not be verified. Find tenant_token and, when present, fence_epoch in the conflict log. Check registry availability and verify that the registry and event store were restored to consistent points. Follow the disaster recovery guide and leave the fence in place while establishing which deletion decision is authoritative. Avoid restarting the consumer. JetStream retention and remaining deliveries bound recovery."
+      - eval_time: 20m
+        alertname: EventPersistenceFenceConflict
+        exp_alerts: []
+
+  # ------------------------------------------------------------------
   # ConsumerHoldingForDatabase: any other consumer HOLDING messages its database refused.
   # Zero on a healthy instance; fires after the 2m `for`, per (job, consumer), and clears
   # when the store recovers. A second consumer held at the same time pages separately.

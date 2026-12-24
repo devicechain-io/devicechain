@@ -267,11 +267,17 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// now. A replaced device is refused like any other, so one of them obeys allowPartial and
 	// does not block the rest of the fleet.
 	if retry != nil {
-		replaced, err := api.replacedRetryTargets(ctx, retry, admissible, incarnations)
+		judged := make(map[string]bool, len(admissible))
+		for _, device := range admissible {
+			judged[device] = true
+		}
+		replaced, err := api.replacedRetryTargets(ctx, retry, targets.deviceTokens, judged, incarnations)
 		if err != nil {
 			return nil, err
 		}
-		refusals = append(refusals, replaced...)
+		// A replaced device is refused once, as replaced: the validator's own refusal of the
+		// token's new owner is not a second count.
+		refusals = append(withoutRefusalsOf(refusals, replaced), replaced...)
 		admissible = withoutRefused(admissible, replaced)
 	}
 
@@ -680,6 +686,24 @@ func (api *Api) validateBatchTargets(ctx context.Context, tokens []string, name 
 		}
 	}
 	return refusals, incarnations, nil, nil
+}
+
+// withoutRefusalsOf returns refusals without those naming a device that drop also names.
+func withoutRefusalsOf(refusals, drop []BatchDeviceRefusal) []BatchDeviceRefusal {
+	if len(drop) == 0 {
+		return refusals
+	}
+	named := make(map[string]struct{}, len(drop))
+	for _, r := range drop {
+		named[r.DeviceToken] = struct{}{}
+	}
+	kept := make([]BatchDeviceRefusal, 0, len(refusals))
+	for _, r := range refusals {
+		if _, no := named[r.DeviceToken]; !no {
+			kept = append(kept, r)
+		}
+	}
+	return kept
 }
 
 // withoutRefused returns the tokens not named in refusals, preserving order.

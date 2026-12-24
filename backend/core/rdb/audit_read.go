@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/limit"
 
 	"gorm.io/gorm"
@@ -37,6 +38,9 @@ type AuditEventSearchCriteria struct {
 	// instance-wide (system-context) read such as the admin console — a
 	// tenant-scoped read is already restricted to one tenant by the callback.
 	Tenant *string
+	// VisibleTo opts into read_authority filtering for a journal with that column.
+	// A non-nil empty slice includes only unrestricted rows. Set it from verified claims.
+	VisibleTo []auth.Authority
 }
 
 // AuditEventSearchResults is a page of audit-journal rows, newest first.
@@ -61,7 +65,10 @@ func (rdb *RdbManager) AuditEvents(ctx context.Context, criteria AuditEventSearc
 	}
 
 	results := make([]AuditEvent, 0)
-	db, pag := rdb.ListOf(ctx, &AuditEvent{}, func(result *gorm.DB) *gorm.DB {
+	pag, err := rdb.FindPage(ctx, &AuditEvent{}, func(result *gorm.DB) *gorm.DB {
+		if criteria.VisibleTo != nil {
+			result = result.Where("(read_authority IS NULL OR read_authority IN ?)", criteria.VisibleTo)
+		}
 		if criteria.StartTime != nil {
 			result = result.Where("occurred_time >= ?", *criteria.StartTime)
 		}
@@ -88,11 +95,10 @@ func (rdb *RdbManager) AuditEvents(ctx context.Context, criteria AuditEventSearc
 		if criteria.Tenant != nil {
 			result = result.Where("tenant_id = ?", *criteria.Tenant)
 		}
-		return result.Order("occurred_time DESC")
-	}, criteria.Pagination)
-	db.Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+		return result
+	}, criteria.Pagination, &results)
+	if err != nil {
+		return nil, err
 	}
 	return &AuditEventSearchResults{Results: results, Pagination: pag}, nil
 }

@@ -106,6 +106,21 @@ func createPlainEscrowTemp(dir string) (*os.File, error) {
 	return os.CreateTemp(dir, ".escrow-*.tmp")
 }
 
+// CreateOwnerOnlyTemp fails unless the temporary file is owner-only from creation.
+func CreateOwnerOnlyTemp(dir string) (*os.File, error) {
+	f, refused, err := createEscrowTemp(dir)
+	if err != nil {
+		return nil, err
+	}
+	if refused == nil && escrowDirIsRemote(dir) {
+		refused = reopenForAccessCheck(f.Name())
+	}
+	if refused != nil {
+		return nil, errors.Join(refused, discardEscrowTemp(f))
+	}
+	return f, nil
+}
+
 // ownerOnlyRefusal is the refusal at the default path when the artifact cannot be
 // limited to its owner: the default is dcctl's own choice, where that is expected to
 // work, so a failure there is a fault to stop on (see WriteEscrow).

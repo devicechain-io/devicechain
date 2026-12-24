@@ -166,11 +166,27 @@ func (v *EnqueueValidator) readCommandUnits(ctx context.Context, tokens []string
 	return rows, nil
 }
 
+// distinctTokens returns the tokens once each, in first-seen order: the caller's order is the order a
+// partial batch admits in.
+func distinctTokens(tokens []string) []string {
+	seen := make(map[string]struct{}, len(tokens))
+	ordered := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		if _, already := seen[token]; !already {
+			seen[token] = struct{}{}
+			ordered = append(ordered, token)
+		}
+	}
+	return ordered
+}
+
 // ValidateUnitEnqueueBatch implements the sibling batch hook on the replacement validator.
 func (v *EnqueueValidator) ValidateUnitEnqueueBatch(ctx context.Context, tokens []string, key string, payload []byte) ([]model.BatchDeviceRefusal, map[string]unitswap.ResolvedUnit, error) {
 	units := make(map[string]unitswap.ResolvedUnit, len(tokens))
 	var refusals []model.BatchDeviceRefusal
-	for chunk := range slices.Chunk(tokens, rdb.MaxLookupKeys) {
+	// A token named twice is asked once, so a repeat cannot straddle a chunk boundary and make the
+	// second chunk's answer count against a row the first already settled.
+	for chunk := range slices.Chunk(distinctTokens(tokens), rdb.MaxLookupKeys) {
 		rows, err := v.readCommandUnits(ctx, chunk, key, payload, v.client.Query)
 		if err != nil {
 			return nil, nil, err
@@ -182,7 +198,11 @@ func (v *EnqueueValidator) ValidateUnitEnqueueBatch(ctx context.Context, tokens 
 			}
 			delete(rows, token)
 			if !*row.Allowed {
-				refusals = append(refusals, model.BatchDeviceRefusal{DeviceToken: token, Code: row.Code, Reason: row.Reason})
+				reason := row.Reason
+				if reason == "" {
+					reason = "command is not valid for this device"
+				}
+				refusals = append(refusals, model.BatchDeviceRefusal{DeviceToken: token, Code: row.Code, Reason: reason})
 				continue
 			}
 			units[token] = row.resolved

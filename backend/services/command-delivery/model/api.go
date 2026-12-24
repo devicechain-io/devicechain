@@ -2256,10 +2256,10 @@ func (api *Api) MarkResponse(ctx context.Context, commandToken, responder, dispa
 			ErrResponseMissingNonce, responder, commandToken)
 	}
 
-	// Fast-path: ignore responses to already-terminal commands (idempotent / late).
-	// The conditional WHERE below is the authoritative guard if it races.
+	// Terminal replay leaves the row unchanged. A replacement closure also
+	// refuses the answer. The conditional WHERE below handles races.
 	if CommandStatus(found.Status).Terminal() {
-		return found, nil
+		return api.responseOnTerminal(ctx, found)
 	}
 
 	updates := map[string]any{
@@ -2342,7 +2342,7 @@ func (api *Api) MarkResponse(ctx context.Context, commandToken, responder, dispa
 		if CommandStatus(current.Status).Terminal() {
 			// Settled between the read and the write. Indistinguishable from the late /
 			// duplicate response the fast path above returns, and handled the same way.
-			return current, nil
+			return api.responseOnTerminal(ctx, current)
 		}
 		// 🔑 THE NONCE IS WHAT SEPARATES THE TWO REMAINING CAUSES, AND THE STATUS CANNOT.
 		// A live row here reads SENT in the ordinary case — the command was re-dispatched

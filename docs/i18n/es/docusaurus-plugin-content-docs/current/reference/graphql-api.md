@@ -42,6 +42,8 @@ curl -s https://docs.devicechain.io/schema/device-management.graphql
 
 ## Endpoints {#endpoints}
 
+Solicita `tenantName` junto con `tenant` en la lista de membresías de user-management que devuelven el inicio de sesión con contraseña, la verificación de MFA, el inicio de sesión único, la aceptación de una invitación o `identityMemberships`. Muestra el nombre y conserva `tenant` como el ID que se pasa a `selectTenant`. Un nombre nulo indica que el tenant no tiene nombre, no existe, está inactivo o no está disponible para la sesión actual. En ese caso, muestra el ID. Vuelve a llamar a `identityMemberships` para leer el nombre actualizado de un tenant renombrado.
+
 La consola y el visor de paneles responden a un HTTP 401 autenticado con una renovación forzada
 del token de inquilino y una repetición de la misma operación. Si el servidor rechaza la renovación o
 se recibe otro 401, finalizan esa sesión. Si la renovación falla de forma transitoria (sin

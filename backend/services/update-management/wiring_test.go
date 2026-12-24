@@ -74,6 +74,12 @@ func TestTheLifecycleStartsTheConsumerAndTheSweep(t *testing.T) {
 	requireCalls(t, "afterMicroserviceInitialized", "buildMetrics", "registerUploadHandler", "registerDownloadHandler")
 }
 
+func TestControlIssuerWiring(t *testing.T) {
+	requireCalls(t, "buildApi", "api.SetControlPolicySource", "controljournal.PolicySourceFromSeam", "peers.UserManagement")
+	requireCalls(t, "afterMicroserviceStarted", "Api.StartControlIssuer")
+	requireCalls(t, "beforeMicroserviceStopped", "Svc.OnGraphQLStopped", "Api.RetireControlIssuer")
+}
+
 // startSweeper builds the sweep from the configured cadence and starts it; stopping it ends it.
 // The roster durable starts at NEW facts: a first start (or a re-created durable) that replayed the
 // stream would re-offer on every fact in its retention window.

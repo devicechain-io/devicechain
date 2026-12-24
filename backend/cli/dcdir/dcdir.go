@@ -80,6 +80,8 @@ const (
 
 	// Sims holds `dcctl sim` records, one JSON file per simulator.
 	Sims = "sims"
+
+	TenantAttempts = "tenant-attempts" // Pending tenant creations by endpoint and operator.
 )
 
 // members maps each directory dcctl creates under the root to a noun phrase naming
@@ -89,6 +91,8 @@ var members = map[string]string{
 	Clusters:  "the per-cluster prerequisite state directories",
 	Escrow:    "the root-key escrow directory",
 	Sims:      "the simulator record directory",
+
+	TenantAttempts: "the tenant creation attempt directory",
 }
 
 // Member reports whether name is something dcctl creates directly under the root,

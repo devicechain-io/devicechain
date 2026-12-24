@@ -177,6 +177,13 @@ export function TenantForm({
       } else if (!editing && isEditConflict(err)) {
         await resolveConflict(firstSent);
       } else {
+        // The server answered and refused the request: nothing was created, so what was sent is
+        // not what a later conflict should be judged against. A lost answer keeps it.
+        if (!editing && err instanceof GraphQLRequestError && err.errors?.length) {
+          const refused = { token };
+          saveAttempt(key, refused);
+          setAttempt(refused);
+        }
         setFormError(errMessage(err));
       }
     } finally {

@@ -503,3 +503,18 @@ func TestTheStreamDeclaresTheIndexerAsAReader(t *testing.T) {
 	assert.Contains(t, streams.ReadersOf(streams.FailedEvents),
 		streams.Reader{Area: "event-management", Mode: streams.ReadDurable})
 }
+
+// A record that fails on its last delivery while the service is stopping is neither acked nor
+// counted as given up: shutdown interrupted it, the delivery budget did not end it.
+func TestAFinalDeliveryDuringShutdownIsNotGivenUpOn(t *testing.T) {
+	store := newFailedStore(t)
+	ix := newIndexer(t, store)
+	require.NoError(t, store.RDB.DB(core.WithSystemContext(context.Background())).Exec(`DROP TABLE failed_event_records`).Error)
+	msg, ack := holdtest.Msg(failedSubject, record(t, notFound, "ghost"), messaging.MaxDeliver)
+	msg.StreamSeq, msg.AppendTime = 1, base
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ix.handle(ctx, msg)
+	assert.Zero(t, ack.Acked.Load())
+	assert.Zero(t, testutil.ToFloat64(ix.Metrics.unindexed.WithLabelValues("gave_up")))
+}

@@ -31,7 +31,7 @@ func pauseFixture(t *testing.T, objects ...runtime.Object) (v2Pause, *corev1.Con
 	p := v2Pause{fake.NewClientset(append(objects, entry)...), dynamicfake.NewSimpleDynamicClient(scheme.Scheme, objects...), nil}
 	p.writers, _ = recoveryWriters(t)
 	return p, entry, func(ctx context.Context, restore bool) error {
-		return p.reconcile(ctx, testInstance, entry.Namespace, entry.Name, entry.UID, restore, nil, nil)
+		return p.reconcile(ctx, testInstance, entry.Namespace, entry.Name, entry.UID, restore, "")
 	}
 }
 
