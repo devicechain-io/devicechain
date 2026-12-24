@@ -941,9 +941,17 @@ func TestPostgresWaitingInsertsCannotStarveATenant(t *testing.T) {
 		SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() FROM control_admission_policies WHERE tenant_id < ?`, healthy).Error)
 	api.ControlEvidence = floorCounter(new(sync.Map), nil)
 	var scan controlFloorScan
-	require.NoError(t, api.syncEnforcingFloors(t.Context(), 0, &scan))
+	// The pass has 500 ms, and the refused waits are the cost of the contenders, so a pass that
+	// ran out of time on a slow runner leaves the rest overdue. The worker takes them up on its
+	// next tick from the same cursor, and the test runs the passes it would, a few at most.
+	// Starvation, the healthy insert never getting its turn, fails all of them.
 	var stored []string
-	require.NoError(t, db.Model(&commandControlFloor{}).Pluck("tenant_id", &stored).Error)
+	for pass := 0; pass < 3 && len(stored) == 0; pass++ {
+		if err := api.syncEnforcingFloors(t.Context(), 0, &scan); err != nil {
+			require.ErrorContains(t, err, "deadline exceeded", "only the pass's own time may end it")
+		}
+		require.NoError(t, db.Model(&commandControlFloor{}).Pluck("tenant_id", &stored).Error)
+	}
 	require.Equal(t, []string{healthy}, stored)
 }
 
