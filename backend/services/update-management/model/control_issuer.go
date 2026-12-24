@@ -275,10 +275,14 @@ func (issuerWork) AuditExempt() bool { return true }
 // transaction across network I/O. Failure or an uncertain outcome leaves
 // the obligation blocking idle, including after process replacement.
 func (s issuerStore) begin(ctx context.Context, boot issuerBoot, k issuerScope) (issuerWork, error) {
+	return s.beginWork(ctx, boot, k, "")
+}
+
+func (s issuerStore) beginWork(ctx context.Context, boot issuerBoot, k issuerScope, prefix string) (issuerWork, error) {
 	if !s.enabled {
 		return issuerWork{}, nil
 	}
-	w := issuerWork{k.TenantId, rand.Text(), boot.BootID, k.ErasureEpoch, k.PlacementEpoch}
+	w := issuerWork{k.TenantId, prefix + rand.Text(), boot.BootID, k.ErasureEpoch, k.PlacementEpoch}
 	err := s.transaction(ctx, func(tx *gorm.DB) error {
 		if err := s.admitInTx(tx, boot, k); err != nil {
 			return err
