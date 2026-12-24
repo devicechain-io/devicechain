@@ -117,13 +117,13 @@ func TestCollectorKeysTellARetiredKeyApart(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A release decision outlives a rotation, so the owner transport still accepts one made with a
+// A release or abort decision outlives a rotation, so the owner transport still accepts one made with a
 // retired key of this registry. It accepts no other key, and an owner's endorsement must be live.
-func TestOwnerKeysVerifyAReleaseFromBeforeARotation(t *testing.T) {
+func TestOwnerKeysVerifyADecisionFromBeforeARotation(t *testing.T) {
 	db, ctx := keysTestDB(t), t.Context()
 	_, store := keysTestManager(t, db, rootKeyConfig(t))
 	signer := mintedSigner(t, &rdb.RdbManager{Database: db}, store)
-	_, stranger, err := ed25519.GenerateKey(rand.Reader)
+	strangerPub, stranger, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	unknown := func(_ context.Context, p controljournal.ActivationPurpose, data []byte) ([]byte, error) {
 		return controljournal.SignActivationEvidence(p, stranger, data)
@@ -150,9 +150,14 @@ func TestOwnerKeysVerifyAReleaseFromBeforeARotation(t *testing.T) {
 	}
 	decision := controljournal.ActivationReceipt{ActivationProof: proof, Owner: controljournal.UserManagement, Kind: controljournal.ReceiptRelease,
 		Subject: controljournal.StoreSubject, ObservedAt: now}
+	abort, err := (controljournal.AbortAuthorization{ActivationReceipt: controljournal.ActivationReceipt{ActivationProof: proof,
+		Owner: controljournal.UserManagement, Kind: controljournal.ReceiptAbort, Subject: controljournal.StoreSubject, ObservedAt: now},
+		Actor: "operator", Reason: "cancel"}).Encode()
+	require.NoError(t, err)
 	claim, err := controljournal.EndorseOwner(boot, ownerPub, now, now.Add(time.Minute))
 	require.NoError(t, err)
 	retired := signed(signer.Sign, controljournal.PurposeReleaseAuthorization, decision)
+	retiredAbort := signed(signer.Sign, controljournal.PurposeAbortAuthorization, abort)
 	oldEndorsement := signed(signer.Sign, controljournal.PurposeKeyEndorsement, claim)
 	_, err = signer.Rotate(ctx)
 	require.NoError(t, err)
@@ -162,11 +167,13 @@ func TestOwnerKeysVerifyAReleaseFromBeforeARotation(t *testing.T) {
 	continuity := signed(signer.Sign, controljournal.PurposeContinuity, statement)
 	endorsement := signed(signer.Sign, controljournal.PurposeKeyEndorsement, claim)
 
-	verify := func(release, endorsement []byte) error {
+	verify := func(action controljournal.ReceiptKind, decide func(*controljournal.OwnerOperation), endorsement []byte) error {
+		t.Helper()
 		bound := proof
 		bound.ErasureEpoch = new(int64)
-		o := controljournal.OwnerOperation{ActivationProof: bound, Owner: boot.Area, Action: controljournal.ReceiptReleased, Subject: controljournal.StoreSubject,
-			Boot: boot, Deadline: now.Add(controljournal.ContinuityLifetime), Continuity: continuity, Release: release}
+		o := controljournal.OwnerOperation{ActivationProof: bound, Owner: boot.Area, Action: action, Subject: controljournal.StoreSubject,
+			Boot: boot, Deadline: now.Add(controljournal.ContinuityLifetime), Continuity: continuity}
+		decide(&o)
 		payload, err := o.Encode()
 		require.NoError(t, err)
 		request := signed(signer.Sign, controljournal.PurposeActivationBinding, payload)
@@ -178,10 +185,24 @@ func TestOwnerKeysVerifyAReleaseFromBeforeARotation(t *testing.T) {
 		_, err = o.VerifyReceipt(request, answer, signer.OwnerKeys(ctx), now)
 		return err
 	}
-	require.NoError(t, verify(signed(signer.Sign, controljournal.PurposeReleaseAuthorization, decision), endorsement))
-	require.NoError(t, verify(retired, endorsement), "a decision signed before the rotation")
-	require.ErrorIs(t, verify(signed(unknown, controljournal.PurposeReleaseAuthorization, decision), endorsement), controljournal.ErrOwnerProof)
-	require.ErrorIs(t, verify(retired, oldEndorsement), controljournal.ErrOwnerProof, "a retired key does not vouch for a live owner")
+	release := func(evidence, endorsement []byte) error {
+		return verify(controljournal.ReceiptReleased, func(o *controljournal.OwnerOperation) { o.Release = evidence }, endorsement)
+	}
+	require.NoError(t, release(signed(signer.Sign, controljournal.PurposeReleaseAuthorization, decision), endorsement))
+	require.NoError(t, release(retired, endorsement), "a decision signed before the rotation")
+	require.ErrorIs(t, release(signed(unknown, controljournal.PurposeReleaseAuthorization, decision), endorsement), controljournal.ErrOwnerProof)
+	require.ErrorIs(t, release(retired, oldEndorsement), controljournal.ErrOwnerProof, "a retired key does not vouch for a live owner")
+
+	stored := signer.OwnerKeys(ctx).Stored
+	require.NoError(t, verify(controljournal.ReceiptAborted, func(o *controljournal.OwnerOperation) {
+		require.NoError(t, o.BindAbort(retiredAbort, stored))
+	}, endorsement), "an abort signed before the rotation")
+	foreign := signed(unknown, controljournal.PurposeAbortAuthorization, abort)
+	require.ErrorIs(t, verify(controljournal.ReceiptAborted, func(o *controljournal.OwnerOperation) {
+		require.ErrorIs(t, o.BindAbort(foreign, stored), ErrUnknownActivationKey)
+		// A request that skipped BindAbort and vouches for its own key.
+		o.Abort, o.AbortKey = foreign, strangerPub
+	}, endorsement), controljournal.ErrOwnerProof)
 }
 
 // The three ways to lack a key read differently, and none of them creates another.
