@@ -26,6 +26,21 @@ func (p *OwnerProcess) CallGate(ctx context.Context, ip, step string, body []byt
 	return callGate(ctx, net.JoinHostPort(ip, OwnerRPCPort), self, issuer, step, body)
 }
 
+// endorsedBy verifies a registry endorsement signed by issuer and current at now.
+func endorsedBy(issuer ed25519.PublicKey, evidence []byte, now time.Time) (OwnerEndorsement, error) {
+	data, err := VerifyActivationEvidence(PurposeKeyEndorsement, evidence, func(id string) (ed25519.PublicKey, error) {
+		if id != ActivationKeyID(issuer) {
+			return nil, ErrOwnerProof
+		}
+		return issuer, nil
+	})
+	var c OwnerEndorsement
+	if err != nil || decodeOwner(data, &c) != nil || !c.valid(c.Boot, now) {
+		return OwnerEndorsement{}, ErrOwnerProof
+	}
+	return c, nil
+}
+
 // gatePeer accepts only a registry-endorsed command-delivery process of this instance, for the key
 // that signed the certificate.
 func gatePeer(self OwnerBoot, issuer ed25519.PublicKey, cs tls.ConnectionState, now time.Time) (OwnerBoot, error) {
@@ -41,14 +56,8 @@ func gatePeer(self OwnerBoot, issuer ed25519.PublicKey, cs tls.ConnectionState, 
 		if !ext.Id.Equal(endorsementOID) {
 			continue
 		}
-		data, err := VerifyActivationEvidence(PurposeKeyEndorsement, ext.Value, func(id string) (ed25519.PublicKey, error) {
-			if id != ActivationKeyID(issuer) {
-				return nil, ErrOwnerProof
-			}
-			return issuer, nil
-		})
-		var c OwnerEndorsement
-		if err == nil && decodeOwner(data, &c) == nil && c.valid(c.Boot, now) && bytes.Equal(c.PublicKey, pub) &&
+		c, err := endorsedBy(issuer, ext.Value, now)
+		if err == nil && bytes.Equal(c.PublicKey, pub) &&
 			c.Boot.Area == CommandDelivery && c.Boot.Instance == self.Instance && c.Boot.Namespace == self.Namespace {
 			return c.Boot, nil
 		}
@@ -60,21 +69,38 @@ func callGate(ctx context.Context, address string, self OwnerBoot, issuer ed2551
 	if len(body) <= activationEvidenceHeader || len(body) > MaxOwnerBytes || step != "seal" && step != "reopen" {
 		return nil, OwnerBoot{}, 0, ErrOwnerProof
 	}
+	return postEndorsed(ctx, address, gatePrefix+step, self, issuer, func(OwnerBoot) ([]byte, error) { return body, nil })
+}
+
+// postEndorsed is one POST on one connection to an endorsed command-delivery process. The body is
+// built after the handshake, for the process that answered.
+func postEndorsed(ctx context.Context, address, path string, self OwnerBoot, issuer ed25519.PublicKey,
+	body func(peer OwnerBoot) ([]byte, error)) ([]byte, OwnerBoot, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, OwnerRPCTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+address+gatePrefix+step, bytes.NewReader(body))
+	var peer OwnerBoot
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: time.Second}, Config: &tls.Config{MinVersion: tls.VersionTLS13,
+		InsecureSkipVerify: true, // replaced by the pinned check below
+		VerifyConnection:   func(cs tls.ConnectionState) (err error) { peer, err = gatePeer(self, issuer, cs, time.Now()); return }}}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, OwnerBoot{}, 0, err
 	}
+	defer conn.Close()
+	data, err := body(peer)
+	if err != nil || len(data) > MaxOwnerBytes {
+		return nil, peer, 0, ErrOwnerProof
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+address+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, peer, 0, err
+	}
 	req.Header.Set("Content-Type", ownerMedia)
-	var peer OwnerBoot
-	tr := &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, TLSHandshakeTimeout: time.Second,
-		DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, // replaced by the pinned check below
-			VerifyConnection: func(cs tls.ConnectionState) (err error) { peer, err = gatePeer(self, issuer, cs, time.Now()); return }}}
+	tr := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+		DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return nil, OwnerBoot{}, 0, err
+		return nil, peer, 0, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxOwnerBytes+1))
