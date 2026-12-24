@@ -535,18 +535,22 @@ func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
 		Where("(id = ? OR dispatch IN ?)", candidate, []string{FleetDispatchRunning, FleetDispatchPaused}).
 		Where("kind NOT IN ?", []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled, FleetKindGroupsMembership})
 	pending := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
-		Where("operation_id IN (?) AND posting IN ? AND NOT ("+fleetOTAExposurePending+")",
-			active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
+		Where("operation_id IN (?) AND posting IN ?", active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
 	open := fleetOpenEvidenceLines(tx).Select("COUNT(*)")
 	var n int64
-	err := tx.Raw("SELECT (?) + (?) + (?)", open, pending, fleetOTAExposure(tx)).Scan(&n).Error
+	err := tx.Raw("SELECT (?) + (?)", open, pending).Scan(&n).Error
 	return n, err
 }
 
 const fleetOTAExposurePending = fleetOTAPendingSQL + " AND ota_source_instance IS NOT NULL"
 
-func fleetOTAExposure(tx *gorm.DB) *gorm.DB {
-	return tx.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("(" + fleetOTAExposurePending + ")")
+// fleetOTAExposure counts the OTA lines that are reserved but not yet posted. They hold no evidence
+// open yet, but they will. Only an OTA operation's admission asks for it, as a statement of its
+// own, so every other operation's admission count stays exactly the two it always was.
+func fleetOTAExposure(tx *gorm.DB) (int64, error) {
+	var n int64
+	err := tx.Model(&FleetOperationLine{}).Where("(" + fleetOTAExposurePending + ")").Count(&n).Error
+	return n, err
 }
 
 func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
@@ -559,18 +563,32 @@ func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
 // only for a kind that waits for a device's report: a facets.set or devices.setEnabled line is settled by the server
 // in the same write that posts it (SERVER_APPLIED), so it never holds evidence open.
 //
-// Count posted evidence, OTA reservations and the candidate's plans in one statement so
-// a concurrent receipt cannot move between counts. Keep each predicate separate for the
-// evidence-open, pending-handoff and planned indexes.
+// Two counts, of disjoint sets (POSTED, and the candidate's PLANNED), each written so an index
+// answers it: the open lines are exactly the predicate of the partial index
+// ix_fleet_operation_lines_evidence_open (keyed by tenant), and the candidate's plans are its
+// (operation_id) range. As one OR'd predicate no index served the AMBIGUOUS arm, so the count read
+// every retained line under the admission locks. The literals are the index's predicate, spelled
+// as it is, so the planner can prove the index applies. An OTA operation adds its reservations as
+// a third statement.
 func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	if op.TargetKind == fleetTargetKindSnapshot {
 		return fleetSnapshotExposure(tx, op.ID)
 	}
-	planned := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
-		Where("? AND operation_id = ? AND "+fleetPlannedPredicate, !fleetServerAppliedKind(op.Kind), op.ID)
-	var n int64
-	err := tx.Raw("SELECT (?) + (?) + (?)", fleetOpenEvidenceLines(tx).Select("COUNT(*)"), planned, fleetOTAExposure(tx)).Scan(&n).Error
-	return n, err
+	var open, planned, reserved int64
+	if err := fleetOpenEvidenceLines(tx).Count(&open).Error; err != nil {
+		return 0, err
+	}
+	if fleetOTAExplicit(op) {
+		var err error
+		if reserved, err = fleetOTAExposure(tx); err != nil {
+			return 0, err
+		}
+	}
+	if fleetServerAppliedKind(op.Kind) {
+		return open + reserved, nil
+	}
+	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
+	return open + planned + reserved, err
 }
 
 // PauseFleetOperation stops new reservations. An OTA reservation that already
