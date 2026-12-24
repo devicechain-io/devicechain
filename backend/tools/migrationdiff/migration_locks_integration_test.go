@@ -36,6 +36,21 @@ func lockFixture(t *testing.T, a area, name string) (*gorm.DB, func(context.Cont
 		require.NoError(t, err)
 	}
 	require.NoError(t, ensureDatabase(t.Context(), host, port, "postgres", "postgres", name))
+	// Dropped when the case ends, after its handle is closed: a database with TimescaleDB
+	// holds one of the server's few job-scheduler slots for as long as it exists, and the
+	// ones left behind used up the pool for every later test. FORCE ends the connections
+	// the migration runs opened.
+	t.Cleanup(func() {
+		admin, err := openDatabase(host, port, "postgres", "postgres", "postgres")
+		if err != nil {
+			t.Errorf("dropping %s: %v", name, err)
+			return
+		}
+		defer closeDatabase(admin)
+		if err := admin.Exec(fmt.Sprintf("DROP DATABASE IF EXISTS %q WITH (FORCE)", name)).Error; err != nil {
+			t.Errorf("dropping %s: %v", name, err)
+		}
+	})
 	db, err := openDatabase(host, port, "postgres", "postgres", name)
 	require.NoError(t, err)
 	t.Cleanup(func() { closeDatabase(db) })
