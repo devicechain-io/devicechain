@@ -365,7 +365,7 @@ title: 指标参考
 | `tenant_purge_store_blocked{store,reason}` | 各存储系统阻塞的未完成删除数量，按存储（`rdb`、`tsdb`、`broker`、`kv`、`detect`、`blob`、`other`）和原因（`deferred`：数据仍然存在或仍在写入；`error`：无法向该存储发出请求）区分。`TenantPurgeStoreFailing` 和 `TenantPurgeStoreHolding` 监控它。 |
 | `tenant_purge_store_rows_erased_total{store}` | 各存储为租户删除而擦除的行、对象、消息或键数量：被阻塞存储的进展信号。 |
 | `tenant_purge_store_erase_duration_seconds{store}` | 单次存储擦除调用耗时的直方图。 |
-| `tenant_purge_completed_total` | 已完成的租户删除：所有存储已清空，静默期和隔离期已结束，屏障已解除，令牌已停用。 |
+| `tenant_purge_completed_total` | 统计已完成的租户删除。所有存储均已清空，两个等待期均已结束，数据库仍会拒绝使用已停用令牌的写入。 |
 | `tenant_purge_erased_total` | 已确立的租户数据清除声明：所有存储已清空并已稳定，早于令牌保留期结束。若某个存储再次报告有数据而使声明被撤回，之后又重新确立，则再次计数。 |
 | `tenant_purge_failures_total` | 协调器未能在一轮中推进某个租户删除的次数。下一轮会重试，因此统计的是尝试次数。`TenantPurgeCoordinatorFailing` 监控它。 |
 | `tenant_purge_duration_seconds` | 从租户删除到删除完成的秒数直方图。包含隔离期。 |

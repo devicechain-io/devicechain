@@ -526,6 +526,13 @@ export type IdentityMembershipsQueryVariables = Exact<{
 
 export type IdentityMembershipsQuery = { identityMemberships: Array<{ tenant: string, roles: Array<string>, ssoRequired: boolean }> };
 
+export type IdentityMembershipNamesQueryVariables = Exact<{
+  identityToken: string;
+}>;
+
+
+export type IdentityMembershipNamesQuery = { identityMemberships: Array<{ tenant: string, tenantName: string | null }> };
+
 export type RefreshMutationVariables = Exact<{
   refreshToken: string;
 }>;
@@ -1117,6 +1124,14 @@ export const IdentityMembershipsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<IdentityMembershipsQuery, IdentityMembershipsQueryVariables>;
+export const IdentityMembershipNamesDocument = new TypedDocumentString(`
+    query IdentityMembershipNames($identityToken: String!) {
+  identityMemberships(identityToken: $identityToken) {
+    tenant
+    tenantName
+  }
+}
+    `) as unknown as TypedDocumentString<IdentityMembershipNamesQuery, IdentityMembershipNamesQueryVariables>;
 export const RefreshDocument = new TypedDocumentString(`
     mutation Refresh($refreshToken: String!) {
   refresh(refreshToken: $refreshToken) {

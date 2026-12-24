@@ -91,9 +91,13 @@ organización. Tu cuenta puede pertenecer a más de uno.
 - Si tu cuenta aún no pertenece a ningún inquilino, la consola te lo indica. Pide a un
   administrador que te agregue a uno.
 
+El selector muestra los nombres de los inquilinos con sus ID debajo. Puedes copiar los ID y usarlos para distinguir inquilinos con el mismo nombre. Si un inquilino no tiene nombre, verás su ID.
+
 Los operadores de la instancia (superusuarios) no eligen inquilino al iniciar sesión: llegan a la
 consola de administración, que se describe en
 [Administración de la instancia](./administering-the-instance.md).
+
+Usa **Cambiar de inquilino** en el menú de usuario de administración para elegir uno de tus inquilinos.
 
 ## Cuando tu sesión expira
 

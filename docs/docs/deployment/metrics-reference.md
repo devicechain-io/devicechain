@@ -417,7 +417,7 @@ These count the tenant-deletion coordinator, which erases a deleted tenant's dat
 | `tenant_purge_store_blocked{store,reason}` | Open deletions each storage system is holding back, by store (`rdb`, `tsdb`, `broker`, `kv`, `detect`, `blob`, `other`) and reason (`deferred`: data still present or arriving; `error`: the store could not be asked). `TenantPurgeStoreFailing` and `TenantPurgeStoreHolding` watch it. |
 | `tenant_purge_store_rows_erased_total{store}` | Rows, objects, messages or keys each store has erased for tenant deletions: the progress signal for a store that is blocked. |
 | `tenant_purge_store_erase_duration_seconds{store}` | Histogram of how long one store's erase call took. |
-| `tenant_purge_completed_total` | Tenant deletions completed: every store clean, settle and quarantine elapsed, fences lifted, token retired. |
+| `tenant_purge_completed_total` | Counts completed tenant deletions. Every store is clean, both waiting windows have elapsed, and the retired token stays blocked for database writes. |
 | `tenant_purge_erased_total` | Tenant erasure claims established: every storage system clean and settled, before the token hold elapses. A claim withdrawn because a store reported data again, and later re-established, counts again. |
 | `tenant_purge_failures_total` | Times the coordinator could not carry one tenant's deletion through a pass. It retries on the next pass, so this counts attempts. `TenantPurgeCoordinatorFailing` watches it. |
 | `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to completion. Includes the quarantine period. |

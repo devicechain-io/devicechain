@@ -16,6 +16,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
+| connect a test MQTT client and report whether the broker resumed its session | `test.ConnectPersistentMQTT` | `backend/core/test` |
 | continue a tenant-scoped page from a saved row position | `rdb.FindKeysetPage`, `rdb.KeysetPage` | `backend/core/rdb` |
 | decide or stamp something with the database's wall clock after a lock wait | `rdb.WallNow`, `rdb.WallNowExpr` | `backend/core/rdb` |
 | discover tenants with rows matching a sweep's work filter | `rdb.RdbManager.TenantsWithMatching`, `rdb.RdbManager.TenantsWith` | `backend/core/rdb` |
@@ -312,6 +313,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/event-processing/processor/logsink_test.go dctest.BoundedTeardown("shared JetStream broker shutdown", 30*time.Second, stopSharedBroker)
 - **Not for:** work inside a test (go test's -timeout covers it), a teardown that may legitimately take minutes (raise the limit instead), or abandoning a hung call: expiry only panics with every goroutine stack
 - **Tags:** TestMain, teardown, shutdown, watchdog, goroutine dump, hang, embedded server
+
+### connect a test MQTT client and report whether the broker resumed its session
+
+- **Use:** `test.ConnectPersistentMQTT` (`backend/core/test`)
+- **Replaces:** repeating the persistent-session setup, bounded CONNECT and CONNACK checks in broker tests
+- **Example:** backend/core/messaging/tenant_purge_mqtt_test.go connectDevice opens a session for a device to leave behind
+- **Not for:** tests of rejected CONNECTs or clean sessions
 
 ### start a fresh copy of the current test binary
 

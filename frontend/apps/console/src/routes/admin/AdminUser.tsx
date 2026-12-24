@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ChevronsUpDown, LineChart, LogOut, Building2 } from 'lucide-react';
@@ -12,11 +12,13 @@ import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { decodeToken } from '@devicechain/client';
 import { useToast } from '@/components/ui/toast';
 import { errMessage } from '@/routes/common';
+import { TenantChoice } from '@/routes/TenantChoice';
+import { useTenantNames } from '@/routes/useTenantNames';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -41,11 +43,14 @@ function Avatar({ name }: { name: string }) {
 // theme toggle, and sign-out.
 export function AdminUser() {
   const { t } = useTranslation('userMenu');
-  const { identityToken, memberships, selectTenant, logout } = useAuth();
+  const { identityToken, memberships, refreshMemberships, selectTenant, logout } = useAuth();
   const { isMobile } = useSidebar();
   const { toast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
+  const [choosingTenant, setChoosingTenant] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const tenantNames = useTenantNames(identityToken, memberships.length, choosingTenant);
   // Metrics (Grafana) is instance-level + cross-tenant, so it belongs in the
   // superuser-only admin console — and is the ONLY account menu a membership-less
   // operator ever sees (they cannot enter a tenant). The whole /admin area is already
@@ -60,6 +65,7 @@ export function AdminUser() {
     setBusy(true);
     try {
       await selectTenant(identityToken, tenant);
+      setChoosingTenant(false);
       navigate('/', { replace: true });
     } catch (err) {
       toast(errMessage(err), 'error');
@@ -73,6 +79,7 @@ export function AdminUser() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <SidebarMenuButton
+              ref={menuTrigger}
               size="lg"
               className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
@@ -92,27 +99,15 @@ export function AdminUser() {
             side={isMobile ? 'bottom' : 'right'}
             align="end"
             sideOffset={4}
+            onCloseAutoFocus={(event) => { if (choosingTenant) event.preventDefault(); }}
           >
-            <DropdownMenuLabel className="text-xs text-muted-foreground">
+            <DropdownMenuItem onSelect={() => {
+              setChoosingTenant(true);
+              void refreshMemberships();
+            }}>
+              <Building2 size={16} />
               {t('switchToTenant')}
-            </DropdownMenuLabel>
-            {memberships.length === 0 ? (
-              <div className="px-2 pb-1.5 text-xs text-muted-foreground">
-                {t('noTenantMemberships')}
-              </div>
-            ) : (
-              memberships.map((m) => (
-                <DropdownMenuItem
-                  key={m.tenant}
-                  disabled={busy}
-                  onClick={() => enterTenant(m.tenant)}
-                  className="cursor-pointer"
-                >
-                  <Building2 size={16} />
-                  {m.tenant}
-                </DropdownMenuItem>
-              ))
-            )}
+            </DropdownMenuItem>
 
             {metricsAvailable && (
               <>
@@ -141,6 +136,20 @@ export function AdminUser() {
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
+      <Dialog open={choosingTenant} onOpenChange={setChoosingTenant}>
+        <DialogContent dismissible={!busy} onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          menuTrigger.current?.focus();
+        }}>
+          <DialogTitle>{t('switchToTenant')}</DialogTitle>
+          <DialogDescription>
+            {memberships.length ? t('login:chooseTenantSubtitle') : t('noTenantMemberships')}
+          </DialogDescription>
+          {memberships.map((m) => (
+            <TenantChoice key={m.tenant} tenant={m.tenant} name={tenantNames[m.tenant]} disabled={busy} onSelect={enterTenant} />
+          ))}
+        </DialogContent>
+      </Dialog>
     </SidebarMenu>
   );
 }

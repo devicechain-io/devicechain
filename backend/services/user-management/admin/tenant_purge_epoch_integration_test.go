@@ -186,8 +186,12 @@ func TestPostgresPurgeEpochLegacyNormalAndResume(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rec.ID, done.ID)
 	require.NotNil(t, done.CompletedAt)
-	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&fence).Error)
-	require.NotNil(t, fence.CompletedAt)
+	_, err = resumed.iam.TenantByToken(ctx, "acme")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	var after rdb.PurgedTenant
+	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&after).Error)
+	require.Equal(t, fence, after, "completion changed the standing write fence")
+	require.ErrorIs(t, rdb.CheckTenantFence(ctx, db, "acme"), rdb.ErrTenantPurged)
 	_, err = resumed.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
 	require.ErrorIs(t, err, ErrTenantTokenReserved)
 }

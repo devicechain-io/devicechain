@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { scopeAnchorRefs } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { TenantName } from '@/routes/admin/tenants/TenantName';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
 import { scopeName, scopeRefs, useScopeNames } from '@/routes/members/ScopeBadges';
 
@@ -16,7 +16,7 @@ import { scopeName, scopeRefs, useScopeNames } from '@/routes/members/ScopeBadge
 // so an SVG-via-https logo cannot execute script; an object-store logo (ADR-058)
 // is fetched with the caller's token by useBrandingLogoSrc.
 //
-// For a member limited to part of the tenant (a customer user) the second line names what
+// For a member limited to part of the tenant (a customer user) the chip also names what
 // they are limited to — customers and groups of devices, by name — and the role they hold —
 // "Acme · viewer" — so a person switching between a full membership and a limited one can
 // see which they are in.
@@ -32,9 +32,8 @@ export function TenantChip() {
   const roles = (claims?.roles ?? []).join(', ');
   const scopeLine = refs.length === 0 ? null : roles ? t('chipScope', { customers: limitedTo, roles }) : limitedTo;
 
-  const label = tenant.name || tenant.token;
   return (
-    <div data-shot="tenant-chip" className="flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 sm:gap-2 sm:px-2.5">
+    <div data-shot="tenant-chip" className="flex min-w-0 max-w-40 sm:max-w-72 items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 sm:gap-2 sm:px-2.5">
       {logo ? (
         <img src={logo} alt="" className="size-5 shrink-0 rounded object-contain sm:size-6" />
       ) : (
@@ -42,20 +41,9 @@ export function TenantChip() {
           <Building2 className="size-3.5" />
         </span>
       )}
-      <div className="flex min-w-0 flex-col leading-tight">
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="truncate text-sm font-medium text-foreground">{label}</span>
-            </TooltipTrigger>
-            <TooltipContent>{label}</TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
-        {scopeLine && <span className="truncate text-[11px] text-muted-foreground" data-shot="tenant-chip-scope">{scopeLine}</span>}
-        {/* Only show the token line when a name is present, so we never repeat it. */}
-        {!scopeLine && tenant.name && (
-          <span className="truncate font-mono text-[10px] text-muted-foreground">{tenant.token}</span>
-        )}
+      <div className="min-w-0 text-sm leading-tight [&>span]:grid [&>span]:gap-0">
+        <TenantName token={tenant.token} name={tenant.name} />
+        {scopeLine && <small className="block truncate text-[11px] text-muted-foreground" data-shot="tenant-chip-scope">{scopeLine}</small>}
       </div>
     </div>
   );
