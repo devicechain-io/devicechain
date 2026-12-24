@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,4 +149,22 @@ func TestCommandOwnerHTTPPullStateIsADiagnostic(t *testing.T) {
 		Subject: "device type commandChannel HTTP_PULL and pullCommands claims"})
 	c.Evidence[cj.CommandDelivery].Routes[0].Excluded = true
 	require.Len(t, c.unrecognizedRoutes(), 1, "it cannot vouch for the whole route")
+}
+
+// An owner renews a release on its own list of routes. It must be this table's list.
+func TestOwnersRenewOnTheRoutesThisTableRequires(t *testing.T) {
+	for _, owner := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		var full cj.ReadinessEvidence
+		for _, r := range excludedRoutes {
+			if r.owner == owner {
+				full.Routes = append(full.Routes, cj.RouteEvidence{Route: r.route, Excluded: true})
+			}
+		}
+		require.NotEmpty(t, full.Routes)
+		require.Empty(t, full.OpenRoutes(owner), "the owner requires a route this table does not")
+		for i, r := range full.Routes {
+			missing := cj.ReadinessEvidence{Routes: slices.Delete(slices.Clone(full.Routes), i, i+1)}
+			require.Equal(t, []string{r.Route}, missing.OpenRoutes(owner), "the owner does not require %s", r.Route)
+		}
+	}
 }

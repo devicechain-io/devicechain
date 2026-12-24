@@ -615,11 +615,17 @@ func TestClaimsV20DMReadinessNamesTheGuard(t *testing.T) {
 		// A new journal carries no spacing from the previous read.
 		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
 		got, err := api.ControlReadiness(ctx, tenant)
+		refused := api.CheckRelease(ctx)
 		if tc.restore != "" {
 			require.NoError(t, db.Exec(tc.restore).Error)
 		}
 		require.NoError(t, err, tc.plant)
 		require.Equal(t, tc.want, got.Guard, tc.plant)
+		if tc.want == controljournal.GuardArmed {
+			require.ErrorContains(t, refused, "not excluded: ", "an armed guard goes on to the routes")
+		} else {
+			require.ErrorContains(t, refused, "guard "+tc.want, tc.plant)
+		}
 		require.NotEmpty(t, got.Floor, "the evidence read after the guard is kept")
 	}
 }

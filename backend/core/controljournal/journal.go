@@ -190,6 +190,8 @@ type Journal struct {
 	// time (admitReadiness).
 	readinessBusy atomic.Bool
 	readinessNext atomic.Int64
+	// releaseCatalogUntil ends the use of the last clean guard inspection (CheckRelease).
+	releaseCatalogUntil atomic.Int64
 
 	mu     sync.RWMutex
 	closed bool

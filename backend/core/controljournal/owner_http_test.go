@@ -30,6 +30,18 @@ type wireAPI struct {
 	writes   atomic.Int32
 	observed time.Time
 	resume   <-chan struct{}
+	refuse   error
+	checked  []string
+}
+
+func (a *wireAPI) CheckRelease(ctx context.Context) error {
+	tenant, _ := core.TenantFromContext(ctx)
+	check, _ := ctx.Value(placementKey{}).(placementCheck)
+	if !check.released {
+		return ErrOwnerProof
+	}
+	a.checked = append(a.checked, tenant)
+	return a.refuse
 }
 
 func (a *wireAPI) AnswerControlOperation(ctx context.Context, p *OwnerProcess, request []byte) ([]byte, error) {
@@ -133,8 +145,18 @@ func TestOwnerRenewalWorkerBounds(t *testing.T) {
 		}
 		synctest.Wait()
 		require.Empty(t, done)
-		require.Equal(t, 429, ownerStatus(h, 5, "renew", nil), "global worker limit")
+		// An unsigned flood is refused before it is read, so it costs no signature check.
+		for source := 5; source <= 200; source++ {
+			require.Equal(t, 429, ownerStatus(h, source, "renew", untouchedBody{t}), "global worker limit")
+		}
 	})
+}
+
+type untouchedBody struct{ t *testing.T }
+
+func (b untouchedBody) Read([]byte) (int, error) {
+	b.t.Error("a refused request was read")
+	return 0, io.EOF
 }
 
 func TestOwnerRenewalRateReserve(t *testing.T) {
