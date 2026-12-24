@@ -262,7 +262,7 @@ func (r *TenantGovernanceResolver) SubscriptionsPerTenant() (*int32, error) {
 }
 
 // PurgeState resolves where the tenant sits in the ADR-077 deletion lifecycle, as the
-// raw state string ("active" | "purging").
+// raw state string ("active", "creation_pending", or "purging").
 //
 // It resolves from the tenant row itself, which is what makes it answerable at all for
 // the tenant it is about: a purging tenant is still a row (that is the whole mechanism

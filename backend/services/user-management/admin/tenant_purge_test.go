@@ -6,6 +6,8 @@ package admin
 import (
 	"context"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"strings"
 	"testing"
 	"time"
@@ -745,4 +747,44 @@ func TestTheEpochRoundTripsThroughTheApi(t *testing.T) {
 	require.NoError(t, err,
 		"the epoch this API publishes must find the record it names when handed back")
 	assert.True(t, rec.Epoch.Equal(*tenant.PurgeEpoch))
+}
+
+func TestRestrictedCreateTenantRetriesSameBirth(t *testing.T) {
+	ctx := t.Context()
+	s, db := newPurgeTestServiceDB(t)
+	require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
+	require.NoError(t, schema.NewTenantCreationMigration().Migrate(db.WithContext(ctx)))
+	input := TenantInput{Name: "Acme", TierToken: iam.TierSilverToken, Config: map[string]any{"limit": float64(2)}}
+	var allocated string
+	var incarnation uint
+	calls := 0
+	s.SetTenantCreationInitializer(func(_ context.Context, token string, id uint) (rdb.EvidencePlacement, error) {
+		calls++
+		if calls == 1 {
+			allocated, incarnation = token, id
+			other := input
+			other.Token, other.TierToken = &token, iam.TierGoldToken
+			_, err := s.CreateTenant(ctx, other)
+			require.True(t, conflict.Is(err), "a concurrent request with a different tier must conflict: %v", err)
+			return rdb.EvidencePlacement{Known: true, Generation: 1}, nil
+		}
+		require.Equal(t, allocated, token)
+		require.Equal(t, incarnation, id)
+		return rdb.EvidencePlacement{Known: true}, nil
+	})
+	created, err := s.CreateTenant(ctx, input)
+	if !control.Enforced {
+		require.NoError(t, err)
+		require.True(t, created.Enabled)
+		require.Zero(t, calls)
+		return
+	}
+	require.ErrorIs(t, err, iam.ErrTenantCreationPending)
+	require.ErrorContains(t, err, fmt.Sprintf("tenant ID %q", allocated))
+	input.Token = &allocated
+	created, err = s.CreateTenant(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, incarnation, created.ID)
+	require.True(t, created.Enabled)
+	require.Equal(t, 2, calls)
 }
