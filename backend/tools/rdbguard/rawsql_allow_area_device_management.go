@@ -40,7 +40,7 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 			Why: "marks and then removes exactly one attempt, matched on tenant_id and every identity column bound as parameters, after positive proof; it must work while the tenant is fenced for erasure, so it cannot go through the tenant-scoped model. A rollback leaves the row pending. The table name is a constant",
 		},
 		{
-			Path: "backend/services/device-management/model/api_control_coverage.go", Func: "Api.commandControlCoverage", Count: 1,
+			Path: "backend/services/device-management/model/api_control_coverage.go", Func: "Api.commandControlCoverageWith", Count: 1,
 			Why: "the command coverage snapshot: one SELECT that LEFT JOINs a statement clock to two subqueries, " +
 				"the tenant's claim head and its devices by token, so both are read in one snapshot. The raw text " +
 				"names no table itself; both subqueries are gorm statements built through Model(&ControlClaimHead{}) " +

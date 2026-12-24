@@ -7,13 +7,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/rs/zerolog/log"
+	"gorm.io/gorm"
 )
 
 // This file is the admission EVIDENCE read behind the served controlAdmission query: what
@@ -106,8 +110,57 @@ type ControlAdmissionEvidence struct {
 	// withheld whole rather than served as a number that moves when a hidden claim does.
 	GenerationTold bool
 	At             time.Time
+	// Dispatch is set only for a dispatch read, from the snapshot Entries and At came from.
+	Dispatch *DispatchFacts
 	// Entries has one element per requested token, in request order.
 	Entries []ControlAdmissionEvidenceEntry
+}
+
+// DispatchFacts are what command-delivery's dispatch gate needs beside the entries. A nil field
+// is unknown, never a default: Clear is true only on an affirmative read.
+type DispatchFacts struct {
+	// Clear: this tenant has no hold that is pending or committed and not yet delivered.
+	Clear *bool
+	// Floor is the claim floor commandControlFloor serves, read at the snapshot's own instant.
+	Floor *control.ClaimFloor
+	// Activation is this service's own enforced activation stamp, nil when it has none.
+	Activation *control.PolicyStamp
+}
+
+// readDispatchFacts runs inside the coverage transaction, after its last coverage statement.
+// With claims off it reads nothing and leaves every fact unknown, so an evidence read costs the
+// same with and without dispatch. A route refusal (a tenant still in SHADOW, or with no signed
+// route yet) also leaves every fact unknown and keeps the entries; a database error fails the read.
+func (api *Api) readDispatchFacts(ctx context.Context, tx *gorm.DB, at time.Time, out *DispatchFacts) error {
+	if !attributeClaimsEnabled {
+		return nil
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	floor := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Placement: placement.Generation}
+	if err := api.floorReader(ctx, placement, false, tenant, &floor, at)(tx); err != nil {
+		if errors.Is(err, controljournal.ErrOwnerProof) {
+			return nil
+		}
+		return err
+	}
+	if floor.Valid() {
+		out.Floor = &floor
+	}
+	hold, err := outstandingHold(tx)
+	if err != nil {
+		return err
+	}
+	clear := hold.RequestID == ""
+	out.Clear = &clear
+	var policy controlProjection
+	if err := tx.Model(&controljournal.Policy{}).Select("tenant_id", "revision", "effective", "activation_epoch").Where("tenant_id = ?", tenant).Limit(1).Find(&policy).Error; err != nil {
+		return err
+	}
+	if policy.Effective == control.ModeEnforce && policy.ActivationEpoch != nil {
+		out.Activation = &control.PolicyStamp{Tenant: tenant, Epoch: *policy.ActivationEpoch, Revision: policy.Revision}
+	}
+	return nil
 }
 
 // ControlAdmissionEvidenceEntry is the answer for one device. Outcome is empty unless State is
@@ -285,7 +338,11 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		return nil, err
 	}
 
-	ids, coverage, err := api.admissionCoverage(ctx, req)
+	var facts *DispatchFacts
+	if req.IncludeCoverageEpoch && req.IncludeMembershipVersion {
+		facts = &DispatchFacts{}
+	}
+	ids, coverage, err := api.admissionCoverage(ctx, req, facts)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +354,7 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 	}
 
-	out := &ControlAdmissionEvidence{Generation: coverage.Generation, CoverageEpoch: coverage.CoverageEpoch, GenerationTold: view.everyClaim, At: coverage.At,
+	out := &ControlAdmissionEvidence{Generation: coverage.Generation, CoverageEpoch: coverage.CoverageEpoch, GenerationTold: view.everyClaim, At: coverage.At, Dispatch: facts,
 		Entries: make([]ControlAdmissionEvidenceEntry, 0, len(req.DeviceTokens))}
 	var deciding []string
 	for _, token := range req.DeviceTokens {
@@ -354,9 +411,9 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 	return out, nil
 }
 
-func (api *Api) admissionCoverage(ctx context.Context, req *ControlAdmissionRequest) (map[string]uint, *ControlCoverage, error) {
+func (api *Api) admissionCoverage(ctx context.Context, req *ControlAdmissionRequest, facts *DispatchFacts) (map[string]uint, *ControlCoverage, error) {
 	if req.IncludeCoverageEpoch {
-		ids, coverage, err := api.commandControlCoverage(ctx, req.DeviceTokens, req.IncludeMembershipVersion)
+		ids, coverage, err := api.commandControlCoverageWith(ctx, req.DeviceTokens, facts, req.IncludeMembershipVersion)
 		if err != nil {
 			return nil, nil, controlAdmissionUnavailable("command coverage", err)
 		}
