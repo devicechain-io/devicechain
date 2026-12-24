@@ -135,6 +135,8 @@ export default function DeviceDetailPage() {
     params.set('tab', value);
     navigate({ pathname, search: params.toString(), hash: nextHash }, { preventScrollReset: true });
   };
+  const linkedCommandId = commandAnchor(hash, '#commandId-');
+  const selectCommand = (commandToken: string) => setTab('commands', `#command-${encodeURIComponent(commandToken)}`);
   const openTab = (value: string, nextHash?: string) => {
     // Move focus before the overview link unmounts. Radix owns tab keyboard navigation.
     document.querySelector<HTMLButtonElement>(`[data-shot-tab="${value}"]`)?.focus();
@@ -336,7 +338,16 @@ export default function DeviceDetailPage() {
         )}
         <TabsContent value="commands">
           <SectionPanel>
-            <DeviceCommandsPanel deviceToken={device.token} canRead={canReadCommands} canIssue={canSend} canCancel={canSend && !scoped} anchorToken={commandAnchor(hash)} />
+            <DeviceCommandsPanel
+              deviceToken={device.token}
+              deviceName={device.name || device.token}
+              canRead={canReadCommands}
+              canIssue={canSend}
+              canCancel={canSend && !scoped}
+              anchorToken={commandAnchor(hash)}
+              anchorId={linkedCommandId}
+              onSelectCommand={selectCommand}
+            />
           </SectionPanel>
         </TabsContent>
         <TabsContent value="configuration">

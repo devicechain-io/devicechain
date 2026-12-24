@@ -460,6 +460,23 @@ func WithCachedTokenOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachedTokenOnlyKey{}, true)
 }
 
+// CachedToken is the service token currently usable from cache, or "" when there
+// is none. It never mints and never blocks.
+func (c *Client) CachedToken() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.token != "" && time.Now().Before(c.expiresAt.Add(-refreshSkew)) {
+		return c.token
+	}
+	return ""
+}
+
+// Warm mints or renews the service token if the cached one is not usable.
+func (c *Client) Warm(ctx context.Context) error {
+	_, err := c.serviceToken(ctx)
+	return err
+}
+
 // serviceToken returns a valid cached token, or mints a fresh one. A still-valid
 // cached token is served under a read lock without ever blocking on a refresh; only
 // when the cache is empty or within refreshSkew of expiry does it mint. The mint is

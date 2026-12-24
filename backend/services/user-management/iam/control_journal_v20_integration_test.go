@@ -7,6 +7,7 @@ package iam
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"math"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
@@ -363,6 +365,91 @@ func TestClaimsV20DeliveryHoldRecovery(t *testing.T) {
 	_, err := s.EnsurePlacement(t.Context(), 4)
 	require.NoError(t, err)
 	checkDeliveryHoldRecovery(t, policyEpochCoordinator(s, db), requested(key.tenant))
+}
+
+func TestClaimsV20RestartWithCommandDeliveryDown(t *testing.T) {
+	for _, scenario := range []struct {
+		phase string
+		steps int
+	}{{commitActivation, 3}, {completeActivation, 6}} {
+		t.Run(scenario.phase, func(t *testing.T) {
+			ctx := t.Context()
+			s, db, key := claimsStore(t, false)
+			_, err := s.EnsurePlacement(ctx, 4)
+			require.NoError(t, err)
+			require.NoError(t, db.AutoMigrate(&controljournal.DeliveryHold{}))
+			c := policyEpochCoordinator(s, db)
+			f := installAbortOwners(c, db)
+			_, err = c.Request(ctx, requested(key.tenant))
+			require.NoError(t, err)
+			for range scenario.steps {
+				require.NoError(t, c.Resume(ctx))
+			}
+			var before journalRequest
+			require.NoError(t, db.Take(&before).Error)
+			require.Equal(t, scenario.phase, before.Phase)
+
+			next := NewStore(s.db).Coordinator(f.census, &cr.Owners{Abort: f}, c.keys, "replacement")
+			next.canEnforce, next.capable = true, scannedCapabilities(next)
+			f.coordinator = next
+			f.boot++
+			noRenew := func(context.Context, string, cr.Writer, []byte) error {
+				t.Error("renewed a release with incomplete participation evidence")
+				return nil
+			}
+			if scenario.phase == completeActivation {
+				// A busy readiness read must withhold a renewal without
+				// producing a durable loss decision if capabilities still answer.
+				next.scan = func(context.Context, string, string) cr.Census { return cr.Census{} }
+				next.capable = scannedCapabilities(c)
+				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
+				require.ErrorIs(t, db.Take(&deliveryRecovery{}).Error, gorm.ErrRecordNotFound)
+				next.scan, next.capable = f.census, scannedCapabilities(next)
+			}
+			f.missing = controljournal.CommandDelivery
+			capable := next.capable
+			next.capable = func(ctx context.Context, tenant string, areas ...string) cr.Census {
+				if len(areas) == 1 {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok)
+					require.LessOrEqual(t, time.Until(deadline), 8*time.Second)
+				}
+				return capable(ctx, tenant, areas...)
+			}
+			f.hold = func(op controljournal.DeliveryOperation) error {
+				require.Equal(t, controljournal.DeviceManagement, op.Boot.Area)
+				require.Equal(t, before.Epoch, op.Held.Epoch)
+				return db.Transaction(func(tx *gorm.DB) error {
+					return controljournal.ApplyDelivery(tx, op)
+				})
+			}
+			if scenario.phase == completeActivation {
+				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
+			} else {
+				require.ErrorContains(t, next.Resume(ctx), errActivationFenced.Error())
+			}
+			require.ErrorContains(t, next.Resume(ctx), "command-delivery delivery hold")
+			var recovery deliveryRecovery
+			require.NoError(t, db.Take(&recovery).Error)
+			require.NotEmpty(t, recovery.DeviceHoldAck)
+			require.Empty(t, recovery.CommandHoldAck)
+			require.ErrorIs(t, controljournal.RequireDeliveryOpen(db, key.tenant), controljournal.ErrOwnerProof)
+			var after journalRequest
+			require.NoError(t, db.Take(&after).Error)
+			require.Equal(t, before.Epoch, after.Epoch)
+			require.Equal(t, before.Phase, after.Phase)
+			policy, err := next.store.ControlAdmissionPolicy(ctx, key.tenant)
+			require.NoError(t, err)
+			require.Equal(t, control.ModeEnforce, policy.Requested)
+			if scenario.phase == completeActivation {
+				status, err := next.Status(ctx, key.tenant)
+				require.NoError(t, err)
+				require.True(t, status.Fenced)
+				require.False(t, status.Active)
+				require.Equal(t, control.ModeEnforce, status.Effective)
+			}
+		})
+	}
 }
 
 // Put the database five minutes ahead of this process: to user-management that

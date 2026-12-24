@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -211,13 +210,12 @@ func (set brokerSet) members(namespace string, pods []pod) (membership, error) {
 	return m, nil
 }
 
-// ShadowSources holds the callbacks for the future owner transport. No readiness
+// ShadowSources are the two signed owner calls a look needs. No readiness
 // query or operator-supplied verdict can drive a review.
 type ShadowSources struct {
-	Brokers   func(context.Context, cj.ShadowLook, map[string]string) (cj.ShadowBrokerObservation, error)
-	Successor func(context.Context, string) (keyID, accountUID string, endorsement []byte, err error)
-	Challenge func(context.Context, string, cj.PublisherRestart) ([]byte, error)
-	Keys      cj.KeyLookup
+	Brokers func(context.Context, cj.ShadowLook, map[string]string) (cj.ShadowBrokerObservation, error)
+	// Live proves the process key of the container that runs in this pod now.
+	Live func(context.Context, pod) (cj.OwnerBoot, error)
 }
 
 // registrationBrokers brackets a fresh direct server inventory with the
@@ -249,21 +247,7 @@ func (r ownerReviewer) registrationBrokers(ctx context.Context, b cj.OwnerBoot, 
 	return o.Pin(l, g)
 }
 
-// ObservePublisher collects one look without modifying the registry.
-func ObservePublisher(ctx context.Context, instance string, look cj.ShadowLook, sources ShadowSources) (cj.ShadowCensusObservation, error) {
-	access, err := readCluster(censusMount)
-	if err != nil {
-		return cj.ShadowCensusObservation{}, err
-	}
-	client, err := clusterClient(access.ca)
-	if err != nil {
-		return cj.ShadowCensusObservation{}, err
-	}
-	defer client.CloseIdleConnections()
-	r := ownerReviewer{client, access.base, access.namespace, access.token, instance, map[string]string{cj.CommandDelivery: os.Getenv("DC_OWNER_CD_ACCOUNT")}, loadCatalogue(censusMount)}
-	return r.observe(ctx, look, sources)
-}
-
+// observe collects one look without modifying the registry.
 func (r ownerReviewer) observe(ctx context.Context, l cj.ShadowLook, src ShadowSources) (cj.ShadowCensusObservation, error) {
 	var none cj.ShadowCensusObservation
 	if !l.Registered.Complete() || l.PodUID == "" || l.PodName == "" || l.BootID == "" || l.LookID == "" || src.Brokers == nil ||
@@ -358,32 +342,14 @@ func (r ownerReviewer) publisherState(ctx context.Context, l cj.ShadowLook, pods
 		return e, nil
 	}
 	if s.State.Running == nil || s.State.Waiting != nil || s.RestartCount < 1 || s.ContainerID == l.Registered.ContainerID ||
-		!s.State.Running.StartedAt.After(l.Registered.ContainerStartedAt) || !s.State.Running.StartedAt.After(l.Registered.ProcessStartedAt) || src.Successor == nil || src.Challenge == nil || src.Keys == nil ||
-		p.Spec.ServiceAccountName != r.accounts[cj.CommandDelivery] || p.Metadata.Labels["devicechain.io/instance"] != r.instance ||
-		p.Metadata.Labels["devicechain.io/functional-area"] != cj.CommandDelivery || len(p.Spec.Containers) != 1 || p.Spec.Containers[0].Name != cj.CommandDelivery ||
-		len(p.Spec.InitContainers)+len(p.Spec.EphemeralContainers) != 0 {
+		!s.State.Running.StartedAt.After(l.Registered.ContainerStartedAt) || !s.State.Running.StartedAt.After(l.Registered.ProcessStartedAt) || src.Live == nil {
 		return none, errInconclusive
 	}
-	if origins, ok := attestPod(r.catalogue, p); !ok || !origins[cj.CommandDelivery] {
+	b, err := src.Live(ctx, p)
+	if err != nil || b.KeyID == "" || b.KeyID == l.BootID || b.Area != cj.CommandDelivery || b.PodUID != l.PodUID ||
+		b.ContainerID != s.ContainerID || !b.StartedAt.Equal(s.State.Running.StartedAt) {
 		return none, errInconclusive
 	}
-	id, accountUID, endorsement, err := src.Successor(ctx, p.Status.PodIP)
-	if err != nil || id == l.BootID {
-		return none, errInconclusive
-	}
-	_, digest := splitRef(s.ImageID)
-	b := cj.OwnerBoot{Instance: r.instance, Namespace: r.namespace, ServiceAccount: p.Spec.ServiceAccountName, AccountUID: accountUID,
-		PodName: l.PodName, PodUID: l.PodUID, Area: cj.CommandDelivery, Release: r.catalogue.Release, ImageDigest: digest,
-		ContainerID: s.ContainerID, StartedAt: s.State.Running.StartedAt.UTC(), KeyID: id}
-	owner, err := cj.VerifyOwnerEndorsement(b, endorsement, src.Keys, time.Now())
-	if err != nil {
-		return none, err
-	}
-	q := cj.PublisherRestart{Look: l, Nonce: rand.Text(), Live: b}
-	proof, err := src.Challenge(ctx, p.Status.PodIP, q)
-	if err != nil || !q.Verify(owner.PublicKey, proof) || !time.Now().Before(owner.ValidUntil) {
-		return none, errInconclusive
-	}
-	e.PodState, e.LiveKeyID, e.ContainerStartedAt, e.Restarts = "RESTARTED", id, b.StartedAt, s.RestartCount
+	e.PodState, e.LiveKeyID, e.ContainerStartedAt, e.Restarts = "RESTARTED", b.KeyID, b.StartedAt, s.RestartCount
 	return e, nil
 }

@@ -290,6 +290,32 @@ export type CommandByTokenQueryVariables = Exact<{
 
 export type CommandByTokenQuery = { commandsByToken: Array<{ id: string, token: string, deviceToken: string, batchToken: string | null, name: string, payload: string | null, status: string, queuedTime: string | null, sentTime: string | null, respondedTime: string | null, expiresAt: string | null, dispatchAfter: string | null, maintenanceWindowToken: string | null, responsePayload: string | null, error: string | null, outcome: string | null }> };
 
+export type CommandByIdQueryVariables = Exact<{
+  ids: Array<string> | string;
+}>;
+
+
+export type CommandByIdQuery = { commandsById: Array<{ id: string, token: string, deviceToken: string, batchToken: string | null, name: string, payload: string | null, status: string, queuedTime: string | null, sentTime: string | null, respondedTime: string | null, expiresAt: string | null, dispatchAfter: string | null, maintenanceWindowToken: string | null, responsePayload: string | null, error: string | null, outcome: string | null }> };
+
+export type LinkedCommandFragment = { id: string, token: string, deviceToken: string, batchToken: string | null, name: string, payload: string | null, status: string, queuedTime: string | null, sentTime: string | null, respondedTime: string | null, expiresAt: string | null, dispatchAfter: string | null, maintenanceWindowToken: string | null, responsePayload: string | null, error: string | null, outcome: string | null };
+
+export type CommandReissueDetailsQueryVariables = Exact<{
+  ids: Array<string> | string;
+  checkEligibility: boolean;
+}>;
+
+
+export type CommandReissueDetailsQuery = { commandsById: Array<{ canReissue?: boolean | null, reissuedFromId: string | null }> };
+
+export type ReissueCommandMutationVariables = Exact<{
+  of: string | number;
+  token: string;
+  includeUnknown?: boolean | null | undefined;
+}>;
+
+
+export type ReissueCommandMutation = { reissueCommand: { command: { token: string } | null, rejection: { code: string, reason: string } | null } | null };
+
 export type CreateCommandMutationVariables = Exact<{
   request: CommandCreateRequest;
 }>;
@@ -401,7 +427,26 @@ export class TypedDocumentString<TResult, TVariables>
     return this.value;
   }
 }
-
+export const LinkedCommandFragmentDoc = new TypedDocumentString(`
+    fragment LinkedCommand on Command {
+  id
+  token
+  deviceToken
+  batchToken
+  name
+  payload
+  status
+  queuedTime
+  sentTime
+  respondedTime
+  expiresAt
+  dispatchAfter
+  maintenanceWindowToken
+  responsePayload
+  error
+  outcome
+}
+    `, {"fragmentName":"LinkedCommand"}) as unknown as TypedDocumentString<LinkedCommandFragment, unknown>;
 export const CommandsDocument = new TypedDocumentString(`
     query Commands($criteria: CommandSearchCriteria!) {
   commands(criteria: $criteria) {
@@ -434,25 +479,72 @@ export const CommandsDocument = new TypedDocumentString(`
 export const CommandByTokenDocument = new TypedDocumentString(`
     query CommandByToken($tokens: [String!]!) {
   commandsByToken(tokens: $tokens) {
-    id
-    token
-    deviceToken
-    batchToken
-    name
-    payload
-    status
-    queuedTime
-    sentTime
-    respondedTime
-    expiresAt
-    dispatchAfter
-    maintenanceWindowToken
-    responsePayload
-    error
-    outcome
+    ...LinkedCommand
   }
 }
-    `) as unknown as TypedDocumentString<CommandByTokenQuery, CommandByTokenQueryVariables>;
+    fragment LinkedCommand on Command {
+  id
+  token
+  deviceToken
+  batchToken
+  name
+  payload
+  status
+  queuedTime
+  sentTime
+  respondedTime
+  expiresAt
+  dispatchAfter
+  maintenanceWindowToken
+  responsePayload
+  error
+  outcome
+}`) as unknown as TypedDocumentString<CommandByTokenQuery, CommandByTokenQueryVariables>;
+export const CommandByIdDocument = new TypedDocumentString(`
+    query CommandById($ids: [String!]!) {
+  commandsById(ids: $ids) {
+    ...LinkedCommand
+  }
+}
+    fragment LinkedCommand on Command {
+  id
+  token
+  deviceToken
+  batchToken
+  name
+  payload
+  status
+  queuedTime
+  sentTime
+  respondedTime
+  expiresAt
+  dispatchAfter
+  maintenanceWindowToken
+  responsePayload
+  error
+  outcome
+}`) as unknown as TypedDocumentString<CommandByIdQuery, CommandByIdQueryVariables>;
+export const CommandReissueDetailsDocument = new TypedDocumentString(`
+    query CommandReissueDetails($ids: [String!]!, $checkEligibility: Boolean!) {
+  commandsById(ids: $ids) {
+    canReissue @include(if: $checkEligibility)
+    reissuedFromId
+  }
+}
+    `) as unknown as TypedDocumentString<CommandReissueDetailsQuery, CommandReissueDetailsQueryVariables>;
+export const ReissueCommandDocument = new TypedDocumentString(`
+    mutation ReissueCommand($of: ID!, $token: String!, $includeUnknown: Boolean) {
+  reissueCommand(of: $of, token: $token, includeUnknown: $includeUnknown) {
+    command {
+      token
+    }
+    rejection {
+      code
+      reason
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<ReissueCommandMutation, ReissueCommandMutationVariables>;
 export const CreateCommandDocument = new TypedDocumentString(`
     mutation CreateCommand($request: CommandCreateRequest!) {
   createCommand(request: $request) {

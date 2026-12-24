@@ -16,7 +16,11 @@ import * as types from './graphql';
  */
 type Documents = {
     "\n  query Commands($criteria: CommandSearchCriteria!) {\n    commands(criteria: $criteria) {\n      results {\n        id\n        token\n        deviceToken\n        batchToken\n        name\n        payload\n        status\n        queuedTime\n        sentTime\n        respondedTime\n        expiresAt\n        dispatchAfter\n        maintenanceWindowToken\n        responsePayload\n        error\n        outcome\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.CommandsDocument,
-    "\n  query CommandByToken($tokens: [String!]!) {\n    commandsByToken(tokens: $tokens) {\n      id\n      token\n      deviceToken\n      batchToken\n      name\n      payload\n      status\n      queuedTime\n      sentTime\n      respondedTime\n      expiresAt\n      dispatchAfter\n      maintenanceWindowToken\n      responsePayload\n      error\n      outcome\n    }\n  }\n": typeof types.CommandByTokenDocument,
+    "\n  query CommandByToken($tokens: [String!]!) {\n    commandsByToken(tokens: $tokens) {\n      ...LinkedCommand\n    }\n  }\n": typeof types.CommandByTokenDocument,
+    "\n  query CommandById($ids: [String!]!) {\n    commandsById(ids: $ids) {\n      ...LinkedCommand\n    }\n  }\n": typeof types.CommandByIdDocument,
+    "\n  fragment LinkedCommand on Command {\n    id\n    token\n    deviceToken\n    batchToken\n    name\n    payload\n    status\n    queuedTime\n    sentTime\n    respondedTime\n    expiresAt\n    dispatchAfter\n    maintenanceWindowToken\n    responsePayload\n    error\n    outcome\n  }\n": typeof types.LinkedCommandFragmentDoc,
+    "\n  query CommandReissueDetails($ids: [String!]!, $checkEligibility: Boolean!) {\n    commandsById(ids: $ids) {\n      canReissue @include(if: $checkEligibility)\n      reissuedFromId\n    }\n  }\n": typeof types.CommandReissueDetailsDocument,
+    "\n  mutation ReissueCommand($of: ID!, $token: String!, $includeUnknown: Boolean) {\n    reissueCommand(of: $of, token: $token, includeUnknown: $includeUnknown) {\n      command { token }\n      rejection { code reason }\n    }\n  }\n": typeof types.ReissueCommandDocument,
     "\n  mutation CreateCommand($request: CommandCreateRequest!) {\n    createCommand(request: $request) {\n      command {\n        id\n        token\n        status\n      }\n      rejection {\n        code\n        reason\n      }\n    }\n  }\n": typeof types.CreateCommandDocument,
     "\n  query CommandBatches($criteria: CommandBatchSearchCriteria!) {\n    commandBatches(criteria: $criteria) {\n      results {\n        id\n        token\n        createdAt\n        name\n        targetKind\n        groupToken\n        groupVersion\n        allowPartial\n        resolved\n        accepted\n        waiting\n        cancelledAt\n        cancelledCount\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.CommandBatchesDocument,
     "\n  query CommandBatchesByToken($tokens: [String!]!) {\n    commandBatchesByToken(tokens: $tokens) {\n      id\n      token\n      createdAt\n      name\n      payload\n      targetKind\n      groupToken\n      groupVersion\n      allowPartial\n      resolved\n      accepted\n      waiting\n      refusals {\n        deviceToken\n        code\n        reason\n      }\n      refusalCounts {\n        code\n        count\n      }\n      cancelledAt\n      cancelledCount\n      retryOf\n      retries\n    }\n  }\n": typeof types.CommandBatchesByTokenDocument,
@@ -33,7 +37,11 @@ type Documents = {
 };
 const documents: Documents = {
     "\n  query Commands($criteria: CommandSearchCriteria!) {\n    commands(criteria: $criteria) {\n      results {\n        id\n        token\n        deviceToken\n        batchToken\n        name\n        payload\n        status\n        queuedTime\n        sentTime\n        respondedTime\n        expiresAt\n        dispatchAfter\n        maintenanceWindowToken\n        responsePayload\n        error\n        outcome\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.CommandsDocument,
-    "\n  query CommandByToken($tokens: [String!]!) {\n    commandsByToken(tokens: $tokens) {\n      id\n      token\n      deviceToken\n      batchToken\n      name\n      payload\n      status\n      queuedTime\n      sentTime\n      respondedTime\n      expiresAt\n      dispatchAfter\n      maintenanceWindowToken\n      responsePayload\n      error\n      outcome\n    }\n  }\n": types.CommandByTokenDocument,
+    "\n  query CommandByToken($tokens: [String!]!) {\n    commandsByToken(tokens: $tokens) {\n      ...LinkedCommand\n    }\n  }\n": types.CommandByTokenDocument,
+    "\n  query CommandById($ids: [String!]!) {\n    commandsById(ids: $ids) {\n      ...LinkedCommand\n    }\n  }\n": types.CommandByIdDocument,
+    "\n  fragment LinkedCommand on Command {\n    id\n    token\n    deviceToken\n    batchToken\n    name\n    payload\n    status\n    queuedTime\n    sentTime\n    respondedTime\n    expiresAt\n    dispatchAfter\n    maintenanceWindowToken\n    responsePayload\n    error\n    outcome\n  }\n": types.LinkedCommandFragmentDoc,
+    "\n  query CommandReissueDetails($ids: [String!]!, $checkEligibility: Boolean!) {\n    commandsById(ids: $ids) {\n      canReissue @include(if: $checkEligibility)\n      reissuedFromId\n    }\n  }\n": types.CommandReissueDetailsDocument,
+    "\n  mutation ReissueCommand($of: ID!, $token: String!, $includeUnknown: Boolean) {\n    reissueCommand(of: $of, token: $token, includeUnknown: $includeUnknown) {\n      command { token }\n      rejection { code reason }\n    }\n  }\n": types.ReissueCommandDocument,
     "\n  mutation CreateCommand($request: CommandCreateRequest!) {\n    createCommand(request: $request) {\n      command {\n        id\n        token\n        status\n      }\n      rejection {\n        code\n        reason\n      }\n    }\n  }\n": types.CreateCommandDocument,
     "\n  query CommandBatches($criteria: CommandBatchSearchCriteria!) {\n    commandBatches(criteria: $criteria) {\n      results {\n        id\n        token\n        createdAt\n        name\n        targetKind\n        groupToken\n        groupVersion\n        allowPartial\n        resolved\n        accepted\n        waiting\n        cancelledAt\n        cancelledCount\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.CommandBatchesDocument,
     "\n  query CommandBatchesByToken($tokens: [String!]!) {\n    commandBatchesByToken(tokens: $tokens) {\n      id\n      token\n      createdAt\n      name\n      payload\n      targetKind\n      groupToken\n      groupVersion\n      allowPartial\n      resolved\n      accepted\n      waiting\n      refusals {\n        deviceToken\n        code\n        reason\n      }\n      refusalCounts {\n        code\n        count\n      }\n      cancelledAt\n      cancelledCount\n      retryOf\n      retries\n    }\n  }\n": types.CommandBatchesByTokenDocument,
@@ -56,7 +64,23 @@ export function graphql(source: "\n  query Commands($criteria: CommandSearchCrit
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  query CommandByToken($tokens: [String!]!) {\n    commandsByToken(tokens: $tokens) {\n      id\n      token\n      deviceToken\n      batchToken\n      name\n      payload\n      status\n      queuedTime\n      sentTime\n      respondedTime\n      expiresAt\n      dispatchAfter\n      maintenanceWindowToken\n      responsePayload\n      error\n      outcome\n    }\n  }\n"): typeof import('./graphql').CommandByTokenDocument;
+export function graphql(source: "\n  query CommandByToken($tokens: [String!]!) {\n    commandsByToken(tokens: $tokens) {\n      ...LinkedCommand\n    }\n  }\n"): typeof import('./graphql').CommandByTokenDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query CommandById($ids: [String!]!) {\n    commandsById(ids: $ids) {\n      ...LinkedCommand\n    }\n  }\n"): typeof import('./graphql').CommandByIdDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  fragment LinkedCommand on Command {\n    id\n    token\n    deviceToken\n    batchToken\n    name\n    payload\n    status\n    queuedTime\n    sentTime\n    respondedTime\n    expiresAt\n    dispatchAfter\n    maintenanceWindowToken\n    responsePayload\n    error\n    outcome\n  }\n"): typeof import('./graphql').LinkedCommandFragmentDoc;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query CommandReissueDetails($ids: [String!]!, $checkEligibility: Boolean!) {\n    commandsById(ids: $ids) {\n      canReissue @include(if: $checkEligibility)\n      reissuedFromId\n    }\n  }\n"): typeof import('./graphql').CommandReissueDetailsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation ReissueCommand($of: ID!, $token: String!, $includeUnknown: Boolean) {\n    reissueCommand(of: $of, token: $token, includeUnknown: $includeUnknown) {\n      command { token }\n      rejection { code reason }\n    }\n  }\n"): typeof import('./graphql').ReissueCommandDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

@@ -37,8 +37,11 @@ func (c *CalloutResponder) ObserveShadowBoot(ctx context.Context, look cj.Shadow
 var errTopology = errors.New("broker topology or pod identity could not be qualified")
 
 // ObservePublisherBrokers shares the clearance topology scan. Enrolment can
-// run with a connected publisher, so this look doesn't claim CONNZ absence.
+// run with a connected publisher, so only an Absent look claims CONNZ absence.
 func (c *CalloutResponder) ObservePublisherBrokers(ctx context.Context, q cj.PublisherBrokerLook) (cj.ShadowBrokerObservation, error) {
+	if q.Absent {
+		return c.ObserveShadowBoot(ctx, q.Look, q.Pods)
+	}
 	conn := c.publisherObserver
 	if conn == nil || !conn.IsConnected() {
 		return cj.ShadowBrokerObservation{}, cj.ErrStoreUnavailable

@@ -6,12 +6,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,8 +156,8 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	}
 	peer.ms.UseMetricsRegistry(prometheus.NewRegistry())
 	started := make(chan error, 2)
-	for _, p := range []*providerRuntime{first, peer} {
-		go func() { started <- p.initialize(ctx) }()
+	for name, p := range map[string]*providerRuntime{"first": first, "peer": peer} {
+		go func() { started <- initializeNamed(ctx, t, name, p) }()
 	}
 	require.NoError(t, errors.Join(<-started, <-started))
 	keys, err := first.manager.JWKS(ctx)
@@ -176,4 +179,46 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	again.ms.InstanceConfiguration.Infrastructure.Secrets = first.ms.InstanceConfiguration.Infrastructure.Secrets
 	require.NoError(t, again.initialize(ctx))
 	requireProviderSignIn(t, ctx, again, temporary)
+}
+
+// initializeNamed runs one replica's initialize and, when it fails or runs past a second, says
+// WHICH replica it was, how long it took and the stack it was in (the step), so a stall in a
+// startup that two replicas share names itself instead of surfacing as a bare "context deadline
+// exceeded". It changes no timeout and retries nothing.
+func initializeNamed(ctx context.Context, t *testing.T, name string, p *providerRuntime) error {
+	start := time.Now()
+	var err error
+	pprof.Do(ctx, pprof.Labels("replica", name), func(ctx context.Context) {
+		done, exited := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(exited)
+			tick := time.NewTicker(time.Second)
+			defer tick.Stop()
+			for dumps := 0; dumps < 5; dumps++ {
+				select {
+				case <-done:
+					return
+				case <-tick.C:
+				}
+				var buf bytes.Buffer
+				_ = pprof.Lookup("goroutine").WriteTo(&buf, 2)
+				var mine []string
+				for _, g := range strings.Split(buf.String(), "\n\n") {
+					if strings.Contains(g, "{replica: "+name+"}") && !strings.Contains(g, "initializeNamed.func1.1") {
+						mine = append(mine, g)
+					}
+				}
+				t.Logf("replica %s: initialize still running after %v; its goroutines:\n%s",
+					name, time.Since(start).Round(time.Millisecond), strings.Join(mine, "\n\n"))
+			}
+			<-done
+		}()
+		err = p.initialize(ctx)
+		close(done)
+		<-exited
+	})
+	if err != nil {
+		return fmt.Errorf("replica %s: initialize failed after %v: %w", name, time.Since(start).Round(time.Millisecond), err)
+	}
+	return nil
 }
