@@ -180,6 +180,8 @@ var ao4CommandEntries = map[string]ao4Entry{
 	"model/api.go:Api.CreateCommand":                                                        {via: "controlEvidenceFor"},
 	"model/cause.go:Api.CreateCommandFromCaller":                                            {via: "CreateCommand"},
 	"graphql/mutations.go:SchemaResolver.CreateCommand":                                     {via: "CreateCommandFromCaller"},
+	"model/api_reissue.go:Api.ReissueCommand":                                               {via: "CreateCommand"},
+	"graphql/mutations.go:SchemaResolver.ReissueCommand":                                    {via: "ReissueCommand"},
 	"model/api_batch.go:Api.CreateCommandBatch":                                             {via: "decideCommandBatch"},
 	"model/api_batch.go:Api.decideCommandBatch":                                             {via: "controlEvidenceFor"},
 	"model/api_batch.go:.insertBatchCommands":                                               {via: "stampControlEvidence"},
