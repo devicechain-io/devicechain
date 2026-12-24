@@ -23,6 +23,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/handoff"
 )
 
 // testOwnerIssuer is the key registry: active, sign and lookup are its three faults.
@@ -165,7 +166,24 @@ func TestOwnerReview(t *testing.T) {
 				f.token, err = jwt.NewWithClaims(jwt.SigningMethodRS256, f.claims).SignedString(cluster)
 				require.NoError(t, err)
 			}
-			boot, expires, err := f.r.review(t.Context(), f.token, f.hello)
+			var boot cj.OwnerBoot
+			var expires time.Time
+			e := newEnrolment(testOwnerIssuer{}, anyOwner, func(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+				boot, expires, err = f.r.review(ctx, token, q)
+				return boot, expires, err
+			})
+			post := func() int {
+				w := httptest.NewRecorder()
+				req := enrolmentRequest(t, cj.DispatchPath, cj.DispatchRequest{OwnerHello: f.hello})
+				req.Header.Set("Authorization", "Bearer "+f.token)
+				e.ServeHTTP(w, req)
+				return w.Code
+			}
+			e.registerDispatch(testDispatch{})
+			require.Equal(t, 404, post())
+			require.Zero(t, calls)
+			e.dispatch = testDispatch{}
+			require.Equal(t, name == "eligible", post() == 200)
 			require.Equal(t, wantCalls, calls > 0, "asked Kubernetes")
 			if name != "eligible" {
 				require.ErrorIs(t, err, errReview)
@@ -730,4 +748,10 @@ func TestLegacyPublisherPinRejectsEarlierTermination(t *testing.T) {
 	out, err := r.publisherState(t.Context(), l, []pod{p}, ShadowSources{})
 	require.NoError(t, err)
 	require.Equal(t, "POD_TERMINATED", out.PodState)
+}
+
+type testDispatch struct{}
+
+func (testDispatch) IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) (handoff.Certification, error) {
+	return handoff.Certification{Issuer: "um"}, nil
 }

@@ -115,7 +115,7 @@
 #                                 missing sample fails the phase. STANDALONE: 'all' does not run it.
 #   hack/upgrade-rig.sh upgrade v20-continuity
 #                                 with the verified v1.18/v2 RC CLI pair, carry held MQTT commands,
-#                                 a signed export and a published automation intent through one roll.
+#                                 a signed export and a published automation intent through the planned pause.
 #   hack/upgrade-rig.sh upgrade v20-interrupt
 #                                 on a separate fresh fixture, kill the CLI after declaration and
 #                                 during pending Helm apply. The unchanged rerun must be REFUSED (from
@@ -1984,7 +1984,7 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
       ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
       --registry "$target_registry" --version "$target_tag"
   else
-    if [[ "$v20_mode" == continuity ]]; then v20_held_before; fi
+    if [[ "$v20_mode" == continuity ]]; then v20_queue_held; fi
     "$target_dcctl" upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
       ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
       --registry "$target_registry" --version "$target_tag" ||

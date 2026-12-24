@@ -309,7 +309,8 @@ CREATE TABLE "update-management".ota_assignment_receipts (
  attempt_token character varying(128) NOT NULL,
  refusal_code character varying(64) NOT NULL,
  refusal_detail text NOT NULL,
- signer_token character varying(128) DEFAULT ''::character varying NOT NULL
+ signer_token character varying(128) DEFAULT ''::character varying NOT NULL,
+ unit_generation bigint
 );
 CREATE TABLE "update-management".purged_tenants (
  token character varying(128) NOT NULL,
@@ -352,7 +353,8 @@ CREATE TABLE "update-management".update_assignments (
  superseded_at timestamp with time zone,
  signature_id bigint,
  scope_anchors text[],
- device_incarnation bigint
+ device_incarnation bigint,
+ unit_generation bigint
 );
 CREATE TABLE "update-management".update_attempts (
  id bigint NOT NULL,

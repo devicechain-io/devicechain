@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"reflect"
@@ -125,6 +126,23 @@ func VerifyRouteOperation(raw []byte, boot OwnerBoot, live KeyLookup, pin RouteP
 		return RouteOperation{}, RouteContinuity{}, err
 	}
 	return q, s, nil
+}
+
+// AnswerRouteOperation takes the pin and manifest hash from owner-local state.
+// apply must compare the complete round and route closures under the owner
+// locks and return its database time after commit. The legacy apply path
+// cannot use this operation, which is never marked Authenticated.
+func (p *OwnerProcess) AnswerRouteOperation(raw []byte, pin RoutePin, hash []byte, apply func(RouteOperation, RouteContinuity) (time.Time, error)) ([]byte, error) {
+	boot, issuer, _, err := p.endorsed(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	q, s, err := VerifyRouteOperation(raw, boot, func(string) (ed25519.PublicKey, error) { return issuer, nil }, pin, hash, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	observed, err := apply(q, s)
+	return p.signOperationAnswer(raw, q.Operation, observed, err)
 }
 
 // VerifyReceipt binds a boot-signed answer to the collector's outstanding

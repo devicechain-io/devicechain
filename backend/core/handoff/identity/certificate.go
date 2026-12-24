@@ -108,14 +108,20 @@ func (i Certifier) authenticate(token string, g Grant, now time.Time) (time.Time
 // Certify signs only a scoped boot key. A service token with the right
 // subject and authorities cannot substitute for the projection.
 func (i Certifier) Certify(token string, g Grant, now time.Time) (h.Certification, error) {
-	if i.Key == nil || !validRSA(&i.Key.PublicKey) || i.Issuer == "" || !g.Lifecycle.certifies(g.Operation) ||
-		!g.ValidUntil.After(now) || len(g.PublicKey) != ed25519.PublicKeySize ||
-		g.Producer.KeyID != BootKeyID(g.PublicKey) {
-		return h.Certification{}, ErrWorkload
-	}
 	expires, err := i.authenticate(token, g, now)
 	if err != nil {
 		return h.Certification{}, err
+	}
+	return i.CertifyReviewed(g, now, expires)
+}
+
+// CertifyReviewed requires a successful live TokenReview for this exact boot.
+// The projection must still be current after the tenant lock wait.
+func (i Certifier) CertifyReviewed(g Grant, now, expires time.Time) (h.Certification, error) {
+	if !expires.After(now) || i.Key == nil || !validRSA(&i.Key.PublicKey) || i.Issuer == "" || !g.Lifecycle.certifies(g.Operation) ||
+		!g.ValidUntil.After(now) || len(g.PublicKey) != ed25519.PublicKeySize ||
+		g.Producer.KeyID != BootKeyID(g.PublicKey) {
+		return h.Certification{}, ErrWorkload
 	}
 	if g.ValidUntil.Before(expires) {
 		expires = g.ValidUntil.UTC()
@@ -139,6 +145,16 @@ func (i Certifier) Certify(token string, g Grant, now time.Time) (h.Certificatio
 	}
 	c.Signature = base64.RawURLEncoding.EncodeToString(sig)
 	return c, nil
+}
+
+// VerifyDispatch pins a certificate to the independently expected owner and scope.
+func VerifyDispatch(c, want h.Certification, key *rsa.PublicKey, now time.Time) error {
+	if _, err := verifyCertificate(c, want.Issuer, key); err != nil || c.Producer != want.Producer ||
+		c.Tenant != want.Tenant || c.Incarnation != want.Incarnation || c.Audience != want.Audience || c.Operation != want.Operation ||
+		c.IssuedAt.IsZero() || now.Before(c.IssuedAt) || !now.Before(c.ValidUntil) {
+		return ErrCertificate
+	}
+	return nil
 }
 
 func certificateHash(c h.Certification) (h.Digest, error) {

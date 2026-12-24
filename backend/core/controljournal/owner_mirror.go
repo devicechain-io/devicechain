@@ -28,15 +28,19 @@ type PlacementSource interface {
 type OwnerTransport struct {
 	// PublisherBrokers is set before starting the DM listener.
 	PublisherBrokers func(context.Context, PublisherBrokerLook) (ShadowBrokerObservation, error)
-	process          *OwnerProcess
-	listen           func(string, string) (net.Listener, error)
-	api              OwnerAPI
-	snapshot         atomic.Pointer[placementSnapshot]
-	mu               sync.RWMutex
-	releases         map[string]renewal
-	server           *http.Server
-	requests         sync.RWMutex // read-held by each owner request, taken by Stop
-	cancel           context.CancelFunc
+	// RouteOperation stays nil until the owner can independently check the
+	// production manifest and apply the route-bound operation under lock.
+	RouteOperation func(context.Context, *OwnerProcess, []byte) ([]byte, error)
+
+	process  *OwnerProcess
+	listen   func(string, string) (net.Listener, error)
+	api      OwnerAPI
+	snapshot atomic.Pointer[placementSnapshot]
+	mu       sync.RWMutex
+	releases map[string]renewal
+	server   *http.Server
+	requests sync.RWMutex // read-held by each owner request, taken by Stop
+	cancel   context.CancelFunc
 	// The placement watch outlives the listener. See StopPlacement.
 	stopWatch context.CancelFunc
 	done      chan struct{}

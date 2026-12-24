@@ -13,11 +13,14 @@ import (
 type DeviceScopeAnchorsResolver struct {
 	deviceToken string
 	anchors     []string
+	unit        *commandTargetUnitResolver
 }
 
 func (r *DeviceScopeAnchorsResolver) DeviceToken() string { return r.deviceToken }
 
 func (r *DeviceScopeAnchorsResolver) Anchors() []string { return r.anchors }
+
+func (r *DeviceScopeAnchorsResolver) Unit() *commandTargetUnitResolver { return r.unit }
 
 // DeviceScopeAnchors answers, for each named device that exists, the anchors another
 // service stamps on a record it writes about that device (ADR-081): the stamp that decides
@@ -36,9 +39,27 @@ func (r *DeviceScopeAnchorsResolver) Anchors() []string { return r.anchors }
 // is refused with LIMIT_EXCEEDED.
 func (r *SchemaResolver) DeviceScopeAnchors(ctx context.Context, args struct {
 	DeviceTokens []string
+	PhysicalUnit *bool
 }) ([]*DeviceScopeAnchorsResolver, error) {
 	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
 		return nil, err
+	}
+	if args.PhysicalUnit != nil && *args.PhysicalUnit {
+		if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+			return nil, err
+		}
+		rows, err := r.GetApi(ctx).DeviceUnits(ctx, args.DeviceTokens)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*DeviceScopeAnchorsResolver, 0, len(rows))
+		for _, row := range rows {
+			if row.Unit != nil {
+				out = append(out, &DeviceScopeAnchorsResolver{deviceToken: row.DeviceToken, anchors: row.Unit.Anchors,
+					unit: &commandTargetUnitResolver{unit: *row.Unit}})
+			}
+		}
+		return out, nil
 	}
 	byDevice, err := r.GetApi(ctx).DeviceScopeAnchors(ctx, args.DeviceTokens)
 	if err != nil {

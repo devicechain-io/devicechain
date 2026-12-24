@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
@@ -66,6 +67,11 @@ func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Contex
 	if broker == nil || broker.Client == nil || broker.Binding == nil || !ok {
 		return errors.New("broker dispatch reservation is unavailable")
 	}
+	ctx, leave, err := cproc.Api.EnterShadowSend(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	binding, err := broker.Binding(ctx)
 	if err != nil {
 		return err
@@ -112,7 +118,15 @@ func (cproc *CommandDeliveryProcessor) deliverReservedCommand(ctx context.Contex
 	}
 	// A later adapter confirmation needs its own reservation. Error recovery
 	// here replays settlement only, using the signed receipt in the outbox.
-	if err := reservation.Send(ctx, wireHash, publish); err != nil {
+	if err := reservation.Send(ctx, wireHash, func(startBy time.Time) (outcome handoff.Outcome, evidence handoff.Digest, err error) {
+		barrier := messaging.DevicePublishBarrier(cproc.DeviceCommandsWriter)
+		defer func() {
+			if outcome != handoff.DefinitiveNoSend && (outcome != handoff.ConfirmedHandoff || err != nil) {
+				model.ShadowPublishFailed(ctx, barrier)
+			}
+		}()
+		return publish(startBy)
+	}); err != nil {
 		return fmt.Errorf("broker dispatch %s: %w", binding.RequestID, err)
 	}
 	return nil

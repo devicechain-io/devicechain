@@ -134,3 +134,15 @@ func TestFleetMembershipPreviewOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestAlarmCycleRetentionDays(t *testing.T) {
+	assert.Equal(t, 30, NewDeviceManagementConfiguration().AlarmCycleRetentionDays)
+	for raw, want := range map[string]int{`{}`: 30, `{"alarmCycleRetentionDays":0}`: 30, `{"alarmCycleRetentionDays":7}`: 7, `{"alarmCycleRetentionDays":106751}`: 106751} {
+		var cfg DeviceManagementConfiguration
+		assert.NoError(t, core.LoadConfiguration([]byte(raw), &cfg))
+		assert.Equal(t, want, cfg.AlarmCycleRetentionDays)
+	}
+	for _, raw := range []string{`{"alarmCycleRetentionDays":-1}`, `{"alarmCycleRetentionDays":106752}`, `{"alarmCycleRetentionDays":2.5}`} {
+		assert.Error(t, core.LoadConfiguration([]byte(raw), &DeviceManagementConfiguration{}))
+	}
+}

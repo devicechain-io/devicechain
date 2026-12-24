@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -113,6 +115,73 @@ func TestCollectorKeysTellARetiredKeyApart(t *testing.T) {
 	}
 	_, err = keys.Live(second)
 	require.NoError(t, err)
+}
+
+// A release decision outlives a rotation, so the owner transport still accepts one made with a
+// retired key of this registry. It accepts no other key, and an owner's endorsement must be live.
+func TestOwnerKeysVerifyAReleaseFromBeforeARotation(t *testing.T) {
+	db, ctx := keysTestDB(t), t.Context()
+	_, store := keysTestManager(t, db, rootKeyConfig(t))
+	signer := mintedSigner(t, &rdb.RdbManager{Database: db}, store)
+	_, stranger, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	unknown := func(_ context.Context, p controljournal.ActivationPurpose, data []byte) ([]byte, error) {
+		return controljournal.SignActivationEvidence(p, stranger, data)
+	}
+	ownerPub, ownerKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	boot := controljournal.OwnerBoot{Instance: "acme", Namespace: "ns", ServiceAccount: "dm", AccountUID: "account", PodName: "dm-0", PodUID: "dm-0",
+		Area: controljournal.DeviceManagement, Release: "v2.0.0", ImageDigest: "sha256:1", ContainerID: "c", StartedAt: now.Add(-time.Hour),
+		KeyID: controljournal.ActivationKeyID(ownerPub)}
+	proof := controljournal.ActivationProof{ActivationBinding: controljournal.ActivationBinding{TenantId: "acme", Incarnation: 3, PlacementGroup: 1, PlacementEpoch: 2,
+		Epoch: 4, Revision: 5, RequestID: "req", Target: "ENFORCE"}, ProofRound: 6, CensusHash: make([]byte, 32)}
+	type sign func(context.Context, controljournal.ActivationPurpose, []byte) ([]byte, error)
+	signed := func(by sign, p controljournal.ActivationPurpose, v any) []byte {
+		t.Helper()
+		data, ok := v.([]byte)
+		if !ok {
+			data, err = json.Marshal(v)
+			require.NoError(t, err)
+		}
+		out, err := by(ctx, p, data)
+		require.NoError(t, err)
+		return out
+	}
+	decision := controljournal.ActivationReceipt{ActivationProof: proof, Owner: controljournal.UserManagement, Kind: controljournal.ReceiptRelease,
+		Subject: controljournal.StoreSubject, ObservedAt: now}
+	claim, err := controljournal.EndorseOwner(boot, ownerPub, now, now.Add(time.Minute))
+	require.NoError(t, err)
+	retired := signed(signer.Sign, controljournal.PurposeReleaseAuthorization, decision)
+	oldEndorsement := signed(signer.Sign, controljournal.PurposeKeyEndorsement, claim)
+	_, err = signer.Rotate(ctx)
+	require.NoError(t, err)
+	statement, err := (controljournal.Continuity{ActivationProof: proof, Instance: boot.Instance, FirstEpoch: 1, Generation: 2, IssuedAt: now,
+		Deadline: now.Add(controljournal.ContinuityLifetime), Floors: &controljournal.ErasureFloors{}}).Encode()
+	require.NoError(t, err)
+	continuity := signed(signer.Sign, controljournal.PurposeContinuity, statement)
+	endorsement := signed(signer.Sign, controljournal.PurposeKeyEndorsement, claim)
+
+	verify := func(release, endorsement []byte) error {
+		bound := proof
+		bound.ErasureEpoch = new(int64)
+		o := controljournal.OwnerOperation{ActivationProof: bound, Owner: boot.Area, Action: controljournal.ReceiptReleased, Subject: controljournal.StoreSubject,
+			Boot: boot, Deadline: now.Add(controljournal.ContinuityLifetime), Continuity: continuity, Release: release}
+		payload, err := o.Encode()
+		require.NoError(t, err)
+		request := signed(signer.Sign, controljournal.PurposeActivationBinding, payload)
+		sum := sha256.Sum256(request)
+		data, err := json.Marshal(controljournal.OwnerReceipt{Operation: sum[:], Endorsement: endorsement, ObservedAt: now})
+		require.NoError(t, err)
+		answer, err := controljournal.SignActivationEvidence(controljournal.PurposeOwnerOperation, ownerKey, data)
+		require.NoError(t, err)
+		_, err = o.VerifyReceipt(request, answer, signer.OwnerKeys(ctx), now)
+		return err
+	}
+	require.NoError(t, verify(signed(signer.Sign, controljournal.PurposeReleaseAuthorization, decision), endorsement))
+	require.NoError(t, verify(retired, endorsement), "a decision signed before the rotation")
+	require.ErrorIs(t, verify(signed(unknown, controljournal.PurposeReleaseAuthorization, decision), endorsement), controljournal.ErrOwnerProof)
+	require.ErrorIs(t, verify(retired, oldEndorsement), controljournal.ErrOwnerProof, "a retired key does not vouch for a live owner")
 }
 
 // The three ways to lack a key read differently, and none of them creates another.

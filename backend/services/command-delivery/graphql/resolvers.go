@@ -29,6 +29,24 @@ func (r *CommandResolver) Id() gql.ID {
 	return gql.ID(fmt.Sprint(r.M.ID))
 }
 
+func (r *CommandResolver) CanReissue() (*bool, error) {
+	ok, err := r.S.GetApi(r.C).CanReissue(r.C, &r.M)
+	return &ok, err
+}
+
+func (r *CommandResolver) ReissuedFromId() (*gql.ID, error) {
+	api := r.S.GetApi(r.C)
+	if api.Replacement == nil {
+		return nil, nil
+	}
+	binding, err := api.CommandUnitByID(r.C, r.M.ID)
+	if err != nil || !binding.ReissuedFromID.Valid {
+		return nil, err
+	}
+	id := gql.ID(fmt.Sprint(binding.ReissuedFromID.Int64))
+	return &id, nil
+}
+
 func (r *CommandResolver) CreatedAt() *string {
 	return util.FormatTime(r.M.CreatedAt)
 }

@@ -8,7 +8,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
+	"strconv"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -183,4 +187,87 @@ func TestWorkloadBinding(t *testing.T) {
 	f.issuer.ClusterKey = &f.issuer.Key.PublicKey
 	_, err = f.issuer.Certify(token, g, f.now)
 	require.ErrorIs(t, err, ErrWorkload)
+}
+
+func TestDispatchClient(t *testing.T) {
+	f := setup(t)
+	g, _ := f.grant(t, cd, cd, h.OpReserve)
+	lookup := func(string) *rsa.PublicKey { return &f.issuer.Key.PublicKey }
+	require.Nil(t, NewDispatchClient(&controljournal.OwnerProcess{}, "um", lookup))
+	synctest.Test(t, func(t *testing.T) {
+		b := controljournal.OwnerBoot{Area: cd, PodUID: g.Producer.PodUID, Release: g.Producer.Release, KeyID: g.Producer.BootID}
+		s := controljournal.DispatchScope{Tenant: g.Tenant, Incarnation: g.Incarnation, Operation: g.Operation, Audience: g.Audience}
+		g.ValidUntil = time.Now().UTC().Add(time.Minute)
+		issue := func() h.Certification {
+			c, err := f.issuer.CertifyReviewed(g, time.Now(), g.ValidUntil)
+			require.NoError(t, err)
+			return c
+		}
+		c := issue()
+		d := &DispatchClient{issuer: f.issuer.Issuer, key: lookup, scopes: make(map[controljournal.DispatchScope]*dispatchEntry),
+			boot: func(time.Time) (controljournal.OwnerBoot, ed25519.PublicKey, error) { return b, g.PublicKey, nil }}
+		var calls atomic.Int32
+		release := make(chan struct{})
+		d.fetch = func(context.Context, controljournal.DispatchScope, h.Producer) (h.Certification, error) {
+			switch calls.Add(1) {
+			case 1:
+				return h.Certification{}, errors.New("unreachable")
+			case 2:
+				return h.Certification{}, controljournal.ErrOwnerProof
+			case 3:
+				<-release
+			}
+			return c, nil
+		}
+		for range 2 {
+			require.Error(t, d.Prepare(t.Context(), s))
+		}
+		done := make(chan error, 8)
+		for range cap(done) {
+			go func() { done <- d.Prepare(t.Context(), s) }()
+		}
+		synctest.Wait()
+		_, err := d.Local(s, time.Now())
+		require.Error(t, err)
+		close(release)
+		for range cap(done) {
+			require.NoError(t, <-done)
+		}
+		require.EqualValues(t, 3, calls.Load())
+		got, err := d.Local(s, time.Now())
+		require.NoError(t, err)
+		require.Equal(t, c, got)
+		_, err = d.Local(s, c.ValidUntil.Add(-time.Second))
+		require.Error(t, err)
+		for name, change := range map[string]func(*h.Certification){
+			"issuer":    func(x *h.Certification) { x.Issuer = "other" },
+			"tenant":    func(x *h.Certification) { x.Tenant = "other" },
+			"audience":  func(x *h.Certification) { x.Audience = dm },
+			"producer":  func(x *h.Certification) { x.Producer.PodUID = "different" },
+			"operation": func(x *h.Certification) { x.Operation = h.OpReserved },
+		} {
+			wrong := c
+			change(&wrong)
+			require.Error(t, VerifyDispatch(c, wrong, lookup(""), time.Now()), name)
+		}
+		next := s
+		next.Incarnation++
+		require.Error(t, d.Prepare(t.Context(), next), "replayed answer")
+		_, err = d.Local(s, time.Now())
+		require.Error(t, err)
+		g.Incarnation++
+		c = issue()
+		require.NoError(t, d.Prepare(t.Context(), next))
+		for j := range maxDispatchScopes - 1 {
+			k := next
+			k.Tenant = strconv.Itoa(j)
+			d.scopes[k] = &dispatchEntry{ready: make(chan struct{})}
+		}
+		s.Tenant = "overflow"
+		require.Error(t, d.Prepare(t.Context(), s), "full")
+		require.EqualValues(t, 5, calls.Load())
+		b.KeyID = "new process"
+		_, err = d.Local(next, time.Now())
+		require.Error(t, err)
+	})
 }

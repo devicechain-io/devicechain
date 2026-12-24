@@ -67,6 +67,18 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "resumeDeviceReplacement",
 		Why:    "An older pod refuses the whole document because it does not serve resumeDeviceReplacement. resumeDeviceReplacement recognises that refusal and reports that the service is still upgrading; nothing runs on the old pod, so a retry after the upgrade resumes the swap once.",
 	},
+	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CreateCommand": {
+		Probe:          "frontend/apps/console/src/lib/api/command-delivery.ts",
+		Symbol:         "createCommand",
+		Why:            "CommandCreateRequest gained the optional sourceUnit, which only a platform service sends; the console never sets it, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		OnlyInputField: "CommandCreateRequest.sourceUnit",
+	},
+	"frontend/packages/dashboards/src/internal/command-doc.ts#DashboardCreateCommand": {
+		Probe:          "frontend/packages/dashboards/src/internal/command-doc.ts",
+		Symbol:         "CREATE_COMMAND",
+		Why:            "CommandCreateRequest gained the optional sourceUnit, which only a platform service sends; the console never sets it, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
+		OnlyInputField: "CommandCreateRequest.sourceUnit",
+	},
 	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/dashboard/src/queries.ts",
 		Symbol: "readMembershipNames",

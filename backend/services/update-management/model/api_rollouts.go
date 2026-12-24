@@ -1112,6 +1112,9 @@ func currentAssignmentConflict(err error) bool {
 // assignment plane's rows.
 func (api *Api) dispatchOne(ctx context.Context, tx *gorm.DB, artifact *Artifact, compatible []string,
 	c candidate, startedAt sql.NullTime) (*UpdateAssignmentView, string, string, error) {
+	if api.PhysicalUnits {
+		return nil, "", "", errTargetHeld
+	}
 	// Unknown identity cannot justify either adoption or a permanent skip; retry without writes.
 	if c.found && c.facts.Incarnation == 0 {
 		log.Warn().Str("device", c.target.DeviceToken).Uint("rollout", c.target.RolloutId).

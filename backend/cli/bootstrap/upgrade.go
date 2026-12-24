@@ -184,8 +184,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
 	}
-	pauseEnabled := majorPauseAvailable()
-	pause, err := findUpgradePause(ctx, dyn, typed, opts, pauseEnabled)
+	pause, err := findUpgradePause(ctx, dyn, typed, opts)
 	if err != nil {
 		return err
 	}
@@ -351,7 +350,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 		return err
 	}
-	paused := selectsMajorPause(pauseEnabled, st.majorPause)
+	paused := st.majorPause
 	if paused {
 		if pause == nil {
 			if err := planPauseTarget(ctx, st); err != nil {
@@ -379,9 +378,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// run that is still ALIVE keeps renewing and cannot be reclaimed, and must be stopped
 	// first. The refusal says both. A dry run writes nothing and takes nothing.
 	var upgradeClaim *Claim
-	var v2Attempt *corev1.ConfigMap
+	var lockedPausePlan *corev1.ConfigMap
 	if !opts.DryRun {
-		var attempt *corev1.ConfigMap
 		c, err := takeUpgradeClaim(ctx, kubeContext, opts.Instance, func(ctx context.Context) error {
 			if err := requireOperatorFor(ctx, kubeContext, "an upgrade", InstallCommand(provider.Name(), binding)); err != nil {
 				return err
@@ -405,8 +403,14 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			}
 			if v2Entry {
 				var err error
-				attempt, err = precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st)
-				return err
+				lockedPausePlan, err = precheckV2Upgrade(ctx, dyn, typed, v2OperatorNS, st)
+				if err != nil {
+					return err
+				}
+				if (lockedPausePlan != nil) != paused {
+					return fmt.Errorf("the deployed release changed before taking the upgrade claim. Rerun dcctl upgrade")
+				}
+				return nil
 			}
 			if opts.areaChangeRequested() {
 				return nil
@@ -422,18 +426,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		}
 		upgradeClaim = c
 		st.Claim = c
-		v2Attempt = attempt
-	}
-
-	// The bridge migrates on pod startup. Refuse before planning, provisioning,
-	// recording an attempt or touching the declaration or workloads.
-	if st.bridgeWriters != nil && !paused {
-		if opts.DryRun {
-			wouldDo("check that device-management can restart safely and its logins default to read committed, then restart it before starting v2")
-		} else if err := st.bridgeWriters.check(ctx, st); err != nil {
-			giveBackUpgradeClaim(ctx, upgradeClaim)
-			return err
-		}
 	}
 
 	// Opening the root rewrites local configuration and can move state. Only plan
@@ -497,28 +489,15 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// by a refusal would pin a retry to a target nothing has moved to.
 	if paused && !opts.DryRun {
 		if pause == nil {
-			if err := recordMajorPausePlan(ctx, typed, upgradeClaim, pausePlan, v2Attempt, st.pauseTarget); err != nil {
+			if err := recordMajorPausePlan(ctx, typed, upgradeClaim, pausePlan, lockedPausePlan, st.pauseTarget); err != nil {
 				giveBackUpgradeClaim(ctx, upgradeClaim)
 				return err
 			}
-			st.pause, err = findUpgradePause(ctx, dyn, typed, opts, true)
+			st.pause, err = findUpgradePause(ctx, dyn, typed, opts)
 			if err != nil || st.pause == nil || st.pause.record.Phase != "preparing" {
 				giveBackUpgradeClaim(ctx, upgradeClaim)
 				return errors.Join(err, errors.New("cannot read back the accepted v2 pause"))
 			}
-		}
-	} else if v2Attempt != nil {
-		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
-			giveBackUpgradeClaim(ctx, upgradeClaim)
-			return fmt.Errorf("confirming the claim before recording the v2 entry attempt: %w", err)
-		}
-		if err := writeV2EntryAttempt(ctx, typed, v2Attempt); err != nil {
-			giveBackUpgradeClaim(ctx, upgradeClaim)
-			return fmt.Errorf("recording the v2 entry attempt for Instance %q: %w", st.Instance, err)
-		}
-		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
-			giveBackUpgradeClaim(ctx, upgradeClaim)
-			return fmt.Errorf("confirming the claim after recording the v2 entry attempt: %w", err)
 		}
 	}
 

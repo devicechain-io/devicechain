@@ -240,12 +240,18 @@ func (suite *EventResolverTestSuite) TestResolvedEventCarriesProfileScope() {
 
 	device := deviceWithToken("TEST-123")
 	device.DeviceTypeId = 77
-	results, reason, err := suite.resolver(config.AuthModeOptional).HandleStandardEvent(
-		context.Background(), device, measurementEvent("temp", "42"))
+	device.ConnectUnit = dmodel.ConnectUnit{Generation: 88, Bound: true, Checked: true}
+	suite.API.Mock.On("AuthenticateDevice").Return(device, nil)
+	ev := eventWithCredential(suite.T(), device.Token)
+	ev.EventType, ev.Payload = eventtype.Measurement, measurementEvent("temp", "42").Payload
+	ev.OccurredTime, ev.ProcessedTime = time.Now(), time.Now()
+	results, reason, err := suite.resolver(config.AuthModeOptional).ResolveEvent(credCtx(), ev)
 
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), uint(0), reason)
-	assert.Len(suite.T(), results, 1)
+	suite.Require().Len(results, 1)
+	suite.Require().NotNil(results[0].Resolved.UnitGeneration)
+	suite.EqualValues(88, *results[0].Resolved.UnitGeneration)
 	assert.Equal(suite.T(), "sensor-type", results[0].Resolved.DeviceTypeToken)
 	assert.Equal(suite.T(), "temp-profile@3", results[0].Resolved.ProfileVersionToken)
 	// The resolver keys the scope on the device's TYPE id, not its row id.

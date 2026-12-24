@@ -1070,6 +1070,8 @@ type DeviceScopeAnchors {
     customer:acme). Empty when the device has no tracked relationship.
     """
     anchors: [String!]!
+    """Current physical unit, available on service requests for a unit snapshot."""
+    unit: CommandTargetUnit
 }
 
 # The enqueue gate, evaluated here because this service owns the
@@ -8079,6 +8081,11 @@ type Query {
     deviceScopeAnchors(
         """Tokens of the devices, at most 1000."""
         deviceTokens: [String!]!
+        """
+        Also answer each device's current physical unit. Available on service requests only;
+        omitted or false answers the anchors alone.
+        """
+        physicalUnit: Boolean
     ): [DeviceScopeAnchors!]!
     """
     Lists the commands a device currently accepts, from the active published version of
@@ -11480,6 +11487,8 @@ type BulkChangeProgress {
   planned: Int!
   """Planned lines that have a retry scheduled after an error."""
   retrying: Int!
+  """OTA lines with a committed reservation awaiting a handoff decision."""
+  dispatching: Int!
   """Lines applied."""
   posted: Int!
   """Lines refused."""
@@ -11592,10 +11601,14 @@ type BulkChangeLine {
   posting: BulkChangeLinePosting!
   """The device's answer, once there is one."""
   settlement: BulkChangeLineSettlement
-  """Why the line was refused or skipped."""
+  """The line outcome code, including the exact OTA attempt state once observed."""
   code: String
-  """Detail for the code."""
+  """Detail for the code, including an OTA attempt's recorded reason."""
   detail: String
+  """The assignment created by this OTA handoff. Null before posting and after redaction."""
+  otaAssignmentToken: String
+  """The exact attempt created by this OTA handoff. Null before posting and after redaction."""
+  otaAttemptToken: String
   """The value the device held before, as JSON. Null until the line is applied."""
   prior: String
   """The value that was applied, as JSON."""
@@ -11610,7 +11623,7 @@ type BulkChangeLine {
   settledAt: String
   """What decided the settlement."""
   evidenceBasis: BulkChangeEvidenceBasis
-  """The revision of the report that decided it."""
+  """The report revision or the version of the exact OTA attempt."""
   evidenceRevision: Int
   """Set when a later report contradicts a person's verdict."""
   evidenceFlag: String
@@ -11740,6 +11753,8 @@ input BulkChangeOtaAssignInput {
   artifactToken: String!
   """Preview. Maximum concurrent assignments in this operation, from 1 to 1000."""
   maxInFlight: Int!
+  """Preview. Require the first listed device to update successfully before the others can reserve."""
+  canaryFirst: Boolean
 }
 
 """A request to plan or create a bulk change."""

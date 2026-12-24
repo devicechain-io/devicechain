@@ -262,16 +262,17 @@ func TestCostSaturatesRatherThanWrapping(t *testing.T) {
 	assert.NotNil(t, checkWorkWith(doc, nil, s.model, lim), "1000^8 rows is refused, not wrapped round to a small number")
 }
 
-// checkQuickly runs checkWorkWith and fails the test if it does not answer promptly: the
-// collection must be bounded by the document, not by the tree its fragments describe.
+// checkQuickly runs checkWorkWith and fails the test if it does not answer at all within a
+// generous limit: the collection must be bounded by the document, not by the tree its
+// fragments describe. Without that bound these documents take 2^40 visits, so any answer is
+// proof, and no tight wall-clock bound is asserted, which a loaded or race-instrumented runner
+// would break.
 func checkQuickly(t *testing.T, doc string, s *Schema, lim workLimits) *gqlerrors.QueryError {
 	t.Helper()
 	done := make(chan *gqlerrors.QueryError, 1)
-	start := time.Now()
 	go func() { done <- checkWorkWith(doc, nil, s.model, lim) }()
 	select {
 	case qerr := <-done:
-		assert.Less(t, time.Since(start), 2*time.Second)
 		return qerr
 	case <-time.After(10 * time.Second):
 		t.Fatal("the collection did not finish")

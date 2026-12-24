@@ -45,13 +45,21 @@ func NewDispatchFloorMetrics(ms *core.Microservice) *DispatchFloorMetrics {
 func (api *Api) StartDispatchEvidence(ctx context.Context, metrics *DispatchFloorMetrics) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	for group := range api.RDB.EvidenceStores() {
+	for group, db := range api.RDB.EvidenceStores() {
 		gauge := metrics.age.WithLabelValues(strconv.Itoa(group))
 		workers.Go(func() { api.runControlFloorSync(ctx, group, gauge, metrics.pending) })
 		workers.Go(func() {
 			var scan dispatchScan
 			runDispatchTicks(ctx, func() { api.syncDispatchEvidence(ctx, group, &scan) })
 		})
+		if recovery := api.DispatchRecovery; control.Enforced && recovery != nil && recovery.Authority != nil && recovery.Evidence != nil {
+			workers.Go(func() {
+				store := DispatchStore{API: api, Authority: recovery.Authority}
+				discovery := rdb.RdbManager{Database: db}
+				var after string
+				runDispatchTicks(ctx, func() { store.recoverDispatchTurn(ctx, &discovery, recovery.Evidence, &after) })
+			})
+		}
 	}
 	return func() {
 		cancel()

@@ -35,6 +35,8 @@ type OwnerOperation struct {
 	Boot OwnerBoot
 	// Deadline ends acceptance. It is also the expiry of a receipt given before COMMIT.
 	Deadline time.Time
+	// CreationChallenge distinguishes retries of the same restricted birth.
+	CreationChallenge string `json:",omitempty"`
 	// DeviceErasureEpoch is device-management's purge floor. command-delivery binds its
 	// dispatch gate to it, so only its ACK and RELEASED carry one.
 	DeviceErasureEpoch *int64
@@ -83,6 +85,9 @@ func (o OwnerOperation) Valid() bool {
 
 func (o OwnerOperation) validShape() bool {
 	device := o.Owner == CommandDelivery && o.committed()
+	if (o.Action == ReceiptCreationClean) != (o.CreationChallenge != "") {
+		return false
+	}
 	if o.Action == ReceiptAborted {
 		if !o.aborts() {
 			return false
@@ -191,6 +196,10 @@ func (p *OwnerProcess) Answer(authorization []byte, apply func(OwnerOperation) (
 	}
 	o.opened = sha256.Sum256(data)
 	observed, err := apply(o)
+	return p.signOperationAnswer(authorization, o, observed, err)
+}
+
+func (p *OwnerProcess) signOperationAnswer(authorization []byte, o OwnerOperation, observed time.Time, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}

@@ -507,6 +507,17 @@ spec:
       ports:
         - protocol: TCP
           port: {{ $ownerPort }}
+    {{- if and (eq $area "command-delivery") (has "device-management" $areas) }}
+    {{- /* device-management reaches only command-delivery's dispatch gate, which answers
+    signed handoff envelopes and never an owner operation. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "devicechain.areaLabels" (dict "root" $root "area" "device-management") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $ownerPort }}
+    {{- end }}
     {{- end }}
 {{- end }}
 {{- end }}

@@ -17,9 +17,9 @@ import (
 
 type countingDesiredPublisher struct{ n int }
 
-func (p *countingDesiredPublisher) PublishDesiredConfiguration(context.Context, string, *DeviceConfigurationRevision) DesiredPublishResult {
+func (p *countingDesiredPublisher) PublishDesiredConfiguration(context.Context, string, *DeviceConfigurationRevision) DesiredPublishOutcome {
 	p.n++
-	return DesiredPublishResult{Outcome: DesiredSentAndFlushed}
+	return DesiredSentAndFlushed
 }
 
 // BenchmarkDMDesiredPublishNoClosure times the desired-configuration publish boundary for a

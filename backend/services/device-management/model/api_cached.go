@@ -97,7 +97,11 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 			capi.countMisconfigured(CredentialPathEvent, err)
 			return nil, err
 		}
-		return credentialDevice(&cred)
+		device, err := credentialDevice(&cred)
+		if err != nil {
+			return nil, err
+		}
+		return capi.eventDevice(ctx, device, &cred)
 	}
 	// An eviction during the read can make a successful read stale, since the credential may
 	// have been revoked meanwhile. retryCacheFill reads once more after a generation change;
@@ -105,6 +109,7 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 	// answering from the read an eviction overlapped.
 	var rereadErr error
 	var invalidated, fresh bool
+	var authenticated *DeviceCredential
 	device, err := retryCacheFill(ctx, creds.generation, func(gen uint64, retry bool) (*cacheLoadResult[*Device], error) {
 		readAt := creds.now()
 		cred, device, err := capi.Api.authenticateCredential(ctx, presented, now)
@@ -122,6 +127,7 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 		case !retry:
 			invalidated = true
 		}
+		authenticated = cred
 		return &cacheLoadResult[*Device]{value: device}, nil
 	})
 	if err != nil {
@@ -133,7 +139,7 @@ func (capi *CachedApi) AuthenticateDevice(ctx context.Context, presented *Presen
 	if invalidated && !fresh {
 		return nil, ErrCredentialReadInvalidated
 	}
-	return device, nil
+	return capi.eventDevice(ctx, device, authenticated)
 }
 
 // EvictDeviceCredentials satisfies model.CacheEvictor: it drops the cached credentials of

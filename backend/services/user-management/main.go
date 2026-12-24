@@ -697,9 +697,19 @@ func registerAdminHandler() {
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})
-		// No owner is wired: enforcement is off in this build and the owners serve no endpoint
-		// for it. A tenant that would need one is reported as RECOVERY_REQUIRED.
-		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, nil, ControlActivationSigner, "")
+		// The owner transport exists only in a build that enforces. Without it the coordinator is
+		// not armed: a tenant that would need an owner is reported as RECOVERY_REQUIRED.
+		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
+		owners := claimreadiness.NewOwners(
+			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys),
+			claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
+		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
+		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
+		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
+		// ProvisionTenant refuses an unwired initializer before its first commit.
+		if AdminService != nil {
+			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
+		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }
@@ -936,7 +946,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	// Enrolment returns 503 until the first signing key commits.
-	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
+	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner, IdentityManager)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
 	}

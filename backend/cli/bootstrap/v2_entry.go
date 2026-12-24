@@ -28,7 +28,10 @@ import (
 // release manifest stamp>. Cluster declarations and command flags cannot set it.
 var ApprovedBridgeRelease string
 
-const chartReleaseManifest = "devicechain.io/release-manifest"
+const (
+	chartReleaseManifest = "devicechain.io/release-manifest"
+	deviceWriterArea     = "device-management"
+)
 
 func isBridgeRelease(version string) bool {
 	v, ok := releaseCore(version)
@@ -85,11 +88,7 @@ func precheckV2Upgrade(ctx context.Context, dyn dynamic.Interface, typed kuberne
 	if err != nil {
 		return nil, err
 	}
-	entry, err := checkV2Entry(ctx, typed, ns, cfg, crd, storage, st, areas, false)
-	if err == nil && st.bridgeWriters != nil {
-		st.bridgeWriters.dyn = dyn
-	}
-	return entry, err
+	return checkV2Entry(ctx, typed, ns, cfg, crd, storage, st, areas, false)
 }
 
 // checkV2Entry reads the deployed release for its revision and its v2 identity.
@@ -114,7 +113,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, bridgeEntryRefusal(st.Instance, fmt.Errorf("the deployed Helm revision cannot be attributed to this Instance"))
 	}
 	publishedV2 := isV2Release(rel.Chart.Metadata.AppVersion) && isV2Release(rel.Chart.Metadata.Version)
-	st.bridgeWriters = nil
+	st.checkPauseWriterIsolation = false
 	st.majorPause = false
 	if st.ImageVersion != DefaultImageVersion {
 		return nil, fmt.Errorf("v2 entry requires the release images for this dcctl build (%s)", DefaultImageVersion)
@@ -195,25 +194,17 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	if recorded != nil && recorded.Data[v2PauseKey] != "" {
 		return nil, fmt.Errorf("Instance %q has an unfinished v2 pause", st.Instance)
 	}
-	resume := recorded != nil && recorded.DeletionTimestamp == nil && maps.Equal(recorded.Data, attempt.Data)
 	if st.AreaChange != nil {
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
 	}
-	images := []v2ReleaseImages{releaseInventory(bridge)}
-	paused := selectsMajorPause(majorPauseAvailable(), !installing)
-	if resume && !paused {
-		images = append(images, targetImages)
-	}
-	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume || paused, images); err != nil {
+	if err := checkV2Pods(ctx, typed, st.Instance, areas, true, []v2ReleaseImages{releaseInventory(bridge)}); err != nil {
 		return nil, err
 	}
-	if !installing && slices.Contains(areas, "device-management") {
-		st.bridgeWriters = &bridgeWriterCheck{typed: typed}
-	}
-	st.majorPause = !installing // Only the v1.18 to v2.0 hop can reach here.
-	if (resume && !paused) || installing {
+	if installing {
 		return nil, nil
 	}
+	st.checkPauseWriterIsolation = slices.Contains(areas, deviceWriterArea)
+	st.majorPause = true
 	if recorded != nil {
 		// An attempt for other evidence or another target (a later v2.0 patch, say), and every
 		// Pod has just been shown to run only the approved bridge: nothing moved under the old
@@ -245,7 +236,7 @@ func bridgeEntryRefusal(instance string, err error) error {
 // checkV2Pods checks the approved release images for the area Deployments and Pods. With converged
 // it also requires every area's Deployment to have rolled out its current template, with no
 // Pod of an older ReplicaSet left, and every expected replica ready: that is the admission of
-// a first move. A retry of an admitted move (or a later v2 upgrade) checks identity only, so a
+// a first move. An upgrade within v2 checks identity only, so a
 // rollout that failed can be repaired by the upgrade that would repair it, which then waits
 // on readiness itself.
 func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance string, areas []string,
@@ -270,6 +261,13 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 			if !slices.ContainsFunc(approved, func(r v2ReleaseImages) bool { return r.matchesSpec(area, image) }) {
 				return bridgeEntryRefusal(instance, fmt.Errorf("Deployment %s in area %q must pin an approved multi-platform index digest; image is %q", deploy.Name, area, image))
 			}
+		}
+		// A paused Deployment makes no new ReplicaSet, so the pause would scale it back up from zero
+		// into the bridge's own ReplicaSet while the stores have moved to v2. Helm does not render
+		// spec.paused, so the field survives the crossing and is refused before anything stops.
+		if converged && deploy.Spec.Paused {
+			return fmt.Errorf("the %s Deployment is paused, so a new template could not roll out after the pause. Resume it with: kubectl -n %s rollout resume deployment/%s",
+				area, deploy.Namespace, deploy.Name)
 		}
 		replicas := int32(1)
 		if deploy.Spec.Replicas != nil && (area == deviceWriterArea || *deploy.Spec.Replicas > replicas) {
@@ -385,7 +383,7 @@ func checkV2PodImage(ctx context.Context, typed kubernetes.Interface, pod *corev
 			return err
 		}
 		// v2.0 always refuses the grant. A surviving v1.18 pod must already enforce
-		// the same rule, including when an admitted rollout is being retried.
+		// the same rule before the pause can begin.
 		if area == "user-management" && isBridgeRelease(r.version) && !bridgeScopeEnforced(container.Env) {
 			return fmt.Errorf("must enforce the OAuth scope rule. Set functionalAreas.user-management.unscopedClientCredentials to enforce with v1.18 dcctl and wait for every user-management replica to roll out before upgrading to v2.0")
 		}
