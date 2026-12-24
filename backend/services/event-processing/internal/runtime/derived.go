@@ -43,6 +43,7 @@ func wireEdge(e core.EdgeKind) string {
 // JSON envelope for slice 4a; the wire may harden to protobuf when the client subscription lands
 // (slice 7) — pre-GA, changeable.
 type DerivedEvent struct {
+	Unit *core.SourceUnit `json:"unit,omitempty"`
 	// Replayed marks a detection re-derived by startup replay rather than a fresh
 	// trigger: one made from an event the resolved-events durable had already handed to
 	// an earlier term, which may have acted on it before it died. A replayed event no
@@ -303,6 +304,7 @@ func (p *Publisher) Prepare(det core.Detection, triggeredAt time.Time, replayed 
 	// type it was prepared with on every retry (see PreparedOutput).
 	de := DerivedEvent{
 		Replayed:     replayed,
+		Unit:         det.Unit,
 		RuleID:       det.RuleID,
 		Tenant:       sr.Tenant,
 		Kind:         string(sr.Compiled.Type),

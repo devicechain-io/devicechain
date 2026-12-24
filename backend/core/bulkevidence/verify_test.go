@@ -291,6 +291,56 @@ func TestClosedAndRedacted(t *testing.T) {
 	}
 }
 
+func TestSignedOTAVariant(t *testing.T) {
+	trust := readTrust(t, goldenTrust)
+	rows := goldenRecords()[:3]
+	var header Header
+	var contract Contract
+	if err := json.Unmarshal([]byte(rows[0]), &header); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(rows[1]), &contract); err != nil {
+		t.Fatal(err)
+	}
+	canonical := func(value any) string {
+		t.Helper()
+		raw, err := ledger.Canonical(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	header.Kind, header.DriverProtocol, header.TargetCount = "ota.assign", 4, 1
+	header.EvidenceState, header.Unsettled = "CLOSED", false
+	header.Intent = json.RawMessage(canonical(OTAIntent{ArtifactID: "72", ArtifactToken: "firmware",
+		Digest: header.RequestDigest, Component: "firmware", MinimumTrust: "SIGNED", SignerToken: "signer", MaxInFlight: 1}))
+	b := &contract.Body
+	b.Kind, b.Intent = header.Kind, header.Intent
+	digest, err := ledger.ContractDigest(ledger.ContractDigestInput{V: b.V, Kind: b.Kind, Intent: b.Intent,
+		PlanDigest: b.PlanDigest, Safety: ledger.Safety(b.Safety), Overrides: ledger.Overrides(b.Overrides), Approval: ledger.Approval(b.Approval)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header.ContractDigest, contract.Digest = digest, digest
+	target := Target{Type: "target", Ordinal: 1, Posting: "POSTED", Redacted: true}
+	rows[0], rows[1], rows[2] = canonical(header), canonical(contract), canonical(target)
+	if _, err := Verify(strings.NewReader(sign(t, rows, nil)), trust, pinnedExpected); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("wrong protocol", func(t *testing.T) {
+		header := header
+		header.DriverProtocol = 2
+		changed := []string{canonical(header), rows[1], rows[2]}
+		assertFailure(t, sign(t, changed, nil), trust, pinnedExpected, ErrSchema)
+	})
+	t.Run("redacted attempt reference", func(t *testing.T) {
+		attempt := "attempt"
+		target.OTAAttemptToken = &attempt
+		changed := []string{rows[0], rows[1], canonical(target)}
+		assertFailure(t, sign(t, changed, nil), trust, pinnedExpected, ErrSchema)
+	})
+}
+
 func TestTrustLifecycle(t *testing.T) {
 	const activated = `"activatedAt":"2026-01-01T00:00:00.000000000Z"`
 	const retired = `"retiredAt":null`

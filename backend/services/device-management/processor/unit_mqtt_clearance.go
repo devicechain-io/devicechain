@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-event-sources/presence"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
@@ -30,19 +32,78 @@ const UnitMQTTAuthSettle = 5*time.Second + 30*time.Second
 // census can supply this. Ordinal i names dc-nats-i. Server IDs come from NATS.
 type UnitMQTTBrokerCensus func(context.Context) (cj.BrokerGeneration, error)
 
+type mqttReplacementBoundary struct {
+	model.ReplacementOwners
+	look             func(context.Context) (cj.BrokerPin, error)
+	observer, kicker *nats.Conn
+	instance         string
+}
+
+// WithUnitMQTTClearance joins settled owner sends to the live broker proof.
+// look must obtain a fresh pin from the authenticated publisher broker look
+// on every call. An enrollment pin read back from storage is insufficient.
+func WithUnitMQTTClearance(owners model.ReplacementOwners, look func(context.Context) (cj.BrokerPin, error),
+	observer, kicker *nats.Conn, instance string) model.ReplacementBoundary {
+	return mqttReplacementBoundary{owners, look, observer, kicker, instance}
+}
+
+func (m mqttReplacementBoundary) ClearMQTT(ctx context.Context, b unitswap.Binding, token string, check func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, UnitMQTTAuthSettle+2*time.Minute)
+	defer cancel()
+	census := func(ctx context.Context) (cj.BrokerGeneration, error) {
+		if m.look == nil {
+			return cj.BrokerGeneration{}, cj.ErrStoreUnavailable
+		}
+		pin, err := m.look(ctx)
+		if err != nil {
+			return cj.BrokerGeneration{}, err
+		}
+		return pin.Generation()
+	}
+	err := ClearUnitMQTT(ctx, census, m.observer, m.kicker, m.instance, b.Tenant, token, check)
+	if ctx.Err() != nil {
+		return fmt.Errorf("restore broker and census responsiveness, then resume replacement: %w", errors.Join(ctx.Err(), err))
+	}
+	return err
+}
+
 // ClearUnitMQTT kicks the outgoing unit and proves absence on every roster member.
 // The caller must commit the credential fence before calling, keep it closed through
 // the proof, and serialize this operation with replacement and tenant/token reuse.
 // Call outside a database transaction with enough deadline for both walks and
 // UnitMQTTAuthSettle between them. Observer reads topology, dc_sys issues kicks.
-func ClearUnitMQTT(ctx context.Context, census UnitMQTTBrokerCensus, observer, kicker *nats.Conn, instance, tenant, deviceToken string) error {
+func ClearUnitMQTT(ctx context.Context, census UnitMQTTBrokerCensus, observer, kicker *nats.Conn, instance, tenant, deviceToken string, check func(context.Context) error) error {
 	if observer == nil || kicker == nil {
 		return errors.New("restore the broker observer and kick connections and resume replacement")
 	}
-	return clearUnitMQTT(ctx, census, observer.RequestWithContext, kicker.RequestWithContext, instance, tenant, deviceToken, UnitMQTTAuthSettle)
+	if check == nil {
+		return errors.New("MQTT clearance requires the replacement lock check before it sends a kick")
+	}
+	kick := func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+		// Check after observing the CID. If the lock session ends immediately
+		// afterward, the request still names only that already observed socket.
+		if err := check(ctx); err != nil {
+			return nil, err
+		}
+		return kicker.RequestWithContext(ctx, subject, body)
+	}
+	return clearUnitMQTT(ctx, census, observer.RequestWithContext, kick, instance, tenant, deviceToken, UnitMQTTAuthSettle)
+}
+
+// unitMQTTRequestBound limits one broker request. The whole clearance holds a database connection
+// and the replacement lock, so a stalled broker must cost one request, not the whole deadline.
+var unitMQTTRequestBound = 10 * time.Second
+
+func boundedConnz(request connzRequest) connzRequest {
+	return func(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+		ctx, cancel := context.WithTimeout(ctx, unitMQTTRequestBound)
+		defer cancel()
+		return request(ctx, subject, body)
+	}
 }
 
 func clearUnitMQTT(ctx context.Context, census UnitMQTTBrokerCensus, request, kick connzRequest, instance, tenant, deviceToken string, settle time.Duration) error {
+	request, kick = boundedConnz(request), boundedConnz(kick)
 	if _, bounded := ctx.Deadline(); !bounded || census == nil {
 		return errors.New("MQTT clearance requires a caller deadline and an independent broker census")
 	}
@@ -127,7 +188,7 @@ func unitMQTTTopology(ctx context.Context, roster cj.BrokerGeneration, request c
 		var r topologyReport
 		if err != nil || msg == nil || json.Unmarshal(msg.Data, &r) != nil || r.Error != nil ||
 			r.Server.Name != name || r.Server.Metadata["dc_pod_uid"] != member.PodUID ||
-			!nkeys.IsValidPublicServerKey(r.Server.ID) {
+			!nkeys.IsValidPublicServerKey(r.Server.ID) || member.ServerID != "" && member.ServerID != r.Server.ID {
 			missing = append(missing, name)
 			continue
 		}

@@ -444,3 +444,30 @@ func TestAnUnmigratedSignerStoreRefusesEverywhere(t *testing.T) {
 		t.Fatalf("%d staged files outlived the refusal", live)
 	}
 }
+
+type firmwareSource struct{ *fakeSource }
+
+func (firmwareSource) FleetEvidenceExtraAuthorities(context.Context, string) ([]string, error) {
+	return []string{string(auth.ArtifactRead)}, nil
+}
+
+// A firmware change's evidence names its artifact, so the live standing check just before the first byte
+// also asks for artifact:read; an ordinary change's asks for the two it always did.
+func TestFirmwareDownloadAsksStandingForArtifactRead(t *testing.T) {
+	h := newHarness(t)
+	if w := download(h.svc, accessClaims(fixtureTenant, "alice"), fixturePath); w.Code != http.StatusOK {
+		t.Fatalf("ordinary status %d", w.Code)
+	}
+	ordinary := h.standing.asked[len(h.standing.asked)-1]
+	if slices.Contains(ordinary, string(auth.ArtifactRead)) {
+		t.Fatalf("an ordinary change asked for %v", ordinary)
+	}
+	h.svc.opts.Source = firmwareSource{h.source}
+	if w := download(h.svc, accessClaims(fixtureTenant, "alice"), fixturePath); w.Code != http.StatusOK {
+		t.Fatalf("firmware status %d", w.Code)
+	}
+	last := h.standing.asked[len(h.standing.asked)-1]
+	if !slices.Contains(last, string(auth.ArtifactRead)) || !slices.Contains(last, string(auth.FleetExportEvidence)) {
+		t.Fatalf("the last standing check asked for %v", last)
+	}
+}

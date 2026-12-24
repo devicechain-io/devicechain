@@ -37,7 +37,7 @@ import (
 // otherwise clears the alarm — the same reasoning as Duration's late break, that refusing it
 // would make an alarm immortal for a device whose readings always arrive that late.
 //
-// ORDER WITHIN A RUN is total over the sample's own contents, (time, match, value), so two
+// ORDER WITHIN A RUN is total over the sample's own contents, (time, match, value, unit), so two
 // samples at one instant finalize in the same order whatever order they arrived in. That is what
 // makes the output a function of the sample SET. A rate-mode DeltaRate still skips an
 // equal-time sample (dt = 0 has no rate); a raw delta still accepts it.
@@ -53,12 +53,13 @@ type pendingSample struct {
 	t     time.Time
 	v     float64
 	match bool
+	unit  *SourceUnit
 }
 
-// before is the total order a run is kept in: time, then non-match before match, then value.
+// before is the total order a run is kept in: time, then non-match before match, then value and source unit.
 // The second key puts a falling edge ahead of a rising edge at the same instant — the order a
-// level kind would observe them in if the device reported the non-match first — and the third
-// exists only so the order is total; nothing reads a meaning into it.
+// level kind would observe them in if the device reported the non-match first — and the remaining keys
+// break ties; nothing reads a meaning into it.
 func (a pendingSample) before(b pendingSample) bool {
 	if !a.t.Equal(b.t) {
 		return a.t.Before(b.t)
@@ -66,7 +67,16 @@ func (a pendingSample) before(b pendingSample) bool {
 	if a.match != b.match {
 		return !a.match
 	}
-	return a.v < b.v
+	if a.v != b.v {
+		return a.v < b.v
+	}
+	if a.unit == nil || b.unit == nil {
+		return a.unit == nil && b.unit != nil
+	}
+	if a.unit.DeviceID != b.unit.DeviceID {
+		return a.unit.DeviceID < b.unit.DeviceID
+	}
+	return a.unit.Generation < b.unit.Generation
 }
 
 // pendingRun is one series' held samples, sorted by pendingSample.before, plus its slot in the
@@ -169,7 +179,7 @@ func (e *Engine) hold(ev Event, r Rule) bool {
 		}
 		return false
 	}
-	x := pendingSample{t: ev.Time, v: ev.Value, match: ev.Match}
+	x := pendingSample{t: ev.Time, v: ev.Value, match: ev.Match, unit: ev.Unit}
 	run := e.pending[ev.Key]
 	if run == nil {
 		run = &pendingRun{key: ev.Key, samples: []pendingSample{x}, index: -1}
@@ -270,6 +280,8 @@ type snapPending struct {
 	Times   []time.Time `json:"times"`
 	Values  []float64   `json:"values"`
 	Matches []bool      `json:"matches"`
+
+	Units []*SourceUnit `json:"units,omitempty"`
 }
 
 func (e *Engine) snapshotPending() []snapPending {
@@ -279,6 +291,12 @@ func (e *Engine) snapshotPending() []snapPending {
 		s := snapPending{Rule: k.Rule, Series: k.Series, Times: make([]time.Time, n), Values: make([]float64, n), Matches: make([]bool, n)}
 		for i, x := range run.samples {
 			s.Times[i], s.Values[i], s.Matches[i] = x.t, x.v, x.match
+			if x.unit != nil {
+				if s.Units == nil {
+					s.Units = make([]*SourceUnit, n)
+				}
+				s.Units[i] = x.unit
+			}
 		}
 		out = append(out, s)
 	}
@@ -299,7 +317,11 @@ func (e *Engine) restorePending(in []snapPending) {
 		// restoreSlides does: a short Values or Matches is a corrupt checkpoint, and filling the gap
 		// with 0 / non-match would restore a plausible sample that was never reported.
 		for i := range s.Times {
-			run.samples = append(run.samples, pendingSample{t: s.Times[i], v: s.Values[i], match: s.Matches[i]})
+			sample := pendingSample{t: s.Times[i], v: s.Values[i], match: s.Matches[i]}
+			if len(s.Units) == len(s.Times) {
+				sample.unit = s.Units[i]
+			}
+			run.samples = append(run.samples, sample)
 		}
 		sort.SliceStable(run.samples, func(i, j int) bool { return run.samples[i].before(run.samples[j]) })
 		e.pending[run.key] = run

@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestBulkChangeOTAVisibility(t *testing.T) {
@@ -159,4 +161,50 @@ func TestBulkChangeOTADormantAbort(t *testing.T) {
 	require.Equal(t, []string{"FORBIDDEN|the operation succeeded but reading its result requires artifact:read"}, errs)
 	require.NoError(t, db.First(op, op.ID).Error)
 	require.Equal(t, model.FleetDispatchPaused, op.Dispatch)
+}
+
+func TestBulkChangeOTAResults(t *testing.T) {
+	writer := person(auth.DeviceWrite, auth.FleetOperate, auth.ArtifactWrite, auth.ArtifactRead, auth.DeviceRead)
+	writer.Tenant = "acme"
+	ctx, api := fleetWireCtx(t, writer)
+	withEngine(t)
+	profile := &model.DeviceProfile{}
+	profile.Token = "prof"
+	require.NoError(t, api.RDB.DB(ctx).Create(profile).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceType{}).Where("token = ?", "sensor").Update("profile_id", profile.ID).Error)
+	api.OTAEligibility = func(context.Context, string) (model.FleetOTAArtifact, []string, error) {
+		return model.FleetOTAArtifact{ArtifactID: "9", ArtifactToken: "fw", Component: "firmware",
+			Digest: "sha256:" + strings.Repeat("b", 64), MinimumTrust: "SIGNED", SignerToken: "signer"}, []string{"prof"}, nil
+	}
+	data, errs := execFleet(t, ctx, fleetWireCreate, map[string]any{"request": map[string]any{
+		"token": "install", "name": "OTA", "kind": "ota.assign", "deviceTokens": []any{"d1", "d2"},
+		"otaAssign": map[string]any{"artifactToken": "fw", "maxInFlight": 1, "canaryFirst": true},
+	}})
+	require.Empty(t, errs)
+	require.Contains(t, string(data), `\"canaryFirst\":true`)
+	op, err := api.FleetOperationByToken(ctx, "install")
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx).Model(&model.FleetOperationLine{}).Where("operation_id = ?", op.ID).Session(&gorm.Session{})
+	require.NoError(t, db.Where("ordinal = 1").Updates(map[string]any{"posting": "DISPATCHING"}).Error)
+	require.NoError(t, db.Where("ordinal = 2").Updates(map[string]any{
+		"posting": "POSTED", "settlement": "SUPERSEDED", "code": "CANCELLED", "detail": "operator cancelled",
+		"ota_assignment_token": "assign-2", "ota_attempt_token": "attempt-2", "evidence_revision": 7,
+	}).Error)
+	data, errs = execFleet(t, ctx, `{bulkChange(token:"install"){progress{planned dispatching posted}}}`, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChange":{"progress":{"planned":0,"dispatching":1,"posted":1}}}`, string(data))
+	const lines = `{bulkChangeLines(token:"install",criteria:{pageNumber:1,pageSize:5}){results{
+		posting settlement code detail otaAssignmentToken otaAttemptToken evidenceRevision
+	}}}`
+	data, errs = execFleet(t, ctx, lines, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChangeLines":{"results":[
+		{"posting":"DISPATCHING","settlement":null,"code":null,"detail":null,"otaAssignmentToken":null,"otaAttemptToken":null,"evidenceRevision":null},
+		{"posting":"POSTED","settlement":"SUPERSEDED","code":"CANCELLED","detail":"operator cancelled","otaAssignmentToken":"assign-2","otaAttemptToken":"attempt-2","evidenceRevision":7}
+	]}}`, string(data))
+	require.NoError(t, db.Where("ordinal = 2").Update("redacted_at", time.Now()).Error)
+	data, errs = execFleet(t, ctx, lines, nil)
+	require.Empty(t, errs)
+	require.NotContains(t, string(data), "assign-2")
+	require.NotContains(t, string(data), "attempt-2")
 }

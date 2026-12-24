@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
@@ -72,7 +71,7 @@ var ErrCredentialIdRequired = errors.New("credentialId is required for this cred
 // cache is evicted after the commit: on this replica before the call returns, on the others
 // by broadcast, and within 5 s on one the broadcast does not reach.
 //
-// Session termination runs after commit and can fail. The eSIM writer
+// MQTT clearance runs before commit and leaves a failed attempt prepared. The eSIM writer
 // independently checks the session's replacement ID under this same lock.
 //
 // # Consequences a caller should know
@@ -254,10 +253,8 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		credential.ReplacementGeneration = &replacement.ID
 		return tx.Model(credential).UpdateColumn("replacement_generation", replacement.ID).Error
 	}
-	// Reuse the prepared operation and minted material. Discard all
-	// IDs and timestamps populated by GORM in a rolled-back attempt.
 	initialCredential, initialReplacement := *credential, *replacement
-	err = unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+	err = api.installClearedUnit(ctx, op.binding(), device.Token, func(tx *gorm.DB) error {
 		*credential, *replacement = initialCredential, initialReplacement
 		if err := api.qualifyUnit(tx, op.binding()); err != nil {
 			return err
@@ -274,9 +271,6 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	// commit, so the unit taken out of service stops authenticating on its next event.
 	api.evictDeviceCredentials(ctx, device.TenantId, device.ID)
 	api.evictDeviceByToken(ctx, device.Token)
-	// The unit taken out of service held a session on its old credentials: end it, so the
-	// replacement hardware is the only thing that is that device.
-	kickErr := api.endDeviceSessions(ctx, device.TenantId, messaging.SessionKickDeviceReplaced, device.Token)
 
 	// The device was read before the transaction cleared this; the caller must not be shown the
 	// retired unit's inventory as the replacement's.
@@ -305,7 +299,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		Replacement:        replacement,
 		NewCredential:      credential,
 		RetiredCredentials: retired,
-	}, kickErr
+	}, nil
 }
 
 // replacementCredentialRequest folds the replacement's optional credential fields

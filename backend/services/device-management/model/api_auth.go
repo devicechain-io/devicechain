@@ -185,8 +185,30 @@ func (api *Api) countMisconfigured(path string, err error) {
 // It returns the owning Device on success, or one of the ErrCredential* sentinels
 // on failure. now is supplied by the caller so expiry is deterministic in tests.
 func (api *Api) AuthenticateDevice(ctx context.Context, presented *PresentedCredential, now time.Time) (*Device, error) {
-	_, device, err := api.authenticateCredential(ctx, presented, now)
-	return device, err
+	cred, device, err := api.authenticateCredential(ctx, presented, now)
+	if err != nil {
+		return nil, err
+	}
+	return api.eventDevice(ctx, device, cred)
+}
+
+type eventSourceUnitKey struct{}
+
+// WithEventSourceUnit requests physical attribution for resolved events.
+func WithEventSourceUnit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, eventSourceUnitKey{}, true)
+}
+
+// eventDevice copies the authenticated device before attaching the matched credential's unit.
+func (api *Api) eventDevice(ctx context.Context, device *Device, cred *DeviceCredential) (*Device, error) {
+	if api.Replacement == nil || ctx.Value(eventSourceUnitKey{}) == nil {
+		return device, nil
+	}
+	d := withConnectExpiry(device, cred)
+	if err := api.CheckConnectUnit(ctx, d); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 // AuthenticateDeviceConnect is AuthenticateDevice for an MQTT connect that presents an

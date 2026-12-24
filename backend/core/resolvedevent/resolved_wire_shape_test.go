@@ -281,6 +281,7 @@ var sizedByTheirOwnTag = map[string]bool{
 	"io.devicechain.devicemanagement.PResolvedEvent.sender_principal_kind":  true,
 	"io.devicechain.devicemanagement.PResolvedEvent.sender_principal_id":    true,
 	"io.devicechain.devicemanagement.PResolvedEvent.recovery_source":        true,
+	"io.devicechain.devicemanagement.PResolvedEvent.unit_generation":        true,
 }
 
 // fieldsBeyondOneByteTags names every field of the writer's messages whose number does
@@ -320,7 +321,7 @@ func TestResolvedWireFieldNumbersFitTheTagSize(t *testing.T) {
 		for _, m := range fdp.MessageType {
 			if m.GetName() == message {
 				m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
-					Name: proto.String("added_later"), JsonName: proto.String("addedLater"), Number: proto.Int32(25),
+					Name: proto.String("added_later"), JsonName: proto.String("addedLater"), Number: proto.Int32(26),
 					Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 					Type:  descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 				})
@@ -332,7 +333,7 @@ func TestResolvedWireFieldNumbersFitTheTagSize(t *testing.T) {
 		}
 		beyond := fieldsBeyondOneByteTags(t, file)
 		if len(beyond) != 1 || !strings.Contains(beyond[0], message+".added_later") {
-			t.Errorf("field 25 added to %s: named %v, want exactly it", message, beyond)
+			t.Errorf("field 26 added to %s: named %v, want exactly it", message, beyond)
 		}
 	}
 }

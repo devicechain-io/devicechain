@@ -130,7 +130,10 @@ func (acceptingReplacementBoundary) Exchange(_ context.Context, owner string, b 
 	return unitswap.NewReceipt(b, owner, g), nil
 }
 func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
-func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return nil }
+func (acceptingReplacementBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
+	return nil
+}
+func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return nil }
 
 // The ID is public. Only a broker denial proves that an outgoing connection
 // cannot choose the next unit's topic, even if it guesses the exact ID.

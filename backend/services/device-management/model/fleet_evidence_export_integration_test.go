@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -83,7 +84,9 @@ func TestFleetEvidencePostgresApprovalAndSettlement(t *testing.T) {
 	require.NoError(t, db.Model(p.op).Update("dispatch", FleetDispatchDispatched).Error)
 	open, raw := captureFleetEvidencePG(t, p)
 	assertFleetEvidenceApproval(t, open, p.op.ContractDigest)
-	require.Equal(t, sptr("approved-value"), open.header.Intent.Value)
+	var intent bulkevidence.Intent
+	require.NoError(t, json.Unmarshal(open.header.Intent, &intent))
+	require.Equal(t, sptr("approved-value"), intent.Value)
 	require.NotContains(t, string(raw), alice.Session)
 	require.True(t, open.header.Unsettled)
 	require.Equal(t, "OPEN", open.header.EvidenceState)
