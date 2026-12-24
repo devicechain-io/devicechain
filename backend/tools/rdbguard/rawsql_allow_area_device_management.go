@@ -27,6 +27,18 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 
 		// --- tenant-read ---
 		{
+			Path: "backend/services/device-management/model/desired_publish_obligations.go", Func: "recordDesiredPublishObligation", Count: 1,
+			Why: "inserts one pending desired-publish attempt for the tenant the caller passes, inside the handoff transaction that already holds the route and capture-fence locks; the statement binds that tenant_id as a parameter and the tenant fence is checked first. The table name is a constant",
+		},
+		{
+			Path: "backend/services/device-management/model/desired_publish_obligations.go", Func: "listPendingDesiredPublishObligations", Count: 1,
+			Why: "reads one tenant's pending attempts, bound by tenant_id = ? to the caller's explicit tenant argument, bounded by LIMIT. It runs inside the exclusive route transaction, where the tenant is known from the route binding, not the request context. The table name is a constant",
+		},
+		{
+			Path: "backend/services/device-management/model/desired_publish_obligations.go", Func: "deleteProvenDesiredPublishObligation", Count: 2,
+			Why: "marks and then removes exactly one attempt, matched on tenant_id and every identity column bound as parameters, after positive proof; it must work while the tenant is fenced for erasure, so it cannot go through the tenant-scoped model. A rollback leaves the row pending. The table name is a constant",
+		},
+		{
 			Path: "backend/services/device-management/model/api_control_coverage.go", Func: "Api.commandControlCoverage", Count: 1,
 			Why: "the command coverage snapshot: one SELECT that LEFT JOINs a statement clock to two subqueries, " +
 				"the tenant's claim head and its devices by token, so both are read in one snapshot. The raw text " +

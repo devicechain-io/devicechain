@@ -212,6 +212,8 @@ ALTER TABLE ONLY "device-management".delegated_alarm_decisions
 ALTER TABLE ONLY "device-management".delegated_alarm_proposals
  ADD CONSTRAINT delegated_alarm_proposals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".delegated_alarm_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".delegated_alarm_proposals_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".desired_publish_obligations
+ ADD CONSTRAINT desired_publish_obligations_pkey PRIMARY KEY (tenant_id, route, attempt_id);
 ALTER TABLE ONLY "device-management".detection_rule_scope_refs
  ADD CONSTRAINT detection_rule_scope_refs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".detection_rule_scope_refs ALTER COLUMN id SET DEFAULT nextval('"device-management".detection_rule_scope_refs_id_seq'::regclass);
@@ -943,6 +945,13 @@ BEGIN
  END IF;
  RETURN NEW;
 END
+$$;
+CREATE FUNCTION "device-management".dc_refuse_pending_desired_delete() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ RAISE EXCEPTION 'pending configuration publish obligation blocks tenant erasure' USING ERRCODE = 'check_violation';
+END;
 $$;
 CREATE FUNCTION "device-management".dc_require_attr_protocol() RETURNS trigger
  LANGUAGE plpgsql
@@ -2564,6 +2573,29 @@ CREATE TABLE "device-management".delegated_alarm_proposals (
  digest character varying(80) NOT NULL,
  terms jsonb NOT NULL
 );
+CREATE TABLE "device-management".desired_publish_obligations (
+ tenant_id character varying(128) NOT NULL,
+ route character varying(64) NOT NULL,
+ attempt_id character varying(128) NOT NULL,
+ boot_id character varying(128) NOT NULL,
+ placement_group bigint NOT NULL,
+ placement_epoch bigint NOT NULL,
+ erasure_epoch bigint NOT NULL,
+ device_token character varying(128) NOT NULL,
+ revision bigint NOT NULL,
+ digest character varying(71) NOT NULL,
+ cleared boolean DEFAULT false NOT NULL,
+ CONSTRAINT desired_publish_obligations_attempt_id_check CHECK ((length(btrim((attempt_id)::text)) > 0)),
+ CONSTRAINT desired_publish_obligations_boot_id_check CHECK ((length(btrim((boot_id)::text)) > 0)),
+ CONSTRAINT desired_publish_obligations_device_token_check CHECK ((length(btrim((device_token)::text)) > 0)),
+ CONSTRAINT desired_publish_obligations_digest_check CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text)),
+ CONSTRAINT desired_publish_obligations_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT desired_publish_obligations_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT desired_publish_obligations_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT desired_publish_obligations_revision_check CHECK ((revision > 0)),
+ CONSTRAINT desired_publish_obligations_route_check CHECK (((route)::text = 'DESIRED_CONFIGURATION'::text)),
+ CONSTRAINT desired_publish_obligations_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
 CREATE TABLE "device-management".detection_rule_scope_refs (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -3677,6 +3709,7 @@ CREATE TRIGGER dc_fleet_plan_generation BEFORE UPDATE ON "device-management".fle
 CREATE TRIGGER dc_fleet_source_changed AFTER UPDATE ON "device-management".fleet_target_snapshot_members REFERENCING OLD TABLE AS old_members FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_fleet_source_changed();
 CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "device-management".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
 CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "device-management".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "device-management".dc_preserve_writer_floor();
+CREATE TRIGGER dc_refuse_pending_desired_delete BEFORE DELETE ON "device-management".desired_publish_obligations FOR EACH ROW WHEN ((NOT old.cleared)) EXECUTE FUNCTION "device-management".dc_refuse_pending_desired_delete();
 CREATE TRIGGER dc_truncate_writer_registrations BEFORE TRUNCATE ON "device-management".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
