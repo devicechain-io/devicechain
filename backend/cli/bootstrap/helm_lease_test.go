@@ -30,6 +30,7 @@ func TestApplyReleaseChecksTheLeaseAgainBeforePruningCredentials(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
 				st, typed := helmLeaseFixture(t)
+				rollOTADeployments(t, typed, st)
 				st.SparkplugSourcesGiven = true
 				st.SparkplugSources = []SparkplugSource{
 					{Tenant: "plant", Broker: SparkplugBroker{URL: "tcp://broker:1883", Password: "keep"}},
@@ -93,6 +94,7 @@ func TestApplyReleaseReturnsAtTheRestartFenceAfterHelmFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		st, typed := helmLeaseFixture(t)
+		rollOTADeployments(t, typed, st)
 		const area = "automation"
 		st.mintedAreaLogins = map[string]bool{area: true}
 		ns := InstanceNamespace(st.Instance)
@@ -127,7 +129,7 @@ func helmLeaseFixture(t *testing.T) (*State, *fake.Clientset) {
 	typed := uidAssigningClientset()
 	ns := InstanceNamespace(st.Instance)
 	owner := instanceOwner(st.Instance, st.InstanceUID)
-	areas, err := areaMintAreas(st)
+	areas, err := mintCredentialSubjects(st, true)
 	require.NoError(t, err)
 	for _, area := range areas {
 		require.NoError(t, writeOwnedSecret(t.Context(), typed, owner, ownedSecret{
@@ -145,4 +147,18 @@ func helmLeaseFixture(t *testing.T) (*State, *fake.Clientset) {
 		}, time.Now))
 	}
 	return st, typed
+}
+
+// rollOTADeployments adds the two Deployments a run waits on to confirm the fleet-ota credential
+// reached its recipients, rolled out and ready.
+func rollOTADeployments(t *testing.T, typed *fake.Clientset, st *State) {
+	t.Helper()
+	for _, area := range []string{"user-management", "device-management"} {
+		if _, err := typed.AppsV1().Deployments(InstanceNamespace(st.Instance)).Get(t.Context(), area, metav1.GetOptions{}); err == nil {
+			continue
+		}
+		_, err := typed.AppsV1().Deployments(InstanceNamespace(st.Instance)).Create(t.Context(),
+			rolledDeployment(InstanceNamespace(st.Instance), area, 2, rolloutDone), metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
 }

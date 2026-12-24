@@ -1065,3 +1065,37 @@ func TestClaimsV20CDConsumeStartBudgetPostgres(t *testing.T) {
 		})
 	}
 }
+
+// A recorded prior HTTP handout keeps the alternative route eligible to
+// re-pull after the wait. It still cannot replace this same command's nonce
+// while the LoRaWAN network-server enqueue is unresolved.
+func TestDispatchGatePostgresUncertainLoRaWANCannotChangeTransport(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dclorawancrossroute", "command")
+	f.request = requests[0]
+	send := f.adapterSend(t, h.LPWAN, h.SiteLPWAN)
+	a := send.Body.Attempts[0]
+	f.settle(t, send, h.Indeterminate, testDigest(send))
+	require.NoError(t, sys.Transaction(func(tx *gorm.DB) error {
+		// Seed the old handout and age the nonce without waiting out PullAckWait.
+		require.NoError(t, tx.Exec("ALTER TABLE commands DISABLE TRIGGER dc_enforce_dispatch_control_v2").Error)
+		require.NoError(t, tx.Exec("UPDATE commands SET delivery_attempts=1, sent_time=? WHERE id=?",
+			time.Now().Add(-2*PullAckWait), a.CommandID).Error)
+		return tx.Exec("ALTER TABLE commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control_v2").Error
+	}))
+
+	f.at(h.HTTPPull, h.SiteHTTPPull)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.PreviousNonce = a.WinningNonce
+	_, err := f.ReserveDispatch(f.ctx, f.request)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.NotContains(t, err.Error(), "dispatch_unresolved_command", "reject the competing request before it tries to insert")
+	require.Equal(t, a.WinningNonce, loadOrFail(t, f.API, f.ctx, a.CommandID).DispatchNonce.String)
+	rearm := sys.Exec("UPDATE commands SET status='QUEUED' WHERE id=?", a.CommandID)
+	require.NoError(t, rearm.Error)
+	require.Zero(t, rearm.RowsAffected, "unknown LoRaWAN enqueue was rearmed")
+
+	report := reconciled(a, h.DefinitiveNoSend)
+	_, err = f.ReconcileAttempt(f.ctx, report)
+	require.NoError(t, err)
+	f.reserve(t) // The same HTTP request wins once non-delivery is proven.
+}

@@ -898,7 +898,8 @@ func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 		(tenant_id, placement_epoch, incarnation, presence, generation, coverage_epoch, source_epoch, observed_at)
 		SELECT tenant_id, 0, 0, 'PRESENT', 1, 0, 0, now() FROM control_admission_policies WHERE tenant_id <= 'floor-002'`).Error)
 	// Two reads at a time use up the first pass within the page.
-	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) { time.Sleep(20 * time.Millisecond) })
+	var reads atomic.Int64
+	api.ControlEvidence = floorCounter(new(sync.Map), func(context.Context) { reads.Add(1); time.Sleep(20 * time.Millisecond) })
 	served := func(tenant string) bool {
 		var floor commandControlFloor
 		require.NoError(t, db.Where("tenant_id = ?", tenant).Take(&floor).Error)
@@ -907,13 +908,24 @@ func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 	var scan controlFloorScan
 	passes := 0
 	// A pass moves the round on by at least one tenant, so the healthy tenant has its turn within
-	// one pass per tenant however slowly the reads run. The loop counts passes that made progress
-	// and fails the pass that did not, so a slow runner needs more passes but a scan that stands
-	// still, which is starvation, fails at once.
-	for ; passes < n && !served(healthy); passes++ {
-		before := scan.enforcing
-		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
-		require.NotEqual(t, before, scan.enforcing, "pass %d did not move the round on", passes+1)
+	// one pass per tenant however slowly the reads run. A pass leaves the cursor where it found
+	// it in exactly one case: it went all the way round. The tenants that were not refreshed a
+	// moment ago are few by then, because the passes before stored the rest, and the last of them
+	// is the one the cursor started on. So an unmoved cursor is allowed only after the round has
+	// already come back to the start once (a pass ended below where it began), and only for a pass
+	// that read someone. A scan that never moves fails at its first pass; a slow runner only needs
+	// more passes, and the bound on them, with both tenants served, is the starvation check. The
+	// free floor beside the blocked writes is waited for as well as the healthy tenant: a pass
+	// that runs out of time rolls its page back, and its tenants wait for the round to come back.
+	wrapped := false
+	for ; passes < n && !(served(healthy) && served(beside)); passes++ {
+		before, readsBefore := scan.enforcing, reads.Load()
+		err := api.syncEnforcingFloors(t.Context(), 0, &scan)
+		if scan.enforcing == before {
+			require.True(t, wrapped, "pass %d did not move the round on before it came back to the start (returned %v)", passes+1, err)
+			require.Greater(t, reads.Load(), readsBefore, "pass %d moved nowhere and read no one (returned %v)", passes+1, err)
+		}
+		wrapped = wrapped || scan.enforcing < before
 	}
 	require.True(t, served(healthy), "the healthy tenant was never served")
 	require.Greater(t, passes, 1, "one pass served the healthy tenant, so the test did not exercise rotation")

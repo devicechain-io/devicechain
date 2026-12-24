@@ -100,6 +100,8 @@ var claimsPaths = []claimsPath{
 	// Command enqueue, including the rule client and the shared batch writer.
 	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommandFromCaller", "", nil},
 	{claimsCD + "model/cause.go", "Api.CreateCommandFromCaller", "CreateCommand", "", nil},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.ReissueCommand", "ReissueCommand", "", nil},
+	{claimsCD + "model/api_reissue.go", "Api.ReissueCommand", "CreateCommand", "", nil},
 	{claimsCD + "model/unit_closure.go", "closeReplacedCommands", "write Command", "",
 		&claimsException{1, "Terminalizes existing commands under the closed replacement gate."}},
 	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", nil},
@@ -127,6 +129,7 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "processor/DisabledGate.go", "CommandDeliveryProcessor.ResumeDevice", "deliverTenantBatch", "", nil},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverTenantBatch", "deliverCommand", "", nil},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "EnterShadowSend", "", nil},
+	{claimsCD + "processor/broker_handoff.go", "CommandDeliveryProcessor.deliverReservedCommand", "EnterShadowSend", "", nil},
 	{claimsCD + "processor/broker_handoff.go", "CommandDeliveryProcessor.deliverReservedCommand", "PrepareDeviceSend", "Reserve", nil},
 	{claimsCD + "processor/broker_handoff.go", "CommandDeliveryProcessor.deliverReservedCommand", "reservation.Send", "PrepareDeviceSend", nil},
 	{claimsDL + "reservations.go", "ReservationClient.Reserve", "ReserveDispatch", "", nil},

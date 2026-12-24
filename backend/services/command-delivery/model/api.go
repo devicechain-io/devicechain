@@ -192,6 +192,8 @@ type Api struct {
 	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
 	shadow          *shadowSender
+
+	DispatchRecovery *DispatchRecovery
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
 	dispatchScanRotation *scanRotation
 	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's
@@ -464,7 +466,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// read and that write still collapses to the same replay answer via
 	// RowsAffected==0. That same index serves this lookup, so the cost is one indexed
 	// read on a path that already does several.
-	existing, replay, err := api.liveCommandByToken(ctx, request.Token)
+	existing, replay, err := api.commandReplay(ctx, request)
 	if err != nil {
 		// A real read failure. Fail rather than fall through: falling through would
 		// re-attempt the insert blind and turn a transient DB blip into a rejection.
@@ -472,6 +474,14 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	}
 	if replay {
 		return existing, nil
+	}
+	var predecessor *Command
+	var oldUnit CommandUnit
+	if request.reissue != nil {
+		predecessor, oldUnit, err = api.prepareReissue(ctx, request)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Reject a malformed JSON payload here, with a code, rather than letting it reach the
@@ -588,6 +598,14 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		return nil, fmt.Errorf("cannot enqueue command: %w", auth.ErrScopeUnsupported)
 	}
 
+	var reissuedFrom sql.NullInt64
+	if predecessor != nil {
+		if !isReplacementOf(predecessor, oldUnit, unit.DeviceID, unit.Generation) {
+			return nil, rejected(RejectRetryNotEligible, "the command did not target a retired unit of this device")
+		}
+		reissuedFrom = sql.NullInt64{Int64: int64(predecessor.ID), Valid: true}
+	}
+
 	// The maintenance-window gate: a DISRUPTIVE or DESTRUCTIVE command on a device type with
 	// a window waits for it. The hold is stamped on the row below and checked by every claim;
 	// a command whose window opens only after it expires is refused here instead of being
@@ -692,7 +710,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
 		}
-		targets := []enqueueTarget{{Command: created, hold: hold, unit: unit}}
+		targets := []enqueueTarget{{Command: created, hold: hold, unit: unit, reissuedFrom: reissuedFrom}}
 		if _, err := api.admitEnqueue(tx, receipt, targets, nil); err != nil {
 			return err
 		}
@@ -723,13 +741,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		return nil, retryableEnqueue(err)
 	}
 	if conflicted {
-		// The token was claimed between this call's replay lookup and its insert. Re-probe
-		// through the SAME provenance-aware lookup rather than reading the row back
-		// blindly: if a client's concurrent create claimed it, this is an ordinary
-		// idempotent replay and the existing row is the answer. The request's other fields
-		// are intentionally ignored — the token IS the identity, so the first write wins
-		// and a differing re-request does not mutate or duplicate it.
-		claimed, found, err := api.liveCommandByToken(ctx, request.Token)
+		// The token was claimed between lookup and insert. Apply the same replay rule:
+		// a direct create returns the first write, and a reissue also checks ancestry.
+		claimed, found, err := api.commandReplay(ctx, request)
 		if err != nil {
 			return nil, err
 		}
@@ -1313,7 +1327,17 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	if broker, _ := ctx.Value(lwmBrokerKey{}).(bool); broker {
 		capture.provenance = "broker"
 	}
-	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+	db := api.RDB.DB(ctx)
+	if shadow, ok := ctx.Value(shadowDispatchKey{}).(shadowDispatch); ok {
+		// The wire may only follow the commit of a claim on the registry's store.
+		placement := api.RDB.EvidencePlacementOf(ctx)
+		if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested ||
+			shadow.api != api || !placement.Known || placement.Group != 0 || db.Dialector.Name() != "postgres" {
+			return "", false, errControlDeferred
+		}
+		capture.shadow = &shadow
+	}
+	claim := capture.returning(db.Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).Where(gorm.Expr(unrestricted)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })

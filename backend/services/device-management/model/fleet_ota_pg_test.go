@@ -204,6 +204,7 @@ FOR EACH ROW EXECUTE FUNCTION "device-management".ota_gate()`)
 type otaReceiptProbe struct {
 	calls, reads int
 	receipt      *ota.FleetReceipt
+	status       *ota.FleetAttemptStatus
 	loseReply    bool
 }
 
@@ -220,7 +221,15 @@ func (p *otaReceiptProbe) FleetOTAHandoff(_ context.Context, req ota.FleetHandof
 	return p.receipt, nil
 }
 
-func runningOTAHandoff(t *testing.T) (*Api, context.Context, *FleetOperation, []FleetOperationLine, FleetLease, *otaReceiptProbe) {
+func (p *otaReceiptProbe) FleetOTAAttemptStatus(_ context.Context, req ota.FleetHandoff, assignment, attempt string) (*ota.FleetAttemptStatus, error) {
+	if p.receipt == nil || assignment != p.receipt.AssignmentToken || attempt != p.receipt.AttemptToken ||
+		assignment != fmt.Sprintf("assignment-%d", req.LineID) {
+		return nil, errors.New("status did not name the original receipt and attempt")
+	}
+	return p.status, nil
+}
+
+func runningOTAHandoff(t *testing.T, canary ...bool) (*Api, context.Context, *FleetOperation, []FleetOperationLine, FleetLease, *otaReceiptProbe) {
 	t.Helper()
 	api, ctx, dev := otaRaceFixture(t)
 	ctx = otaWriter(ctx)
@@ -230,6 +239,7 @@ func runningOTAHandoff(t *testing.T) (*Api, context.Context, *FleetOperation, []
 	require.NoError(t, db.Create(&other).Error)
 	req := otaRequest(dev.Token, other.Token)
 	req.OTAAssign.MaxInFlight = 1
+	req.OTAAssign.CanaryFirst = len(canary) != 0 && canary[0]
 	op, err := api.CreateFleetOperation(ctx, req, alice.Name)
 	require.NoError(t, err)
 	op, err = api.StartFleetOperation(ctx, req.Token, op.ContractDigest, alice)
@@ -247,17 +257,35 @@ func TestFleetPGOTAHandoffLostReply(t *testing.T) {
 	peer.loseReply = true
 	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
 	require.NoError(t, err)
+	op, err = api.PauseFleetOperation(ctx, op.Token, alice.Name)
+	require.NoError(t, err)
+	blocked, err := api.PostFleetLine(ctx, op.ID, lines[1].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostFenceRefused, blocked.Outcome)
 	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
 	require.ErrorContains(t, err, "reply lost")
 	peer.loseReply = false
-	_, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
+	op, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
 	require.NoError(t, err)
+	require.Equal(t, "OPEN", op.Evidence)
+	exposure, err := fleetEvidenceOpenCount(api.RDB.DB(ctx), op)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, exposure, "abort lost the committed reservation's exposure")
+	require.NoError(t, api.RetainFleetOperations(ctx, time.Now().Add(fleetOpenRetention+time.Hour)))
+	peer.status = &ota.FleetAttemptStatus{State: ota.StateCancelled, Version: 2}
 	replica := NewApi(api.RDB)
 	replica.OTAHandoff = peer
 	require.NoError(t, replica.RunFleetDriver(ctx))
 	require.Equal(t, 1, peer.calls, "receipt replay issued another assignment")
 	require.NoError(t, api.RDB.DB(ctx).First(&lines[0], lines[0].ID).Error)
 	require.Equal(t, peer.receipt.AssignmentToken, lines[0].OTAAssignmentToken.String)
+	require.NoError(t, api.RDB.DB(ctx).First(op, op.ID).Error)
+	require.Equal(t, "CLOSED", op.Evidence)
+	require.NoError(t, api.RDB.DB(ctx).First(&lines[1], lines[1].ID).Error)
+	require.Equal(t, "CANCELLED", lines[1].Posting)
+	failures, err := fleetFailureCount(api.RDB.DB(ctx), op)
+	require.NoError(t, err)
+	require.Zero(t, failures)
 }
 
 func TestFleetPGOTAHandoffUnknownCapacity(t *testing.T) {
@@ -266,13 +294,89 @@ func TestFleetPGOTAHandoffUnknownCapacity(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
 	require.NoError(t, err)
-	require.NoError(t, api.RDB.DB(ctx).Model(&lines[0]).Update("settlement", "AMBIGUOUS").Error)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
+	attempt := ota.Attempt{State: ota.StateUpdating, Target: ota.Target{Version: "2", RequiresReboot: true},
+		Component: "firmware", InstallBootID: "before"}
+	policy := ota.Policy{Acknowledge: time.Second, Download: time.Second, Verify: time.Second, Install: time.Second, Confirm: time.Second}
+	attempt, changed, err := ota.Tick(attempt, policy, time.Now())
+	require.NoError(t, err)
+	require.True(t, changed)
+	peer.status = &ota.FleetAttemptStatus{State: attempt.State, Version: 4}
 	replica := NewApi(api.RDB)
 	replica.OTAHandoff = peer
+	require.NoError(t, replica.RunFleetDriver(ctx))
+	var observed FleetOperationLine
+	require.NoError(t, db.First(&observed, lines[0].ID).Error)
+	require.Equal(t, "AMBIGUOUS", observed.Settlement.String)
+	require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateUpdated, Version: 3}))
 	outcome, err := replica.PostFleetLine(ctx, op.ID, lines[1].ID, lease)
 	require.NoError(t, err)
 	require.Equal(t, FleetPostCapacity, outcome.Outcome, "unknown attempt released its slot")
 	require.Equal(t, 1, peer.calls)
+	attempt, verdict := ota.Reconcile(attempt, ota.Report{Kind: ota.KindInventory, Component: "firmware",
+		BootID: "after", Running: &ota.Running{Version: "2"}}, time.Now())
+	require.Equal(t, ota.VerdictApplied, verdict)
+	peer.status = &ota.FleetAttemptStatus{State: attempt.State, Version: 5}
+	require.NoError(t, db.Model(&observed).UpdateColumn("next_attempt_at", nil).Error)
+	require.NoError(t, replica.RunFleetDriver(ctx))
+	outcome, err = replica.PostFleetLine(ctx, op.ID, lines[1].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostReserved, outcome.Outcome)
+	peer.receipt = nil // There is no receiver receipt yet for the second line.
+	_, err = api.sendFleetOTA(ctx, op, lines[1].ID)
+	require.NoError(t, err)
+	observed = FleetOperationLine{}
+	require.NoError(t, db.First(&observed, lines[1].ID).Error)
+	require.NoError(t, otaDelete(api, ctx, observed.TargetKey)())
+	require.NoError(t, applyFleetOTAStatus(db, &observed, &ota.FleetAttemptStatus{State: ota.StateFailed, Version: 6}))
+	var erased FleetOperationLine
+	require.NoError(t, db.First(&erased, observed.ID).Error)
+	require.True(t, erased.RedactedAt.Valid)
+	require.False(t, erased.OTATenantEpoch.Valid)
+	require.False(t, erased.EvidenceRevision.Valid)
+}
+
+func TestFleetPGOTACanaryCannotResume(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t, true)
+	outcome, err := api.PostFleetLine(ctx, op.ID, lines[1].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostCapacity, outcome.Outcome, "second device reserved before the canary")
+	outcome, err = api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostReserved, outcome.Outcome)
+	peer.status = &ota.FleetAttemptStatus{State: ota.StateTimedOut, Version: 3, FailureCode: "DEADLINE"}
+	require.NoError(t, api.RunFleetDriver(ctx))
+	require.NoError(t, api.RDB.DB(ctx).First(op, op.ID).Error)
+	require.Equal(t, FleetDispatchPaused, op.Dispatch)
+	require.Equal(t, "OTA_CANARY_TIMED_OUT", op.PauseReason)
+	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
+	require.ErrorContains(t, err, "requires a new operation and approval")
+}
+
+func TestFleetPGOTAConcurrentCapacity(t *testing.T) {
+	api, ctx, op, lines, lease, _ := runningOTAHandoff(t)
+	gate := newOTAGate(t, api, ctx, `CREATE TRIGGER ota_gate BEFORE UPDATE OF posting ON "device-management".fleet_operation_lines
+FOR EACH ROW WHEN (NEW.ordinal = 1 AND NEW.posting = 'DISPATCHING') EXECUTE FUNCTION "device-management".ota_gate()`)
+	var first, second FleetPostResult
+	post := func(i int, result *FleetPostResult) func() error {
+		return func() (err error) {
+			*result, err = api.PostFleetLine(ctx, op.ID, lines[i].ID, lease)
+			return err
+		}
+	}
+	a := gate.start(t, post(0, &first))
+	holder := otaWaiter(t, api, ctx, gate.pid, a)
+	require.NotZero(t, holder)
+	b := gate.start(t, post(1, &second))
+	otaWaiter(t, api, ctx, holder, b)
+	gate.release()
+	<-a.done
+	<-b.done
+	require.NoError(t, a.err)
+	require.NoError(t, b.err)
+	require.Equal(t, FleetPostReserved, first.Outcome)
+	require.Equal(t, FleetPostCapacity, second.Outcome)
 }
 
 func TestFleetPGOTAHandoffRestartBeforeSend(t *testing.T) {

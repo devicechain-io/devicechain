@@ -216,6 +216,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 3. The state it refers to.
 	ctx := core.WithTenant(r.Context(), c.Tenant)
+	admission, err := h.api.PrepareDownload(ctx)
+	if err != nil {
+		h.refuse(w, http.StatusForbidden, ResultStale, "download refused")
+		return
+	}
+	var hardDeadline time.Time
+	if admission != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, model.IssuerDownloadWindow)
+		defer cancel()
+		hardDeadline, _ = ctx.Deadline()
+	}
 	target := h.resolveDownload(w, ctx, c)
 	if target == nil {
 		return
@@ -255,7 +267,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, status, result, "the content could not be read")
 		return
 	}
-	defer body.Close()
+	var finish func()
+	defer func() {
+		body.Close()
+		if finish != nil {
+			finish()
+		}
+	}()
 	if info.Size != size {
 		log.Error().Str("artifact", artifactToken).Int64("stored", info.Size).Int64("declared", size).
 			Msg("an available artifact's stored size disagrees with its declared size")
@@ -273,9 +291,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusForbidden, ResultStale, "download refused")
 		return
 	}
+	if admission != nil {
+		finish, err = admission.Begin(ctx)
+		if err != nil {
+			h.refuse(w, http.StatusForbidden, ResultStale, "download refused")
+			return
+		}
+	}
 	if h.api.CapabilityExpired(c.Expires) {
 		h.refuse(w, http.StatusForbidden, ResultCapExpired, expiredCapabilityMessage)
 		return
+	}
+	if admission != nil {
+		rc := http.NewResponseController(w)
+		if ctx.Err() != nil || downloadWindowEnded(hardDeadline) || rc.SetWriteDeadline(hardDeadline) != nil {
+			h.refuse(w, http.StatusServiceUnavailable, ResultError, "download unavailable")
+			return
+		}
+		// Flush any bytes buffered by net/http before settling the ticket.
+		defer func() {
+			if downloadWindowEnded(hardDeadline) {
+				_ = rc.SetWriteDeadline(time.Now())
+				return
+			}
+			// A flushed response is complete: the hard deadline must not outlive it on a kept-alive
+			// connection that serves the next request.
+			if rc.Flush() == nil {
+				_ = rc.SetWriteDeadline(time.Time{})
+			}
+		}()
 	}
 
 	hdr := w.Header()
@@ -300,7 +344,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.metrics.result(ResultServed)
 		return
 	}
-	sent := h.stream(w, body, length)
+	sent := h.stream(w, body, length, hardDeadline)
 	h.metrics.sent(sent)
 	if sent == length {
 		h.metrics.result(ResultServed)
@@ -433,12 +477,15 @@ func servedMediaType(mt string) string {
 // returns how many bytes it wrote. A short body (an object truncated under us) ends the response
 // early, which net/http turns into a closed connection, because Content-Length was promised: the
 // client sees a failed transfer, never a silently short artifact.
-func (h *Handler) stream(w http.ResponseWriter, body io.Reader, length int64) int64 {
+func (h *Handler) stream(w http.ResponseWriter, body io.Reader, length int64, hardDeadline time.Time) int64 {
 	rc := http.NewResponseController(w)
 	buf := make([]byte, chunkSize)
 	var sent int64
 	idle := 0
 	deadline := time.Now().Add(h.window(length))
+	if !hardDeadline.IsZero() && hardDeadline.Before(deadline) {
+		deadline = hardDeadline
+	}
 	for sent < length {
 		now := time.Now()
 		if !now.Before(deadline) {
@@ -455,6 +502,9 @@ func (h *Handler) stream(w http.ResponseWriter, body io.Reader, length int64) in
 			n = rem
 		}
 		got, err := body.Read(buf[:n])
+		if !hardDeadline.IsZero() && downloadWindowEnded(hardDeadline) {
+			return sent
+		}
 		if got > 0 {
 			idle = 0
 			wrote, werr := w.Write(buf[:got])
@@ -473,8 +523,15 @@ func (h *Handler) stream(w http.ResponseWriter, body io.Reader, length int64) in
 			break
 		}
 	}
-	_ = rc.SetWriteDeadline(time.Time{})
+	if hardDeadline.IsZero() {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 	return sent
+}
+
+func downloadWindowEnded(deadline time.Time) bool {
+	now := time.Now()
+	return !now.Before(deadline) || !now.Round(0).Before(deadline.Round(0))
 }
 
 // errUnsatisfiable is a range the artifact cannot serve.

@@ -928,6 +928,9 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// one: the same envelope will not marshal on the next tick either. It goes through
 		// the same counted release as a publish failure, so it reaches the bound and stops,
 		// rather than being retried forever because it never touched the network.
+		if _, settleErr := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, err, true); settleErr != nil {
+			return errors.Join(err, settleErr)
+		}
 		cproc.releaseFailedClaim(tenantCtx, cmd, nonce,
 			"Could not release a command whose envelope would not marshal.")
 		return err
@@ -943,6 +946,9 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		handoffErr = errors.New("dispatch handoff cannot be verified")
 	}
 	if handoffErr != nil {
+		if _, err := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, handoffErr, true); err != nil {
+			return errors.Join(handoffErr, err)
+		}
 		if err := cproc.Api.DeferClaim(tenantCtx, cmd.ID, nonce); err != nil {
 			incr(cproc.ClaimsStranded, 1)
 			return errors.Join(handoffErr, err)
@@ -965,6 +971,11 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
 	refused := errors.Is(err, messaging.ErrDevicePublishUnavailable)
 	uncertain = err != nil && !refused && !notSent
+	open, settleErr := model.SettleShadowPublish(claimCtx, cmd.ID, nonce, err, !uncertain)
+	if open || settleErr != nil {
+		writer.HandleResponse(err)
+		return errors.Join(err, settleErr)
+	}
 	if err != nil {
 		writer.HandleResponse(err)
 		if refused {

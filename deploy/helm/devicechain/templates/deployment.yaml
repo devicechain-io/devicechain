@@ -23,6 +23,8 @@ ADR-022 review hardening:
 {{- $blobMountAreas := include "devicechain.blobMountAreas" . | fromJsonArray }}
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
+{{- $otaPeer := has "update-management" $enabledAreas }}
+{{- $mintStamps := .Values.instance.areaMintCredentialStamps | default dict }}
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
 {{- /* device-state signs in as a login of its own only with projection.deviceAffinity on: its `on`
@@ -47,6 +49,9 @@ Deployment mounts any. */}}
 {{- if and (has $b $enabledAreas) (or (eq $area "user-management") (eq $area $b)) }}
 {{- $mintAreas = append $mintAreas $b }}
 {{- end }}
+{{- end }}
+{{- if and $otaPeer (get $mintStamps "fleet-ota") (has $area (list "device-management" "user-management")) }}
+{{- $mintAreas = append $mintAreas "fleet-ota" }}
 {{- end }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{/*
@@ -276,7 +281,7 @@ spec:
         Pod carries this mark (fenceReadyAnnotation in backend/cli/bootstrap). */}}
         devicechain.io/rollout-fence: "v1"
         {{- range $b := $mintAreas }}
-        {{- with get (($root.Values.instance.areaMintCredentialStamps) | default dict) $b }}
+        {{- with get $mintStamps $b }}
         {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret
         that was re-created or edited only once the kubelet syncs it, minutes later: until then
         user-management refuses the area's mint and the area refuses tenant work. dcctl stamps the
@@ -347,6 +352,10 @@ spec:
             {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
+            {{- if and $otaPeer (eq $area "device-management") }}
+            - name: DC_FLEET_OTA_PEER_URL
+              value: {{ printf "http://update-management:%v/graphql" $root.Values.service.port | quote }}
+            {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
               value: "true"
@@ -857,12 +866,13 @@ spec:
             name: {{ include "devicechain.microserviceConfigMap" $root }}
         {{- /* OPTIONAL in user-management, which must start whether or not an area-bound area's
         credential exists yet (with none it mints nothing for that area); REQUIRED in the area
-        itself, which can do nothing without it and must not start as if it could. */}}
+        itself, which can do nothing without it and must not start as if it could.
+        The OTA peer is optional in device-management too: its absence only withholds OTA. */}}
         {{- range $b := $mintAreas }}
         - name: mint-{{ $b }}
           secret:
             secretName: {{ include "devicechain.areaMintSecret" (dict "root" $root "area" $b) | quote }}
-            optional: {{ eq $area "user-management" }}
+            optional: {{ or (eq $area "user-management") (eq $b "fleet-ota") }}
             items:
               - key: credential
                 path: credential

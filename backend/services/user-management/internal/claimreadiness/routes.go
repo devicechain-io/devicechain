@@ -83,6 +83,20 @@ func (c Census) unrecognizedRoutes() []cj.ReadinessBlocker {
 	return out
 }
 
+// ReadinessBlockers adds what only an activation needs. A route owner's exclusion of MQTT 5 accounts
+// for the database and the policy lease, not for a listener's sockets, queued packets and cached
+// answers, so a tenant whose listeners have not all drained it keeps the MQTT 5 blocker. That is
+// not a loss to detect once a decision is committed, so RouteBlockers leaves it out.
 func (c Census) ReadinessBlockers(tenant string) []cj.ReadinessBlocker {
-	return append(slices.Clone(c.Blockers), c.RouteBlockers(tenant)...)
+	out := append(slices.Clone(c.Blockers), c.RouteBlockers(tenant)...)
+	const code = "MQTT5_EXCLUSION_UNPROVEN"
+	if c.mqtt5Drained(tenant) || slices.ContainsFunc(out, func(b cj.ReadinessBlocker) bool { return b.Code == code }) {
+		return out
+	}
+	for _, r := range excludedRoutes {
+		if r.route == "MQTT5" {
+			out = append(out, cj.ReadinessBlocker{Area: r.area, Code: code, Subject: r.setting})
+		}
+	}
+	return out
 }
