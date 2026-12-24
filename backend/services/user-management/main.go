@@ -944,7 +944,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	// Enrolment returns 503 until the first signing key commits.
-	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
+	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner, IdentityManager)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
 	}

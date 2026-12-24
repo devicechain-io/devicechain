@@ -20,6 +20,7 @@ import (
 
 	zlog "github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 )
 
@@ -67,7 +68,7 @@ type OwnerServer struct{ server *http.Server }
 
 // StartOwnerEnrolment opens the separate TLS-only internal port. It is off unless the chart
 // names an owner account, and a port that cannot open stops nothing else.
-func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssuer) *OwnerServer {
+func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssuer, dispatch DispatchIssuer) *OwnerServer {
 	if os.Getenv("DC_OWNER_DM_ACCOUNT") == "" && os.Getenv("DC_OWNER_CD_ACCOUNT") == "" {
 		return nil
 	}
@@ -79,6 +80,7 @@ func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssue
 	check, review, publisher := inClusterReview(instance, censusMount)
 	handler := newEnrolment(issuer, check, review)
 	handler.publisher = publisher
+	handler.registerDispatch(dispatch)
 	if client := NewOwnerClient(instance, issuer.Sign, func(ctx context.Context) cj.CollectorKeys {
 		return cj.CollectorKeys{Live: func(kid string) (ed25519.PublicKey, error) { return issuer.ActiveKey(ctx, kid) }}
 	}); client != nil {
@@ -88,6 +90,12 @@ func StartOwnerEnrolment(ctx context.Context, instance string, issuer OwnerIssue
 		}
 	}
 	return serveOwners(ctx, listener, cj.OwnerMount, handler)
+}
+
+func (e *enrolment) registerDispatch(issuer DispatchIssuer) {
+	if control.Enforced {
+		e.dispatch = issuer
+	}
 }
 
 func serveOwners(ctx context.Context, listener net.Listener, mount string, handler http.Handler) *OwnerServer {

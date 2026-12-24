@@ -155,7 +155,7 @@ func TestOwnerServerDrainsBeforeItStops(t *testing.T) {
 func TestOwnerServerIsOffWithoutAnAccountOrAPort(t *testing.T) {
 	t.Setenv("DC_OWNER_DM_ACCOUNT", "")
 	t.Setenv("DC_OWNER_CD_ACCOUNT", "")
-	off := StartOwnerEnrolment(t.Context(), "acme", testOwnerIssuer{})
+	off := StartOwnerEnrolment(t.Context(), "acme", testOwnerIssuer{}, nil)
 	require.Nil(t, off)
 	require.NoError(t, off.Shutdown(t.Context()))
 	// If another program already has the port, it is just as busy.
@@ -163,5 +163,5 @@ func TestOwnerServerIsOffWithoutAnAccountOrAPort(t *testing.T) {
 		defer busy.Close()
 	}
 	t.Setenv("DC_OWNER_DM_ACCOUNT", "dm")
-	require.Nil(t, StartOwnerEnrolment(t.Context(), "acme", testOwnerIssuer{}), "a port that cannot open registers nothing")
+	require.Nil(t, StartOwnerEnrolment(t.Context(), "acme", testOwnerIssuer{}, nil), "a port that cannot open registers nothing")
 }
