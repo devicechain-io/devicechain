@@ -139,7 +139,7 @@ func helmLeaseFixture(t *testing.T) (*State, *fake.Clientset) {
 	}
 	need, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
-	for _, login := range need.Areas {
+	for _, login := range append(need.Areas, areaLimit{Area: tenantPurgeLogin}) {
 		require.NoError(t, writeOwnedSecret(t.Context(), typed, owner, ownedSecret{
 			Name: areaDatabaseSecretName(st.Instance, login.Area), Namespace: ns,
 			Annotations: map[string]string{areaDatabaseGenerationAnnotation: "new-generation"},

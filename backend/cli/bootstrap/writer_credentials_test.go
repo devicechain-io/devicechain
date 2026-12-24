@@ -32,7 +32,7 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	require.NoError(t, err)
 	active, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
-	require.Equal(t, active.total()+3, need.total()) // v1.18 includes the two fence logins
+	require.Equal(t, active.total()+3+tenantPurgeConnections, need.total()) // v1.18 includes the two fence logins
 	for _, key := range want {
 		require.Contains(t, need.Areas, areaLimit{Area: key})
 		for _, inst := range []string{"pg", strings.Repeat("a", maxInstanceNameLen)} {
@@ -199,7 +199,7 @@ func TestWriterCredentialLostReply(t *testing.T) {
 func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	ctx := t.Context()
 	const inst = "writer-test"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: append([]string{"fence-ops", "fence-reg"}, stagedWriterKeys...)})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: append([]string{"fence-ops", "fence-reg", tenantPurgeLogin}, stagedWriterKeys...)})
 	q := pgxSession{p}
 	su, _ := superuserConn(t)
 	st := mintState(t)
@@ -208,8 +208,8 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	need, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
 	require.Empty(t, need.Areas)
-	// Start with v1.18's owner and two fence logins, at the budget ceiling.
-	budget := need.Instance + 3 + rdbReservedConnections
+	// Start with v1.18's owner and two fence logins, with room for the one login this release adds.
+	budget := need.Instance + 3 + tenantPurgeConnections + rdbReservedConnections
 	st.Install = &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: budget}}}
 	fence, err := ensureAreaDatabaseSecrets(ctx, c, st, []areaLimit{{"fence-ops", 2}, {"fence-reg", 1}})
 	require.NoError(t, err)

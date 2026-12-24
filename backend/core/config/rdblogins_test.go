@@ -110,3 +110,17 @@ func TestOwnDatabaseLoginAppliesOffTheListOnTheSameTerms(t *testing.T) {
 		}
 	}
 }
+
+// These names are roles in existing databases. A changed name would leave the old role behind and
+// the service without its login.
+func TestLoginRoleNamesStayTheSame(t *testing.T) {
+	for _, key := range []string{"fence-own", "fence-ops", "fence-reg", "tenant-purge",
+		"dm-serve", "dm-migrate", "dm-purge", "cd-serve", "cd-migrate", "cd-purge"} {
+		if got := LoginRoleName("acme", key); got != "acme_"+key {
+			t.Errorf("acme, %s: %s", key, got)
+		}
+		if got := LoginRoleName("pg", key); got != "_pg_"+key {
+			t.Errorf("pg, %s: %s", key, got)
+		}
+	}
+}

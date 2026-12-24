@@ -249,6 +249,7 @@ func TestPublisherObserverSecretSurvivesUntilDeviceManagementRolls(t *testing.T)
 	require.NoError(t, err)
 	_, err = ensureAreaDatabaseSecrets(ctx, c, st, need.Areas)
 	require.NoError(t, err)
+	mintPurgeSecret(t, c, st)
 	run := func(retired bool, submitErr error) error {
 		vals, doc, err := releaseValues(ctx, shippedChart(t), st, nil)
 		require.NoError(t, err)
