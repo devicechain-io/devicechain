@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,10 @@ func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Bindi
 	}
 	return ack, nil
 }
-func (f testBoundary) Drain(context.Context, unitswap.Binding) error { return f.drain }
+func (f testBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) { return control.PolicyStamp{}, nil }
+func (f testBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error {
+	return f.drain
+}
 func (f testBoundary) ClearMQTT(_ context.Context, b unitswap.Binding, _ string, _ func(context.Context) error) error {
 	if f.clear != nil {
 		return f.clear(b)
@@ -48,7 +52,9 @@ func (f testBoundary) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) {
 	}
 	return directMQTT, nil
 }
-func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return f.qualify }
+func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error {
+	return f.qualify
+}
 
 func TestReplacementOffSkipsRouteSQL(t *testing.T) {
 	api, ctx := replacementTestApi(t)

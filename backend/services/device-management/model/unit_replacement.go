@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -22,7 +23,7 @@ import (
 )
 
 // ReplacementBoundary is deliberately unwired until closure and rollout
-// qualification ship. Drain settles earlier sends. ClearMQTT checks the
+// qualification ship. ClearMQTT checks the
 // outgoing unit on the brokers, using the supplied fence check before each
 // kick. Exchanges and both drains run outside DM transactions.
 //
@@ -52,9 +53,13 @@ type ReplacementOwners interface {
 	// and locked device through tx. Never call another service under these locks.
 	RouteProof(*gorm.DB, *Device) (ReplacementProof, error)
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
-	Drain(context.Context, unitswap.Binding) error
-	// Qualify pins current compatibility and settlement evidence through commit.
-	Qualify(*gorm.DB, unitswap.Binding) error
+	// Admit runs before anything is prepared or closed. It returns the claims
+	// activation that Drain and Qualify must find unchanged.
+	Admit(*gorm.DB) (control.PolicyStamp, error)
+	// Drain refuses while an earlier send to the outgoing unit has not ended.
+	Drain(context.Context, unitswap.Binding, control.PolicyStamp) error
+	// Qualify reads the activation again inside the swap and pins it through commit.
+	Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error
 }
 
 // UnitReplacement doubles as the outbox. NULL generation requests closure,
@@ -73,6 +78,8 @@ type UnitReplacement struct {
 	QualifiedXid                      *string
 	Generation                        *uint
 	CommandsReleased, UpdatesReleased *time.Time
+	// activation is what Admit returned for this attempt. A resume reads its own.
+	activation control.PolicyStamp
 }
 
 func (op UnitReplacement) binding() unitswap.Binding {
@@ -629,6 +636,7 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return op, gorm.ErrInvalidTransaction
 	}
+	var stamp control.PolicyStamp
 	err := db.Transaction(func(tx *gorm.DB) error {
 		incarnation, err := unitswap.ReadIncarnation(tx, d.TenantId)
 		if err != nil {
@@ -636,6 +644,9 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		}
 		if !incarnation.Known {
 			return unitswap.ErrBlocked
+		}
+		if stamp, err = api.Replacement.Admit(tx); err != nil {
+			return err
 		}
 		gen, err := lockUnit(tx, d.ID)
 		if err != nil {
@@ -686,6 +697,7 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		}
 		return tx.Create(&op).Error
 	}, readCommittedTx(db)...)
+	op.activation = stamp
 	return op, err
 }
 
@@ -833,7 +845,7 @@ func lockPreparedUnit(tx *gorm.DB, b unitswap.Binding) (UnitReplacement, error) 
 	return op, nil
 }
 
-func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
+func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding, active control.PolicyStamp) error {
 	op, err := lockPreparedUnit(tx, b)
 	if err != nil {
 		return err
@@ -844,7 +856,7 @@ func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
 	if err := api.requireUnitMQTT(tx, b.DeviceID); err != nil {
 		return err
 	}
-	if err := api.Replacement.Qualify(tx, b); err != nil {
+	if err := api.Replacement.Qualify(tx, b, active); err != nil {
 		return err
 	}
 	if tx.Dialector.Name() == "postgres" {

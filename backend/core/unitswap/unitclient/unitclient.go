@@ -21,7 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/unitswap"
 )
 
-// Client asks an owner to close or release one unit. It makes one request per pod at most: the
+// Client asks an owner to close, settle or release one unit. It makes one request per pod at most: the
 // replacement outbox asks again, with the same operation.
 type Client struct {
 	Resolve func(context.Context) ([]string, error)
@@ -53,32 +53,61 @@ func (c *Client) Exchange(ctx context.Context, owner string, b unitswap.Binding,
 	if generation != 0 {
 		step = "release"
 	}
+	var receipt unitswap.Receipt
+	if err := c.ask(ctx, step, unitswap.Request{Binding: b, Generation: generation}, &receipt); err != nil {
+		return none, err
+	}
+	if err := unitswap.VerifyReceipt(ctx, receipt, b, owner, generation); err != nil {
+		return none, err
+	}
+	return receipt, nil
+}
+
+// Settle asks command-delivery which sends to the closed unit have not ended. The answer counts only
+// for this operation under this activation.
+func (c *Client) Settle(ctx context.Context, b unitswap.Binding, active control.PolicyStamp) (unitswap.Settled, error) {
+	var none, got unitswap.Settled
+	if c == nil || c.Resolve == nil || c.Call == nil {
+		return none, fmt.Errorf("%w: no exchange with %s", unitswap.ErrUnavailable, unitswap.Commands)
+	}
+	if err := b.Validate(ctx); err != nil {
+		return none, err
+	}
+	if err := c.ask(ctx, "settle", unitswap.Request{Binding: b, Epoch: active.Epoch, Revision: active.Revision}, &got); err != nil {
+		return none, err
+	}
+	epoch := got.Incarnation.Epoch
+	got.Incarnation.Epoch = b.Incarnation.Epoch
+	if !epoch.Equal(b.Incarnation.Epoch) || got.Binding != b || active.Tenant != b.Tenant ||
+		got.Epoch != active.Epoch || got.Revision != active.Revision || got.Open < 0 {
+		return none, fmt.Errorf("%w: an answer for another operation or activation", unitswap.ErrBlocked)
+	}
+	return got, nil
+}
+
+func (c *Client) ask(ctx context.Context, step string, in unitswap.Request, answer any) error {
 	payload := func(target string) ([]byte, error) {
-		return json.Marshal(unitswap.Request{Binding: b, Generation: generation, Target: target,
-			Deadline: time.Now().Add(controljournal.OwnerRPCTimeout).UTC()})
+		in.Target, in.Deadline = target, time.Now().Add(controljournal.OwnerRPCTimeout).UTC()
+		return json.Marshal(in)
 	}
 	ips, err := c.Resolve(ctx)
 	if err != nil {
-		return none, fmt.Errorf("%w: %w", unitswap.ErrUnavailable, err)
+		return fmt.Errorf("%w: %w", unitswap.ErrUnavailable, err)
 	}
 	rand.Shuffle(len(ips), func(i, j int) { ips[i], ips[j] = ips[j], ips[i] })
 	last := 0
 	for _, ip := range ips {
-		answer, status, err := c.Call(ctx, ip, step, payload)
+		raw, status, err := c.Call(ctx, ip, step, payload)
 		if err != nil || status != 200 {
 			last = status
 			continue
 		}
-		var receipt unitswap.Receipt
-		d := json.NewDecoder(bytes.NewReader(answer))
+		d := json.NewDecoder(bytes.NewReader(raw))
 		d.DisallowUnknownFields()
-		if d.Decode(&receipt) != nil || d.More() {
-			return none, fmt.Errorf("%w: an answer that is not a receipt", unitswap.ErrBlocked)
+		if d.Decode(answer) != nil || d.More() {
+			return fmt.Errorf("%w: a malformed answer to %s", unitswap.ErrBlocked, step)
 		}
-		if err := unitswap.VerifyReceipt(ctx, receipt, b, owner, generation); err != nil {
-			return none, err
-		}
-		return receipt, nil
+		return nil
 	}
-	return none, fmt.Errorf("%w: no pod of %s answered %s (last status %d)", unitswap.ErrUnavailable, owner, step, last)
+	return fmt.Errorf("%w: no pod of %s answered %s (last status %d)", unitswap.ErrUnavailable, unitswap.Commands, step, last)
 }

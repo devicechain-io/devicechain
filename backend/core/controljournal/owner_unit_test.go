@@ -81,7 +81,7 @@ func TestUnitSignatureServesOneStepWhileItsBootLives(t *testing.T) {
 	for _, c := range []struct {
 		step    string
 		purpose ActivationPurpose
-	}{{"release", PurposeUnitClose}, {"close", PurposeUnitRelease}, {"close", PurposeOwnerOperation}, {"release", PurposeActivationBinding}} {
+	}{{"release", PurposeUnitClose}, {"close", PurposeUnitRelease}, {"settle", PurposeUnitClose}, {"close", PurposeUnitSettle}, {"close", PurposeOwnerOperation}, {"release", PurposeActivationBinding}} {
 		_, err = openUnit(self, issuer, c.step, wrap(c.purpose), now)
 		require.Error(t, err, "%s signed for %s", c.step, c.purpose)
 	}

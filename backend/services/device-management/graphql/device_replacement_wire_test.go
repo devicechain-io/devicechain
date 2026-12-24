@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -72,7 +73,8 @@ type wireBoundary struct{}
 func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
 	return unitswap.NewReceipt(b, owner, g), nil
 }
-func (wireBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
+func (wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error)                        { return control.PolicyStamp{}, nil }
+func (wireBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error { return nil }
 func (wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	return nil
 }
@@ -83,7 +85,7 @@ func (wireBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof,
 		LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
 	}, nil
 }
-func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return nil }
+func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error { return nil }
 
 func TestReplaceDeviceRequiresQualifiedOwners(t *testing.T) {
 	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)

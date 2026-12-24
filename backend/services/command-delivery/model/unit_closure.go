@@ -6,7 +6,9 @@ package model
 import (
 	"context"
 	"database/sql"
+	"slices"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
@@ -88,30 +90,55 @@ func replacementBlocksSend(tx *gorm.DB, device uint64, c Command) *gorm.DB {
 		Where("(generation > COALESCE((?), 0) OR (closed_at IS NOT NULL AND released_at IS NULL))", generation)
 }
 
-// DrainReplacementPublisher checks both ordinary and reserved broker handoffs
-// from this boot after closure commits. The coordinator obtains proof for every
-// publisher and clears broker sessions before releasing the incoming unit.
-func (api *Api) DrainReplacementPublisher(ctx context.Context, b unitswap.Binding, bootID string) error {
+// settleReplacement lists the sends of the closed unit that have not ended, from every pod. Under
+// enforcement each send has a reservation, committed with its claim, so the ledger is complete. The
+// dispatch gate serializes this read with reservations: one that committed first is listed, and a
+// later one meets the unit's closure (replacementBlocksSend). A row without a device ID counts
+// against every unit.
+func (api *Api) settleReplacement(ctx context.Context, in unitswap.Request) (unitswap.Settled, error) {
+	b := in.Binding
+	out := unitswap.Settled{Binding: b, Epoch: in.Epoch, Revision: in.Revision}
 	if err := b.Validate(ctx); err != nil {
-		return err
+		return out, err
 	}
-	s := api.shadow
-	if s == nil || bootID == "" || s.boot.BootID != bootID {
-		return unitswap.ErrUnavailable
+	store := &DispatchStore{API: api}
+	gate, err := store.BrokerBinding(ctx)
+	if err != nil {
+		return out, err
 	}
-	check := func() error {
-		var gate unitswap.Gate
-		return api.RDB.DB(ctx).Where("tenant_id = ? AND device_id = ? AND operation = ? AND expected = ? AND generation = ?",
+	if gate.Activation != (control.PolicyStamp{Tenant: b.Tenant, Epoch: in.Epoch, Revision: in.Revision}) {
+		return out, unitswap.ErrBlocked
+	}
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if _, err := store.lockGate(tx, gate); err != nil {
+			return err
+		}
+		var closed int64
+		if err := tx.Model(&unitswap.Gate{}).Where("tenant_id = ? AND device_id = ? AND operation = ? AND expected = ? AND generation = ?",
 			b.Tenant, b.DeviceID, b.Operation, b.Expected, b.Next).
-			Where("closed_at IS NOT NULL AND released_at IS NULL").Take(&gate).Error
-	}
-	if err := check(); err != nil {
-		return err
-	}
-	if err := s.drained(ctx, s.count(b.Tenant)); err != nil {
-		return err
-	}
-	return check()
+			Where("closed_at IS NOT NULL AND released_at IS NULL").Count(&closed).Error; err != nil {
+			return err
+		}
+		if closed != 1 {
+			return unitswap.ErrBlocked
+		}
+		var rows []dispatchReservation
+		if err := unresolved(tx, b.Tenant).Select("attempt").Find(&rows).Error; err != nil {
+			return err
+		}
+		out.Open, out.Pods = 0, nil
+		for _, row := range rows {
+			if id := row.Attempt.DeviceID; id == 0 || id == uint64(b.DeviceID) {
+				out.Open++
+				out.Pods = append(out.Pods, row.Attempt.Holder.PodUID)
+			}
+		}
+		slices.Sort(out.Pods)
+		out.Pods = slices.Compact(out.Pods)
+		return nil
+	}, api.activationTx(db)...)
+	return out, err
 }
 
 // responseOnTerminal preserves ordinary terminal replay semantics while

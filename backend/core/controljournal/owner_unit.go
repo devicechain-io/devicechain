@@ -20,7 +20,7 @@ const unitPrefix = ownerPrefix + "unit/"
 var ErrUnitRequest = errors.New("claims: not a unit exchange for this path")
 
 // UnitAPI is what the owner's API adds to take device-management's replacement exchange. step is
-// "close" or "release", self the pod the request must name and payload the bytes the caller signed
+// "close", "settle" or "release", self the pod the request must name and payload the bytes the caller signed
 // for that step. An owner without it answers 404.
 type UnitAPI interface {
 	AnswerUnit(ctx context.Context, step, self string, payload []byte) ([]byte, error)
@@ -35,6 +35,8 @@ func unitPurpose(step string) (ActivationPurpose, bool) {
 		return PurposeUnitClose, true
 	case "release":
 		return PurposeUnitRelease, true
+	case "settle":
+		return PurposeUnitSettle, true
 	}
 	return "", false
 }
