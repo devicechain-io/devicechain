@@ -32,9 +32,15 @@ func resolveTenant(cmd *cobra.Command, selection string, identity userclient.Ide
 	if err != nil {
 		registry.Tenants = nil
 	}
+	return chooseTenant(cmd, selection, registry.Tenants, writes)
+}
+
+// chooseTenant picks the one tenant a selection names from the tenants the caller may see: an exact
+// ID first, then a unique exact name, otherwise a refusal; a bare ID that nothing lists stays literal.
+func chooseTenant(cmd *cobra.Command, selection string, visible []userclient.Membership, writes bool) (string, error) {
 	var ids []string
 	name := strings.TrimSpace(selection)
-	for _, tenant := range registry.Tenants {
+	for _, tenant := range visible {
 		if tenant.Tenant == selection {
 			return selection, nil
 		}

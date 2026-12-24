@@ -102,6 +102,8 @@ dcctl dead-letters list --server <host> --email <you> --password <secret> \
   --tenant acme --since 2026-09-04T00:00:00Z
 ```
 
+`--tenant` 接受租户 ID 或其可见名称；精确匹配的 ID 优先，若两个租户同名，会列出它们的 ID 供你选择。
+
 实例管理 GraphQL 端点也提供 `deadLetters`，权限与审计日志相同。记录默认保留 30 天，长于底层消息流，这是单独保存记录的目的。保留期限可按部署配置。
 
 `ReactPoisonDropping` 告警专门报告这种情况，应紧急处理。
