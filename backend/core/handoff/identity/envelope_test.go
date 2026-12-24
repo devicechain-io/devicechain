@@ -5,7 +5,10 @@ package identity
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -223,4 +226,29 @@ func TestSignaturesWindowAndConflict(t *testing.T) {
 	want.Key = &f.cluster.PublicKey
 	_, err = Verify(f.ctx, e, want, f.now, nil)
 	require.ErrorIs(t, err, ErrCertificate)
+}
+
+// A signer that is missing or of the wrong kind is refused, never a panic, and the
+// right one still signs.
+func TestSignRefusesAnUnusableSigner(t *testing.T) {
+	f := setup(t)
+	g, key := f.grant(t, dm, cd, h.OpSeal)
+	c, _ := f.certify(t, g)
+	body := intent(f)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	for name, signer := range map[string]crypto.Signer{
+		"nil":                nil,
+		"empty ed25519":      ed25519.PrivateKey(nil),
+		"short ed25519":      key[:ed25519.PrivateKeySize-1],
+		"another key family": rsaKey,
+		"typed nil pointer":  (*rsa.PrivateKey)(nil),
+	} {
+		require.NotPanics(t, func() {
+			_, err := Sign(signer, c, body, f.now, f.now.Add(time.Second))
+			require.ErrorIs(t, err, ErrEnvelope, name)
+		}, name)
+	}
+	_, err = Sign(key, c, body, f.now, f.now.Add(time.Second))
+	require.NoError(t, err)
 }

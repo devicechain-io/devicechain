@@ -309,3 +309,26 @@ func TestIssueTenantAccess_CarriesEmailAndSudo(t *testing.T) {
 		t.Fatalf("unexpected tenant claims: %+v", claims)
 	}
 }
+
+// A token with no kid header is honored only when exactly one key is known, whether it is
+// reached through Validate or VerificationKey, and CachedKey never guesses one.
+func TestValidate_NoKidTokenUsesOnlyTheSingleKnownKey(t *testing.T) {
+	key, other := mustKey(t), mustKey(t)
+	v := NewValidator(&key.PublicKey)
+	claims := accessClaims("tenant-a", time.Now().Add(time.Minute))
+	if _, err := v.Validate(signRaw(t, jwt.SigningMethodRS256, key, claims)); err != nil {
+		t.Fatalf("a kid-less token signed by the only known key must validate: %v", err)
+	}
+	if _, err := v.Validate(signRaw(t, jwt.SigningMethodRS256, other, claims)); err == nil {
+		t.Fatalf("a kid-less token signed by another key must be refused")
+	}
+	if v.VerificationKey("") == nil {
+		t.Fatalf("VerificationKey must resolve the only known key for an empty kid")
+	}
+	if v.CachedKey("") != nil {
+		t.Fatalf("CachedKey must not resolve an empty kid")
+	}
+	if v.VerificationKey("unknown") != nil || v.CachedKey("unknown") != nil {
+		t.Fatalf("an unknown kid must resolve to nothing")
+	}
+}

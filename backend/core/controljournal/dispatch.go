@@ -6,7 +6,9 @@ package controljournal
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
+	"io"
 	"net/http"
 	"time"
 
@@ -38,6 +40,23 @@ type DispatchRequest struct {
 func (p *OwnerProcess) DispatchBoot(now time.Time) (OwnerBoot, ed25519.PublicKey, error) {
 	boot, _, _, err := p.endorsed(now)
 	return boot, ed25519.PublicKey(bytes.Clone(p.hello.PublicKey)), err
+}
+
+// DispatchSigner restricts the owner key to handoff envelopes.
+type DispatchSigner struct{ Owner *OwnerProcess }
+
+func (s DispatchSigner) Public() crypto.PublicKey {
+	return ed25519.PublicKey(bytes.Clone(s.Owner.hello.PublicKey))
+}
+
+func (s DispatchSigner) Sign(_ io.Reader, input []byte, _ crypto.SignerOpts) ([]byte, error) {
+	if !control.Enforced || !bytes.HasPrefix(input, []byte("devicechain/handoff/v2/envelope\x00")) {
+		return nil, ErrOwnerProof
+	}
+	if _, _, err := s.Owner.DispatchBoot(time.Now()); err != nil {
+		return nil, err
+	}
+	return ed25519.Sign(s.Owner.key, input), nil
 }
 
 // RequestDispatch uses the same bounded TLS channel and projection as renewal.
