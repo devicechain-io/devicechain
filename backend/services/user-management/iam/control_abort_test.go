@@ -83,8 +83,11 @@ type fakeAbortOwners struct {
 	skew              time.Duration
 }
 
-func (f *fakeAbortOwners) census(context.Context, string, string) cr.Census {
-	v := cleanCensus()
+func (f *fakeAbortOwners) census(ctx context.Context, tenant, _ string) cr.Census {
+	if tenant == "" {
+		tenant = "acme"
+	}
+	v := currentCensus(ctx, f.coordinator.store, tenant)
 	delete(v.Writers, f.missing)
 	for area, writers := range v.Writers {
 		for i := range writers {
