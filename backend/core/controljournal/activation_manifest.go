@@ -86,6 +86,11 @@ func routeName(s string) bool {
 	return s != "" && len(s) <= 128 && strings.TrimSpace(s) == s && !strings.ContainsRune(s, 0)
 }
 
+// Valid reports whether every coordinate is present. It proves none of them.
+func (c RouteComponent) Valid() bool {
+	return c.Generation > 0 && c.AdmissionGeneration > 0 && routeDigest(c.Digest) && routeDigest(c.QualifiedRosterDigest)
+}
+
 func compareComponent(a, b RouteComponent) int {
 	return cmp.Or(cmp.Compare(a.Route, b.Route), cmp.Compare(a.Part, b.Part), cmp.Compare(a.Owner, b.Owner))
 }
@@ -100,8 +105,7 @@ func (m RouteManifest) valid() bool {
 	}
 	var history, listener RouteComponent
 	for i, c := range m.Components {
-		if c.RouteRequirement != want[i] || c.Generation <= 0 || c.AdmissionGeneration <= 0 ||
-			!routeDigest(c.Digest) || !routeDigest(c.QualifiedRosterDigest) {
+		if c.RouteRequirement != want[i] || !c.Valid() {
 			return false
 		}
 		switch c.Part {

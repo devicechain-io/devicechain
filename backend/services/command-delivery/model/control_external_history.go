@@ -4,6 +4,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"math"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
@@ -101,51 +103,78 @@ func (api *Api) recordExternalGrant(tx *gorm.DB, capture *dispatchCapture) error
 }
 
 func externalHistoryState(tx *gorm.DB, key dispatchTenantEpoch) (string, error) {
+	row, err := externalHistory(tx, key)
+	return row.State, err
+}
+
+func externalHistory(tx *gorm.DB, key dispatchTenantEpoch) (externalRouteHistory, error) {
+	unknown := externalRouteHistory{State: externalUnknown}
 	if !routeExclusionEnabled || !key.historyKnown() {
-		return externalUnknown, nil
+		return unknown, nil
 	}
 	var row externalRouteHistory
 	// Zero is a real epoch/group. A struct predicate would omit it.
 	result := tx.Where("tenant_id = ? AND placement_group = ? AND placement_epoch = ? AND erasure_epoch = ?",
 		key.tenant, key.placement.Group, key.placement.Generation, key.epoch).Limit(1).Find(&row)
 	if result.Error != nil || result.RowsAffected == 0 || row.Generation <= 0 {
-		return externalUnknown, result.Error
+		return unknown, result.Error
 	}
 	if row.State == externalClean && tx.Dialector.Name() == "postgres" {
 		if err := checkExternalHistory(tx); err != nil {
-			return externalUnknown, err
+			return unknown, err
 		}
 	}
-	return row.State, nil
+	return row, nil
+}
+
+// cleanComponent names the one CLEAN row for an adapter. The row changes only by
+// losing CLEAN, so its key and generation are what the digest commits to.
+func (h externalRouteHistory) cleanComponent(route string) (controljournal.RouteComponentEvidence, error) {
+	body, err := json.Marshal(h)
+	sum := sha256.Sum256(body)
+	return controljournal.RouteComponentEvidence{Route: route, Part: "CLEAN", Generation: h.Generation, Digest: sum[:]}, err
 }
 
 // Both entry points must be closed in this snapshot. Neither their SENT
 // count nor a command response says an old grant has left an adapter.
 // WriterBlocker includes final handoffs and retries. The coordinator also
 // checks every other writer. Today's probe never claims that capability.
-func adapterRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, key dispatchTenantEpoch, excluded map[string]bool) error {
+func adapterRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, key dispatchTenantEpoch, excluded map[string]CommandRouteExclusion) ([]controljournal.RouteComponentEvidence, error) {
 	clear := false
-	if routeExclusionEnabled && key.tenant == out.Tenant && excluded[RouteMarkCommandSent] &&
-		excluded[RouteConfirmCommandDispatch] && out.WriterBlocker(controljournal.CommandDelivery) == "" {
-		state, err := externalHistoryState(tx, key)
-		if err != nil {
-			return err
+	var history externalRouteHistory
+	_, mark := excluded[RouteMarkCommandSent]
+	_, confirm := excluded[RouteConfirmCommandDispatch]
+	if routeExclusionEnabled && key.tenant == out.Tenant && mark && confirm &&
+		out.WriterBlocker(controljournal.CommandDelivery) == "" {
+		var err error
+		if history, err = externalHistory(tx, key); err != nil {
+			return nil, err
 		}
-		clear = state == externalClean
+		clear = history.State == externalClean
 	}
 	lorawan := false
 	if clear {
 		var err error
 		lorawan, err = lorawanHistoryConsistent(tx, key.tenant)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: "LORAWAN", Excluded: lorawan})
-	for _, route := range []string{"LWM2M", "SPARKPLUG"} {
-		out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: route, Excluded: clear})
+	var clean []controljournal.RouteComponentEvidence
+	for _, adapter := range []struct {
+		route    string
+		excluded bool
+	}{{"LORAWAN", lorawan}, {"LWM2M", clear}, {"SPARKPLUG", clear}} {
+		out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: adapter.route, Excluded: adapter.excluded})
+		if adapter.excluded {
+			c, err := history.cleanComponent(adapter.route)
+			if err != nil {
+				return nil, err
+			}
+			clean = append(clean, c)
+		}
 	}
-	return nil
+	return clean, nil
 }
 
 // lorawanHistoryConsistent can only veto an otherwise qualified CLEAN
