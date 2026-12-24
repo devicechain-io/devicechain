@@ -278,30 +278,27 @@ func TestAdmissionEvidenceCountsFollowAdmissionLocks(t *testing.T) {
 func TestAdmissionOrphanScanPrecedesTheControlFence(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "api_fleet_operation_control.go", nil, 0)
 	require.NoError(t, err)
-	checked := 0
+	var scan, transaction token.Pos
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || (fn.Name.Name != "StartFleetOperation" && fn.Name.Name != "ResumeFleetOperation") {
+		if !ok || fn.Name.Name != "fleetControl" {
 			continue
 		}
-		var scan, control token.Pos
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
 				if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
 					switch selector.Sel.Name {
 					case "fleetCheckOrphans":
 						scan = call.Pos()
-					case "fleetControl":
-						control = call.Pos()
+					case "snapshotWriteTx":
+						transaction = call.Pos()
 					}
 				}
 			}
 			return true
 		})
-		require.NotEqual(t, token.NoPos, scan, fn.Name.Name)
-		require.NotEqual(t, token.NoPos, control, fn.Name.Name)
-		require.Less(t, scan, control, "the 5s orphan scan must run before the fence: %s", fn.Name.Name)
-		checked++
 	}
-	require.Equal(t, 2, checked)
+	require.NotEqual(t, token.NoPos, scan)
+	require.NotEqual(t, token.NoPos, transaction)
+	require.Less(t, scan, transaction, "the orphan scan must run before the fenced transaction")
 }

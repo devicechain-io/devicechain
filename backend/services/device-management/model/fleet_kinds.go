@@ -13,11 +13,6 @@ import (
 )
 
 const (
-	// Dormant. Before registering ota.assign or writing the first OTA row:
-	//   - Bind the eligibility mint to a device-management credential. Only then
-	//     accept the service tenant from the verified request context.
-	//   - Drain every v1.18 reader. Its shared ledger reads lack artifact:read
-	//     checks even though it cannot drive protocol 4.
 	FleetKindOTAAssign         = "ota.assign"
 	FleetKindFacetsSet         = "facets.set"
 	FleetKindDevicesSetEnabled = "devices.setEnabled"
@@ -44,11 +39,14 @@ type FleetKindAvailability struct {
 }
 
 // FleetOperationKindAvailability includes planned kinds even while their drivers are dormant.
-func FleetOperationKindAvailability(executable []string) []FleetKindAvailability {
+func FleetOperationKindAvailability(executable []string, otaAvailable bool) []FleetKindAvailability {
 	out := make([]FleetKindAvailability, 0, len(fleetKnownKinds))
 	for _, kind := range fleetKnownKinds {
 		protocol := fleetRequiredProtocol(kind, fleetTargetKindDeviceList)
 		available := fleetCanDrive(kind, protocol, fleetTargetKindDeviceList) && slices.Contains(executable, kind)
+		if kind == FleetKindOTAAssign {
+			available = otaAvailable
+		}
 		out = append(out, FleetKindAvailability{kind, int32(protocol), available})
 	}
 	return out
@@ -75,4 +73,13 @@ func registerFleetMembershipPreview() {
 		panic(err)
 	}
 	fleetDrivableSQL += " OR (" + fleetMembershipSQL + ")"
+}
+
+// RegisterFleetOTA opens new admission after the compatible rollout and peer wiring.
+func RegisterFleetOTA() error {
+	return ledger.Register(fleetKind(FleetKindOTAAssign))
+}
+
+func (api *Api) FleetOTAActive() bool {
+	return api.OTAHandoff != nil && fleetKindExecutable(FleetKindOTAAssign)
 }
