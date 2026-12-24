@@ -4,6 +4,7 @@
 import '@/i18n/config';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { GraphQLRequestError } from '@devicechain/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { commandAnchor, DeviceCommandsPanel } from './DeviceCommandsPanel';
 
@@ -162,4 +163,34 @@ it('links a reissued command to the original, even off the history page', async 
   await screen.findByText(original.name);
   expect(gqlMock.mock.calls.find(([, doc]) => String(doc).includes('query CommandById'))?.[2])
     .toEqual({ ids: [original.id] });
+});
+
+it.each(['canReissue', 'reissuedFromId'])('keeps history, deep links and the page working when an older pod does not serve %s', async (field) => {
+  serve();
+  const refused = new GraphQLRequestError(`Cannot query field "${field}" on type "Command"`, 200,
+    [{ message: `Cannot query field "${field}" on type "Command"` }]);
+  const normal = gqlMock.getMockImplementation()!;
+  gqlMock.mockImplementation((service: string, doc: unknown, vars: { ids?: string[] }) => {
+    if (String(doc).includes('query CommandReissueDetails')) return Promise.reject(refused);
+    return normal(service, doc, vars);
+  });
+  show();
+  expect(await screen.findByText(original.name)).toBeTruthy();
+  await waitFor(() => expect(detailReads()).toHaveLength(1));
+  expect(screen.queryByRole('button', { name: action })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('link', { name: 'View original command' })).toBeNull();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('still reports an unrelated failure of the details query as a failure', async () => {
+  serve();
+  const normal = gqlMock.getMockImplementation()!;
+  gqlMock.mockImplementation((service: string, doc: unknown, vars: { ids?: string[] }) => {
+    if (String(doc).includes('query CommandReissueDetails')) return Promise.reject(new Error('boom'));
+    return normal(service, doc, vars);
+  });
+  show();
+  await waitFor(() => expect(detailReads()).toHaveLength(1));
+  expect(screen.queryByRole('button', { name: action })).toBeNull();
 });

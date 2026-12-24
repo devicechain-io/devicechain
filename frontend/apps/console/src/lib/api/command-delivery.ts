@@ -5,6 +5,7 @@
 // persistent, two-way command dispatch with a guarded lifecycle.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/command-delivery';
+import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 import type {
   CommandsQuery,
   CommandCreateRequest,
@@ -391,9 +392,19 @@ export async function getCommandById(id: string): Promise<Command | null> {
   return commandsById[0] ?? null;
 }
 
+// An older pod does not serve these fields and refuses the whole details document. That is read as
+// "no details": the history and deep links use their own queries, and the reissue action (the only
+// sender of the ReissueCommand mutation) is shown only when this query says canReissue is true.
+const REISSUE_UNSERVED = [unservedField('Command', 'canReissue'), unservedField('Command', 'reissuedFromId')];
+
 export async function getCommandReissueDetails(id: string, checkEligibility: boolean) {
-  const { commandsById } = await gql('command-delivery', COMMAND_REISSUE_DETAILS, { ids: [id], checkEligibility });
-  return commandsById[0] ?? null;
+  try {
+    const { commandsById } = await gql('command-delivery', COMMAND_REISSUE_DETAILS, { ids: [id], checkEligibility });
+    return commandsById[0] ?? null;
+  } catch (err) {
+    if (refusedAsUnserved(err, REISSUE_UNSERVED)) return null;
+    throw err;
+  }
 }
 
 export async function reissueCommand(of: string, token: string, includeUnknown?: true) {
