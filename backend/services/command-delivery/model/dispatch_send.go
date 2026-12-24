@@ -300,7 +300,10 @@ func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.
 		if _, err := s.verify(tx, h.OpGetAttempt, "", in, expectHolder(r.Attempt)); err != nil {
 			return err
 		}
-		out.Body = attemptStatus(r)
+		out.Body, err = attemptStatus(tx, r)
+		if err != nil {
+			return err
+		}
 		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, &out)
 		return err
 	})
@@ -384,7 +387,10 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 		if out == nil {
 			return nil
 		}
-		out.Body = attemptStatus(r)
+		out.Body, err = attemptStatus(tx, r)
+		if err != nil {
+			return err
+		}
 		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, out)
 		return err
 	})
