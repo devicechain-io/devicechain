@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -42,7 +44,6 @@ func (p *routeTestPublisher) PublishDesiredConfiguration(_ context.Context, toke
 func routeExclusionPG(t *testing.T) (*Api, context.Context, string, *gorm.DB, *routeTestPublisher) {
 	t.Helper()
 	api, ctx, tenant := controlPG(t)
-	api.desiredPublishes = &desiredPublishBoot{}
 	enableRouteExclusion(t, true)
 	api.EnrollmentKeys = testEnrollmentKeys
 	api.DeviceSecretKey = testSecretKey
@@ -215,12 +216,14 @@ func TestClaimsV20DMRouteExclusionPostgres(t *testing.T) {
 		tenant, []string{RouteLwM2M, RouteSparkplug, RouteLoRaWAN}).Error)
 
 	// DESIRED_CONFIGURATION: a closed route publishes nothing, and has nothing to count.
-	require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", &DeviceConfigurationRevision{Revision: 1}))
+	require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", desiredRouteRevision(t, api, ctx, "d-arid")))
 	require.Equal(t, "d-arid", <-publisher.sent)
 	_, err = api.CloseDeviceRoute(ctx, RouteDesiredConfiguration, "ops", "retire desired delivery")
 	require.NoError(t, err)
 	require.ErrorIs(t, api.sendDesiredConfiguration(ctx, "d-arid", &DeviceConfigurationRevision{Revision: 1}), ErrDeviceRouteExcluded)
-	require.NoError(t, api.sendDesiredConfiguration(peer, "d-peer", &DeviceConfigurationRevision{Revision: 1}))
+	_, err = api.CreateDevice(peer, &DeviceCreateRequest{Token: "d-peer", DeviceTypeToken: "pull-peer"})
+	require.NoError(t, err)
+	require.NoError(t, api.sendDesiredConfiguration(peer, "d-peer", desiredRouteRevision(t, api, peer, "d-peer")))
 	require.Equal(t, "d-peer", <-publisher.sent, "another tenant's delivery is not fenced")
 	require.False(t, deviceRoutes(t, api, ctx)[RouteDesiredConfiguration].Excluded)
 	_, err = api.SettleDeviceRoute(ctx, RouteDesiredConfiguration)
@@ -375,7 +378,8 @@ func TestClaimsV20DMRouteClosureWaitsForDeliveryPostgres(t *testing.T) {
 	api, ctx, _, sys, publisher := routeExclusionPG(t)
 	publisher.inside, publisher.pause = make(chan struct{}), make(chan struct{})
 	sent := make(chan error, 1)
-	go func() { sent <- api.sendDesiredConfiguration(ctx, "d-arid", &DeviceConfigurationRevision{Revision: 1}) }()
+	rev := desiredRouteRevision(t, api, ctx, "d-arid")
+	go func() { sent <- api.sendDesiredConfiguration(ctx, "d-arid", rev) }()
 	<-publisher.inside
 	closed := make(chan error, 1)
 	go func() {
@@ -487,11 +491,12 @@ func TestClaimsV20DMRouteFenceDormantPostgres(t *testing.T) {
 func TestClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres(t *testing.T) {
 	api, ctx, _, sys, publisher := routeExclusionPG(t)
 	publisher.inside, publisher.pause = make(chan struct{}), make(chan struct{})
+	rev := desiredRouteRevision(t, api, ctx, "d-arid")
 	caller, cancelCaller := context.WithTimeout(ctx, time.Minute)
 	defer cancelCaller()
 	sent := make(chan error, 1)
 	go func() {
-		sent <- api.sendDesiredConfiguration(caller, "d-arid", &DeviceConfigurationRevision{Revision: 1})
+		sent <- api.sendDesiredConfiguration(caller, "d-arid", rev)
 	}()
 	<-publisher.inside
 	cancelCaller()
@@ -506,9 +511,70 @@ func TestClaimsV20DMRouteCancelledDeliveryHoldsTheRoutePostgres(t *testing.T) {
 	require.NoError(t, <-sent, "the delivery commits although its caller went away")
 	require.NoError(t, <-closed)
 	settled, err := api.SettleDeviceRoute(ctx, RouteDesiredConfiguration)
-	require.ErrorIs(t, err, errControlDeferred, "the cancelled handoff has no socket proof")
-	require.Equal(t, RouteClosing, settled.State)
-	require.False(t, deviceRoutes(t, api, ctx)[RouteDesiredConfiguration].Excluded)
+	require.NoError(t, err, "the detached handoff got its own acknowledgement")
+	require.Equal(t, RouteClosed, settled.State)
+}
+
+func desiredRouteRevision(t testing.TB, api *Api, ctx context.Context, token string) *DeviceConfigurationRevision {
+	t.Helper()
+	id, err := api.deviceIdByToken(ctx, token)
+	require.NoError(t, err)
+	rev := &DeviceConfigurationRevision{DeviceId: id, Revision: 1, Document: "{}", Digest: ConfigurationDigest([]byte("{}"))}
+	require.NoError(t, api.RDB.DB(ctx).Create(rev).Error)
+	return rev
+}
+
+func TestDesiredPublishObligationSurvivesSenderPostgres(t *testing.T) {
+	for _, point := range []string{"before-broker", "lost-puback"} {
+		t.Run(point, func(t *testing.T) {
+			if tenant := os.Getenv("DC_DESIRED_TEST_TENANT"); tenant != "" {
+				enableRouteExclusion(t, true)
+				api, ctx := NewApi(newPostgresRdbManager(t)), attributeTestTenant(tenant)
+				if os.Getenv("DC_DESIRED_TEST_SETTLE") != "" {
+					requireDesiredClosing(t, api, ctx)
+					return
+				}
+				var rev DeviceConfigurationRevision
+				require.NoError(t, api.RDB.DB(ctx).Take(&rev).Error)
+				api.DeviceDesiredPublisher = desiredPublishFunc(func(publish context.Context) DesiredPublishResult {
+					if point == "before-broker" {
+						os.Exit(42)
+					}
+					loseDesiredPubAck(t, publish, tenant, rev.Document)
+					return DesiredPublishResult{}
+				})
+				require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", &rev))
+				os.Exit(42)
+			}
+			api, ctx, tenant, sys, _ := routeExclusionPG(t)
+			rev := desiredRouteRevision(t, api, ctx, "d-arid")
+			child := dctest.Subprocess(ctx, t)
+			child.Env = append(child.Environ(), "DC_DESIRED_TEST_TENANT="+tenant)
+			out, err := child.CombinedOutput()
+			var stopped interface{ ExitCode() int }
+			require.ErrorAs(t, err, &stopped, "%s", out)
+			require.Equal(t, 42, stopped.ExitCode(), "%s", out)
+			require.NoError(t, api.sendDesiredConfiguration(ctx, "d-arid", rev), "a later attempt gets its own PubAck")
+			pending, err := listPendingDesiredPublishObligations(sys, tenant, "", 2)
+			require.NoError(t, err)
+			require.Len(t, pending, 1, "the attempt was committed before the broker call")
+			peer := NewApi(api.RDB)
+			_, err = peer.CloseDeviceRoute(ctx, RouteDesiredConfiguration, "ops", "retire")
+			require.NoError(t, err)
+			requireDesiredClosing(t, peer, ctx)
+			child = dctest.Subprocess(ctx, t)
+			child.Env = append(child.Environ(), "DC_DESIRED_TEST_TENANT="+tenant, "DC_DESIRED_TEST_SETTLE=1")
+			out, err = child.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+		})
+	}
+}
+
+func requireDesiredClosing(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	got, err := api.SettleDeviceRoute(ctx, RouteDesiredConfiguration)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.Equal(t, RouteClosing, got.State)
 }
 
 // A device written with a type read before its transaction must not write that type back: a
