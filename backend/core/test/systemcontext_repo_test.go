@@ -100,6 +100,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_group_enroll_reconcile.go": {"Api.reconcileMembershipEnrollment"},
 	// The attribute-repair drain lists the tenants that have queued repairs (no row is read), then repairs each tenant's rows under core.WithTenant.
 	"backend/services/device-management/model/api_attribute_repairs.go": {"Api.DrainAttributeRepairs"},
+	// The desired-publish read-back must cross tenants because an unproven publish attempt belongs to whichever tenant sent it and no request carries that tenant: it lists only the distinct tenant ids that have an uncleared attempt (no row content is used), bounded to the evidence stores of this placement, and then reads back and clears each tenant's attempts under that tenant's own core.WithTenant, in batches of 32, with no broker call holding a database connection.
+	"backend/services/device-management/model/desired_publish_readback.go": {"Api.SweepDesiredPublishObligations"},
 	// The configuration-report maintenance lists the tenants that have report history (no row is read), then removes orphans and expired rows under each tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.

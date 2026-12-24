@@ -238,6 +238,10 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 		if streams.ReadsBack(st.Suffix, area) {
 			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
 		}
+		// Desired-publish recovery reads individual records from this stream.
+		if st.Suffix == streams.DeviceDesired && area == "device-management" {
+			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name)
+		}
 		if streams.AppliesBackpressure(st.Suffix) {
 			for _, reader := range streams.BackpressureReadersFor(st.Suffix) {
 				g.api("CONSUMER.INFO." + name + "." + messaging.DurableName(instance, reader, st.Suffix))
