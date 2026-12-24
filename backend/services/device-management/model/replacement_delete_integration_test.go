@@ -145,9 +145,14 @@ func TestClaimsV20DMReplacementDeleteRecoveryPostgres(t *testing.T) {
 		return r, nil
 	}}
 	require.NoError(t, f.api.RecoverReplacements(f.ctx))
+	// A tenant that was never erased has a zero epoch; the database returns it in the local
+	// zone, the prepared binding in UTC. Compare the instant, not the location pointer.
+	for i := range calls {
+		calls[i].Incarnation.Epoch = calls[i].Incarnation.Epoch.UTC()
+	}
 	require.Equal(t, []unitswap.Receipt{
-		{Binding: other.binding(), Owner: unitswap.Commands},
-		{Binding: other.binding(), Owner: unitswap.Updates},
+		unitswap.NewReceipt(other.binding(), unitswap.Commands, 0),
+		unitswap.NewReceipt(other.binding(), unitswap.Updates, 0),
 	}, calls)
 	calls = nil
 	fresh := recreateDeviceAfterTokenQuarantine(t, f.api, f.ctx, &DeviceCreateRequest{Token: d.Token, DeviceTypeToken: "modem"})

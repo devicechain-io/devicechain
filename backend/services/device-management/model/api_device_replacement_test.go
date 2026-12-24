@@ -59,7 +59,7 @@ func replacementTestApi(t *testing.T) (*Api, context.Context) {
 	// deleteEdgeEntity removes relationship edges, entity attributes, alarms and group
 	// memberships before the cascade closure runs, so a fixture missing any of them
 	// fails the delete for the wrong reason and hides the one under test.
-	require.NoError(t, db.AutoMigrate(&EntityGroupFacetRef{},
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &EntityGroupFacetRef{},
 		&DeviceType{}, &Device{}, &DeviceESIM{}, &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &DeviceClaim{}, &DeviceCertificateReset{}, &DeviceAlias{},
 		&FleetOperationLine{}, &FleetOperationEvent{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
 		&AssetType{}, &Asset{},

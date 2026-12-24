@@ -326,7 +326,9 @@ func TestPreparedReplacementRefusesMQTTConnectsAcrossRestart(t *testing.T) {
 	require.NoError(t, resp.Start())
 	t.Cleanup(func() { _ = resp.Stop() })
 	oldConnects(io.EOF)
-	binding := unitswap.Binding{Tenant: r.tenant, DeviceID: op.DeviceID, Operation: op.Operation, Expected: op.Expected}
+	require.NotNil(t, op.TenantEpoch)
+	binding := unitswap.Binding{Tenant: r.tenant, Incarnation: rdb.TenantIncarnation{Known: true, Epoch: *op.TenantEpoch},
+		DeviceID: op.DeviceID, Operation: op.Operation, Expected: op.Expected, Next: op.NextGeneration}
 	result, err = restarted.ResumeReplacement(ctx, request, "tech", time.Now(), binding)
 	require.NoError(t, err)
 	require.NoError(t, db.Where("operation = ?", binding.Operation).Take(&op).Error)

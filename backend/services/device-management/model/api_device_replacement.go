@@ -154,6 +154,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	if err != nil {
 		return nil, err
 	}
+	replacement.ID = op.NextGeneration
 	if err := api.exchangeUnit(ctx, op); err != nil {
 		return nil, err
 	}

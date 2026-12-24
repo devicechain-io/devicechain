@@ -91,7 +91,7 @@ func (api *Api) DrainReplacementPublisher(ctx context.Context, b unitswap.Bindin
 	check := func() error {
 		var gate unitswap.Gate
 		return api.RDB.DB(ctx).Where("tenant_id = ? AND device_id = ? AND operation = ? AND expected = ? AND generation = ?",
-			b.Tenant, b.DeviceID, b.Operation, b.Expected, b.Expected).
+			b.Tenant, b.DeviceID, b.Operation, b.Expected, b.Next).
 			Where("closed_at IS NOT NULL AND released_at IS NULL").Take(&gate).Error
 	}
 	if err := check(); err != nil {
