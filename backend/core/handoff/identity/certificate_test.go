@@ -258,18 +258,51 @@ func TestDispatchClient(t *testing.T) {
 		g.Incarnation++
 		c = issue()
 		require.NoError(t, d.Prepare(t.Context(), next))
+		b.KeyID = "new process"
+		_, err = d.Local(next, time.Now())
+		require.Error(t, err)
+		b.KeyID = g.Producer.BootID
 		for j := range maxDispatchScopes - 1 {
 			k := next
 			k.Tenant = strconv.Itoa(j)
 			d.scopes[k] = &dispatchEntry{ready: make(chan struct{})}
 		}
 		s.Tenant = "overflow"
+		// Full, and every other entry is being fetched: nothing may be evicted.
+		d.scopes[next].ready = make(chan struct{})
 		require.Error(t, d.Prepare(t.Context(), s), "full")
 		require.EqualValues(t, 5, calls.Load())
-		b.KeyID = "new process"
-		_, err = d.Local(next, time.Now())
-		require.Error(t, err)
+		require.Len(t, d.scopes, maxDispatchScopes)
+		// Full of in-flight entries plus one idle one: the idle one makes room.
+		d.scopes[next].ready = nil
+		require.Error(t, d.Prepare(t.Context(), s), "the fetched answer is for another tenant")
+		require.EqualValues(t, 6, calls.Load(), "the new scope was fetched")
+		require.NotContains(t, d.scopes, next)
+		require.Len(t, d.scopes, maxDispatchScopes-1)
 	})
+}
+
+// A full table drops the idle entry used longest ago, not the newest, and never
+// one being fetched, so the 43rd active tenant is served instead of refused.
+func TestDispatchClientEvictsTheOldestIdleScope(t *testing.T) {
+	d := &DispatchClient{scopes: make(map[controljournal.DispatchScope]*dispatchEntry)}
+	scope := func(i int) controljournal.DispatchScope { return controljournal.DispatchScope{Tenant: strconv.Itoa(i)} }
+	for i := range maxDispatchScopes {
+		d.seq++
+		d.scopes[scope(i)] = &dispatchEntry{used: d.seq}
+	}
+	d.scopes[scope(0)].used = d.seq + 1 // recently used: no longer the oldest
+	d.scopes[scope(1)].ready = make(chan struct{})
+	d.scopes[scope(1)].used = 0 // oldest of all, but being fetched
+	require.True(t, d.evictOldestIdle())
+	require.NotContains(t, d.scopes, scope(2))
+	require.Contains(t, d.scopes, scope(0))
+	require.Contains(t, d.scopes, scope(1))
+	for _, e := range d.scopes {
+		e.ready = make(chan struct{})
+	}
+	require.False(t, d.evictOldestIdle())
+	require.Len(t, d.scopes, maxDispatchScopes-1)
 }
 
 // The issuer is read when it is needed: unknown means refuse, and a later answer is used.

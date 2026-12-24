@@ -25,6 +25,7 @@ type dispatchEntry struct {
 	ready   chan struct{}
 	cert    h.Certification
 	retired bool
+	used    uint64 // DispatchClient.seq at the last Prepare or Local that touched it
 }
 
 // DispatchClient belongs to one owner process. Only Prepare can use the network.
@@ -35,6 +36,7 @@ type DispatchClient struct {
 	key    func(string) *rsa.PublicKey
 	fetch  func(context.Context, cj.DispatchScope, h.Producer) (h.Certification, error)
 	mu     sync.Mutex
+	seq    uint64
 	scopes map[cj.DispatchScope]*dispatchEntry
 }
 
@@ -50,6 +52,8 @@ func (d *DispatchClient) Local(s cj.DispatchScope, now time.Time) (h.Certificati
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if e := d.scopes[s]; e != nil && e.ready == nil && d.usable(e.cert, now) {
+		d.seq++
+		e.used = d.seq
 		return e.cert, nil
 	}
 	return h.Certification{}, cj.ErrOwnerProof
@@ -88,6 +92,8 @@ func (d *DispatchClient) Prepare(ctx context.Context, s cj.DispatchScope) error 
 	}
 	if e := d.scopes[s]; e != nil {
 		wait := e.ready
+		d.seq++
+		e.used = d.seq
 		d.mu.Unlock()
 		if wait != nil {
 			select {
@@ -99,11 +105,12 @@ func (d *DispatchClient) Prepare(ctx context.Context, s cj.DispatchScope) error 
 		_, err := d.Local(s, time.Now())
 		return err
 	}
-	if len(d.scopes) >= maxDispatchScopes {
+	if len(d.scopes) >= maxDispatchScopes && !d.evictOldestIdle() {
 		d.mu.Unlock()
 		return cj.ErrOwnerProof
 	}
-	e := &dispatchEntry{ready: make(chan struct{})}
+	d.seq++
+	e := &dispatchEntry{ready: make(chan struct{}), used: d.seq}
 	d.scopes[s] = e
 	d.mu.Unlock()
 
@@ -120,4 +127,21 @@ func (d *DispatchClient) Prepare(ctx context.Context, s cj.DispatchScope) error 
 	}
 	e.ready, e.cert = nil, cert
 	return nil
+}
+
+// evictOldestIdle frees one slot for a new scope by dropping the idle entry used
+// longest ago; it never drops one being fetched. False when every entry is
+// being fetched. The caller holds d.mu.
+func (d *DispatchClient) evictOldestIdle() bool {
+	var oldest cj.DispatchScope
+	found := false
+	for k, e := range d.scopes {
+		if e.ready == nil && (!found || e.used < d.scopes[oldest].used) {
+			oldest, found = k, true
+		}
+	}
+	if found {
+		delete(d.scopes, oldest)
+	}
+	return found
 }
