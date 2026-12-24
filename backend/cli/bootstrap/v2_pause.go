@@ -393,9 +393,9 @@ func restoredPauseWorkloads(saved map[string]pauseSetting, live []pauseWorkload,
 		i := slices.IndexFunc(live, func(w pauseWorkload) bool { return w.key() == key })
 		switch {
 		case i < 0 || live[i].obj.GetDeletionTimestamp() != nil:
-			return fmt.Errorf("saved workload %s is missing. Leave the pause record in place and contact DeviceChain support to recover the approved v1.18 source before rerunning dcctl upgrade", key)
+			return fmt.Errorf("saved workload %s is missing, so dcctl cannot return this instance to v1.18. Keep the pause record, and restore the instance from the backup you took before the pause", key)
 		case live[i].obj.GetUID() != setting.UID:
-			return fmt.Errorf("saved workload %s was replaced. Leave the pause record in place and contact DeviceChain support to recover the approved v1.18 source before rerunning dcctl upgrade", key)
+			return fmt.Errorf("saved workload %s was replaced, so dcctl cannot return this instance to v1.18. Keep the pause record, and restore the instance from the backup you took before the pause", key)
 		case live[i].value != setting.Value:
 			return fmt.Errorf("%s has not reached its saved setting", key)
 		case deployment:

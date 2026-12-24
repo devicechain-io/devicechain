@@ -582,6 +582,14 @@ func TestDispatchCompensationHonoursCancelledBatch(t *testing.T) {
 			_, err = f.Seal(f.ctx, f.seal)
 			require.NoError(t, err)
 			got := loadOrFail(t, f.API, f.ctx, send.Body.Attempts[0].CommandID)
+			if repull {
+				// An earlier pull did hand it out: cancelling leaves a sent command alone,
+				// and NOT_DELIVERED would say it is safe to send again.
+				require.Equal(t, CommandSent.String(), got.Status)
+				require.False(t, got.Outcome.Valid, "no verdict on a command that may have reached the device")
+				require.True(t, got.SentTime.Valid)
+				return
+			}
 			require.Equal(t, CommandCancelled.String(), got.Status)
 			require.Equal(t, OutcomeNotDelivered.String(), got.Outcome.String)
 			require.False(t, got.SentTime.Valid)
@@ -1031,4 +1039,37 @@ func TestBrokerSendRightRefusesAfterReconciliation(t *testing.T) {
 	err = right.Consume(func(time.Time) error { calls++; return nil })
 	require.ErrorIs(t, err, errControlDeferred)
 	require.Zero(t, calls)
+}
+
+// A right is spent against every member of a pull, not only the first: any one of them
+// may have been moved on since the right was granted.
+func TestDispatchPullRightRechecksEveryMember(t *testing.T) {
+	f := newDispatchFixture(t)
+	enqueueFor(t, f.API, f.ctx, "second", "pump")
+	f.at(h.HTTPPull, h.SiteHTTPPull)
+	send := f.reserve(t)
+	f.request.Body.Binding.RequestID = uuid.NewString()
+	f.request.Body.CommandToken = "second"
+	second := f.reserve(t).Body.Attempts[0]
+	send.Body.Attempts = append(send.Body.Attempts, second)
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	// Only the second member moves (as a takeover's recovery would leave it).
+	require.NoError(t, f.db.Model(&dispatchReservation{}).Where("command_id = ?", second.CommandID).
+		UpdateColumn("state", h.Unknown).Error)
+	sends := 0
+	require.ErrorIs(t, right.Consume(func(time.Time) error { sends++; return nil }), errControlDeferred)
+	require.Zero(t, sends, "no wire send once any member has moved on")
+}
+
+// A command that is no longer the one the attempt recorded is never repaired
+// as if it were: the discharge says so instead of reporting success.
+func TestDispatchRepairRefusesAChangedCommand(t *testing.T) {
+	f := newDispatchFixture(t)
+	send := f.reserve(t)
+	id := send.Body.Attempts[0].CommandID
+	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", id).UpdateColumn("name", "changed").Error)
+	_, err := f.Seal(f.ctx, f.seal)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.Equal(t, CommandSent.String(), loadOrFail(t, f.API, f.ctx, id).Status, "a changed command is left as it was found")
 }

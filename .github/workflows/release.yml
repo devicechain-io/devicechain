@@ -1857,11 +1857,13 @@ jobs:
     # The v1.18 drill logged 12 four-run HarborPulse batches, about 22 minutes
     # each. Allow six hours for setup and evidence-gap retries on that plan.
     # The manual claims intake can cover v1.18.0 and a second approved patch.
-    timeout-minutes: ${{ (matrix.phase == 'harborpulse' || matrix.phase == 'snapshot-roll' || matrix.phase == 'claims-qualification') && 360 || 150 }}
+    timeout-minutes: ${{ (matrix.phase == 'harborpulse' || matrix.phase == 'claims-qualification') && 360 || 150 }}
     strategy:
       fail-fast: false
       matrix:
-        phase: [intent, dr, dr-automation, harborpulse, ota, x509, decoder, ha, sharelink, tokceil, provider-console, claims-qualification, snapshot-roll, interrupted-upgrade, held-replay, instance-storage-rewrite]
+        # snapshot-roll (hack/stamped-candidate-rig.sh) is not listed: it keeps two old writers running through a
+        # rolling upgrade, and v1.18 to v2.0 stops every service. Add it back for the first v2 minor.
+        phase: [intent, dr, dr-automation, harborpulse, ota, x509, decoder, ha, sharelink, tokceil, provider-console, claims-qualification, interrupted-upgrade, held-replay, instance-storage-rewrite]
     permissions:
       contents: read
     env:

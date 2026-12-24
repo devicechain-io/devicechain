@@ -113,23 +113,50 @@ func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence [
 	})
 }
 
-func cleanCensus() cr.Census {
-	return cr.Census{
+func cleanCensus() cr.Census { return cleanCensusFor("acme", 1) }
+
+// currentCensus is cleanCensus for the tenant row a scan would read now.
+func currentCensus(ctx context.Context, s *Store, tenant string) cr.Census {
+	if row, err := s.TenantByToken(ctx, tenant); err == nil {
+		return cleanCensusFor(tenant, row.ID)
+	}
+	return cleanCensusFor(tenant, 1) // a scan of a tenant with no row yet
+}
+
+func cleanCensusFor(tenant string, incarnation uint) cr.Census {
+	c := cr.Census{
 		Writers: map[string][]cr.Writer{
 			cj.DeviceManagement: {{Name: "dm", ContainerID: "dm-0", UID: "dm", ExpectedArea: true, Trusted: true, IP: "127.0.0.1"}},
 			cj.CommandDelivery:  {{Name: "one", ContainerID: "cd1-0", UID: "cd1", ExpectedArea: true, Trusted: true, IP: "127.0.0.2"}, {Name: "two", ContainerID: "cd2-0", UID: "cd2", ExpectedArea: true, Trusted: true, IP: "127.0.0.3"}},
 			cj.UserManagement:   {{Name: "um", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}}},
 		Evidence: map[string]cj.ReadinessEvidence{
-			cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{
+			cj.DeviceManagement: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "HTTP_PULL", Excluded: true},
 				{Route: "MQTT5", Excluded: true}, {Route: "OTA", Excluded: true}, {Route: "DESIRED_CONFIGURATION", Excluded: true},
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol},
-			cj.CommandDelivery: {Tenant: "acme", Routes: []cj.RouteEvidence{
+			cj.CommandDelivery: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "LORAWAN", Excluded: true}, {Route: "LWM2M", Excluded: true}, {Route: "SPARKPLUG", Excluded: true},
 				{Route: "MARK_COMMAND_SENT", Excluded: true}, {Route: "CONFIRM_COMMAND_DISPATCH", Excluded: true},
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},
 		Blockers: []cj.ReadinessBlocker{},
 	}
+	// A closed owner route accounts only for the database and the policy lease. Add the listener
+	// observation through the normal preflight verifier.
+	issuer := fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32)))
+	key := ed25519.NewKeyFromSeed([]byte("01234567890123456789012345678901"))
+	boot := cj.MQTT5Boot{Member: "member", PublicKey: [32]byte(key.Public().(ed25519.PublicKey))}
+	closed := cj.MQTT5Closure{Instance: "instance", Tenant: tenant, Incarnation: incarnation, Generation: 1, Digest: [32]byte{1}}
+	c.CollectMQTT5Drain(context.Background(), closed, cr.MQTT5Collector{
+		Resolve: func(context.Context, string) (cr.MQTT5Inventory, error) {
+			return cr.MQTT5Inventory{Closure: closed, ValidUntil: time.Now().Add(time.Minute),
+				Listeners: map[string]cr.MQTT5Listener{"listener": {PodUID: "id", ContainerID: "id-0", Boot: boot}}}, nil
+		},
+		Sign: issuer.Sign, Live: issuer.CollectorKeys(nil).Live,
+		Probe: func(_ context.Context, _ cj.MQTT5Boot, raw []byte) ([]byte, error) {
+			return cj.SignMQTT5Report(raw, key, cj.MQTT5Report{ObservedAt: time.Now(), Drained: true, PolicyAnswered: true})
+		},
+	})
+	return c
 }
 
 func ownerFixture(_ context.Context, _ cr.Census, p cj.ActivationProof, w cr.Requirement, release *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
@@ -150,13 +177,8 @@ func registeredFixture(context.Context, cr.Census, cj.ActivationProof) ([]cj.Sha
 }
 
 func testCoordinator(s *Store) *Coordinator {
-	c := s.Coordinator(func(_ context.Context, tenant, _ string) cr.Census {
-		v := cleanCensus()
-		for area, e := range v.Evidence {
-			e.Tenant = tenant
-			v.Evidence[area] = e
-		}
-		return v
+	c := s.Coordinator(func(ctx context.Context, tenant, _ string) cr.Census {
+		return currentCensus(ctx, s, tenant)
 	}, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
 	c.canEnforce = true
 	// The coordinator now asks every tenant for its creation proof; the fixture tenants were
@@ -1271,4 +1293,31 @@ func TestNonHomeOwnerRequestDoesNotOpen(t *testing.T) {
 	var rows int64
 	require.NoError(t, c.store.sys(t.Context()).Model(&journalRequest{}).Count(&rows).Error)
 	require.Zero(t, rows)
+}
+
+// A drain observed for an earlier occupant of a tenant token does not follow the token to a new one.
+func TestMQTT5DrainDoesNotFollowReusedToken(t *testing.T) {
+	c, in := placedCoordinatorFixture(t)
+	ctx := t.Context()
+	old, err := c.store.TenantByToken(ctx, in.Tenant)
+	require.NoError(t, err)
+	before := c.census(ctx, in.Tenant, 1)
+	require.Empty(t, before.ReadinessBlockers(in.Tenant))
+	db := c.store.sys(ctx)
+	require.NoError(t, db.Unscoped().Delete(old).Error)
+	fresh := Tenant{Token: in.Tenant, Enabled: true}
+	require.NoError(t, db.Create(&fresh).Error)
+	require.NotEqual(t, old.ID, fresh.ID)
+	// Give the new row a creation record, so only the listener observation can block it.
+	require.NoError(t, db.Model(&Tenant{}).Where("id = ?", fresh.ID).UpdateColumn("control_creation_pending", false).Error)
+	scan := c.scan
+	c.scan = func(context.Context, string, string) cr.Census { return before }
+	got, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, "BLOCKED", got.Phase)
+	require.True(t, slices.ContainsFunc(got.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "MQTT5_EXCLUSION_UNPROVEN" }))
+	c.scan = scan
+	got, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, prepareActivation, got.Phase)
 }

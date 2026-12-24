@@ -59,6 +59,7 @@ type Census struct {
 	// Set together only from the independently pinned production manifest.
 	RoutePin *controljournal.RoutePin
 	Routes   controljournal.RouteProof
+	mqtt5    mqtt5Observation
 	// The collector forwards Continuity with every owner operation, using
 	// the pinned local floor and (for the CD gate) the independent DM floor.
 	Continuity []byte
