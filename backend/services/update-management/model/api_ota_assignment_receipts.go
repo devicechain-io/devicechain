@@ -225,7 +225,7 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 			return unitErr
 		}
 		if api.PhysicalUnits && facts.Unit != nil {
-			return unitswap.AdmitResolved(tx, *facts.Unit)
+			return admitResolvedUnit(tx, *facts.Unit)
 		}
 		return nil
 	}
@@ -326,7 +326,7 @@ func (api *Api) admitOTAReceiptUnit(ctx context.Context, tx *gorm.DB, req OTAAss
 	if err != nil || facts.Unit == nil {
 		return facts, err
 	}
-	return facts, unitswap.AdmitResolved(tx, *facts.Unit)
+	return facts, admitResolvedUnit(tx, *facts.Unit)
 }
 
 func (api *Api) resolveOTAReceiptUnit(ctx context.Context, req OTAAssignmentRequest) (DeviceFacts, error) {

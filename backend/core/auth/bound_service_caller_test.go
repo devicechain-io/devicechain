@@ -99,3 +99,19 @@ func TestBoundServiceCeilingsHoldOnlyReservedServiceAuthorities(t *testing.T) {
 		t.Fatalf("fleet-manager ceiling = %v, want [%s]", c, IdentitySessionStanding)
 	}
 }
+
+// The fleet handoff grant stands in for a boot proof on the replacement exchange: no role can name
+// it, and only the bound OTA peer's ceiling holds it.
+func TestOnlyTheOTAPeerMayHoldTheFleetHandoff(t *testing.T) {
+	if ValidAuthority(string(OTAFleetHandoff)) || slices.Contains(Authorities(), string(OTAFleetHandoff)) {
+		t.Fatal("ota:fleet-handoff must never be grantable to a role")
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); slices.Contains(c, OTAFleetHandoff) != (name == FleetOTACaller) {
+			t.Errorf("%s: ceiling %v", name, c)
+		}
+	}
+	if !IsBoundServiceCaller(FleetOTACaller) {
+		t.Fatal("the shared secret must not mint the OTA peer")
+	}
+}

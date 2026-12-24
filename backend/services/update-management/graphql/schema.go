@@ -26,6 +26,9 @@ var SchemaContent string
 
 // SchemaResolver is the root resolver of the update-management data plane.
 type SchemaResolver struct {
+	// UnitExchange admits device-management's replacement steps. It is off while enforcement is
+	// compiled off.
+	UnitExchange bool
 	// Area is the deployed functional area, reported by updateManagementInfo.
 	Area string
 	// AllowUnverifiedArtifacts is the instance's fixed updates.allowUnverifiedArtifacts, reported
