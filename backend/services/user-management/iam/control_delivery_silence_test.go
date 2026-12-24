@@ -24,12 +24,13 @@ func TestBackgroundLossNeedsAnAnswer(t *testing.T) {
 		scan, probe cr.Census
 		lost        bool
 	}{
-		"cut off from everything":     {},
-		"both owners silent":          {scan: cr.Census{Writers: map[string][]cr.Writer{dm: trusted, cd: trusted}}},
-		"one owner answers the scan":  {scan: cr.Census{Evidence: map[string]cj.ReadinessEvidence{dm: answer}}, lost: true},
-		"one owner answers the probe": {probe: cr.Census{Evidence: map[string]cj.ReadinessEvidence{cd: answer}}, lost: true},
-		"an old release answers":      {probe: cr.Census{Blockers: old}, lost: true},
-		"an unqualified replica":      {scan: cr.Census{Writers: map[string][]cr.Writer{cd: {{Name: "rogue", UID: "rogue"}}}}, lost: true},
+		"cut off from everything":      {},
+		"both owners silent":           {scan: cr.Census{Writers: map[string][]cr.Writer{dm: trusted, cd: trusted}}},
+		"only update-management heard": {scan: cr.Census{Evidence: map[string]cj.ReadinessEvidence{cj.UpdateManagement: {Tenant: "acme"}}}},
+		"one owner answers the scan":   {scan: cr.Census{Evidence: map[string]cj.ReadinessEvidence{dm: answer}}, lost: true},
+		"one owner answers the probe":  {probe: cr.Census{Evidence: map[string]cj.ReadinessEvidence{cd: answer}}, lost: true},
+		"an old release answers":       {probe: cr.Census{Blockers: old}, lost: true},
+		"an unqualified replica":       {scan: cr.Census{Writers: map[string][]cr.Writer{cd: {{Name: "rogue", UID: "rogue"}}}}, lost: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := &Coordinator{capable: func(context.Context, string, ...string) cr.Census { return tc.probe }}
@@ -49,6 +50,7 @@ func TestBackgroundLossNeedsAnAnswer(t *testing.T) {
 func TestBackgroundLossAsksAgainForABusyReplica(t *testing.T) {
 	c, _ := coordinatorFixture(t)
 	good := c.census(t.Context(), "acme", 1)
+	require.Contains(t, good.Evidence, cj.UpdateManagement, "it has no guard, and is no owner")
 	scan, probe := good, good
 	c.capable = func(context.Context, string, ...string) cr.Census { return probe }
 	check := func(reason string, want error) {

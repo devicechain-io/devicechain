@@ -62,12 +62,14 @@ func deliveryLoss(v cr.Census, tenant string) string {
 // and without renewal each release expires anyway.
 func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, tenant string) (string, error) {
 	reason := deliveryLoss(v, tenant)
+	// Only these two hold a guard. Evidence can name an area that has none.
+	areas := []string{cj.DeviceManagement, cj.CommandDelivery}
 	disarmed := false
-	for _, e := range v.Evidence {
-		disarmed = disarmed || e.Guard != cj.GuardArmed
+	for _, area := range areas {
+		e, ok := v.Evidence[area]
+		disarmed = disarmed || ok && e.Guard != cj.GuardArmed
 	}
 	if reason == "PARTICIPATION_LOST" && !disarmed {
-		areas := []string{cj.DeviceManagement, cj.CommandDelivery}
 		probe := c.capable(ctx, tenant, areas...)
 		if probe.Capable(tenant, areas...) || v.Unanswered() && probe.Unanswered() {
 			return "", errActivationFenced
@@ -100,7 +102,7 @@ func (c *Coordinator) recordDeliveryLoss(tx *gorm.DB, r journalRequest, reason s
 		return err
 	}
 	pin := set[storeProof(cj.UserManagement, cj.ReceiptCensus)]
-	floors, err := cr.PinnedFloors(tx, c.keys, pin)
+	floors, err := c.pinnedFloors(tx, pin)
 	if err != nil {
 		return err
 	}
@@ -413,7 +415,7 @@ func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease
 			return errActivationFenced
 		}
 		var err error
-		payload, err = c.continuityPayload(tx, place, proof, &floors, now)
+		payload, err = c.continuityPayload(tx, place, proof, &floors, now, cj.Continuity.Encode)
 		return err
 	})
 	if err != nil {

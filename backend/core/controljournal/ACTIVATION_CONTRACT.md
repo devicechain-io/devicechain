@@ -115,7 +115,7 @@ The signature does not name the instance. A database restored under another name
 
 `iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
 
-## Route-bound proofs (7a, no service caller)
+## Route-bound proofs (7a, no owner answers yet)
 
 The signature envelope remains version 1. A route-bound round uses a
 version 2 `RouteProof` containing the exact version 1 manifest, its SHA-256
@@ -163,19 +163,47 @@ Do not hash expiring envelopes or diagnostics into these digests.
 
 A signature check alone does not select a format. Unknown fields, versions,
 duplicate keys and noncanonical encodings fail the route readers. Never
-retry a rejected route document with the legacy reader. The coordinator
-still produces only the old format. An old UM pod cannot authenticate a
+retry a rejected route document with the legacy reader. The request's target
+selects the format: the coordinator writes a route-bound CENSUS for ENFORCE
+and the old one for a return. An old UM pod cannot authenticate a
 new CENSUS. A new pod can read old history but cannot use it as route
 proof. Keep issuance blocked during mixed participation. An older open
 epoch with no independently provable pins stays fenced.
 
 Before enabling, persist and compare owner pins under ordered route locks
 through release, verify the issuer and its uninterrupted drain, and check
-the frozen proof on takeover, delivery holds and return. Discovery needs
-a pre-manifest challenge before the floors are known. Never infer floors
-from a default struct. Match only outstanding challenges and consume each
+the frozen proof on takeover, delivery holds and return. Discovery uses
+a pre-manifest challenge under the writer hash, because the floors are not
+known yet. Never infer floors from a default struct. Match only outstanding challenges and consume each
 once. Keep both durable holds after committed loss even if a later scan
 looks clean.
+
+### Building and pinning the manifest
+
+Each owner reports `routeComponents` with its full readiness read, one for each
+part it can prove, only while its closure stands and only once its writer floor
+is at `WriterProtocol`. `Census.RouteProof` adds the rosters user-management
+qualified itself and the listener observation. A digest covers:
+
+| Part | Generation and digest |
+| --- | --- |
+| CLOSED, TYPES_CLOSED, CLAIMS_CLOSED, LEASE_CLOSED | the owner's CLOSED record and its `closureDigest` |
+| PUBLISHERS_CLEAR | the same record, reported only while no publish is unfinished |
+| CLEAN | the tenant's one CLEAN history row |
+| LISTENERS_CLEAR, POLICY_PROBED | the MQTT 5 closure the listeners answered for, equal to LEASE_CLOSED. The roster digest covers the listeners |
+
+A missing part is the route's `_EXCLUSION_UNPROVEN` blocker for that tenant and
+names the part. No activation opens with one, so none opens without a manifest
+to pin. Nothing supplies HTTP_PULL RESPONSES_CLEAR, the OTA part with the issuer
+floor, or a listener inventory yet, so every tenant is blocked today.
+
+PREPARE asks both owners for their floors, then signs pin and manifest together
+in the CENSUS. Later steps and a takeover read them from that receipt. Every
+pass before COMMIT rebuilds the manifest from its own census: a missing part
+stops the pass, and a changed one starts a new round. The census carries two
+statements, `Continuity` for the registry read-back and delivery, and
+`RouteContinuity`, signed for each step, for `Collect`. ACK and RELEASED accept
+writers that changed since the round, because no new round can follow COMMIT.
 
 ### Enablement blockers (route-bound proofs)
 
@@ -199,10 +227,9 @@ nothing calls the route protocol. Each must be closed before it is enabled.
   outcomes.
 * **SHADOW return (7e).** A fresh return to SHADOW cannot require all 14
   positive components once an exclusion is lost. It needs a separate recovery
-  proof that references the frozen ENFORCE evidence. An ABORT before CENSUS
-  needs an explicit path of its own.
-* **Component digests (7b-7c).** The manifest encoding can stay. Define what
-  each component digest covers before any two services rely on it.
+  proof that references the frozen ENFORCE evidence. Until then `Collect`
+  refuses every step of a return, so an enforcing tenant cannot come back. An
+  ABORT before CENSUS needs an explicit path of its own.
 
 ## Owner enrolment
 

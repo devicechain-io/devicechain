@@ -222,6 +222,11 @@ func installAbortOwners(c *Coordinator, db *gorm.DB) *fakeAbortOwners {
 		if s.abortedEpoch >= p.Epoch {
 			return cj.ActivationReceipt{}, errActivationFenced
 		}
+		if key, ok := c.keys.(fixtureKeys); ok {
+			if err := collectable(f.db, v, p, key); err != nil {
+				return cj.ActivationReceipt{}, err
+			}
+		}
 		r, err := ownerFixture(ctx, v, p, w, d)
 		if err != nil {
 			return r, err
@@ -809,7 +814,7 @@ func TestDiscoveryPinsBothBeforeStage(t *testing.T) {
 	c.owners = func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
 		calls++
 		pin := StoredReceiptForTest(t, c.store, cj.UserManagement, cj.ReceiptCensus)
-		pair, err := cr.PinnedFloors(f.db, c.keys, pin)
+		pair, err := c.pinnedFloors(f.db, pin)
 		require.NoError(t, err)
 		require.Equal(t, cj.ErasureFloors{Device: 111, Command: 222}, pair)
 		require.Equal(t, pair, v.Floors)

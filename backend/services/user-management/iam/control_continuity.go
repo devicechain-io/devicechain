@@ -50,6 +50,19 @@ func (c *Coordinator) issueContinuity(ctx context.Context, purpose cj.Activation
 }
 
 func (c *Coordinator) continuity(ctx context.Context, row journalRequest, lease int64, proof cj.ActivationProof, floors *cj.ErasureFloors) ([]byte, error) {
+	return c.leasedContinuity(ctx, row, lease, proof, floors, cj.Continuity.Encode)
+}
+
+// routeContinuity is the statement Collect needs. It expires, so sign one for
+// every owner step, from the pin and manifest of the round's own CENSUS.
+func (c *Coordinator) routeContinuity(ctx context.Context, row journalRequest, lease int64, proof cj.ActivationProof, census cr.Census) ([]byte, error) {
+	pin := *census.RoutePin
+	return c.leasedContinuity(ctx, row, lease, proof, &pin.Floors, func(s cj.Continuity) ([]byte, error) {
+		return cj.RouteContinuity{Placement: s, Routes: census.Routes}.Encode(pin)
+	})
+}
+
+func (c *Coordinator) leasedContinuity(ctx context.Context, row journalRequest, lease int64, proof cj.ActivationProof, floors *cj.ErasureFloors, encode func(cj.Continuity) ([]byte, error)) ([]byte, error) {
 	if !c.recoveryArmed() || proof.ActivationBinding != row.proof(nil).ActivationBinding || proof.ProofRound != row.ProofRound {
 		return nil, errActivationFenced
 	}
@@ -64,12 +77,12 @@ func (c *Coordinator) continuity(ctx context.Context, row journalRequest, lease 
 					return err
 				}
 			}
-			return sign(c.continuityPayload(tx, place, proof, floors, now))
+			return sign(c.continuityPayload(tx, place, proof, floors, now, encode))
 		})
 	})
 }
 
-func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proof cj.ActivationProof, floors *cj.ErasureFloors, now time.Time) ([]byte, error) {
+func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proof cj.ActivationProof, floors *cj.ErasureFloors, now time.Time, encode func(cj.Continuity) ([]byte, error)) ([]byte, error) {
 	if !place.Routed || place.Group != 0 {
 		return nil, errActivationFenced
 	}
@@ -80,7 +93,7 @@ func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proo
 	at := now.UTC().Truncate(time.Microsecond)
 	s := cj.Continuity{ActivationProof: proof, Instance: c.store.db.Microservice.InstanceId, FirstEpoch: i.FirstEpoch, FromGeneration: i.FromGeneration,
 		VPartition: place.VPartition, Generation: place.Generation, IssuedAt: at, Deadline: at.Add(cj.ContinuityLifetime), Floors: floors}
-	return s.Encode()
+	return encode(s)
 }
 
 // ReleasedContinuity renews delivery evidence outside the lease protocol.
@@ -154,7 +167,7 @@ func (c *Coordinator) releasedContinuity(ctx context.Context, tenant string, cen
 			if err != nil {
 				return err
 			}
-			floors, err := cr.PinnedFloors(tx, c.keys, set[storeProof(cj.UserManagement, cj.ReceiptCensus)])
+			floors, err := c.pinnedFloors(tx, set[storeProof(cj.UserManagement, cj.ReceiptCensus)])
 			if err != nil {
 				return err
 			}
@@ -162,7 +175,7 @@ func (c *Coordinator) releasedContinuity(ctx context.Context, tenant string, cen
 			if err != nil {
 				return err
 			}
-			return sign(c.continuityPayload(tx, place, row.proof(hash), &floors, now))
+			return sign(c.continuityPayload(tx, place, row.proof(hash), &floors, now, cj.Continuity.Encode))
 		})
 	})
 }
@@ -278,7 +291,10 @@ func (c *Coordinator) recheck(ctx context.Context, v cr.Census, p cj.ActivationP
 	return nil
 }
 
-type floorPair struct{ dm, cd observation }
+type floorPair struct {
+	dm, cd observation
+	issuer *int64 // of an ENFORCE census about to be pinned
+}
 
 func (pair floorPair) floors() cj.ErasureFloors {
 	return cj.ErasureFloors{Device: pair.dm.floor, Command: pair.cd.floor}
@@ -315,8 +331,9 @@ func (c *Coordinator) checkPair(tx *gorm.DB, p cj.ActivationProof, pair floorPai
 	}
 	for _, r := range prior {
 		if r.Kind == cj.ReceiptCensus {
-			floors, err := cr.PinnedFloors(tx, c.keys, r.ActivationReceipt)
-			if err != nil || floors != pair.floors() {
+			var pinned cr.Census
+			if err := c.pinnedCensus(tx, r.ActivationReceipt, &pinned); err != nil || pinned.Floors != pair.floors() ||
+				pair.issuer != nil && (pinned.RoutePin == nil || pinned.RoutePin.IssuerFloor != *pair.issuer) {
 				return errActivationFenced
 			}
 		} else if r.ErasureEpoch != nil && !pair.floors().Matches(r.Owner, *r.ErasureEpoch) {
@@ -326,22 +343,78 @@ func (c *Coordinator) checkPair(tx *gorm.DB, p cj.ActivationProof, pair floorPai
 	return nil
 }
 
-func (c *Coordinator) pinPair(ctx context.Context, row journalRequest, lease int64, v cr.Census, p cj.ActivationProof) (cj.ErasureFloors, error) {
+// pinnedCensus reads the round's frozen floors, and for an ENFORCE round its
+// route pin and manifest, onto v. The target alone selects the format: an
+// ENFORCE census without routes, or a return that carries them, is refused.
+func (c *Coordinator) pinnedCensus(db *gorm.DB, r cj.ActivationReceipt, v *cr.Census) error {
+	if r.Target != control.ModeEnforce {
+		var err error
+		v.Floors, err = cr.PinnedFloors(db, c.keys, r)
+		return err
+	}
+	if c.store.db.Microservice == nil {
+		return errActivationFenced
+	}
+	pin, routes, err := cr.PinnedRoutes(db, c.keys, r, c.store.db.Microservice.InstanceId)
+	if err == nil {
+		v.PinRoutes(pin, routes)
+	}
+	return err
+}
+
+func (c *Coordinator) pinnedFloors(db *gorm.DB, r cj.ActivationReceipt) (cj.ErasureFloors, error) {
+	var v cr.Census
+	err := c.pinnedCensus(db, r, &v)
+	return v.Floors, err
+}
+
+// pinReceipt fixes what the round observed. An ENFORCE round is bound to
+// the route manifest, which can only be built now that both floors are known,
+// so its proof replaces the writer-only one the floors were asked under.
+func pinReceipt(row journalRequest, v cr.Census, p cj.ActivationProof, pin cj.RoutePin, at time.Time) (cj.ActivationReceipt, []byte, error) {
+	r := cj.ActivationReceipt{ActivationProof: p, Owner: cj.UserManagement, Kind: cj.ReceiptCensus, Subject: cj.StoreSubject,
+		ObservedAt: at.UTC().Truncate(time.Microsecond)}
+	if row.Target != control.ModeEnforce {
+		return r, cr.CensusPayload(r, pin.Floors), nil
+	}
+	if v.IssuerFloor == nil {
+		return r, nil, errActivationFenced
+	}
+	pin.IssuerFloor = *v.IssuerFloor
+	routes, err := v.RouteProof(pin)
+	if err != nil {
+		return r, nil, err
+	}
+	if r.CensusHash, err = routes.CensusHash(); err != nil {
+		return r, nil, err
+	}
+	payload, err := v.RouteCensusPayload(r, pin, routes)
+	return r, payload, err
+}
+
+func (c *Coordinator) pinPair(ctx context.Context, row journalRequest, lease int64, v cr.Census, p cj.ActivationProof, vpartition int) error {
 	pair, err := c.discoverPair(ctx, row, lease, v, p)
 	if err != nil {
-		return cj.ErasureFloors{}, err
+		return err
 	}
-	r := cj.ActivationReceipt{ActivationProof: p, Owner: cj.UserManagement, Kind: cj.ReceiptCensus, Subject: cj.StoreSubject}
+	if row.Target == control.ModeEnforce {
+		pair.issuer = v.IssuerFloor
+	}
 	at, err := rdb.WallNow(c.store.sys(ctx), time.Now)
 	if err != nil {
-		return cj.ErasureFloors{}, err
+		return err
 	}
-	r.ObservedAt = at.UTC().Truncate(time.Microsecond)
-	r.Evidence, err = c.keys.Sign(ctx, cj.PurposeStoredReceipt, cr.CensusPayload(r, pair.floors()))
+	r, payload, err := pinReceipt(row, v, p, cj.RoutePin{Instance: c.store.db.Microservice.InstanceId, TenantId: row.TenantId,
+		Incarnation: row.Incarnation, PlacementGroup: row.PlacementGroup, PlacementEpoch: row.PlacementEpoch,
+		VPartition: vpartition, Floors: pair.floors()}, at)
 	if err != nil {
-		return cj.ErasureFloors{}, err
+		return err
 	}
-	err = c.withLeasedRequest(ctx, row, lease, func(tx *gorm.DB, policy ControlAdmissionPolicyRevision, now time.Time) error {
+	r.Evidence, err = c.keys.Sign(ctx, cj.PurposeStoredReceipt, payload)
+	if err != nil {
+		return err
+	}
+	return c.withLeasedRequest(ctx, row, lease, func(tx *gorm.DB, policy ControlAdmissionPolicyRevision, now time.Time) error {
 		if !row.onPolicy(policy) || !r.ValidShape() || r.ObservedAt.After(now) {
 			return errActivationFenced
 		}
@@ -358,5 +431,4 @@ func (c *Coordinator) pinPair(ctx context.Context, row journalRequest, lease int
 		digest := sha256.Sum256(r.Evidence)
 		return tx.Create(&journalReceipt{ActivationReceipt: r, EvidenceHash: digest[:], CreatedAt: now}).Error
 	})
-	return pair.floors(), err
 }

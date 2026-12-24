@@ -52,7 +52,7 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 		t.Fatalf("register token grammar: %v", err)
 	}
 	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceESIM{},
-		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}, &model.DeviceAlias{}); err != nil {
+		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceConfigurationRevision{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}, &model.DeviceAlias{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -75,6 +75,13 @@ func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding
 func (wireBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
 func (wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	return nil
+}
+func (wireBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof, error) {
+	return model.ReplacementProof{
+		DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
+		HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
+		LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
+	}, nil
 }
 func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return nil }
 

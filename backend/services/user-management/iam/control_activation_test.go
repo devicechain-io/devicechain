@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
@@ -144,7 +145,9 @@ func cleanCensusFor(tenant string, incarnation uint) cr.Census {
 		Writers: map[string][]cr.Writer{
 			cj.DeviceManagement: {{Name: "dm", ContainerID: "dm-0", UID: "dm", ExpectedArea: true, Trusted: true, IP: "127.0.0.1"}},
 			cj.CommandDelivery:  {{Name: "one", ContainerID: "cd1-0", UID: "cd1", ExpectedArea: true, Trusted: true, IP: "127.0.0.2"}, {Name: "two", ContainerID: "cd2-0", UID: "cd2", ExpectedArea: true, Trusted: true, IP: "127.0.0.3"}},
-			cj.UserManagement:   {{Name: "um", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}}},
+			cj.UserManagement:   {{Name: "um", ContainerID: "um-0", UID: "um", IP: "127.0.0.4", ExpectedArea: true, Trusted: true}},
+			cj.UpdateManagement: {{Name: "ota", ContainerID: "ota-0", UID: "ota", IP: "127.0.0.5", ExpectedArea: true, Trusted: true}}},
+		IssuerFloor: new(int64),
 		Evidence: map[string]cj.ReadinessEvidence{
 			cj.DeviceManagement: {Tenant: tenant, Routes: []cj.RouteEvidence{
 				{Route: "HTTP_PULL", Excluded: true},
@@ -156,6 +159,22 @@ func cleanCensusFor(tenant string, incarnation uint) cr.Census {
 			}, Guard: cj.GuardArmed, CanEnforce: true, WriterProtocol: cj.WriterProtocol, Transports: []string{"mqtt", "lpwan", "lwm2m", "sparkplug", "http_pull"}}},
 		Blockers: []cj.ReadinessBlocker{},
 	}
+	for _, need := range cj.RouteRequirements() {
+		if need.Owner == "event-sources" {
+			continue // the listener observation below supplies these
+		}
+		e := c.Evidence[need.Owner]
+		digest := sha256.Sum256([]byte(need.Route))
+		if need.Part == "CLEAN" {
+			digest = sha256.Sum256([]byte("history"))
+		} else if need.Route == "MQTT5" {
+			digest = [32]byte{1}
+		}
+		e.Tenant = tenant
+		e.RouteComponents = append(e.RouteComponents, cj.RouteComponentEvidence{Route: need.Route, Part: need.Part,
+			Generation: 1, Digest: digest[:], AdmissionGeneration: 1})
+		c.Evidence[need.Owner] = e
+	}
 	// A closed owner route accounts only for the database and the policy lease. Add the listener
 	// observation through the normal preflight verifier.
 	issuer := fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32)))
@@ -164,7 +183,7 @@ func cleanCensusFor(tenant string, incarnation uint) cr.Census {
 	closed := cj.MQTT5Closure{Instance: "instance", Tenant: tenant, Incarnation: incarnation, Generation: 1, Digest: [32]byte{1}}
 	c.CollectMQTT5Drain(context.Background(), closed, cr.MQTT5Collector{
 		Resolve: func(context.Context, string) (cr.MQTT5Inventory, error) {
-			return cr.MQTT5Inventory{Closure: closed, ValidUntil: time.Now().Add(time.Minute),
+			return cr.MQTT5Inventory{Closure: closed, ValidUntil: time.Now().Add(time.Minute), AdmissionGeneration: 1,
 				Listeners: map[string]cr.MQTT5Listener{"listener": {PodUID: "id", ContainerID: "id-0", Boot: boot}}}, nil
 		},
 		Sign: issuer.Sign, Live: issuer.CollectorKeys(nil).Live,
@@ -188,14 +207,48 @@ func ownerFixture(_ context.Context, _ cr.Census, p cj.ActivationProof, w cr.Req
 	}
 	return r, nil
 }
+
+// collectable holds the coordinator to what the real transport needs to collect one receipt:
+// a pinned manifest bound to this very proof, and a statement signed for it.
+func collectable(db *gorm.DB, v cr.Census, p cj.ActivationProof, key fixtureKeys) error {
+	if p.Target != control.ModeEnforce {
+		return nil // a return carries no routes yet, and the real transport refuses it
+	}
+	if v.RoutePin == nil {
+		return errors.New("fixture: collected without a pinned manifest")
+	}
+	if err := v.Routes.Check(*v.RoutePin, p); err != nil {
+		return fmt.Errorf("fixture: the manifest is not the proof's: %w", err)
+	}
+	now, err := rdb.WallNow(db, time.Now) // the slow-pod tests run this process behind the database
+	if err != nil {
+		return err
+	}
+	s, err := cj.VerifyRouteContinuity(v.RouteContinuity, key.CollectorKeys(nil).Live, *v.RoutePin, now)
+	if err != nil || s.Placement.ProofRound != p.ProofRound {
+		return fmt.Errorf("fixture: no route statement for the round: %w", err)
+	}
+	return nil
+}
+
+func collectFixture(s *Store, key fixtureKeys) cr.Collect {
+	return func(ctx context.Context, v cr.Census, p cj.ActivationProof, w cr.Requirement, d *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
+		if err := collectable(s.sys(ctx), v, p, key); err != nil {
+			return cj.ActivationReceipt{}, err
+		}
+		return ownerFixture(ctx, v, p, w, d)
+	}
+}
+
 func registeredFixture(context.Context, cr.Census, cj.ActivationProof) ([]cj.ShadowBoot, error) {
 	return []cj.ShadowBoot{{BootID: "k1", PodName: "one", PodUID: "cd1"}, {BootID: "k2", PodName: "two", PodUID: "cd2"}}, nil
 }
 
 func testCoordinator(s *Store) *Coordinator {
+	key := fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32)))
 	c := s.Coordinator(func(ctx context.Context, tenant, _ string) cr.Census {
 		return currentCensus(ctx, s, tenant)
-	}, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
+	}, &cr.Owners{Collect: collectFixture(s, key), Registered: registeredFixture}, key, "worker")
 	c.canEnforce = true
 	// The coordinator now asks every tenant for its creation proof; the fixture tenants were
 	// born through the restricted path.

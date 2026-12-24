@@ -336,7 +336,12 @@ func serveWire(t *testing.T, tr *OwnerTransport, override http.Handler) string {
 	require.NoError(t, err)
 	srv := tr.newServer(t.Context())
 	if override != nil {
-		srv.Handler = override
+		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// As the real handler does. Answering first can close the connection
+			// while the client still writes, which it reports as a broken pipe.
+			_, _ = io.Copy(io.Discard, r.Body)
+			override.ServeHTTP(w, r)
+		})
 	}
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(LimitOwnerConnections(l), "", "") }()
