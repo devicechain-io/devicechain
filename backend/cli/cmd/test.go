@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/ruletest"
-	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/ruletestrun"
 	"github.com/devicechain-io/dcctl/sim"
 	"github.com/spf13/cobra"
@@ -118,8 +117,11 @@ func runTest(cmd *cobra.Command, args []string) error {
 		return ruletestrun.Errored(err)
 	}
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
-	session := apiclient.NewTenantSession(nil, endpoints.UserGraphQL, testEmail, password, testTenant, recordedEndpointVersions(cmd, endpoints.EventProcessingGraphQL)...).
-		WithOTP(otpFunc(otpFlag(cmd)))
+	session, err := pinnedTenantSession(cmd, server, tls, endpoints.UserGraphQL, testEmail, password, &testTenant, false,
+		recordedEndpointVersions(cmd, endpoints.EventProcessingGraphQL)...)
+	if err != nil {
+		return ruletestrun.Errored(err)
+	}
 	cases, err := ruletestrun.Run(cmd.Context(), plan, ruletestrun.Options{
 		Client: session, Endpoint: endpoints.EventProcessingGraphQL, Out: cmd.OutOrStdout(),
 	})

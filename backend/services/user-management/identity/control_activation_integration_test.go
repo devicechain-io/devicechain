@@ -94,11 +94,16 @@ func TestClaimsV20ActivationSignerFirstKeyPostgres(t *testing.T) {
 	defer blocker.Rollback()
 	require.NoError(t, blocker.Exec("LOCK TABLE iam_control_activation_signing_keys IN SHARE ROW EXCLUSIVE MODE").Error)
 	results := make(chan error, 2)
+	inventory := func(context.Context) (map[string][]claimreadiness.Writer, error) {
+		writers := thisRelease().Writers
+		writers[controljournal.CommandDelivery] = []claimreadiness.Writer{{Name: "cd-unready", ExpectedArea: true}}
+		return writers, nil
+	}
 	go func() {
-		results <- NewActivationSigner(lm.db, ls).Mint(ctx, thisRelease())
+		results <- claimreadiness.BootstrapSigner(ctx, inventory, NewActivationSigner(lm.db, ls).Mint)
 	}()
 	go func() {
-		results <- NewActivationSigner(rm.db, rs).Mint(ctx, thisRelease())
+		results <- claimreadiness.BootstrapSigner(ctx, inventory, NewActivationSigner(rm.db, rs).Mint)
 	}()
 	require.Eventually(t, func() bool {
 		var waiting int
@@ -114,6 +119,11 @@ func TestClaimsV20ActivationSignerFirstKeyPostgres(t *testing.T) {
 	require.Equal(t, 1, len(rows)) // a count only: never print the rows
 	require.True(t, rows[0].Active)
 	require.Len(t, storedSecrets(t, sys), 1)
+	restarted := NewActivationSigner(rm.db, rs)
+	require.NoError(t, claimreadiness.BootstrapSigner(ctx, func(context.Context) (map[string][]claimreadiness.Writer, error) {
+		return nil, fmt.Errorf("Kubernetes unavailable on restart")
+	}, restarted.Mint))
+	require.EqualValues(t, 1, keyCount(t, restarted))
 
 	checkActivationWrongRoot(t, lm.db, func(s *ActivationSigner) error {
 		err := s.Check(ctx)

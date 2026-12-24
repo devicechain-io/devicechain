@@ -39,7 +39,7 @@ func TestProductRotateIntegrationToken(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.Contains(body.Query, "login("):
-					fmt.Fprintf(w, `{"data":{"login":{"identityToken":%q,"expiresAt":%q}}}`, identity, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+					fmt.Fprintf(w, `{"data":{"login":{"identityToken":%q,"expiresAt":%q,"memberships":[{"tenant":"tenant","roles":[]}]}}}`, identity, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 				case strings.Contains(body.Query, "selectTenant("):
 					if echoIdentity {
 						echo, _ := body.Variables["identityToken"].(string)
