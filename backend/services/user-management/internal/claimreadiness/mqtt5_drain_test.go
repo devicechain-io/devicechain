@@ -4,6 +4,7 @@
 package claimreadiness
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -63,7 +64,8 @@ func (r *drainRig) collector() MQTT5Collector {
 			if r.served != nil {
 				closure = *r.served
 			}
-			return MQTT5Inventory{Closure: closure, Listeners: l, NoListener: r.none != nil && r.none(r.resolved), ValidUntil: r.valid}, nil
+			return MQTT5Inventory{Closure: closure, Listeners: l, NoListener: r.none != nil && r.none(r.resolved),
+				ValidUntil: r.valid, AdmissionGeneration: 3}, nil
 		},
 		Sign: func(_ context.Context, p cj.ActivationPurpose, payload []byte) ([]byte, error) {
 			return cj.SignActivationEvidence(p, r.issuer, payload)
@@ -86,6 +88,7 @@ func (r *drainRig) collect(t *testing.T, edit func(*drainRig)) (Census, bool) {
 		edit(r)
 	}
 	c := dmExcludesMQTT5()
+	c.Evidence[cj.DeviceManagement].RouteComponents[0].Digest = r.closure.Digest[:]
 	ok := c.CollectMQTT5Drain(t.Context(), r.closure, r.collector())
 	return c, ok
 }
@@ -93,8 +96,9 @@ func (r *drainRig) collect(t *testing.T, edit func(*drainRig)) (Census, bool) {
 // dmExcludesMQTT5 is a census where the route owner has already proved the exclusion.
 func dmExcludesMQTT5() Census {
 	return Census{Evidence: map[string]cj.ReadinessEvidence{
-		cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{{Route: "MQTT5", Excluded: true}}},
-	}}
+		cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{{Route: "MQTT5", Excluded: true}},
+			RouteComponents: []cj.RouteComponentEvidence{{Route: "MQTT5", Part: "LEASE_CLOSED", Generation: 2, Digest: bytes.Repeat([]byte{1}, 32), AdmissionGeneration: 1}}},
+	}, Writers: map[string][]Writer{cj.DeviceManagement: {{Name: "dm", UID: "dm", IP: "10.0.0.1", ContainerID: "c", ExpectedArea: true, Trusted: true}}}}
 }
 
 func mqtt5Blocked(c Census, tenant string) bool {
@@ -114,6 +118,12 @@ func TestMQTT5DrainClearsOnlyOnACompleteDrainedRoster(t *testing.T) {
 	require.True(t, mqtt5Blocked(c.ForIncarnation(5), "acme"), "a recreated tenant on the same token is not covered")
 	require.True(t, mqtt5Blocked(c, "peer"), "another tenant is not covered")
 	require.False(t, mqtt5Blocked(c.ForIncarnation(4), "acme"))
+	lease := &c.Evidence[cj.DeviceManagement].RouteComponents[0]
+	lease.Digest = bytes.Repeat([]byte{9}, 32)
+	require.True(t, mqtt5Blocked(c, "acme"), "the listeners answered for another closure than the one standing")
+	lease.Digest = c.mqtt5.closure.Digest[:]
+	c.mqtt5.admission = 0
+	require.True(t, mqtt5Blocked(c, "acme"), "nothing kept other listeners out")
 	require.True(t, mqtt5Blocked(dmExcludesMQTT5(), "acme"), "no collection leaves the blocker, as does an older release")
 
 	for name, edit := range map[string]func(*drainRig){

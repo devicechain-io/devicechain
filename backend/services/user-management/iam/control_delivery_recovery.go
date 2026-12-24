@@ -91,7 +91,7 @@ func (c *Coordinator) recordDeliveryLoss(tx *gorm.DB, r journalRequest, reason s
 		return err
 	}
 	pin := set[storeProof(cj.UserManagement, cj.ReceiptCensus)]
-	floors, err := cr.PinnedFloors(tx, c.keys, pin)
+	floors, err := c.pinnedFloors(tx, pin)
 	if err != nil {
 		return err
 	}
@@ -404,7 +404,7 @@ func (c *Coordinator) collectHold(ctx context.Context, row journalRequest, lease
 			return errActivationFenced
 		}
 		var err error
-		payload, err = c.continuityPayload(tx, place, proof, &floors, now)
+		payload, err = c.continuityPayload(tx, place, proof, &floors, now, cj.Continuity.Encode)
 		return err
 	})
 	if err != nil {

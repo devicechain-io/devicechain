@@ -155,9 +155,15 @@ func retryOwner(ctx context.Context, err error) bool {
 
 // Collect returns a verified receipt for the coordinator's existing locked
 // append. The census and continuity must carry the same frozen route proof.
+// Before COMMIT the writers must be the ones it froze: any other set needs a
+// new round. A committed epoch never gets one, so a pod replaced since must not
+// strand its acknowledgements. There the census just read is the inventory held
+// still across the call, and the coordinator has already qualified it.
 func (c *OwnerClient) Collect(ctx context.Context, census Census, proof cj.ActivationProof, need Requirement, release *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
-	if c == nil || c.inventory == nil || census.RoutePin == nil ||
-		!bytes.Equal(census.routeWriterHash(), census.Routes.WriterHash) || census.Routes.Check(*census.RoutePin, proof) != nil {
+	writers := census.routeWriterHash()
+	committed := need.Kind == cj.ReceiptAck || need.Kind == cj.ReceiptReleased
+	if c == nil || census.RoutePin == nil || writers == nil ||
+		!committed && !bytes.Equal(writers, census.Routes.WriterHash) || census.Routes.Check(*census.RoutePin, proof) != nil {
 		return cj.ActivationReceipt{}, cj.ErrOwnerProof
 	}
 	r, err := c.collect(ctx, census, proof, need, release)
@@ -172,7 +178,7 @@ func (c *OwnerClient) collect(ctx context.Context, census Census, proof cj.Activ
 	defer cancel()
 	pin := *census.RoutePin
 	keys := c.keys(ctx)
-	s, err := cj.VerifyRouteContinuity(census.Continuity, keys.Live, pin, time.Now())
+	s, err := cj.VerifyRouteContinuity(census.RouteContinuity, keys.Live, pin, time.Now())
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
@@ -186,7 +192,7 @@ func (c *OwnerClient) collect(ctx context.Context, census Census, proof cj.Activ
 	}
 	proof.ErasureEpoch = &floor
 	o := cj.OwnerOperation{ActivationProof: proof, Owner: need.Owner, Action: need.Kind, Subject: need.Subject,
-		Boot: boot, Deadline: s.Placement.Deadline, Continuity: census.Continuity}
+		Boot: boot, Deadline: s.Placement.Deadline, Continuity: census.RouteContinuity}
 	if release != nil {
 		o.Release = release.Evidence
 	}
@@ -214,11 +220,21 @@ func (c *OwnerClient) collect(ctx context.Context, census Census, proof cj.Activ
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
-	writers, err := c.inventory(ctx)
-	if err != nil || ctx.Err() != nil || !bytes.Equal((Census{Writers: writers}).routeWriterHash(), census.Routes.WriterHash) {
+	if !c.sameWriters(ctx, census) {
 		return cj.ActivationReceipt{}, cj.ErrOwnerProof
 	}
 	return q.VerifyReceipt(request, answer, keys, pin, time.Now())
+}
+
+// sameWriters enumerates the pods again: an answer counts only if no writer
+// joined, left or restarted while the owner was asked.
+func (c *OwnerClient) sameWriters(ctx context.Context, census Census) bool {
+	if c.inventory == nil {
+		return false
+	}
+	writers, err := c.inventory(ctx)
+	before := census.routeWriterHash()
+	return err == nil && ctx.Err() == nil && before != nil && bytes.Equal((Census{Writers: writers}).routeWriterHash(), before)
 }
 
 func (c *OwnerClient) collectBoot(ctx context.Context, census Census, need Requirement) (cj.OwnerBoot, string, error) {

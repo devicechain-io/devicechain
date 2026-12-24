@@ -4,6 +4,7 @@
 package claimreadiness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -116,4 +117,35 @@ func TestAdapterCountsDescribeButCannotClearBlockers(t *testing.T) {
 			require.Contains(t, c.RouteBlockers("acme"), cj.ReadinessBlocker{Area: cj.DeviceManagement, Code: "ROUTE_UNRECOGNIZED", Subject: route})
 		})
 	}
+}
+
+// A part counts only once, and only when the owner read this very tenant's store.
+func TestRouteComponentsBelongToOneTenant(t *testing.T) {
+	c, _, _, _ := routeCensusFixture(t)
+	need := cj.RouteRequirement{Route: "HTTP_PULL", Part: "TYPES_CLOSED", Owner: cj.DeviceManagement}
+	part := cj.RouteComponentEvidence{Route: need.Route, Part: need.Part, Generation: 1, Digest: bytes.Repeat([]byte{1}, 32), AdmissionGeneration: 1}
+	c.Evidence = map[string]cj.ReadinessEvidence{cj.DeviceManagement: {Tenant: "acme", RouteComponents: []cj.RouteComponentEvidence{part}}}
+	_, ok := c.routeComponent("acme", need)
+	require.True(t, ok)
+	_, ok = c.routeComponent("peer", need)
+	require.False(t, ok)
+	c.Evidence[cj.DeviceManagement] = cj.ReadinessEvidence{Tenant: "acme", RouteComponents: []cj.RouteComponentEvidence{part, part}}
+	_, ok = c.routeComponent("acme", need)
+	require.False(t, ok, "two answers for one part")
+	c.Evidence[cj.DeviceManagement] = cj.ReadinessEvidence{Tenant: "acme", RouteComponents: []cj.RouteComponentEvidence{part}}
+	c.Writers[cj.DeviceManagement][0].ContainerID = ""
+	_, ok = c.routeComponent("acme", need)
+	require.False(t, ok, "a roster this census did not qualify")
+}
+
+// Command-delivery describes its claim fence in words. That neither clears the route nor counts as
+// a route nobody judged.
+func TestCommandOwnerHTTPPullStateIsADiagnostic(t *testing.T) {
+	c := Census{Evidence: map[string]cj.ReadinessEvidence{cj.CommandDelivery: {Tenant: "acme",
+		Routes: []cj.RouteEvidence{{Route: "HTTP_PULL", Subject: "CLOSED"}}}}}
+	require.Empty(t, c.unrecognizedRoutes())
+	require.Contains(t, c.RouteBlockers("acme"), cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: "HTTP_PULL_EXCLUSION_UNPROVEN",
+		Subject: "device type commandChannel HTTP_PULL and pullCommands claims"})
+	c.Evidence[cj.CommandDelivery].Routes[0].Excluded = true
+	require.Len(t, c.unrecognizedRoutes(), 1, "it cannot vouch for the whole route")
 }
