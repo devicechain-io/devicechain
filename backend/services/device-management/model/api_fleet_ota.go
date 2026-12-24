@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -51,8 +52,14 @@ func normalizeFleetOTA(in FleetOTAAssignIntent) (FleetOTAAssignIntent, error) {
 	return in, nil
 }
 
-// FleetOTAEligibilityReader adapts the read-only update-management peer. There
-// is deliberately no production mint or startup wiring for this grant yet.
+// FleetOTAPeer uses the mounted credential for device-management's OTA calls.
+type FleetOTAPeer struct{ svcclient.Seam }
+
+func NewFleetOTAPeer(um config.UserManagementConfiguration, url string) FleetOTAPeer {
+	return FleetOTAPeer{svcclient.NewFleetOTASeam(um, url)}
+}
+
+// FleetOTAEligibilityReader reads eligibility using the bound OTA peer.
 func FleetOTAEligibilityReader(peer svcclient.Seam) func(context.Context, string) (FleetOTAArtifact, []string, error) {
 	return func(ctx context.Context, token string) (FleetOTAArtifact, []string, error) {
 		tenant, ok := core.TenantFromContext(ctx)

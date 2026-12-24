@@ -634,6 +634,7 @@ var sweepExemptions = map[string]string{
 	"update-management.otaAssignmentEligibility": "only device-management with the dedicated service grant " +
 		"can check an artifact for OTA assignment. The tenant administrator running this sweep is refused. " +
 		"The update-management GraphQL tests cover the service query and its authorization.",
+	"update-management.otaFleetReceipt": "only the bound OTA peer can read a receipt for its original reservation",
 	"update-management.updateAssignment": "an assignment is addressed by a token the platform mints when " +
 		"the artifact is assigned, so the sweep has no value to supply; the update-assignment entity " +
 		"reads the SAME door back by the token its receipt recorded, and updateAssignments is swept",

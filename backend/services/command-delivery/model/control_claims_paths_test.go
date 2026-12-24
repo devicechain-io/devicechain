@@ -420,7 +420,7 @@ func TestEveryActuationPathConsultsControlClaims(t *testing.T) {
 				case "insertProposalCommandTx":
 					gate = "admitEnqueue"
 				}
-				admitted := claimsBefore(calls, call, gate)
+				admitted := claimsBefore(calls, call, gate, strings.HasPrefix(path.file, claimsOTA))
 				admittedAt[key] = admitted
 				matched = append(matched, matchedPath{path, position, admitted})
 			}
@@ -563,7 +563,11 @@ func claimsEncloses(outer, inner *ast.FuncLit) bool {
 		(inner != nil && outer.Pos() <= inner.Pos() && inner.End() <= outer.End())
 }
 
-func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
+// enclosing admits a gate in the function body or in a closure around the effect's closure. Only
+// update-management rows get it: OTA admits before its database transaction, whose callback holds the
+// effect. Every other row, command-delivery's included, must have the gate inside the very closure
+// that holds the effect, so a gate moved out of its transaction turns the scan red.
+func claimsBefore(calls []claimsCall, effect claimsCall, gate string, enclosing bool) bool {
 	if gate == "" {
 		return false
 	}
@@ -575,9 +579,11 @@ func claimsBefore(calls []claimsCall, effect claimsCall, gate string) bool {
 			}
 			continue
 		}
-		// A gate in the function body, or in a closure that contains the effect's closure, ran first:
-		// OTA admits before its database transaction, whose callback holds the effect.
-		if call.End() <= effect.Pos() && claimsEncloses(call.closure, effect.closure) && call.checked &&
+		scope := call.closure == effect.closure
+		if enclosing {
+			scope = claimsEncloses(call.closure, effect.closure)
+		}
+		if call.End() <= effect.Pos() && scope && call.checked &&
 			(gate == claimsName(call.Fun) || gate == claimsQualifiedName(call)) {
 			return true
 		}
@@ -1154,4 +1160,49 @@ func claimsInterfaceMethod(fn *types.Func, name string) bool {
 	typ := fn.Pkg().Scope().Lookup(name)
 	method, _, _ := types.LookupFieldOrMethod(typ.Type(), false, nil, fn.Name())
 	return method == fn
+}
+
+// Plant: a gate that runs before the closure holding the effect admits it only for an
+// update-management row; for any other row (command-delivery's own transaction) it must turn red.
+func TestClaimsGateOutsideTheEffectClosureAdmitsOnlyUpdateManagement(t *testing.T) {
+	const src = `package p
+func (a *Api) assign() error {
+	if err := admitUpdate(a); err != nil {
+		return err
+	}
+	return a.db.Transaction(func(tx int) error {
+		return a.publish(tx)
+	})
+}
+func (a *Api) inside() error {
+	return a.db.Transaction(func(tx int) error {
+		if err := admitUpdate(a); err != nil {
+			return err
+		}
+		return a.publish(tx)
+	})
+}`
+	f, err := parser.ParseFile(token.NewFileSet(), "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judge := func(fn int, enclosing bool) bool {
+		calls := claimsCalls(f.Decls[fn])
+		var effect claimsCall
+		for _, call := range calls {
+			if claimsName(call.Fun) == "publish" {
+				effect = call
+			}
+		}
+		return claimsBefore(calls, effect, "admitUpdate", enclosing)
+	}
+	if !judge(0, true) {
+		t.Error("update-management: a gate before the transaction must admit its effect")
+	}
+	if judge(0, false) {
+		t.Error("another service: a gate moved out of the effect's transaction was admitted")
+	}
+	if !judge(1, false) || !judge(1, true) {
+		t.Error("a gate inside the effect's own closure must admit it everywhere")
+	}
 }

@@ -9,6 +9,9 @@ import "sort"
 // attempts whose holder is gone. It equals handoff.WorkloadReconciler.
 const DispatchReconcilerCaller = "dispatch-reconciler"
 
+// FleetOTACaller is device-management's bound subject for the tenant OTA peer.
+const FleetOTACaller = "fleet-ota"
+
 // The BOUND SERVICE callers: callers that obtain service tokens only through the bound mint
 // (AreaServiceTokenPath), under the same three rules as an area-bound area (the subject is the
 // caller whose mounted credential matched, the ceiling is enforced, the shared secret is not read),
@@ -30,10 +33,10 @@ const DispatchReconcilerCaller = "dispatch-reconciler"
 // are still to be built. Until then nothing can mint as it, which is the point of listing it: the
 // shared secret must never be the way.
 //
-// A bound service caller has no tenant plane: it calls an identity-plane operation of its own
-// user-management, so svcclient hands it a token (Client.Token) and refuses it a tenant query.
+// svcclient permits tenant queries for the OTA peer. Other bound callers use explicit tokens.
 var boundServiceCallers = map[string]struct{}{
 	FleetManagerCaller:       {},
+	FleetOTACaller:           {},
 	DispatchReconcilerCaller: {},
 }
 

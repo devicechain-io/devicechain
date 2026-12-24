@@ -254,6 +254,8 @@ func TestServiceTokenHandlerRefusesBoundServiceCallers(t *testing.T) {
 			{"command-delivery", []string{standing}},
 			{"device-management", []string{string(auth.OTAEligibilityRead)}},
 			{"command-delivery", []string{string(auth.DeviceRead), string(auth.OTAEligibilityRead)}},
+			{strings.ToUpper(auth.FleetOTACaller), []string{string(auth.AuthorityAll)}},
+			{"device-management", []string{strings.ToUpper(string(auth.OTAFleetHandoff))}},
 			{auth.DispatchReconcilerCaller, []string{string(auth.CommandReconcile)}},
 			{"Dispatch-Reconciler", []string{string(auth.CommandClaim)}},
 			{"lwm2m-ingest", []string{string(auth.CommandReconcile)}},

@@ -281,6 +281,8 @@ func TestFleetPGOTAHandoffRestartBeforeSend(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FleetPostReserved, outcome.Outcome)
 	require.Zero(t, peer.calls)
+	require.NoError(t, api.RDB.DB(ctx).First(&lines[0], lines[0].ID).Error)
+	require.True(t, lines[0].OTATenantEpoch.Valid && lines[0].OTATenantEpoch.Time.IsZero())
 	replica := NewApi(api.RDB)
 	replica.OTAHandoff = peer
 	_, err = replica.DriveFleetOperation(ctx, op.Token, DefaultFleetCaps)
