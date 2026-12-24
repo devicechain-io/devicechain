@@ -118,36 +118,23 @@ func TestMajorPauseFindsPinnedRecordAfterDeclarationMoves(t *testing.T) {
 	}
 	cs := fake.NewClientset(entry)
 	opts := UpgradeOptions{Options: Options{Instance: inst.Name, ImageVersion: target.Release}}
-	p, err := findUpgradePause(t.Context(), dyn, cs, opts, true)
+	p, err := findUpgradePause(t.Context(), dyn, cs, opts)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.Equal(t, "migration-started", p.record.Phase)
 	require.Equal(t, "7", p.entry.Data["helmRevision"])
 
 	opts.ImageVersion = "v2.0.1"
-	_, err = findUpgradePause(t.Context(), dyn, cs, opts, true)
+	_, err = findUpgradePause(t.Context(), dyn, cs, opts)
 	require.ErrorContains(t, err, "for v2.0.0")
 
 	entry.Data[v2PauseKey] = `{"Phase":"done"}`
 	_, err = cs.CoreV1().ConfigMaps(ns).Update(t.Context(), entry, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	opts.ImageVersion = target.Release
-	p, err = findUpgradePause(t.Context(), dyn, cs, opts, true)
+	p, err = findUpgradePause(t.Context(), dyn, cs, opts)
 	require.NoError(t, err)
 	require.Nil(t, p, "a finished pause must not hold back later upgrades of the same version")
-}
-
-// rollingCrossing tests the crossing as it was before the planned pause.
-func rollingCrossing(t *testing.T) {
-	old := majorPauseAvailable
-	majorPauseAvailable = func() bool { return false }
-	t.Cleanup(func() { majorPauseAvailable = old })
-}
-
-func TestMajorPauseSelection(t *testing.T) {
-	require.True(t, majorPauseAvailable())
-	require.True(t, selectsMajorPause(true, true), "the v1.18 crossing pauses")
-	require.False(t, selectsMajorPause(true, false), "minors and patches still roll")
 }
 
 func TestMajorPauseRecoveryPrecedesPendingAndDeployedChecks(t *testing.T) {
@@ -222,13 +209,12 @@ func testPauseCommand(t *testing.T, mode string) {
 		st.KubeContext, st.ValuesOverlay = binding.KubeContext, opts.ValuesOverlay
 		return &st, nil
 	}
-	oldOn, oldCfg, oldHelm, oldSQL := majorPauseAvailable, helmActionConfigFor, pauseHelm, pauseStores
+	oldCfg, oldHelm, oldSQL := helmActionConfigFor, pauseHelm, pauseStores
 	oldClients, oldRequire, oldLogin := claimClientsFor, requireOperatorFor, upgradeLoginSession
 	t.Cleanup(func() {
-		majorPauseAvailable, helmActionConfigFor, pauseHelm, pauseStores = oldOn, oldCfg, oldHelm, oldSQL
+		helmActionConfigFor, pauseHelm, pauseStores = oldCfg, oldHelm, oldSQL
 		claimClientsFor, requireOperatorFor, upgradeLoginSession = oldClients, oldRequire, oldLogin
 	})
-	majorPauseAvailable = func() bool { return true }
 	requireOperatorFor = func(context.Context, string, string, string) error { return nil }
 	claimClientsFor = func(string) (string, kubernetes.Interface, error) { return ns, typed, nil }
 	pauseStores = func(v2Pause, context.Context, string, string) (pauseDatabases, error) {

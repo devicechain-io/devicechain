@@ -6,7 +6,6 @@ package bootstrap
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -34,12 +33,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
-	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -346,105 +343,6 @@ func stubWriterIsolation(t *testing.T) *error {
 	return &refusal
 }
 
-func TestV2DrainsBridgeWritersBeforeHelm(t *testing.T) {
-	rollingCrossing(t)
-	const area = deviceWriterArea
-	ns := InstanceNamespace("i")
-	d := writerDeployment()
-	*d.Spec.Replicas = 2
-	d.Status.Replicas, d.Status.UpdatedReplicas, d.Status.ReadyReplicas, d.Status.AvailableReplicas = 2, 2, 2, 2
-	second := bridgeTestPod(area, "v1.18.1", "sha256:"+strings.Repeat("a", 64))
-	second.Name = "second"
-	dyn, typed, st, operatorNS, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD(), d, second)
-	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, operatorNS, st)
-	require.NoError(t, err)
-	require.NotNil(t, entry)
-	_, err = typed.CoreV1().ConfigMaps(operatorNS).Create(t.Context(), entry, metav1.CreateOptions{})
-	require.NoError(t, err)
-	resizeCalls(t, nil)
-	refusal := stubWriterIsolation(t)
-	var raiseOnPatch error
-	helm, patches := 0, 0
-	apply := func() error { helm++; return nil }
-	retry := func() {
-		next, err := precheckV2Upgrade(t.Context(), dyn, typed, operatorNS, st)
-		require.NoError(t, err)
-		require.Nil(t, next)
-	}
-	pods := typed.CoreV1().Pods(ns)
-	deployments := typed.AppsV1().Deployments(ns)
-	typed.PrependReactor("patch", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		patches++
-		*refusal = raiseOnPatch
-		var patch appsv1.Deployment
-		require.NoError(t, json.Unmarshal(a.(k8stesting.PatchAction).GetPatch(), &patch))
-		for _, name := range []string{area, second.Name} {
-			pod := second.DeepCopy()
-			pod.Name = name
-			pod.Annotations = patch.Spec.Template.Annotations
-			require.NotEmpty(t, pod.Annotations[restartedAt])
-			require.NoError(t, typed.Tracker().Update(corev1.SchemeGroupVersion.WithResource("pods"), pod, ns))
-		}
-		return false, nil, nil
-	})
-	synctest.Test(t, func(t *testing.T) {
-		// Both replacement pods exist. Only stale status holds Helm back.
-		d.Status.ObservedGeneration--
-		_, err := deployments.UpdateStatus(t.Context(), d, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		start := time.Now()
-		err = rolloutWithLoginResize(t.Context(), st, apply)
-		require.ErrorContains(t, err, "replacement replicas")
-		require.Equal(t, 15*time.Minute, time.Since(start))
-		require.Zero(t, helm)
-		require.Equal(t, 1, patches)
-
-		// Now only the extra terminating pod holds Helm back. This run restarts again: a pod
-		// of the last run's restart may have connected while the default was raised.
-		current, err := deployments.Get(t.Context(), area, metav1.GetOptions{})
-		require.NoError(t, err)
-		current.Status.ObservedGeneration = current.Generation
-		_, err = deployments.UpdateStatus(t.Context(), current, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		old := second.DeepCopy()
-		old.Name = "terminating"
-		old.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-		old.Finalizers = []string{"test/draining"}
-		// A copy that carries the area label but is not the Deployment's own: the refusal names its owner.
-		old.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "copy-7f9", Controller: new(true)}}
-		require.NoError(t, typed.Tracker().Create(corev1.SchemeGroupVersion.WithResource("pods"), old, ns))
-		retry()
-		err = rolloutWithLoginResize(t.Context(), st, apply)
-		require.ErrorContains(t, err, "waiting for old pod terminating (owned by ReplicaSet copy-7f9) to exit")
-		require.Zero(t, helm)
-		require.Equal(t, 2, patches)
-		require.NoError(t, pods.Delete(t.Context(), old.Name, metav1.DeleteOptions{}))
-		retry()
-		require.NoError(t, rolloutWithLoginResize(t.Context(), st, apply))
-		require.Equal(t, 1, helm)
-		require.Equal(t, 3, patches)
-
-		*refusal = errors.New("serializable")
-		retry()
-		require.ErrorIs(t, rolloutWithLoginResize(t.Context(), st, apply), *refusal)
-		require.Equal(t, 1, helm)
-		require.Equal(t, 3, patches)
-		*refusal = nil
-		retry()
-		require.NoError(t, rolloutWithLoginResize(t.Context(), st, apply))
-		require.Equal(t, 4, patches)
-		require.Equal(t, 2, helm)
-
-		// A default raised while the pods roll reached the sessions they opened.
-		raised := errors.New("raised during the restart")
-		raiseOnPatch = raised
-		retry()
-		require.ErrorIs(t, rolloutWithLoginResize(t.Context(), st, apply), raised)
-		require.Equal(t, 5, patches)
-		require.Equal(t, 2, helm)
-	})
-}
-
 // DCCTL_TEST_POSTGRES_URL points to a disposable PostgreSQL 16 or 17.
 // Only the Kubernetes port forward is replaced. Each check signs in anew
 // as the non-superuser instance owner used for startup migrations.
@@ -559,132 +457,7 @@ func TestInstanceDatabaseBridgeWriterIsolation(t *testing.T) {
 }
 
 // writerDeployment is a converged bridge Deployment with the chart's own strategy.
-func writerDeployment() *appsv1.Deployment {
-	d := rolledDeployment(InstanceNamespace("i"), deviceWriterArea, 2, rolloutDone)
-	d.Labels = map[string]string{areaLabel: deviceWriterArea}
-	d.Spec.Strategy.RollingUpdate.MaxSurge = new(intstr.FromInt32(1))
-	d.Spec.Strategy.RollingUpdate.MaxUnavailable = new(intstr.FromInt32(0))
-	return d
-}
-
-func TestBridgeRestartStrategy(t *testing.T) {
-	stubWriterIsolation(t)
-	number, percent := intstr.FromInt32, intstr.FromString
-	for _, tc := range []struct {
-		name               string
-		replicas           int32
-		surge, unavailable intstr.IntOrString
-		edit               func(*appsv1.Deployment)
-		want               string
-	}{
-		{"chart default", 1, number(1), number(0), nil, ""},
-		{"API default", 1, percent("25%"), percent("25%"), nil, ""},
-		{"unset limits", 1, number(1), number(0), func(d *appsv1.Deployment) { d.Spec.Strategy.RollingUpdate = nil }, ""},
-		{"both round to zero", 1, number(0), percent("25%"), nil, "maxUnavailable=25% and maxSurge=0"},
-		{"both round to zero with a spare", 2, number(0), percent("25%"), nil, ""},
-		{"absolute", 2, number(1), number(2), nil, "maxUnavailable=2"},
-		{"percent", 2, number(1), percent("100%"), nil, "maxUnavailable=100%"},
-		{"recreate", 2, number(1), number(0), func(d *appsv1.Deployment) {
-			d.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
-		}, "Recreate"},
-		{"paused", 2, number(1), number(0), func(d *appsv1.Deployment) { d.Spec.Paused = true },
-			"kubectl -n dci-i rollout resume deployment/device-management"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := writerDeployment()
-			d.Spec.Replicas = &tc.replicas
-			d.Spec.Strategy.RollingUpdate.MaxSurge = &tc.surge
-			d.Spec.Strategy.RollingUpdate.MaxUnavailable = &tc.unavailable
-			if tc.edit != nil {
-				tc.edit(d)
-			}
-			typed := kubefake.NewClientset(d)
-			b := bridgeWriterCheck{typed: typed}
-			if tc.want == "" {
-				require.NoError(t, b.check(t.Context(), &State{Instance: "i"}))
-				return
-			}
-			require.ErrorContains(t, b.check(t.Context(), &State{Instance: "i"}), tc.want)
-			synctest.Test(t, func(t *testing.T) {
-				require.ErrorContains(t, b.drain(t.Context(), &State{Instance: "i"}), tc.want)
-			})
-			assertV2EntryReadOnly(t, typed.Actions())
-		})
-	}
-}
-
-// stalledPods answers no pod list until the request's own deadline passes.
-type stalledPods struct{ kubernetes.Interface }
-type stalledCore struct{ typedcorev1.CoreV1Interface }
-type stalledList struct{ typedcorev1.PodInterface }
-
-func (s stalledPods) CoreV1() typedcorev1.CoreV1Interface { return stalledCore{s.Interface.CoreV1()} }
-func (s stalledCore) Pods(ns string) typedcorev1.PodInterface {
-	return stalledList{s.CoreV1Interface.Pods(ns)}
-}
-func (stalledList) List(ctx context.Context, _ metav1.ListOptions) (*corev1.PodList, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-func TestBridgeDrainBoundsItsRequests(t *testing.T) {
-	stubWriterIsolation(t)
-	b := bridgeWriterCheck{typed: stalledPods{kubefake.NewClientset(writerDeployment())}}
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
-		defer cancel()
-		start := time.Now()
-		require.ErrorContains(t, b.drain(ctx, &State{Instance: "i"}), "draining old device-management connections")
-		require.Equal(t, writerDrainTimeout, time.Since(start))
-	})
-}
-
-// A bare pod with the area label has nothing that would restart it; say so rather than name no one.
-func TestBridgeDrainNamesAPodWithoutAController(t *testing.T) {
-	pod := bridgeTestPod(deviceWriterArea, "v1.18.1", "")
-	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Node", Name: "n", Controller: new(false)}}
-	require.Equal(t, "no controller", podController(pod))
-}
-
-// A killed run can leave a surge pod that has not started. It has no digest to
-// compare, so a retry judges the image it asks for; a first run still refuses.
-func TestV2RetryAcceptsAnUnstartedApprovedPod(t *testing.T) {
-	rollingCrossing(t)
-	dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD(), writerDeployment())
-	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
-	require.NoError(t, err)
-	pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
-	surge := bridgeTestPod(deviceWriterArea, "v1.18.1", "")
-	surge.Name, surge.Spec.NodeName = "surge", ""
-	surge.Status = corev1.PodStatus{Phase: corev1.PodPending}
-	_, err = pods.Create(t.Context(), surge, metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
-	require.ErrorContains(t, err, "Pod surge")
-
-	_, err = typed.CoreV1().ConfigMaps(ns).Create(t.Context(), entry, metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
-	require.NoError(t, err)
-
-	surge.Spec.Containers[0].Image = DefaultImageRegistry + "/" + deviceWriterArea + ":v1.17.3"
-	_, err = pods.Update(t.Context(), surge, metav1.UpdateOptions{})
-	require.NoError(t, err)
-	_, err = precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
-	require.ErrorContains(t, err, "Pod surge")
-
-	// A running pod with no digest is not excused: something is running, unidentified.
-	surge = bridgeTestPod(deviceWriterArea, "v1.18.1", "")
-	surge.Name = "surge"
-	surge.Status.ContainerStatuses = nil
-	_, err = pods.Update(t.Context(), surge, metav1.UpdateOptions{})
-	require.NoError(t, err)
-	_, err = precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
-	require.ErrorContains(t, err, "Pod surge")
-}
-
 func TestBridgeZeroReplicas(t *testing.T) {
-	stubWriterIsolation(t)
 	ns := InstanceNamespace("i")
 	d := rolledDeployment(ns, deviceWriterArea, 2, appsv1.DeploymentStatus{ObservedGeneration: 2})
 	d.Labels = map[string]string{areaLabel: deviceWriterArea}
@@ -696,98 +469,7 @@ func TestBridgeZeroReplicas(t *testing.T) {
 	typed.ClearActions()
 	_, err = precheckV2Upgrade(t.Context(), dyn, typed, operatorNS, st)
 	require.NoError(t, err)
-	synctest.Test(t, func(t *testing.T) {
-		require.NoError(t, st.bridgeWriters.drain(t.Context(), st))
-	})
 	assertV2EntryReadOnly(t, typed.Actions())
-}
-
-func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {
-	rollingCrossing(t)
-	crd := bridgeTestCRD()
-	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", crd)
-	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
-	if err != nil || entry == nil {
-		t.Fatalf("converged bridge did not earn an attempt: %v", err)
-	}
-	api := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
-	pod := bridgeTestPod(areas[0], "v2.0.0", "sha256:"+strings.Repeat("b", 64))
-	if _, err := api.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err == nil {
-		t.Fatal("mixed rollout without an admitted attempt passed")
-	}
-	cms := typed.CoreV1().ConfigMaps(ns)
-	if _, err := cms.Create(t.Context(), entry, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if next, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err != nil || next != nil {
-		t.Fatalf("resuming admitted target: %v, %v", next, err)
-	}
-	for _, key := range []string{"targetVersion", "targetRegistry", "targetManifest", "instanceUID", "crdUID", "clusterUID", "rewriteID", "helmRevision"} {
-		t.Run(key, func(t *testing.T) {
-			cm, err := cms.Get(t.Context(), entry.Name, metav1.GetOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cm.Data[key] = "forged"
-			if _, err := cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err == nil {
-				t.Fatalf("mismatched attempt %s authorized a retry", key)
-			}
-			cm.Data[key] = entry.Data[key]
-			if _, err := cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-func TestV2EntryChecksOAuthParityDuringMixedRollout(t *testing.T) {
-	rollingCrossing(t)
-	for _, tc := range []struct {
-		name string
-		env  []corev1.EnvVar
-		want string
-	}{
-		{name: "enforce", env: []corev1.EnvVar{{Name: unscopedEnv, Value: "enforce"}}},
-		{name: "observe", env: []corev1.EnvVar{{Name: unscopedEnv, Value: "observe"}}, want: "must enforce the OAuth scope rule"},
-		{name: "unset", want: "must enforce the OAuth scope rule"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
-			entry, err := precheckV2Upgrade(ctx, dyn, typed, ns, st)
-			require.NoError(t, err)
-			require.NotNil(t, entry)
-			_, err = typed.CoreV1().ConfigMaps(ns).Create(ctx, entry, metav1.CreateOptions{})
-			require.NoError(t, err)
-
-			pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
-			replacement := bridgeTestPod("user-management", "v2.0.0", "sha256:"+strings.Repeat("b", 64))
-			_, err = pods.Update(ctx, replacement, metav1.UpdateOptions{})
-			require.NoError(t, err)
-			bridge := bridgeTestPod("user-management", "v1.18.1", "sha256:"+strings.Repeat("a", 64))
-			bridge.Name = "user-management-v118"
-			bridge.Spec.Containers[0].Env = tc.env
-			_, err = pods.Create(ctx, bridge, metav1.CreateOptions{})
-			require.NoError(t, err)
-
-			typed.ClearActions()
-			next, err := precheckV2Upgrade(ctx, dyn, typed, ns, st)
-			require.Nil(t, next)
-			if tc.want == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, "Pod user-management-v118")
-				require.ErrorContains(t, err, tc.want)
-			}
-			assertV2EntryReadOnly(t, typed.Actions())
-		})
-	}
 }
 
 func TestV2InstallRefusesNginxOnlyBeforeReturningWriteClients(t *testing.T) {
@@ -971,36 +653,46 @@ func TestRollingV2UpgradesSkipPausePreview(t *testing.T) {
 		require.Empty(t, shown, target)
 		require.Zero(t, *probes, target)
 	}
+
+	// The identity-only v2 check admits a pending replacement that requests the
+	// target image. A running copy of v1.18 or a running pod without a digest refuses.
+	pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
+	replacement := bridgeTestPod(areas[0], st.ImageVersion, "")
+	replacement.Name = "unstarted-target"
+	replacement.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	replacement, err = pods.Create(t.Context(), replacement, metav1.CreateOptions{})
+	require.NoError(t, err)
+	plan, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	require.NoError(t, err)
+	require.Nil(t, plan)
+
+	old := bridgeTestPod(areas[0], "v1.18.1", "sha256:"+strings.Repeat("a", 64))
+	old.Name = "leftover-v118"
+	_, err = pods.Create(t.Context(), old, metav1.CreateOptions{})
+	require.NoError(t, err)
+	_, err = precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	require.ErrorContains(t, err, old.Name)
+	require.NoError(t, pods.Delete(t.Context(), old.Name, metav1.DeleteOptions{}))
+
+	replacement.Status.Phase = corev1.PodRunning
+	_, err = pods.UpdateStatus(t.Context(), replacement, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	_, err = precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+	require.ErrorContains(t, err, replacement.Name)
 }
 
-func TestV2UpgradeRechecksAndRecordsItsAttemptUnderClaim(t *testing.T) {
-	rollingCrossing(t)
-	t.Run("isolation refused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "isolation refused") })
-	t.Run("strategy refused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "strategy refused") })
-	t.Run("paused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "paused") })
+func TestV2UpgradeRechecksAndRecordsItsPauseUnderClaim(t *testing.T) {
 	t.Run("late old pod", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "late old pod") })
-	t.Run("certified attempt", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "certified attempt") })
+	t.Run("accepted pause", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "accepted pause") })
 	// A refusal after the lease-held recheck (here the database login check) records no
 	// attempt: one left behind would pin a retry to a target nothing moved to.
 	t.Run("login refused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "login refused") })
 }
 
 func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
-	refusal := stubWriterIsolation(t)
-	if mode == "isolation refused" {
-		*refusal = errors.New("isolation refused")
-	}
 	plantOldPod := mode == "late old pod"
 	loginRefused := errors.New("login refused")
-	writer := writerDeployment()
-	refusedRollout := ""
-	switch mode {
-	case "strategy refused":
-		refusedRollout, writer.Spec.Strategy.Type = "Recreate", appsv1.RecreateDeploymentStrategyType
-	case "paused":
-		refusedRollout, writer.Spec.Paused = "rollout resume", true
-	}
-	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD(), writer)
+	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
 	st.Values = compactState(true).Values
 	st.Compact, st.NoTLS, st.NoMonitoring, st.SkipInfrastructure = true, true, true, true
 	st.LiveVolumes.JetStream = "100Gi"
@@ -1021,7 +713,6 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 	if err != nil || attempt == nil {
 		t.Fatalf("eligible bridge did not produce an attempt: %v", err)
 	}
-	stubMajorPauseProbe(t, errors.New("broker unreachable"))
 
 	oldRequire, oldLogin := requireOperatorFor, upgradeLoginSession
 	oldClients, oldAcquire := claimClientsFor, acquireClaimFor
@@ -1031,8 +722,6 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 	})
 	requireOperatorFor = func(context.Context, string, string, string) error { return nil }
 	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
-		require.Nil(t, *refusal, "provisioned before checking isolation")
-		require.Empty(t, refusedRollout, "provisioned before checking the rollout")
 		if mode == "login refused" {
 			return loginRefused
 		}
@@ -1051,22 +740,21 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 		}
 		return claim, nil
 	}
+	typed.PrependReactor("create", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		cm := a.(k8stesting.CreateAction).GetObject().(*corev1.ConfigMap)
+		if cm.Name == attempt.Name {
+			cm.UID = "accepted-pause"
+		}
+		return false, nil, nil
+	})
 	typed.ClearActions()
 	shown := captureOutput(t, func() {
 		err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
 			Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
-			DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true,
+			DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true, AcceptMajorPause: true,
 		})
 	})
-	if mode == "isolation refused" {
-		require.ErrorIs(t, err, *refusal)
-		_, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{})
-		require.True(t, apierrors.IsNotFound(err))
-	} else if refusedRollout != "" {
-		require.ErrorContains(t, err, refusedRollout)
-		_, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{})
-		require.True(t, apierrors.IsNotFound(err))
-	} else if mode == "login refused" {
+	if mode == "login refused" {
 		if !errors.Is(err, loginRefused) {
 			t.Fatalf("upgrade = %v, want the login refusal", err)
 		}
@@ -1079,11 +767,26 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 		if err == nil || !strings.Contains(err.Error(), "has no declaration plan") {
 			t.Fatalf("upgrade did not reach the declaration boundary: %v", err)
 		}
-		require.Contains(t, shown, "Today's command still performs a rolling upgrade")
-		require.Contains(t, shown, "could not measure MQTT capture. broker unreachable")
-		if _, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{}); err != nil {
-			t.Fatalf("upgrade reached the declaration boundary without recording the attempt: %v", err)
+		require.Contains(t, shown, "Planned service pause")
+		recorded, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{})
+		require.NoError(t, err, "the accepted pause must be durable before the declaration write")
+		require.Contains(t, recorded.Data[v2PauseKey], `"Phase":"preparing"`)
+		// The same command run again, with the pause already recorded, resumes it: the claim's
+		// own agreement check (a pause plan exactly when a pause is selected) must not fire.
+		var again error
+		captureOutput(t, func() {
+			again = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+				Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
+				DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true, AcceptMajorPause: true,
+			})
+		})
+		if again == nil || !strings.Contains(again.Error(), "has no declaration plan") {
+			t.Fatalf("resumed pause did not reach the declaration boundary: %v", again)
 		}
+		require.NotContains(t, again.Error(), "the deployed release changed")
+		resumed, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, recorded.UID, resumed.UID, "the resumed pause keeps its accepted record")
 	} else if err == nil || !strings.Contains(err.Error(), "planted-under-claim") {
 		t.Fatalf("the lease-held recheck did not find the planted Pod: %v", err)
 	}
@@ -1582,11 +1285,8 @@ func TestCompletedStorageProofSurvivesARotatedReceipt(t *testing.T) {
 	}
 }
 
-// A retry of an admitted entry checks image identity only: a rollout the first attempt left
-// unready is repaired by the upgrade that would repair it. A later v2.0 patch replaces an
-// attempt nothing moved under, and a Pod already on the old target still refuses.
-func TestV2EntryRetryRepairsAndReplacesItsAttempt(t *testing.T) {
-	rollingCrossing(t)
+// A new pause can replace an unused attempt while every Pod still runs the approved bridge.
+func TestV2EntryReplacesAnUnusedAttempt(t *testing.T) {
 	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
 	runBridgeUpgradeToEntry(t, dyn, typed, st)
 	attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
@@ -1596,20 +1296,6 @@ func TestV2EntryRetryRepairsAndReplacesItsAttempt(t *testing.T) {
 	if _, err := typed.CoreV1().ConfigMaps(ns).Create(t.Context(), attempt, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
-	pod, err := pods.Get(t.Context(), areas[0], metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pod.Status.Conditions = nil // left unready by the first attempt
-	if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if again, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st); err != nil || again != nil {
-		t.Fatalf("a retry of the admitted attempt = %v, %v; want it to proceed to the repair", again, err)
-	}
-
-	// Another target: a different attempt, and every Pod still the approved bridge.
 	cms := typed.CoreV1().ConfigMaps(ns)
 	recorded, err := cms.Get(t.Context(), attempt.Name, metav1.GetOptions{})
 	if err != nil {
@@ -1620,10 +1306,7 @@ func TestV2EntryRetryRepairsAndReplacesItsAttempt(t *testing.T) {
 	if _, err := cms.Update(t.Context(), recorded, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-	if _, err := pods.Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	pods := typed.CoreV1().Pods(InstanceNamespace(st.Instance))
 	replacement, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
 	if err != nil || replacement == nil || replacement.ResourceVersion == "" {
 		t.Fatalf("an attempt nothing moved under was not replaced conditionally: %v, %v", replacement, err)
