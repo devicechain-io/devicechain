@@ -713,7 +713,7 @@ func registerAdminHandler() {
 		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
 		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
 		// ProvisionTenant refuses an unwired initializer before its first commit.
-		if AdminService != nil {
+		if control.Enforced && AdminService != nil {
 			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
 		}
 		if control.Enforced {
