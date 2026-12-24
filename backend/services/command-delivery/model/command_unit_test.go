@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -157,4 +158,46 @@ func TestOldAgentProposalRefusedAfterReplacement(t *testing.T) {
 			require.Empty(t, rig.commands(t))
 		})
 	}
+}
+
+func TestHTTPPullReplacement(t *testing.T) {
+	api, ctx := pullApi(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
+	owner := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "A", DeviceID: 17}}
+	api.Replacement = owner
+	a := WithPullUnit(ctx, owner.ResolvedUnit)
+	enqueuePull(t, api, ctx, "old", nil, nil)
+	rows, err := api.PullCommands(a, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	ok, err := api.AcknowledgeDelivery(a, "old", "d")
+	require.NoError(t, err)
+	require.True(t, ok)
+	enqueuePull(t, api, ctx, "old-queued", nil, nil)
+	stale := commandRow(t, api, ctx, "old-queued")
+
+	// A's authentication and a candidate read both preceded CD's release to B.
+	require.NoError(t, db.Model(&unitswap.Gate{}).Where("device_id = ?", 17).Update("generation", 42).Error)
+	owner.Generation = 42
+	api.Replacement = owner
+	b := WithPullUnit(ctx, owner.ResolvedUnit)
+	enqueuePull(t, api, ctx, "new", nil, nil)
+	rows, err = api.PullCommands(a, "d", 1)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	won, err := api.claimForPull(a, stale, "d")
+	require.NoError(t, err)
+	require.Nil(t, won)
+	won, err = api.claimForPull(b, stale, "d")
+	require.NoError(t, err)
+	require.Nil(t, won)
+	rows, err = api.PullCommands(b, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new", rows[0].Command.Token)
+	_, err = api.AcknowledgeDelivery(b, "old", "d")
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "B must not receive an idempotent ACK for A")
+	_, err = api.RecordPulledResponse(b, "old", "d", true, nil, nil)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "B must not answer A's command")
 }

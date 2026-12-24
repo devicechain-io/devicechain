@@ -510,12 +510,13 @@ func TestReplacementClosurePostgres(t *testing.T) {
 		return row
 	}
 	inflight, requeued, waiting := create("inflight"), create("requeued"), create("waiting")
-	pulled, err := api.PullCommands(ctx, "dev", 1)
+	pullCtx := WithPullUnit(ctx, v.ResolvedUnit)
+	pulled, err := api.PullCommands(pullCtx, "dev", 1)
 	require.NoError(t, err)
 	require.Len(t, pulled, 1)
 	require.Equal(t, inflight.ID, pulled[0].Command.ID)
 	nonce := pulled[0].Command.DispatchNonce.String
-	ok, err := api.AcknowledgeDelivery(ctx, inflight.Token, "dev")
+	ok, err := api.AcknowledgeDelivery(pullCtx, inflight.Token, "dev")
 	require.NoError(t, err)
 	require.True(t, ok)
 	retryNonce, claimed, err := api.MarkSent(ctx, requeued.ID)
@@ -573,10 +574,10 @@ func TestReplacementClosurePostgres(t *testing.T) {
 		payload := "late"
 		_, err := api.MarkResponse(ctx, inflight.Token, "dev", nonce, true, ReachAnswered, &payload, nil)
 		require.ErrorIs(t, err, ErrCommandNotAnswerable)
-		_, err = api.RecordPulledResponse(ctx, inflight.Token, "dev", true, &payload, nil)
-		require.ErrorIs(t, err, ErrCommandNotAnswerable)
-		ok, err := api.AcknowledgeDelivery(ctx, inflight.Token, "dev")
-		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		_, err = api.RecordPulledResponse(pullCtx, inflight.Token, "dev", true, &payload, nil)
+		require.ErrorIs(t, err, unitswap.ErrBlocked)
+		ok, err := api.AcknowledgeDelivery(pullCtx, inflight.Token, "dev")
+		require.ErrorIs(t, err, unitswap.ErrBlocked)
 		require.False(t, ok)
 		require.True(t, before.DeliveredTime.Valid)
 		require.False(t, before.RespondedTime.Valid)
