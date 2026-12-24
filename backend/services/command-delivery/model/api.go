@@ -939,8 +939,12 @@ func (api *Api) liveCommandByToken(ctx context.Context, token string) (*Command,
 
 // loadCommand loads a single command by id.
 func (api *Api) loadCommand(ctx context.Context, id uint) (*Command, error) {
+	return loadCommandOn(api.RDB.DB(ctx), id)
+}
+
+func loadCommandOn(db *gorm.DB, id uint) (*Command, error) {
 	found := &Command{}
-	result := api.RDB.DB(ctx).First(found, id)
+	result := db.First(found, id)
 	if result.Error != nil {
 		return nil, result.Error
 	}
@@ -1467,21 +1471,26 @@ func (api *Api) ParkClaim(ctx context.Context, token, nonce string) (CommandStat
 // stopCancelledBatchCommand settles a still-owned SENT command when its batch
 // has been called off. The caller's predicate also applies to this terminal write.
 func (api *Api) stopCancelledBatchCommand(ctx context.Context, where string, args []any) (bool, error) {
+	return api.stopCancelledBatchCommandOn(api.RDB.DB(ctx), where, args, nil)
+}
+
+func (api *Api) stopCancelledBatchCommandOn(db *gorm.DB, where string, args []any, unit *unitswap.ResolvedUnit) (bool, error) {
+	ctx := db.Statement.Context
 	owned := func(db *gorm.DB) *gorm.DB {
-		return db.Model(&Command{}).
+		return pullUnitCommands(db.Model(&Command{}), unit).
 			Where(where, args...).
 			Where("status = ? AND batch_id IN (?)", CommandSent.String(), api.cancelledBatchIds(ctx))
 	}
 	landing := terminalUpdate(CommandCancelled, OutcomeNotDelivered, map[string]any{"sent_time": sql.NullTime{}})
 	if !api.checksControl() {
-		stopped := owned(api.RDB.DB(ctx)).Updates(landing)
+		stopped := owned(db).Updates(landing)
 		return stopped.RowsAffected == 1, stopped.Error
 	}
 	// NOT_DELIVERED is false while a hand-off is unresolved. A begin locks
 	// the command row, so take that lock first: the update's own snapshot could
 	// predate a begin it waited for.
 	var landed bool
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		// The pull names every command of its device here, not only one.
 		var held []uint
 		if err := owned(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Pluck("id", &held).Error; err != nil {
@@ -2232,8 +2241,11 @@ func (api *Api) MarkResponse(ctx context.Context, commandToken, responder, dispa
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	found := matches[0]
+	return api.markResponse(ctx, api.RDB.DB(ctx), matches[0], commandToken, responder, dispatchNonce, success, reach, payload, errMsg)
+}
 
+func (api *Api) markResponse(ctx context.Context, db *gorm.DB, found *Command, commandToken, responder, dispatchNonce string,
+	success bool, reach Reach, payload, errMsg *string) (*Command, error) {
 	// 🔴 IDENTITY BEFORE ANYTHING ELSE, INCLUDING BEFORE THE TERMINAL FAST PATH. A
 	// forged response to an already-terminal command changes no row, but it is still a
 	// device claiming to be another device, and returning it the command's current state
@@ -2324,7 +2336,7 @@ func (api *Api) MarkResponse(ctx context.Context, commandToken, responder, dispa
 	// the command between this read and this write moves it onto a new nonce and the
 	// answer correctly matches nothing. A NULL nonce — a row never dispatched — matches
 	// nothing either, which is SQL's three-valued logic landing on the right side here.
-	res := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: found.ID}}).
+	res := db.Model(&Command{Model: gorm.Model{ID: found.ID}}).
 		Where("id = ? AND device_token = ? AND dispatch_nonce = ? AND status IN ?",
 			found.ID, responder, dispatchNonce, nonceAnswerableStatusStrings()).
 		Updates(updates)
@@ -2334,7 +2346,7 @@ func (api *Api) MarkResponse(ctx context.Context, commandToken, responder, dispa
 	if res.RowsAffected == 0 {
 		// Re-read rather than trusting `found`: the whole question is where the row is NOW,
 		// and `found` is the snapshot the predicate has already been shown to disagree with.
-		current, err := api.loadCommand(ctx, found.ID)
+		current, err := loadCommandOn(db, found.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -2366,7 +2378,7 @@ func (api *Api) MarkResponse(ctx context.Context, commandToken, responder, dispa
 			"holding for it: the command read %s when the answer was written and reads %s now",
 			ErrCommandNotAnswerable, responder, commandToken, found.Status, current.Status)
 	}
-	return api.loadCommand(ctx, found.ID)
+	return loadCommandOn(db, found.ID)
 }
 
 // CancelCommand cancels a command the platform still holds, by token, moving it to

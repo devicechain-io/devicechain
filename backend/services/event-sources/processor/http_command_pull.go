@@ -123,9 +123,17 @@ const (
 	AnswerNotAnswered PullAnswer = "NOT_ANSWERABLE"
 )
 
+// PullUnit is the physical identity device-management proved for a pull.
+type PullUnit struct {
+	Tenant     string `json:"tenant"`
+	DeviceID   string `json:"deviceId"`
+	Generation string `json:"generation"`
+}
+
 // PullDevice is what authenticating an access token yields.
 type PullDevice struct {
 	Token string
+	Unit  PullUnit
 	// OptedIn is true when the device's type has the HTTP_PULL command channel.
 	OptedIn bool
 }
@@ -137,9 +145,9 @@ type CommandPullBackend interface {
 	// Authenticate proves an access token for a tenant. A nil device with a nil error is the
 	// one answer to every way a token can fail.
 	Authenticate(ctx context.Context, tenant, accessToken string) (*PullDevice, error)
-	Pull(ctx context.Context, tenant, device string, limit int) ([]PulledCommand, error)
-	Ack(ctx context.Context, tenant, device, command string) (PullAnswer, error)
-	Respond(ctx context.Context, tenant, device, command string, success bool, payload, errMsg *string) (PullAnswer, error)
+	Pull(ctx context.Context, device PullDevice, limit int) ([]PulledCommand, error)
+	Ack(ctx context.Context, device PullDevice, command string) (PullAnswer, error)
+	Respond(ctx context.Context, device PullDevice, command string, success bool, payload, errMsg *string) (PullAnswer, error)
 }
 
 // CommandPullMetrics is how the route reports. Any nil field is skipped. None carries a tenant
@@ -282,7 +290,7 @@ func (es *HttpEventSource) UseCommandPull(rt *CommandPullRoute) error {
 // pullAuth is the part every command-pull request shares: validate the path, charge the source,
 // prove the token, check the device and its opt-in. It writes the refusal and returns false when
 // the request is not to proceed.
-func (es *HttpEventSource) pullAuth(w http.ResponseWriter, r *http.Request, op string) (*CommandPullRoute, string, string, bool) {
+func (es *HttpEventSource) pullAuth(w http.ResponseWriter, r *http.Request, op string, pin *PullDevice) (*CommandPullRoute, string, string, bool) {
 	rt := es.commandPull
 	if rt == nil {
 		http.Error(w, "the command channel is not available on this instance", http.StatusServiceUnavailable)
@@ -314,7 +322,7 @@ func (es *HttpEventSource) pullAuth(w http.ResponseWriter, r *http.Request, op s
 		http.Error(w, "too many requests from this source; retry later", http.StatusTooManyRequests)
 		return nil, "", "", false
 	}
-	if !es.proveDevice(w, r, rt, op, tenant, device, bearer) {
+	if !es.proveDevice(w, r, rt, op, tenant, device, bearer, pin) {
 		return nil, "", "", false
 	}
 	return rt, tenant, device, true
@@ -329,7 +337,7 @@ func (es *HttpEventSource) pullAuth(w http.ResponseWriter, r *http.Request, op s
 // HTTP_PULL mid-poll must stop the very next one rather than the next request. The cost is one
 // authentication per PollInterval per held poll.
 func (es *HttpEventSource) proveDevice(w http.ResponseWriter, r *http.Request, rt *CommandPullRoute,
-	op, tenant, device, bearer string) bool {
+	op, tenant, device, bearer string, pin *PullDevice) bool {
 	m := rt.Metrics
 	dev, err := rt.Backend.Authenticate(r.Context(), tenant, bearer)
 	switch {
@@ -338,7 +346,7 @@ func (es *HttpEventSource) proveDevice(w http.ResponseWriter, r *http.Request, r
 		m.request(op, PullResultUnavailable)
 		http.Error(w, "device authentication is unavailable; retry later", http.StatusServiceUnavailable)
 		return false
-	case dev == nil:
+	case dev == nil || (dev.OptedIn && dev.Token == device && pin.Token != "" && dev.Unit != pin.Unit):
 		m.request(op, PullResultUnauthorized)
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "device authentication failed", http.StatusUnauthorized)
@@ -352,6 +360,9 @@ func (es *HttpEventSource) proveDevice(w http.ResponseWriter, r *http.Request, r
 		m.request(op, PullResultForbidden)
 		http.Error(w, "this device's type does not use the HTTP_PULL command channel", http.StatusForbidden)
 		return false
+	}
+	if pin.Token == "" {
+		*pin = *dev
 	}
 	return true
 }
@@ -390,7 +401,8 @@ func toWire(cmds []PulledCommand) pullBody {
 
 // handleCommandPoll serves GET .../commands.
 func (es *HttpEventSource) handleCommandPoll(w http.ResponseWriter, r *http.Request) {
-	rt, tenant, device, ok := es.pullAuth(w, r, "poll")
+	var pin PullDevice
+	rt, tenant, device, ok := es.pullAuth(w, r, "poll", &pin)
 	if !ok {
 		return
 	}
@@ -420,10 +432,10 @@ func (es *HttpEventSource) handleCommandPoll(w http.ResponseWriter, r *http.Requ
 	stop := rt.stopped()
 	bearer, _ := bearerOf(r)
 	for first := true; ; first = false {
-		if !first && !es.proveDevice(w, r, rt, "poll", tenant, device, bearer) {
+		if !first && !es.proveDevice(w, r, rt, "poll", tenant, device, bearer, &pin) {
 			return
 		}
-		cmds, err := rt.Backend.Pull(r.Context(), tenant, device, pullBatch)
+		cmds, err := rt.Backend.Pull(r.Context(), pin, pullBatch)
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -494,7 +506,8 @@ func writePullAnswer(w http.ResponseWriter, m CommandPullMetrics, op string, ans
 
 // handleCommandAck serves POST .../commands/{command}/ack.
 func (es *HttpEventSource) handleCommandAck(w http.ResponseWriter, r *http.Request) {
-	rt, tenant, device, ok := es.pullAuth(w, r, "ack")
+	var pin PullDevice
+	rt, _, _, ok := es.pullAuth(w, r, "ack", &pin)
 	if !ok {
 		return
 	}
@@ -504,7 +517,7 @@ func (es *HttpEventSource) handleCommandAck(w http.ResponseWriter, r *http.Reque
 		http.Error(w, fmt.Sprintf("invalid command in path: %v", err), http.StatusBadRequest)
 		return
 	}
-	answer, err := rt.Backend.Ack(r.Context(), tenant, device, command)
+	answer, err := rt.Backend.Ack(r.Context(), pin, command)
 	if err != nil {
 		log.Warn().Err(err).Msg("Command acknowledgement unavailable; refusing the request")
 		rt.Metrics.request("ack", PullResultUnavailable)
@@ -523,7 +536,8 @@ type responseBody struct {
 
 // handleCommandResponse serves POST .../commands/{command}/response.
 func (es *HttpEventSource) handleCommandResponse(w http.ResponseWriter, r *http.Request) {
-	rt, tenant, device, ok := es.pullAuth(w, r, "response")
+	var pin PullDevice
+	rt, _, _, ok := es.pullAuth(w, r, "response", &pin)
 	if !ok {
 		return
 	}
@@ -557,7 +571,7 @@ func (es *HttpEventSource) handleCommandResponse(w http.ResponseWriter, r *http.
 			payload = &text
 		}
 	}
-	answer, err := rt.Backend.Respond(r.Context(), tenant, device, command, *body.Success, payload, body.Error)
+	answer, err := rt.Backend.Respond(r.Context(), pin, command, *body.Success, payload, body.Error)
 	if err != nil {
 		log.Warn().Err(err).Msg("Command response unavailable; refusing the request")
 		m.request("response", PullResultUnavailable)

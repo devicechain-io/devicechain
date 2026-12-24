@@ -1403,6 +1403,13 @@ type PulledCommand {
     expiresAt: String
 }
 
+"""The physical unit proved by device-management for an internal HTTP command request."""
+input CommandPullUnitInput {
+    """Tenant that owns the unit.""" tenant: String!
+    """Immutable device row ID in decimal.""" deviceId: String!
+    """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
+}
+
 type Mutation {
     """(Preview: may change in a minor release.) Propose one command under an agent's command:propose grant."""
     proposeCommand("""(Preview: may change in a minor release.) Addressed command intent.""" input: AgentCommandProposalInput!): AgentCommandProposalOutcome!
@@ -1559,6 +1566,7 @@ type Mutation {
         deviceToken: String!
         """At most this many commands, up to 16. Omit it for 16."""
         limit: Int
+        """The authenticated physical unit, supplied by the HTTP endpoint.""" unit: CommandPullUnitInput
     ): [PulledCommand!]!
     """
     For the HTTP pull channel: records that the device acknowledged a command a pull handed it,
@@ -1573,6 +1581,7 @@ type Mutation {
         token: String!
         """Token of the device that acknowledged."""
         deviceToken: String!
+        """The authenticated physical unit, supplied by the HTTP endpoint.""" unit: CommandPullUnitInput
     ): String!
     """
     For the HTTP pull channel: records the device's answer to a command a pull handed it,
@@ -1592,6 +1601,7 @@ type Mutation {
         payload: String
         """Why the device did not carry the command out. Optional."""
         error: String
+        """The authenticated physical unit, supplied by the HTTP endpoint.""" unit: CommandPullUnitInput
     ): String!
     """
     For a transport that received a command on the live delivery stream: confirms, just before

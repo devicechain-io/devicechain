@@ -56,10 +56,16 @@ func (f *fakePullBackend) Authenticate(_ context.Context, tenant, token string) 
 	if f.authErr != nil {
 		return nil, f.authErr
 	}
-	return f.tokens[token], nil
+	dev := f.tokens[token]
+	if dev == nil {
+		return nil, nil
+	}
+	proved := *dev
+	proved.Unit.Tenant = tenant
+	return &proved, nil
 }
 
-func (f *fakePullBackend) Pull(_ context.Context, tenant, device string, limit int) ([]PulledCommand, error) {
+func (f *fakePullBackend) Pull(_ context.Context, dev PullDevice, limit int) ([]PulledCommand, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pulls++
@@ -67,8 +73,8 @@ func (f *fakePullBackend) Pull(_ context.Context, tenant, device string, limit i
 		return nil, f.pullErr
 	}
 	if f.pending != nil {
-		f.claims = append(f.claims, commandClaim{tenant, device, limit})
-		key := [2]string{tenant, device}
+		f.claims = append(f.claims, commandClaim{dev.Unit.Tenant, dev.Token, limit})
+		key := [2]string{dev.Unit.Tenant, dev.Token}
 		out := f.pending[key]
 		delete(f.pending, key)
 		return out, nil
@@ -78,17 +84,17 @@ func (f *fakePullBackend) Pull(_ context.Context, tenant, device string, limit i
 	return out, nil
 }
 
-func (f *fakePullBackend) Ack(_ context.Context, tenant, device, command string) (PullAnswer, error) {
+func (f *fakePullBackend) Ack(_ context.Context, dev PullDevice, command string) (PullAnswer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.acked = append(f.acked, settlement{tenant, device, command})
+	f.acked = append(f.acked, settlement{dev.Unit.Tenant, dev.Token, command})
 	return f.ackAns, f.opErr
 }
 
-func (f *fakePullBackend) Respond(_ context.Context, tenant, device, command string, success bool, payload, errMsg *string) (PullAnswer, error) {
+func (f *fakePullBackend) Respond(_ context.Context, dev PullDevice, command string, success bool, payload, errMsg *string) (PullAnswer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.answered = append(f.answered, settlement{tenant, device, command})
+	f.answered = append(f.answered, settlement{dev.Unit.Tenant, dev.Token, command})
 	f.gotBody.success, f.gotBody.payload, f.gotBody.errMsg = success, payload, errMsg
 	return f.respAns, f.opErr
 }
@@ -536,6 +542,9 @@ func TestAHeldPollStopsWhenTheCredentialIsRevokedMidPoll(t *testing.T) {
 		status int
 	}{
 		"revoked": {func(f *fakePullBackend) { delete(f.tokens, "tok-d1") }, http.StatusUnauthorized},
+		"replaced": {func(f *fakePullBackend) {
+			f.tokens["tok-d1"] = &PullDevice{Token: "d1", OptedIn: true, Unit: PullUnit{DeviceID: "1", Generation: "7"}}
+		}, http.StatusUnauthorized},
 		"opted out": {func(f *fakePullBackend) { f.tokens["tok-d1"] = &PullDevice{Token: "d1", OptedIn: false} },
 			http.StatusForbidden},
 		"auth down": {func(f *fakePullBackend) { f.authErr = errors.New("device-management down") },
@@ -543,6 +552,7 @@ func TestAHeldPollStopsWhenTheCredentialIsRevokedMidPoll(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newPullHarness(t, nil)
+			h.backend.tokens["tok-d1"].Unit = PullUnit{DeviceID: "1", Generation: "0"}
 			done := make(chan *http.Response, 1)
 			go func() { done <- h.do(t, http.MethodGet, pullPath+"?wait=10", "tok-d1", "") }()
 			require.Eventually(t, func() bool {

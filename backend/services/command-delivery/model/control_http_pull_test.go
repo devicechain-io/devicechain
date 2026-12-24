@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,6 +40,7 @@ func PullRaceFixture(t *testing.T, reclaim bool) (*Api, context.Context, func() 
 func TestHTTPPullDormantQueries(t *testing.T) {
 	for _, scan := range []bool{false, true} {
 		api, ctx, db, _ := historyFixture(t, true)
+		ctx = WithPullUnit(ctx, unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 17})
 		enableRouteExclusion(t, false)
 		enqueueFor(t, api, ctx, "item", "pump")
 		var queries []string

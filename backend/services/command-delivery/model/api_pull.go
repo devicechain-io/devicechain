@@ -17,6 +17,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/integrity"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 )
 
 // The HTTP pull channel: a device whose type has commandChannel HTTP_PULL cannot be published to,
@@ -150,9 +152,53 @@ func (api *Api) PullCommands(ctx context.Context, deviceToken string, limit int)
 	})
 }
 
+type pullUnitKey struct{}
+
+// WithPullUnit carries the unit proved by device-management over the service plane.
+func WithPullUnit(ctx context.Context, unit unitswap.ResolvedUnit) context.Context {
+	return context.WithValue(ctx, pullUnitKey{}, &unit)
+}
+
+func (api *Api) pullUnit(ctx context.Context) *unitswap.ResolvedUnit {
+	if api.Replacement == nil {
+		return nil
+	}
+	unit, _ := ctx.Value(pullUnitKey{}).(*unitswap.ResolvedUnit)
+	return unit
+}
+
+// The device row ID and explicit generation must match together. Unknown
+// legacy bindings never match, including on the original generation.
+func pullUnitCommands(q *gorm.DB, unit *unitswap.ResolvedUnit) *gorm.DB {
+	if unit == nil {
+		return q
+	}
+	binding := q.Session(&gorm.Session{NewDB: true}).Model(&CommandUnit{}).Select("1").
+		Where("tenant_id = commands.tenant_id AND command_id = commands.id AND unit_generation = ?", unit.Generation)
+	return q.Where("device_incarnation = ? AND EXISTS (?)", unit.DeviceID, binding)
+}
+
+func (api *Api) withPullUnit(ctx context.Context, work func(*gorm.DB, *unitswap.ResolvedUnit) error) error {
+	db := api.RDB.DB(ctx)
+	if api.Replacement == nil {
+		return work(db, nil)
+	}
+	unit := api.pullUnit(ctx)
+	if unit == nil {
+		return unitswap.ErrBlocked
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := unitswap.AdmitResolved(tx, *unit); err != nil {
+			return err
+		}
+		return work(tx, unit)
+	}, api.activationTx(db)...)
+}
+
 func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int, scanBacklog bool,
 	claim func(context.Context, *Command) (*Command, error),
 ) ([]*PulledCommand, error) {
+	unit := api.pullUnit(ctx)
 	if limit <= 0 || limit > MaxPullBatch {
 		limit = MaxPullBatch
 	}
@@ -168,15 +214,22 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
-	if _, err := api.FailUnacknowledgedPulls(ctx, deviceToken, now); err != nil {
-		return nil, err
-	}
 	// 🔴 A CALLED-OFF BATCH'S UNACKNOWLEDGED HAND-OUTS END HERE. Cancellation leaves SENT rows
 	// alone, so one a pull handed out and never saw acknowledged would otherwise be offered again
 	// after PullAckWait. Only the pull's own, unacknowledged rows: an acknowledged command is one
 	// the device holds, and the same brake ConfirmDispatch applies is not this one's to pull back.
-	if _, err := api.stopCancelledBatchCommand(ctx,
-		"device_token = ? AND delivery_attempts IS NOT NULL AND delivered_time IS NULL", []any{deviceToken}); err != nil {
+	err := api.withPullUnit(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit) error {
+		if _, err := api.failUnacknowledgedPulls(db, deviceToken, now, unit); err != nil {
+			return err
+		}
+		_, err := api.stopCancelledBatchCommandOn(db,
+			"device_token = ? AND delivery_attempts IS NOT NULL AND delivered_time IS NULL", []any{deviceToken}, unit)
+		return err
+	})
+	if errors.Is(err, unitswap.ErrBlocked) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	liveSQL, liveArgs := liveWhere(now)
@@ -194,7 +247,7 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 	}
 	out := make([]*PulledCommand, 0, limit)
 	partial := func(err error) ([]*PulledCommand, error) {
-		if len(out) == 0 || (!scanBacklog && !routeExclusionEnabled) {
+		if len(out) == 0 || (!scanBacklog && !routeExclusionEnabled && unit == nil) {
 			return nil, err
 		}
 		// The wire discards data on error. These attempts already committed.
@@ -219,7 +272,7 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 			query = query.Where("id > ? AND id <= ?", after, last)
 		}
 		candidates := make([]*Command, 0, scan)
-		query = query.Order("id ASC").Limit(scan)
+		query = pullUnitCommands(query, unit).Order("id ASC").Limit(scan)
 		claimCtx := ctx
 		if routeExclusionEnabled {
 			if err := api.selectPullPage(query, &candidates, &pin); err != nil {
@@ -244,7 +297,13 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 			if cost > PullResponseBudget {
 				// No pull could carry it, whatever else is in the answer: end it rather than claim
 				// it, so its attempts are not spent on an answer the transport will refuse.
-				if err := api.failUnpullable(ctx, c, deviceToken); err != nil {
+				err := api.withPullUnit(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit) error {
+					return api.failUnpullable(db, c, deviceToken, unit)
+				})
+				if errors.Is(err, unitswap.ErrBlocked) {
+					return out, nil
+				}
+				if err != nil {
 					return partial(err)
 				}
 				continue
@@ -286,13 +345,13 @@ const PullUnpullableReason = "DELIVERY_TOO_LARGE: the command's payload is too l
 
 // failUnpullable ends a command that no pull answer can carry: FAILED, outcome NOT_DELIVERED, with
 // attempts untouched, on the state the read saw (so a command another claimer took is left alone).
-func (api *Api) failUnpullable(ctx context.Context, c *Command, deviceToken string) error {
-	tx := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: c.ID}}).
+func (api *Api) failUnpullable(db *gorm.DB, c *Command, deviceToken string, unit *unitswap.ResolvedUnit) error {
+	tx := db.Model(&Command{Model: gorm.Model{ID: c.ID}}).
 		Where("id = ? AND device_token = ? AND status = ? AND delivered_time IS NULL", c.ID, deviceToken, c.Status)
 	if c.Status == CommandSent.String() {
 		tx = tx.Where("dispatch_nonce = ?", c.DispatchNonce)
 	}
-	return tx.Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
+	return pullUnitCommands(tx, unit).Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
 		"error": sql.NullString{String: PullUnpullableReason, Valid: true},
 	})).Error
 }
@@ -325,9 +384,11 @@ func pullWireCost(c *Command) int {
 // handed to the device: the claim is the last point at which it can still be refused. Expiry, the
 // window and a disabled device are applied by applyDispatch, like every other claim's.
 func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string) (*Command, error) {
+	unit := api.pullUnit(ctx)
 	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
 	capture.resyncHold = true
 	capture.directPull = true
+	capture.pullUnit = unit
 	capture.row = []any{"id = ?", c.ID}
 	var claimed Command
 	claimed.ID = c.ID
@@ -336,7 +397,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)
-	if api.checksControl() || routeExclusionEnabled {
+	if api.checksControl() || routeExclusionEnabled || unit != nil {
 		// Read the winning row in the claim transaction. A separate reload
 		// could fail after spending the device's last attempt.
 		claim = claim.Clauses(clause.Returning{})
@@ -348,12 +409,16 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	} else {
 		claim = claim.Where("status = ?", c.Status)
 	}
+	claim = pullUnitCommands(claim, unit)
 	nonce := newDispatchNonce()
 	won, err := api.applyDispatch(claim, map[string]any{
 		"status":            CommandSent.String(),
 		"dispatch_nonce":    sql.NullString{String: nonce, Valid: true},
 		"delivery_attempts": gorm.Expr("COALESCE(delivery_attempts, 0) + 1"),
 	}, &capture)
+	if errors.Is(err, unitswap.ErrBlocked) {
+		return nil, nil
+	}
 	if err != nil || !won {
 		return nil, err
 	}
@@ -362,7 +427,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		route = "PULL_RECLAIM"
 	}
 	api.journalDispatch(ctx, c, c.Status, c.DispatchNonce, nonce, route, capture)
-	if api.checksControl() || routeExclusionEnabled {
+	if api.checksControl() || routeExclusionEnabled || unit != nil {
 		return &claimed, nil
 	}
 	return api.loadCommand(ctx, c.ID)
@@ -379,7 +444,16 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 // as unacknowledged, or expired or cancelled it, the row is terminal and the acknowledgement
 // matches nothing: the device is told so (false), and delivered_time stays what it was.
 func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken string) (bool, error) {
-	found, err := api.pulledCommand(ctx, token, deviceToken)
+	var recorded bool
+	err := api.withPullUnit(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit) (err error) {
+		recorded, err = api.acknowledgeDelivery(ctx, db, token, deviceToken, unit)
+		return err
+	})
+	return recorded && err == nil, err
+}
+
+func (api *Api) acknowledgeDelivery(ctx context.Context, db *gorm.DB, token, deviceToken string, unit *unitswap.ResolvedUnit) (bool, error) {
+	found, err := api.pulledCommand(ctx, db, token, deviceToken, unit)
 	if err != nil {
 		return false, err
 	}
@@ -398,7 +472,7 @@ func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken stri
 		updates = terminalUpdate(CommandSuccessful, OutcomeSucceeded, updates)
 		updates["responded_time"] = sql.NullTime{Time: now, Valid: true}
 	}
-	res := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: found.ID}}).
+	res := db.Model(&Command{Model: gorm.Model{ID: found.ID}}).
 		Where("id = ? AND device_token = ? AND status = ? AND delivered_time IS NULL AND dispatch_nonce = ?",
 			found.ID, deviceToken, CommandSent.String(), found.DispatchNonce).
 		Updates(updates)
@@ -407,7 +481,7 @@ func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken stri
 	}
 	if res.RowsAffected == 0 {
 		// Moved between the read and the write: report where it is now.
-		current, err := api.loadCommand(ctx, found.ID)
+		current, err := loadCommandOn(db, found.ID)
 		if err != nil {
 			return false, err
 		}
@@ -424,22 +498,35 @@ func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken stri
 // a nonce: the platform handed it the command, and the pull is what proves it received it.
 func (api *Api) RecordPulledResponse(ctx context.Context, token, deviceToken string, success bool,
 	payload *string, errMsg *string) (*Command, error) {
-	found, err := api.pulledCommand(ctx, token, deviceToken)
+	var answered *Command
+	err := api.withPullUnit(ctx, func(db *gorm.DB, unit *unitswap.ResolvedUnit) error {
+		found, err := api.pulledCommand(ctx, db, token, deviceToken, unit)
+		if err != nil {
+			return err
+		}
+		if !found.DispatchNonce.Valid {
+			return ErrCommandNotPulled
+		}
+		nonce := found.DispatchNonce.String
+		if unit == nil {
+			answered, err = api.MarkResponse(ctx, token, deviceToken, nonce, success, ReachAnswered, payload, errMsg)
+		} else {
+			answered, err = api.markResponse(ctx, db, found, token, deviceToken, nonce, success, ReachAnswered, payload, errMsg)
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !found.DispatchNonce.Valid {
-		return nil, ErrCommandNotPulled
-	}
-	return api.MarkResponse(ctx, token, deviceToken, found.DispatchNonce.String, success, ReachAnswered, payload, errMsg)
+	return answered, nil
 }
 
 // pulledCommand reads a command the named device owns and a pull handed out. A command that does
 // not exist, or belongs to another device, is gorm.ErrRecordNotFound for both: the caller learns
 // nothing about another device's command.
-func (api *Api) pulledCommand(ctx context.Context, token, deviceToken string) (*Command, error) {
-	matches, err := api.CommandsByToken(ctx, []string{token})
-	if err != nil {
+func (api *Api) pulledCommand(ctx context.Context, db *gorm.DB, token, deviceToken string, unit *unitswap.ResolvedUnit) (*Command, error) {
+	var matches []*Command
+	if err := rdb.FindByKeys(pullUnitCommands(db, unit), &matches, "token", []string{token}); err != nil {
 		return nil, err
 	}
 	if len(matches) == 0 || matches[0].DeviceToken != deviceToken {
@@ -463,14 +550,18 @@ func (api *Api) pulledCommand(ctx context.Context, token, deviceToken string) (*
 // after is outside that contract, and for it this outcome can be wrong: its commands would be
 // better sent ONEWAY with the response endpoint doing the settling.
 func (api *Api) FailUnacknowledgedPulls(ctx context.Context, deviceToken string, now time.Time) (int64, error) {
-	tx := api.RDB.DB(ctx).Model(&Command{}).
+	return api.failUnacknowledgedPulls(api.RDB.DB(ctx), deviceToken, now, nil)
+}
+
+func (api *Api) failUnacknowledgedPulls(db *gorm.DB, deviceToken string, now time.Time, unit *unitswap.ResolvedUnit) (int64, error) {
+	tx := pullUnitCommands(db.Model(&Command{}), unit).
 		Where("status = ? AND delivery_attempts IS NOT NULL AND delivered_time IS NULL AND sent_time < ?",
 			CommandSent.String(), now.Add(-PullAckWait)).
 		Where("COALESCE(delivery_attempts, 0) >= COALESCE(max_attempts, ?)", DefaultPullMaxAttempts)
 	if deviceToken != "" {
 		tx = tx.Where("device_token = ?", deviceToken)
 	}
-	res := api.withoutOutstanding(ctx, tx).Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
+	res := api.withoutOutstanding(db.Statement.Context, tx).Updates(terminalUpdate(CommandFailed, OutcomeNotDelivered, map[string]any{
 		"error": sql.NullString{String: PullUnacknowledgedReason, Valid: true},
 	}))
 	if res.Error != nil {
