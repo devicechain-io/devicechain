@@ -166,7 +166,11 @@ func checkStalledTenants(t *testing.T, stalled int) {
 	// the healthy tenant is asked, if at all, at the very instant the tick's time ends, and
 	// whether the tick's context has noticed by then is a race. The stalled tenants being first
 	// is what matters, so judge the order: when the healthy tenant is asked, every stalled one
-	// has been asked before it.
+	// has been asked before it. A turn cut off at that instant stores nothing and leads the next tick.
+	var verdict commandControlVerdict
+	stored := func() error {
+		return api.RDB.DB(core.WithTenant(t.Context(), "acme")).Where("command_id = ?", healthy.ID).Take(&verdict).Error
+	}
 	seen := make(map[string]bool)
 	for tick := 1; tick <= stalled+1; tick++ {
 		asked = nil
@@ -176,14 +180,19 @@ func checkStalledTenants(t *testing.T, stalled int) {
 				seen[a.tenant] = true
 			}
 			require.Len(t, seen, stalled, "the healthy tenant was asked before every stalled one had been (tick %d)", tick)
+			if stored() != nil {
+				asked = nil
+				api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
+				require.NotEmpty(t, asked)
+				require.Equal(t, "acme", asked[0].tenant, "a cut turn goes first on the next tick")
+			}
 			break
 		}
 		for _, a := range asked {
 			seen[a.tenant] = true
 		}
 	}
-	var verdict commandControlVerdict
-	require.NoError(t, api.RDB.DB(core.WithTenant(t.Context(), "acme")).Where("command_id = ?", healthy.ID).Take(&verdict).Error)
+	require.NoError(t, stored())
 	require.Equal(t, control.OutcomeAdmitted, verdict.Decision.Result)
 }
 

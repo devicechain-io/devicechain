@@ -49,7 +49,11 @@ func (api *Api) StartControlIssuer(ctx context.Context, podUID string) error {
 	if err != nil {
 		return err
 	}
-	return s.register(ctx, api.issuerBoot, prior.Issuer.BootID)
+	if err := s.register(ctx, api.issuerBoot, prior.Issuer.BootID); err != nil {
+		return err
+	}
+	api.unsettled.start(api.SettlePublications)
+	return nil
 }
 
 // RetireControlIssuer closes this boot after request and worker shutdown.
@@ -59,6 +63,11 @@ func (api *Api) RetireControlIssuer(ctx context.Context) error {
 	if !s.enabled {
 		return nil
 	}
+	// The last chance for this process to settle what it published: its connection ends with it.
+	api.unsettled.stop()
+	last, cancel := context.WithTimeout(ctx, lastSettle)
+	api.SettlePublications(last)
+	cancel()
 	return s.registryTransaction(ctx, func(tx *gorm.DB) error {
 		return retireIssuer(tx, api.issuerBoot)
 	})
@@ -368,6 +377,13 @@ func (api *Api) runTicketed(ctx context.Context, scope issuerScope, prefix strin
 		if errors.As(err, &ni) {
 			s.settle(ctx, work) // the effect refused before anything was sent
 			return true, ni.error
+		}
+		var u *uncertainPublish
+		if errors.As(err, &u) {
+			if s.enabled {
+				api.awaitBroker(ctx, work, u.barrier)
+			}
+			return true, u.error
 		}
 		return true, err
 	}

@@ -37,7 +37,30 @@ On the detail page, **Pause** stops new posts for a running change. While paused
 
 For a dispatched or aborted original, choose **Reverse change** and preview the affected lines. Later changes are protected by default. Overwriting them requires a recent second factor. If prompted, verify with an authenticator code to retry once, or cancel to stop. If you have no second factor, set up an authenticator app first. **Create reversal** produces a separate READY change. Review and start it as above. A reversal cannot itself be reversed.
 
-These controls cover explicit device lists and `config.set`. If activation is pending or a replica cannot run the change during an upgrade, refresh and retry after activation or rollout. Use the following commands for terminal workflows.
+The configuration workflow above uses explicit device lists. If activation is pending or a replica cannot run the change during an upgrade, refresh and retry after activation or rollout. The terminal examples below cover configuration changes.
+
+## Roll out firmware to an ordered device list {#firmware}
+
+1. In **Devices → Bulk changes**, choose **Start a change → Update firmware** when the kind is available. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `artifact:read` and `artifact:write`. If your profile does not include the `update-management` area (the `default` and `full` profiles do), enable it with `--enable-area update-management`.
+2. Enter the available artifact's token and the device tokens in rollout order. Set the rate and maximum in flight. To require the first device to update before the others can reserve, select the canary option. The rollout starts with the canary; the order in which the other devices start is not guaranteed.
+3. Preview the artifact digest, recorded signer and targets. Create the change, then review its sealed contract. If the create reply is lost, retry the same request and token. If the digest or signer changed, review the newly sealed contract before approving it. Start with the sealed contract digest.
+4. Inspect reserved lines and the exact attempt outcomes. Pause and abort stop new reservations. A line whose reservation committed can still post and settle. Abort cancels lines that were still planned. Read back the change after a lost control reply. An unknown attempt still occupies a slot. An operator cancellation frees its slot without spending the failure budget. A failed canary pauses the change with its reason. To update the remaining devices, create a new change and approve its contract.
+5. A line becomes `AMBIGUOUS` when the update's outcome is unknown, or when the update service gives no answer about it for 7 days. After checking the device, record your verdict with [Resolve ambiguous lines](#resolve). If the first (canary) device's line is ambiguous, the change pauses. Resolve that line (this also needs `artifact:write`, and a recent second factor), then resume. If you resolve it as confirmed, the other devices continue. If you resolve it as failed, resume is refused: create a new change. If a device is replaced, the Console shows that its line stopped for that reason. The change does not update the replacement device. To stop waiting for an unknown update, also call `abandonUnknownUpdate` in update-management, with the line's `otaAssignmentToken` as `assignmentToken` and a `reason` (you need `artifact:write`). Check the device's running version before you rely on it.
+
+The device-management GraphQL API exposes the same workflow. Check for an available `ota.assign` entry with protocol 4 in `bulkChangeReadiness.kindAvailability`. Use the same `request` variable for preview and create, for example:
+
+```json
+{"request":{"token":"meter-firmware-1","name":"Meter firmware","kind":"ota.assign","deviceTokens":["meter-001","meter-002"],"otaAssign":{"artifactToken":"meter-fw-2","maxInFlight":1,"canaryFirst":true},"safety":{"maxPostsPerSecond":1}}}
+```
+
+```graphql
+query Preview($request: BulkChangeCreateRequest!) { planBulkChange(request: $request) { otaContract planDigest contractDigest admittedCount refusedCount } }
+mutation Create($request: BulkChangeCreateRequest!) { createBulkChange(request: $request) { token contract planDigest contractDigest } }
+mutation Start($token: String!, $digest: String!) { startBulkChange(token: $token, contractDigest: $digest) { dispatch } }
+query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNumber: 1, pageSize: 20}) { results { ordinal posting code detail otaAssignmentToken otaAttemptToken } } }
+```
+
+Compare both digests after creation. Use `bulkChange` to read the current state, `pauseBulkChange` or `abortBulkChange` to stop, and `previewBulkChangeResume` followed by `resumeBulkChange` with the preview's contract digest to resume. OTA lines require `artifact:read`. The signed evidence check `bulkChangeEvidenceExport` and download also require `artifact:read` in addition to the usual export grants.
 
 ## Plan and create {#plan-and-create}
 

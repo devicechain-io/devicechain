@@ -3,6 +3,7 @@
 
 import '@/i18n/lazy/bulkChanges';
 import { useAuth } from '@/auth/AuthProvider';
+import { tenantSession } from '@/auth/tenantSession';
 import { bulkAccess } from './access';
 import { ChangeControls, StartReady } from './ChangeControls';
 import { ContractSummary } from './ContractSummary';
@@ -19,7 +20,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { PageShell } from '@/components/ui/page-shell';
-import { getBulkChange, getBulkChangeContract, type BulkChange } from '@/lib/api/bulk-changes';
+import { getBulkChange, getBulkChangeContract, OTA_KIND, type BulkChange } from '@/lib/api/bulk-changes';
 import { formatDateTime, formatNumber } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 import { parseJsonObject } from '@/lib/utils';
@@ -43,9 +44,14 @@ function BulkChangeDetail({ token }: { token: string }) {
   const access = bulkAccess(claims);
   const action = useChangeAction();
   const reload = () => { action.clear(); setRefresh(value => value + 1); };
-  const { data: change, current, loading, error, refetch } = useQuery(() => getBulkChange(token), [refresh]);
-  const supported = current?.kind === 'config.set' && current.targetKind === 'DEVICE_LIST';
-  const ready = supported && access.operate && current.dispatch === 'READY';
+  const { data, current, loading, error, refetch } = useQuery(
+    () => getBulkChange(token), [refresh], [tenantSession, access.otaRead],
+  );
+  const change = data?.kind === OTA_KIND && !access.otaRead ? null : data;
+  const supported = current?.targetKind === 'DEVICE_LIST' &&
+    (current.kind === 'config.set' || (current.kind === OTA_KIND && access.otaRead));
+  const operate = current?.kind === OTA_KIND ? access.otaOperate : access.operate;
+  const ready = supported && operate && current.dispatch === 'READY';
   const contract = change && <BulkChangeContract change={change} refresh={refresh}
     start={ready && <StartReady key={current.contractDigest} change={current} refresh={reload} action={action} />} />;
   const pacing = change?.holdCode === 'RATE_LIMIT';
@@ -91,8 +97,8 @@ function BulkChangeDetail({ token }: { token: string }) {
           </dl>
           {ready && contract}
           {action.feedback}
-          {supported && access.stop && <ChangeControls key={String(access.operate)}
-            change={current} refresh={reload} action={action} operate={access.operate} />}
+          {supported && access.stop && <ChangeControls key={String(operate)}
+            change={current} refresh={reload} action={action} operate={operate} />}
           <section className="space-y-2 rounded-md border p-4">
             <h2 className="text-base font-semibold">{t('executor')}</h2>
             <div className="flex flex-wrap gap-2">
@@ -148,7 +154,7 @@ function BulkChangeDetail({ token }: { token: string }) {
             ))}
           </section>
           {!ready && contract}
-          <BulkChangeLines token={token} refresh={refresh} />
+          <BulkChangeLines token={token} refresh={refresh} ota={change.kind === OTA_KIND} />
         </div>
       ) : loading ? (
         <LoadingState description={t('loadingDetail')} />
@@ -202,7 +208,7 @@ function BulkChangeContract({ change, refresh, start }: { change: BulkChange; re
         )}
         {digest && body && start}
       </section>
-      <WavePlan waveSizes={contract.waveSizes} loading={Boolean(digest && loading)} />
+      {change.kind !== OTA_KIND && <WavePlan waveSizes={contract.waveSizes} loading={Boolean(digest && loading)} />}
     </>
   );
 }

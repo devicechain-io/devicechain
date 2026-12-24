@@ -179,6 +179,16 @@ func lockControlPolicies(tx *gorm.DB) error {
 	return tx.Exec("LOCK TABLE iam_control_admission_policy_revisions IN SHARE ROW EXCLUSIVE MODE").Error
 }
 
+// holdControlPolicies also waits out every insert, but its holders do not exclude each other.
+// Only a transaction that never inserts a revision may use it. A renewal of every released
+// tenant would otherwise sign one tenant at a time across all replicas.
+func holdControlPolicies(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("LOCK TABLE iam_control_admission_policy_revisions IN SHARE MODE").Error
+}
+
 func lockControlTenant(tx *gorm.DB, tenant string) (uint, error) {
 	var row Tenant
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", tenant).First(&row).Error; err != nil {

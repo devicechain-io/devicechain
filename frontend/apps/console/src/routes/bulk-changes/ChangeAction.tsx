@@ -72,15 +72,26 @@ export function useChangeAction() {
       onSuccess={() => void retry()} />}
   </>;
 
-  return { run, busy: busy || !!retry, feedback, clear: () => setError('') };
+  const runControl = (send: () => Promise<unknown>, refresh: () => void) => run(async () => {
+    try {
+      await send();
+    } finally {
+      refresh();
+    }
+  });
+  return { run, runControl, busy: busy || !!retry, feedback, clear: () => setError('') };
 }
 
 // Both creates end on the same review screen. Read back the sealed contract there,
 // including on idempotent replays, which might no longer be READY.
 export function useReviewCreatedChange() {
   const navigate = useNavigate();
-  return (created: { token: string; planDigest: string }, previewDigest: string) =>
+  type Digests = { planDigest: string; contractDigest?: string };
+  return (created: Digests & { token: string }, preview: Digests) =>
     navigate('/bulk-changes/' + encodeURIComponent(created.token), {
-      state: { planChanged: created.planDigest !== previewDigest },
+      state: {
+        planChanged: created.planDigest !== preview.planDigest,
+        contractChanged: preview.contractDigest != null && created.contractDigest !== preview.contractDigest,
+      },
     });
 }

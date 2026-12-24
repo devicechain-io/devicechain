@@ -9,12 +9,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -59,7 +63,9 @@ func deliveryLoss(v cr.Census, tenant string) string {
 // the capabilities before recording that participation was lost, and retry while
 // all of them still answer. Silence from both owners can mean that only this pod
 // is cut off, so that is a retry too: a recorded loss needs an operator to undo,
-// and without renewal each release expires anyway.
+// and without renewal each release expires anyway. One silent writer may only be a
+// pod that is starting, so its silence has to last (silenceLasts). An answer that
+// disqualifies a writer, and a pod nobody qualified, are recorded at once.
 func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, tenant string) (string, error) {
 	reason := deliveryLoss(v, tenant)
 	// Only these two hold a guard. Evidence can name an area that has none.
@@ -71,11 +77,98 @@ func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, t
 	}
 	if reason == "PARTICIPATION_LOST" && !disarmed {
 		probe := c.capable(ctx, tenant, areas...)
-		if probe.Capable(tenant, areas...) || v.Unanswered() && probe.Unanswered() {
+		if probe.Capable(tenant, areas...) {
+			c.losses.silentSince(tenant, nil)
 			return "", errActivationFenced
 		}
+		if v.Unanswered() && probe.Unanswered() {
+			return "", errActivationFenced
+		}
+		silent, other := v.Silence()
+		again, otherAgain := probe.Silence()
+		silent = slices.DeleteFunc(silent, func(w cr.SilentWriter) bool { return !slices.Contains(again, w) })
+		if !other && !otherAgain && c.losses.silentSince(tenant, silent) < silenceLasts {
+			// Both owners may still have answered in full, and a route that opened does not wait.
+			if v.Evidence[cj.DeviceManagement].Tenant != tenant || v.Evidence[cj.CommandDelivery].Tenant != tenant || len(v.RouteBlockers(tenant)) == 0 {
+				return "", errActivationFenced
+			}
+			reason = "EXCLUSION_LOST"
+		}
+	} else {
+		c.losses.silentSince(tenant, nil)
+	}
+	// An owner can report a route that this build does not judge. That blocks an
+	// activation, but it does not show that a release lost anything.
+	// Say which one when it changes, so that it cannot stay unnoticed.
+	var unknown []string
+	lost := false
+	for _, b := range v.RouteBlockers(tenant) {
+		if b.Code == "ROUTE_UNRECOGNIZED" {
+			unknown = append(unknown, b.Area+"/"+b.Subject)
+		} else {
+			lost = true
+		}
+	}
+	if v.Evidence[cj.DeviceManagement].Tenant == tenant && v.Evidence[cj.CommandDelivery].Tenant == tenant {
+		c.losses.unjudged(tenant, strings.Join(unknown, " "))
+	}
+	if reason == "EXCLUSION_LOST" && !lost {
+		return "", errActivationFenced
 	}
 	return reason, ctx.Err()
+}
+
+// lossWatch is what the reviews remember between passes. A review and a recovery pass can
+// both judge a loss, so they share it under a lock.
+type lossWatch struct {
+	clock         func() time.Time
+	mu            sync.Mutex
+	unknownRoutes string                                   // last reported and not judged
+	silence       map[string]map[cr.SilentWriter]time.Time // tenant -> writer -> first silent review
+}
+
+func (l *lossWatch) unjudged(tenant, routes string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if routes == l.unknownRoutes {
+		return
+	}
+	l.unknownRoutes = routes
+	if routes != "" {
+		log.Warn().Str("tenant", tenant).Str("routes", routes).Msg("An owner reports routes this release does not judge")
+	}
+}
+
+// silenceLasts separates two reviews that may count one writer as gone.
+const silenceLasts = 5 * time.Minute
+
+// silentSince replaces the tenant's silent writers with this review's, and returns how long
+// the longest of them has been silent. A writer that answered, or that is another pod now,
+// starts again. The times are kept in memory: a restart of this process only delays a loss.
+func (l *lossWatch) silentSince(tenant string, silent []cr.SilentWriter) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	before := l.silence[tenant]
+	delete(l.silence, tenant)
+	if len(silent) == 0 {
+		return 0
+	}
+	now, longest := l.clock(), time.Duration(0)
+	since := make(map[cr.SilentWriter]time.Time, len(silent))
+	for _, w := range silent {
+		first, ok := before[w]
+		if !ok {
+			first = now
+			log.Warn().Str("tenant", tenant).Str("area", w.Area).Str("writer", w.Name).Str("uid", w.UID).
+				Msg("An owner process did not answer a claims review; its participation is recorded as lost if this lasts")
+		}
+		since[w], longest = first, max(longest, now.Sub(first))
+	}
+	if l.silence == nil {
+		l.silence = map[string]map[cr.SilentWriter]time.Time{}
+	}
+	l.silence[tenant] = since
+	return longest
 }
 
 func (r journalRequest) deliveryFenced(db *gorm.DB) (bool, error) {

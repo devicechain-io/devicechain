@@ -10051,10 +10051,11 @@ type Mutation {
         request: DeviceReplaceRequest!
     ): DeviceReplaceResult!
     """
-    Continues a prepared swap. Requires device:write, the original operator, and qualified replacement services.
-    Supply the incoming credential details again if the swap is still prepared. A swap that has already
-    committed returns its record without a credential; if the credential was never shown, issue a new one
-    for the device with createDeviceCredential.
+    Continues a prepared swap. Requires device:write and qualified replacement services; the operator need not
+    be the one who prepared the swap, and the audit journal records who resumed it. Supply the incoming
+    credential details again if the swap is still prepared. A swap that has already committed returns its
+    record without a credential; if the credential was never shown, issue a new one for the device with
+    createDeviceCredential.
     """
     resumeDeviceReplacement(
         """The durable operation ID."""

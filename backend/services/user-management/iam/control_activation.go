@@ -82,10 +82,16 @@ type Coordinator struct {
 	keys       claimreadiness.Keys
 	worker     string
 	canEnforce bool
+
+	// Each is touched by one task only.
+	renewalSlow bool   // RenewReleased's last pass was too slow, and said so
+	renewalFrom string // the tenant that RenewReleased starts with
+	reviewed    string // ReviewReleased's last tenant
+	losses      *lossWatch
 }
 
 func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.Owners, keys claimreadiness.Keys, worker string) *Coordinator {
-	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced}
+	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, losses: &lossWatch{clock: time.Now}}
 	if owners != nil {
 		c.discovery, c.capable = owners.Abort, owners.Capabilities
 		c.owners, c.registered, c.abort = owners.Collect, owners.Registered, owners.Abort
@@ -145,13 +151,31 @@ func (r journalRequest) event(tx *gorm.DB, step string, now time.Time) error {
 //
 // Lock order: tenant row, policy table, placement config, request row.
 func (s *Store) advanceActivation(ctx context.Context, key journalKey, fn func(*gorm.DB, ControlAdmissionPolicyRevision, activationPlace) error) error {
+	return s.withActivation(ctx, key, lockControlPolicies, fn)
+}
+
+// renewActivation is advanceActivation for signing a release that already governs. Its
+// transactions do not exclude each other, only the policy writers, and the database refuses
+// any write in them: two of them that both went on to insert a policy would deadlock.
+func (s *Store) renewActivation(ctx context.Context, key journalKey, fn func(*gorm.DB, ControlAdmissionPolicyRevision, activationPlace) error) error {
+	return s.withActivation(ctx, key, holdControlPolicies, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SET TRANSACTION READ ONLY").Error; err != nil {
+				return err
+			}
+		}
+		return fn(tx, p, place)
+	})
+}
+
+func (s *Store) withActivation(ctx context.Context, key journalKey, lockPolicies func(*gorm.DB) error, fn func(*gorm.DB, ControlAdmissionPolicyRevision, activationPlace) error) error {
 	if InSnapshot(ctx) {
 		return ErrOutsideSnapshot
 	}
 	// key.transaction refuses a nested call, runs READ COMMITTED on PostgreSQL,
 	// locks the tenant row, checks the incarnation and reads the erasure fence.
 	return key.transaction(s.sys(ctx), func(tx *gorm.DB) error {
-		if err := lockControlPolicies(tx); err != nil {
+		if err := lockPolicies(tx); err != nil {
 			return err
 		}
 		p, err := newestControlAdmissionPolicy(tx, key.tenant)
