@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import type { BulkChangeReversalRequest, BulkChangeSafetyInput } from '@/gql/bulk-changes/graphql';
 import {
   abortBulkChange, pauseBulkChange, previewBulkChangeResume, previewBulkChangeReversal,
-  resumeBulkChange, reverseBulkChange, startBulkChange, type BulkChange,
+  OTA_KIND, resumeBulkChange, reverseBulkChange, startBulkChange, type BulkChange,
 } from '@/lib/api/bulk-changes';
 import { formatNumber } from '@/lib/format';
 import { useChangeAction, useReviewCreatedChange } from './ChangeAction';
@@ -29,15 +29,15 @@ export function StartReady({ change, refresh, action }: Props) {
   const { state } = useLocation();
   const [reviewed, setReviewed] = useState(false);
   return <div className="space-y-3 text-sm">
-    {state?.planChanged && <p role="alert" className="font-medium text-destructive">{t('planChanged')}</p>}
+    {(state?.planChanged || state?.contractChanged) && <p role="alert" className="font-medium text-destructive">
+      {t(state.planChanged ? 'planChanged' : 'contractChanged')}
+    </p>}
     <label className="flex items-center gap-2">
       <Checkbox checked={reviewed} onCheckedChange={value => setReviewed(value === true)} />
       {t('reviewed')}
     </label>
-    <Button disabled={!reviewed || action.busy} onClick={() => action.run(async () => {
-      await startBulkChange(change.token, change.contractDigest);
-      refresh();
-    })}>{t('start')}</Button>
+    <Button disabled={!reviewed || action.busy}
+      onClick={() => action.runControl(() => startBulkChange(change.token, change.contractDigest), refresh)}>{t('start')}</Button>
   </div>;
 }
 
@@ -46,7 +46,11 @@ export function ChangeControls({ change, refresh, action, operate }: Props & { o
   const { token, dispatch } = change;
   const [aborting, setAborting] = useState(false);
   const canAbort = ['READY', 'RUNNING', 'PAUSED'].includes(dispatch);
-  const canReverse = operate && ['DISPATCHED', 'ABORTED'].includes(dispatch)
+  const ota = change.kind === OTA_KIND;
+  // An ambiguous canary can still be resolved as confirmed and resumed; the server refuses resume until then.
+  const canaryAmbiguous = ota && change.pauseReason === 'OTA_CANARY_AMBIGUOUS';
+  const canaryFailed = ota && !canaryAmbiguous && change.pauseReason?.startsWith('OTA_CANARY_');
+  const canReverse = !ota && operate && ['DISPATCHED', 'ABORTED'].includes(dispatch)
     && !change.reversalOf && change.pauseReason !== 'RETENTION_EXPIRED';
 
   if (!canAbort && !canReverse) return null;
@@ -54,22 +58,20 @@ export function ChangeControls({ change, refresh, action, operate }: Props & { o
     {canReverse && <Reversal change={change} action={action} />}
     {canAbort && <div className="flex flex-wrap items-center gap-3">
       {aborting ? <>
-        <p className="w-full">{t('abortWarning')}</p>
-        <Button variant="destructive" disabled={action.busy} onClick={() => action.run(async () => {
-          await abortBulkChange(token);
-          refresh();
-        })}>{t('confirmAbort')}</Button>
+        <p className="w-full">{t(ota ? 'otaAbortWarning' : 'abortWarning')}</p>
+        <Button variant="destructive" disabled={action.busy}
+          onClick={() => action.runControl(() => abortBulkChange(token), refresh)}>{t('confirmAbort')}</Button>
         <Button variant="outline" disabled={action.busy} onClick={() => setAborting(false)}>{t('common:cancel')}</Button>
       </> : <>
-        {dispatch === 'RUNNING' && <Button disabled={action.busy} onClick={() => action.run(async () => {
-          await pauseBulkChange(token);
-          refresh();
-        })}>{t('pause')}</Button>}
+        {dispatch === 'RUNNING' && <Button disabled={action.busy}
+          onClick={() => action.runControl(() => pauseBulkChange(token), refresh)}>{t('pause')}</Button>}
         <Button variant="outline" className="text-destructive" disabled={action.busy}
           onClick={() => { action.clear(); setAborting(true); }}>{t('abort')}</Button>
       </>}
     </div>}
-    {dispatch === 'PAUSED' && operate && !aborting && <Resume change={change} refresh={refresh} action={action} />}
+    {dispatch === 'PAUSED' && canaryFailed && <p>{t('canaryFailed')}</p>}
+    {dispatch === 'PAUSED' && canaryAmbiguous && <p>{t('canaryAmbiguous')}</p>}
+    {dispatch === 'PAUSED' && !canaryFailed && operate && !aborting && <Resume change={change} refresh={refresh} action={action} />}
   </div>;
 }
 
@@ -96,10 +98,9 @@ function Resume({ change, refresh, action }: Props) {
       <div className="flex flex-wrap gap-2">
         <Button type="button"
           disabled={action.busy || !preview.withinContract || preview.thresholdStillExceeded || !preview.contractDigest || !preview.contract}
-          onClick={() => action.run(async () => {
-            await resumeBulkChange(change.token, review.safety, preview.contractDigest);
-            refresh();
-          })}>{t('resume')}</Button>
+          onClick={() => action.runControl(() => resumeBulkChange(change.token, review.safety, preview.contractDigest), refresh)}>
+          {t('resume')}
+        </Button>
         <Button type="button" variant="outline" disabled={action.busy}
           onClick={() => { action.clear(); setReview(undefined); }}>{t('common:back')}</Button>
       </div>
@@ -151,7 +152,7 @@ function Reversal({ change, action }: Omit<Props, 'refresh'>) {
     </>}
     <div className="flex flex-wrap gap-2">
       {review ? <Button type="button" disabled={action.busy || !review.preview.reversibleCount}
-        onClick={() => action.run(async () => reviewCreated(await reverseBulkChange(review.request), review.preview.planDigest))}>
+        onClick={() => action.run(async () => reviewCreated(await reverseBulkChange(review.request), review.preview))}>
         {t('createReversal')}
       </Button> : <Button type="submit" disabled={action.busy}>{t('previewReversal')}</Button>}
       <Button type="button" variant="outline" disabled={action.busy} onClick={() => {

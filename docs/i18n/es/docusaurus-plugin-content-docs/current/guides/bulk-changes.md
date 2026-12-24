@@ -37,7 +37,30 @@ En la página de detalle, **Pausar** detiene los nuevos envíos de un cambio en 
 
 Si el original ya se envió o se abortó, pulsa **Revertir cambio** y revisa las líneas afectadas. Los cambios posteriores se protegen por defecto. Sobrescribirlos requiere un segundo factor reciente. Si se solicita, verifica un código de la aplicación para reintentar una vez o cancela para detenerte. Si no tienes segundo factor, configura primero una aplicación de autenticación. **Crear reversión** genera un cambio independiente en READY. Revísalo e inícialo como antes. No puedes revertir una reversión.
 
-Estos controles admiten listas explícitas de dispositivos y `config.set`. Si falta la activación o una réplica no puede ejecutar el cambio durante una actualización, actualiza la vista y reintenta tras la activación o el despliegue. Para trabajar desde el terminal, usa los siguientes comandos.
+El flujo de configuración anterior usa listas explícitas de dispositivos. Si falta la activación o una réplica no puede ejecutar el cambio durante una actualización, actualiza la vista y reintenta tras la activación o el despliegue. Los ejemplos de terminal que siguen corresponden a cambios de configuración.
+
+## Desplegar firmware en una lista ordenada de dispositivos {#firmware}
+
+1. En **Dispositivos → Cambios masivos**, elige **Iniciar un cambio → Actualizar firmware** cuando el tipo esté disponible. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `artifact:read` y `artifact:write`. Si tu perfil no incluye el área `update-management` (los perfiles `default` y `full` sí la incluyen), actívala con `--enable-area update-management`.
+2. Introduce el token del artefacto disponible y los tokens de los dispositivos en el orden de despliegue. Define la tasa y el máximo simultáneo. Para exigir que el primer dispositivo se actualice antes de reservar los demás, activa la opción de prueba. El despliegue empieza por el dispositivo de prueba; no se garantiza el orden en que empiezan los demás.
+3. Revisa la huella del artefacto, el firmante registrado y los destinos en la vista previa. Crea el cambio y revisa el contrato sellado. Si pierdes la respuesta de creación, repite la misma solicitud con el mismo token. Si cambió la huella o el firmante, revisa el nuevo contrato sellado antes de aprobarlo. Usa la huella del contrato sellado para iniciar.
+4. Consulta las reservas y el resultado de cada intento. Pausar y abortar detienen las nuevas reservas. Si la reserva de una línea ya se confirmó, aún puede enviarse y recibir un resultado. Abortar cancela las líneas que seguían planificadas. Consulta el cambio si pierdes la respuesta de un control. Un intento con resultado desconocido conserva su plaza. Si un operador lo cancela, libera la plaza sin consumir el presupuesto de fallos. Si falla el primer dispositivo de prueba, el cambio se pausa e indica el motivo. Para actualizar los restantes, crea un cambio nuevo y aprueba su contrato.
+5. Una línea pasa a `AMBIGUOUS` cuando se desconoce el resultado de la actualización, o cuando el servicio de actualizaciones no responde sobre ella durante 7 días. Después de comprobar el dispositivo, registra tu veredicto con [Resolver líneas ambiguas](#resolve). Si la línea del primer dispositivo (de prueba) es ambigua, el cambio se pausa. Resuelve esa línea (necesita además `artifact:write` y un segundo factor reciente) y después reanuda. Si la resuelves como confirmada, los demás dispositivos continúan. Si la resuelves como fallida, se rechaza la reanudación: crea un cambio nuevo. Si se sustituye un dispositivo, la consola indica que su línea se detuvo por ese motivo. El cambio no actualiza el dispositivo sustituto. Para dejar de esperar una actualización desconocida, llama además a `abandonUnknownUpdate` en update-management, con el `otaAssignmentToken` de la línea como `assignmentToken` y un `reason` (necesitas `artifact:write`). Comprueba la versión que ejecuta el dispositivo antes de darla por buena.
+
+La API GraphQL de gestión de dispositivos ofrece el mismo flujo. Busca una entrada `ota.assign` disponible con el protocolo 4 en `bulkChangeReadiness.kindAvailability`. Usa la misma variable `request` para la vista previa y la creación. Por ejemplo:
+
+```json
+{"request":{"token":"meter-firmware-1","name":"Meter firmware","kind":"ota.assign","deviceTokens":["meter-001","meter-002"],"otaAssign":{"artifactToken":"meter-fw-2","maxInFlight":1,"canaryFirst":true},"safety":{"maxPostsPerSecond":1}}}
+```
+
+```graphql
+query Preview($request: BulkChangeCreateRequest!) { planBulkChange(request: $request) { otaContract planDigest contractDigest admittedCount refusedCount } }
+mutation Create($request: BulkChangeCreateRequest!) { createBulkChange(request: $request) { token contract planDigest contractDigest } }
+mutation Start($token: String!, $digest: String!) { startBulkChange(token: $token, contractDigest: $digest) { dispatch } }
+query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNumber: 1, pageSize: 20}) { results { ordinal posting code detail otaAssignmentToken otaAttemptToken } } }
+```
+
+Compara las dos huellas después de crear el cambio. Usa `bulkChange` para consultar el estado, `pauseBulkChange` o `abortBulkChange` para detener el envío y `previewBulkChangeResume` seguido de `resumeBulkChange` con la huella del contrato de la vista previa para reanudar. Las líneas OTA requieren `artifact:read`. La comprobación `bulkChangeEvidenceExport` y la descarga de evidencia firmada también requieren `artifact:read`, además de los permisos habituales de exportación.
 
 ## Planificar y crear {#plan-and-create}
 

@@ -12,6 +12,7 @@ import type {
   BulkChangeSearchCriteria,
 } from '@/gql/bulk-changes/graphql';
 
+export const OTA_KIND = 'ota.assign';
 export type BulkChange = NonNullable<Awaited<ReturnType<typeof getBulkChange>>>;
 
 const BULK_CHANGES = graphql(`
@@ -173,31 +174,89 @@ export async function getBulkChangeContract(token: string, digest: string) {
   return bulkChange.contract;
 }
 
-export async function listBulkChangeLines(token: string, criteria: BulkChangeLineSearchCriteria) {
+const OTA_LINES = graphql(`
+  query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
+    bulkChangeLines(token: $token, criteria: $criteria) {
+      results { ...BulkChangeLineFields lastErrorAt otaAssignmentToken otaAttemptToken }
+      pagination { pageEnd totalRecords }
+    }
+  }
+`);
+
+/**
+ * Firmware rollouts exist only where the pods serve OTA fields. During a rolling upgrade a request can
+ * land on an older pod, which refuses the whole document before running it; the console says so and
+ * the operator retries once the upgrade completes, rather than a rollout planned against nothing.
+ */
+export class OtaBulkChangeUnavailable extends Error {}
+
+const OTA_UNSERVED_REFUSALS = [
+  unservedField('BulkChangeLine', 'otaAssignmentToken'),
+  unservedField('BulkChangeLine', 'otaAttemptToken'),
+  unservedField('BulkChangeLine', 'lastErrorAt'),
+  unservedField('BulkChangePlan', 'otaContract'),
+];
+
+async function otaOrUnavailable<T>(send: () => Promise<T>): Promise<T> {
   try {
-    const data = await gql('device-management', BULK_CHANGE_LINES, { token, criteria });
-    return data.bulkChangeLines;
+    return await send();
+  } catch (err) {
+    if (refusedAsUnserved(err, OTA_UNSERVED_REFUSALS)) throw new OtaBulkChangeUnavailable();
+    throw err;
+  }
+}
+
+export async function listBulkChangeLines(token: string, criteria: BulkChangeLineSearchCriteria, ota = false) {
+  if (ota) return otaOrUnavailable(async () => (await gql('device-management', OTA_LINES, { token, criteria })).bulkChangeLines);
+  const refs = { otaAssignmentToken: null, otaAttemptToken: null };
+  try {
+    const { bulkChangeLines } = await gql('device-management', BULK_CHANGE_LINES, { token, criteria });
+    return { ...bulkChangeLines, results: bulkChangeLines.results.map(line => ({ ...line, ...refs })) };
   } catch (err) {
     if (!refusedAsUnserved(err, LINE_ERROR_TIME_REFUSALS)) throw err;
   }
   const { bulkChangeLines } = await gql('device-management', BULK_CHANGE_LINES_WITHOUT_ERROR_TIME, { token, criteria });
-  return { ...bulkChangeLines, results: bulkChangeLines.results.map((line) => ({ ...line, lastErrorAt: null })) };
+  return { ...bulkChangeLines, results: bulkChangeLines.results.map(line => ({ ...line, lastErrorAt: null, ...refs })) };
 }
+
+const READINESS = graphql(`
+  query BulkChangeOTAReadiness {
+    bulkChangeReadiness { kindAvailability { kind requiredDriverProtocol available } }
+  }
+`);
+
+export async function otaBulkChangeAvailable() {
+  const { bulkChangeReadiness } = await gql('device-management', READINESS);
+  return bulkChangeReadiness.kindAvailability.some(
+    ({ kind, requiredDriverProtocol, available }) => kind === OTA_KIND && requiredDriverProtocol === 4 && available,
+  );
+}
+
+graphql(`
+  fragment BulkChangePlanFields on BulkChangePlan {
+    admittedCount
+    refusedCount
+    refusals { ordinal token code }
+    planDigest
+    contractDigest
+  }
+`);
 
 const PLAN = graphql(`
   query PlanBulkChange($request: BulkChangeCreateRequest!) {
-    planBulkChange(request: $request) {
-      admittedCount
-      refusedCount
-      refusals { ordinal token code }
-      planDigest
-    }
+    planBulkChange(request: $request) { ...BulkChangePlanFields }
+  }
+`);
+
+const OTA_PLAN = graphql(`
+  query PlanOTABulkChange($request: BulkChangeCreateRequest!) {
+    planBulkChange(request: $request) { ...BulkChangePlanFields otaContract }
   }
 `);
 
 const CREATE = graphql(`
   mutation CreateBulkChange($request: BulkChangeCreateRequest!) {
-    createBulkChange(request: $request) { token planDigest }
+    createBulkChange(request: $request) { token planDigest contractDigest }
   }
 `);
 
@@ -248,7 +307,10 @@ const REVERSE = graphql(`
 `);
 
 export async function planBulkChange(request: BulkChangeCreateRequest) {
-  return (await gql('device-management', PLAN, { request })).planBulkChange;
+  if (request.kind === OTA_KIND) {
+    return otaOrUnavailable(async () => (await gql('device-management', OTA_PLAN, { request })).planBulkChange);
+  }
+  return { ...(await gql('device-management', PLAN, { request })).planBulkChange, otaContract: null };
 }
 
 export async function createBulkChange(request: BulkChangeCreateRequest) {
