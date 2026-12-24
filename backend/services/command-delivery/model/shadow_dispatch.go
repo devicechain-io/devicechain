@@ -61,8 +61,9 @@ func (s shadowDispatch) record(tx *gorm.DB, cmd *Command, nonce string) error {
 }
 
 // SettleShadowPublish does nothing for the ordinary compiled-off send.
-// If the write might have reached NATS, neither a PONG nor an empty census
-// can settle it. Keep the committed begin open and skip ReleaseClaim.
+// A PONG or an empty census cannot tell whether this write reached NATS.
+// Skip ReleaseClaim. Recovery can spend the attempt once its holder has
+// stopped, with delivery unknown and no resend.
 func SettleShadowPublish(ctx context.Context, id uint, nonce string, publishErr error, definitive bool) (open bool, err error) {
 	s, track := ctx.Value(shadowDispatchKey{}).(shadowDispatch)
 	if !track {

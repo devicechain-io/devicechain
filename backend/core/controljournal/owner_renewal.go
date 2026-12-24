@@ -202,7 +202,13 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 		if err != nil || s.Target != control.ModeEnforce || s.Floors == nil {
 			return nil, ErrOwnerProof
 		}
-		if _, err = t.process.OwnerContext(ctx, b, t.Mirror, q.Continuity, s.TenantId); err != nil {
+		if bound, err = t.process.OwnerContext(ctx, b, t.Mirror, q.Continuity, s.TenantId); err != nil {
+			return nil, err
+		}
+		if t.api == nil {
+			return nil, ErrStoreUnavailable
+		}
+		if err = t.api.CheckRelease(context.WithValue(bound, placementKey{}, check)); err != nil {
 			return nil, err
 		}
 		if err = t.install(ctx, check, q.Deadline); err != nil {

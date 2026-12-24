@@ -792,7 +792,11 @@ func (m *Manager) IdentitySubject(identityToken string) (IdentitySubject, error)
 // tenant-unscoped control-plane table (iam.Store uses the system context), so it
 // works from a tenant-scoped data-plane request.
 func (m *Manager) CurrentTenant(ctx context.Context, token string) (*iam.Tenant, error) {
-	return m.iam.TenantByToken(ctx, token)
+	t, pending, err := m.iam.TenantForTraffic(ctx, token)
+	if pending && !t.PurgeState.Deleted() {
+		t.PurgeState = iam.PurgeCreationPending
+	}
+	return t, err
 }
 
 // SetTenantBranding writes the caller's own tenant white-labeling THEME override

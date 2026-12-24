@@ -60,6 +60,12 @@ var rawAllowUserManagement = rawAreaAllowList{
 				"tenant and tier in one statement so a concurrent tier reassignment cannot be seen half-applied",
 		},
 		{
+			Path: "backend/services/user-management/iam/tenant_creation.go", Func: "Store.TenantForTraffic", Count: 1,
+			Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +
+				"context. Both tables are instance-scoped catalogue rows with no tenant column; the join reads " +
+				"tenant, tier and creation state in one statement so none of them is seen from another moment",
+		},
+		{
 			Path: "backend/services/user-management/iam/store.go", Func: "Store.MembershipTenants", Count: 1,
 			Why: "control-plane: joins iam_tenant_tiers to iam_tenants by the tenant's tier id, under a system " +
 				"context, for the tenants one identity is a member of. Both tables are instance-scoped catalogue " +
