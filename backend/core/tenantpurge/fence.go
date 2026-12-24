@@ -6,9 +6,11 @@ package tenantpurge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -63,6 +65,7 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 		return nil, err
 	}
 	planted := epoch.UTC().Truncate(time.Microsecond)
+	witnessDownloads := (control.Enforced || plan.WitnessDownloadFence) && slices.Contains(schemas, issuerWorkTable.Schema)
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if pre != nil {
 			if perr := pre(tx); perr != nil {
@@ -89,11 +92,16 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 				}
 				continue
 			}
+			stamp, resetStamp := now.UTC(), ""
+			if witnessDownloads && schema == issuerWorkTable.Schema {
+				stamp = time.Time{}
+				resetStamp = ", planted_at = EXCLUDED.planted_at"
+			}
 			stmt := fmt.Sprintf(
 				`INSERT INTO %[1]q.%[2]s (token, epoch, planted_at, completed_at) VALUES (?, ?, ?, NULL) `+
-					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL `+
-					`WHERE %[2]s.completed_at IS NOT NULL`, schema, rdb.FenceTable)
-			if e := tx.Exec(stmt, tenant, planted, now.UTC()).Error; e != nil {
+					`ON CONFLICT (token, epoch) DO UPDATE SET completed_at = NULL%[3]s `+
+					`WHERE %[2]s.completed_at IS NOT NULL`, schema, rdb.FenceTable, resetStamp)
+			if e := tx.Exec(stmt, tenant, planted, stamp).Error; e != nil {
 				return fmt.Errorf("planting the erasure fence in %q: %w", schema, e)
 			}
 		}
@@ -101,6 +109,16 @@ func PlantFence(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epo
 	})
 	if err != nil {
 		return nil, err
+	}
+	if witnessDownloads {
+		// A committed zero stamp makes every observer wait until one records
+		// the database time after commit. A crash before that write only delays
+		// the clock until the next pass. Peers can never reset a standing stamp.
+		if err := db.WithContext(ctx).Exec(`UPDATE "update-management".purged_tenants
+			SET planted_at = ? WHERE token = ? AND epoch = ? AND completed_at IS NULL AND planted_at = ?`,
+			rdb.WallNowExpr(db, now.UTC), tenant, planted, time.Time{}).Error; err != nil {
+			return nil, fmt.Errorf("dating the update-management erasure fence: %w", err)
+		}
 	}
 	return schemas, nil
 }

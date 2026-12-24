@@ -248,6 +248,10 @@ var rawAllowCore = rawAreaAllowList{
 
 		// --- erasure ---
 		{
+			Path: "backend/core/tenantpurge/hold.go", Func: "downloadHold", Count: 1,
+			Why: "checks outstanding work and the erasure fence for one tenant; the tenant and purge epoch are bound parameters",
+		},
+		{
 			Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 2,
 			Why: "writes the erasure fence row for the tenant being purged, under a system context; the " +
 				"tenant is a bound parameter. The second site is the same write on a device-state affinity " +

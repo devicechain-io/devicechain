@@ -154,9 +154,8 @@ func (api *Api) ReadOTAReceipt(ctx context.Context, req OTAAssignmentRequest) (*
 	}
 	var decision *OTAAssignmentDecision
 	err := api.otaReceiptTx(ctx, req.OTAReceiptKey, nil, func(tx *gorm.DB) error {
-		if _, err := api.admitOTAReceiptUnit(ctx, tx, req); err != nil {
-			return err
-		}
+		// A committed receipt belongs to its frozen unit, even after the
+		// admission gate has closed and the device resolves to a successor.
 		row, err := req.OTAReceiptKey.read(tx)
 		if err != nil || row == nil {
 			return err
@@ -233,9 +232,6 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		if prior, err := req.OTAReceiptKey.read(tx); err != nil {
 			return err
 		} else if prior != nil {
-			if err := admitUnit(tx); err != nil {
-				return err
-			}
 			decision, err = prior.replay(req)
 			return err
 		}
@@ -244,8 +240,14 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 				return err
 			}
 		}
-		if err := admitUnit(tx); err != nil {
-			return err
+		// A replaced or missing unit is a durable answer, recorded on the receipt below. Any
+		// other admission failure records nothing.
+		admissionErr := admitUnit(tx)
+		if admissionErr != nil {
+			var refusal *RefusalError
+			if !errors.As(admissionErr, &refusal) || (refusal.Code != CodeDeviceReplaced && refusal.Code != CodeDeviceNotFound) {
+				return admissionErr
+			}
 		}
 		// The unique key arbitrates across replicas. A loser waits for the winner's
 		// commit and then reads its finalized decision in a new READ COMMITTED statement.
@@ -278,7 +280,10 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		}
 		// A refusal can follow a supersede CAS, and a PostgreSQL conflict aborts
 		// its statement. Roll back the assignment work before recording either.
-		err := preflightErr
+		err := admissionErr
+		if err == nil {
+			err = preflightErr
+		}
 		if err == nil {
 			err = tx.Transaction(func(sp *gorm.DB) error {
 				if !issuers.enabled {
@@ -336,13 +341,24 @@ func (api *Api) resolveOTAReceiptUnit(ctx context.Context, req OTAAssignmentRequ
 		}
 		return DeviceFacts{}, nil
 	}
+	if !req.UnitGeneration.Valid {
+		return DeviceFacts{}, unitswap.ErrUnavailable
+	}
 	tenant, _ := core.TenantFromContext(ctx)
 	facts, found, err := api.deviceOf(ctx, tenant, req.DeviceToken)
 	if err != nil {
 		return DeviceFacts{}, refuse(CodeDeviceLookupUnavailable, "reading fresh OTA device facts: %v", err)
 	}
-	if !found || facts.Incarnation != uint64(req.DeviceIncarnation) || facts.unitGeneration() != req.UnitGeneration {
-		return DeviceFacts{}, refuse(CodeDeviceReplaced, "device %q does not have the approved physical unit", req.DeviceToken)
+	if !found {
+		return DeviceFacts{}, refuse(CodeDeviceNotFound, "no device with token %q", req.DeviceToken)
+	}
+	code, detail, hold := rolloutTargetIdentity(UpdateRolloutTarget{DeviceToken: req.DeviceToken,
+		DeviceIncarnation: sql.NullInt64{Int64: req.DeviceIncarnation, Valid: true}, UnitGeneration: req.UnitGeneration}, facts, sql.NullTime{})
+	if hold {
+		return DeviceFacts{}, unitswap.ErrUnavailable
+	}
+	if code != "" {
+		return DeviceFacts{}, refuse(code, "%s", detail)
 	}
 	return facts, nil
 }
@@ -440,14 +456,21 @@ func (api *Api) OTAAssignmentEligibility(ctx context.Context, artifactToken stri
 
 // ReadOTAAttemptStatus returns nil when the receipt and the two references do not identify a
 // readable attempt. Superseded assignments still resolve to their original attempt.
-func (api *Api) ReadOTAAttemptStatus(ctx context.Context, key OTAReceiptKey, assignmentToken, attemptToken string) (*ota.FleetAttemptStatus, error) {
+func (api *Api) ReadOTAAttemptStatus(ctx context.Context, req OTAAssignmentRequest, assignmentToken, attemptToken string) (*ota.FleetAttemptStatus, error) {
+	key := req.OTAReceiptKey
 	var rows []ota.FleetAttemptStatus
 	err := api.otaReceiptTx(ctx, key, nil, func(tx *gorm.DB) error {
-		return key.query(tx).
+		q := key.query(tx).
 			Select("at.state, at.version, at.failure_code, at.failure_detail").
 			Joins("JOIN update_assignments a ON a.tenant_id = ota_assignment_receipts.tenant_id AND a.token = ota_assignment_receipts.assignment_token").
 			Joins("JOIN update_attempts at ON at.tenant_id = a.tenant_id AND at.assignment_id = a.id AND at.token = ota_assignment_receipts.attempt_token").
-			Where("a.token = ? AND at.token = ?", assignmentToken, attemptToken).Limit(1).Find(&rows).Error
+			Where("a.token = ? AND at.token = ?", assignmentToken, attemptToken)
+		if api.PhysicalUnits || req.UnitGeneration.Valid {
+			q = q.Where("ota_assignment_receipts.device_token = ? AND ota_assignment_receipts.device_incarnation = ? AND ota_assignment_receipts.unit_generation IS NOT DISTINCT FROM ?",
+				req.DeviceToken, req.DeviceIncarnation, req.UnitGeneration).
+				Where("a.device_token = ota_assignment_receipts.device_token AND a.device_incarnation = ota_assignment_receipts.device_incarnation AND a.unit_generation IS NOT DISTINCT FROM ota_assignment_receipts.unit_generation")
+		}
+		return q.Limit(1).Find(&rows).Error
 	})
 	if err != nil || len(rows) == 0 {
 		return nil, err

@@ -5,6 +5,7 @@ package rdbguard
 
 var rawAllowUpdateManagement = rawAreaAllowList{
 	sql: []siteEntry{
+		{"backend/services/update-management/model/control_issuer.go", "issuerStore.finish", 1, "settle an exact finished download ticket behind the tenant erasure fence"},
 		// Existing migration lock sites. Pin their counts
 		// so a second statement cannot inherit a reviewed exception.
 		{"backend/services/update-management/schema/migration_unit_admission.go", "NewUnitAdmissionSchema", 1, "local timeout for creation of the new gates table"},

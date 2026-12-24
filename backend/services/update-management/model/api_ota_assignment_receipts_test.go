@@ -61,7 +61,7 @@ func judgeLostOTAReply(t *testing.T, ctx context.Context, req OTAAssignmentReque
 		require.NoError(t, errs[i])
 		require.Equal(t, first, reply, "the receipt decision changed after the reply was lost")
 	}
-	status, err := b.ReadOTAAttemptStatus(ctx, req.OTAReceiptKey, first.AssignmentToken, first.AttemptToken)
+	status, err := b.ReadOTAAttemptStatus(ctx, req, first.AssignmentToken, first.AttemptToken)
 	require.NoError(t, err)
 	require.Equal(t, &ota.FleetAttemptStatus{
 		State: ota.StateCancelled, Version: terminal.Attempt.Version, FailureCode: terminal.Attempt.FailureCode,
@@ -106,14 +106,14 @@ func TestOTAReceiptReplaysLostReplyAfterTerminalAttempt(t *testing.T) {
 	replay, err = e.api.AssignWithOTAReceipt(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, first, replay)
-	status, err := e.api.ReadOTAAttemptStatus(ctx, req.OTAReceiptKey, first.AssignmentToken, first.AttemptToken)
+	status, err := e.api.ReadOTAAttemptStatus(ctx, req, first.AssignmentToken, first.AttemptToken)
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	require.Equal(t, ota.StateCancelled, status.State)
-	status, err = e.api.ReadOTAAttemptStatus(ctx, req.OTAReceiptKey, first.AssignmentToken, second.AttemptToken)
+	status, err = e.api.ReadOTAAttemptStatus(ctx, req, first.AssignmentToken, second.AttemptToken)
 	require.NoError(t, err)
 	require.Nil(t, status)
-	status, err = e.api.ReadOTAAttemptStatus(tenantCtx("globex"), req.OTAReceiptKey, first.AssignmentToken, first.AttemptToken)
+	status, err = e.api.ReadOTAAttemptStatus(tenantCtx("globex"), req, first.AssignmentToken, first.AttemptToken)
 	require.NoError(t, err)
 	require.Nil(t, status)
 	require.NoError(t, e.api.RDB.Database.Create(&rdb.PurgedTenant{

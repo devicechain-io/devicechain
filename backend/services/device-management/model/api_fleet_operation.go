@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -463,6 +464,11 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 					return errors.New("missing frozen OTA incarnation")
 				}
 				row.TargetIncarnation = sql.NullInt64{Int64: l.TargetIncarnation, Valid: true}
+				// OTA's line image stores its sealed physical generation, present
+				// even for generation zero. It is never a configuration value.
+				if l.UnitGeneration != nil {
+					row.PostedValue = sql.NullString{String: strconv.FormatInt(*l.UnitGeneration, 10), Valid: true}
+				}
 			}
 		}
 		if l.TargetId != nil {

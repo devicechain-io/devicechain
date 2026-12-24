@@ -5,7 +5,6 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -14,11 +13,18 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// stoppedBoot is local evidence for one exact process. Only the future
-// verifier constructs it after excluding further writes on all its connections.
+// A stopped boot is fenced indefinitely. A live process proves wire exit only
+// for the exact request and reservation pairs observed before its drain.
 type stoppedBoot struct {
-	holder h.Producer
-	digest h.Digest
+	holder   h.Producer
+	digest   h.Digest
+	attempts [][]any
+}
+
+// Release may change during renewal. Even SHADOW stores an explicit empty KeyID.
+func heldBy(db *gorm.DB, p h.Producer) *gorm.DB {
+	return db.Where("attempt::jsonb #>> '{Holder,Workload}' = ? AND attempt::jsonb #>> '{Holder,BootID}' = ?", p.Workload, p.BootID).
+		Where("attempt::jsonb #>> '{Holder,PodUID}' = ? AND attempt::jsonb #>> '{Holder,KeyID}' = ?", p.PodUID, p.KeyID)
 }
 
 // SHADOW has a local row address and no signed request binding.
@@ -33,23 +39,23 @@ func (r dispatchReservation) receiptBinding() h.Binding {
 
 // endDispatches commits one tenant incarnation's batch. Repeat until more is
 // false. A lost commit reply needs no cursor: only unresolved rows qualify.
-// The caller keeps the boot fenced across batches and tenant passes.
+// Only a permanently fenced boot may repeat with the same proof.
 func (s *DispatchStore) endDispatches(ctx context.Context, b h.Binding, stopped stoppedBoot) (more bool, err error) {
 	p := stopped.holder
 	tenant, ok := core.TenantFromContext(ctx)
 	shadow := p.Workload == shadowBrokerWorkload
 	if !ok || core.IsSystemContext(ctx) || tenant == "" || b.Activation.Tenant != tenant || b.Incarnation == 0 ||
-		p.BootID == "" || p.PodUID == "" || stopped.digest == (h.Digest{}) || !shadow && p.Workload != siteWorkload(h.SiteMQTT) {
+		p.BootID == "" || p.PodUID == "" || stopped.digest == (h.Digest{}) ||
+		!shadow && (p.Workload != siteWorkload(h.SiteMQTT) || p.KeyID == "") {
 		return false, errControlDeferred
-	}
-	holder, err := json.Marshal(p)
-	if err != nil {
-		return false, err
 	}
 	end := func(tx *gorm.DB) error {
 		var rows []dispatchReservation
-		err := unresolved(tx, tenant).Where("incarnation = ? AND attempt::jsonb -> 'Holder' = ?::jsonb", b.Incarnation, string(holder)).
-			Clauses(clause.Locking{Strength: "UPDATE"}).Order("command_id").Limit(h.MaxPerTenant).Find(&rows).Error
+		q := heldBy(unresolved(tx, tenant), p).Where("incarnation = ?", b.Incarnation)
+		if stopped.attempts != nil {
+			q = q.Where("(request_id, reservation_id) IN ?", stopped.attempts)
+		}
+		err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Order("command_id").Limit(h.MaxPerTenant).Find(&rows).Error
 		if err != nil {
 			return err
 		}
@@ -72,7 +78,7 @@ func (s *DispatchStore) endDispatches(ctx context.Context, b h.Binding, stopped 
 					next = h.NotSent
 				}
 			}
-			if err := saveReceipt(tx, key, string(h.HolderStopped), p, next, stopped.digest); err != nil {
+			if err := saveReceipt(tx, key, string(h.HolderStopped), a.Holder, next, stopped.digest); err != nil {
 				return err
 			}
 			if err := s.discharge(tx, r, next, false); err != nil {

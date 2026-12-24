@@ -4,7 +4,9 @@
 package model
 
 import (
+	"cmp"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff/identity"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -52,6 +55,7 @@ func (shadowBrokers) AuditExempt() bool { return true }
 type shadowSender struct {
 	mu       sync.RWMutex
 	boot     controljournal.ShadowBoot
+	keyID    string
 	stopping bool
 	tenants  sync.Map // tenant token -> *shadowCount, retained across purge
 }
@@ -92,6 +96,9 @@ func (api *Api) RegisterShadowBoot(ctx context.Context, ms *core.Microservice, p
 	// Only a committed insert can open admission.
 	api.shadow.mu.Lock()
 	defer api.shadow.mu.Unlock()
+	if control.Enforced {
+		api.shadow.keyID = identity.BootKeyID(controljournal.DispatchSigner{Owner: process}.Public().(ed25519.PublicKey))
+	}
 	api.shadow.boot = row.ShadowBoot
 	return nil
 }
@@ -279,17 +286,29 @@ func (api *Api) stopShadowSends(ctx context.Context, track bool) error {
 	}
 	drain, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	var err error
+	// One tenant's unproven send keeps the row, but must not leave another
+	// tenant's attempts unended: each is drained again before it is ended.
+	var undrained error
 	s.tenants.Range(func(_, value any) bool {
-		err = s.drained(drain, value.(*shadowCount))
-		return err == nil && drain.Err() == nil
+		if err := s.drained(drain, value.(*shadowCount)); err != nil && undrained == nil {
+			undrained = err
+		}
+		return drain.Err() == nil
 	})
-	if err != nil {
-		return err
-	}
 	if drain.Err() != nil {
-		return drain.Err()
+		return cmp.Or(undrained, drain.Err())
 	}
+	if track {
+		for group, db := range api.RDB.EvidenceStores() {
+			if err := api.finishShard(ctx, group, db, nil); err != nil {
+				return errors.Join(undrained, err)
+			}
+		}
+	}
+	if undrained != nil {
+		return undrained
+	}
+	var err error
 	for {
 		attempt, cancel := context.WithTimeout(ctx, shadowRemovalAttempt)
 		db := api.RDB.Database.WithContext(attempt)

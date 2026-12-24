@@ -185,6 +185,9 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 				return fmt.Errorf("refusing to sweep %q: %w", tenant, err)
 			}
 		}
+		if err := downloadHold(tx, idx, tenant, epoch); err != nil {
+			return err
+		}
 		// Before BeforeDelete, which locks the tenant's devices: a planner in the way
 		// then costs no row locks at all.
 		fenced, err := tryFleetPlannerFences(tx, idx, tenant)
