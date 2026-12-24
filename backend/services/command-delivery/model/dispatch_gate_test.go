@@ -109,6 +109,8 @@ func (f *dispatchFixture) Sign(_ context.Context, _ h.Binding, op h.Operation, t
 	}
 	return testDigest(env), nil
 }
+func (*dispatchFixture) SettlementCommitted(h.Settlement) {}
+
 func (f *dispatchFixture) ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error {
 	return f.proof
 }
@@ -236,6 +238,19 @@ func TestDispatchGateSerializesAndRevokes(t *testing.T) {
 	require.NoError(t, f.db.Take(&g).Error)
 	require.EqualValues(t, 3, g.Sequence)
 	require.EqualValues(t, 9, g.Generation)
+}
+
+// Isolate the in-process right from the store's independent state check.
+func TestBrokerRightClosesBeforePublish(t *testing.T) {
+	right := &sendRight{deliver: func(send func(time.Time) error) error { return send(time.Now()) }}
+	calls := 0
+	publish := func(time.Time) error { calls++; return nil }
+	require.NoError(t, right.Consume(func(start time.Time) error {
+		require.Error(t, right.Consume(publish))
+		return publish(start)
+	}))
+	require.Error(t, right.Consume(publish))
+	require.Equal(t, 1, calls)
 }
 
 func TestDispatchLostBeginSurvivesExpiryAndCancellation(t *testing.T) {

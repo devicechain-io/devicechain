@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -37,6 +38,10 @@ type BrokerProofs struct {
 	issuer func() string // user-management's own name for itself; "" until known
 	warm   func(context.Context) error
 	key    func(string) *rsa.PublicKey
+
+	mu       sync.Mutex
+	finished map[string]h.Settlement // nonce -> the definite result this boot saw
+	running  map[string]struct{}     // nonces whose publish this boot has entered and not left
 }
 
 func NewBrokerProofs(ms *core.Microservice, owner *cj.OwnerProcess, svc serviceTokens) *BrokerProofs {
@@ -133,14 +138,83 @@ func (p *BrokerProofs) SigningKey(_ context.Context, b h.Binding, op h.Operation
 	return c, p.signer, nil
 }
 
-// A digest alone cannot discharge a send after begin.
-func (*BrokerProofs) ProveSettlement(_ context.Context, in h.Envelope[h.Settlement], state h.AttemptState) error {
+// The durable RESERVED -> IN_FLIGHT transition grants one sendRight for the
+// nonce. Consume spends it before entering the publisher. Eviction or commit
+// can therefore forget the result without ever reopening the right.
+const maxBrokerResults = 4096
+
+// PublicationStarted marks the nonce's publish as running, so no answer for it
+// can be taken as final until it returns.
+func (p *BrokerProofs) PublicationStarted(a h.Attempt) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.running == nil {
+		p.running = make(map[string]struct{})
+	}
+	p.running[a.WinningNonce] = struct{}{}
+}
+
+// RecordPublication keeps what the transport definitely did, and ends the
+// running mark. An indeterminate result keeps nothing and never replaces a
+// definite one.
+func (p *BrokerProofs) RecordPublication(pub cmddownlink.Publication) {
+	s := pub.Result()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.running, s.Attempt.WinningNonce)
+	if !s.Valid() || s.Outcome == h.Indeterminate {
+		return
+	}
+	if p.finished == nil {
+		p.finished = make(map[string]h.Settlement)
+	}
+	// Failed settlements can accumulate across tenants. Losing a proof
+	// leaves the durable UNKNOWN for recovery.
+	if _, held := p.finished[s.Attempt.WinningNonce]; !held && len(p.finished) >= maxBrokerResults {
+		for nonce := range p.finished {
+			delete(p.finished, nonce)
+			break
+		}
+	}
+	p.finished[s.Attempt.WinningNonce] = s
+}
+
+// SettlementCommitted forgets the record the committed settlement used, and
+// only that one: another result for the nonce is not this settlement's to erase.
+func (p *BrokerProofs) SettlementCommitted(s h.Settlement) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.finished[s.Attempt.WinningNonce] == s {
+		delete(p.finished, s.Attempt.WinningNonce)
+	}
+}
+
+func (p *BrokerProofs) ProveSettlement(_ context.Context, in h.Envelope[h.Settlement], state h.AttemptState) error {
 	s := in.Body
 	if s.Attempt.Request.Site != h.SiteMQTT || s.Attempt.Request.Transport != h.MQTT || s.Rejected || !s.Valid() ||
 		in.Certificate.Producer != s.Attempt.Holder {
 		return errControlDeferred
 	}
-	if s.Outcome == h.Indeterminate || (state == h.Reserved || state == h.NotSent) && s.SendHash == (h.Digest{}) {
+	if (state == h.Reserved || state == h.NotSent) && s.SendHash == (h.Digest{}) {
+		return nil
+	}
+	nonce := s.Attempt.WinningNonce
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s.Outcome == h.Indeterminate {
+		// "Could not tell" is only believable from a boot that holds no better
+		// answer: not while the publish runs, and not over a definite result.
+		if _, running := p.running[nonce]; running {
+			return errControlDeferred
+		}
+		if _, definite := p.finished[nonce]; definite {
+			return errControlDeferred
+		}
+		return nil
+	}
+	// A publish that returned leaves the attempt UNKNOWN. A send that stopped
+	// before the wire never left IN_FLIGHT, and only a "never sent" answer fits.
+	if p.finished[nonce] == s && (state == h.Unknown || state == h.InFlight && s.Outcome == h.DefinitiveNoSend) {
 		return nil
 	}
 	return errControlDeferred
