@@ -212,6 +212,8 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared,
 		Authorization: op.Release, DMErasureEpoch: op.DeviceErasureEpoch, Deadline: op.Deadline}
 	switch op.Action {
+	case controljournal.ReceiptCreationClean:
+		return api.applyTenantCreation(ctx, op)
 	case controljournal.ReceiptAborted:
 		command.Abort = op.Abort
 	case controljournal.ReceiptStaged:
@@ -243,6 +245,11 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 		}
 		if err := s.drained(ctx, s.count(op.TenantId)); err != nil {
 			return time.Time{}, err
+		}
+		if control.Enforced {
+			if err := checkShadowDispatches(api.RDB.Database.WithContext(ctx), op.Subject); err != nil {
+				return time.Time{}, err
+			}
 		}
 		// Date the answer and recheck the same stage after any PONG.
 	case controljournal.ReceiptAck:

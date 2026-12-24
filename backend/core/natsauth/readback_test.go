@@ -25,7 +25,8 @@ func TestARoundSettlingWriterCanReadItsStreamBackAndOtherWritersCannot(t *testin
 	all := allAreaPermissions(t)
 	listed := 0
 	for _, st := range streams.All {
-		if st.Shape == streams.ShapeAdvisory {
+		// Desired configuration has a separate proof-read grant tested below.
+		if st.Shape == streams.ShapeAdvisory || st.Suffix == streams.DeviceDesired {
 			continue
 		}
 		name := messaging.StreamName(permInstance, st.Suffix)
@@ -49,6 +50,15 @@ func TestARoundSettlingWriterCanReadItsStreamBackAndOtherWritersCannot(t *testin
 		}
 	}
 	require.NotZero(t, listed, "no stream declares a round-settling writer: the table lost its ReadBackWriters")
+}
+
+func TestOnlyDeviceManagementCanReadDesiredDeliveryProof(t *testing.T) {
+	name := messaging.StreamName(permInstance, streams.DeviceDesired)
+	for area, p := range allAreaPermissions(t) {
+		for _, verb := range []string{"STREAM.MSG.GET.", "DIRECT.GET."} {
+			require.Equal(t, area == "device-management", p.publishes("$JS.API."+verb+name), "%s grant for %s", verb, area)
+		}
+	}
 }
 
 // dcctl's downgrade guard and its off-marks read the oldest and the newest messages of the streams

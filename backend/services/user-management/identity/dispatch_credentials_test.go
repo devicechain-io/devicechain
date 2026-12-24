@@ -39,7 +39,11 @@ type dispatchFixture struct {
 
 func dispatchSetup(t *testing.T) dispatchFixture {
 	t.Helper()
-	db := keysTestDB(t)
+	return dispatchOn(t, keysTestDB(t))
+}
+
+func dispatchOn(t *testing.T, db *gorm.DB) dispatchFixture {
+	t.Helper()
 	manager, store := keysTestManager(t, db, rootKeyConfig(t))
 	s := mintedSigner(t, &rdb.RdbManager{Database: db}, store)
 	sys := registry(t.Context(), s)
@@ -206,4 +210,67 @@ func TestDispatchCredentialRedactsPrivateKey(t *testing.T) {
 	require.False(t, strings.Contains(logs.String(), private), "issuance log contains private key material")
 	require.ErrorIs(t, err, errDispatchIssuance)
 	require.Zero(t, c)
+}
+
+func TestReviewedDispatch(t *testing.T) {
+	f := dispatchSetup(t)
+	grant, req, _ := f.registered(t, f.boot)
+	q := controljournal.DispatchRequest{DispatchScope: f.scope, Producer: req.Producer, Endorsement: grant.Endorsement}
+	boot := grant.Boot
+	issue := func(q controljournal.DispatchRequest) error {
+		_, err := f.manager.IssueReviewedDispatch(t.Context(), q, boot, grant.ValidUntil)
+		return err
+	}
+	require.NoError(t, issue(q))
+	for _, change := range []func(*controljournal.DispatchRequest){
+		func(x *controljournal.DispatchRequest) { x.Tenant = "other" },
+		func(x *controljournal.DispatchRequest) { x.Incarnation++ },
+		func(x *controljournal.DispatchRequest) { x.Operation = handoff.OpSeal },
+	} {
+		bad := q
+		change(&bad)
+		require.Error(t, issue(bad))
+	}
+	bad := q
+	bad.Operation = handoff.OpReserved
+	for _, bad.Audience = range []string{"lwm2m-ingest", "event-sources"} {
+		require.Error(t, issue(bad), bad.Audience)
+	}
+	boot.ContainerID = "replaced"
+	require.Error(t, issue(q))
+	boot = grant.Boot
+	old := f
+	old.now = f.now.Add(-3 * time.Minute)
+	old.boot.StartedAt = old.now.Add(-time.Minute)
+	expired, req, _ := old.registered(t, old.boot)
+	bad = q
+	boot, bad.Endorsement, bad.Producer = expired.Boot, expired.Endorsement, req.Producer
+	require.Error(t, issue(bad))
+	boot = grant.Boot
+	db := registry(t.Context(), f.signer).Model(&iam.Tenant{}).Where("id = ?", q.Incarnation)
+	require.NoError(t, db.Update("enabled", false).Error)
+	require.Error(t, issue(q))
+	require.NoError(t, db.Updates(map[string]any{"enabled": true, "purge_state": iam.PurgePurging}).Error)
+	require.Error(t, issue(q))
+}
+
+// A request that names one boot but carries another live boot's endorsement is refused, both
+// ways round, with a fixture of its own so no earlier assertion can be what refuses it.
+func TestReviewedDispatchRefusesAnotherBootsEndorsement(t *testing.T) {
+	f := dispatchSetup(t)
+	grant, req, _ := f.registered(t, f.boot)
+	peer := f.boot
+	peer.PodName, peer.PodUID, peer.ContainerID = "cd-1", "pod-uid-1", "container-1"
+	other, otherReq, _ := f.registered(t, peer)
+	q := controljournal.DispatchRequest{DispatchScope: f.scope, Producer: req.Producer, Endorsement: grant.Endorsement}
+	issue := func(q controljournal.DispatchRequest, boot controljournal.OwnerBoot) error {
+		_, err := f.manager.IssueReviewedDispatch(t.Context(), q, boot, grant.ValidUntil)
+		return err
+	}
+	require.NoError(t, issue(q, grant.Boot), "each boot is accepted with its own endorsement")
+	require.NoError(t, issue(controljournal.DispatchRequest{DispatchScope: f.scope, Producer: otherReq.Producer, Endorsement: other.Endorsement}, other.Boot))
+	mixed := q
+	mixed.Endorsement, mixed.Producer = other.Endorsement, otherReq.Producer
+	require.Error(t, issue(mixed, grant.Boot), "the hello names this boot, the endorsement is another's")
+	require.Error(t, issue(q, other.Boot), "the endorsement is this boot's, the hello names another")
 }

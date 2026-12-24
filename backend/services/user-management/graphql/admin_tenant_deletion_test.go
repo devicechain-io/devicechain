@@ -11,11 +11,11 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/purge"
-	"github.com/glebarez/sqlite"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -228,8 +228,7 @@ func TestTheEpochSurvivesAFormatParseRoundTrip(t *testing.T) {
 // through the store — rather than through a fixture that could disagree with it.
 func newDeletionWireService(t *testing.T) (*admin.Service, *iam.Store) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(&iam.TenantPurge{}, &iam.TenantPurgeStore{}))

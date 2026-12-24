@@ -235,11 +235,16 @@ func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Re
 		case r.State != h.InFlight && r.State != h.Unknown:
 			return errControlDeferred
 		default:
-			_, begin, err := storedBegin(tx, r)
+			send, begin, err := storedBegin(tx, r)
 			if err != nil {
 				return err
 			}
-			if err := s.Authority.ProveReconciliation(ctx, in, begin, r.State); err != nil {
+			// One response is one wire write: its members cannot be reconciled to
+			// opposite outcomes.
+			if err := s.siblingsAgree(tx, r, send, next); err != nil {
+				return err
+			}
+			if err := s.Authority.ProveReconciliation(ctx, in, send, begin, r.State); err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
 			if err := saveReceipt(tx, b, phase, by, in, digest); err != nil {
@@ -263,4 +268,25 @@ func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Re
 		return h.Envelope[h.Status]{}, err
 	}
 	return out, nil
+}
+
+// siblingsAgree refuses an outcome that contradicts a sibling of the same send:
+// a member already handed off cannot be reconciled as never sent, nor the reverse.
+func (s *DispatchStore) siblingsAgree(tx *gorm.DB, r dispatchReservation, send h.Send, next h.AttemptState) error {
+	for _, a := range send.Attempts {
+		if sameAttempt(a, r.Attempt) {
+			continue
+		}
+		sibling, err := storedAttempt(tx, a.Request.Binding)
+		if err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		if !bytes.Equal(sibling.SendHash, r.SendHash) {
+			return errControlDeferred
+		}
+		if sibling.State == h.HandedOff && next == h.NotSent || sibling.State == h.NotSent && next == h.HandedOff {
+			return errControlDeferred
+		}
+	}
+	return nil
 }

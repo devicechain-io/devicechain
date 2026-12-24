@@ -16,18 +16,19 @@ import (
 	"github.com/devicechain-io/dc-microservice/streams"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
-type desiredPublishFunc func(context.Context) DesiredPublishResult
+type desiredPublishFunc func(context.Context) DesiredPublishOutcome
 
-func (f desiredPublishFunc) PublishDesiredConfiguration(ctx context.Context, _ string, _ *DeviceConfigurationRevision) DesiredPublishResult {
+func (f desiredPublishFunc) PublishDesiredConfiguration(ctx context.Context, _ string, _ *DeviceConfigurationRevision) DesiredPublishOutcome {
 	return f(ctx)
 }
 
 // Use the actual writer and delay its bytes in transit. The test publisher below
 // supplies the transport outcome at the model boundary.
-func desiredBroker(t *testing.T) (messaging.MessageWriter, *dctest.TCPProxy) {
+func desiredBroker(t *testing.T) (*messaging.NatsManager, messaging.MessageWriter, *dctest.TCPProxy) {
 	t.Helper()
 	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: dctest.JetStreamStoreDir(t)})
 	require.NoError(t, err)
@@ -50,17 +51,18 @@ func desiredBroker(t *testing.T) (messaging.MessageWriter, *dctest.TCPProxy) {
 	writer, err := manager.NewWriter(streams.DeviceDesired)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return messaging.DeviceConnForTesting(t, writer) != nil }, 5*time.Second, time.Millisecond)
-	return writer, proxy
+	return manager, writer, proxy
 }
 
-func loseDesiredPubAck(t *testing.T, publish context.Context, tenant, document string) {
+func loseDesiredPubAck(t *testing.T, publish context.Context, tenant string, rev *DeviceConfigurationRevision, writer messaging.MessageWriter, proxy *dctest.TCPProxy) *nats.RawStreamMsg {
 	t.Helper()
-	writer, proxy := desiredBroker(t)
+	message, err := DesiredConfigurationMessage(publish, rev)
+	require.NoError(t, err)
 	conn := messaging.DeviceConnForTesting(t, writer)
 	proxy.DropReplies()
 	attempt, end := context.WithTimeout(publish, 250*time.Millisecond)
 	defer end()
-	_, refused, err := messaging.WriteTracked(attempt, writer, "d-arid", messaging.Message{Value: []byte(document)})
+	_, refused, err := messaging.WriteTracked(attempt, writer, "d-arid", message)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, refused)
 	proxy.Release()
@@ -69,7 +71,8 @@ func loseDesiredPubAck(t *testing.T, publish context.Context, tenant, document s
 	msg, err := js.GetLastMsg(messaging.StreamName("desired", streams.DeviceDesired),
 		messaging.DeviceScopedSubject("desired", tenant, streams.DeviceDesired, "d-arid"))
 	require.NoError(t, err, "the broker stored the request whose PubAck was lost")
-	require.Equal(t, document, string(msg.Data))
+	require.Equal(t, message.Value, msg.Data)
+	return msg
 }
 
 func TestDesiredPublishOffOnlyCallsPublisher(t *testing.T) {
@@ -78,10 +81,10 @@ func TestDesiredPublishOffOnlyCallsPublisher(t *testing.T) {
 	// result must require just the one existing publish.
 	ctx := core.WithTenant(t.Context(), "acme")
 	calls := 0
-	api := &Api{DeviceDesiredPublisher: desiredPublishFunc(func(got context.Context) DesiredPublishResult {
+	api := &Api{DeviceDesiredPublisher: desiredPublishFunc(func(got context.Context) DesiredPublishOutcome {
 		require.Same(t, ctx, got)
 		calls++
-		return DesiredPublishResult{}
+		return DesiredPublishUnknown
 	})}
 	require.NoError(t, api.sendDesiredConfiguration(ctx, "dev", &DeviceConfigurationRevision{}))
 	require.Equal(t, 1, calls)

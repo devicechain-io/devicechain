@@ -191,6 +191,17 @@ func (s *Seam) acquire(ctx context.Context, op string) (func(), error) {
 	timer := time.NewTimer(s.busyWait)
 	defer timer.Stop()
 	take := func(ch chan struct{}) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A free slot is always taken. Without this try, a caller that was descheduled past
+		// busyWait finds the slot free and the timer fired at once, and the select below
+		// picks between them at random: SEAM_BUSY with capacity to spare.
+		select {
+		case ch <- struct{}{}:
+			return nil
+		default:
+		}
 		select {
 		case ch <- struct{}{}:
 			return nil

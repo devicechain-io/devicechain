@@ -45,6 +45,7 @@ type ActivationProof struct {
 type ReceiptKind string
 
 const (
+	ReceiptCreationClean ReceiptKind = "CREATION_CLEAN"
 	ReceiptCensus        ReceiptKind = "CENSUS"
 	ReceiptStaged        ReceiptKind = "STAGED"
 	ReceiptWritersIdle   ReceiptKind = "WRITERS_IDLE"
@@ -97,7 +98,8 @@ func (r ActivationReceipt) validSlot() bool {
 		return r.Kind == ReceiptCensus || r.Kind == ReceiptRelease || r.Kind == ReceiptAbort
 	case DeviceManagement, CommandDelivery:
 		return r.Kind == ReceiptStaged || r.Kind == ReceiptWritersIdle || r.Kind == ReceiptAck || r.Kind == ReceiptReleased || r.Kind == ReceiptAborted ||
-			(r.Owner == CommandDelivery && (r.Kind == ReceiptGrantsClear || r.Kind == ReceiptHandoffsClear))
+			(r.Owner == CommandDelivery && (r.Kind == ReceiptGrantsClear || r.Kind == ReceiptHandoffsClear ||
+				r.Kind == ReceiptCreationClean && r.Target == control.ModeShadow && *r.ErasureEpoch == 0))
 	case UpdateManagement:
 		return r.Kind == ReceiptStaged || r.Kind == ReceiptIssuerIdle || r.Kind == ReceiptGrantsClear || r.Kind == ReceiptReleased
 	}

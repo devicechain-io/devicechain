@@ -48,6 +48,27 @@ func TestBrokerHandoffConfirmed(t *testing.T) {
 	require.Equal(t, 1, writer.publishes)
 }
 
+func TestReservedBrokerHandoffEntersPublisherDrain(t *testing.T) {
+	proc, cmd, _, writer := brokerFixture(t)
+	api := &drainTrackingBrokerAPI{brokerTestAPI: proc.Api.(brokerTestAPI)}
+	proc.Api = api
+	writer.onPublish = func() {
+		require.True(t, api.inFlight, "replacement drain could miss the reserved publisher")
+	}
+	require.NoError(t, dispatchWithReservations(t, proc, cmd))
+	require.False(t, api.inFlight)
+}
+
+type drainTrackingBrokerAPI struct {
+	brokerTestAPI
+	inFlight bool
+}
+
+func (api *drainTrackingBrokerAPI) EnterShadowSend(ctx context.Context) (context.Context, func(), error) {
+	api.inFlight = true
+	return ctx, func() { api.inFlight = false }, nil
+}
+
 func TestBrokerHandoffLostAckDoesNotPublishAgain(t *testing.T) {
 	proc, cmd, gate, writer := brokerFixture(t)
 	writer.publishErr = context.DeadlineExceeded

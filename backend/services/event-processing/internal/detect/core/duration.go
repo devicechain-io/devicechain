@@ -8,6 +8,7 @@ import "time"
 // durState is one Duration series: EITHER an open matched run (running) OR the break that ended
 // the last one (a "kept break"), never both. See applyDuration for why each field exists.
 type durState struct {
+	unit      *SourceUnit
 	running   bool
 	since     time.Time // running: the run start the hold is measured from
 	lastMatch time.Time // running: the newest matching sample in the run (where a restart re-anchors)
@@ -118,12 +119,13 @@ func (e *Engine) applyDuration(ev Event, r Rule) {
 		case ok && st.running:
 			if ev.Time.After(st.lastMatch) {
 				st.lastMatch = ev.Time
-				e.runs[ev.Key] = st
 			}
+			st.unit = sharedUnit(st.unit, ev.Unit)
+			e.runs[ev.Key] = st
 		case ok && !ev.Time.After(st.lastBreak):
 			// At or before a kept break: opening here would span a break already seen.
 		default:
-			e.runs[ev.Key] = durState{running: true, since: ev.Time, lastMatch: ev.Time}
+			e.runs[ev.Key] = durState{running: true, since: ev.Time, lastMatch: ev.Time, unit: ev.Unit}
 			e.wheel.schedule(ev.Key, ev.Time.Add(r.Hold)) // replaces a kept break's expiry timer
 		}
 		return
@@ -160,7 +162,7 @@ func (e *Engine) fireDuration(r Rule, key SeriesKey, deadline time.Time) {
 		return // dropped since the timer was armed
 	}
 	if st.running {
-		e.emit(r, key, deadline)
+		e.emitDetection(r, key, deadline, 0, false, st.unit)
 		return
 	}
 	if expiry := st.lastBreak.Add(r.Hold); expiry.After(e.wm.now) {
@@ -188,6 +190,8 @@ type snapRun struct {
 	Series    string    `json:"series"`
 	Since     time.Time `json:"since"`
 	LastMatch time.Time `json:"lastMatch"`
+
+	Unit *SourceUnit `json:"unit,omitempty"`
 }
 
 // snapBreak persists one kept break under its own checkpoint key. It is separate from "active"
@@ -206,7 +210,7 @@ func (e *Engine) snapshotRuns() ([]snapRun, []snapBreak) {
 	breaks := []snapBreak{}
 	for k, st := range e.runs {
 		if st.running {
-			runs = append(runs, snapRun{Rule: k.Rule, Series: k.Series, Since: st.since, LastMatch: st.lastMatch})
+			runs = append(runs, snapRun{Rule: k.Rule, Series: k.Series, Since: st.since, LastMatch: st.lastMatch, Unit: st.unit})
 		} else {
 			breaks = append(breaks, snapBreak{Rule: k.Rule, Series: k.Series, At: st.lastBreak})
 		}
@@ -229,7 +233,7 @@ func (e *Engine) restoreRuns(runs []snapRun, breaks []snapBreak) {
 		if lastMatch.Before(s.Since) {
 			lastMatch = s.Since // written before lastMatch existed
 		}
-		e.runs[SeriesKey{Rule: s.Rule, Series: s.Series}] = durState{running: true, since: s.Since, lastMatch: lastMatch}
+		e.runs[SeriesKey{Rule: s.Rule, Series: s.Series}] = durState{running: true, since: s.Since, lastMatch: lastMatch, unit: s.Unit}
 	}
 	for _, s := range breaks {
 		e.runs[SeriesKey{Rule: s.Rule, Series: s.Series}] = durState{lastBreak: s.At}

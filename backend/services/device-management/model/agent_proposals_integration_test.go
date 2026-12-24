@@ -347,7 +347,12 @@ func TestOverlappingTargetExecutionsDoNotDeadlock(t *testing.T) {
 		// with host load (1.5 s an iteration on a loaded host, 0.1 s on an idle one), so the beat
 		// a live consumer would give is given here, and the outcome depends on the lock order alone.
 		api.KillFeed.Beat(api.KillFeed.Now())
-		require.NoError(t, api.RDB.DB(ctx).Model(&Alarm{}).Where("token IN ?", []string{"a1", "a2"}).Update("acknowledged", false).Error)
+		// Only a new raise takes an acknowledgment back, so start a new cycle. Alarm history
+		// refuses a second acknowledgment of the same one.
+		alarms := api.RDB.DB(ctx).Model(&Alarm{}).Where("token IN ?", []string{"a1", "a2"}).Session(&gorm.Session{})
+		require.NoError(t, alarms.Updates(map[string]any{"state": string(AlarmStateCleared), "cleared_time": time.Now()}).Error)
+		require.NoError(t, alarms.Updates(map[string]any{"state": string(AlarmStateActive), "raised_time": time.Now(),
+			"cleared_time": nil, "acknowledged": false, "acknowledged_time": nil, "acknowledged_by": nil}).Error)
 		outcomes := make([]*ProposalOutcome, 2)
 		for i := range outcomes {
 			out, err := apis[i].ProposeAlarmAction(ctx, rigAgent, AlarmProposalRequest{

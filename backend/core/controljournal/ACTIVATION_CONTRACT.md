@@ -678,9 +678,10 @@ epoch, and the completed local erasure epoch from the dispatch capture.
 A later signed activation must bind that floor to the user-management
 tenant row ID. Before anything may initialize CLEAN, user-management must
 guarantee monotonic purge epochs for each token. Only tenant creation with
-proof of qualified writers since the first generation may call
-`initializeCleanHistory`. No production caller exists. A migration or a
-move to a new placement cannot infer CLEAN from current commands.
+proof of qualified writers since the first generation may request
+`CREATION_CLEAN`. Command Delivery commits CLEAN with both legacy closures
+before signing its reply. A migration or a placement move cannot infer CLEAN
+from current commands.
 
 | Route | Delivery boundary |
 | --- | --- |
@@ -1073,6 +1074,14 @@ for any tenant without a current observation for its own row ID (`ForIncarnation
 apply it, so a committed round never reads an old preflight as a lost exclusion. No inventory provider or
 transport is wired, so no tenant is observed in this build; a v1.18 listener, an empty roster, an incomplete
 roster, a stale lease and a failed policy probe each leave the blocker.
+
+An empty roster is accepted only with the inventory's positive no-listener proof (`MQTT5Absence`), which must
+hold on both reads and expires with the drain lifetime. It is derived anew from the namespace's pods and the
+qualified manifest: a manifest and a device-management pod must be present, no non-terminal pod may be
+listener-named or carry a listener variable or Secret, and device-management's policy door (without which no
+listener can open a session) must not be switched on or sourced from anything unreadable. The broker's own
+login configuration is the better fact but user-management cannot read it; a hand-provisioned login with
+the door enabled outside the pod spec stays uncovered. Nothing supplies the inventory yet.
 
 The listener answers through `AnswerMQTT5Drain`; no transport carries a challenge to it yet, so nothing
 asks. The seal outlives the observation: a sealed tenant stays refused by that boot until it restarts.

@@ -16,6 +16,7 @@ import (
 func TestPeriodicPassMetricsWiring(t *testing.T) {
 	prevMS, prevReaper, prevClassifier, prevMarkerHeal := Microservice, AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal
 	prevAccounting, prevAccountant := DecodeAccounting, DecodeAccountant
+	prevCycleMaintenance := AlarmCycleMaintenance
 	prevConfigurationMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
@@ -23,6 +24,7 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 	t.Cleanup(func() {
 		Microservice, AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = prevMS, prevReaper, prevClassifier, prevMarkerHeal
 		DecodeAccounting, DecodeAccountant = prevAccounting, prevAccountant
+		AlarmCycleMaintenance = prevCycleMaintenance
 		ConfigurationReportMaintenance = prevConfigurationMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
 		FleetExpirySweep = prevFleetExpirySweep
@@ -38,8 +40,9 @@ func TestPeriodicPassMetricsWiring(t *testing.T) {
 	require.NoError(t, initFleetExpirySweep())
 	require.NoError(t, initControlClaimSweep())
 	require.NoError(t, initDecodeAccounting())
+	require.NoError(t, initAlarmCycleMaintenance())
 	require.NoError(t, initConfigurationReportMaintenance())
-	tasks := []string{"agent_proposal_reaper", "alarm_position_classifier", "create_enroll_marker_heal", "device_attribute_orphan_sweep", "fleet_expiry_sweep", "control_claim_sweep", "decode_accounting", "configuration_report_maintenance"}
+	tasks := []string{"agent_proposal_reaper", "alarm_position_classifier", "create_enroll_marker_heal", "device_attribute_orphan_sweep", "fleet_expiry_sweep", "control_claim_sweep", "decode_accounting", "configuration_report_maintenance", "alarm_cycle_maintenance"}
 	subsystem := "devicemanagement"
 
 	families, err := reg.Gather()

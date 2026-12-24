@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -129,15 +130,28 @@ func TestChangedAreaMintStampsIsWhatTheReleaseChanges(t *testing.T) {
 // must reach the release as a NEW stamp, and the run must then watch the re-stamped Deployments; a
 // run that changed nothing must hand over the same stamp and watch nothing.
 func TestTheReleaseIsHandedTheStampOfAReMintedCredential(t *testing.T) {
+	checkMintReleaseRollout(t, "automation", "automation")
+}
+
+func TestFleetOTACredentialRolloutRetriesWithSameStamp(t *testing.T) {
+	checkMintReleaseRollout(t, auth.FleetOTACaller, "device-management")
+}
+
+func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
+	t.Helper()
 	ctx := context.Background()
 	shortRolloutPoll(t)
 	st := mintState(t)
+	st.EnabledAreas = []string{"user-management", "device-management", "update-management"}
+	if subject == "automation" {
+		st.EnabledAreas[2] = "automation"
+	}
 	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
 	st.Values["ingressHost"] = "localhost"
 	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	ns := InstanceNamespace(st.Instance)
 	c := uidAssigningClientset()
-	for _, n := range []string{"user-management", "automation"} {
+	for _, n := range []string{"user-management", callerDeployment} {
 		if _, err := c.AppsV1().Deployments(ns).Create(ctx, rolledDeployment(ns, n, 2, rolloutDone), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +195,7 @@ func TestTheReleaseIsHandedTheStampOfAReMintedCredential(t *testing.T) {
 	}
 	liveStamp := func(t *testing.T) string {
 		t.Helper()
-		s, err := c.CoreV1().Secrets(ns).Get(ctx, areaMintSecretName(st.Instance, "automation"), metav1.GetOptions{})
+		s, err := c.CoreV1().Secrets(ns).Get(ctx, areaMintSecretName(st.Instance, subject), metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,27 +203,31 @@ func TestTheReleaseIsHandedTheStampOfAReMintedCredential(t *testing.T) {
 	}
 
 	first, _ := run(t, nil)
-	installed := mintStampsOf(t, first)["automation"]
+	installed := mintStampsOf(t, first)[subject]
 	if installed != liveStamp(t) {
 		t.Fatalf("the release was handed stamp %v, the Secret's is %v", installed, liveStamp(t))
 	}
 
-	// Unchanged: the same stamp, and no rollout to watch.
+	// An OTA retry must still witness both Deployments with the same stamp.
 	again, reads := run(t, first)
-	if got := mintStampsOf(t, again)["automation"]; got != installed || reads != 0 {
-		t.Fatalf("a run that changed nothing handed stamp %v (was %v) and read %d Deployments", got, installed, reads)
+	wantReads := 0
+	if subject == auth.FleetOTACaller {
+		wantReads = 2
+	}
+	if got := mintStampsOf(t, again)[subject]; got != installed || reads != wantReads {
+		t.Fatalf("retry handed stamp %v (want %v) and read %d Deployments (want %d)", got, installed, reads, wantReads)
 	}
 
 	// Lost, then re-minted by the run: the release is handed the NEW stamp and the run watches both.
-	if err := c.CoreV1().Secrets(ns).Delete(ctx, areaMintSecretName(st.Instance, "automation"), metav1.DeleteOptions{}); err != nil {
+	if err := c.CoreV1().Secrets(ns).Delete(ctx, areaMintSecretName(st.Instance, subject), metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	remint, reads := run(t, first)
-	got := mintStampsOf(t, remint)["automation"]
+	got := mintStampsOf(t, remint)[subject]
 	if got == installed || got != liveStamp(t) {
 		t.Fatalf("after a re-mint the release was handed stamp %v; the old was %v and the new Secret's is %v", got, installed, liveStamp(t))
 	}
 	if reads < 2 {
-		t.Fatalf("after a re-mint the run read %d Deployments; it must confirm user-management and automation rolled", reads)
+		t.Fatalf("after a re-mint the run read %d Deployments; it must confirm user-management and %s rolled", reads, callerDeployment)
 	}
 }

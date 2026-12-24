@@ -264,7 +264,8 @@ func testPauseInterruption(t *testing.T, fault string, after bool) {
 		_, err := secrets.AppsV1().Deployments(ns).Create(ctx, pauseDeployment(name, 3), metav1.CreateOptions{})
 		require.NoError(t, err)
 	}
-	base.bridgeWriters = &bridgeWriterCheck{}
+	rollOTADeployments(t, secrets, base)
+	base.checkPauseWriterIsolation = true
 	stubWriterIsolation(t)
 	areas, err := functionalarea.ResolveProfileAreas(base.Profile, nil)
 	require.NoError(t, err)

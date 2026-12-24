@@ -88,7 +88,7 @@ func (*signedDispatchEvidence) ProveSettlement(context.Context, h.Envelope[h.Set
 	return nil
 }
 
-func (e *signedDispatchEvidence) ProveReconciliation(_ context.Context, _ h.Envelope[h.Reconciliation], begin h.Digest, state h.AttemptState) error {
+func (e *signedDispatchEvidence) ProveReconciliation(_ context.Context, _ h.Envelope[h.Reconciliation], _ h.Send, begin h.Digest, state h.AttemptState) error {
 	e.proofs++
 	if state != h.Unknown || begin != e.stopProof {
 		return errControlDeferred

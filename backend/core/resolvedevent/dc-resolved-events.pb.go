@@ -515,8 +515,10 @@ type PResolvedEvent struct {
 	SenderPrincipalKind *PrincipalKind `protobuf:"varint,22,opt,name=sender_principal_kind,json=senderPrincipalKind,proto3,enum=io.devicechain.devicemanagement.PrincipalKind,oneof" json:"sender_principal_kind,omitempty"`
 	SenderPrincipalId   string         `protobuf:"bytes,23,opt,name=sender_principal_id,json=senderPrincipalId,proto3" json:"sender_principal_id,omitempty"`
 	RecoverySource      string         `protobuf:"bytes,24,opt,name=recovery_source,json=recoverySource,proto3" json:"recovery_source,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Authenticated physical generation. An explicit zero names the original unit.
+	UnitGeneration *uint64 `protobuf:"varint,25,opt,name=unit_generation,json=unitGeneration,proto3,oneof" json:"unit_generation,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PResolvedEvent) Reset() {
@@ -687,6 +689,13 @@ func (x *PResolvedEvent) GetRecoverySource() string {
 		return x.RecoverySource
 	}
 	return ""
+}
+
+func (x *PResolvedEvent) GetUnitGeneration() uint64 {
+	if x != nil && x.UnitGeneration != nil {
+		return *x.UnitGeneration
+	}
+	return 0
 }
 
 func (x *PResolvedEvent) GetSenderPrincipalId() string {
@@ -1521,7 +1530,7 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "\n" +
 	"\x10PScopeMembership\x12\x1f\n" +
 	"\vgroup_token\x18\x01 \x01(\tR\n" +
 	"groupToken\x12\x18\n" +
-	"\x07version\x18\x02 \x01(\x05R\x07version\"\x9b\t\n\x0ePResolve" +
+	"\x07version\x18\x02 \x01(\x05R\x07version\"\xdd\x09\x0a\x0ePResolve" +
 	"dEvent\x12\x16\n\x06source\x18\x01 \x01(\tR\x06source\x12\x1a\n\x06" +
 	"alt_id\x18\x02 \x01(\tH\x00R\x05altId\x88\x01\x01\x12.\n\x13sourc" +
 	"e_device_token\x18\x03 \x01(\tR\x11sourceDeviceToken\x12J\n\x07an" +
@@ -1545,9 +1554,9 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "\n" +
 	"icechain.devicemanagement.PrincipalKindH\x06R\x13senderPrincipalK" +
 	"ind\x88\x01\x01\x12.\n\x13sender_principal_id\x18\x17 \x01(\tR\x11" +
 	"senderPrincipalId\x12'\n\x0frecovery_source\x18\x18 \x01(\tR\x0e" +
-	"recoverySourceB\t\n\x07_alt_idB\x14\n\x12_device_type_tokenB\x18" +
+	"recoverySource\x12,\x0a\x0funit_generation\x18\x19 \x01(\x04H\x07R\x0eunitGeneration\x88\x01\x01B\x09\x0a\x07_alt_idB\x14\x0a\x12_device_type_tokenB\x18" +
 	"\n\x16_profile_version_tokenB\x0e\n\x0c_external_idB\x0b\n\t_occu" +
-	"rredB\x0c\n\n_processedB\x18\n\x16_sender_principal_kindJ\x04\x08" +
+	"rredB\x0c\x0a\x0a_processedB\x18\x0a\x16_sender_principal_kindB\x12\x0a\x10_unit_generationJ\x04\x08" +
 	"\x05\x10\x06J\x04\x08\x06\x10\x07J\x04\x08\x15\x10\x16R\x0btarget" +
 	"_typeR\ttarget_id\"\xb9\x01\n\x1fPResolvedNewRelationshipPayload\x12" +
 	"0\n\x14relationship_type_id\x18\x01 \x01(\x04R\x12relationshipTyp" +

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,7 +83,7 @@ var permanentRejectionCodes = map[string]bool{
 	// function of the detection and action, so a retry re-sends the same colliding token and can
 	// only collide again.
 	"TOKEN_IN_USE": true,
-	// A delayed action carries no physical unit binding.
+	// The frozen unit has changed, or there was no binding.
 	"DEVICE_REPLACED": true,
 	// The request exceeds a size cap command-delivery enforces on the request as written (a rule
 	// may carry a larger payload than a command may). The same rule re-sends the same oversized
@@ -198,6 +199,12 @@ func (c *commandClient) Send(ctx context.Context, req react.CommandRequest) erro
 	}
 	if !req.ExpiresAt.IsZero() {
 		request["expiresAt"] = req.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if req.Unit != nil {
+		request["sourceUnit"] = map[string]string{
+			"deviceId":   strconv.FormatUint(req.Unit.DeviceID, 10),
+			"generation": strconv.FormatUint(req.Unit.Generation, 10),
+		}
 	}
 	if req.Cause == nil {
 		return c.create(ctx, req, request)

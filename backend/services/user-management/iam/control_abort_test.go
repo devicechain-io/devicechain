@@ -685,6 +685,7 @@ func TestAbortRecreatedTenant(t *testing.T) {
 	require.NoError(t, f.db.Create(&fresh).Error)
 	require.NoError(t, f.db.Model(&fresh).UpdateColumn("control_creation_pending", false).Error)
 	require.NotEqual(t, old.ID, fresh.ID)
+	censusRows.Store(censusRowKey{c.store, in.Tenant}, fresh.ID)
 	status, err := c.Request(ctx, requested(in.Tenant))
 	require.NoError(t, err)
 	require.Equal(t, in.ExpectedEpoch, status.Epoch)

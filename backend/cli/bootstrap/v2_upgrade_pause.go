@@ -29,14 +29,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-const majorPauseUpgradeEnabled = true
-
-var majorPauseAvailable = func() bool { return majorPauseUpgradeEnabled }
-
-func selectsMajorPause(enabled, crossing bool) bool {
-	return enabled && crossing
-}
-
 type upgradePause struct {
 	entry        *corev1.ConfigMap
 	record       pauseRecord
@@ -48,11 +40,8 @@ type upgradePause struct {
 // Find the record by live Instance UID before hydration can derive a source
 // from the updated declaration, or Helm can report an already deployed v2.
 func findUpgradePause(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface,
-	opts UpgradeOptions, enabled bool,
+	opts UpgradeOptions,
 ) (*upgradePause, error) {
-	if !enabled {
-		return nil, nil
-	}
 	inst, err := readInstanceCR(ctx, dyn, opts.Instance)
 	if err != nil || inst == nil {
 		return nil, err
@@ -198,7 +187,7 @@ func resumeUpgradePauseAdmission(ctx context.Context, dyn dynamic.Interface, typ
 		return nil
 	}
 	claim, err := takeUpgradeClaim(ctx, st.KubeContext, st.Instance, func(ctx context.Context) error {
-		live, err := findUpgradePause(ctx, dyn, typed, opts, true)
+		live, err := findUpgradePause(ctx, dyn, typed, opts)
 		if err != nil {
 			return err
 		}

@@ -347,8 +347,15 @@ const (
 	MaxCredentialCacheMiB     = 256
 )
 
+const (
+	DefaultAlarmCycleRetentionDays = 30
+	MaxAlarmCycleRetentionDays     = int(math.MaxInt64 / int64(24*time.Hour))
+)
+
 type DeviceManagementConfiguration struct {
-	RdbConfiguration config.MicroserviceDatastoreConfiguration
+	// AlarmCycleRetentionDays counts whole days from CLEAR, regardless of ACK.
+	AlarmCycleRetentionDays int
+	RdbConfiguration        config.MicroserviceDatastoreConfiguration
 	// ProfileCapabilitiesEnabled is enabled after all device-management replicas
 	// support profile roles. Its zero value keeps authoring off during upgrades.
 	ProfileCapabilitiesEnabled bool
@@ -662,6 +669,9 @@ func NewDeviceManagementConfiguration() *DeviceManagementConfiguration {
 // ApplyDefaults fills unset fields with their defaults so configuration loaded
 // from a document that omits them is still well-formed (ADR-022 decision 1).
 func (c *DeviceManagementConfiguration) ApplyDefaults() {
+	if c.AlarmCycleRetentionDays == 0 {
+		c.AlarmCycleRetentionDays = DefaultAlarmCycleRetentionDays
+	}
 	if c.DeviceAuthMode == "" {
 		c.DeviceAuthMode = AuthModeRequired
 	}
@@ -690,6 +700,9 @@ func (c *DeviceManagementConfiguration) ApplyDefaults() {
 // Validate enforces semantic constraints after decoding and defaulting, failing
 // the load closed on an invalid configuration (ADR-022 decision 1).
 func (c *DeviceManagementConfiguration) Validate() error {
+	if c.AlarmCycleRetentionDays < 1 || c.AlarmCycleRetentionDays > MaxAlarmCycleRetentionDays {
+		return fmt.Errorf("alarmCycleRetentionDays must be between 1 and %d (got %d)", MaxAlarmCycleRetentionDays, c.AlarmCycleRetentionDays)
+	}
 	switch c.DeviceAuthMode {
 	case AuthModeDisabled, AuthModeOptional, AuthModeRequired:
 	default:

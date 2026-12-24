@@ -139,6 +139,8 @@ instance:
   # Secret `dcctl` writes. The area-bound endpoint enforces the area's authority ceiling on every
   # token minted through it, and the area's pod mounts a reduced instance document (below) that
   # carries no shared credential, the shared service secret included.
+  # With update-management installed, the fleet-ota entry names device-management's peer
+  # credential. Supply its stamp below to project it into device-management and user-management.
   areaMintSecrets: {}
   # Per-area relational-store logins: a map of area name to the name of the Secret holding THAT
   # area's own database login (keys `username` and `password`). Only the areas whose serving pods
@@ -155,10 +157,10 @@ instance:
   # password rolls the pods still holding the old one. `dcctl` sets it from the stamp it writes on
   # the Secret; an install that manages its own Secrets sets it, or restarts the area's pods itself.
   areaDatabaseLoginGenerations: {}
-  # Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a
+  # Stamp of each bound mint credential Secret: a map of mint subject to a
   # non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is
   # written onto the pod template of every Deployment that mounts the credential (user-management
-  # and the area), so a new credential rolls the pods still holding the old one. `dcctl` sets it
+  # and the caller), so a new credential rolls the pods still holding the old one. `dcctl` sets it
   # from the Secret's identity and version; an install that manages its own Secrets sets it, or
   # restarts those pods itself.
   areaMintCredentialStamps: {}
@@ -1686,6 +1688,10 @@ functionalAreas:
       # rejects any inbound event that does not present a valid device credential;
       # relax to optional/disabled only for a trusted/bootstrapping transport.
       deviceAuthMode: required
+      # Whole days to retain history after an alarm clears (1 to 106751).
+      # Omitted or 0 uses 30. Leave unset until all device-management pods
+      # understand this key, then set it in a separate upgrade.
+      # alarmCycleRetentionDays: 30
       # How far a device-reported timestamp may lead the platform's own clock before
       # resolution replaces it with that ceiling. Resolution is the ONE place the
       # event time is decided, so this single value governs the stored history, both

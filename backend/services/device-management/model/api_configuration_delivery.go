@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -33,7 +32,7 @@ import (
 // revision, which is the source of truth; it logs and counts instead. It must be safe for
 // concurrent use.
 type DeviceDesiredPublisher interface {
-	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision) DesiredPublishResult
+	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision) DesiredPublishOutcome
 }
 
 // DesiredPublishOutcome reports a pre-request refusal, a PubAck, or an unknown result.
@@ -44,12 +43,6 @@ const (
 	DesiredNotSent
 	DesiredSentAndFlushed
 )
-
-// DesiredPublishResult reports the outcome of this attempt. The zero value is unknown.
-type DesiredPublishResult struct {
-	Outcome DesiredPublishOutcome
-	Barrier messaging.PublishBarrier
-}
 
 // Reasons a device's configuration report is refused. They are the label values of the
 // rejected-reports counter, so they are a closed vocabulary.

@@ -117,6 +117,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 	prevDeletion, prevClassifier, prevMarkerHeal := EntityDeletionDrain, AlarmPositionClassifier, CreateEnrollMarkerHeal
 	prevEffects, prevKills := AgentEffectsDrain, AgentKillConsumer
 	prevAlarmEvents := AlarmEventDrain
+	prevCycleMaintenance := AlarmCycleMaintenance
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
@@ -128,6 +129,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 		EntityDeletionDrain, AlarmPositionClassifier, CreateEnrollMarkerHeal = prevDeletion, prevClassifier, prevMarkerHeal
 		AgentEffectsDrain, AgentKillConsumer = prevEffects, prevKills
 		AlarmEventDrain = prevAlarmEvents
+		AlarmCycleMaintenance = prevCycleMaintenance
 		ConfigurationReportMaintenance = prevReportMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
 		FleetExpirySweep = prevFleetExpirySweep
@@ -214,6 +216,7 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 	CreateEnrollMarkerHeal = core.NewPeriodicTask(area, "create-enroll-marker-heal", time.Hour,
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("create_enroll_marker_heal"))
 	require.NoError(t, CreateEnrollMarkerHeal.Initialize(context.Background()))
+	require.NoError(t, initAlarmCycleMaintenance())
 	ConfigurationReportMaintenance = core.NewPeriodicTask(area, "configuration-report-maintenance", time.Hour,
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("configuration_report_maintenance"))
 	require.NoError(t, ConfigurationReportMaintenance.Initialize(context.Background()))

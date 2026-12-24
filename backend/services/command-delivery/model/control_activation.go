@@ -202,9 +202,10 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 
 type enqueueTarget struct {
 	*Command
-	hold     *DispatchHold
-	unit     unitswap.ResolvedUnit
-	expected *frozenUnit
+	hold         *DispatchHold
+	unit         unitswap.ResolvedUnit
+	expected     *frozenUnit
+	reissuedFrom sql.NullInt64
 }
 
 func replacedUnitRefusal(device string) BatchDeviceRefusal {

@@ -9,6 +9,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -16,6 +18,19 @@ import (
 )
 
 var desiredPublisherBootID = uuid.NewString()
+
+type desiredAttemptKey struct{}
+
+// DesiredConfigurationMessage frames a revision and carries its attempt ID
+// when this publish was admitted with a durable obligation.
+func DesiredConfigurationMessage(ctx context.Context, rev *DeviceConfigurationRevision) (messaging.Message, error) {
+	body, err := ota.EncodeConfigRevision(rev.Revision, rev.Digest, rev.Document)
+	msg := messaging.Message{Value: body}
+	if attempt, _ := ctx.Value(desiredAttemptKey{}).(string); attempt != "" {
+		msg = msg.WithCorrelationID(attempt)
+	}
+	return msg, err
+}
 
 func (api *Api) sendObligatedDesired(txCtx, publishCtx context.Context, token string, rev *DeviceConfigurationRevision) error {
 	tenant, ok := core.TenantFromContext(txCtx)
@@ -59,7 +74,8 @@ func (api *Api) sendObligatedDesired(txCtx, publishCtx context.Context, token st
 		if err := checkDesiredTarget(tx.Clauses(clause.Locking{Strength: "SHARE"}), token, rev, tenant); err != nil {
 			return err
 		}
-		outcome = api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev).Outcome
+		attemptCtx := context.WithValue(publishCtx, desiredAttemptKey{}, row.AttemptID)
+		outcome = api.DeviceDesiredPublisher.PublishDesiredConfiguration(attemptCtx, token, rev)
 		return nil
 	}, opts...)
 	if outcome == DesiredNotSent || outcome == DesiredSentAndFlushed {

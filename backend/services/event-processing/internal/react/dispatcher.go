@@ -43,6 +43,7 @@ import (
 	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
+	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/rs/zerolog"
@@ -78,6 +79,7 @@ type RuleResolver interface {
 // CommandRequest is one send-command dispatch (ADR-043): a command enqueued for a device, carrying
 // the deterministic idempotency Token command-delivery dedups on.
 type CommandRequest struct {
+	Unit        *core.SourceUnit `json:",omitempty"`
 	Tenant      string
 	Token       string
 	DeviceToken string
@@ -671,6 +673,7 @@ func (d *Dispatcher) dispatchAction(ctx context.Context, ev runtime.DerivedEvent
 			Command:     a.SendCommand.Command,
 			Payload:     a.SendCommand.Payload,
 			Cause:       d.commandCause(ev, rule),
+			Unit:        ev.Unit,
 		}
 		if expiry > 0 {
 			// Wall clock at enqueue, deliberately NOT the event's time: the expiry bounds how long

@@ -254,17 +254,13 @@ func (api *Api) checkRetryEligibility(db *gorm.DB, plan *retryPlan, devices []st
 			flag(device, RejectRetryNotEligible, "this device's command is still in flight")
 			continue
 		}
-		switch CommandOutcome(state.Outcome.String) {
-		case OutcomeNotDelivered, OutcomeRejected:
-		case OutcomeSucceeded:
+		outcome := CommandOutcome(state.Outcome.String)
+		switch {
+		case outcome == OutcomeSucceeded:
 			flag(device, RejectRetryNotEligible, "this device's command already succeeded")
-		default:
-			// UNKNOWN, and also a finished row that somehow carries no valid class: the
-			// conservative reading, which asks for the acknowledgement rather than assuming safe.
-			if !plan.includeUnknown {
-				flag(device, RejectRetryUnknownNotAcknowledged,
-					"this device's command may already have acted; set includeUnknown to retry it anyway")
-			}
+		case !plan.includeUnknown && retryNeedsAcknowledgement(outcome):
+			flag(device, RejectRetryUnknownNotAcknowledged,
+				"this device's command may already have acted; set includeUnknown to retry it anyway")
 		}
 	}
 	if len(bad) == 0 {
@@ -272,6 +268,16 @@ func (api *Api) checkRetryEligibility(db *gorm.DB, plan *retryPlan, devices []st
 	}
 	return batchRejection(first, bad, len(devices),
 		"%d of %d named devices cannot be retried", len(bad), len(devices))
+}
+
+// An unclassified finished outcome also needs acknowledgement.
+func retryNeedsAcknowledgement(outcome CommandOutcome) bool {
+	switch outcome {
+	case OutcomeSucceeded, OutcomeNotDelivered, OutcomeRejected:
+		return false
+	default:
+		return true
+	}
 }
 
 // replacedRetryTargets refuses the devices whose token no longer names the device the batch was

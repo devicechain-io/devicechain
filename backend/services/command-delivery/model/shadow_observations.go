@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,12 @@ var (
 func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB, shadowBoot, *shadowObservation, time.Time) error) error {
 	if _, nested := s.db.Statement.ConnPool.(gorm.TxCommitter); nested || id == "" {
 		return errReviewChanged
+	}
+	var opts []*sql.TxOptions
+	if s.db.Dialector.Name() == "postgres" {
+		// A publisher may commit an obligation while we wait for its registry
+		// lock. The subsequent attempt read must see that commit.
+		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var boot shadowBoot
@@ -133,7 +140,7 @@ func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB
 			return errReviewChanged
 		}
 		return nil
-	})
+	}, opts...)
 }
 
 func (s shadowReview) begin(ctx context.Context, id string) (cj.ShadowLook, error) {
@@ -282,6 +289,11 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
 			blocked = fmt.Errorf("node %s has not renewed its lease since the first look, repeat both looks when it is connected", look.NodeName)
 			return nil
+		}
+		if tx.Dialector.Name() == "postgres" {
+			if blocked = checkShadowDispatches(tx, b.BootID); blocked != nil {
+				return nil
+			}
 		}
 		r.State, r.ObservedAt, r.SecondLook = "OBSERVED", &now, string(raw)
 		// Ask the clock again in the statement that matters. This worker may have

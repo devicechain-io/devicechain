@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/stretchr/testify/require"
@@ -239,4 +240,132 @@ func TestClaimsV20CDRecoveryPostgres(t *testing.T) {
 	require.NoError(t, recoveryStep(t, api, ctx, op, controljournal.ReceiptStaged))
 	_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, op, "new"))
 	require.NoError(t, err)
+}
+
+func TestClaimsV20CDCreationCleanPostgres(t *testing.T) {
+	api, ctx, _ := historyPostgres(t, "dcclaimscreation")
+	db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
+	checkAdapters(t, db, key, true, false)
+	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+	op.Action, op.CreationChallenge = controljournal.ReceiptCreationClean, "initial"
+	owner := ownerqual.New(t, op.Boot)
+	api.PlacementMirror = owner.Mirror
+	bound := owner.Bind(t, ctx, &op)
+	_, err := api.ApplyControlOperation(bound, op)
+	require.ErrorIs(t, err, errControlDeferred, "an unsigned birth cannot initialize history")
+	for _, challenge := range []string{"initial", "retry"} {
+		op.CreationChallenge = challenge
+		raw, err := op.Encode()
+		require.NoError(t, err)
+		request := owner.Sign(t, controljournal.PurposeActivationBinding, raw)
+		reply, err := api.AnswerControlOperation(t.Context(), owner.OwnerProcess, request)
+		require.NoError(t, err)
+		_, err = op.VerifyReceipt(request, reply, controljournal.CollectorKeys{Live: owner.Live}, time.Now())
+		require.NoError(t, err)
+		checkAdapters(t, db, key, true, true)
+		for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch} {
+			require.True(t, routeEvidence(t, api, ctx)[route].Excluded, route)
+		}
+	}
+	peer := core.WithTenant(t.Context(), "historical")
+	for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch} {
+		_, err := api.CloseCommandRoute(peer, route, "ops", "retire")
+		require.NoError(t, err)
+		_, err = api.SettleCommandRoute(peer, route)
+		require.NoError(t, err)
+	}
+	checkAdapters(t, api.RDB.DB(peer), historyKey(t, api, peer), true, false)
+}
+
+// A grant already in flight on either entry point must be visible to a birth: the
+// legacy routes by their own route lock, and HTTP pull by the owner lock the birth shares.
+func TestClaimsV20CDCreationLosesToConcurrentGrantPostgres(t *testing.T) {
+	for _, tc := range []struct{ name, route, database string }{
+		{"legacy", RouteMarkCommandSent, "dcclaimscreationrace"},
+		{"http pull", RouteHTTPPull, "dcclaimscreationracepull"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, ctx, sys := historyPostgres(t, tc.database)
+			db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
+			grant := db.Begin()
+			defer grant.Rollback()
+			var generation int64
+			require.NoError(t, fenceLegacyRoute(grant, tc.route, &generation))
+			if tc.route == RouteHTTPPull {
+				// The claim takes the owner lock shared, after its route record.
+				_, err := api.commandActivation(grant)
+				require.NoError(t, err)
+			}
+			capture := dispatchCapture{placement: key.placement, incarnation: &rdb.TenantIncarnation{Known: true}}
+			require.NoError(t, api.recordExternalGrant(grant, &capture))
+
+			op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+			op.Action, op.CreationChallenge = controljournal.ReceiptCreationClean, "birth"
+			owner := ownerqual.New(t, op.Boot)
+			api.PlacementMirror = owner.Mirror
+			owner.Bind(t, ctx, &op)
+			raw, err := op.Encode()
+			require.NoError(t, err)
+			request := owner.Sign(t, controljournal.PurposeActivationBinding, raw)
+			result := make(chan error, 1)
+			go func() {
+				_, err := api.AnswerControlOperation(t.Context(), owner.OwnerProcess, request)
+				result <- err
+			}()
+			waitForWaiterUnlessReturned(t, sys, result, "birth behind a legacy grant")
+			require.NoError(t, grant.Commit().Error)
+			require.ErrorIs(t, <-result, errControlDeferred)
+			checkExposure(t, db, 1)
+			checkAdapters(t, db, key, true, false)
+		})
+	}
+}
+
+// A grant whose key cannot be known leaves no row to find. An empty history reads as
+// never exposed, so the grant must leave an UNKNOWN row that no birth can overwrite.
+func TestClaimsV20CDGrantWithoutAKeyBlocksABirth(t *testing.T) {
+	api, ctx, _ := historyPostgres(t, "dcclaimsgrantnokey")
+	db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
+	grant := db.Begin()
+	var generation int64
+	require.NoError(t, fenceLegacyRoute(grant, RouteMarkCommandSent, &generation))
+	require.NoError(t, api.recordExternalGrant(grant, &dispatchCapture{placement: key.placement}))
+	require.NoError(t, grant.Commit().Error)
+	var rows []externalRouteHistory
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, externalUnknown, rows[0].State)
+
+	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+	op.Action, op.CreationChallenge = controljournal.ReceiptCreationClean, "birth"
+	owner := ownerqual.New(t, op.Boot)
+	api.PlacementMirror = owner.Mirror
+	owner.Bind(t, ctx, &op)
+	raw, err := op.Encode()
+	require.NoError(t, err)
+	_, err = api.AnswerControlOperation(t.Context(), owner.OwnerProcess, owner.Sign(t, controljournal.PurposeActivationBinding, raw))
+	require.ErrorIs(t, err, errControlDeferred)
+	checkAdapters(t, db, key, true, false)
+}
+
+// On one database the physical placement generation is always 0 while the signed statement
+// carries the placement table's. CheckPlacement accepts that pair, so a birth must too.
+func TestClaimsV20CDCreationAcceptsThePlacementTableGeneration(t *testing.T) {
+	api, ctx, _ := historyPostgres(t, "dcclaimscreationgen")
+	db, key := api.RDB.DB(ctx), historyKey(t, api, ctx)
+	require.Zero(t, key.placement.Generation)
+	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+	op.Action, op.CreationChallenge, op.PlacementEpoch = controljournal.ReceiptCreationClean, "birth", 3
+	owner := ownerqual.New(t, op.Boot)
+	owner.Table.Generation = 3
+	api.PlacementMirror = owner.Mirror
+	owner.Bind(t, ctx, &op)
+	raw, err := op.Encode()
+	require.NoError(t, err)
+	request := owner.Sign(t, controljournal.PurposeActivationBinding, raw)
+	reply, err := api.AnswerControlOperation(t.Context(), owner.OwnerProcess, request)
+	require.NoError(t, err)
+	_, err = op.VerifyReceipt(request, reply, controljournal.CollectorKeys{Live: owner.Live}, time.Now())
+	require.NoError(t, err)
+	checkAdapters(t, db, key, true, true)
 }
