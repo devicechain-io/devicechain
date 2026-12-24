@@ -144,6 +144,8 @@ func TestNothingIsInventoriedThatDoesNotExist(t *testing.T) {
 		Clusters:  "bootstrap/cluster_identity.go writes a cluster record there",
 		Escrow:    "bootstrap/escrow.go writes root-key artifacts there",
 		Sims:      "sim/record.go keeps simulator records there",
+
+		TenantAttempts: "cmd/tenant_attempt.go saves pending tenant requests there",
 	}
 	for _, name := range MemberNames() {
 		if _, ok := creators[name]; !ok {

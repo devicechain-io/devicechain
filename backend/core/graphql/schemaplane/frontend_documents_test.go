@@ -38,7 +38,7 @@ var frontendDocumentGroups = []struct {
 	{"packages/dashboards/src/internal/fleet-latest-doc.ts", "device-state", "FLEET_LATEST_MEASUREMENT_QUERY"},
 	{"packages/dashboards/src/internal/latest-measurements.ts", "device-state", "PROJECTED"},
 	{"packages/dashboards/src/internal/latest-measurements.ts", "event-management", "STORED"},
-	{"apps/dashboard/src/queries.ts", "user-management", "LOGIN VERIFY_MFA SELECT_TENANT REFRESH BEGIN_SSO COMPLETE_SSO LOGOUT TENANT_BASEMAP"},
+	{"apps/dashboard/src/queries.ts", "user-management", "LOGIN VERIFY_MFA IDENTITY_MEMBERSHIP_NAMES SELECT_TENANT REFRESH BEGIN_SSO COMPLETE_SSO LOGOUT TENANT_BASEMAP"},
 	{"apps/dashboard/src/queries.ts", "dashboard-management", "PUBLISHED_DASHBOARD DASHBOARDS"},
 }
 

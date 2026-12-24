@@ -21,7 +21,8 @@ blocker_diff() {
       (try .code catch null) as $c |
       ["WRITER_UNVERIFIED","WRITER_ENFORCEMENT_UNAVAILABLE","LIVE_OLD_WRITER",
        "DATABASE_GUARD_INCORRECT","DATABASE_GUARD_MISSING","PATH_OBSERVATION_MISSING",
-       "CLAIM_FLOOR_STALE","COMMAND_VERDICT_STALE","POLICY_FLOOR_STALE","POLICY_UNAVAILABLE"]
+       "CLAIM_FLOOR_STALE","COMMAND_VERDICT_STALE","POLICY_FLOOR_STALE","POLICY_UNAVAILABLE",
+       "STORE_EVIDENCE_UNAVAILABLE"]
       | map(select(.==$c)) | first // "OTHER";
     if ($actual|type) != "array" then null else
       ([$expected[] | [.,1]] + [$actual[] | [.,-1]]
@@ -221,6 +222,7 @@ dm_gap_reason() {
 # The journal refuses a second readiness read inside its interval, so a retry
 # after a moving path list must wait it out or it reports unavailable evidence.
 readiness_gap=2
+cd_evidence_missing='{"area":"command-delivery","code":"STORE_EVIDENCE_UNAVAILABLE","subject":""}'
 
 # True when the blocker for an unobserved path is still listed: a deletion
 # control run now would remove nothing, and prove nothing.
@@ -330,6 +332,7 @@ selftest_candidate() (
   local DC_CLAIMS_TARGET_REGISTRY=reg DC_CLAIMS_TARGET_TAG=rc ref=reg/device-management:rc digest
   printf -v digest '%064d' 1
   k() {
+    if [[ -s "${late:-}" ]]; then : > "$late"; echo '{"items":[]}'; return; fi
     jq -n --arg ref "$ref@sha256:$digest" --arg id "containerd://sha256:$digest" '
       {items:[{metadata:{name:"rc"},spec:{containers:[{name:"device-management",image:$ref}]},
         status:{conditions:[{type:"Ready",status:"True"}],
@@ -340,7 +343,16 @@ selftest_candidate() (
   ref=reg/device-management:v1.18.0
   [[ "$(candidate "$dm" claim-copy=old "$ref")" == rc ]] || die "pinned bridge refused"
   if ref=reg/device-management:rc candidate "$dm" claim-copy=old reg/device-management:v1.18.0; then die "candidate stood in for bridge"; fi
+  # Evidence that arrives late is waited for; a wrong image is still refused once the wait is over.
+  local late; late="$(mktemp)"
+  sleep() { :; }
+  echo miss > "$late"; ref=reg/device-management:rc
+  [[ "$(candidate_wait device-management)" == rc ]] || die "late image evidence not waited for"
+  echo miss > "$late"; ref=reg/device-management:old
+  if candidate_wait device-management; then die "wrong image admitted after the wait"; fi
+  rm -f "$late"
 )
+
 
 selftest() {
   selftest_evidence
@@ -495,6 +507,7 @@ PODS
   selftest_routes
   selftest_cd
   selftest_policy
+  selftest_readiness_recovery
   selftest_stale
   echo "Claim rig judges passed (fixtures only)"
 }
@@ -652,6 +665,44 @@ selftest_policy() (
     judge_readiness '[{"area":"device-management","code":"LIVE_OLD_WRITER","subject":"old-dm"}]'; then
     die "accepted an extra stale policy"
   fi
+)
+
+selftest_readiness_recovery() (
+  local tenant=east phase=recovery phase_attempts=0 gap_reason='' phase_diff=null observed=false
+  local tmp=. admin_url=fixture case_name expected want_paths clean gap got rc scenario
+  expected='[{"area":"command-delivery","code":"WRITER_ENFORCEMENT_UNAVAILABLE","subject":"current-cd"}]'
+  want_paths='[{"area":"command-delivery","code":"PATH_OBSERVATION_MISSING","subject":"campaign_firing"}]'
+  clean="$(jq -nc --argjson b "$(with_paths "$expected" "$want_paths")" '{data:{
+    tenantControlAdmissionReadiness:{tenant:"east",effectiveMode:"SHADOW",prepared:false,ready:false,active:false,blockers:$b},
+    tenantControlAdmissionPolicy:{effectiveMode:"SHADOW",activationRevision:"0"}}}')"
+  gap="$(jq -c --argjson missing "$cd_evidence_missing" '.data.tenantControlAdmissionReadiness.blockers |=
+    ([.[] | select(.code!="PATH_OBSERVATION_MISSING")] + [$missing,{area:"command-delivery",code:"WRITER_UNVERIFIED",subject:"current-cd"}])' <<<"$clean")"
+  current_paths() { echo "$want_paths"; }
+  wait_policy() { :; }
+  sleep() { SECONDS=$((SECONDS+$1)); }
+  readiness() {
+    if [[ "$case_name" == persistent || "$phase_attempts" == 1 ]]; then echo "$gap"; else echo "$clean"; fi
+  }
+  k() { echo '{"stage":"verdicts","readiness_error":"deadline_exceeded","detail":"private"}'; }
+  curl() { cat >/dev/null; echo '{"data":{"setTenantControlAdmissionPolicy":null},"errors":[{"message":"requestedMode must be INHERIT or SHADOW"}]}'; }
+  unchanged() { echo "checked after $phase_attempts reads"; }
+
+  case_name=recovers
+  got="$(probe "$expected" 2>&1)" || { echo '--- FAIL: readiness recovery requires an exact census' >&2; die "$got"; }
+  [[ "$got" == 'checked after 2 reads' ]] || { echo '--- FAIL: readiness recovery requires an exact census' >&2; die "$got"; }
+
+  case_name=persistent
+  rc=0
+  got="$(probe "$expected" 2>&1)" || rc=$?
+  [[ "$rc" == 1 && "$got" == *'readiness deadline: wanted'* && "$got" == *deadline_exceeded* &&
+     "$got" != *checked* && "$got" != *private* ]] || die "persistent CD evidence gap: $rc: $got"
+
+  # A store gap in a mixed-writer observation must never be retried past the
+  # pod whose presence the probe is supposed to establish.
+  phase=mixed; scenario=v1.15.0; case_name=recovers
+  rc=0
+  got="$(probe "$expected" 2>&1)" || rc=$?
+  [[ "$rc" == 1 && "$got" == *'claim rig: wanted'* && "$got" != *checked* ]] || die "mixed writer evidence gap: $rc: $got"
 )
 
 # The stale controls end to end, through stale, defect and probe, with the
@@ -1025,7 +1076,7 @@ census() {
       jq --arg run "$run" '.metadata.labels["claim-rig"]=$run' | k create -f -
   done
   clone "$um" census
-  [[ "$(candidate "$um" "claim-copy=$name")" == "$pod" ]] || die "census pod has no candidate image evidence"
+  [[ "$(candidate_wait "$um" "claim-copy=$name")" == "$pod" ]] || die "census pod has no candidate image evidence"
   forward "$pod"
   um_url="$url"
   admin_url="${url%/graphql}/admin/graphql"
@@ -1044,6 +1095,18 @@ candidate() {
       | if ($app.image|release_image($ref)) and
           any(.status.containerStatuses[]?; .name==$app.name and .ready and (.imageID|runtime_digest)!=null)
         then .metadata.name else error("unexpected writer image: " + $app.image) end] | first' | tr -d '\r'
+}
+
+# A pod reports Ready and its image digest in one status update, but a single read made the instant a rollout
+# returns can still come back empty (queue run 51471207630). Ask again for a bounded time; a pod with another
+# image still fails, with candidate's own error, once the time is up.
+candidate_wait() {
+  local out i
+  for i in {1..20}; do
+    if out="$(candidate "$@" 2>/dev/null)" && [[ -n "$out" ]]; then printf '%s\n' "$out"; return 0; fi
+    sleep .5
+  done
+  candidate "$@"
 }
 
 clone() {
@@ -1128,6 +1191,14 @@ readiness() {
   without_routes "$reply"
 }
 
+readiness_diagnostics() {
+  if has_blocker "$cd_evidence_missing" "$1"; then
+    k logs -l "devicechain.io/functional-area=$cd_area,!claim-rig" --since=30s --tail=-1 --request-timeout=5s |
+      jq -Rce 'fromjson? | select(.readiness_error) | {time,stage,readiness_error}' >&2 ||
+      echo "claim rig: no recent command-delivery readiness error available" >&2
+  fi
+}
+
 # Background dispatches keep committing receipts, so a path can become
 # observed at any moment. Derive the path blockers from the journals on both
 # sides of the readiness read and require them to agree, instead of carrying
@@ -1161,32 +1232,51 @@ wait_policy() {
 }
 
 probe() {
-  local want="$1" must="${2:-}" expected reply revision before after i n
+  local want="$1" must="${2:-}" expected reply revision before after i n=0 deadline
   # These two windows are primed before deletion or planting. Traffic
   # inside them could outlive the pod or recreate the removed observations.
   if [[ -z "$must" && ! ( "$phase" == mixed && "$scenario" == terminating ) ]]; then wait_policy; fi
-  for ((n=0;n<6;n++)); do
+  deadline=$((SECONDS+20))
+  while :; do
     for ((i=0;i<5;i++)); do
       before="$(current_paths)"
       phase_attempts=$((phase_attempts+1))
       reply="$(readiness)"
       after="$(current_paths)"
       [[ "$before" != "$after" ]] || break
+      (( SECONDS + readiness_gap < deadline )) || break
       sleep "$readiness_gap"
     done
-    [[ "$before" == "$after" ]] || die "observed paths kept moving: $before then $after"
+    if [[ "$before" != "$after" ]]; then
+      readiness_diagnostics "$reply"
+      die "observed paths kept moving: $before then $after"
+    fi
     expected="$(with_paths "$want" "$after")"
     phase_diff="$(blocker_diff "$expected" "$(jq -c '.data.tenantControlAdmissionReadiness.blockers' <<<"$reply")")"
+    if (( SECONDS >= deadline )); then
+      readiness_diagnostics "$reply"
+      die "readiness deadline: wanted $expected, got $reply"
+    fi
     if judge_readiness "$expected" <<<"$reply"; then
       # The path list is derived afresh, so a planted path defect must still be IN the answer.
       [[ -z "$must" ]] || has_blocker "$must" "$reply" || die "inconclusive: the planted blocker $must was repaired before it was read"
       if [[ -n "$must" || "$phase" == mixed ]]; then observed=true; fi
       break
     fi
-    # A policy floor or verdict stamp is repaired by its refresher a moment
-    # after the write that expired it. Retry only when the reply differs by
-    # such a blocker; the answer finally accepted is still exact.
-    [[ "$n" -lt 5 ]] && stale_retry "$expected" "$reply" || die "wanted $expected, got $reply"
+    # A full CD read can spend its journal budget during recovery. Poll for a
+    # complete census, rechecking the path observations around every read.
+    # Writer and planted-defect probes still require the original observation window.
+    if [[ "$phase" == recovery && -z "$must" ]] && has_blocker "$cd_evidence_missing" "$reply"; then
+      gap_reason=STORE_EVIDENCE_UNAVAILABLE
+    elif (( n >= 5 )) || ! stale_retry "$expected" "$reply"; then
+      readiness_diagnostics "$reply"
+      die "wanted $expected, got $reply"
+    fi
+    if (( SECONDS + readiness_gap >= deadline )); then
+      readiness_diagnostics "$reply"
+      die "readiness deadline: wanted $expected, got $reply"
+    fi
+    n=$((n+1))
     sleep "$readiness_gap"
   done
   revision="$(jq -er '.data.tenantControlAdmissionPolicy | select(.effectiveMode=="SHADOW") | .activationRevision' <<<"$reply")"
@@ -1424,7 +1514,6 @@ terminate_copy() {
 remove_copy() {
   k delete deployment "$copy" --ignore-not-found --wait=true --timeout=120s
   k wait --for=delete "pod/$pod" --timeout=120s
-  sleep 2
 }
 
 # v1.15/16 lack the query or fields. v1.18 answers for its UID:
@@ -1451,7 +1540,7 @@ mixed() {
         v*|relabeled)
           tag="$kind"
           if [[ "$kind" == relabeled ]]; then tag="$legacy_tag"; fi
-          [[ "$(candidate "$area" "claim-copy=$copy" "$registry/$area:$tag")" == "$pod" ]] ||
+          [[ "$(candidate_wait "$area" "claim-copy=$copy" "$registry/$area:$tag")" == "$pod" ]] ||
             die "no ready $tag $area image evidence for $pod"
           forward "$pod"
           write_effect "$area" "$url" "$tag" ;;

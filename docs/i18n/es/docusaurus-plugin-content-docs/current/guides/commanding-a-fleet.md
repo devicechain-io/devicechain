@@ -351,6 +351,9 @@ mutation {
   rechaza uno que ya tiene un comando activo o exitoso en otro lote de la misma familia de reintentos
   (el original, cualquier reintento suyo y cualquier reintento de estos), de modo que un dispositivo
   nunca recibe el comando dos veces por haber dos reintentos abiertos a la vez.
+- **Un reintento sigue al dispositivo, no a su token.** Si un dispositivo se eliminó después del lote
+  original y su token pertenece ahora a otro dispositivo, ese token se rechaza con
+  `RETRY_NOT_ELIGIBLE`. Para enviar el comando al dispositivo nuevo, cree un lote nuevo.
 - **`UNKNOWN` exige `includeUnknown: true`.** Sin él, esos dispositivos se rechazan con
   `RETRY_UNKNOWN_NOT_ACKNOWLEDGED`. Actívalo solo tras confirmar que actuar dos veces es inocuo.
 - **Los dispositivos que el original rechazó** solo se pueden reintentar cuando el registro del lote

@@ -51,7 +51,7 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 	if err := rdb.RegisterTokenGrammar(db); err != nil {
 		t.Fatalf("register token grammar: %v", err)
 	}
-	if err := db.AutoMigrate(&model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceESIM{},
+	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &model.EntityGroupFacetRef{}, &model.DeviceType{}, &model.Device{}, &model.DeviceESIM{},
 		&model.DeviceCredential{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}, &model.DeviceAlias{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -70,7 +70,7 @@ func newReplacementWireCtx(t *testing.T, authorities ...auth.Authority) context.
 type wireBoundary struct{}
 
 func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	return unitswap.Receipt{Binding: b, Owner: owner, Generation: g}, nil
+	return unitswap.NewReceipt(b, owner, g), nil
 }
 func (wireBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
 func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return nil }

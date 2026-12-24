@@ -115,6 +115,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	}
 	publishedV2 := isV2Release(rel.Chart.Metadata.AppVersion) && isV2Release(rel.Chart.Metadata.Version)
 	st.bridgeWriters = nil
+	st.majorPause = false
 	if st.ImageVersion != DefaultImageVersion {
 		return nil, fmt.Errorf("v2 entry requires the release images for this dcctl build (%s)", DefaultImageVersion)
 	}
@@ -131,6 +132,9 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	}
 	targetImages := releaseInventory(target)
 	if publishedV2 {
+		if st.pause != nil {
+			return nil, fmt.Errorf("unexpected v2 release during pause preparation")
+		}
 		// A fresh v2 installation has no beta storage to rewrite. The deployed
 		// chart and live v2 inventory establish that this is already a v2 instance.
 		source, err := releasemanifest.Decode(rel.Chart.Metadata.Annotations[chartReleaseManifest], rel.Chart.Metadata.AppVersion)
@@ -162,7 +166,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, err
 	}
 	attempt := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("dc-v2-entry-%x", sha256.Sum256([]byte(st.InstanceUID)))},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: v2EntryName(st.InstanceUID)},
 		Data: map[string]string{
 			"schema": "1", "instanceUID": st.InstanceUID, "clusterUID": cp.Data["clusterUID"],
 			"crdUID": string(crd.UID), "rewriteID": cp.Data["rewriteID"],
@@ -177,21 +181,37 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	} else if err != nil {
 		return nil, fmt.Errorf("reading the v2 entry attempt for Instance %q: %w", st.Instance, err)
 	}
+	if st.pause != nil {
+		// Preparing still has the complete bridge. Repeat its normal checks
+		// (including the check under the claim) against the accepted plan.
+		if recorded == nil || recorded.UID != st.pause.entry.UID || recorded.ResourceVersion != st.pause.entry.ResourceVersion {
+			return nil, fmt.Errorf("v2 pause entry changed during preparation")
+		}
+		delete(recorded.Data, v2PauseKey)
+		if !maps.Equal(recorded.Data, attempt.Data) {
+			return nil, fmt.Errorf("v2 pause source or target changed during preparation")
+		}
+	}
+	if recorded != nil && recorded.Data[v2PauseKey] != "" {
+		return nil, fmt.Errorf("Instance %q has an unfinished v2 pause", st.Instance)
+	}
 	resume := recorded != nil && recorded.DeletionTimestamp == nil && maps.Equal(recorded.Data, attempt.Data)
 	if st.AreaChange != nil {
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
 	}
 	images := []v2ReleaseImages{releaseInventory(bridge)}
-	if resume {
+	paused := selectsMajorPause(majorPauseUpgradeEnabled, !installing)
+	if resume && !paused {
 		images = append(images, targetImages)
 	}
-	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume, images); err != nil {
+	if err := checkV2Pods(ctx, typed, st.Instance, areas, !resume || paused, images); err != nil {
 		return nil, err
 	}
 	if !installing && slices.Contains(areas, "device-management") {
 		st.bridgeWriters = &bridgeWriterCheck{typed: typed}
 	}
-	if resume || installing {
+	st.majorPause = !installing // Only the v1.18 to v2.0 hop can reach here.
+	if (resume && !paused) || installing {
 		return nil, nil
 	}
 	if recorded != nil {
@@ -202,6 +222,20 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		attempt.ResourceVersion = recorded.ResourceVersion
 	}
 	return attempt, nil
+}
+
+func v2EntryName(instanceUID string) string {
+	return fmt.Sprintf("dc-v2-entry-%x", sha256.Sum256([]byte(instanceUID)))
+}
+
+func writeV2EntryAttempt(ctx context.Context, typed kubernetes.Interface, entry *corev1.ConfigMap) error {
+	entries := typed.CoreV1().ConfigMaps(entry.Namespace)
+	if entry.ResourceVersion == "" {
+		_, err := entries.Create(ctx, entry, metav1.CreateOptions{})
+		return err
+	}
+	_, err := entries.Update(ctx, entry, metav1.UpdateOptions{})
+	return err
 }
 
 func bridgeEntryRefusal(instance string, err error) error {
@@ -377,15 +411,9 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 	if nodeName == "" {
 		return fmt.Errorf("has no node to verify the running image's platform")
 	}
-	platform, known := platforms[nodeName]
-	if !known {
-		node, err := typed.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
-		}
-		info := node.Status.NodeInfo
-		platform = info.OperatingSystem + "/" + info.Architecture
-		platforms[nodeName] = platform
+	platform, err := runningNodePlatform(ctx, typed, nodeName, platforms)
+	if err != nil {
+		return fmt.Errorf("cannot read node %q to verify the running image's platform: %w", nodeName, err)
 	}
 	child, err := artifact.IndexChild(platform)
 	if err != nil {
@@ -395,6 +423,23 @@ func checkRunningIndex(ctx context.Context, typed kubernetes.Interface, nodeName
 		return fmt.Errorf("has running image digest %q; expected index %s or child %s for node platform %s", digest, artifact.Digest, child, platform)
 	}
 	return nil
+}
+
+func runningNodePlatform(ctx context.Context, typed kubernetes.Interface, name string, platforms map[string]string) (string, error) {
+	if platform, known := platforms[name]; known {
+		return platform, nil
+	}
+	node, err := typed.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	info := node.Status.NodeInfo
+	platform := ""
+	if info.OperatingSystem != "" && info.Architecture != "" {
+		platform = info.OperatingSystem + "/" + info.Architecture
+	}
+	platforms[name] = platform
+	return platform, nil
 }
 
 func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) error {
@@ -411,7 +456,7 @@ func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) 
 		return err
 	}
 	for _, instance := range instances {
-		if err := checkInstallCutover(ctx, dyn, typed, cfg, instance); err != nil {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, kubeContext, instance); err != nil {
 			return err
 		}
 	}
@@ -469,7 +514,7 @@ func precheckV2Install(ctx context.Context, dyn dynamic.Interface, typed kuberne
 		if _, err := checkV2Entry(ctx, typed, st.OperatorNamespace, cfg, crd, storage, source, areas, true); err != nil {
 			return err
 		}
-		if err := checkInstallCutover(ctx, dyn, typed, cfg, inst.Name); err != nil {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, st.KubeContext, inst.Name); err != nil {
 			return err
 		}
 		checked[inst.Name] = true

@@ -55,13 +55,13 @@ func TestCreateTenantRequiresAKnownTier(t *testing.T) {
 
 	// Omitted: refused. Notably NOT silently defaulted to a tier — defaulting is
 	// how the unset state sneaks back in.
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme"})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme")})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "tierToken is required")
 
 	// Named but unknown (a typo, a tier an operator deleted): refused, and the
 	// error names the tier the caller actually asked for.
-	_, err = s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: "platinum"})
+	_, err = s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: "platinum"})
 	require.ErrorIs(t, err, ErrTierNotFound)
 	require.Contains(t, err.Error(), "platinum")
 
@@ -71,7 +71,7 @@ func TestCreateTenantRequiresAKnownTier(t *testing.T) {
 	require.Empty(t, tenants)
 
 	// A real tier: created, and it reads back carrying that tier.
-	created, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierGoldToken})
+	created, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
 	require.NotNil(t, created.Tier)
 	require.Equal(t, iam.TierGoldToken, created.Tier.Token)
@@ -86,7 +86,7 @@ func TestUpdateTenantRetiersLive(t *testing.T) {
 	ctx := context.Background()
 	seedTiers(t, s)
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierBronzeToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierBronzeToken})
 	require.NoError(t, err)
 
 	// The upgrade path — a customer paying more money.
@@ -115,7 +115,7 @@ func TestDeleteTenantTierRefusedWhileInUse(t *testing.T) {
 	ctx := context.Background()
 	seedTiers(t, s)
 
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "acme", TierToken: iam.TierBronzeToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierBronzeToken})
 	require.NoError(t, err)
 
 	// Refused while in use — and the error says how many tenants are in the way, so

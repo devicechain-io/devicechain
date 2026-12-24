@@ -81,14 +81,42 @@ type job struct {
 }
 
 func complete(jobs map[string]job) error {
+	discover := jobs["discover"]
+	if discover.Result != "success" || discover.Outputs["migrations"] != "true" {
+		return fmt.Errorf("discover did not select migration verification")
+	}
+	scope := discover.Outputs["postgres_scope"]
+	switch scope {
+	case "main-pr", "full-pr", "full":
+	default:
+		return fmt.Errorf("unexpected PostgreSQL scope for migration verification: %q", scope)
+	}
+	if len(jobs) != 4 {
+		return fmt.Errorf("expected discovery and three migration results, got %d results", len(jobs))
+	}
 	expected := map[string][]string{}
 	for _, s := range manifest {
 		expected[s.part] = append(expected[s.part], s.name)
 	}
 	for _, version := range []string{"migrations", "migrations-pg17", "migrations-timescaledb-next"} {
 		j := jobs[version]
-		if j.Result != "success" {
-			return fmt.Errorf("%s result %q", version, j.Result)
+		want := "success"
+		if scope == "main-pr" && version != "migrations" {
+			want = "skipped"
+		}
+		if j.Result != want {
+			return fmt.Errorf("%s result %q, expected %q", version, j.Result, want)
+		}
+		for key, value := range j.Outputs {
+			if expected[key] == nil && key != "replay-count" && key != "replay-fleet-count" {
+				return fmt.Errorf("%s unexpected receipt %q", version, key)
+			}
+			if want == "skipped" && value != "" {
+				return fmt.Errorf("%s reported a receipt for a skipped matrix", version)
+			}
+		}
+		if want == "skipped" {
+			continue
 		}
 		for part, stages := range expected {
 			if got := j.Outputs[part]; got != strings.Join(stages, " ") {

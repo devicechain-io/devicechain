@@ -302,6 +302,9 @@ type State struct {
 	EnvelopesResolvedOn bool
 	// Set by the live Helm bridge check, including on an admitted retry.
 	bridgeWriters *bridgeWriterCheck
+	pause         *upgradePause
+	pauseTarget   pauseTarget
+	majorPause    bool // The deployed release passed the v1.18 bridge check for a v2.0 target.
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
 	// EnvelopesEnabledAt and EnvelopesOffMarks are the Instance's envelope annotations.
@@ -490,9 +493,9 @@ type State struct {
 	Claim  *Claim
 	Values map[string]string
 
-	// mintedAreaLogins are the areas whose database login this run minted a NEW password for
-	// (ensureAreaDatabaseSecrets): the login was re-passworded before the release, so a release
-	// that then fails must still restart those areas' pods (restartAreasOnNewLogins). Not saved.
+	// Fresh mints may still be waiting for writer staging. Exclude those
+	// from pre-release recovery until active logins are reached. Pending restarts
+	// are determined by Secret and Deployment generations across runs.
 	mintedAreaLogins map[string]bool
 }
 
@@ -519,6 +522,11 @@ func (p Pipeline) Run(ctx context.Context, st *State) error {
 	total := len(p.Steps)
 	run, c := runFrom(ctx), out(ctx)
 	for i, step := range p.Steps {
+		if step.ID == installflow.StepBootstrapHelm {
+			if err := checkRestoreFences(ctx, st); err != nil {
+				return err
+			}
+		}
 		if err := run.enterPipelineStep(step.Name); err != nil {
 			return err
 		}

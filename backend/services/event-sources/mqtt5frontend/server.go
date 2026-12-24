@@ -11,6 +11,7 @@ package frontend
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"net"
 	"net/netip"
@@ -80,7 +81,7 @@ type Server struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
-	// nil in a build that cannot enforce: no downlink then waits for a policy answer.
+	// nil in a build that cannot enforce: no downlink or CONNECT then waits for a policy answer.
 	downlinkModes      *downlinkModes
 	downlinkAckTimeout time.Duration // downlinkAckTimeout; a test shortens it
 
@@ -96,6 +97,9 @@ type Server struct {
 	controlDenials   <-chan error
 	controlConfirmed atomic.Uint64
 
+	// drainKey signs this boot's answers to a drain challenge. It lives only in memory, so a
+	// restarted listener is a different boot with a different key.
+	drainKey        ed25519.PrivateKey
 	member          string
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
@@ -108,6 +112,7 @@ type Server struct {
 	mu              sync.Mutex
 	sessions        map[string]*conn
 	sockets         map[*conn]struct{}
+	drainWork       map[*conn]string // identified sockets, including those still unwinding after unregister
 	unauthenticated int
 	tenantBudgets   map[string]*tenantBudget
 	subscriptions   int
@@ -235,8 +240,12 @@ func newServer(cfg Config, nc *nats.Conn, auth Authorizer, enforced bool) (*Serv
 	if err != nil {
 		return nil, err
 	}
+	_, drainKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
 	ctx, stop := context.WithCancel(context.Background())
-	s := &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
+	s := &Server{drainKey: drainKey, cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
 		publishSubjects: messaging.MQTT5PublishSubjects(cfg.Instance, cfg.RawUplinks),
 		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{},
 		downlinkAckTimeout: downlinkAckTimeout}
@@ -445,11 +454,12 @@ func (s *Server) Close() {
 
 // register makes c the owner of its client id, taking the session over from an older connection on
 // this replica (0x8E). It returns the CONNACK reason: success, 0x88 when the replica cannot admit
-// (closing, not serving, or no compatible authorization responder), or 0x97 when a suffix,
-// tenant or tracking quota is spent.
+// (closing, not serving, no compatible authorization responder, or a policy answer that has run
+// out), or 0x97 when a suffix, tenant or tracking quota is spent.
 func (s *Server) register(c *conn, clientID string) byte {
 	s.mu.Lock()
-	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil || (s.nc != nil && !s.routeReadyLocked()) {
+	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil ||
+		(s.nc != nil && !s.routeReadyLocked()) || !c.admissionCurrent() || s.tenantDraining(s.drainWork[c]) {
 		s.mu.Unlock()
 		return packets.ConnackServerUnavailable
 	}
@@ -457,7 +467,16 @@ func (s *Server) register(c *conn, clientID string) byte {
 	if s.cfg.Instance != "" {
 		// The responder binds the client ID to the authenticated device; hold the grant to it
 		// here as well, so no grant can take over a session that names another tenant.
-		if parts, err := messaging.ParseDeviceClientIDFor(s.cfg.Instance, clientID); err != nil || parts.Tenant != c.grant.Tenant {
+		tenant := s.drainWork[c]
+		if tenant == "" {
+			parts, err := messaging.ParseDeviceClientIDFor(s.cfg.Instance, clientID)
+			if err != nil {
+				s.mu.Unlock()
+				return packets.ConnackNotAuthorized
+			}
+			tenant = parts.Tenant
+		}
+		if tenant != c.grant.Tenant {
 			s.mu.Unlock()
 			return packets.ConnackNotAuthorized
 		}

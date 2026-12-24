@@ -651,6 +651,11 @@ spec:
             - name: ops
               containerPort: {{ include "devicechain.opsPort" $root }}
               protocol: TCP
+            {{- if $owner }}
+            - name: owner-rpc
+              containerPort: {{ include "devicechain.ownerRPCPort" $root }}
+              protocol: TCP
+            {{- end }}
             {{- if eq $area "user-management" }}
             {{- if $issuer }}
             - name: owner-tls

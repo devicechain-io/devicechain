@@ -6,13 +6,124 @@ package model
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/credbinding"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestProviderCreateHidesRowUntilKeyCommit(t *testing.T) {
+	checkProviderCreateHidesRowUntilKeyCommit(t, func(t *testing.T) *Api {
+		db := sqlitetest.OpenDSN(t, filepath.Join(t.TempDir(), "create.db")+"?_pragma=journal_mode(WAL)", nil)
+		return newTestApiOn(t, db)
+	})
+}
+
+func checkProviderCreateHidesRowUntilKeyCommit(t *testing.T, newAPI func(*testing.T) *Api) {
+	t.Helper()
+	for _, mode := range []string{"success", "failure"} {
+		t.Run(mode, func(t *testing.T) {
+			api := newAPI(t)
+			db := api.RDB.Database
+			ctx := adminCtx()
+			req := claudeReq("primary", strp("original"))
+			req.Endpoint = strp("https://original.example")
+
+			// Use the pool for a competing edit just as Put looks up the key.
+			// A split create lets this edit commit, then either sends the key
+			// to the edited destination or deletes the edited row on failure.
+			var editErr error
+			attempted := false
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:edit_during_create", func(tx *gorm.DB) {
+				if attempted || tx.Statement.Table != "secrets" {
+					return
+				}
+				attempted = true
+				_, editErr = api.UpdateAIProvider(ctx, req.Token, &AIProviderUpdateRequest{
+					Endpoint: dcgraphql.OptionalStringOf("https://edited.example"),
+				}, nil)
+				if mode == "failure" {
+					tx.AddError(errBindingSecretWrite)
+				}
+			}))
+			row, err := api.CreateAIProvider(ctx, req)
+			require.True(t, attempted)
+			assert.ErrorIs(t, editErr, gorm.ErrRecordNotFound)
+			if mode == "failure" {
+				require.ErrorIs(t, err, errBindingSecretWrite)
+				require.Nil(t, row)
+				rows, err := api.AIProvidersByToken(ctx, []string{req.Token})
+				require.NoError(t, err)
+				if editErr == nil {
+					require.Len(t, rows, 1, "failed create deleted a committed edit")
+				} else {
+					require.Empty(t, rows)
+				}
+				return
+			}
+			require.NoError(t, err)
+			_, stored := providerOf(t, api, ctx, row.Token)
+			require.Equal(t, *req.Endpoint, stored.Endpoint.String)
+			require.Equal(t, *req.Secret, secretValue(t, api, ctx, row.Token))
+		})
+	}
+}
+
+func TestProviderCreateKeyFailureRollsBackWithoutDelete(t *testing.T) {
+	api := newTestApi(t)
+	ctx := adminCtx()
+	callbacks := api.RDB.Database.Callback()
+	var id uint
+	require.NoError(t, callbacks.Create().After("gorm:create").Register("test:fail_after_insert", func(tx *gorm.DB) {
+		switch tx.Statement.Table {
+		case "ai_providers":
+			id = tx.Statement.Dest.(*AIProvider).ID
+		case "secrets":
+			if tx.RowsAffected == 1 {
+				tx.AddError(errBindingSecretWrite)
+			}
+		}
+	}))
+	require.NoError(t, callbacks.Delete().Before("gorm:delete").Register("test:no_cleanup", func(tx *gorm.DB) {
+		if tx.Statement.Table == "ai_providers" {
+			t.Error("failed create attempted to delete a provider")
+			tx.AddError(errors.New("delete unavailable"))
+		}
+	}))
+	row, err := api.CreateAIProvider(ctx, claudeReq("primary", strp("original")))
+	require.ErrorIs(t, err, errBindingSecretWrite)
+	require.Nil(t, row)
+	require.NotZero(t, id)
+	var count int64
+	require.NoError(t, api.sys(ctx).Unscoped().Model(&AIProvider{}).Count(&count).Error)
+	require.Zero(t, count)
+	found, err := api.Secrets.Exists(ctx, AIProviderSecretRef(id))
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
+func TestProviderCreateDoesNotAdoptAnExistingKey(t *testing.T) {
+	api := newTestApi(t)
+	ctx := adminCtx()
+	// Simulate a stale handle at the ID about to be allocated in this fresh database.
+	ref := AIProviderSecretRef(1)
+	require.NoError(t, api.Secrets.Put(ctx, ref, []byte("existing")))
+	row, err := api.CreateAIProvider(ctx, claudeReq("primary", nil))
+	var refusal *credbinding.ResupplyRequiredError
+	require.ErrorAs(t, err, &refusal)
+	require.Nil(t, row)
+	rows, err := api.AIProvidersByToken(ctx, []string{"primary"})
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	_, err = api.Secrets.Resolve(ctx, ref)
+	require.NoError(t, err)
+}
 
 func TestProviderBindingMoveLosingCASPreservesOriginalBinding(t *testing.T) {
 	writeErr := errors.New("provider write failed")

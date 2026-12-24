@@ -67,17 +67,12 @@ func (api *Api) MeasureFleetReconcilerLag(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, fleetReconcilerLagTimeout)
 	defer cancel()
 	var lag time.Duration
-	measure := func() error {
+	measure := func(ctx context.Context) error {
 		var err error
 		lag, err = api.FleetReconcilerLag(ctx)
 		return err
 	}
-	var err error
-	if api.RDB.Database.Dialector.Name() == "postgres" {
-		err = api.RDB.SingletonPass(ctx, fleetReconcilerLagLockName, measure)
-	} else {
-		err = measure()
-	}
+	err := api.runSingletonPass(ctx, fleetReconcilerLagLockName, measure)
 	if err != nil {
 		bulkMetrics.reconcilerLag.Set(math.NaN())
 		return err
@@ -132,7 +127,7 @@ func (api *Api) FleetReconcilerLag(ctx context.Context) (time.Duration, error) {
 	if api.RDB.ShardingEnabled() {
 		return 0, errFleetReconcilerLagSharded
 	}
-	db := api.RDB.DB(core.WithSystemContext(ctx))
+	db := api.passDB(core.WithSystemContext(ctx))
 	r, l, o := fleetSettlementTable(db, "DeviceConfigurationReport"), fleetSettlementTable(db, "FleetOperationLine"), fleetSettlementTable(db, "FleetOperation")
 	// The age is computed in the statement, against the clock of the statement that read the
 	// reports. SQLite (the unit fixtures) has no interval type and its fixture clock is injected.

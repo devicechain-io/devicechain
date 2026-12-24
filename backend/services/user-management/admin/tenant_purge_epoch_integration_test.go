@@ -52,6 +52,12 @@ func cutAcme(t *testing.T, s *Service) *iam.TenantPurge {
 	return rec
 }
 
+// Only upgraded instances can have successive tenants at a single token.
+func legacyTenantReuse(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.Exec("DROP TRIGGER IF EXISTS guard_tenant_token ON iam_tenants").Error)
+}
+
 func TestPostgresPurgeEpochReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -63,6 +69,7 @@ func TestPostgresPurgeEpochReuse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newPostgresPlaneEnv(t)
+			legacyTenantReuse(t, e.db)
 			base := time.Date(2026, 1, 1, 0, 0, 0, 123456000, time.UTC)
 			set := purgeClock(t, e.db, base)
 			first := cutAcme(t, e.s)
@@ -111,6 +118,7 @@ func TestPostgresPurgeEpochLegacyCut(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newPostgresPlaneEnv(t)
+			legacyTenantReuse(t, e.db)
 			ctx := t.Context()
 			db := e.db.WithContext(core.WithSystemContext(ctx))
 			purgeClock(t, e.db, base)
@@ -131,6 +139,7 @@ func TestPostgresPurgeEpochLegacyCut(t *testing.T) {
 
 func TestPostgresPurgeEpochLegacyNormalAndResume(t *testing.T) {
 	e := newPostgresPlaneEnv(t)
+	legacyTenantReuse(t, e.db)
 	ctx := t.Context()
 	db := e.db.WithContext(core.WithSystemContext(ctx))
 	purgeClock(t, e.db, time.Now().Add(-48*time.Hour))
@@ -146,6 +155,7 @@ func TestPostgresPurgeEpochLegacyNormalAndResume(t *testing.T) {
 	// Replay the migration over an open cut. A restored service must be
 	// able to retry it and update the row while its epoch equals the maximum.
 	require.NoError(t, schema.NewTenantPurgeEpochMigration().Migrate(db))
+	require.NoError(t, schema.NewTenantTokenMigration().Migrate(db))
 	mgr := &rdb.RdbManager{Database: e.db}
 	resumed := NewService(iam.NewStore(mgr), 0, 0, nil)
 	started, err := resumed.DeleteTenant(ctx, "acme")
@@ -176,9 +186,14 @@ func TestPostgresPurgeEpochLegacyNormalAndResume(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rec.ID, done.ID)
 	require.NotNil(t, done.CompletedAt)
-	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&fence).Error)
-	require.NotNil(t, fence.CompletedAt)
-	createTenant(t, resumed, "acme")
+	_, err = resumed.iam.TenantByToken(ctx, "acme")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	var after rdb.PurgedTenant
+	require.NoError(t, db.Where("token = ? AND epoch = ?", "acme", epoch).Take(&after).Error)
+	require.Equal(t, fence, after, "completion changed the standing write fence")
+	require.ErrorIs(t, rdb.CheckTenantFence(ctx, db, "acme"), rdb.ErrTenantPurged)
+	_, err = resumed.CreateTenant(ctx, TenantInput{Token: new("acme"), TierToken: iam.TierSilverToken})
+	require.ErrorIs(t, err, ErrTenantTokenReserved)
 }
 
 func TestPostgresPurgeEpochConcurrentDeletes(t *testing.T) {
@@ -234,6 +249,7 @@ func TestPostgresPurgeEpochCollisionRollsBack(t *testing.T) {
 
 func TestPostgresPurgeEpochBufferedReceipt(t *testing.T) {
 	e := newPostgresPlaneEnv(t)
+	legacyTenantReuse(t, e.db)
 	ctx := t.Context()
 	plan, err := tenantpurge.Classify(ctx, e.db)
 	require.NoError(t, err)

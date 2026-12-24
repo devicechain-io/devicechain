@@ -772,7 +772,7 @@ func (api *Api) purgeFleetTargetSnapshot(ctx context.Context, snapshotId uint) e
 			return err
 		}
 		gone := false
-		err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		err := api.passDB(ctx).Transaction(func(tx *gorm.DB) error {
 			snap, err := fleetSnapshotLocked(tx, snapshotId)
 			if err != nil {
 				return err
@@ -825,12 +825,12 @@ type fleetSnapshotDue struct {
 // first. Only each header's id and tenant cross scopes; no member row is read.
 func (api *Api) fleetSnapshotsDue(ctx context.Context) ([]fleetSnapshotDue, error) {
 	system := core.WithSystemContext(ctx)
-	now, err := fleetDBNow(api.RDB.DB(system))
+	now, err := fleetDBNow(api.passDB(system))
 	if err != nil {
 		return nil, err
 	}
 	var due []fleetSnapshotDue
-	err = api.RDB.DB(system).Model(&FleetTargetSnapshot{}).Where("expires_at <= ?", now).
+	err = api.passDB(system).Model(&FleetTargetSnapshot{}).Where("expires_at <= ?", now).
 		Order("expires_at").Order("id").Limit(fleetTargetSnapshotsPerSweep).Find(&due).Error
 	return due, err
 }
@@ -842,7 +842,7 @@ func (api *Api) fleetSnapshotsDue(ctx context.Context) ([]fleetSnapshotDue, erro
 func (api *Api) SweepExpiredFleetTargetSnapshots(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, fleetTargetSnapshotSweepTimeout)
 	defer cancel()
-	pass := func() error {
+	pass := func(ctx context.Context) error {
 		due, err := api.fleetSnapshotsDue(ctx)
 		if err != nil {
 			return err
@@ -860,8 +860,5 @@ func (api *Api) SweepExpiredFleetTargetSnapshots(ctx context.Context) error {
 		}
 		return core.PassResult(len(due), failed, lastErr)
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass() // SQLite exercises the bounded pass; advisory locks are PostgreSQL-only.
-	}
-	return api.RDB.SingletonPass(ctx, fleetTargetSnapshotSweepLockName, pass)
+	return api.runSingletonPass(ctx, fleetTargetSnapshotSweepLockName, pass)
 }

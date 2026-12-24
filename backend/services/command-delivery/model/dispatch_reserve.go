@@ -92,7 +92,7 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	// Authenticate before any remote read. The reservation locks the gate
 	// again, and its deadline never passes the window verified here.
 	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-		if err := controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(ctx)), g.TenantId); err != nil {
+		if err := s.deliveryOpen(tx, g); err != nil {
 			return errors.Join(errControlDeferred, err)
 		}
 		if g.State != h.ReserveRequires || g.Sequence != b.GateSequence {
@@ -147,11 +147,13 @@ func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.Res
 	ctx = context.WithValue(ctx, dispatchClaimKey{}, p)
 	now := time.Now()
 	ctx, capture := s.API.beginDispatchCapture(ctx, now)
+	capture.row = []any{"id = ?", c.ID}
 	q := s.API.dispatchCandidate(s.API.RDB.DB(ctx), c, now)
 	nonce := newDispatchNonce()
-	updates := map[string]any{"status": CommandSent.String(), "dispatch_nonce": sql.NullString{String: nonce, Valid: true}, "sent_time": sql.NullTime{Time: now, Valid: true}}
+	updates := map[string]any{"status": CommandSent.String(), "dispatch_nonce": sql.NullString{String: nonce, Valid: true}}
 	switch req.Site {
 	case h.SiteHTTPPull:
+		capture.reservedPull = true
 		filter, args := pullableWhere(now)
 		q = q.Where(filter, args...).Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts)
 		updates["delivery_attempts"] = gorm.Expr("COALESCE(delivery_attempts, 0) + 1")
@@ -184,6 +186,11 @@ func (p *reservationClaim) lock(tx *gorm.DB) error {
 	g, err := p.store.lockGate(tx, b)
 	if err != nil || g.Sequence != b.GateSequence || g.State != h.ReserveRequires {
 		return errors.Join(errControlDeferred, err)
+	}
+	if control.Enforced {
+		if err := p.store.deliveryOpen(tx, g); err != nil {
+			return err
+		}
 	}
 	f := p.observation.Floor
 	key := dispatchTenantEpoch{tenant: g.TenantId, epoch: g.CDErasureEpoch, placement: p.store.API.RDB.EvidencePlacementOf(tx.Statement.Context)}

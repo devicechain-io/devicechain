@@ -194,19 +194,20 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 	}
 	out := make([]*PulledCommand, 0, limit)
 	partial := func(err error) ([]*PulledCommand, error) {
-		if !scanBacklog || len(out) == 0 {
+		if len(out) == 0 || (!scanBacklog && !routeExclusionEnabled) {
 			return nil, err
 		}
 		// The wire discards data on error. These attempts already committed.
 		log.Error().Err(err).Msg("Returning a partial pull after a command claim error")
 		return out, nil
 	}
+	var pin pullSelection
 	budget := PullResponseBudget
 	var after uint
 	for {
 		query := api.RDB.DB(ctx).
 			Where("device_token = ?", deviceToken).
-			Where(pullSQL, pullArgs...).
+			Where(pullSQL, pullArgs...).Where(gorm.Expr(unrestricted)).
 			Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
 			Where(liveSQL, liveArgs...).
 			Where(heldSQL, heldArgs...).
@@ -218,7 +219,17 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 			query = query.Where("id > ? AND id <= ?", after, last)
 		}
 		candidates := make([]*Command, 0, scan)
-		if err := query.Order("id ASC").Limit(scan).Find(&candidates).Error; err != nil {
+		query = query.Order("id ASC").Limit(scan)
+		claimCtx := ctx
+		if routeExclusionEnabled {
+			if err := api.selectPullPage(query, &candidates, &pin); err != nil {
+				return partial(err)
+			}
+			if api.afterPullSelection != nil && len(candidates) != 0 {
+				api.afterPullSelection()
+			}
+			claimCtx = context.WithValue(ctx, pullSelectionKey{}, pin)
+		} else if err := query.Find(&candidates).Error; err != nil {
 			return partial(err)
 		}
 		for _, c := range candidates {
@@ -241,7 +252,7 @@ func (api *Api) pullCommands(ctx context.Context, deviceToken string, limit int,
 			if cost > budget {
 				return out, nil
 			}
-			claimed, err := claim(ctx, c)
+			claimed, err := claim(claimCtx, c)
 			// A refusal or deferral belongs to this candidate. Earlier winners
 			// have already spent an attempt and must reach the device.
 			var refused *EnqueueRejected
@@ -311,27 +322,21 @@ func pullWireCost(c *Command) int {
 //
 // 🔴 EVERY PREDICATE THE SELECTION APPLIES IS APPLIED AGAIN HERE, because the read and the write
 // are two statements. A command that expires, or whose batch is called off, in between must not be
-// handed to the device: the claim is the last point at which it can still be refused.
+// handed to the device: the claim is the last point at which it can still be refused. Expiry, the
+// window and a disabled device are applied by applyDispatch, like every other claim's.
 func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string) (*Command, error) {
-	// The time of THIS statement, not of the pull's start: the read and the claims before this one
-	// take time, and a command that expired during them must not be handed out.
-	now := time.Now()
-	liveSQL, liveArgs := liveWhere(now)
-	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, capture := api.beginDispatchCapture(ctx, now)
+	ctx, capture := api.beginDispatchCapture(ctx, time.Now())
 	capture.resyncHold = true
 	capture.directPull = true
+	capture.row = []any{"id = ?", c.ID}
 	var claimed Command
 	claimed.ID = c.ID
 	claim := api.RDB.DB(ctx).Model(&claimed).
-		Where("id = ? AND device_token = ?", c.ID, deviceToken).
+		Where("id = ? AND device_token = ?", c.ID, deviceToken).Where(gorm.Expr(unrestricted)).
 		Where("COALESCE(delivery_attempts, 0) < COALESCE(max_attempts, ?)", DefaultPullMaxAttempts).
-		Where(liveSQL, liveArgs...).
-		Where(heldSQL, heldArgs...).
-		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx))
 	claim = api.withAgentDispatchFence(ctx, claim)
-	if api.checksControl() {
+	if api.checksControl() || routeExclusionEnabled {
 		// Read the winning row in the claim transaction. A separate reload
 		// could fail after spending the device's last attempt.
 		claim = claim.Clauses(clause.Returning{})
@@ -346,7 +351,6 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 	nonce := newDispatchNonce()
 	won, err := api.applyDispatch(claim, map[string]any{
 		"status":            CommandSent.String(),
-		"sent_time":         sql.NullTime{Time: now, Valid: true},
 		"dispatch_nonce":    sql.NullString{String: nonce, Valid: true},
 		"delivery_attempts": gorm.Expr("COALESCE(delivery_attempts, 0) + 1"),
 	}, &capture)
@@ -358,7 +362,7 @@ func (api *Api) claimForPull(ctx context.Context, c *Command, deviceToken string
 		route = "PULL_RECLAIM"
 	}
 	api.journalDispatch(ctx, c, c.Status, c.DispatchNonce, nonce, route, capture)
-	if api.checksControl() {
+	if api.checksControl() || routeExclusionEnabled {
 		return &claimed, nil
 	}
 	return api.loadCommand(ctx, c.ID)
@@ -407,6 +411,9 @@ func (api *Api) AcknowledgeDelivery(ctx context.Context, token, deviceToken stri
 		if err != nil {
 			return false, err
 		}
+		if _, err := api.responseOnTerminal(ctx, current); err != nil {
+			return false, err
+		}
 		return current.DeliveredTime.Valid, nil
 	}
 	return true, nil
@@ -441,7 +448,7 @@ func (api *Api) pulledCommand(ctx context.Context, token, deviceToken string) (*
 	if !matches[0].DeliveryAttempts.Valid {
 		return nil, ErrCommandNotPulled
 	}
-	return matches[0], nil
+	return api.responseOnTerminal(ctx, matches[0])
 }
 
 // FailUnacknowledgedPulls ends the commands a pull handed out as many times as their attempts

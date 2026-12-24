@@ -253,6 +253,15 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
 		blockers := census.ActivationBlockers(in.Tenant)
+		if c.canEnforce {
+			pending, err := tenantCreationPending(c.store.sys(ctx), key.incarnation)
+			if err != nil {
+				return nil, err
+			}
+			if pending == nil || *pending {
+				blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "TENANT_CREATION_HISTORY_UNAVAILABLE"})
+			}
+		}
 		if !c.armed() {
 			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ENFORCEMENT_UNAVAILABLE"})
 		}
@@ -269,6 +278,8 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	}
 	errCheckWriters := errors.New("check writers outside the policy lock")
 	var writers *claimreadiness.Census
+	var observed *cj.ActivationProof
+	scanRevision := in.ExpectedEffectiveRevision
 	var unrecorded, lossRecorded bool
 	var recovery []cj.ReadinessBlocker
 	record := func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
@@ -283,6 +294,9 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		open := last.Epoch != 0 && last.FinishedAt == nil
 		needsOwners := last.needsOwners(p.Requested)
+		if observed != nil && !needsOwners {
+			return errActivationFenced
+		}
 		if !c.armed() && needsOwners {
 			recovery = last.recoveryBlockers(p)
 		}
@@ -294,6 +308,22 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 					return err
 				}
 			}
+			// A local issuer check cannot authorize an owner operation. Even
+			// within one round COMMIT changes the revision the writers serve.
+			proof := source.proof(nil)
+			revision := source.Revision
+			if source.beforeCommit() {
+				revision = source.ExpectedEffectiveRevision
+			}
+			if writers != nil && (observed == nil || observed.ActivationBinding != proof.ActivationBinding ||
+				observed.ProofRound != proof.ProofRound || scanRevision != revision) {
+				return errActivationFenced
+			}
+			// Only the caller's current policy revisions can authorize a
+			// delivery loss decision for this committed operation.
+			if source.committedEnforce() && !in.current(p) {
+				return ErrControlAdmissionPolicyRevision
+			}
 			held, err := source.deliveryFenced(tx)
 			if err != nil {
 				return err
@@ -302,12 +332,15 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return last.queueReturn(tx, in, p, hash[:], true)
 			}
 			if writers == nil {
+				observed, scanRevision = &proof, revision
 				return errCheckWriters
 			}
 			if source.committedEnforce() {
 				if reason := deliveryLoss(*writers, in.Tenant); reason != "" {
-					// Commit the fence independently. A stale caller or
-					// competing return must not roll back an observed loss.
+					if !source.onPolicy(p) {
+						return ErrControlAdmissionPolicyRevision
+					}
+					// Commit the fence independently of queueing the return.
 					lossRecorded = true
 					return c.recordDeliveryLoss(tx, source, reason)
 				}
@@ -345,6 +378,9 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		// An explicit SHADOW no-op must not supersede an audited epoch.
 		local := in.Target == control.ModeShadow && !needsOwners
+		if !local && (!place.Known || place.Group != 0) {
+			return errActivationFenced
+		}
 		if local && p.Requested == control.ModeShadow {
 			// The tenant is where the caller asked it to be, so this request completes whether
 			// or not a receipt can be kept.
@@ -406,7 +442,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 	if errors.Is(err, errCheckWriters) {
 		// Execution needs all writers. A local no-op needs only current
 		// issuers to reserve its ID. Recheck the entire decision under lock.
-		scan := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
+		scan := c.census(ctx, in.Tenant, scanRevision)
 		writers = &scan
 		err = c.store.advanceActivation(ctx, key, record)
 	}

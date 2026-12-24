@@ -37,7 +37,7 @@ func upgradedForRemoval(t *testing.T, forward bool) *rolloutFixture {
 		require.Empty(t, problems)
 		require.NotEqual(t, src.operator.Digest, target.operator.Digest)
 		// Simulate the kubelet reporting the newly submitted image.
-		f.k.PrependReactor("update", "pods", func(a kt.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&f.k.Fake, "update", "pods", func(a kt.Action) (bool, runtime.Object, error) {
 			p := a.(kt.UpdateAction).GetObject().(*v1.Pod)
 			_, p.Status.ContainerStatuses[0].ImageID, _ = strings.Cut(p.Spec.Containers[0].Image, "@")
 			if len(p.Spec.InitContainers) != 0 {
@@ -355,7 +355,7 @@ func TestProviderHandoffLostHelmReply(t *testing.T) {
 	}{{"uninstall", "remove", 2}, {"install", "attach", 1}} {
 		missing := helmReleaseSecretName(FleetManagerReleaseName, f.r.last.Version+step.delta)
 		lost := false
-		f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&f.k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 			if !lost && a.(kt.CreateAction).GetObject().(*v1.Secret).Name == missing {
 				lost = true
 				_, _, _ = f.record(a)
@@ -377,7 +377,7 @@ func TestProviderHandoffDoubleCrash(t *testing.T) {
 	require.NoError(t, f.handoff("uninstall", "remove"))
 	r, ctx := f.r, t.Context()
 	publish := helmReleaseSecretName(FleetManagerReleaseName, r.last.Version+3)
-	f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		if a.(kt.CreateAction).GetObject().(*v1.Secret).Name == publish {
 			_, _, _ = f.record(a)
 			return true, nil, errors.New("lost publish reply")
@@ -389,7 +389,7 @@ func TestProviderHandoffDoubleCrash(t *testing.T) {
 	require.PanicsWithValue(t, "interrupted after write", func() { _ = f.handoff("install", "attach") })
 	f.cut = 0
 	require.NoError(t, r.fence.claim.ReleaseChecked(ctx))
-	require.NoError(t, r.o.recoverPublication(ctx, r.c))
+	require.NoError(t, r.o.recoverPublication(ctx, r.c, r.p))
 	require.NoError(t, r.fence.acquire(ctx, r.o.Context))
 	require.NoError(t, f.handoff("install", "attach"))
 	require.NoError(t, r.exposure(ctx, 2))
@@ -401,7 +401,7 @@ func handoffRevisions(t *testing.T) []*release.Release {
 	f := upgradedForRemoval(t, false)
 	latest := f.r.last
 	var revisions []*release.Release
-	f.k.PrependReactor("*", "*", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "*", "*", func(a kt.Action) (bool, runtime.Object, error) {
 		if a.GetVerb() != "create" && a.GetVerb() != "update" {
 			return false, nil, nil
 		}
@@ -428,7 +428,7 @@ func handoffRevisions(t *testing.T) []*release.Release {
 	require.ErrorIs(t, f.restartHandoff("uninstall", "other"), errRevision)
 	require.NoError(t, f.handoff("uninstall", "remove"))
 	require.True(t, latest.Info.Status.IsPending())
-	f.k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	restore := prependFakeReactor(&f.k.Fake, "update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		if f.r.fence.lifecycle.state.Operation.Phase == completedPhase && f.r.o.Operation == "install" {
 			return true, nil, errors.New("lost before marking deployed")
 		}
@@ -436,7 +436,7 @@ func handoffRevisions(t *testing.T) []*release.Release {
 	})
 	require.ErrorIs(t, f.handoff("install", "attach"), errRevision)
 	require.Equal(t, completedPhase, f.r.fence.lifecycle.state.Operation.Phase)
-	f.k.ReactionChain = f.k.ReactionChain[1:]
+	restore()
 	require.NoError(t, f.handoff("install", "attach"))
 	require.Equal(t, release.StatusDeployed, latest.Info.Status)
 	return revisions[:len(revisions)-1]
@@ -458,10 +458,11 @@ func TestProviderPublicationMetadata(t *testing.T) {
 				if legacy {
 					inventory, err := r.snapshot(ctx)
 					require.NoError(t, err)
-					r.record.Workload = inventory.digest()
+					r.record.Workload = "v2/" + inventory.digest()
 					r.last.Info.Notes = r.record.notes()
 					require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(r.last))
 				}
+				const publishedVersion = "devicechain.io/published-resource-version"
 				update := func(name, version, hint string) {
 					cm, err := f.k.CoreV1().ConfigMaps("fleet").Get(ctx, name, metav1.GetOptions{})
 					require.NoError(t, err)
@@ -483,18 +484,13 @@ func TestProviderPublicationMetadata(t *testing.T) {
 					}
 					return f.handoff("uninstall", "remove")
 				}
-				if legacy && kind == "uninstall" {
-					require.NoError(t, retry(), "no historical versions")
-					require.Equal(t, providerObserverPhase, r.phase)
-					require.NoError(t, r.exposure(ctx, 0))
-					return
-				}
 				if legacy {
-					require.ErrorContains(t, retry(), "uninstall and install again")
 					update("issuer-ca", "3", "1")
-					update(brokerService, "3", "wrong")
-					require.ErrorContains(t, retry(), publishedVersion)
 					update(brokerService, "4", "1")
+					f.writes = nil
+					require.ErrorContains(t, retry(), "manual removal")
+					require.Empty(t, f.writes)
+					return
 				}
 				// No version hint can authorize a replacement, even with
 				// the same name, CA bundle and annotation.
@@ -528,7 +524,7 @@ func TestProviderHandoffGuides(t *testing.T) {
 	for _, root := range []string{"../../../docs/docs", "../../../docs/i18n/es/docusaurus-plugin-content-docs/current", "../../../docs/i18n/zh-CN/docusaurus-plugin-content-docs/current"} {
 		_, section, found := strings.Cut(read(root+"/deployment/fleet-manager.md"), "{#provider-uninstall}")
 		require.True(t, found)
-		for _, term := range []string{"BackendTLSPolicy", "ConfigMap", "pending-upgrade", publishedVersion} {
+		for _, term := range []string{"BackendTLSPolicy", "ConfigMap", "pending-upgrade", "v3/"} {
 			require.Contains(t, section, term, root)
 		}
 		db := read(root + "/deployment/fleet-provider-databases.md")

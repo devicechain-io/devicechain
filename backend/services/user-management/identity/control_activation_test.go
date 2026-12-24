@@ -73,12 +73,19 @@ func TestActivationSignerCreatesItsFirstKeyOnlyOnProof(t *testing.T) {
 	require.Zero(t, keyCount(t, signer))
 	require.Empty(t, storedSecrets(t, db))
 
-	require.NoError(t, signer.Mint(ctx, thisRelease()))
+	require.NoError(t, claimreadiness.BootstrapSigner(ctx, func(context.Context) (map[string][]claimreadiness.Writer, error) {
+		writers := thisRelease().Writers
+		writers[controljournal.CommandDelivery] = []claimreadiness.Writer{{Name: "cd-unready", ExpectedArea: true}}
+		return writers, nil
+	}, signer.Mint))
 	// With a key in place nothing is created, so nothing needs to be proved again.
 	restarted := NewActivationSigner(signer.db, store)
 	require.NoError(t, restarted.Check(ctx))
 	require.NoError(t, restarted.Active(ctx))
-	require.NoError(t, restarted.Mint(ctx, claimreadiness.Census{}))
+	require.NoError(t, claimreadiness.BootstrapSigner(ctx, func(context.Context) (map[string][]claimreadiness.Writer, error) {
+		t.Fatal("a restart with a committed key should not need inventory")
+		return nil, nil
+	}, restarted.Mint))
 	require.EqualValues(t, 1, keyCount(t, restarted))
 	require.Len(t, storedSecrets(t, db), 1)
 }

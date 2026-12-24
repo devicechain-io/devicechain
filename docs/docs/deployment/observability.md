@@ -985,6 +985,12 @@ The stream is a work queue: a recorded notice is deleted, so on a healthy instan
 The counter `devicechain_<area>_max_delivery_records_total{stream,outcome}` says what was done
 with each notice.
 
+The recorder moves each notice to a second consumer that has no delivery limit before it
+acknowledges the first, so a database or broker outage while a dead letter is being written leaves the
+notice waiting, and it is tried again until the letter is written. The recorder no longer has a last
+attempt. The outcome `lost` stays in the counter, and new pods no longer raise it; pods of the
+previous release can still raise it while an upgrade rolls out.
+
 One consumer is an exception, and it is declared as one: the detection engine in
 `event-processing` reads `resolved-events` from its own saved checkpoint. It acknowledges an
 event only once a checkpoint covers it, and after a restart it reads the stream again from the
@@ -1224,6 +1230,7 @@ wait once.
 | `devicechain_eventmanagement_persist_collect_full_total` | Batches that reached `persistence.maxBatch` without waiting out the wait. A share near 100% of `persist_batch_size` observations means a backlog. |
 | `devicechain_eventmanagement_persist_handoff_depth` | Events waiting in the hand-off channel when a writer finished receiving its batch. Near the channel's size with full batches means the writers or the event store are the limit; near 0 with few full batches is a trickle, which is healthy. |
 | `devicechain_eventmanagement_persist_store_held_events` | Events held unacknowledged because the event store cannot take writes. 0 when healthy; see [When the event store cannot take writes](#event-store-down). |
+| `devicechain_eventmanagement_persist_fence_conflict_held_events` | Events held unacknowledged because a tenant write fence stands and the tenant is active or its lifecycle could not be verified. |
 
 `persist_duration_seconds` measures each event from when a writer takes it until its batch commits,
 including up to `persistence.lingerMillis` spent waiting for the batch to fill and any wait for another
@@ -1254,6 +1261,7 @@ is on. A shutdown ends the hold and leaves the events unacknowledged for the nex
 | Alert | Severity | What it means | What to do |
 | --- | --- | --- | --- |
 | `EventStoreRefusingWrites` | critical | `event-management` has held events its database refused for 2 minutes (`devicechain_eventmanagement_persist_store_held_events` above 0). Nothing new is being stored. | Find out why the database refuses writes. The usual cause is a full volume (`DatabaseVolumeCritical`; look for `No space left on device` in the database pod's log): expand it, see [Sizing the event store](./tuning-an-instance.md#event-store-sizing). Otherwise look for a read-only primary or an exhausted connection limit. Avoid restarting `event-management` meanwhile: each restart uses one of the five deliveries of every held event. |
+| `EventPersistenceFenceConflict` | critical | A tenant fence conflict has held events for 2 minutes. | Check the tenant lifecycle and the restore points for the registry and event store. |
 | `EventPersistBacklogGrowing` | warning | The `event-management` consumer has more than 1,000 events waiting and the backlog has grown steadily for 10 minutes. | Either the store is down (`EventStoreRefusingWrites`), or ingest is outrunning persistence: see [Tuning it](#tuning-it-1). |
 | `ConsumerHoldingForDatabase` | critical | A service has held messages its database refused for 2 minutes (`devicechain_<service>_store_held_messages` above 0). That consumer is making no progress: device events are not resolved, alarm edges not applied, commands not answered, notifications not sent, or update reports not recorded, depending on `consumer`. | Find out why that service's database refuses writes. The usual cause is a full volume (`DatabaseVolumeCritical`; look for `No space left on device` in the database pod's log): expand it (`spec.storage.size`). Otherwise look for a read-only primary or an exhausted connection limit. Avoid restarting the service meanwhile: each restart uses one of the five deliveries of every held message. |
 

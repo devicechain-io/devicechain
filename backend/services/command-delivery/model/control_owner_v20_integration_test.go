@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,59 +26,64 @@ import (
 )
 
 func TestClaimsV20CDExactCatalogAndLegacyCompanion(t *testing.T) {
-	api := postgresApiThrough(t, "dcclaimscatalog", bridgeMigrations(t))
+	api := postgresApiThrough(t, fmt.Sprintf("dcclaimscatalog%d", time.Now().UnixNano()), bridgeMigrations(t))
 	db := api.RDB.DB(core.WithSystemContext(t.Context()))
-	// Always roll back the upgrade, leaving the historical fixture reusable.
-	tx := db.Begin()
-	require.NoError(t, tx.Error)
-	defer tx.Rollback()
-	require.NoError(t, tx.Exec(`PREPARE old_policy AS SELECT * FROM "command-delivery".control_admission_policies;
+	// Pin the old prepared statements across the installer's commits.
+	require.NoError(t, db.Connection(func(conn *gorm.DB) error {
+		require.NoError(t, conn.Exec(`PREPARE old_policy AS SELECT * FROM "command-delivery".control_admission_policies;
 		PREPARE old_claim AS UPDATE "command-delivery".commands SET status='SENT',dispatch_nonce='old'
 		WHERE tenant_id='active' AND token='old';
 		EXECUTE old_policy; EXECUTE old_claim`).Error)
-	for range 2 {
-		require.NoError(t, NewCommandOwnerV20().Migrate(tx))
-	}
-	require.NoError(t, inspectCommandGuard(tx, false))
-	require.NoError(t, tx.SavePoint("bridge").Error)
-	const dormant = `CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2()
+		for range 2 {
+			require.NoError(t, NewCommandOwnerV20().Migrate(conn))
+		}
+		require.NoError(t, inspectCommandGuard(conn, bridgeGuard))
+		bad := conn.Begin()
+		defer bad.Rollback()
+		const dormant = `CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2()
 		RETURNS trigger LANGUAGE plpgsql AS $body$` + dispatchWriterSource + `$body$`
-	require.NoError(t, tx.Exec(dormant).Error)
-	require.Error(t, NewCommandGuardV20().Migrate(tx))
-	require.NoError(t, tx.RollbackTo("bridge").Error)
-	for range 2 {
-		require.NoError(t, NewCommandGuardV20().Migrate(tx))
-		require.NoError(t, tx.Exec("EXECUTE old_policy").Error)
-	}
-	for _, drift := range []string{
-		`ALTER TABLE "command-delivery".commands ENABLE TRIGGER dc_enforce_dispatch_control`,
-		`ALTER TABLE "command-delivery".command_control_verdicts DISABLE TRIGGER dc_lock_dispatch_coverage`,
-		`ALTER TABLE "command-delivery".command_batches DISABLE TRIGGER dc_require_control_batch_enqueue`,
-		`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_require_control_enqueue`,
-		`ALTER TABLE "command-delivery".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
-		`ALTER TABLE "command-delivery".control_admission_policies DROP CONSTRAINT control_admission_policies_revision_check`,
-		`SET LOCAL dc.control_enqueue='unsafe'`,
-		`SET LOCAL dc.dispatch_nonce='unsafe'`,
-	} {
-		require.NoError(t, tx.SavePoint("drift").Error)
-		require.NoError(t, tx.Exec(drift).Error)
-		require.Error(t, NewCommandGuardV20().Migrate(tx), drift)
-		require.NoError(t, tx.RollbackTo("drift").Error)
-	}
-	for range 2 {
-		require.NoError(t, NewDispatchGateSchema().Migrate(tx))
-		require.NoError(t, NewShadowHandoffsSchema().Migrate(tx))
-	}
-	require.NoError(t, tx.SavePoint("handoff").Error)
-	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".command_dispatch_reservations DISABLE TRIGGER dc_protect_attempt`).Error)
-	require.Error(t, NewDispatchGateSchema().Migrate(tx))
-	require.NoError(t, tx.RollbackTo("handoff").Error)
-	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".commands (tenant_id,token,device_token,name,status)
+		require.NoError(t, bad.Exec(dormant).Error)
+		require.ErrorContains(t, NewCommandGuardV20().Migrate(bad), "predecessor")
+		require.NoError(t, bad.Rollback().Error)
+		for range 2 {
+			require.NoError(t, NewCommandGuardV20().Migrate(conn))
+			require.NoError(t, conn.Exec("EXECUTE old_policy").Error)
+		}
+		for _, drift := range []string{
+			`ALTER TABLE "command-delivery".commands ENABLE TRIGGER dc_enforce_dispatch_control`,
+			`ALTER TABLE "command-delivery".command_control_verdicts DISABLE TRIGGER dc_lock_dispatch_coverage`,
+			`ALTER TABLE "command-delivery".command_batches DISABLE TRIGGER dc_require_control_batch_enqueue`,
+			`ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_require_control_enqueue`,
+			`ALTER TABLE "command-delivery".control_activation_releases ALTER COLUMN binding_hash DROP NOT NULL`,
+			`ALTER TABLE "command-delivery".control_admission_policies DROP CONSTRAINT control_admission_policies_revision_check`,
+			`SET LOCAL dc.control_enqueue='unsafe'`,
+			`SET LOCAL dc.dispatch_nonce='unsafe'`,
+		} {
+			tx := conn.Begin()
+			defer tx.Rollback()
+			require.NoError(t, tx.Exec(drift).Error)
+			require.Error(t, NewCommandGuardV20().Migrate(tx), drift)
+			require.NoError(t, tx.Rollback().Error)
+		}
+		for range 2 {
+			require.NoError(t, NewDispatchGateSchema().Migrate(conn))
+			require.NoError(t, NewShadowHandoffsSchema().Migrate(conn))
+		}
+		tx := conn.Begin()
+		defer tx.Rollback()
+		require.NoError(t, tx.SavePoint("handoff").Error)
+		require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".command_dispatch_reservations DISABLE TRIGGER dc_protect_attempt`).Error)
+		require.Error(t, NewDispatchGateSchema().Migrate(tx))
+		require.Error(t, NewCommandGuardV20().Migrate(tx))
+		require.NoError(t, tx.RollbackTo("handoff").Error)
+		require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".commands (tenant_id,token,device_token,name,status)
 		VALUES ('active','old','device','a','QUEUED');
 		INSERT INTO "command-delivery".control_activation_stages VALUES ('active',17,3)`).Error)
-	blocked := tx.Exec("EXECUTE old_claim")
-	require.NoError(t, blocked.Error)
-	require.Zero(t, blocked.RowsAffected)
+		blocked := tx.Exec("EXECUTE old_claim")
+		require.NoError(t, blocked.Error)
+		require.Zero(t, blocked.RowsAffected)
+		return nil
+	}))
 }
 
 // The enqueue guard keeps nothing between statements, so each insert is judged

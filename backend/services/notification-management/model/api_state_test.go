@@ -462,3 +462,13 @@ func TestOpenNotificationStatesOldestFirst(t *testing.T) {
 		}
 	}
 }
+
+// ClaimEscalation drives both reservation phases for the state-only fixtures.
+func (api *Api) ClaimEscalation(ctx context.Context, state *NotificationState, at time.Time) (bool, error) {
+	claim, err := api.ReserveEscalation(ctx, state, time.Minute)
+	if err != nil || claim == nil {
+		return false, err
+	}
+	err = api.SettleEscalation(ctx, claim, at)
+	return err == nil, err
+}

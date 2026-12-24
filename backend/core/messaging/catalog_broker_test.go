@@ -26,7 +26,7 @@ func initializedManager(t *testing.T, area string, deployed bool) *NatsManager {
 	nmgr := NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(*NatsManager) error { return nil })
 	require.NoError(t, nmgr.Initialize(context.Background()))
 	t.Cleanup(nmgr.nc.Close)
-	return nmgr
+	return withTestJetStreamWait(t, nmgr)
 }
 
 // Against a real broker: a declared use works, an undeclared one is refused, and the refusal

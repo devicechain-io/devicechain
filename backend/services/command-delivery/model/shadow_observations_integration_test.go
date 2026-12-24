@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
@@ -26,19 +27,18 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		require.NoError(t, tx.Exec("PREPARE old_boot AS SELECT * FROM command_shadow_boots; EXECUTE old_boot").Error)
 		require.NoError(t, NewShadowObservationsSchema().Migrate(tx))
-		require.NoError(t, NewShadowPublishersSchema().Migrate(tx))
+		require.NoError(t, installShadowPublishers(tx))
 		require.NoError(t, tx.Exec("EXECUTE old_boot; DEALLOCATE old_boot").Error)
 		require.NoError(t, tx.SavePoint("pin_drift").Error)
 		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_publishers DROP CONSTRAINT shadow_publisher_instance").Error)
-		require.ErrorContains(t, NewShadowPublishersSchema().Migrate(tx), "unexpected command shadow publisher storage")
+		require.ErrorContains(t, installShadowPublishers(tx), "unexpected command shadow publisher storage")
 		require.NoError(t, tx.RollbackTo("pin_drift").Error)
 		require.NoError(t, tx.SavePoint("before_drift").Error)
 		require.NoError(t, tx.Exec("ALTER TABLE command_shadow_observations DROP CONSTRAINT shadow_observation_instance").Error)
 		require.Error(t, NewShadowObservationsSchema().Migrate(tx))
 		return tx.RollbackTo("before_drift").Error
 	}))
-	b := registerTestBoot(t, api, "cd", "v2")
-	seedPublisher(t, db, b)
+	b := registerReviewBoot(t, db, "cd")
 	require.ErrorContains(t, db.Exec("UPDATE command_shadow_publishers SET node_uid='replaced'").Error, "immutable publisher")
 	require.ErrorContains(t, db.Exec("DELETE FROM command_shadow_publishers").Error, "immutable publisher")
 	peer := registerTestBoot(t, NewApi(api.RDB), "other", "v2")
@@ -122,6 +122,44 @@ func TestClaimsV20CDObservedClearance(t *testing.T) {
 	require.Empty(t, replay)
 }
 
+func TestClaimsV20CDBrokerChangeSurvivesReviewTakeover(t *testing.T) {
+	ctx := core.WithSystemContext(t.Context())
+	db := newPostgresApiOn(t, "dcshadowbrokertakeover").RDB.Database.WithContext(ctx)
+	for name, change := range map[string]func(*cj.ShadowCensusObservation){
+		"StatefulSet": func(e *cj.ShadowCensusObservation) { e.StatefulSetUID = "replacement" },
+		"pod": func(e *cj.ShadowCensusObservation) {
+			member := e.Broker.Servers["dc-nats-1"]
+			member.PodUID = "replacement"
+			e.BrokerPods["dc-nats-1"], e.Broker.Servers["dc-nats-1"] = member.PodUID, member
+		},
+		"server": func(e *cj.ShadowCensusObservation) {
+			member := e.Broker.Servers["dc-nats-1"]
+			member.ID = "replacement"
+			e.Broker.Servers["dc-nats-1"] = member
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			boot := registerReviewBoot(t, db, name)
+			first := shadowReview{db: db}
+			l, err := first.begin(ctx, boot.BootID)
+			require.NoError(t, err)
+			e := cleanShadowLook(l)
+			change(&e)
+			require.ErrorIs(t, first.finish(ctx, l, e), errReviewBrokers)
+
+			// A new replica cannot open a fresh pair, even if the original
+			// roster has returned or the replacement has settled.
+			second := shadowReview{db: reopenPostgresApi(t, "dcshadowbrokertakeover", len(Migrations)).RDB.Database}
+			l, err = second.begin(ctx, boot.BootID)
+			require.ErrorIs(t, err, errReviewBrokers)
+			require.Empty(t, l)
+			r := reviewRecord(t, db, boot.BootID, 1)
+			require.Equal(t, shadowBrokerChanged, r.State)
+			require.Empty(t, r.FirstLook)
+		})
+	}
+}
+
 // A process that loses the answer to its insert adds the same key again and deletes it in one
 // transaction. Clearance must neither see that row nor leave one behind when the two overlap.
 func TestClaimsV20CDClearanceMeetsTheUndo(t *testing.T) {
@@ -132,10 +170,8 @@ func TestClaimsV20CDClearanceMeetsTheUndo(t *testing.T) {
 	s := shadowReview{db: db}
 
 	for _, cleared := range []bool{false, true} {
-		b := registerTestBoot(t, NewApi(api.RDB), "cd", "v2")
-		seedPublisher(t, db, b)
-		var row shadowBoot
-		require.NoError(t, db.Where("boot_id = ?", b.BootID).Take(&row).Error)
+		row := registerReviewBoot(t, db, "cd")
+		b := row.ShadowBoot
 		undone := make(chan error, 1)
 		require.NoError(t, s.locked(ctx, b.BootID, func(tx *gorm.DB, _ shadowBoot, r *shadowObservation, now time.Time) error {
 			r.State, r.BeganAt = "RETRY", now
@@ -213,12 +249,17 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 	}
 	uninstall()
 
-	// A writer that outlasts every attempt. The refusal must leave no table.
+	// A writer that outlasts every attempt. Replay must finish the staged table.
 	stuck, _ := begin()
 	require.NoError(t, oldInsert(stuck, "stuck"))
-	err := NewShadowPublishersSchema().Migrate(session())
-	require.True(t, rdb.IsLockNotAvailable(err), "got %v", err)
-	require.False(t, installed(), "a refused install left its table")
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	err := NewShadowPublishersSchema().Migrate(session().WithContext(short))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, installed())
+	var linked bool
+	require.NoError(t, session().Raw(`SELECT EXISTS (SELECT FROM pg_constraint WHERE conname='shadow_publisher_boot')`).Row().Scan(&linked))
+	require.False(t, linked)
 	require.NoError(t, stuck.Rollback().Error)
 
 	// An old purge is halfway through its deletes, and an old insert is open.
@@ -263,8 +304,10 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 
 	// The other order: an old pod inserts while the install holds the table.
 	uninstall()
+	require.NoError(t, session().Migrator().CreateTable(&shadowPublisherSnapshot{}))
 	install, installPID := begin()
-	require.NoError(t, NewShadowPublishersSchema().Migrate(install))
+	require.NoError(t, install.Exec(shadowPublisherBootFK).Error)
+	require.NoError(t, installShadowPublishers(install))
 	go func() { done <- oldInsert(session(), "during") }()
 	blockedBy(installPID, "the insert did not wait for the install")
 	require.NoError(t, install.Commit().Error)

@@ -6,6 +6,7 @@ package messaging
 import (
 	"context"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func newTestManager(t testing.TB) (*NatsManager, func()) {
 		srv.Shutdown()
 		t.Fatalf("connect: %v", err)
 	}
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		nc.Close()
 		srv.Shutdown()
@@ -54,7 +55,10 @@ func newTestManager(t testing.TB) (*NatsManager, func()) {
 		js:           js,
 	}
 	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Fetch = testFetchSettings()
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Hostname = opts.Host
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Port = uint32(srv.Addr().(*net.TCPAddr).Port)
 	return nmgr, func() {
+		nmgr.closeDevicePublisher(nil)
 		nc.Close()
 		srv.Shutdown()
 	}

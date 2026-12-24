@@ -86,6 +86,7 @@ backend/core/messaging/mqtt_failclosed_test.go:TestASharedBrokerIsRefusedAtOnceN
 backend/core/messaging/mqtt_store_backoff_test.go:TestAnUnreadableStoreLiftsTheBackoff # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/ordered_deadline_test.go:TestOrderedPublishCeilingIsFiveSeconds # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/ordered_deadline_test.go:TestOrderedPublishObeysCallerDeadline # grandfathered: bounded-wait/deadline behaviour
+backend/core/messaging/publish_after_purge_test.go:TestDesiredContentionBoundsSerialConsumers # runs in synctest: the clock is fake, so no wall-clock time is measured
 backend/core/messaging/publish_deadline_test.go:TestEachMessageInABatchGetsItsOwnCeiling # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_deadline_test.go:TestLongerCallerDeadlineIsCappedAtTheCeiling # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_deadline_test.go:TestPublishObeysCallerDeadline # grandfathered: bounded-wait/deadline behaviour
@@ -168,7 +169,6 @@ backend/services/device-management/model/alarm_event_outbox_test.go:TestAlarmOut
 backend/services/device-management/model/api_device_roster_fanout_stop_test.go:TestATypeRepointStopsAnnouncingTheRosterAtTheFirstRefusedPublish # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/api_fleet_operation_drive_test.go:TestAnUndecidedPostErrorBacksOffWithoutAbortingThePass # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/api_x509_revocation_kicks_test.go:TestTheKickQueueDedupeIsLinearAtAHundredThousandDevices # inventory: Split/Hold, follow-up
-backend/services/device-management/model/attribute_writer_self_test.go:TestAttributeWritersGoThroughPrimitive # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/cache_replicas_test.go:TestAnotherReplicaSeesAPublishOnceItsCopyExpires # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/control_claims_integration_test.go:TestControlClaimChangeIsBusyNotStuckOnPostgres # grandfathered: bounded-wait/deadline behaviour
 backend/services/device-management/model/control_observation_integration_test.go:TestObservationOnPostgres # grandfathered: bounded-wait/deadline behaviour
@@ -285,7 +285,10 @@ backend/sims/dc-simulator/sim/harborpulse_maint_test.go:TestHarborLampMaintenanc
 backend/tools/apiprobe/authwindow_test.go:TestACancelledWaitIsInconclusive # grandfathered: bounded-wait/deadline behaviour
 backend/tools/apiprobe/tablesweep_test.go:TestTableSweepRequiresOneCompleteScan # grandfathered: bounded-wait/deadline behaviour
 backend/tools/apiprobe/tablesweep_test.go:TestTableSweepWaitsForControlFlush # grandfathered: bounded-wait/deadline behaviour
+backend/tools/migrationdiff/prior_unit_budget_integration_test.go:checkPriorUnitReport # Test-data precondition, not a speed check: the fixture's swap must be over 24 hours old for the report check to mean anything.
+backend/tools/migrationdiff/upgrade_locks_integration_test.go:check # Rolling upgrade: bound cumulative PostgreSQL lock waits per old write. Elapsed time triggers diagnostics and a 10s hang guard.
 backend/tools/playground/hardening_test.go:TestACancelledCommandDoesNotWaitOnItsChild # grandfathered: bounded-wait/deadline behaviour
 examples/ota-device/internal/download/download_test.go:TestSilentServerIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
 examples/ota-device/internal/download/download_test.go:TestStalledTransferIsCutByTheIdleTimeout # grandfathered: bounded-wait/deadline behaviour
 backend/core/messaging/publish_outage_test.go:TestPublishOutageRestartStillUsesStartupWait # grandfathered: bounded-wait/deadline behaviour
+backend/services/user-management/iam/control_policy_check_witnesses_integration_test.go:TestClaimsV20PolicyCheckLockTimeoutResumes # bounded-wait behaviour: the failure must come only after the fixed 5 s lock timeout; integration-tagged

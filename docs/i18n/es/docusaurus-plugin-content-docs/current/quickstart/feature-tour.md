@@ -323,8 +323,7 @@ defecto** indica si una instalación estándar ya ejecuta la función o si prime
 ```
 
 detiene los dispositivos simulados. Los tenants permanecen. Eliminar un tenant revoca el acceso de
-inmediato, pero su token se retiene al menos 12 horas antes de poder reutilizarse, y se rechaza
-eliminar un tenant que aún tiene miembros. Consulta [Eliminación de un tenant](../deployment/tenant-deletion.md).
+inmediato y retira su token de forma permanente. Solo puedes eliminar un tenant sin miembros. Consulta [Eliminación de un tenant](../deployment/tenant-deletion.md).
 Para repetir el recorrido desde cero de inmediato, destruye la instancia con
 `dcctl destroy local <instance>` y arranca una nueva, o da nuevos tokens de tenant al archivo del sitio.
 

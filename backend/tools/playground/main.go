@@ -5,7 +5,7 @@
 // maintainer-only tool: it is in the workspace so it is built, vetted and tested, and it
 // ships in no release. See README.md.
 //
-//	playground run       rotate to today's slot, seed it, keep its simulators running
+//	playground run       seed today's tenants and keep their simulators running
 //	playground plan      print the rotation for an instant, changing nothing
 //	playground restart   roll the driver Deployment (the nightly CronJob)
 package main
@@ -48,7 +48,6 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	scenarios := fs.String("scenarios", env("DC_PLAYGROUND_SCENARIOS", "sitepulse,buildingpulse,fleetpulse"), "comma-separated dc-simulator scenarios to seed")
-	slots := fs.Int("slots", envInt("DC_PLAYGROUND_SLOTS", MinSlots), "rotation slots (minimum 3)")
 	resetHour := fs.Int("reset-hour", envInt("DC_PLAYGROUND_RESET_HOUR", 3), "UTC hour the playground's day begins")
 	seed := fs.Int64("seed", int64(envInt("DC_PLAYGROUND_SEED", 1)), "sim generation seed")
 	dcctl := fs.String("dcctl", env("DC_PLAYGROUND_DCCTL", "dcctl"), "dcctl binary")
@@ -61,7 +60,7 @@ func main() {
 	deployment := fs.String("deployment", env("DC_PLAYGROUND_DEPLOYMENT", "playground-driver"), "restart: the Deployment to roll")
 	_ = fs.Parse(args)
 
-	cfg := Config{Scenarios: splitList(*scenarios), Slots: *slots, ResetHour: *resetHour, Seed: *seed}
+	cfg := Config{Scenarios: splitList(*scenarios), ResetHour: *resetHour, Seed: *seed}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -79,6 +78,10 @@ func main() {
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(PlanRotation(t, cfg))
 	case "run":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			fatal(err)
+		}
 		d := &Driver{
 			Cfg: cfg, Dcctl: *dcctl, Simulator: *simulator,
 			ReachArgs:       strings.Fields(os.Getenv("DC_PLAYGROUND_REACH_ARGS")),
@@ -86,7 +89,7 @@ func main() {
 			ProbeArgs:       strings.Fields(os.Getenv("DC_PLAYGROUND_PROBE_ARGS")),
 			AdminPassword:   os.Getenv("DC_ADMIN_PASSWORD"),
 			BaseControlPort: *port, Runner: execRunner{WaitDelay: 30 * time.Second, Stream: os.Stderr}, Log: os.Stderr,
-			Days: NewDayLedger(*ledger),
+			Days: NewDayLedger(*ledger), RecordsDir: filepath.Join(home, ".devicechain", "sims"),
 		}
 		if err := d.Run(ctx, time.Now); err != nil {
 			fatal(err)

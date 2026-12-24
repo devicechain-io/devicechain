@@ -116,6 +116,9 @@ func (u *providerUpgrade) inspect(ctx context.Context) error {
 
 func (u *providerUpgrade) preflight(ctx context.Context) error {
 	r := u.r
+	if err := r.c.requireNodeAccess(ctx); err != nil {
+		return err
+	}
 	if err := r.fence.target(ctx); err != nil {
 		return err
 	}
@@ -213,7 +216,7 @@ func (u *providerUpgrade) liveRollout(ctx context.Context) error {
 	// The workload must also be the one the publication recorded, as a
 	// recheck of the published release already requires. The issuer
 	// policy is one object for both revisions, just verified on r.
-	live.policyCA, live.policyHistory = r.policyCA, r.policyHistory
+	live.policyCA = r.policyCA
 	live.brokerVersion = r.brokerVersion
 	return live.publishedWorkload(ctx, r.record.Workload)
 }

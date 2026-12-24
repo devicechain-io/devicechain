@@ -49,12 +49,20 @@ type PublishBarrier struct {
 // without a known connection yields a barrier that can never clear.
 func DevicePublishBarrier(writer MessageWriter) PublishBarrier {
 	w, ok := writer.(*natsWriter)
-	if !ok || w.nmgr.nc == nil {
+	if ok && w.device == nil && w.nmgr != nil && w.nmgr.nc != nil && streams.DeviceReconnectFor(w.suffix) == streams.BufferOnReconnect {
+		b := PublishBarrier{conn: w.nmgr.nc, reconnects: w.nmgr.nc.Stats().Reconnects}
+		if !b.conn.IsConnected() {
+			b.reconnects++
+		}
+		return b
+	}
+	if !ok || w.device == nil || !w.device.connectedOnce() || w.device.nc == nil {
 		return PublishBarrier{}
 	}
-	b := PublishBarrier{conn: w.nmgr.nc, reconnects: w.nmgr.nc.Stats().Reconnects}
+	b := PublishBarrier{conn: w.device.nc, reconnects: w.device.nc.Stats().Reconnects}
 	if !b.conn.IsConnected() {
-		// The publish goes to the reconnect buffer, or to the next socket.
+		// Only the next socket could accept the send. A local refusal
+		// leaves no barrier to clear.
 		b.reconnects++
 	}
 	return b
@@ -95,10 +103,13 @@ func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, 
 	if err := core.ValidateToken(deviceToken); err != nil {
 		return handoff.Digest{}, nil, err
 	}
-	conn := w.nmgr.nc
-	if conn == nil || conn.Opts.ReconnectBufSize >= 0 {
+	if w.device != nil && !w.device.connectedOnce() {
+		return handoff.Digest{}, nil, ErrDevicePublishUnavailable
+	}
+	if w.device == nil || w.device.nc == nil || w.device.nc.Opts.ReconnectBufSize >= 0 {
 		return handoff.Digest{}, nil, errors.New("messaging: guarded send requires a connection without a reconnect buffer")
 	}
+	conn := w.device.nc
 	subject, err := w.nmgr.tenantSubject(ctx, w.suffix, deviceToken)
 	if err != nil {
 		return handoff.Digest{}, nil, err
@@ -123,7 +134,10 @@ func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, 
 		if !used.CompareAndSwap(false, true) {
 			return handoff.Indeterminate, handoff.Digest{}, errors.New("messaging: guarded publish already used")
 		}
-		if !time.Now().Before(startBy) || !conn.IsConnected() {
+		if !conn.IsConnected() {
+			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")), ErrDevicePublishUnavailable
+		}
+		if !time.Now().Before(startBy) {
 			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")),
 				errors.New("messaging: guarded publish could not start")
 		}
@@ -138,6 +152,9 @@ func (w *natsWriter) PrepareDeviceSend(ctx context.Context, deviceToken string, 
 		start := time.Now()
 		ack, err := conn.RequestMsgWithContext(pctx, nm)
 		w.nmgr.metrics.observePublish(w.nmgr.publishMetricSuffix(subject, w.suffix), publishModeSync, time.Since(start))
+		if errors.Is(err, nats.ErrReconnectBufExceeded) {
+			return handoff.DefinitiveNoSend, sha256.Sum256([]byte("broker request not started")), ErrDevicePublishUnavailable
+		}
 		if err != nil {
 			return handoff.Indeterminate, handoff.Digest{}, err
 		}

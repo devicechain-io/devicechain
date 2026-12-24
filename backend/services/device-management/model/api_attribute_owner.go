@@ -94,6 +94,7 @@ type attributeTxContextKey struct{}
 type attributeTxState struct {
 	caller     context.Context
 	activation *control.Activation
+	floor      attributeWriteFloor
 	barrier    membershipBarrier
 	path       string
 	owner      uint
@@ -127,7 +128,7 @@ func (api *Api) scopedAttributeWrite(tx *gorm.DB, kind, scope string, id uint) (
 	if err := tx.Select("id").First(&Device{}, id).Error; err != nil {
 		return nil, err
 	}
-	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+	active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +145,12 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 	return holdRetry(retryAttributeTx(ctx, path, func() error {
 		state := &attributeTxState{path: path}
 		attemptCtx := context.WithValue(ctx, attributeTxContextKey{}, state)
-		db := api.RDB.DB(attemptCtx)
+		if attributeClaimsEnabled {
+			state.floor.placement = api.RDB.EvidencePlacementOf(attemptCtx)
+		}
+		db := api.passDB(attemptCtx)
+		// A delete waiting behind prepare must see the newly committed outbox row.
+		readsReplacement := path == "delete" && api.Replacement != nil
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := fn(tx); err != nil {
 				return err
@@ -156,10 +162,12 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 				return errHoldChanged
 			}
 			if attributeBeforeCommitHook != nil {
-				return attributeBeforeCommitHook(tx)
+				if err := attributeBeforeCommitHook(tx); err != nil {
+					return err
+				}
 			}
-			return nil
-		}, attributeActivationTx(db, attributeClaimsEnabled)...)
+			return api.recheckAttributeWriteFloor(tx, state.floor)
+		}, attributeActivationTx(db, attributeClaimsEnabled || readsReplacement)...)
 		if err == nil {
 			return nil
 		}
@@ -475,7 +483,7 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 		if state != nil && state.caller != nil {
 			active = *state.activation
 		} else {
-			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+			active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return nil, err
 			}

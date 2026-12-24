@@ -4,7 +4,9 @@
 package rdbguard
 
 import (
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -474,19 +476,27 @@ func goldenTables(t *testing.T) (direct, transitive map[string]bool) {
 			t.Fatal(err)
 		}
 		cur, alt := "", ""
+		hasTenant, nullOnly := false, false
 		for _, line := range strings.Split(string(raw), "\n") {
 			line = strings.TrimRight(line, "\r")
 			if m := create.FindStringSubmatch(line); m != nil {
-				cur = strings.Trim(m[1], `"`)
+				cur, hasTenant, nullOnly = strings.Trim(m[1], `"`), false, false
 				continue
 			}
 			if cur != "" {
 				if line == ");" {
+					// A tenant_id that a CHECK pins to NULL cannot hold a tenant. It exists
+					// only so earlier purge catalogs can classify the table (the fleet
+					// browser table, the OTA issuer boot registry), so it is not a tenant
+					// table here.
+					if hasTenant && !nullOnly {
+						direct[cur] = true
+					}
 					cur = ""
-				} else if col.MatchString(line) && cur != "provider_browser_states" {
-					// The fleet browser table's tenant_id is null-only (a CHECK pins it); it
-					// exists only so earlier purge catalogs can classify the table.
-					direct[cur] = true
+				} else if col.MatchString(line) {
+					hasTenant = true
+				} else if strings.Contains(line, "CHECK ((tenant_id IS NULL))") {
+					nullOnly = true
 				}
 				continue
 			}
@@ -577,5 +587,83 @@ func (p Pair[K, V]) exec(tx DB, q string) error { return tx.Exec(q).Error }`
 		if !strings.Contains(joined, want) {
 			t.Errorf("want a finding %q, got:\n%s", want, joined)
 		}
+	}
+}
+
+func TestMigrationLocks(t *testing.T) {
+	const dir = "backend/services/device-management/schema/"
+	root := fixture(t, map[string]string{
+		dir + "migration_old.go": `package schema
+const id = "20270315120000"
+const old = "LOCK TABLE items IN SHARE MODE"`,
+		dir + "migration_new.go": `package schema
+const next = "20270315120001"
+func install(db DB) {
+	db.Exec("lOcK " + "TABLE items IN SHARE MODE")
+	db.Exec("SET LOCAL lock_timeout = '25ms'")
+	db.Exec("SELECT set_config('lock_timeout','10',true)")
+}`,
+		dir + "migration_safe.go": `package schema
+const last = "20270315120002"
+// LOCK TABLE belongs in the helper.
+func installSafe(db DB) { rdb.AlterBusyTable(ctx, db, "items", change) }`,
+		// Text for a person names the statement but does not run it.
+		dir + "migration_text.go": `package schema
+const text = "20270315120003"
+const raised = "RAISE EXCEPTION 'LOCK TABLE it''s busy' USING HINT = 'Run LOCK items IN SHARE MODE, then retry.'"
+func explain(err error) error {
+	log.Warn().Msg("LOCK TABLE items is slow")
+	if err == nil { return errors.New("LOCK TABLE failed") }
+	return fmt.Errorf("LOCK items IN SHARE MODE: %w", err)
+}
+func column(db DB) { db.Exec("SELECT lock FROM items WHERE lock IN (1) AND mode = 2") }`,
+		// TABLE is optional in PostgreSQL.
+		dir + "migration_short.go": `package schema
+const short = "20270315120004"
+const named = "LOCK \"device-management\".items, ONLY other IN ACCESS EXCLUSIVE MODE"
+func bare(db DB) error {
+	db.Exec("SELECT 1; LOCK items")
+	return fmt.Errorf("busy: %w", db.Exec("lock items in share row exclusive mode nowait"))
+}`,
+	})
+	res, err := rawSQLScan(nil, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]int{}
+	for _, f := range res.Findings {
+		refused[filepath.Base(f.Pos.Filename)]++
+		if !strings.Contains(f.Message, "AlterBusyTable") {
+			t.Errorf("unexpected finding %v", f)
+		}
+	}
+	if want := map[string]int{"migration_new.go": 3, "migration_short.go": 3}; !maps.Equal(refused, want) {
+		t.Fatalf("refused %v, want %v: %v", refused, want, res.Findings)
+	}
+}
+
+// Every area file must be wired into the registry.
+func TestRawAllowListFiles(t *testing.T) {
+	files, err := filepath.Glob("rawsql_allow_area_*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(rawAllowAreas))
+	for _, fragment := range rawAllowAreas {
+		dir, err := os.Stat(filepath.Join("..", "..", "..", fragment.prefix))
+		if err != nil || !dir.IsDir() {
+			t.Errorf("unknown raw allow-list area %q", fragment.prefix)
+		}
+		area := path.Base(fragment.prefix)
+		want["rawsql_allow_area_"+strings.ReplaceAll(area, "-", "_")+".go"] = true
+	}
+	for _, file := range files {
+		if !want[file] {
+			t.Errorf("unknown or duplicate registry file %s", file)
+		}
+		delete(want, file)
+	}
+	for file := range want {
+		t.Errorf("missing registry file %s", file)
 	}
 }

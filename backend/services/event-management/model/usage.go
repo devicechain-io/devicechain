@@ -383,18 +383,28 @@ func usageLedger(tx *gorm.DB, f, e time.Time) (map[string]int64, error) {
 	return out, nil
 }
 
-// PruneUsageWorkingTables deletes the hourly rows and device sets of every day that ends at or
-// before cutoff. The daily rows and the ledger are never pruned: they are the record. A day is
-// pruned only long after its hours are final, so its derived daily row no longer changes.
-func (a *Api) PruneUsageWorkingTables(ctx context.Context, cutoff time.Time) error {
-	day := usageDayStart(cutoff) // days strictly before this one end at or before cutoff's midnight
-	// System context: retention by time across every tenant's working rows; it reads nothing.
-	db := a.RDB.DB(core.WithSystemContext(ctx))
-	if err := db.Exec(`DELETE FROM "event-management".tenant_usage_hourly WHERE hour < ?`, day).Error; err != nil {
+// PruneUsageWorkingTables deletes working rows of complete days behind both cutoff and the
+// persisted cursor. Use the session holding the rollup lock for the cursor read and both deletes.
+func (a *Api) PruneUsageWorkingTables(ctx context.Context, db *gorm.DB, cutoff time.Time) error {
+	// System context: retention across every tenant's working rows of the eligible days.
+	db = db.WithContext(core.WithSystemContext(ctx))
+	state, ok, err := readUsageState(db)
+	if err != nil || !ok {
+		return err
+	}
+	day := usageDayStart(cutoff)
+	if cursorDay := usageDayStart(state.NextHour); cursorDay.Before(day) {
+		day = cursorDay
+	}
+	if err := db.Exec(`DELETE FROM "event-management".tenant_usage_hourly
+		WHERE hour < ? AND (hour AT TIME ZONE 'UTC')::date IN
+		(SELECT day FROM "event-management".tenant_usage_ledger WHERE hours = ?)`, day, usageFullDay).Error; err != nil {
 		return fmt.Errorf("pruning hourly usage: %w", err)
 	}
-	if err := db.Exec(`DELETE FROM "event-management".tenant_usage_devices WHERE day < ?::date`,
-		day.Format("2006-01-02")).Error; err != nil {
+	if err := db.Exec(`DELETE FROM "event-management".tenant_usage_devices
+		WHERE day < ?::date AND day IN
+		(SELECT day FROM "event-management".tenant_usage_ledger WHERE hours = ?)`,
+		day.Format("2006-01-02"), usageFullDay).Error; err != nil {
 		return fmt.Errorf("pruning usage device sets: %w", err)
 	}
 	return nil

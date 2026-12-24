@@ -5,6 +5,9 @@ description: Use before writing or reviewing code that touches SQL IN lists or b
 
 # DeviceChain shared patterns
 
+Read the matching practice in [backend/PRACTICES.md](../../../backend/PRACTICES.md) before you choose
+or write a helper.
+
 Most repeated DeviceChain bugs came from a correct mechanism written once in one service and then
 rebuilt by hand in the next. Before you write a helper, a retry loop, a chunking loop, a cache or a
 lock sequence, find the need in the index below and use the helper that is already there.

@@ -63,6 +63,8 @@ ALTER TABLE ONLY "command-delivery".command_control_verdicts
  ADD CONSTRAINT command_control_verdicts_pkey PRIMARY KEY (tenant_id, placement_epoch, incarnation, command_id);
 ALTER TABLE ONLY "command-delivery".command_delivery_migrations
  ADD CONSTRAINT command_delivery_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "command-delivery".command_dispatch_attempts
+ ADD CONSTRAINT command_dispatch_attempts_pkey PRIMARY KEY (tenant_id, command_id, dispatch_nonce);
 ALTER TABLE ONLY "command-delivery".command_dispatch_gates
  ADD CONSTRAINT command_dispatch_gates_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
@@ -73,12 +75,16 @@ ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce);
 ALTER TABLE ONLY "command-delivery".command_shadow_boots
  ADD CONSTRAINT command_shadow_boots_pkey PRIMARY KEY (boot_id);
+ALTER TABLE ONLY "command-delivery".command_shadow_brokers
+ ADD CONSTRAINT command_shadow_brokers_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_observations
  ADD CONSTRAINT command_shadow_observations_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_publishers
  ADD CONSTRAINT command_shadow_publishers_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_publishers
  ADD CONSTRAINT shadow_publisher_boot FOREIGN KEY (boot_id) REFERENCES "command-delivery".command_shadow_boots(boot_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "command-delivery".command_units
+ ADD CONSTRAINT command_units_pkey PRIMARY KEY (tenant_id, command_id);
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
@@ -108,6 +114,8 @@ ALTER TABLE ONLY "command-delivery".control_external_route_history
  ADD CONSTRAINT control_external_route_history_pkey PRIMARY KEY (tenant_id, placement_group, placement_epoch, erasure_epoch);
 ALTER TABLE ONLY "command-delivery".control_handoff_receipts
  ADD CONSTRAINT control_handoff_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id, phase);
+ALTER TABLE ONLY "command-delivery".control_http_pull_exclusions
+ ADD CONSTRAINT control_http_pull_exclusions_pkey PRIMARY KEY (tenant_id, route);
 ALTER TABLE ONLY "command-delivery".control_route_exclusions
  ADD CONSTRAINT control_route_exclusions_pkey PRIMARY KEY (tenant_id, route);
 ALTER TABLE ONLY "command-delivery".control_writer_admission
@@ -187,6 +195,21 @@ BEGIN
  END IF;
  RETURN NULL;
 END
+$$;
+CREATE FUNCTION "command-delivery".dc_pin_brokers() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ IF TG_OP <> 'INSERT' THEN
+ RAISE EXCEPTION 'immutable broker generation';
+ END IF;
+ IF NOT EXISTS (SELECT FROM "command-delivery".command_shadow_boots b
+ JOIN "command-delivery".command_shadow_publishers p USING (boot_id, pod_uid)
+ WHERE b.boot_id = NEW.boot_id AND b.xmin = pg_current_xact_id()::xid AND p.xmin = pg_current_xact_id()::xid) THEN
+ RAISE EXCEPTION 'broker generation requires fresh registration';
+ END IF;
+ RETURN NEW;
+END;
 $$;
 CREATE FUNCTION "command-delivery".dc_preserve_writer_floor() RETURNS trigger
  LANGUAGE plpgsql
@@ -860,6 +883,16 @@ CREATE TABLE "command-delivery".command_control_verdicts (
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TABLE "command-delivery".command_dispatch_attempts (
+ tenant_id character varying(128) NOT NULL,
+ command_id bigint NOT NULL,
+ dispatch_nonce text NOT NULL,
+ route text NOT NULL,
+ provenance text NOT NULL,
+ recovery_only boolean DEFAULT false NOT NULL,
+ CONSTRAINT attempt_nonce CHECK ((dispatch_nonce <> ''::text)),
+ CONSTRAINT attempt_route CHECK ((route = 'lwm2m'::text))
+);
 CREATE TABLE "command-delivery".command_dispatch_gates (
  tenant_id character varying(128) NOT NULL,
  incarnation bigint NOT NULL,
@@ -931,6 +964,13 @@ CREATE TABLE "command-delivery".command_shadow_boots (
  CONSTRAINT shadow_instance_only CHECK ((tenant_id IS NULL)),
  CONSTRAINT shadow_process_key CHECK ((process_key_id = boot_id))
 );
+CREATE TABLE "command-delivery".command_shadow_brokers (
+ boot_id text NOT NULL,
+ generation text NOT NULL,
+ tenant_id character varying(128),
+ CONSTRAINT command_shadow_brokers_generation_check CHECK ((generation <> ''::text)),
+ CONSTRAINT command_shadow_brokers_tenant_id_check CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE "command-delivery".command_shadow_observations (
  boot_id text NOT NULL,
  registration text NOT NULL,
@@ -953,6 +993,15 @@ CREATE TABLE "command-delivery".command_shadow_publishers (
  process_started_at timestamp with time zone NOT NULL,
  tenant_id character varying(128),
  CONSTRAINT shadow_publisher_instance CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "command-delivery".command_units (
+ tenant_id character varying(128) NOT NULL,
+ command_id bigint NOT NULL,
+ unit_generation bigint,
+ closure_reason character varying(32),
+ closing_operation character varying(36),
+ scope_anchors text[],
+ CONSTRAINT command_units_unit_generation_check CHECK ((unit_generation >= 0))
 );
 CREATE TABLE "command-delivery".commands (
  id bigint NOT NULL,
@@ -1184,6 +1233,31 @@ CREATE TABLE "command-delivery".control_handoff_receipts (
  CONSTRAINT control_handoff_receipts_sequence_check CHECK ((sequence > 0)),
  CONSTRAINT control_handoff_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
+CREATE TABLE "command-delivery".control_http_pull_exclusions (
+ tenant_id character varying(128) NOT NULL,
+ route character varying(64) NOT NULL,
+ state character varying(16) NOT NULL,
+ generation bigint NOT NULL,
+ placement_group bigint NOT NULL,
+ placement_epoch bigint NOT NULL,
+ erasure_epoch bigint NOT NULL,
+ closing_at timestamp with time zone NOT NULL,
+ closed_at timestamp with time zone,
+ reopened_at timestamp with time zone,
+ evidence_digest bytea,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ CONSTRAINT control_http_pull_exclusion_closed CHECK (((((state)::text = 'CLOSING'::text) AND (closed_at IS NULL) AND (evidence_digest IS NULL) AND (reopened_at IS NULL)) OR (((state)::text = 'CLOSED'::text) AND (closed_at IS NOT NULL) AND (evidence_digest IS NOT NULL) AND (reopened_at IS NULL) AND (closed_at >= closing_at) AND (octet_length(evidence_digest) = 32)) OR (((state)::text = 'OPEN'::text) AND (reopened_at IS NOT NULL) AND (reopened_at >= closing_at)))),
+ CONSTRAINT control_http_pull_exclusions_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
+ CONSTRAINT control_http_pull_exclusions_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT control_http_pull_exclusions_generation_check CHECK ((generation > 0)),
+ CONSTRAINT control_http_pull_exclusions_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT control_http_pull_exclusions_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT control_http_pull_exclusions_reason_check CHECK ((length(btrim((reason)::text)) > 0)),
+ CONSTRAINT control_http_pull_exclusions_route_check CHECK (((route)::text = 'HTTP_PULL'::text)),
+ CONSTRAINT control_http_pull_exclusions_state_check CHECK (((state)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSING'::character varying, 'CLOSED'::character varying])::text[]))),
+ CONSTRAINT control_http_pull_exclusions_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
 CREATE TABLE "command-delivery".control_route_exclusions (
  tenant_id character varying(128) NOT NULL,
  route character varying(64) NOT NULL,
@@ -1303,8 +1377,10 @@ CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUN
 CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "command-delivery".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE TRIGGER dc_enforce_dispatch_control_v2 BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
+CREATE TRIGGER dc_keep_brokers BEFORE TRUNCATE ON "command-delivery".command_shadow_brokers FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_pin_brokers();
 CREATE TRIGGER dc_lock_dispatch_coverage BEFORE INSERT OR UPDATE ON "command-delivery".command_control_verdicts FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control_v2();
 CREATE TRIGGER dc_no_truncate_writer_floor BEFORE TRUNCATE ON "command-delivery".control_writer_admission FOR EACH STATEMENT EXECUTE FUNCTION "command-delivery".dc_preserve_writer_floor();
+CREATE TRIGGER dc_pin_brokers BEFORE INSERT OR DELETE OR UPDATE ON "command-delivery".command_shadow_brokers FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_pin_brokers();
 CREATE TRIGGER dc_preserve_writer_floor BEFORE DELETE OR UPDATE ON "command-delivery".control_writer_admission FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_preserve_writer_floor();
 CREATE TRIGGER dc_protect_attempt BEFORE DELETE ON "command-delivery".command_dispatch_reservations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();
 CREATE TRIGGER dc_protect_gate BEFORE DELETE ON "command-delivery".command_dispatch_gates FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_protect_dispatch();

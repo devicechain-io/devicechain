@@ -15,7 +15,7 @@ import (
 // requireShadowRoute checks the durable owner under its shared stage
 // lock. A caller changing a setting keeps the lock through commit.
 func (api *Api) requireShadowRoute(tx *gorm.DB) error {
-	active, err := attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+	active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 	if err != nil {
 		return err
 	}
@@ -26,10 +26,19 @@ func (api *Api) requireShadowRoute(tx *gorm.DB) error {
 }
 
 // CheckMQTT5Session prevents a new Preview CONNECT from reopening the
-// route. It cannot retract an existing session or a queued downlink.
+// route: a tenant whose route is closing or closed is refused, as one that
+// left SHADOW is. It cannot retract an existing session, a queued downlink
+// or a grant already issued; the listener asks DownlinkMode again before it
+// opens a session on one.
 func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 	db := api.RDB.DB(ctx)
-	return db.Transaction(api.requireShadowRoute, attributeActivationTx(db, attributeClaimsEnabled)...)
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Admission shares the route row that eligibility pins, before taking the owner lock.
+		if err := fenceDeviceRoute(tx, RouteMQTT5); err != nil {
+			return err
+		}
+		return api.requireShadowRoute(tx)
+	}, fencedTxOptions(db, attributeClaimsEnabled)...)
 }
 
 // DownlinkMode answers an MQTT 5 listener that is about to write a downlink. A staged or
@@ -49,7 +58,7 @@ func (api *Api) DownlinkMode(ctx context.Context) (control.Mode, error) {
 		}
 		// The delivery hold is checked only by a build that can enforce: a dormant build never
 		// writes one, and its policy read must not depend on the hold's table.
-		active, err := readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
+		active, err := api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context), attributeClaimsEnabled)
 		if active.Verified {
 			mode = active.Mode
 		}

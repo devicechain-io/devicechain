@@ -19,12 +19,12 @@ func stateCommandClient(t *testing.T, answer func() (any, error)) (query *string
 	previous := bulkChangeSession
 	t.Cleanup(func() { bulkChangeSession = previous })
 	query, variables, calls = new(string), new(map[string]any), new(int)
-	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(*cobra.Command) (bulkchange.Client, string, string, error) {
 		return bulkCommandClient(func(q string, vars map[string]any) (any, error) {
 			*query, *variables = q, vars
 			*calls++
 			return answer()
-		}), "test", nil
+		}), "test", "tenant", nil
 	}
 	return query, variables, calls
 }
@@ -70,7 +70,7 @@ func TestBulkChangeStateRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 	_, _, calls := stateCommandClient(t, func() (any, error) { return nil, nil })
 	sessions := 0
 	inner := bulkChangeSession
-	bulkChangeSession = func(c *cobra.Command) (bulkchange.Client, string, error) {
+	bulkChangeSession = func(c *cobra.Command) (bulkchange.Client, string, string, error) {
 		sessions++
 		return inner(c)
 	}

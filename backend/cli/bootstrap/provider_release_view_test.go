@@ -34,7 +34,7 @@ func TestProviderCheckReleaseSeesEveryHistoryChange(t *testing.T) {
 	// Another writer: a plain Helm driver, not dcctl's guarded one.
 	other := storage.Init(driver.NewSecrets(secrets))
 	lists := 0
-	f.k.PrependReactor("list", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "list", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		if a.(kt.ListAction).GetListRestrictions().Labels.String() == releaseHistorySelector {
 			lists++
 		}

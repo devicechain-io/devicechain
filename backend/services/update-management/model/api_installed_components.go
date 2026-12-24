@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -95,8 +97,8 @@ func (api *Api) InstalledComponents(ctx context.Context, deviceToken string) ([]
 // observation for a deleted incarnation after this ran, and a replica of the previous release does not run
 // it at all. Such a row is never read (queries join on the device's CURRENT incarnation) and the tenant purge
 // removes it with the tenant; it costs storage, not correctness.
-func (api *Api) forgetInstalled(ctx context.Context, token string, incarnation uint64, deleted time.Time) error {
-	if incarnation == 0 {
+func (api *Api) forgetInstalled(ctx context.Context, work deviceDeletionWork) error {
+	if work.DeviceIncarnation == 0 {
 		// This table never holds a row without an incarnation, so a fact that names none covers nothing
 		// here; comparing observation times with another service's clock would delete rows of any incarnation.
 		return nil
@@ -105,5 +107,12 @@ func (api *Api) forgetInstalled(ctx context.Context, token string, incarnation u
 	// allocates a device ID (sequence INCREMENT 1, CACHE 1), so a replacement always has a higher
 	// ID than the incarnation it replaced. Pinned by TestDeviceTokenLockBeforeIDAllocation
 	// (device-management/model/device_token_quarantine_integration_test.go).
-	return api.RDB.DB(ctx).Where("device_token = ? AND device_incarnation <= ?", token, incarnation).Delete(&DeviceInstalledComponent{}).Error
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// Ordinary deletes bypass the write fence. Hold it through this delete.
+		if err := rdb.ReadFenceIfEnforced(ctx, tx, work.TenantId); err != nil {
+			return err
+		}
+		return tx.Where("device_token = ? AND device_incarnation <= ?", work.DeviceToken, work.DeviceIncarnation).
+			Delete(&DeviceInstalledComponent{}).Error
+	})
 }

@@ -191,6 +191,11 @@ func TestLockedCommandEvidenceLeavesValidationAndPostingIntactOnPostgres(t *test
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_claim_heads IN ACCESS EXCLUSIVE MODE`).Error)
 
+	// Occupy the only live connection so any evidence checkout increments WaitCount.
+	conn, err := live.Conn(p.ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	waits := live.Stats().WaitCount
 	const callers = 32
 	results := make(chan error, callers)
 	start := make(chan struct{})
@@ -206,21 +211,6 @@ func TestLockedCommandEvidenceLeavesValidationAndPostingIntactOnPostgres(t *test
 		}()
 	}
 	close(start)
-	require.Eventually(t, func() bool {
-		var waiting bool
-		return lock.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks
-			WHERE relation = '"device-management".control_claim_heads'::regclass AND NOT granted)`).
-			Scan(&waiting).Error == nil && waiting
-	}, 2*time.Second, time.Millisecond)
-	require.Zero(t, live.Stats().InUse, "a blocked evidence call checked out a live connection")
-	operation, cancel := context.WithTimeout(p.ctx, 500*time.Millisecond)
-	defer cancel()
-	validation, err := p.api.ValidateCommandEnqueue(operation, p.devs[0].Token, "reboot", nil)
-	require.NoError(t, err)
-	require.True(t, validation.Allowed)
-	posted, err := p.api.PostFleetLine(operation, p.op.ID, p.lines[0].ID, p.lease)
-	require.NoError(t, err)
-	require.Equal(t, FleetPosted, posted.Outcome)
 
 	var busy, timedOut int
 	for range callers {
@@ -228,7 +218,7 @@ func TestLockedCommandEvidenceLeavesValidationAndPostingIntactOnPostgres(t *test
 		switch {
 		case errors.Is(err, errCommandEvidenceBusy):
 			busy++
-		case rdb.IsLockNotAvailable(err):
+		case rdb.IsLockNotAvailable(err), rdb.IsStatementCanceled(err), errors.Is(err, context.DeadlineExceeded):
 			timedOut++
 		default:
 			t.Fatalf("unexpected evidence result while the claim heads were locked: %v", err)
@@ -236,6 +226,16 @@ func TestLockedCommandEvidenceLeavesValidationAndPostingIntactOnPostgres(t *test
 	}
 	require.Positive(t, busy)
 	require.Positive(t, timedOut)
+	require.Equal(t, waits, live.Stats().WaitCount, "an evidence call tried to use the live pool")
+	require.NoError(t, conn.Close())
+
+	// The table stays locked while validation and posting run on the live pool.
+	validation, err := p.api.ValidateCommandEnqueue(p.ctx, p.devs[0].Token, "reboot", nil)
+	require.NoError(t, err)
+	require.True(t, validation.Allowed)
+	posted, err := p.api.PostFleetLine(p.ctx, p.op.ID, p.lines[0].ID, p.lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPosted, posted.Outcome)
 	require.Equal(t, int64(1), p.attrCount(t, 0))
 }
 

@@ -232,6 +232,10 @@ type dispatchClaim interface {
 type dispatchClaimKey struct{}
 
 type dispatchCapture struct {
+	// row names the one command a claim is for: a condition on its id or token, and its values.
+	row                  []any
+	provenance, previous string
+
 	admission   *controljournal.Row
 	placement   rdb.EvidencePlacement
 	incarnation *rdb.TenantIncarnation
@@ -239,8 +243,12 @@ type dispatchCapture struct {
 	at          time.Time
 	// resyncHold marks a pull, which can record a matching CONTROL_HOLD at the capture time
 	// even if the floor revision moved during the claim.
-	resyncHold bool
-	directPull bool // unmanaged claim or reclaim, never a reserved handoff
+	resyncHold   bool
+	reservedPull bool
+	directPull   bool // unmanaged claim or reclaim, never a reserved handoff
+	// settle makes this a confirmation. It locks the quoted dispatch, decides whether it may
+	// start, and takes a refused one out of SENT, all in the claim's transaction.
+	settle func(tx *gorm.DB) (startable bool, err error)
 }
 
 func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context.Context, dispatchCapture) {
@@ -254,11 +262,11 @@ func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context
 
 // Include only the receipt inputs in the existing winning UPDATE's result.
 func (c dispatchCapture) returning(q *gorm.DB) *gorm.DB {
-	if c.incarnation == nil {
+	if c.incarnation == nil && c.provenance == "" {
 		return q
 	}
 	return q.Clauses(clause.Returning{Columns: []clause.Column{
-		{Name: "id"}, {Name: "created_at"}, {Name: "token"}, {Name: "device_token"}, {Name: "name"},
+		{Name: "id"}, {Name: "tenant_id"}, {Name: "created_at"}, {Name: "token"}, {Name: "device_token"}, {Name: "name"},
 		{Name: "origin_class"}, {Name: "control_kind"}, {Name: "control_writer"}, {Name: "batch_id"},
 	}})
 }
@@ -344,28 +352,38 @@ func (v commandControlVerdict) matchesActivation(active control.Activation) bool
 // the same batch row. None is needed, since a cancel pass and a claim meet on
 // the command row, and the cancel either takes it or counts it already sent.
 // The successful CAS is still the only source of a dispatch receipt.
+//
+// It also owns the checks that go stale while a claim waits for the row: expiry, the
+// maintenance window and a disabled device (eligibleNow), and the sent_time it stamps.
+// PostgreSQL evaluates an UPDATE's conditions before it waits, and does not evaluate them
+// again when the lock holder left the row unchanged. So no claim waits inside the UPDATE:
+// it either finds the row free, or waits first and then decides in a new statement.
 func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
 	q = q.Where("(batch_id IS NULL OR EXISTS (?))", api.liveBatch(q.Statement.Context))
-	// A claim through markCommandSent or confirmCommandDispatch meets the route's record
+	// A legacy claim or HTTP pull meets the route's record
 	// first, in its own read committed transaction (control_route_exclusion.go). Only a
 	// build that can close a route takes the fence: otherwise the claim is today's.
 	route := legacyRouteOf(q.Statement.Context)
-	fenced := routeExclusionEnabled && route != "" && q.Dialector.Name() == "postgres"
 	external := routeExclusionEnabled && (route != "" || capture.directPull)
-	if !api.checksControl() && !external {
-		result := q.Updates(updates)
-		return result.RowsAffected == 1, result.Error
+	if capture.directPull || capture.reservedPull {
+		route = RouteHTTPPull
+	}
+	fenced := routeExclusionEnabled && route != "" && (q.Dialector.Name() == "postgres" || route == RouteHTTPPull)
+	// A claim that records its route cannot take the one-statement path.
+	if !api.checksControl() && !external && !fenced && capture.provenance == "" {
+		return api.claimRow(q, updates, capture)
 	}
 	opts := api.activationTx(q)
-	if fenced && opts == nil {
+	if fenced && opts == nil && q.Dialector.Name() == "postgres" {
 		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
 	var won bool
 	err := q.Transaction(func(claim *gorm.DB) error {
 		tx := claim.Session(&gorm.Session{NewDB: true})
+		var generation int64
 		if fenced {
-			if err := fenceLegacyRoute(tx, route); err != nil {
+			if err := fenceLegacyRoute(tx, route, &generation); err != nil {
 				return err
 			}
 		}
@@ -389,7 +407,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		}
 		if active.Verified {
 			var cmd Command
-			read := claim.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&cmd)
+			read := api.eligibleNow(claim.Session(&gorm.Session{})).Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&cmd)
 			if read.Error != nil || read.RowsAffected != 1 {
 				return read.Error
 			}
@@ -414,8 +432,35 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			}
 			capture.admission = row
 		}
-		result := claim.Updates(updates)
+		if fenced && capture.directPull {
+			// Repeat selection at the actual grant, under the same route lock
+			// as the UPDATE and grant history. A page is never authorization.
+			pin, ok := tx.Statement.Context.Value(pullSelectionKey{}).(pullSelection)
+			if !ok {
+				return ErrCommandRouteExcluded
+			}
+			if err := api.checkPullSelection(tx, generation, &pin); err != nil {
+				return err
+			}
+			eligible, args := pullableWhere(time.Now())
+			claim = claim.Where(eligible, args...)
+		}
+		if active.Verified {
+			// An enforced claim already holds the row from its read above.
+			claim = api.eligibleNow(claim)
+		} else {
+			var err error
+			if claim, err = api.lockClaim(claim, capture); err != nil || claim == nil {
+				return err
+			}
+		}
+		result := claim.Updates(stampSent(updates))
 		won = result.RowsAffected == 1
+		if won && result.Error == nil && capture.provenance != "" {
+			if err := capture.recordAttempt(tx, claim.Statement.Model.(*Command), updates["dispatch_nonce"].(sql.NullString).String); err != nil {
+				return err
+			}
+		}
 		if external && won && result.Error == nil {
 			return api.recordExternalGrant(tx, capture)
 		}
@@ -427,6 +472,104 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		return result.Error
 	}, opts...)
 	return won && err == nil, err
+}
+
+// claimRow is the claim outside an activation or route transaction. The common case is one
+// statement: SKIP LOCKED makes a busy row match nothing instead of waiting for it, so what the
+// statement decided cannot be older than the row it changed. Only a claim that changed nothing
+// pays for a second look. A row that is no longer claimable is left without waiting for it.
+func (api *Api) claimRow(q *gorm.DB, updates map[string]any, capture *dispatchCapture) (bool, error) {
+	if len(capture.row) == 0 {
+		return false, errors.New("a dispatch claim must name its command")
+	}
+	q = q.Session(&gorm.Session{})
+	first := api.eligibleNow(q)
+	postgres := q.Dialector.Name() == "postgres"
+	if postgres {
+		free := api.RDB.DB(q.Statement.Context).Model(&Command{}).Select("id").Where(capture.row[0], capture.row[1:]...).
+			Clauses(clause.Locking{Strength: "NO KEY UPDATE", Options: "SKIP LOCKED"})
+		first = first.Where("id = (?)", free)
+	}
+	result := first.Updates(stampSent(updates))
+	if result.Error != nil || result.RowsAffected == 1 {
+		return result.RowsAffected == 1, result.Error
+	}
+	if capture.settle == nil {
+		if !postgres {
+			return false, nil
+		}
+		var ids []uint
+		if err := api.eligibleNow(q).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+			return false, err
+		}
+	}
+	var won bool
+	err := q.Transaction(func(claim *gorm.DB) error {
+		claim, err := api.lockClaim(claim, capture)
+		if err != nil || claim == nil {
+			return err
+		}
+		result := claim.Updates(stampSent(updates))
+		won = result.RowsAffected == 1
+		return result.Error
+	})
+	return won && err == nil, err
+}
+
+// lockClaim waits for the row a claim names and returns the claim ready to be written, or nil
+// when the row is not the claim's to take. The lock is the one the claim's UPDATE takes, so that
+// UPDATE cannot wait again.
+//
+// A claim checks eligibility in the locking read, so a row that is already ineligible is not
+// waited for, and again in the UPDATE that follows the wait. A confirmation is decided once, by
+// settle, because a refusal and what happens to the refused command must agree. A confirmation
+// that any other condition of the claim refuses, such as a deleted device or a stopped agent, is
+// not settled and does not wait: the row belongs to the deletion or the stop.
+func (api *Api) lockClaim(claim *gorm.DB, capture *dispatchCapture) (*gorm.DB, error) {
+	var ids []uint
+	if capture.settle != nil {
+		if err := claim.Session(&gorm.Session{}).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+			return nil, err
+		}
+		startable, err := capture.settle(claim.Session(&gorm.Session{NewDB: true}))
+		if err != nil || !startable {
+			return nil, err
+		}
+		return claim, nil
+	}
+	err := api.eligibleNow(claim.Session(&gorm.Session{})).
+		Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Pluck("id", &ids).Error
+	if err != nil || len(ids) != 1 {
+		return nil, err
+	}
+	return api.eligibleNow(claim), nil
+}
+
+// eligibleNow is what every claim and confirmation requires of the moment it takes effect: the
+// command has not expired, its maintenance window is open and its device is not disabled.
+func (api *Api) eligibleNow(q *gorm.DB) *gorm.DB {
+	started, args := startableNow(q)
+	return q.Where(started, args...).
+		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(q.Statement.Context))
+}
+
+// startableNow is the time half of eligibleNow: not expired, and inside the maintenance window. The
+// time is the database's, read as the statement runs rather than when the caller built it, and
+// read once: two readings could each pass on their own side of an instant at which the command
+// has expired and its window has not opened yet.
+func startableNow(db *gorm.DB) (string, []any) {
+	at := gorm.Expr("clock.at")
+	live, args := liveWhere(at)
+	window, params := dispatchableNowWhere(at)
+	return "(SELECT " + live + " AND " + window + " FROM (SELECT ? AS at) clock)",
+		append(append(args, params...), rdb.WallNowExpr(db, time.Now))
+}
+
+// stampSent sets sent_time as the claim is written. It is this process's clock, like every other
+// sent_time and the stranded horizon computed from it.
+func stampSent(updates map[string]any) map[string]any {
+	updates["sent_time"] = sql.NullTime{Time: time.Now(), Valid: true}
+	return updates
 }
 
 func lockDispatchCoverage(tx *gorm.DB, tenant, device string) error {

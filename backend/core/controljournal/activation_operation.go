@@ -221,8 +221,17 @@ type CollectorKeys struct{ Live, Stored KeyLookup }
 // caller still compares the times with its database clock and signs its own evidence.
 func (o OwnerOperation) VerifyReceipt(authorization, evidence []byte, keys CollectorKeys, now time.Time) (ActivationReceipt, error) {
 	sent, err := openOperation(authorization, o.Boot, keys.Live, now)
+	if err != nil || !reflect.DeepEqual(sent, o) {
+		return ActivationReceipt{}, ErrOwnerProof
+	}
+	return o.verifyAnswer(authorization, evidence, keys, now)
+}
+
+// Both protocols require the exact authenticated request, including its
+// original signature. The caller has already opened it in its own format.
+func (o OwnerOperation) verifyAnswer(authorization, evidence []byte, keys CollectorKeys, now time.Time) (ActivationReceipt, error) {
 	var r OwnerReceipt
-	if err != nil || !reflect.DeepEqual(sent, o) || len(evidence) <= activationEvidenceHeader ||
+	if len(evidence) <= activationEvidenceHeader || len(evidence) > MaxOwnerBytes ||
 		decodeOwner(evidence[activationEvidenceHeader:], &r) != nil {
 		return ActivationReceipt{}, ErrOwnerProof
 	}

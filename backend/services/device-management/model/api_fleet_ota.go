@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -35,6 +36,7 @@ type FleetOTAArtifact struct {
 	Digest        string `json:"digest"`
 	Component     string `json:"component"`
 	MinimumTrust  string `json:"minimumTrust"`
+	SignerToken   string `json:"signerToken"`
 }
 
 type fleetOTAContractIntent struct {
@@ -50,8 +52,14 @@ func normalizeFleetOTA(in FleetOTAAssignIntent) (FleetOTAAssignIntent, error) {
 	return in, nil
 }
 
-// FleetOTAEligibilityReader adapts the read-only update-management peer. There
-// is deliberately no production mint or startup wiring for this grant yet.
+// FleetOTAPeer uses the mounted credential for device-management's OTA calls.
+type FleetOTAPeer struct{ svcclient.Seam }
+
+func NewFleetOTAPeer(um config.UserManagementConfiguration, url string) FleetOTAPeer {
+	return FleetOTAPeer{svcclient.NewFleetOTASeam(um, url)}
+}
+
+// FleetOTAEligibilityReader reads eligibility using the bound OTA peer.
 func FleetOTAEligibilityReader(peer svcclient.Seam) func(context.Context, string) (FleetOTAArtifact, []string, error) {
 	return func(ctx context.Context, token string) (FleetOTAArtifact, []string, error) {
 		tenant, ok := core.TenantFromContext(ctx)
@@ -65,7 +73,7 @@ func FleetOTAEligibilityReader(peer svcclient.Seam) func(context.Context, string
 			} `json:"otaAssignmentEligibility"`
 		}
 		const query = `query($token:String!){ otaAssignmentEligibility(artifactToken:$token){
-			artifactId artifactToken digest component minimumTrust compatibleProfiles
+			artifactId artifactToken digest component minimumTrust signerToken compatibleProfiles
 		} }`
 		err := peer.Client.Query(ctx, peer.URL, tenant, query, map[string]any{"token": token}, &out)
 		return out.Eligibility.FleetOTAArtifact, out.Eligibility.Profiles, err
@@ -94,7 +102,9 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 	id, err := strconv.ParseInt(artifact.ArtifactID, 10, 64)
 	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != artifact.ArtifactID || artifact.ArtifactToken != in.ArtifactToken ||
 		!fleetOTADigest.MatchString(artifact.Digest) || artifact.Component == "" || len(artifact.Component) > 64 ||
-		(artifact.MinimumTrust != ota.TrustSigned && artifact.MinimumTrust != ota.TrustUnverified) || len(profiles) == 0 {
+		(artifact.MinimumTrust != ota.TrustSigned && artifact.MinimumTrust != ota.TrustUnverified) ||
+		(artifact.MinimumTrust == ota.TrustSigned && core.ValidateToken(artifact.SignerToken) != nil) ||
+		(artifact.MinimumTrust == ota.TrustUnverified && artifact.SignerToken != "") || len(profiles) == 0 {
 		return nil, unavailable
 	}
 	compatible := make(map[string]bool, len(profiles))

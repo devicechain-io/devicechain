@@ -86,6 +86,7 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
 	holds           holdCoordinator
 	Replacement     ReplacementBoundary
@@ -137,6 +138,7 @@ type Api struct {
 	PrincipalStanding PrincipalStandingChecker
 	// OTAEligibility stays unwired until the mixed-version admission gate ships.
 	OTAEligibility func(context.Context, string) (FleetOTAArtifact, []string, error)
+	OTAHandoff     fleetOTAPeer // dormant, no production wiring
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam
@@ -444,14 +446,7 @@ const alarmDeviceLookupTimeout = 500 * time.Millisecond
 // best effort before the transition transaction, so a failed read
 // publishes the event without the names rather than not at all.
 func (api *Api) describeAlarmDevice(ctx context.Context, event *AlarmStateChangeEvent) {
-	if event.OriginatorType != string(entity.TypeDevice) || event.OriginatorId == 0 {
-		return
-	}
-	// Only the transitions that notify a person. An acknowledgement does not, and bulk
-	// acknowledgements (thousands of alarms) must not each pay a device read.
-	switch event.EventType {
-	case AlarmEventRaised, AlarmEventEscalated, AlarmEventCleared:
-	default:
+	if !alarmNeedsDevice(event) {
 		return
 	}
 	// A short bound: naming is a courtesy to the reader, and a slow database must not hold the
@@ -468,6 +463,20 @@ func (api *Api) describeAlarmDevice(ctx context.Context, event *AlarmStateChange
 		return
 	}
 	describeAlarmDevice(event, devices[0])
+}
+
+func alarmNeedsDevice(event *AlarmStateChangeEvent) bool {
+	if event.OriginatorType != string(entity.TypeDevice) || event.OriginatorId == 0 {
+		return false
+	}
+	// Only the transitions that notify a person. An acknowledgement does not, and bulk
+	// acknowledgements (thousands of alarms) must not each pay a device read.
+	switch event.EventType {
+	case AlarmEventRaised, AlarmEventEscalated, AlarmEventCleared:
+		return true
+	default:
+		return false
+	}
 }
 
 // describeAlarmDevice copies the same device snapshot for ordinary and deletion clears.

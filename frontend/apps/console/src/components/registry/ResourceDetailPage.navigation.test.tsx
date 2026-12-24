@@ -19,6 +19,7 @@ vi.mock('@/auth/AuthProvider', () => ({
 import { ResourceDetailPage } from './ResourceDetailPage';
 import type { RegistryResource } from './types';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { ToastProvider } from '@/components/ui/toast';
 
 interface Thing {
   token: string;
@@ -127,5 +128,25 @@ describe('ResourceDetailPage across a direct entity-to-entity navigation', () =>
     fireEvent.click(screen.getByRole('button', { name: 'save-draft' }));
     expect(save).toHaveBeenCalledWith('bravo', 'bravo-value');
     expect(save).not.toHaveBeenCalledWith('bravo', 'alpha-value');
+  });
+});
+
+describe('ResourceDetailPage delete', () => {
+  it('says the entity was not deleted, stays on the page and reloads when remove answers false', async () => {
+    const resource = resourceWith(vi.fn());
+    resource.remove = vi.fn().mockResolvedValue(false);
+    resource.load = vi.fn().mockResolvedValue(STORE.alpha);
+    render(<MemoryRouter initialEntries={['/things/alpha']}>
+      <ToastProvider><ConfirmProvider><Routes>
+        <Route path="/things/:token" element={<ResourceDetailPage resource={resource} />} />
+        <Route path="/things" element={<div>list-page</div>} />
+      </Routes></ConfirmProvider></ToastProvider>
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    const buttons = await screen.findAllByRole('button', { name: 'Delete' });
+    fireEvent.click(buttons[buttons.length - 1]);
+    expect(await screen.findByText(/“alpha” was not deleted/)).toBeTruthy();
+    expect(screen.queryByText('list-page')).toBeNull();
+    await waitFor(() => expect(resource.load).toHaveBeenCalledTimes(2));
   });
 });

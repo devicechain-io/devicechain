@@ -83,7 +83,7 @@ func checkMembershipAddRacingTenantPurge(t *testing.T, setup func(*testing.T) (*
 func TestTenantRenamePreservesConcurrentEdits(t *testing.T) {
 	s, db := newPurgeTestServiceDB(t)
 	ctx := t.Context()
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("racing"), TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
 	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
 		tenant, ok := tx.Statement.Dest.(*iam.Tenant)
@@ -118,7 +118,7 @@ func TestTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T) {
 func checkTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T, s *Service, db *gorm.DB) {
 	ctx := context.Background()
 	const gold = iam.TierGoldToken
-	_, err := s.CreateTenant(ctx, TenantInput{Token: "inheritor", TierToken: gold})
+	_, err := s.CreateTenant(ctx, TenantInput{Token: new("inheritor"), TierToken: gold})
 	require.NoError(t, err)
 	setBudget := func(config string) {
 		_, err := s.UpdateTenantTier(ctx, gold, &TierUpdateRequest{Config: dcgraphql.OptionalStringOf(config)})
@@ -160,7 +160,7 @@ func checkTierRenamePreservesConcurrentBudgetAndOrder(t *testing.T, s *Service, 
 func TestTenantRevisionCheckedAtWrite(t *testing.T) {
 	s, db := newPurgeTestServiceDB(t)
 	ctx := t.Context()
-	row, err := s.CreateTenant(ctx, TenantInput{Token: "racing", TierToken: iam.TierGoldToken})
+	row, err := s.CreateTenant(ctx, TenantInput{Token: new("racing"), TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
 	expected, err := row.EditRevision()
 	require.NoError(t, err)
@@ -184,7 +184,7 @@ func TestTenantRevisionCheckedAtWrite(t *testing.T) {
 func TestMfaChangeRollsBackOnTokenReuse(t *testing.T) {
 	s, db := newPurgeTestServiceDB(t)
 	ctx := t.Context()
-	input := TenantInput{Token: "original", TierToken: iam.TierGoldToken}
+	input := TenantInput{Token: new("original"), TierToken: iam.TierGoldToken}
 	row, err := s.CreateTenant(ctx, input)
 	require.NoError(t, err)
 	afterCatalogRead(t, db, func(tx *gorm.DB) bool {
@@ -196,7 +196,7 @@ func TestMfaChangeRollsBackOnTokenReuse(t *testing.T) {
 		_, err := s.CreateTenant(ctx, input)
 		require.NoError(t, err)
 	})
-	got, err := s.SetTenantMfaRequired(ctx, input.Token, true)
+	got, err := s.SetTenantMfaRequired(ctx, *input.Token, true)
 	require.ErrorIs(t, err, ErrTenantNotFound)
 	require.Nil(t, got)
 	retired, err := s.iam.TenantByToken(ctx, "retired")
@@ -207,9 +207,9 @@ func TestMfaChangeRollsBackOnTokenReuse(t *testing.T) {
 func TestTenantServiceWritersAdvanceRevision(t *testing.T) {
 	s, _ := newPurgeTestServiceDB(t)
 	ctx := t.Context()
-	row, err := s.CreateTenant(ctx, TenantInput{Token: "first", TierToken: iam.TierGoldToken})
+	row, err := s.CreateTenant(ctx, TenantInput{Token: new("first"), TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
-	other, err := s.CreateTenant(ctx, TenantInput{Token: "other", TierToken: iam.TierGoldToken})
+	other, err := s.CreateTenant(ctx, TenantInput{Token: new("other"), TierToken: iam.TierGoldToken})
 	require.NoError(t, err)
 	wrong, err := other.EditRevision()
 	require.NoError(t, err)

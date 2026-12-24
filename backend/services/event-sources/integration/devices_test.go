@@ -112,7 +112,7 @@ func TestOnlyDeviceAnswersAreRemembered(t *testing.T) {
 	require.EqualValues(t, 3, f.resolveCalls.Load())
 }
 
-func TestForgetDropsEveryAnswerOfAnIntegration(t *testing.T) {
+func TestForgetDropsOnlyTheRejectedCredentialsDevices(t *testing.T) {
 	f, c := newFakeBackend(), newClock()
 	d := NewDevices(f, DeviceConfig{Now: c.now})
 	for _, v := range []string{"0101010101010101", "0202020202020202"} {
@@ -121,7 +121,13 @@ func TestForgetDropsEveryAnswerOfAnIntegration(t *testing.T) {
 	}
 	_, err := d.Resolve(context.Background(), "acme", "other", "tok", "lorawan.deveui", "0101010101010101")
 	require.NoError(t, err)
-	d.Forget("acme", "cs")
+	replacement, err := d.Resolve(t.Context(), "acme", "cs", "new", "lorawan.deveui", "0101010101010101")
+	require.NoError(t, err)
+	require.False(t, replacement.Cached)
+	d.Forget("acme", "cs", "tok")
+	replacement, err = d.Resolve(t.Context(), "acme", "cs", "new", "lorawan.deveui", "0101010101010101")
+	require.NoError(t, err)
+	require.True(t, replacement.Cached)
 	f.resolveCalls.Store(0)
 	for _, in := range []string{"cs", "other"} {
 		_, err = d.Resolve(context.Background(), "acme", in, "tok", "lorawan.deveui", "0101010101010101")

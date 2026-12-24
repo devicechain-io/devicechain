@@ -63,6 +63,7 @@ func TestDelegatedAlarmAckInvitationRequiresEnabledWriter(t *testing.T) {
 
 func TestANewPersonAcceptsWithAPasswordAndCanSignIn(t *testing.T) {
 	e, boss := inviteEnv(t)
+	e.nameTenant(t, "acme", "Acme")
 	_, code, err := e.admin.InviteMember(boss, admin.InviteInput{Email: "new@example.com"})
 	require.NoError(t, err)
 
@@ -73,6 +74,7 @@ func TestANewPersonAcceptsWithAPasswordAndCanSignIn(t *testing.T) {
 	ia, err := e.m.AcceptInvitation(context.Background(), code, ptr("new-pw"), nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, ia.IdentityToken)
+	require.Equal(t, []MembershipInfo{{Tenant: "acme", TenantName: ptr("Acme"), Roles: []string{}}}, ia.Memberships)
 	pair, err := e.m.SelectTenant(context.Background(), ia.IdentityToken, "acme")
 	require.NoError(t, err, "the accepted membership cannot be entered")
 	require.NotEmpty(t, pair.AccessToken)

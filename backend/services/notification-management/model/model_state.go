@@ -76,10 +76,11 @@ type NotificationState struct {
 	ClearedAt      sql.NullTime
 
 	// Escalation tiering (written by the N.D scheduler).
-	EscalationLevel int
-	LastEscalatedAt sql.NullTime
+	EscalationLevel   int
+	LastEscalatedAt   sql.NullTime
+	EscalationPending `gorm:"embedded;embeddedPrefix:pending_escalation_"`
 
-	// EscalationBaseAt is the notifier-clock time of the last page in this cycle.
+	// EscalationBaseAt paces the next tier from the last page or escalation dead letter.
 	// NULL on legacy rows and rows written by old pods during a rolling upgrade.
 	EscalationBaseAt sql.NullTime `gorm:"column:escalation_base_at"`
 

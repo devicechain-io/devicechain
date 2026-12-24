@@ -98,6 +98,15 @@ var renderProfiles = []renderProfile{
 	{name: "--ha --profile telemetry", st: profileState(true, false, "telemetry")},
 	{name: "--ha --profile ingest-only", st: profileState(true, false, "ingest-only")},
 	{
+		name: "claim readiness with a release catalogue",
+		st:   profileState(false, false, "default"),
+		overrides: func() map[string]interface{} {
+			return map[string]interface{}{"claimReadinessCensus": map[string]interface{}{
+				"enabled": true, "release": "fixture",
+			}}
+		},
+	},
+	{
 		name:      "--ha, every area at replicas 2",
 		st:        profileState(true, false, "default"),
 		overrides: func() map[string]interface{} { return map[string]interface{}{"replicas": 2} },
@@ -225,10 +234,14 @@ func profileValuesE(ctx context.Context, ch *chart.Chart, p renderProfile, insta
 	if err != nil {
 		return nil, fmt.Errorf("%s: composing the release values: %w", p.name, err)
 	}
+	return p.withOverrides(vals), nil
+}
+
+func (p renderProfile) withOverrides(vals map[string]interface{}) map[string]interface{} {
 	if p.overrides == nil {
-		return vals, nil
+		return vals
 	}
-	return chartutil.MergeTables(p.overrides(), vals), nil
+	return chartutil.MergeTables(p.overrides(), vals)
 }
 
 // podTemplateSpread is the part of a rendered object these checks read: its kind,

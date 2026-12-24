@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/writeradmission"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
@@ -53,6 +54,11 @@ func TestClaimsV20CDWriterCompatibility(t *testing.T) {
 func TestClaimsV20CDWriterCatalog(t *testing.T) {
 	db := newPostgresApiOn(t, "dccdadmit").RDB.DB(core.WithSystemContext(t.Context()))
 	writeradmission.Catalog(t, db, CheckControlWriterAdmission, inspectHandoffGuard)
+}
+
+func TestClaimsV20CDWriterFloorRaise(t *testing.T) {
+	db := newPostgresApiOn(t, fmt.Sprintf("dccdfloor%d", time.Now().UnixNano())).RDB.DB(core.WithSystemContext(t.Context()))
+	writeradmission.FloorRaise(t, db, ControlWriterFloor)
 }
 
 func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {
@@ -118,7 +124,8 @@ func TestClaimsV20CDWriterInstallOverlaps(t *testing.T) {
 func TestClaimsV20CDWriterInstallUnderTraffic(t *testing.T) {
 	db, _, _ := cdBeforeInterlock(t)
 	chunks := writeradmission.Chunks()
-	writeradmission.InstallUnderTraffic(t, db, func() error { return NewControlWriterAdmissionSchema().Migrate(db) },
+	ctx := rdb.WithMigrationLockBudget(db.Statement.Context, 75*time.Second)
+	writeradmission.InstallUnderTraffic(t, db, func() error { return NewControlWriterAdmissionSchema().Migrate(db.WithContext(ctx)) },
 		CheckControlWriterAdmission, []string{"command_batches", "commands"}, []writeradmission.Traffic{
 			{Name: "batch", Writers: 4, Write: func(tx *gorm.DB, writer, n int) error {
 				batch := fmt.Sprintf("batch-%d-%d", writer, n)
@@ -146,11 +153,7 @@ func TestClaimsV20CDWriterHistoricalReplay(t *testing.T) {
 		return reopenPostgresApi(t, instance, len(Migrations)).RDB.DB(core.WithSystemContext(t.Context()))
 	}
 	writeradmission.HistoricalReplay(t, open(), Migrations, NewCommandOwnerV20().ID, NewControlWriterAdmissionSchema().ID,
-		"command_delivery_migrations", map[string]string{
-			// The dispatch gate migration (20270405000110) replaced this routine.
-			NewCommandGuardV20().ID: `CREATE OR REPLACE FUNCTION "command-delivery".dc_require_dispatch_control_v2() RETURNS trigger
-LANGUAGE plpgsql AS $control$` + dispatchSourceV20 + `$control$`,
-		}, func() { open() }, func(tx *gorm.DB) error {
+		"command_delivery_migrations", func() { open() }, func(tx *gorm.DB) error {
 			return errors.Join(inspectHandoffGuard(tx), CheckControlRecovery(tx), CheckControlRouteExclusions(tx))
 		})
 }

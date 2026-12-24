@@ -214,8 +214,9 @@ func RecordApproval(tx *gorm.DB, model any, token string, revision int, approval
 	return nil
 }
 
-// ExpireDue moves every PROPOSED row of model whose expiry has passed to EXPIRED, across tenants
-// (ctx must be a system context). It is idempotent and HA-safe: two replicas running it at once
+// ExpireDue moves matching PROPOSED rows of model whose expiry has passed to EXPIRED.
+// The caller supplies the tenant context or an explicit system context and may narrow db
+// to a page with a predicate. It is idempotent and HA-safe: two replicas running it at once
 // each move what the other has not, and the conditional update cannot move a row twice. The
 // approval paths enforce the expiry themselves, so a reaper that is late, or not running, never
 // lets a stale approval through: this only makes the ledger say so.

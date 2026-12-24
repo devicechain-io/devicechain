@@ -216,6 +216,7 @@ READERS = [
         "hack/stamped-candidate.sh",
         "hack/upgrade-rig.sh",
         "hack/lib/sso-stub-idp.sh",
+        "hack/lib/rig-registry.sh",
         "hack/lib/instance-storage-receipt.sh",
         "hack/lib/upgrade-v118.sh",
         "hack/lib/bulk-change-roll.sh",
@@ -969,6 +970,8 @@ def tui_windows_verdict(s, files, graph):
 #   - backend/cli ./bootstrap: dcctl's per-instance database suite (`-run` filtered, but the whole
 #     package's test binary is compiled, so the whole package is an input).
 #   - backend/services/device-management ./model: the tagged bulk-change Postgres controls.
+#   - backend/services/user-management ./purge: the two-connection purge witnesses.
+#   - backend/services/update-management ./model: the OTA issuer witnesses in claims_journal.
 # (dir, recursive, readers). A change runs the jobs when it reaches a package these roots compile,
 # or when it matches a READERS row of a package whose tests they RUN (readers=True): those tests
 # read files no import edge shows (core/rdb/partialupdatetest parses every service's model source).
@@ -982,13 +985,15 @@ MIGRATION_ROOTS = [
     ("backend/core/rdb", True, True),
     ("backend/cli/bootstrap", False, False),
     (F6S_MIGRATION_ROOT, False, False),
+    ("backend/services/update-management/model", False, False),
+    ("backend/services/user-management/purge", False, False),
 ]
 # Other inputs: the operand image the jobs build and launch, and the fleet module, whose tagged
 # real-Postgres suite runs in replay-fleet outside MIGRATION_ROOTS. That suite exercises core/approval through
 # fleet/commitpoint, and fleet/provider's chart-login test applies the grants in the fleet chart
-# README. hack/** (migration-diff.sh,
-# check-duplicate-indexes.sh, docker-pull.sh, go-mod-download.sh), .github/**, go.work and every
-# go.mod/go.sum already run everything, so they need no row here.
+# README. hack/** (migration-diff.sh, witnesses/*.txt, check-duplicate-indexes.sh,
+# docker-pull.sh, go-mod-download.sh), .github/**, go.work and every go.mod/go.sum already
+# run everything, so they need no row here.
 MIGRATION_INPUTS = ["deploy/images/timescaledb/**", "backend/fleet/**", "backend/core/approval/**",
                     "deploy/helm/devicechain-fleet/README.md"]
 
@@ -2179,6 +2184,9 @@ def self_test():
                 expect(mig("deploy/helm/devicechain-fleet/README.md"), "the fleet chart README holds the grants the fleet Postgres suite applies")
                 expect(mig("backend/fleet/provider/postgres_test.go"), "a fleet package change selects the matrices, including replay-fleet")
                 expect(mig("hack/migration-diff.sh"), "a full selection runs them")
+                witnesses = select(ws, ["hack/witnesses/claims-journal.txt"], g)
+                expect(witnesses.full and witnesses.migrations,
+                       "a PostgreSQL witness list alone selects the same jobs as migration-diff.sh")
                 expect(mig("backend/core/messaging/m.go", "backend/core/rdb/rdb.go"), "any one reaching file is enough")
                 # THE COUNTERWEIGHTS: "always run" passes every case above.
                 expect(not mig("backend/core/deep/d.go"), "a non-root's test import does NOT run them")

@@ -92,11 +92,10 @@ func TestClaimsV20CDStageDuringDispatch(t *testing.T) {
 	require.NoError(t, <-done)
 	check := func() {
 		t.Helper()
-		select {
-		case n := <-claimed:
-			require.Zero(t, n)
-		default:
-			t.Fatal("dispatch never attempted the claim")
+		// A claim that changed nothing looks once more after waiting for the row.
+		require.NotEmpty(t, claimed, "dispatch never attempted the claim")
+		for len(claimed) > 0 {
+			require.Zero(t, <-claimed)
 		}
 		require.Zero(t, writer.count())
 	}

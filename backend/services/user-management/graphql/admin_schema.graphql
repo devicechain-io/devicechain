@@ -262,17 +262,9 @@ type AdminTenant {
     enabled: Boolean!
     """
     Where the tenant is in its deletion lifecycle: `active` normally, or `purging` once
-    deleteTenant has been called. A purging tenant stays in the registry, and keeps its token
-    reserved, until the deletion completes: its data erased everywhere and the settling and
-    token-hold periods over; the entry then disappears.
+    deleteTenant has been called. Completion removes the registry entry after erasure and
+    both waits. The deletion record keeps the token permanently reserved.
     """
-    # Where the tenant sits in the deletion lifecycle (ADR-077): "active" or
-    # "purging". There is deliberately no "purged" — it would have to live on a row
-    # that cannot survive its own purge, so the durable deletion record carries that
-    # fact instead. Deleting a tenant does not remove it immediately: the row survives
-    # WHILE THE PURGE RUNS, holding its token reserved, because every functional area
-    # keys its rows on that token and a tenant recreated at a used token would inherit
-    # the old one's data. Completion removes the row and releases the token.
     purgeState: String!
     """
     When deletion of the tenant was requested, as an RFC 3339 timestamp. Null while the
@@ -656,10 +648,12 @@ input AdminRoleUpdateRequest {
 input AdminTenantCreateRequest {
     """
     Unique identifier for the tenant: letters, digits, hyphens and underscores, starting
-    with a letter or digit, at most 128 characters. It cannot be changed. A token that
-    belongs to a tenant being deleted is reserved and is refused until that deletion finishes.
+    with a letter or digit, at most 128 characters. It cannot be changed. Choose a token
+    never used on this instance, even with different capitalization. Omit it or send null
+    to generate a UUIDv4. A generated token offers no retry guarantee. Callers that may
+    retry should supply their own UUID.
     """
-    token: String!
+    token: String
     """Human-readable name."""
     name: String
     """Token of the tier to package the tenant at. The tier must exist."""
@@ -1328,12 +1322,7 @@ enum DeletionWait {
     """Every storage system is clean but has not yet stayed clean for the required settling period."""
     # Everything is clean, and has not been clean for long enough yet.
     SETTLE
-    """
-    Everything is clean and settled, but the deletion is not yet old enough to release the
-    tenant's token for reuse.
-    """
-    # Everything is clean and settled; the deletion is not yet old enough to release its
-    # token for reuse.
+    """The stores are clean and settled. The coordinator is waiting for old device credentials to expire."""
     TOKEN_HOLD
     """Nothing is outstanding."""
     # Nothing outstanding.
@@ -1345,22 +1334,10 @@ The durable record of one tenant deletion. It outlives the tenant: once the dele
 completes the tenant is gone, and this record is the evidence that its data was erased.
 It deliberately holds no tenant name.
 """
-# The durable record of one tenant deletion (ADR-077).
-#
-# 🔴 IT OUTLIVES THE TENANT, BY DESIGN. Completing a deletion removes the tenant row — that
-# removal IS the token release — so a finished deletion has no tenant to hang off, and this
-# record is the only surviving evidence that the erasure happened.
-#
-# A record is identified by (token, epoch) and NEVER by token alone: the token is released on
-# completion and can be taken by a new tenant, so a lookup by token alone would attribute a
-# predecessor's record to whoever holds that name now.
-#
-# It deliberately carries no tenant NAME. A record retaining "Acme Manufacturing GmbH" would
-# leave the erasure's own evidence as the last place the customer's details lived.
+# Older instances allowed reuse, so historical lookups still need the epoch.
 type TenantDeletion {
     """
-    Token of the deleted tenant. A token can be reused after a deletion finishes, so it
-    identifies a deletion only together with epoch.
+    Permanently retired tenant token. Include the epoch to distinguish historical deletions.
     """
     # The deleted tenant's token. Not unique on its own — see the type comment.
     token: String!
@@ -1373,19 +1350,15 @@ type TenantDeletion {
     """
     The tenant value the deleted tenant's audit journal entries are kept under: the token and
     the epoch joined by `~`. The entries are kept as evidence of the deletion, with the names
-    in them removed, and are moved off the token so that a new tenant created later with the
-    same token does not see them. Pass this as the `tenant` filter of `auditEvents` to read
-    them.
+    in them removed. Pass this value as the tenant filter of auditEvents to read them.
     """
     # tenantpurge.RetainedTenant(token, epoch): what the purge re-keys every area's retained
     # audit_events rows to. One value per deletion, so two deletions of one token stay apart.
     retainedAuditTenant: String!
     """
-    When every storage system had reported clean and the token was released, as an RFC 3339
+    When the deletion completed and the tenant row was removed, as an RFC 3339
     timestamp. Null while the deletion is in progress.
     """
-    # When every storage system had reported clean and the token was released (RFC3339).
-    # Null while the deletion is still in flight.
     completedAt: String
     """
     When the deletion's data was first established as erased, as an RFC 3339 timestamp: every
@@ -1865,9 +1838,7 @@ type Query {
     # One tenant deletion record with its per-store ledger (requires tenant:read).
     #
     # Omit epoch to ask for the token's IN-FLIGHT deletion, which is unambiguous because at
-    # most one can be in flight at a time. A historical one must name its epoch: the token is
-    # reusable, so token alone does not identify a deletion. Null when there is no such
-    # record.
+    # most one can be in flight at a time. Historical records require the epoch.
     tenantDeletion(
         """Token of the deleted tenant."""
         token: String!
@@ -2289,8 +2260,8 @@ type Mutation {
     """
     Creates a tenant at the given tier and returns it. The tenant starts enabled. Fails if
     the tier does not exist, a limit is out of range, the token is already used by an active
-    tenant (error code CONFLICT), or the token is reserved by a tenant that is still being
-    deleted. Requires tenant:write.
+    tenant (error code CONFLICT), or a deleted tenant used the token (TENANT_DELETED).
+    For a retired token, choose another token. The display name can stay the same. Requires tenant:write.
     """
     # Create a tenant, enabled by default, at the requested tier (requires tenant:write).
     createTenant(
@@ -2329,7 +2300,7 @@ type Mutation {
     refreshes for the tenant are refused at once for its members (a superuser can still enter,
     to operate the deletion), and its data is then erased from every storage system in the
     background; track that with tenantDeletion. Returning true means the deletion has started, not that the data
-    is already gone. The tenant's token stays reserved until the deletion completes (see tenantDeletion). Returns
+    is already gone. The tenant's token stays reserved permanently. Returns
     false, changing nothing, if there is no such tenant or it is already being deleted. Fails
     (error code REFERENCE_VIOLATION) while any identity still has a membership in the
     tenant: remove the memberships first. Requires tenant:write.
@@ -2337,7 +2308,7 @@ type Mutation {
     # Begin deleting a tenant by token; returns whether the delete was accepted.
     # It does NOT remove the row: the tenant moves to `purging` with its access cut
     # immediately, and its data is reclaimed afterwards by the purge coordinator,
-    # which removes the row and releases the token once every store reports clean.
+    # which removes the row after both waits.
     # Idempotent in both directions — an unknown or already-purging tenant returns
     # false. Rejected while the tenant still has memberships (requires tenant:write).
     deleteTenant(

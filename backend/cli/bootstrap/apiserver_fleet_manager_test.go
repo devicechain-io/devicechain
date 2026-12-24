@@ -57,7 +57,11 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	}
 	ctx := context.Background()
 	const ns = "dc-fleet"
-	opts := FleetManagerInstallOptions{KubeContext: "envtest", Namespace: DefaultFleetManagerNamespace, noWait: true}
+	raw, err := clientcmd.LoadFromFile(kubeconfig)
+	require.NoError(t, err)
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("HELM_KUBEAPISERVER", "https://127.0.0.1:1")
+	opts := FleetManagerInstallOptions{KubeContext: raw.CurrentContext, Namespace: ns, noWait: true}
 	cluster := dynamicFleetCluster{dyn}
 
 	manifest, err := os.ReadFile("testdata/fleet-observer-v1.18.0/manifest.yaml")
@@ -118,7 +122,8 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 
 	// A re-run upgrades the same release and preserves the observer pod defaults.
 	img := fleetImage{Registry: DefaultImageRegistry, Tag: "v2.0.0", Digest: testOperatorDigest}
-	if err := installFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, testFleetChart(t, img.Tag), img, opts, io.Discard); err != nil {
+	opts.ImageTag, opts.ImageDigest = img.Tag, img.Digest
+	if err := InstallFleetManager(ctx, opts, io.Discard); err != nil {
 		t.Fatalf("re-run: %v", err)
 	}
 	if rel, err := fleetHelmInto(t, kubeconfig, ns).Releases.Last(FleetManagerReleaseName); err != nil || rel.Version != 2 {
@@ -142,7 +147,10 @@ func TestFleetManagerLifecycleOnAnAPIServer(t *testing.T) {
 	}
 
 	// Uninstall removes the release's objects and keeps the CRD.
-	if err := uninstallFleetManager(ctx, fleetHelmInto(t, kubeconfig, ns), cluster, opts.Namespace, false, io.Discard); err != nil {
+	if err := runFleetObserver(ctx, opts.KubeContext, ns, false, io.Discard,
+		func(work context.Context, cfg *action.Configuration, cluster dynamicFleetCluster) error {
+			return uninstallFleetManager(work, cfg, cluster, ns, false, io.Discard)
+		}); err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
 	if _, err := dyn.Resource(fleetManagerGVR).Get(ctx, fleetManagerObjectName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {

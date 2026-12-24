@@ -62,7 +62,8 @@ func TestScopedCommandInterlock(t *testing.T) {
 	devices := []string{"pump"}
 	api.controlEvidenceFor(ctx, evidencePathSingle, devices, "reboot", effect, true, receipt)
 	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		return api.admitEnqueue(tx, receipt, "reboot", devices, nil)
+		_, err := api.admitEnqueue(tx, receipt, []enqueueTarget{{Command: &Command{DeviceToken: "pump", Name: "reboot"}}}, nil)
+		return err
 	}))
 }
 

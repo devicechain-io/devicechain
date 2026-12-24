@@ -61,7 +61,11 @@ import GuideShot from '@site/src/components/GuideShot';
 - 要求单点登录的租户仍会列出，并标注“Requires single sign-on”（需要单点登录），但使用密码登录后无法进入。请改用 SSO 登录。
 - 如果你的账户尚未加入任何租户，控制台会提示这一点。请联系管理员将你加入某个租户。
 
+租户选择器会显示租户名称，并在下方提供可复制的 ID。若多个租户同名，请通过 ID 区分。未命名的租户直接显示 ID。
+
 实例运维人员（超级用户）登录时不选择租户，而是进入管理控制台，详见[管理实例](/user-guide/administering-the-instance)。
+
+在管理控制台的用户菜单中选择**切换到租户**，即可选择你所属的租户。
 
 ## 会话过期 {#when-your-session-expires}
 

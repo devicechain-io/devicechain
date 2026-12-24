@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the user-management service (ADR-008 RBAC).
-import { gql, resolveAuthToken } from '@devicechain/client';
+import { gql, requestLogout, resolveAuthToken } from '@devicechain/client';
 import { graphql } from '@/gql/user-management';
 import type {
   LoginMutation,
@@ -223,6 +223,30 @@ const IDENTITY_MEMBERSHIPS = graphql(`
   }
 `);
 
+// A tenant's display name is read by its own query, apart from sign-in, because a
+// service of the previous release refuses any document that selects the field and sign-in
+// must keep working while old and new pods run side by side. getIdentityMembershipNames
+// never throws: a refused or failed read returns no names and every list shows tenant IDs.
+const IDENTITY_MEMBERSHIP_NAMES = graphql(`
+  query IdentityMembershipNames($identityToken: String!) {
+    identityMemberships(identityToken: $identityToken) {
+      tenant
+      tenantName
+    }
+  }
+`);
+
+export async function getIdentityMembershipNames(identityToken: string): Promise<Record<string, string>> {
+  try {
+    const data = await gql('user-management', IDENTITY_MEMBERSHIP_NAMES, { identityToken }, { anonymous: true });
+    const names: Record<string, string> = {};
+    for (const m of data.identityMemberships) if (m.tenantName) names[m.tenant] = m.tenantName;
+    return names;
+  } catch {
+    return {};
+  }
+}
+
 // getIdentityMemberships re-reads the caller's live memberships from a valid
 // identity token so the tenant picker reflects a mid-session membership change
 // without a re-login. Runs anonymously — the token is validated as an argument.
@@ -273,25 +297,8 @@ const LOGOUT = graphql(`
   }
 `);
 
-export async function logout(token: string): Promise<string | null> {
-  const data = await gql('user-management', LOGOUT, { token }, { anonymous: true });
-  if (!data.logout) throw new Error('The server did not confirm the sign-out');
-  return providerSignOutTarget(data.logout.providerSignOutUrl ?? null);
-}
-
-/**
- * The provider sign-out address the server answered, if it is one a browser may be sent
- * to: an absolute http(s) URL. Anything else (a `javascript:` URL, a relative path) is
- * dropped rather than navigated to, so a malformed answer degrades to signing out here only.
- */
-export function providerSignOutTarget(raw: string | null): string | null {
-  if (!raw) return null;
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
-  } catch {
-    return null;
-  }
+export function logout(tokens: readonly string[]): Promise<string | null> {
+  return requestLogout(LOGOUT, tokens);
 }
 
 // ── Current tenant (authenticated) ──────────────────────────────────────

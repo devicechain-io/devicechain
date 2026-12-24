@@ -133,6 +133,20 @@ func TestUpgradeAcceptsYesLikeInstallAndBootstrap(t *testing.T) {
 	}
 }
 
+func TestAcceptMajorPauseReachesUpgradeOptions(t *testing.T) {
+	flag := upgradeCmd.Flags().Lookup("accept-major-pause")
+	if flag == nil || flag.DefValue != "false" {
+		t.Fatalf("--accept-major-pause must default to false, got %v", flag)
+	}
+	t.Cleanup(func() { upgradeAcceptMajorPause = false })
+	if err := flag.Value.Set("true"); err != nil {
+		t.Fatal(err)
+	}
+	if !upgradeOptions("i", nil, nil, nil).AcceptMajorPause {
+		t.Fatal("--accept-major-pause did not reach UpgradeOptions")
+	}
+}
+
 // The skipped-minor override is off by default and reaches the upgrade.
 func TestAllowSkippedMinorIsOffByDefaultAndReachesTheUpgrade(t *testing.T) {
 	f := upgradeCmd.Flags().Lookup("allow-skipped-minor")

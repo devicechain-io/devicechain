@@ -191,7 +191,7 @@ func stubExecutorClients(t *testing.T, dyn dynamic.Interface, typed *kubefake.Cl
 }
 
 func allowExecutorReviews(typed *kubefake.Clientset, allow func(*authorizationv1.SelfSubjectAccessReview) bool) {
-	typed.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&typed.Fake, "create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		request := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview).DeepCopy()
 		request.Status.Allowed = allow(request)
 		return true, request, nil

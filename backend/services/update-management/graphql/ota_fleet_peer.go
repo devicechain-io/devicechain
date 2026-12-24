@@ -1,0 +1,70 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-update-management/model"
+)
+
+type otaFleetRequest struct {
+	SourceInstance, OperationID, LineID, TenantEpoch string
+	DeviceToken, DeviceIncarnation, ArtifactID       string
+	ArtifactToken, Digest, Component, MinimumTrust   string
+	SignerToken                                      string
+}
+
+func (in otaFleetRequest) request() (model.OTAAssignmentRequest, error) {
+	op, e1 := strconv.ParseInt(in.OperationID, 10, 64)
+	line, e2 := strconv.ParseInt(in.LineID, 10, 64)
+	epoch, e3 := time.Parse(time.RFC3339Nano, in.TenantEpoch)
+	device, e4 := strconv.ParseInt(in.DeviceIncarnation, 10, 64)
+	artifact, e5 := strconv.ParseUint(in.ArtifactID, 10, strconv.IntSize)
+	return model.OTAAssignmentRequest{
+		OTAReceiptKey: model.OTAReceiptKey{SourceInstance: in.SourceInstance, OperationID: op, LineID: line, TenantEpoch: epoch}, DeviceToken: in.DeviceToken, DeviceIncarnation: device,
+		OTAArtifactIdentity: model.OTAArtifactIdentity{ArtifactID: uint(artifact), ArtifactToken: in.ArtifactToken,
+			Digest: in.Digest, Component: in.Component, MinimumTrust: in.MinimumTrust, SignerToken: in.SignerToken},
+	}, errors.Join(e1, e2, e3, e4, e5)
+}
+
+type otaFleetDecision struct{ value model.OTAAssignmentDecision }
+
+func (r *otaFleetDecision) AssignmentToken() string { return r.value.AssignmentToken }
+func (r *otaFleetDecision) AttemptToken() string    { return r.value.AttemptToken }
+func (r *otaFleetDecision) RefusalCode() string     { return r.value.RefusalCode }
+func (r *otaFleetDecision) RefusalDetail() string   { return r.value.RefusalDetail }
+
+func (r *SchemaResolver) OTAFleetReceipt(ctx context.Context, args struct{ Request otaFleetRequest }) (*otaFleetDecision, error) {
+	api, err := r.otaFleetAPI(ctx, auth.OTAFleetHandoff)
+	if err != nil {
+		return nil, err
+	}
+	req, err := args.Request.request()
+	if err != nil {
+		return nil, err
+	}
+	decision, err := api.ReadOTAReceipt(ctx, req)
+	if decision == nil || err != nil {
+		return nil, err
+	}
+	return &otaFleetDecision{*decision}, nil
+}
+
+func (r *SchemaResolver) OTAFleetHandoff(ctx context.Context, args struct{ Request otaFleetRequest }) (*otaFleetDecision, error) {
+	api, err := r.otaFleetAPI(ctx, auth.OTAFleetHandoff)
+	if err != nil {
+		return nil, err
+	}
+	req, err := args.Request.request()
+	if err != nil {
+		return nil, err
+	}
+	decision, err := api.AssignWithOTAReceipt(ctx, req)
+	return &otaFleetDecision{decision}, err
+}

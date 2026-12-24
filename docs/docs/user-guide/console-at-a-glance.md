@@ -83,15 +83,12 @@ sidebar to a narrow strip of icons. Use it again to expand it.
 Every page has a header bar. On the left is the name of the section you are in. On a detail
 page, such as one device, a link on the right takes you back to the list.
 
-At the far right is the tenant chip. It shows which tenant you are working in: the tenant's
-name, with its token underneath.
+At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
 
 <GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the token 'sim-acme' in a monospace font." />
 
 If your tenant has uploaded a logo, the chip shows the logo in place of the building icon.
-If your access is limited to some of the tenant's customers, the second line names those customers
-and your role in place of the token: for example **Acme · viewer**, the customer's name and then
-the token of your role.
+If your access is limited to some of the tenant's customers, the chip also shows those customers and your role, for example **Acme · viewer**.
 Everything you see and change in the console belongs to this tenant. To work in a different
 tenant, sign out and choose it when you sign in again.
 

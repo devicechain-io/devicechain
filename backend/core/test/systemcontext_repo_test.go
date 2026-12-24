@@ -40,7 +40,7 @@ import (
 // in one file routinely carry methods of the same name.
 var sanctionedSystemContexts = map[string][]string{
 	// Lists only tenant IDs across the model; work remains scoped to each tenant.
-	"backend/core/rdb/tenant_sweep.go":           {"RdbManager.TenantsWith"},
+	"backend/core/rdb/tenant_sweep.go":           {"RdbManager.TenantsWithMatching"},
 	"backend/core/rdb/audit.go":                  {"RdbManager.RecordAuthEventLabeled"},
 	"backend/core/rdb/rdb.go":                    {"RdbManager.ExecuteInitialize"},
 	"backend/core/secrets/selftest.go":           {"SelfTest"},
@@ -133,7 +133,7 @@ var sanctionedSystemContexts = map[string][]string{
 	// The driver loop discovers RUNNING operations' (tenant, token) hints only (no line, intent or header field is returned); DriveFleetOperation then re-reads each header and does every write under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_fleet_driver_loop.go": {"Api.fleetDriverCandidates"},
 	// The attribute orphan sweep takes its one-replica session lock and lists the tenants that hold device attribute or generation rows (no row content is read), then removes each tenant's orphans under its own core.WithTenant.
-	"backend/services/device-management/model/api_attribute_orphans.go": {"Api.SweepAllDeviceAttributeOrphans", "Api.attributeOrphanTenants"},
+	"backend/services/device-management/model/api_attribute_orphans.go": {"Api.attributeOrphanTenants"},
 	// The agent-effect relay lists the tenants that have queued effects, then drains each tenant's rows under core.WithTenant.
 	"backend/services/device-management/model/agent_effect_outbox.go":        {"Api.DrainAgentEffects"},
 	"backend/services/device-management/model/api_profile_decoder_health.go": {"Api.TrimDecoderHealth"},
@@ -143,8 +143,6 @@ var sanctionedSystemContexts = map[string][]string{
 	},
 	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingCertificateKicks"},
 	"backend/services/device-management/model/api_x509_revocation_markers.go": {"Api.tenantsOwingMarkers"},
-	// The agent-proposal reaper: one conditional update that can only move overdue PROPOSED rows to EXPIRED.
-	"backend/services/device-management/model/api_agent_proposals.go": {"Api.ExpireAgentProposals"},
 	// command-delivery's agent-command-proposal reaper (the same expiry, stop-only) and the ruled
 	// 30-day retention purge: one bounded DELETE of proposals decided more than 30 days ago,
 	// never a PROPOSED one; neither reads a row back nor writes anything but that.

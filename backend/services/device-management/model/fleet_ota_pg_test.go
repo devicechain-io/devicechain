@@ -8,10 +8,15 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ota"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,6 +88,17 @@ func (g otaGate) start(t *testing.T, fn func() error) *otaCall {
 	return c
 }
 
+// otaFinished is the call's error once it has finished, nil while it runs: err is written before
+// done closes and read only after it, so an assertion message cannot race the call.
+func otaFinished(c *otaCall) error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
 // otaWaiter returns the backend waiting on holder, or zero once call finishes without waiting.
 func otaWaiter(t *testing.T, api *Api, ctx context.Context, holder int64, call *otaCall) int64 {
 	t.Helper()
@@ -141,7 +157,7 @@ func TestFleetPGOTADeleteBeforeSeal(t *testing.T) {
 FOR EACH ROW EXECUTE FUNCTION "device-management".ota_gate()`)
 	del := gate.start(t, otaDelete(api, ctx, dev.Token))
 	deleting := otaWaiter(t, api, ctx, gate.pid, del)
-	require.NotZero(t, deleting, "the delete never reached its row: %v", del.err)
+	require.NotZero(t, deleting, "the delete never reached its row: %v", otaFinished(del))
 	create := gate.start(t, func() error {
 		_, err := api.CreateFleetOperation(otaWriter(ctx), otaRequest(dev.Token), alice.Name)
 		return err
@@ -170,7 +186,7 @@ FOR EACH ROW EXECUTE FUNCTION "device-management".ota_gate()`)
 		return err
 	})
 	sealing := otaWaiter(t, api, ctx, gate.pid, create)
-	require.NotZero(t, sealing, "the create never reached its lines: %v", create.err)
+	require.NotZero(t, sealing, "the create never reached its lines: %v", otaFinished(create))
 	del := gate.start(t, otaDelete(api, ctx, dev.Token))
 	waited := otaWaiter(t, api, ctx, sealing, del)
 	gate.release()
@@ -183,4 +199,113 @@ FOR EACH ROW EXECUTE FUNCTION "device-management".ota_gate()`)
 	var line FleetOperationLine
 	require.NoError(t, api.RDB.DB(ctx).Where("target_id = ?", dev.ID).First(&line).Error)
 	require.True(t, line.RedactedAt.Valid)
+}
+
+type otaReceiptProbe struct {
+	calls, reads int
+	receipt      *ota.FleetReceipt
+	loseReply    bool
+}
+
+func (p *otaReceiptProbe) FleetOTAHandoff(_ context.Context, req ota.FleetHandoff, send bool) (*ota.FleetReceipt, error) {
+	if !send {
+		p.reads++
+		return p.receipt, nil
+	}
+	p.calls++
+	p.receipt = &ota.FleetReceipt{AssignmentToken: fmt.Sprintf("assignment-%d", req.LineID), AttemptToken: "attempt"}
+	if p.loseReply {
+		return nil, errors.New("reply lost")
+	}
+	return p.receipt, nil
+}
+
+func runningOTAHandoff(t *testing.T) (*Api, context.Context, *FleetOperation, []FleetOperationLine, FleetLease, *otaReceiptProbe) {
+	t.Helper()
+	api, ctx, dev := otaRaceFixture(t)
+	ctx = otaWriter(ctx)
+	other := Device{DeviceTypeId: dev.DeviceTypeId}
+	other.Token = "ota-second"
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Create(&other).Error)
+	req := otaRequest(dev.Token, other.Token)
+	req.OTAAssign.MaxInFlight = 1
+	op, err := api.CreateFleetOperation(ctx, req, alice.Name)
+	require.NoError(t, err)
+	op, err = api.StartFleetOperation(ctx, req.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	cleanupFleetTestOperation(t, api, ctx, req.Token)
+	var lines []FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
+	probe := &otaReceiptProbe{}
+	api.OTAHandoff = probe
+	return api, ctx, op, lines, FleetLease{op.ExecutionEpoch, op.Grantee, time.Now().Add(FleetLeaseTTL)}, probe
+}
+
+func TestFleetPGOTAHandoffLostReply(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
+	peer.loseReply = true
+	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	require.ErrorContains(t, err, "reply lost")
+	peer.loseReply = false
+	_, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
+	require.NoError(t, err)
+	replica := NewApi(api.RDB)
+	replica.OTAHandoff = peer
+	require.NoError(t, replica.RunFleetDriver(ctx))
+	require.Equal(t, 1, peer.calls, "receipt replay issued another assignment")
+	require.NoError(t, api.RDB.DB(ctx).First(&lines[0], lines[0].ID).Error)
+	require.Equal(t, peer.receipt.AssignmentToken, lines[0].OTAAssignmentToken.String)
+}
+
+func TestFleetPGOTAHandoffUnknownCapacity(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
+	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&lines[0]).Update("settlement", "AMBIGUOUS").Error)
+	replica := NewApi(api.RDB)
+	replica.OTAHandoff = peer
+	outcome, err := replica.PostFleetLine(ctx, op.ID, lines[1].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostCapacity, outcome.Outcome, "unknown attempt released its slot")
+	require.Equal(t, 1, peer.calls)
+}
+
+func TestFleetPGOTAHandoffRestartBeforeSend(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
+	outcome, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostReserved, outcome.Outcome)
+	require.Zero(t, peer.calls)
+	require.NoError(t, api.RDB.DB(ctx).First(&lines[0], lines[0].ID).Error)
+	require.True(t, lines[0].OTATenantEpoch.Valid && lines[0].OTATenantEpoch.Time.IsZero())
+	replica := NewApi(api.RDB)
+	replica.OTAHandoff = peer
+	_, err = replica.DriveFleetOperation(ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Equal(t, 1, peer.calls, "restart missed the committed reservation")
+}
+
+func TestFleetPGOTAHandoffTenantDeletion(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
+	peer.loseReply = true
+	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	require.ErrorContains(t, err, "reply lost")
+	sys := core.WithSystemContext(ctx)
+	plan, err := tenantpurge.Classify(sys, api.RDB.Database)
+	require.NoError(t, err)
+	attrprotocol.RegisterPurge(plan)
+	tenant, _ := core.TenantFromContext(ctx)
+	_, err = tenantpurge.Sweep(sys, api.RDB.Database, plan, tenant, time.Now(), nil)
+	require.NoError(t, err)
+	result, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostLostRace, result.Outcome, "purged handoff was still eligible")
+	require.Equal(t, 1, peer.reads, "purged handoff reached the peer")
 }

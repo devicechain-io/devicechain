@@ -4,6 +4,8 @@
 package main
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,8 @@ import (
 )
 
 func TestMigrationDiffHarnessHost(t *testing.T) {
+	// The schema job can run this suite while verifying PostgreSQL 17.
+	t.Setenv("MDIFF_EXPECT_PG_MAJOR", "17")
 	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +100,116 @@ func TestReplayPartRequiresLiveSummary(t *testing.T) {
 	}
 }
 
+func TestSchemaRequiresLiveTests(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"clean", ""},
+		{"purge", "missing tenant-purge drill pass"},
+		{"guest", "missing core/rdb guest pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "schema")
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd.Env = append(cmd.Environ(), "SCHEMA_FIXTURE="+tc.name, "GITHUB_OUTPUT="+output)
+			out, err := cmd.CombinedOutput()
+			receipt, readErr := os.ReadFile(output)
+			if tc.want == "" {
+				if err != nil || readErr != nil || !strings.Contains(string(receipt), "schema=goldens coverage migration_tests guest rollout_fence instance_logins") {
+					t.Fatalf("clean schema fixture: exit %v, receipt %q (%v)\n%s", err, receipt, readErr, out)
+				}
+				return
+			}
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), tc.want) || !os.IsNotExist(readErr) {
+				t.Fatalf("schema fixture: exit %v, want %q and no receipt (got %q, %v)\n%s", err, tc.want, receipt, readErr, out)
+			}
+		})
+	}
+}
+
+func TestPostgresStageFailureReport(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const state = "PostgreSQL container state: status=running OOMKilled=false exit_code=0"
+	const crash = "PostgreSQL crashed during this stage; the migrations are not judged"
+	const noCrash = "PostgreSQL restart evidence: none found in the server log"
+	const fatal = "2026-12-23 01:02:03.004 UTC [42] FATAL:  the database system is in recovery mode\n"
+	crashLog := strings.Repeat(fatal, 70) +
+		"2026-12-23 01:02:03.005 UTC [1] LOG:  server process (PID 37) was terminated by signal 11: Segmentation fault\n" +
+		"2026-12-23 01:02:03.005 UTC [1] DETAIL:  Failed process was running: SELECT 'postgresql://fixture'\n" +
+		"2026-12-23 01:02:03.005 UTC [37] STATEMENT:  ALTER ROLE fixture PASSWORD\n\t'fixture-verifier'\n" +
+		"2026-12-23 01:02:03.005 UTC [1] LOG:  statement: SELECT 'fixture-verifier'\n" +
+		"2026-12-23 01:02:03.006 UTC [1] LOG:  all server processes terminated; reinitializing\n" + strings.Repeat(fatal, 120)
+	for _, tc := range []struct{ name, schema, log, verdict string }{
+		{"clean", "clean", "2026-12-23 01:02:03.004 UTC [1] LOG:  database system is ready to accept connections\n", ""},
+		{"stage failure", "purge", fatal, noCrash},
+		{"backend crash", "purge", crashLog, crash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "schema")
+			cmd.Env = append(cmd.Environ(), "SCHEMA_FIXTURE="+tc.schema, "PG_FAILURE_LOG="+tc.log)
+			out, err := cmd.CombinedOutput()
+			log := string(out)
+			if tc.verdict == "" {
+				if err != nil || strings.Contains(log, state) || strings.Contains(log, crash) || strings.Contains(log, noCrash) {
+					t.Fatalf("successful stage emitted diagnostics: %v\n%s", err, log)
+				}
+				return
+			}
+			exit, ok := err.(*exec.ExitError)
+			_, report, found := strings.Cut(log, state)
+			if !ok || exit.ExitCode() != 1 || !found || !strings.Contains(report, tc.verdict) ||
+				!strings.Contains(report, "start PostgreSQL cleanup") {
+				t.Fatalf("expected failure diagnostics before cleanup: %v\n%s", err, log)
+			}
+			if tc.verdict == crash && (!strings.Contains(report, "terminated by signal 11: Segmentation fault") ||
+				strings.Contains(report, "STATEMENT:") || strings.Contains(report, "fixture-verifier") ||
+				strings.Contains(report, "postgresql://") || strings.Count(report, "FATAL:") > 58) {
+				t.Fatalf("expected a bounded, filtered crash window:\n%s", report)
+			}
+		})
+	}
+}
+
+func TestMigrationVerifyRequiresPlannedPostgresMajor(t *testing.T) {
+	scriptPath, err := filepath.Abs("../../../hack/migration-diff.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, version, want string }{
+		{"pg17 job on pg17", "170003", ""},
+		{"pg17 job on pg16", "160015", "migration verify expected PostgreSQL 17, but the server reports PostgreSQL 16"},
+		{"unreadable server version", "", "could not read PostgreSQL server_version_num"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := hostFixtureCommand(t, filepath.ToSlash(scriptPath), "", "schema")
+			output := filepath.Join(t.TempDir(), "outputs")
+			cmd.Env = append(cmd.Environ(), "MDIFF_EXPECT_PG_MAJOR=17", "SERVER_VERSION_FIXTURE="+tc.version,
+				"GITHUB_OUTPUT="+filepath.ToSlash(output))
+			log, err := cmd.CombinedOutput()
+			if tc.want == "" {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 99 ||
+					!strings.Contains(string(log), "Starting verify stage migration_tests") {
+					t.Fatalf("matching server did not reach the test fixture: %v\n%s", err, log)
+				}
+				return
+			}
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 ||
+				!strings.Contains(string(log), tc.want) || strings.Contains(string(log), "Starting verify stage") {
+				t.Fatalf("expected server assertion before running any stage: %v\n%s", err, log)
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatalf("wrong server published a receipt: %v", err)
+			}
+			t.Logf("%s", log)
+		})
+	}
+}
+
 func TestReplayWorkers(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq is required for the real FleetPG count check")
@@ -112,6 +226,10 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing legacy policy witness", "claims-policy", "missing PostgreSQL 16 pass for TestClaimsV20LegacyPolicyIsolation"},
 		{"missing claims signer witness", "claims-signer", "missing PostgreSQL 16 pass for TestClaimsV20ActivationSignerOldPodPostgres"},
 		{"missing claims owner witness", "claims-dm", "missing PostgreSQL 16 pass for TestClaimsV20DMRequiresReadCommitted"},
+		{"missing purge progress witness", "purge-two-slots", "missing PostgreSQL 16 pass for TestPurgeTwoSlotsCompletes"},
+		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
+		{"missing orphan sweep witness", "orphan-sweep", "missing PostgreSQL 16 pass for TestAttributeOrphanSweepRunsOnOneReplicaPostgres"},
+		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
@@ -121,9 +239,9 @@ func TestReplayWorkers(t *testing.T) {
 		{"unlisted claims fixture test", "claims-unlisted", "> model TestUnlistedFixture"},
 		{"skipped claims owner subtest", "claims-subtest", "--- SKIP: TestShadowObservationBlockers/planted"},
 		{"skipped claims signer subtest", "claims-signer-subtest", "--- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted"},
-		{"missing named witness", "storage", "did not pass OldPurgePlannerRace"},
+		{"missing named witness", "storage", "missing protocol-2 storage PostgreSQL pass for TestFleetExecutionV2PostgresOldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
-		{"missing OTA race pass", "ota-count", "2 top-level TestFleetPGOTA* test(s) passed"},
+		{"missing OTA race pass", "ota-count", "6 top-level TestFleetPGOTA* test(s) passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -139,7 +257,7 @@ func TestReplayWorkers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("clean run failed: %v\n%s", err, log)
 				}
-				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15 fleet_ota=3\n"
+				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15 fleet_ota=7\n"
 				if data, err := os.ReadFile(output); err != nil || string(data) != want {
 					t.Fatalf("completion = %q, %v; want %q", data, err, want)
 				}
@@ -245,10 +363,81 @@ func TestMigrationProgressWritesBeforeThePhaseEnds(t *testing.T) {
 func hostFixtureCommand(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "fixture.sh")
-	if err := os.WriteFile(path, []byte(migrationDiffHostFixture), 0o600); err != nil {
+	fixture := strings.Replace(migrationDiffHostFixture, "# AREA_WITNESS_STUBS\n", areaWitnessStubs(t), 1)
+	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.ToSlash(path)}, args...)...)
+	cmd.Env = append(cmd.Environ(), "MDIFF_EXPECT_PG_MAJOR=16")
+	return cmd
+}
+
+// harnessWitnessStub supplies fixed pass output. Cases that coordinate workers,
+// inject a failure, or inspect tags stay in the shell fixture.
+type harnessWitnessStub struct {
+	selector string
+	passes   []string
+}
+
+var harnessWitnessByArea = map[string][]harnessWitnessStub{
+	"migrationdiff":     harnessWitnessMigrationdiff,
+	"core":              harnessWitnessCore,
+	"device-management": harnessWitnessDeviceManagement,
+	"user-management":   harnessWitnessUserManagement,
+}
+
+func areaWitnessStubs(t *testing.T) string {
+	t.Helper()
+	var script strings.Builder
+	selectors := make(map[string]bool)
+	passes := make(map[string]bool)
+	for _, area := range slices.Sorted(maps.Keys(harnessWitnessByArea)) {
+		stubs := harnessWitnessByArea[area]
+		if len(stubs) == 0 {
+			t.Fatalf("empty harness witness area %q", area)
+		}
+		for _, stub := range stubs {
+			if stub.selector == "" || selectors[stub.selector] || len(stub.passes) == 0 {
+				t.Fatalf("empty or duplicate harness witness stub %q in %s", stub.selector, area)
+			}
+			selectors[stub.selector] = true
+			fmt.Fprintf(&script, "    *'%s'*)\n", stub.selector)
+			for _, name := range stub.passes {
+				if name == "" || passes[name] {
+					t.Fatalf("empty or duplicate harness witness %q in %s", name, area)
+				}
+				passes[name] = true
+				fmt.Fprintf(&script, "      echo \"--- PASS: %s (0.01s)\"\n", name)
+			}
+			script.WriteString("      ;;\n")
+		}
+	}
+	return script.String()
+}
+
+func TestHarnessWitnessFiles(t *testing.T) {
+	known := map[string]bool{"core": true, "migrationdiff": true}
+	for _, area := range areas {
+		known[area.name] = true
+	}
+	const prefix, suffix = "harness_witness_", "_test.go"
+	files, err := filepath.Glob(prefix + "*" + suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		area := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(file, prefix), suffix), "_", "-")
+		if !known[area] || len(harnessWitnessByArea[area]) == 0 {
+			t.Errorf("unknown or empty harness witness file %s", file)
+		}
+	}
+	for area := range harnessWitnessByArea {
+		file := prefix + strings.ReplaceAll(area, "-", "_") + suffix
+		if !slices.Contains(files, file) {
+			t.Errorf("missing harness witness file %s", file)
+		}
+	}
+	areaWitnessStubs(t)
 }
 
 const migrationDiffHostFixture = `
@@ -260,8 +449,11 @@ if [[ -z "${WORKER_FIXTURE:-}" ]]; then unset GITHUB_STEP_SUMMARY MDIFF_REPORT_D
 
 docker() {
   case "$1" in
-    pull|run|rm|exec) return 0 ;;
+    pull|run|rm) return 0 ;;
+    exec) if [[ "$*" == *'SHOW server_version_num'* ]]; then printf '%s\n' "${SERVER_VERSION_FIXTURE-160000}"; fi ;;
     port) printf '127.0.0.1:49153\n' ;;
+    inspect) [[ "$*" == *OOMKilled* ]] && echo 'status=running OOMKilled=false exit_code=0' ;;
+    logs) [[ -v PG_FAILURE_LOG ]] && printf '%s' "$PG_FAILURE_LOG" >&2 ;;
     *) return 1 ;;
   esac
 }
@@ -281,6 +473,23 @@ fi
 go() {
   if [[ "$2" == ./verifyplan ]]; then command go "$@"; return; fi
   local status=0
+  if [[ -n "${SCHEMA_FIXTURE:-}" && "$1" == test ]]; then
+    case "${!#}" in
+      ./...)
+        if [[ "$SCHEMA_FIXTURE" != purge ]]; then echo '--- PASS: TestPurgeDrillErasesOneTenantAndLeavesTheOther (0.01s)'; fi
+        return 0 ;;
+      ./rdb/...)
+        if [[ "$SCHEMA_FIXTURE" != guest ]]; then
+          printf '%s\n' '--- PASS: TestAGuestConnectsToADatabaseItDoesNotOwn (0.01s)' \
+            '--- PASS: TestARealMissingDatabaseSurvivesEveryLayerAsOne (0.01s)'
+          witness_passes guest-pg ""
+        fi
+        return 0 ;;
+      ./rolloutfence) witness_passes rollout-fence ""; return ;;
+      ./schema) witness_passes rollout-fence-migration ""; return ;;
+      ./bootstrap) witness_passes instance-logins ""; return ;;
+    esac
+  fi
   if [[ "$*" == *"-mode replay "* ]]; then
     status="${REPLAY_STATUS:-0}"
     if [[ -n "${WORKER_FIXTURE:-}" ]]; then
@@ -353,8 +562,19 @@ meet_worker() {
 }
 
 witness_test() {
-  local n suffix count=15
+  local n omit="" count=15
   case "$*" in
+    *'^TestMigrationLock'*)
+      for suffix in BatchOrder DevicePurge Resumes Successor ContinuousWriters; do
+        if [[ "$WORKER_PLANT" == guard-traffic && "$suffix" == ContinuousWriters ]]; then continue; fi
+        echo "--- PASS: TestMigrationLock$suffix (0.01s)"
+      done
+      ;;
+# AREA_WITNESS_STUBS
+    *'^TestPurgeTwoSlots'*)
+      if [[ "$WORKER_PLANT" == purge-two-slots ]]; then omit=TestPurgeTwoSlotsCompletes; fi
+      witness_passes purge-two-slots "$omit"
+      ;;
     *'^TestFleetPGBulkChange'*)
       meet_worker witnesses replay >&2 || return
       if [[ "$WORKER_PLANT" == count ]]; then count=14; fi
@@ -363,21 +583,26 @@ witness_test() {
       done
       ;;
     *'^TestFleetPGOTA'*)
-      count=3
-      if [[ "$WORKER_PLANT" == ota-count ]]; then count=2; fi
+      count=7
+      if [[ "$WORKER_PLANT" == ota-count ]]; then count=6; fi
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
       done
       ;;
+    *'^TestAttributeOrphanSweep'*)
+      if [[ "$WORKER_PLANT" == orphan-sweep ]]; then omit=TestAttributeOrphanSweepRunsOnOneReplicaPostgres; fi
+      witness_passes attribute-orphan-sweep "$omit"
+      ;;
+    *'^TestClaimsV20OTA'*)
+      if [[ "$WORKER_PLANT" == claims-ota ]]; then omit=TestClaimsV20OTAReplacementPostgres; fi
+      witness_passes claims-update-management "$omit"
+      ;;
     *'ClaimsV20CD'*)
-      for suffix in ConsumeStartBudgetPostgres ExternalHistoryPostgres ExternalPurgePostgres ExternalRollbackPostgres RouteExclusionPostgres RouteClosureWaitsForClaimPostgres \
-          RouteClaimReadsAfterTheLockPostgres RouteFenceDormantPostgres RouteFenceUnderActivationPostgres \
-          WriterCompatibility WriterCatalog WriterRaceAndReplay WriterSnapshotBeforeInstall WriterInstallOverlaps \
-          WriterInstallUnderTraffic WriterHistoricalReplay ReadinessNamesTheGuard; do
-        if [[ "$WORKER_PLANT" == writer && "$suffix" == WriterRaceAndReplay ]]; then continue; fi
-        if [[ "$WORKER_PLANT" == history && "$suffix" == ExternalPurgePostgres ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20CD$suffix (0.01s)"
-      done
+      case "$WORKER_PLANT" in
+        writer) omit=TestClaimsV20CDWriterRaceAndReplay ;;
+        history) omit=TestClaimsV20CDExternalPurgePostgres ;;
+      esac
+      witness_passes claims-command-delivery "$omit"
       # The owner fixture tests exist only under the claimsfixture tag.
       if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
         case "$WORKER_PLANT" in
@@ -389,66 +614,62 @@ witness_test() {
       fi
       ;;
     *'ClaimsV20DM'*)
-      for suffix in V20DMExactPredecessorAndReplay V20DMWarmPolicyAndLegacyWriter V20DMStageOldAndNewTenant V20DMReleaseProofAndProjectionLoss V20DMRequiresReadCommitted V20DMHoldPendingStopsOtherPods V20DMHoldCancelRacesCommit V20DMHoldWritersDoNotDeadlock V20DMWriteDoesNotSendAnotherHeldKey V20DMHeldKeyWritersDoNotDeadlock V20DMConfigurationRevisionGuard V20DMConfigurationGuardMigration V20DMReadinessNamesTheGuard WriterAndCleanupOnPostgres \
-          V20DMRouteExclusionPostgres V20DMRouteClosureWaitsForWriterPostgres V20DMRouteClosureWaitsForDeliveryPostgres \
-          V20DMRouteWriterReadsAfterTheLockPostgres V20DMRouteFenceDormantPostgres \
-          V20DMRouteCancelledDeliveryHoldsTheRoutePostgres V20DMRouteDeletedTypeStaysDeletedPostgres \
-          V20DMProfileNeverOutlivesItsTypePostgres V20DMRouteSettleAgreesWithReadinessPostgres \
-          V20DMDefinitionNeverOutlivesItsProfilePostgres V20DMDeletedParentStaysDeletedPostgres \
-          V20DMTypeNeverOutlivesItsProfilePostgres V20DMProfileDeleteWaitIsBoundedPostgres \
-          V20DMReviewNeverOutlivesItsProfilePostgres V20DMOrphanRepairPostgres V20DMTypeRepointsDoNotDeadlockPostgres \
-          V20DMStaleRetypeDoesNotDeadlockPostgres V20DMStaleRetypeIsRefusedPostgres \
-          V20DMRetypeFromADeletedSourceIsStalePostgres V20DMParentWritersDoNotDeadlockWithPurgePostgres \
-          V20DMCrossTenantOrphanRepairsDoNotDeadlockPostgres V20DMRestoredProfileIsNotPassedOverPostgres V20DMLateRestoredProfileVictimIsStalePostgres \
-          V20DMTypeRepointBusyDevicePostgres V20DMDeletesRetryAgainstPurgePostgres V20DMAreaDeleteRetriesLateLockTimeoutPostgres \
-          V20DMRouteMQTT5Postgres V20DMRouteMQTT5DormantPostgres \
-          V20DMWriterCompatibility V20DMWriterCatalog V20DMWriterRaceAndReplay V20DMWriterSnapshotBeforeInstall \
-          V20DMWriterInstallOverlaps V20DMWriterInstallUnderTraffic V20DMWriterHistoricalReplay; do
-        if [[ "$WORKER_PLANT" == claims-dm && "$suffix" == V20DMRequiresReadCommitted ]]; then continue; fi
-        echo "--- PASS: TestClaims$suffix (0.01s)"
-      done
-      echo "--- PASS: TestAttributeJournalHoldBracketsFleetPostingOnPostgres (0.01s)"
+      if [[ "$WORKER_PLANT" == claims-dm ]]; then omit=TestClaimsV20DMRequiresReadCommitted; fi
+      witness_passes claims-device-management "$omit"
       if [[ "$*" == *'-tags integration,claimsfixture '* ]]; then
         if [[ "$WORKER_PLANT" == claims-dm-fixture ]]; then fixture_passes TestApplyControlOperation; else fixture_passes none; fi
       fi
       ;;
     *'^TestClaimsV20ActivationSigner'*)
-      for suffix in FirstKey Registry Journal OldPod; do
-        if [[ "$WORKER_PLANT" == claims-signer && "$suffix" == OldPod ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20ActivationSigner${suffix}Postgres (0.01s)"
-        if [[ "$WORKER_PLANT" == claims-signer-subtest && "$suffix" == OldPod ]]; then
-          echo "    --- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted (0.00s)"
-        fi
-      done
+      if [[ "$WORKER_PLANT" == claims-signer ]]; then omit=TestClaimsV20ActivationSignerOldPodPostgres; fi
+      witness_passes claims-signer "$omit"
+      if [[ "$WORKER_PLANT" == claims-signer-subtest ]]; then
+        echo "    --- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted (0.00s)"
+      fi
       ;;
     *'^TestClaimsV20'*)
-      for suffix in RequestReplayAndConflict OneOpenOperationAndLeaseTakeover ReceiptBindingAndDecisionUniqueness \
-          PolicyRevisionConstraintsAndOldWriter UMCrashReplayAndTenantErasure CoordinatorUsesTheDurableSigner \
-          OldPolicyWriteStopsAnOpenActivation PolicyEpochGuard LegacyInstanceInsertWaitsForPrepare \
-          LegacyPolicyIsolation PolicyEpochBusyMigration PolicyEpochMigrationPurgeOrder DeliveryReturnProtectsRouteUntilBothLifts PostCommitDeliveryRecovery DeliveryHoldRecovery DeliveryDeadlineOnASlowPod RestrictedRecovery; do
-        if [[ "$WORKER_PLANT" == claims && "$suffix" == UMCrashReplayAndTenantErasure ]]; then continue; fi
-        if [[ "$WORKER_PLANT" == claims-policy && "$suffix" == LegacyPolicyIsolation ]]; then continue; fi
-        echo "--- PASS: TestClaimsV20$suffix (0.01s)"
-      done
+      case "$WORKER_PLANT" in
+        claims) omit=TestClaimsV20UMCrashReplayAndTenantErasure ;;
+        claims-policy) omit=TestClaimsV20LegacyPolicyIsolation ;;
+      esac
+      witness_passes claims-journal "$omit"
       ;;
     *'^TestEffectPermitPostgres'*)
-      for suffix in Contention Recovery EffectIdentityRace IdentityStorageAndPurge ConcurrentConsumeSucceedsOnce HandoffClaimWaitsForRelease HandoffFence ReplayAfterDeviceChange; do
-        echo "--- PASS: TestEffectPermitPostgres$suffix (0.01s)"
-      done
+      witness_passes effect-permit "" || return
       if [[ "$WORKER_PLANT" == permit ]]; then return 97; fi
       ;;
     *'^TestFleetExecutionV2Postgres'*)
-      for suffix in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead PartitionedDueGenericPlan StripedAccounting StripedPromotion StripedMigrationTakesNoLineLock PurgeLocksLinesInOrder PurgeRetriesForPlanners PurgePlannerRace OldPurgePlannerRace; do
-        if [[ "$WORKER_PLANT" == storage && "$suffix" == OldPurgePlannerRace ]]; then continue; fi
-        echo "--- PASS: TestFleetExecutionV2Postgres$suffix (0.01s)"
-      done
+      if [[ "$WORKER_PLANT" == storage ]]; then omit=TestFleetExecutionV2PostgresOldPurgePlannerRace; fi
+      witness_passes protocol-storage "$omit"
+      ;;
+    *'^TestProviderCreateHidesRowUntilKeyCommitPG'*)
+      echo "--- PASS: TestProviderCreateHidesRowUntilKeyCommitPG (0.01s)"
+      ;;
+    *'^TestResolveProviderCredentialPairPG'*)
+      echo "--- PASS: TestResolveProviderCredentialPairPG (0.01s)"
+      ;;
+    *'^TestChannelPair'*)
+      witness_passes notification-channel-pair ""
       ;;
     *) return 99 ;;
   esac
 }
 
+# The positive fixture follows the manifest. Each omitted pass is planted by an
+# independent hard-coded name so removing that name from the manifest fails the control.
+witness_passes() {
+  local names name
+  names="$(read_witnesses "$1")" || return
+  while IFS= read -r name; do
+    if [[ "$name" == "$2" ]]; then continue; fi
+    if [[ "$name" == */* ]]; then printf '    '; fi
+    printf -- '--- PASS: %s (0.01s)\n' "$name"
+  done <<<"$names"
+}
+
 python3() {
   if [[ -n "${WORKER_FIXTURE:-}" ]]; then return 0; fi
+  if [[ -n "${SCHEMA_FIXTURE:-}" && "$1" == */upgrade-overlap.py ]]; then witness_passes upgrade-overlap ""; return; fi
   return 99
 }
 

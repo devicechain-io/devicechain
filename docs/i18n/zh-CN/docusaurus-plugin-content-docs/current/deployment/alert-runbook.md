@@ -1149,6 +1149,14 @@ Events are arriving faster than the event store persists them
 
 **含义与处理方式.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**严重程度:** `critical` · **规则组:** `devicechain.jetstream-delivery`
+
+租户写入屏障导致事件被保留
+
+**含义与处理方式.** 检查 event-management 日志中的 tenant_token 及日志中提供的 fence_epoch。检查 user-management 能否核实租户状态。如果租户处于活跃状态，确认租户注册库与事件库是否恢复到彼此一致的时间点。参照恢复指南，在确认哪项删除决定有效之前保留写入屏障。避免重启消费者。JetStream 的保留策略和剩余投递次数限制了事件恢复。
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **严重程度:** `critical` · **规则组:** `devicechain.jetstream-delivery`
@@ -1265,9 +1273,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+投递次数耗尽的通知仍待确认
 
-**含义与处理方式.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**含义与处理方式.** 流 ‹stream› 已连续 15 分钟有待确认的通知，当前剩余 ‹value› 条。请检查各服务的运行状况和记录器日志。即使已写入死信，修复操作也可能失败。只有确认消费者已停用且没有待记录或待修复的工作后，才能删除该通知。
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 

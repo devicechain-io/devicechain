@@ -56,3 +56,40 @@ func TestReadSnapshotPastItsBoundFails(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+func TestTenantMembersPageSnapshotDeadline(t *testing.T) {
+	s, db := newEpochTestStore(t)
+	id := createIdentity(t, s, "snapshot-member@example.com")
+	_, err := s.AddMembership(t.Context(), id.ID, "acme", nil)
+	require.NoError(t, err)
+
+	var deadlines []time.Time
+	require.NoError(t, db.Callback().Query().Before("gorm:query").
+		Register("test:members_page_deadline", func(q *gorm.DB) {
+			deadline, ok := q.Statement.Context.Deadline()
+			require.True(t, ok, "every page query must have a deadline")
+			deadlines = append(deadlines, deadline)
+		}))
+
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	rows, page, err := s.TenantMembers(ctx, "acme", MemberSearchCriteria{})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 1, page.TotalRecords)
+	require.GreaterOrEqual(t, len(deadlines), 3, "must observe count, page and identity reads")
+	for _, got := range deadlines {
+		require.Equal(t, deadline, got, "page queries must keep the caller deadline")
+	}
+
+	deadlines = nil
+	start := time.Now()
+	_, _, err = s.TenantMembers(t.Context(), "acme", MemberSearchCriteria{})
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(deadlines), 3)
+	require.WithinDuration(t, start.Add(5*time.Second), deadlines[0], time.Second)
+	for _, got := range deadlines {
+		require.Equal(t, deadlines[0], got, "page queries must share the fallback deadline")
+	}
+}

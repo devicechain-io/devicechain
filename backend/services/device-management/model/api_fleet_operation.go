@@ -162,7 +162,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 
 func (api *Api) fleetOperationByToken(ctx context.Context, token string) (*FleetOperation, error) {
 	var op FleetOperation
-	err := api.RDB.DB(ctx).Where("token = ?", token).First(&op).Error
+	err := api.passDB(ctx).Where("token = ?", token).First(&op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -220,7 +220,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		var active control.Activation
 		if n.kind == FleetKindConfigSet || n.kind == FleetKindFacetsSet {
 			var err error
-			active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
+			active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(tx.Statement.Context))
 			if err != nil {
 				return err
 			}
@@ -241,6 +241,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			SettleDeadlineS: int32(n.safety.SettleDeadlineSeconds), Initiator: actor,
 			CreatedBy: sql.NullString{String: actor, Valid: true},
 		}
+		tx = fleetOperationAudit(tx, op.Kind)
 		if err := tx.Create(op).Error; err != nil {
 			return err
 		}

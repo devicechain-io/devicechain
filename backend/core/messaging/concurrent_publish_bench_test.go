@@ -48,7 +48,7 @@ func BenchmarkConcurrentAwaitedPublish(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.Cleanup(ow.Close)
-	js, err := nmgr.nc.JetStream(nats.PublishAsyncTimeout(publishWait), nats.PublishAsyncMaxPending(4096))
+	js, err := testJetStream(nmgr.nc, nats.PublishAsyncTimeout(publishWait), nats.PublishAsyncMaxPending(4096))
 	if err != nil {
 		b.Fatal(err)
 	}

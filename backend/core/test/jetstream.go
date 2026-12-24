@@ -1,6 +1,11 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Pattern: keep a standalone JetStream store across worker restarts
+// Use: StartJetStream
+// Replaces: local embedded broker setup and store teardown code
+// Example: backend/services/device-management/processor/resolved_envelope_cluster_test.go checks resolved sends against a retained broker stream
+// Not for: replicated stream and route fault tests, which use StartJetStreamCluster
 package test
 
 import (
@@ -9,7 +14,23 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/stretchr/testify/require"
 )
+
+// StartJetStream runs a standalone JetStream server with an isolated store.
+func StartJetStream(t testing.TB) *natsserver.Server {
+	t.Helper()
+	srv, err := natsserver.NewServer(&natsserver.Options{
+		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: JetStreamStoreDir(t),
+	})
+	require.NoError(t, err)
+	go srv.Start()
+	require.True(t, srv.ReadyForConnections(10*time.Second), "embedded nats server not ready")
+	t.Cleanup(srv.Shutdown)
+	return srv
+}
 
 // JetStreamStoreDir returns an empty directory for an embedded nats-server's JetStream
 // store, removed when tb finishes. Use it wherever a test would have written

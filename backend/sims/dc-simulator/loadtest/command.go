@@ -328,7 +328,7 @@ func ensureCommandRule(ctx context.Context, rt *sim.Runtime, cfg CommandConfig) 
 		return fmt.Errorf("detectionRulesByToken: %w", err)
 	}
 	if len(existing.DetectionRulesByToken) > 0 {
-		return fmt.Errorf("harness command rule %q already exists on this tenant — the command harness requires a FRESH tenant (destroy + recreate the sim) so residual detection latches / command rows cannot skew the durable verdict", HarnessCommandRuleToken)
+		return fmt.Errorf("harness command rule %q already exists on this tenant — the command harness requires a FRESH tenant (destroy the sim and create one under a new name) so residual detection latches / command rows cannot skew the durable verdict", HarnessCommandRuleToken)
 	}
 
 	// 1. The command definition — a no-argument command in the profile's vocabulary,

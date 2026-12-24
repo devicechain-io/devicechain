@@ -125,7 +125,7 @@ func tenantFamily() putest.Family[*Service] {
 			}
 			enabled := true
 			if _, err := s.CreateTenant(ctx, TenantInput{
-				Token: token, Name: "Acme", TierToken: seededTierToken, Config: cfg,
+				Token: new(token), Name: "Acme", TierToken: seededTierToken, Config: cfg,
 				AiExternalEnabled: &enabled,
 				// Every value sits inside 1–100, which is the intersection of every
 				// validator these eleven fields carry: rates and bursts must be positive,

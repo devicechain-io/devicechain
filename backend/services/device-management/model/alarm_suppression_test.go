@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -859,8 +860,7 @@ func TestSuppressionNegativeCacheIsTenantLocalAndInvalidated(t *testing.T) {
 	require.Equal(t, 4, count, "negative cache expires at five seconds")
 }
 
-// A lookup that read an empty tenant before a local creation must not store that emptiness after the
-// creation invalidated the cache: the creator's next alarm is suppressed at once, not five seconds on.
+// A window created during the fill must suppress even the alarm that overlapped the creation.
 func TestSuppressionCacheLateEmptyFillDoesNotOutliveInvalidation(t *testing.T) {
 	api, ctx, id := newSuppressionTestApi(t)
 	w := suppressionTestWindow()
@@ -879,11 +879,76 @@ func TestSuppressionCacheLateEmptyFillDoesNotOutliveInvalidation(t *testing.T) {
 	t.Cleanup(func() { suppressionFillHookForTest = nil })
 	match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
 	require.NoError(t, err)
-	require.Nil(t, match, "this lookup read the tenant before the window existed")
 	require.True(t, created)
-	match, err = api.SuppressionFor(ctx, id, "hot", "MINOR", start)
-	require.NoError(t, err)
 	require.NotNil(t, match, "the empty answer read before the creation outlived its invalidation")
+	require.Equal(t, w.Token, match.WindowToken)
+}
+
+func TestSuppressionCacheFillStopsUnderContinuousEdits(t *testing.T) {
+	api, ctx, id := newSuppressionTestApi(t)
+	w := suppressionTestWindow()
+	start := time.Now().UTC().Add(-time.Minute)
+	end := start.Add(time.Hour)
+	w.StartTime, w.EndTime = &start, &end
+	_, err := api.CreateAlarmSuppressionWindow(ctx, &w)
+	require.NoError(t, err)
+
+	fills := 0
+	suppressionFillHookForTest = func() {
+		fills++
+		if fills > 2 {
+			return
+		}
+		_, err := api.UpdateAlarmSuppressionWindow(ctx, w.Token, &AlarmSuppressionUpdateRequest{
+			Name: dcgraphql.OptionalStringOf(fmt.Sprintf("edit %d", fills)),
+		})
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { suppressionFillHookForTest = nil })
+	match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.NoError(t, err)
+	require.Equal(t, 2, fills)
+	require.NotNil(t, match)
+	require.Equal(t, "edit 1", match.WindowName)
+	require.Empty(t, api.suppressionCache.tenants)
+}
+
+func TestSuppressionFailedRereadReturnsFirstAnswer(t *testing.T) {
+	api, ctx, id := newSuppressionTestApi(t)
+	w := suppressionTestWindow()
+	start := time.Now().UTC().Add(-time.Minute)
+	end := start.Add(time.Hour)
+	w.StartTime, w.EndTime = &start, &end
+	_, err := api.CreateAlarmSuppressionWindow(ctx, &w)
+	require.NoError(t, err)
+
+	other := core.WithTenant(ctx, "other")
+	_, err = api.CreateAlarmSuppressionWindow(other, &w)
+	require.NoError(t, err)
+	fail := false
+	failures := 0
+	db := api.RDB.Database
+	const callback = "test:suppression_reread_failure"
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+		if fail && tx.Statement.Schema != nil && tx.Statement.Schema.Table == "alarm_suppression_windows" {
+			failures++
+			_ = tx.AddError(errors.New("reread failed"))
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Row().Remove(callback)) })
+	suppressionFillHookForTest = func() {
+		_, err := api.UpdateAlarmSuppressionWindow(other, w.Token, &AlarmSuppressionUpdateRequest{
+			Name: dcgraphql.OptionalStringOf("other tenant's edit"),
+		})
+		require.NoError(t, err)
+		fail = true
+	}
+	t.Cleanup(func() { suppressionFillHookForTest = nil })
+
+	match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+	require.Equal(t, 1, failures, "the unrelated edit must cause just one reread")
+	require.NoError(t, err)
+	require.NotNil(t, match)
 	require.Equal(t, w.Token, match.WindowToken)
 }
 
@@ -903,10 +968,11 @@ func TestSuppressionCacheLateEmptyFillCannotOverwriteNewerFill(t *testing.T) {
 		// Simulate a peer write without local invalidation, then let the second
 		// fill publish before the first one returns from this hook.
 		require.NoError(t, api.RDB.DB(ctx).Create(&w).Error)
-		match, err := api.SuppressionFor(ctx, id, "hot", "MINOR", start)
+		// Bypass the flight to exercise the ordering guard on two same-generation fills.
+		windows, err := api.suppressionWindowsOnce(ctx, "acme", api.suppressionCache.generation.Load(), false)
 		require.NoError(t, err)
-		require.NotNil(t, match)
-		require.Equal(t, w.Token, match.WindowToken)
+		require.Len(t, windows, 1)
+		require.Equal(t, w.Token, windows[0].window.Token)
 	}
 	t.Cleanup(func() { suppressionFillHookForTest = nil })
 

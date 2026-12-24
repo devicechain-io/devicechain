@@ -94,6 +94,20 @@ func stealLease(t *testing.T, cs *fake.Clientset, ns, newHolder string) {
 	}
 }
 
+// prependFakeReactor uses the same lock that Fake.Invokes holds while walking
+// the reactor chain. Restore temporary reactors in reverse registration order.
+func prependFakeReactor(client *k8stesting.Fake, verb, resource string, react k8stesting.ReactionFunc) func() {
+	client.Lock()
+	defer client.Unlock()
+	previous := client.ReactionChain
+	client.PrependReactor(verb, resource, react)
+	return func() {
+		client.Lock()
+		defer client.Unlock()
+		client.ReactionChain = previous
+	}
+}
+
 // breakVerb arms a reactor that makes one verb on leases fail the way a partition
 // or an overloaded API server does — a server-side error, NOT a NotFound, because
 // the two lead the code under test somewhere different on purpose.
@@ -102,7 +116,7 @@ func stealLease(t *testing.T, cs *fake.Clientset, ns, newHolder string) {
 // real claim first and break the API afterwards.
 func breakVerb(cs *fake.Clientset, verb string) *atomic.Bool {
 	broken := &atomic.Bool{}
-	cs.PrependReactor(verb, "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&cs.Fake, verb, "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		if !broken.Load() {
 			return false, nil, nil
 		}
@@ -239,6 +253,10 @@ func TestTheRefusalReportsStalenessWithoutAssertingTheHolderIsDead(t *testing.T)
 	}
 
 	stale := held.Error()
+	held.observer = true
+	if msg := held.Error(); !strings.Contains(msg, "dcctl instances reclaim --kube-context "+testKubeContext) {
+		t.Errorf("the stale observer refusal does not name instances reclaim: %s", msg)
+	}
 	ordinary := (&ClaimHeldError{
 		Instance: held.Instance, Holder: held.Holder, Renewed: time.Now(),
 	}).Error()
@@ -743,7 +761,7 @@ func TestCheckHeldAsksTheApiServerRatherThanReadingAFlag(t *testing.T) {
 		releaseOnCleanup(t, c)
 
 		gets := &atomic.Int32{}
-		cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&cs.Fake, "get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 			gets.Add(1)
 			return true, nil, apierrors.NewInternalError(errors.New("the API server is not answering"))
 		})
@@ -771,7 +789,7 @@ func TestCheckHeldAsksTheApiServerRatherThanReadingAFlag(t *testing.T) {
 		}
 		releaseOnCleanup(t, c)
 
-		cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&cs.Fake, "get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 			// The renewal goroutine's discovery, landing while this read fails.
 			c.setLost(fmt.Errorf("%w: it is now held by %s", ErrClaimLost, theirs))
 			return true, nil, apierrors.NewInternalError(errors.New("the API server is not answering"))
@@ -801,20 +819,15 @@ func TestConfirmHeldDoesNotFallBack(t *testing.T) {
 	if err := c.ConfirmHeld(t.Context()); err != nil {
 		t.Fatalf("control: a held lease did not confirm: %v", err)
 	}
-	failing := true
-	cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if failing {
-			return true, nil, apierrors.NewInternalError(errors.New("the API server is not answering"))
-		}
-		return false, nil, nil
-	})
+	failing := breakVerb(cs, "get")
+	failing.Store(true)
 	if err := c.CheckHeld(t.Context()); err != nil {
 		t.Fatalf("control: the step fence should carry on through one unanswered read: %v", err)
 	}
 	if err := c.ConfirmHeld(t.Context()); err == nil || errors.Is(err, ErrClaimLost) {
 		t.Fatalf("err = %v, want an unconfirmed lease that is not (yet) a loss", err)
 	}
-	failing = false
+	failing.Store(false)
 	stealLease(t, cs, testClaimNS, theirs)
 	if err := c.ConfirmHeld(t.Context()); !errors.Is(err, ErrClaimLost) {
 		t.Fatalf("err = %v, want a stolen lease reported lost", err)
@@ -955,7 +968,7 @@ func TestReleaseCheckedRetriesAConflictWhileStillTheHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		left := tc.conflicts
-		cs.PrependReactor("delete", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&cs.Fake, "delete", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 			if left > 0 {
 				left--
 				return true, nil, conflict
@@ -995,7 +1008,7 @@ func TestReleaseCheckedAnswersOnlyForItsOwnLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&cs.Fake, "get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewInternalError(errors.New("the API server is not answering"))
 	})
 	if err := c.ReleaseChecked(t.Context()); err == nil {
@@ -1407,7 +1420,7 @@ func TestConfirmHeldNeedsAnAcknowledgedRenewalWhenTheClockIsSuspect(t *testing.T
 		t.Fatal(err)
 	}
 	gvr := coordinationv1.SchemeGroupVersion.WithResource("leases")
-	cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&cs.Fake, "update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		cur, _ := cs.Tracker().Get(gvr, testClaimNS, claimLeaseName)
 		stolen := cur.(*coordinationv1.Lease).DeepCopy()
 		other := "another-operator"

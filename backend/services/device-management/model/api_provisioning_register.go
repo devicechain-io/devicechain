@@ -730,6 +730,9 @@ func classifyProvisionConflict(tenant string, request *ProvisionRequest, err err
 	return ErrProvisioningAlreadyProvisioned
 }
 
+// ErrProvisioningBusy is a retryable registration refusal when a concurrent write holds a lock.
+var ErrProvisioningBusy = errors.New("device registration is busy; retry the connection")
+
 // mapProvisionError leaves a refusal alone and folds a tenant being erased into the generic
 // authentication failure; anything else is an internal error for the caller to report as such.
 func mapProvisionError(err error) error {
@@ -743,12 +746,12 @@ func mapProvisionError(err error) error {
 	case errors.Is(err, rdb.ErrTenantPurged):
 		return ErrProvisioningFailed
 	case rdb.IsLockNotAvailable(err), errors.Is(err, errDevicesBusy):
-		return ErrX509RenewalBusy
+		return ErrProvisioningBusy
 	case errors.Is(err, unitswap.ErrBlocked):
 		// The device this request resolved changed (moved, recreated or swapped) before its
 		// lock. Nothing was written and a fresh request resolves again, so both transports
 		// answer it as busy; the refusal stays in the chain, so it still reads as blocked.
-		return fmt.Errorf("%w: %w", ErrX509RenewalBusy, err)
+		return fmt.Errorf("%w: %w", ErrProvisioningBusy, err)
 	default:
 		return err
 	}

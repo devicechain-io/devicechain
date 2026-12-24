@@ -776,8 +776,7 @@ func (api *Api) Rollouts(ctx context.Context, c RolloutSearchCriteria) (*Rollout
 
 // outcomeFilter is the SQL predicate (over the targets joined to their attempts) for one outcome.
 func outcomeFilter(q *gorm.DB, outcome string) *gorm.DB {
-	finished := []string{string(ota.StateUpdated), string(ota.StateFailed), string(ota.StateTimedOut),
-		string(ota.StateCancelled), string(ota.StateUnknown)}
+	finished := append(terminalAttemptStates(), ota.StateUnknown)
 	dispatched := "update_rollout_targets.status = '" + TargetDispatched + "'"
 	switch outcome {
 	case OutcomePending:
@@ -1081,7 +1080,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		api.publishCurrentAssignment(ctx, v)
+		api.publishCurrentAssignment(ctx, v, issuerScope{})
 	}
 	if lookupErr != nil {
 		return res, lookupErr

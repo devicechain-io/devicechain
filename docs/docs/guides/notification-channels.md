@@ -219,7 +219,7 @@ Two more settings shape delivery:
 - **`throttleSeconds`** is the minimum gap between notifications for the *same* alarm, so a flapping condition does not flood a channel. A change that escalates the alarm's severity is not throttled. `null` means no throttle.
 - **`escalateAfterSeconds`** and **`maxEscalations`**: when set (> 0), an alarm that stays **unacknowledged and uncleared** for that long after its last notification is re-notified, up to the cap. If `maxEscalations` is unset or `0`, a service-wide default cap of 5 applies. A `null`/`0` `escalateAfterSeconds` disables escalation for the policy.
 
-Escalation is safe to run on several replicas: each escalation tier is claimed before it is sent, so exactly one replica delivers it. Each alarm has **one shared escalation clock and tier**. If several escalating policies match, the shortest window sets the cadence, and every cap counts against the shared tier.
+Escalation is safe to run on several replicas: a replica reserves each escalation tier before sending it, and the others leave it alone while the reservation lasts. If that replica stops before it records the result, or its send outlasts the reservation, another replica takes the tier over, and the page can then be repeated. Each alarm has **one shared escalation clock and tier**. If several escalating policies match, the shortest window sets the cadence, and every cap counts against the shared tier.
 
 The escalation window starts when the platform sends the page, independently of the device event timestamp.
 

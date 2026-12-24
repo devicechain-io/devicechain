@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/devicechain-io/dc-microservice/presence"
 	"hash/fnv"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	esproto "github.com/devicechain-io/dc-event-sources/proto"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/rs/zerolog/log"
 )
 
@@ -93,23 +93,22 @@ func demotionReason(actor, reason string) string {
 	return fmt.Sprintf("operator-demotion(actor=%s): %s", actor, reason)
 }
 
-// demotionDedupID keys a demotion on (tenant, device, session), which is exactly the
-// thing being released — so a retry, or two replicas answering the same operator
-// click, collapse onto one event.
-//
-// 🔑 NO NONCE, DELIBERATELY, AND THE OPPOSITE CHOICE IS RIGHT FOR THE OTHER PRODUCER.
-// This mutation is a RE-DERIVATION: "release session S of device D", a statement whose
-// truth does not depend on when it was said, so two of them are the same event and
-// must collapse. A source's own boundary drain is an OBSERVATION per pass ("as of this
-// tick, this row's authority is stale") and carries a nonce, because a tick whose write
-// failed must not be suppressed by the previous tick's dedup entry.
+// demotionDedupID keys a release on the session, or on the stored assertion
+// when there is no session. Retrying a release uses the same ID even if telemetry
+// changes the source, while the next assertion gets its own ID.
+// The device incarnation is left out on purpose: a background sweep can fill in a
+// missing one between two tries, and the same assertion would then get two IDs.
 //
 // It is a fixed-width fnv-64a over NUL-separated parts behind the origin prefix, the
 // same construction the ingest emitters use: the dedup window holds every id it has
 // seen in memory for its full duration, so id size is a memory cost.
-func demotionDedupID(tenant, deviceToken string, sessionId uint64) string {
+func demotionDedupID(tenant string, row *DeviceState) string {
 	h := fnv.New64a()
-	for _, p := range []string{"sc", tenant, deviceToken, strconv.FormatUint(sessionId, 10), demotionDedupState} {
+	parts := []string{"sc", tenant, row.DeviceToken, strconv.FormatUint(row.SessionId, 10), demotionDedupState}
+	if row.SessionId == 0 {
+		parts = append(parts, row.PresenceTime.Time.UTC().Format(time.RFC3339Nano))
+	}
+	for _, p := range parts {
 		_, _ = h.Write([]byte(p))
 		_, _ = h.Write([]byte{0})
 	}
@@ -117,8 +116,8 @@ func demotionDedupID(tenant, deviceToken string, sessionId uint64) string {
 }
 
 // EmitDemotion publishes one device's demotion. source is the EVENT SOURCE whose
-// custody is being released; sessionId is the session the projection row currently
-// holds; occurredAt is the demotion's own instant.
+// custody is being released, row holds the assertion, and occurredAt is the
+// demotion's own instant.
 //
 // 🔴 source IS THE ARGUMENT AND NEVER "device-state". MergeDeviceState refreshes
 // device_states.source from every resolved event that carries one, so emitting under
@@ -129,8 +128,8 @@ func demotionDedupID(tenant, deviceToken string, sessionId uint64) string {
 // The tenant is read from context rather than passed, so the subject the message is
 // published to and the tenant its dedup id is scoped by cannot disagree. A call with
 // no tenant in context is refused, not published unscoped.
-func (e *DemotionEmitter) EmitDemotion(ctx context.Context, source, deviceToken string,
-	sessionId uint64, occurredAt time.Time, reason string) error {
+func (e *DemotionEmitter) EmitDemotion(ctx context.Context, source string,
+	row *DeviceState, occurredAt time.Time, reason string) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return core.ErrNoTenant
@@ -139,7 +138,7 @@ func (e *DemotionEmitter) EmitDemotion(ctx context.Context, source, deviceToken 
 	occStr := occurred.Format(time.RFC3339Nano)
 	uev := &esmodel.UnresolvedEvent{
 		Source:        source,
-		Device:        deviceToken,
+		Device:        row.DeviceToken,
 		EventType:     eventtype.StateChange,
 		OccurredTime:  occurred,
 		ProcessedTime: e.now().UTC(),
@@ -158,7 +157,7 @@ func (e *DemotionEmitter) EmitDemotion(ctx context.Context, source, deviceToken 
 			// The session being released, read off the row. This is the whole mechanism:
 			// a demotion applies only against the session the projection still holds, so
 			// a row that has moved on — a real reconnect, a repair — refuses it.
-			SessionId:    strconv.FormatUint(sessionId, 10),
+			SessionId:    strconv.FormatUint(row.SessionId, 10),
 			OccurredTime: &occStr,
 		},
 	}
@@ -167,9 +166,9 @@ func (e *DemotionEmitter) EmitDemotion(ctx context.Context, source, deviceToken 
 		return err
 	}
 	return e.writer.WriteMessages(ctx, messaging.Message{
-		Key:     []byte(deviceToken),
+		Key:     []byte(row.DeviceToken),
 		Value:   encoded,
-		DedupID: demotionDedupID(tenant, deviceToken, sessionId),
+		DedupID: demotionDedupID(tenant, row),
 	})
 }
 
@@ -193,6 +192,7 @@ type PresenceDemotionResult struct {
 	// cursor for the next page. Zero when the page was empty. Resuming from the last
 	// row KEPT would re-read every skipped row on every subsequent page, which for a
 	// permanently-skippable row is a walk that never ends.
+	// On a publish error, LastId is the last acknowledged row instead.
 	LastId uint64
 }
 
@@ -250,6 +250,7 @@ func (api *Api) DemoteAssertedPresence(ctx context.Context, source string, token
 	full := demotionReason(actor, reason)
 	now := api.demotions.now().UTC()
 	result := &PresenceDemotionResult{}
+	var lastAcknowledgedId uint64
 	for _, row := range rows {
 		result.Scanned++
 		result.LastId = uint64(row.ID)
@@ -260,15 +261,12 @@ func (api *Api) DemoteAssertedPresence(ctx context.Context, source string, token
 				Msg("Presence demotion skipped a row it could not release")
 			continue
 		}
-		if err := api.demotions.EmitDemotion(ctx, source, row.DeviceToken, row.SessionId, now, full); err != nil {
-			// The page is abandoned rather than partially reported. A count that
-			// included rows whose write failed would tell the caller they were
-			// demoted, and the caller's next page starts after them — so the failure
-			// would be invisible AND unrepeated. Returning the error leaves the cursor
-			// where it was, and the identical call is idempotent at the dedup window.
-			return nil, fmt.Errorf("%w: device %s: %w", ErrDemotionPublish, row.DeviceToken, err)
+		if err := api.demotions.EmitDemotion(ctx, source, row, now, full); err != nil {
+			result.LastId = lastAcknowledgedId
+			return result, fmt.Errorf("%w: device %s: %w", ErrDemotionPublish, row.DeviceToken, err)
 		}
 		result.Demoted++
+		lastAcknowledgedId = result.LastId
 	}
 
 	log.Warn().Str("source", source).Str("actor", actor).Str("reason", reason).

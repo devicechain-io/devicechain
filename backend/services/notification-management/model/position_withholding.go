@@ -89,6 +89,27 @@ func (api *Api) RecordAlarmPosition(ctx context.Context, alarm string, verdict *
 // It is a variable so tests can exercise the boundary with a small fixture.
 var maxHistoryVerificationTokens = 10000
 
+// verifiedHistoryPage keeps the count and page together for callers with location
+// access. For other callers, verifiedHistory also reads the candidate tokens in
+// its snapshot and verifies them after the transaction closes.
+func verifiedHistoryPage[T any](ctx context.Context, api *Api, query func(*gorm.DB) (T, error), tokens func(*gorm.DB, T) ([]string, error)) (T, error) {
+	if requiresPositionVerification(ctx) {
+		return verifiedHistory(ctx, api, query, tokens)
+	}
+	opts := rdb.SnapshotOptions{Timeout: rdb.SnapshotTimeoutForCaller(ctx)}
+	var result T
+	err := api.RDB.ReadSnapshot(ctx, opts, func(_ context.Context, tx *gorm.DB) error {
+		var err error
+		result, err = query(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return result, nil
+}
+
 // verifiedHistory retries once after invalidating refused cache entries. tokens
 // must cover the full filtered set feeding the count, even for an empty page.
 func verifiedHistory[T any](ctx context.Context, api *Api, query func(*gorm.DB) (T, error), tokens func(*gorm.DB, T) ([]string, error)) (T, error) {

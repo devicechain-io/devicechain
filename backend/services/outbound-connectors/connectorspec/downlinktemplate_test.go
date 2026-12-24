@@ -80,6 +80,22 @@ func TestWebhookValidation(t *testing.T) {
 		require.ErrorContains(t, err, offender)
 	}
 }
+
+func TestWebhookReservedHeaders(t *testing.T) {
+	for _, name := range []string{
+		"X-DC-Tenant", "x-dc-service", "X-Dc-", "x-Dc-Custom", " X-DC-Test", "X-DC-Test\t",
+		"Proxy-Authorization", "pRoXy-aUtHoRiZaTiOn", "\tProxy-Authorization", "Proxy-Authorization ",
+	} {
+		auth := webhookConfig(map[string]any{"authHeader": name})
+		custom := webhookConfig(map[string]any{"headers": map[string]string{name: "value"}})
+		require.ErrorIs(t, ValidateConfig(LoRaWANDownlinkType, auth), ErrWebhookHeader, "authHeader %q", name)
+		require.ErrorIs(t, ValidateConfig(LoRaWANDownlinkType, custom), ErrWebhookHeader, "headers %q", name)
+	}
+	require.NoError(t, ValidateConfig(LoRaWANDownlinkType, webhookConfig(map[string]any{
+		"authHeader": "aUtHoRiZaTiOn", "headers": map[string]string{"X-DCX-Trace": "value"},
+	})))
+}
+
 func TestWebhookRender(t *testing.T) {
 	target, err := Build(LoRaWANDownlinkType, webhookConfig(map[string]any{"urlTemplate": "/devices/{{devEui}}/{{payloadBase64}}?data={{payloadBase64}}&ref={{correlationId}}", "bodyTemplate": `{"dev":"{{devEui}}","port":{{fPort}},"b64":"{{payloadBase64}}","hex":"{{payloadHex}}","confirmed":{{confirmed}},"ref":"{{correlationId}}"}`, "headers": map[string]string{"X-Ref": "{{correlationId}}"}}), "secret")
 	require.NoError(t, err)

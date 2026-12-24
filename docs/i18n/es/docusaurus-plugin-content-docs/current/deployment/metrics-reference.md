@@ -71,9 +71,9 @@ renombrar una serie rompe todos los paneles que la leen.)
 | `command_delivery_responses_refused_total` | Respuestas de dispositivos rechazadas porque el dispositivo que las publica no es dueño del comando que nombran. Debería ser cero: o un dispositivo está respondiendo por otro, o el despacho dirigió un comando al dispositivo equivocado. |
 | `command_delivery_stranded_observed_total` | Comandos encontrados en SENT sin resultado durante más tiempo del que la plataforma aún podía estar reintentándolos. |
 | `command_response_lost_not_actionable_total` | Respuestas a comandos enviadas a mensajes no entregados que este consumidor dejó sin tocar porque su motivo dice que la plataforma declinó escribir la respuesta en lugar de intentarlo y fallar. Nada se resuelve: no hay un resultado perdido que registrar, y el comando nombrado aún puede estar vivo. Merece mirar una tasa creciente en un motivo que nadie esperaba, porque esta puerta está deliberadamente cerrada por defecto. |
-| `command_response_lost_not_answerable_total` | Respuestas enviadas a mensajes no entregados cuyo comando no estaba en un estado que una respuesta pudiera resolver: ya había llegado a un resultado terminal por otra vía, o ha vuelto a estar vivo (redespachado o retenido) desde que se perdió la respuesta. En ninguno de los dos casos se escribe nada: un mensaje no entregado tardío no debe sobrescribir un resultado que realmente ocurrió, ni hacer fallar un comando que la plataforma aún pretende entregar. |
+| `command_response_lost_not_answerable_total` | El comando quedó sin cambios porque no estaba en SENT ni PARKED, el dispositivo o el envío no coincidían o faltaba el identificador único del envío en un mensaje antiguo. La respuesta sigue en la cola de mensajes no entregados. |
 | `command_response_lost_settled_total` | Comandos llevados a un estado terminal porque la respuesta del dispositivo a ellos fue enviada a mensajes no entregados, de modo que un comando cuya respuesta la plataforma perdió deja de leerse como si siguiera en curso. |
-| `command_response_lost_unsettled_total` | Respuestas enviadas a mensajes no entregados que agotaron todos los intentos de entrega sin que se escribiera la disposición de su comando. Esos comandos se leen como en curso hasta su TTL y luego caducan a TIMEOUT, culpando a un dispositivo que sí respondió. |
+| `command_response_lost_unsettled_total` | Se agotaron los intentos de escritura o la respuesta truncada de un mensaje antiguo impidió verificar el envío. Revise la cola de mensajes no entregados antes de atribuir un tiempo de espera agotado al dispositivo. |
 | `control_evidence_devices_total{path, outcome}` | Dispositivos sobre los que un encolado de comandos preguntó a la admisión de control, por la vía de encolado (`single`, `batch`, `retry`, `campaign`, `proposal`) y por lo que se obtuvo: `recorded` (la respuesta se guarda con el comando), `unavailable` (no se pudo leer ninguna respuesta, así que el comando se encoló sin ella), `not_found` o `shortcircuit` (no se preguntó: una respuesta de los últimos dos segundos mostró que el inquilino no tiene ninguna reclamación, así que el comando guarda `ADMITTED` con generación `0`). Solo es evidencia: ninguna respuesta rechaza ni retrasa un comando. `unavailable` es normal mientras la gestión de dispositivos sigue en la versión anterior durante una actualización gradual; una proporción sostenida después significa que la entrega de comandos no puede leer sus respuestas. Consulta [retenciones de control](../guides/control-holds.md#command-evidence). |
 
 ## Device management {#device-management}
@@ -334,7 +334,7 @@ la culpa.
 | --- | --- |
 | `bad_requests_total` | Solicitudes /rd malformadas (p. ej., una solicitud de elemento de registro sin ubicación). |
 | `coap_requests_total{code}` | Solicitudes CoAP a nivel de transporte atendidas por la sonda de salud L0, por código de respuesta. Los resultados de registro en /rd se miden con los contadores de registros/actualizaciones/bajas/caducidades. |
-| `command_drain_claim_errors_total` | Comandos acumulados NO despachados porque no se pudo establecer la propiedad con command-delivery (falla en cerrado; se reintenta enseguida, en orden). |
+| `command_drain_claim_errors_total` | Comandos acumulados NO despachados porque no se pudo establecer la propiedad con command-delivery (falla en cerrado; se reintenta enseguida). |
 | `command_drain_claims_lost_total` | Comandos acumulados que otro despachador o el barrido de entrega reclamó antes, de modo que este vaciado no los despachó: una actuación duplicada evitada, no un fallo. |
 | `command_drain_errors_total` | Lecturas de vaciado que fallaron; se reintentan tras una breve espera mientras el dispositivo sigue activo. |
 | `command_park_errors_total` | Comandos no entregables que NO se pudieron devolver a command-delivery; se dejan sin confirmar para reintentarse en la reentrega, y quedan atascados en SENT hasta que uno tenga éxito. |
@@ -342,7 +342,7 @@ la culpa.
 | `command_park_skipped_total` | Comandos no entregables NO devueltos porque no hay ningún aparcador conectado o el sobre de entrega no llevaba nonce de despacho; siguen en SENT y esperan su TTL. |
 | `command_response_publish_failures_total` | Resultados de comandos que no se pudieron publicar en command-responses tras los reintentos locales (la operación ya se ejecutó, así que el comando no se reentrega; caducará con TIMEOUT). |
 | `commands_attempted_total{op}` | Comandos LwM2M despachados a un dispositivo activo (= con éxito + fallados), por operación. |
-| `commands_drained_total` | Comandos acumulados (retenidos o aparcados) despachados a un dispositivo activo por un vaciado, el más antiguo primero. |
+| `commands_drained_total` | Comandos acumulados (retenidos o aparcados) despachados a un dispositivo activo por un vaciado. |
 | `commands_poison_total` | Comandos descartados por no poder procesarse (sin inquilino interpretable en el subject, o un sobre que no se puede decodificar). |
 | `commands_served_offline_total` | Comandos para un dispositivo que este adaptador sirve que no tenían conexión activa: aparcados en command-delivery y vaciados en el siguiente despertar del dispositivo, o EXPIRED en su TTL si nunca despierta. |
 | `commands_succeeded_total{op}` | Comandos LwM2M que el dispositivo confirmó con un 2.xx, por operación. |
@@ -416,7 +416,7 @@ Estos cuentan el consumidor de mensajes no entregados, que guarda un fallo del q
 | `dead_letters_unstorable_total` | Mensajes no entregados que este consumidor no pudo interpretar: sin inquilino interpretable, o un cuerpo que no es un sobre. Se CONFIRMAN y se cuentan en lugar de reintentarse, porque ninguna reentrega hace que un mensaje malformado se pueda interpretar. |
 | `dead_letters_unstored_total` | Mensajes no entregados que agotaron todos los intentos de entrega sin almacenarse: el almacén estuvo inalcanzable durante más tiempo del que duran los reintentos. El fallo que describían ya no queda registrado en ningún lugar, que es justo lo que este consumidor existe para evitar. |
 
-Estas cuentan el coordinador de eliminación de inquilinos, que borra los datos de un inquilino eliminado de todos los sistemas de almacenamiento y después libera su identificador. Ninguna lleva etiqueta de inquilino. Consulta [Eliminación de inquilinos](./tenant-deletion.md#blocked-store) para saber cómo leerlas.
+Estas cuentan el coordinador de eliminación de inquilinos, que borra los datos de un inquilino eliminado de todos los sistemas de almacenamiento y después registra la finalización. Ninguna lleva etiqueta de inquilino. Consulta [Eliminación de inquilinos](./tenant-deletion.md#blocked-store) para saber cómo leerlas.
 
 | Métrica | Significa |
 | --- | --- |
@@ -425,10 +425,10 @@ Estas cuentan el coordinador de eliminación de inquilinos, que borra los datos 
 | `tenant_purge_store_blocked{store,reason}` | Eliminaciones abiertas que retiene cada sistema de almacenamiento, por almacén (`rdb`, `tsdb`, `broker`, `kv`, `detect`, `blob`, `other`) y motivo (`deferred`: aún hay datos o siguen llegando; `error`: no se pudo consultar al almacén). `TenantPurgeStoreFailing` y `TenantPurgeStoreHolding` la vigilan. |
 | `tenant_purge_store_rows_erased_total{store}` | Filas, objetos, mensajes o claves que ha borrado cada almacén en eliminaciones de inquilino: la señal de avance de un almacén bloqueado. |
 | `tenant_purge_store_erase_duration_seconds{store}` | Histograma de lo que tardó una llamada de borrado de un almacén. |
-| `tenant_purge_completed_total` | Eliminaciones de inquilino completadas: todos los almacenes limpios, asentados y retenidos, barreras levantadas e identificador liberado. |
+| `tenant_purge_completed_total` | Cuenta las eliminaciones de inquilinos completadas. Todos los almacenes están limpios, han transcurrido ambos plazos de espera y las bases de datos siguen bloqueando las escrituras con el identificador retirado. |
 | `tenant_purge_erased_total` | Declaraciones de borrado de inquilino establecidas: todos los almacenes limpios y asentados, antes de que termine la retención del identificador. Una declaración retirada porque un almacén volvió a informar datos, y restablecida después, se cuenta de nuevo. |
 | `tenant_purge_failures_total` | Veces que el coordinador no pudo llevar la eliminación de un inquilino a término en una pasada. Reintenta en la siguiente, así que cuenta intentos. `TenantPurgeCoordinatorFailing` la vigila. |
-| `tenant_purge_duration_seconds` | Histograma de segundos desde la eliminación de un inquilino hasta la liberación de su identificador. Incluye la retención del identificador. |
+| `tenant_purge_duration_seconds` | Histograma de segundos desde la eliminación de un inquilino hasta que finaliza. Incluye la cuarentena. |
 | `tenant_purge_clean_duration_seconds` | Histograma de segundos desde la eliminación de un inquilino hasta que el último almacén informó de que estaba limpio. Excluye las esperas de asentamiento y retención posteriores: lo que tardó el borrado en sí. |
 
 Estas métricas cuentan la [autenticación en dos pasos](../guides/two-factor-authentication.md). La primera y la última son las que vigilan las alertas `MfaVerificationFailuresSustained` y `MfaIdentityLocked`. Ninguna lleva una etiqueta de cuenta ni de inquilino.

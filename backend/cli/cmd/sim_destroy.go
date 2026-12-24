@@ -40,8 +40,8 @@ never deleted. Anyone else -- including an account that merely carries the sim's
 touched, and the tenant delete will say so.
 
 Destroying the simulator starts a background purge of its tenant data, including devices,
-dashboards and telemetry. You can reuse the simulator name when the purge is complete and
-the tenant token is released.
+dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
+simulator's tenant token is permanently retired.
 
 Human access ends at once: no membership remains and no token can be minted. The DEVICE
 plane is cut too, but it drains rather than stopping dead, and the difference matters if

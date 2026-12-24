@@ -242,6 +242,8 @@ clúster que acabas de perder. Reconstruye cada instancia con `--restore-root-ke
 
 **2. Reconstruye la instancia con su clave raíz**, y con sus datos de eventos.
 
+Antes de ejecutar bootstrap, mantén en cero las cargas de la instancia y pausa los escritores externos y los clientes del agente de mensajes, incluidos los consumidores de repetición. `dcctl` espera a los dos servidores primarios y comprueba los bloqueos por eliminación de inquilinos antes de iniciar Helm. Si algún escritor sigue en ejecución, deténlo y vuelve a ejecutar `dcctl bootstrap`. Si la restauración queda detenida por otro motivo, volver a ejecutar `dcctl bootstrap` no cambia el resultado, porque un clúster de base de datos existente nunca se restaura de nuevo. Reconstruye el almacén que va por delante desde un punto anterior: el almacén de eventos con `dcctl destroy --keep-backups` y después `dcctl bootstrap` con `--restore-tsdb-from` y `--restore-tsdb-at` (sin `--restore-root-key`); el almacén relacional con `dcctl install` y `--restore-rdb-from` y `--restore-rdb-at`. La comprobación también se ejecuta al reintentar sin las opciones de restauración.
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \
@@ -557,7 +559,9 @@ El historial de eventos sí se puede trasladar. El almacén de eventos no contie
 que sus copias de seguridad no necesitan la clave raíz. Destruye con `--keep-backups` y ejecuta
 bootstrap con `--restore-tsdb-from`, como en [Recuperar una instancia](#recover). El historial se
 guarda asociado a los tokens de tenant y de dispositivo, así que coincide con los tenants y
-dispositivos que vuelvas a crear con los mismos tokens. La telemetría de un tenant que no vuelvas a
+dispositivos originales que vuelvas a crear con los mismos tokens. Antes de hacerlo, concilia el registro
+y el historial de eliminaciones. Conserva los tokens retirados y asigna tokens nuevos a los inquilinos
+de reemplazo. La telemetría de un tenant que no vuelvas a
 crear queda en el almacén de eventos sin una fila de tenant que dirija su eliminación. Sin
 `--keep-backups`, destroy elimina las copias de seguridad del almacén de eventos guardadas en el
 almacén de objetos propio del clúster.

@@ -305,16 +305,32 @@ func (m *Manager) SetIdpJit(ctx context.Context, token string, enabled bool, def
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
-	tokens := make([]string, 0, len(roles))
-	for _, r := range roles {
-		if grantsFullAuthority(r) && !acknowledgeFullAuthority {
-			return nil, ErrFullAuthorityNotAcknowledged
+	sort.Slice(roles, func(i, j int) bool { return roles[i].ID < roles[j].ID })
+	err = m.iam.InTransaction(ctx, func(tx *iam.Store) error {
+		// Sign-in locks the connection before writing memberships. Follow that order,
+		// then hold the role locks in ID order through the settings write.
+		if err := tx.LockIdpConnectionForUpdate(ctx, conn.ID); err != nil {
+			return err
 		}
-		tokens = append(tokens, r.Token)
-	}
-	sort.Strings(tokens)
-	conn.JitEnabled, conn.DefaultTenantRoles = enabled, tokens
-	if err := m.iam.UpdateIdpConnection(ctx, conn, "JitEnabled", "DefaultTenantRoles"); err != nil {
+		tokens := make([]string, 0, len(roles))
+		for _, role := range roles {
+			current, err := tx.LockCatalogueRole(ctx, role, "SHARE")
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return invalid("%v", &iam.UnknownCatalogueRoleError{Scope: role.Scope, Token: role.Token})
+			}
+			if err != nil {
+				return err
+			}
+			if grantsFullAuthority(*current) && !acknowledgeFullAuthority {
+				return ErrFullAuthorityNotAcknowledged
+			}
+			tokens = append(tokens, current.Token)
+		}
+		sort.Strings(tokens)
+		conn.JitEnabled, conn.DefaultTenantRoles = enabled, tokens
+		return tx.UpdateIdpConnection(ctx, conn, "JitEnabled", "DefaultTenantRoles")
+	})
+	if err != nil {
 		return nil, idpWriteErr(err)
 	}
 	m.recordAuth(ctx, rdb.AuditOpRoleMappingChanged, actor(ctx), "")

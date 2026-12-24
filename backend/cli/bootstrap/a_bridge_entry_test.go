@@ -929,12 +929,44 @@ func TestV1UpgradeKeepsLegacyPreflightAndSkipOverride(t *testing.T) {
 	if err := Upgrade(t.Context(), localProvider{}, opts); err == nil || !strings.Contains(err.Error(), "skips a minor release") {
 		t.Fatalf("legacy skip was allowed or refused for another reason: %v", err)
 	}
-	opts.AllowSkippedMinor = true
-	if err := Upgrade(t.Context(), localProvider{}, opts); err != nil {
-		t.Fatalf("legacy dry run with its existing override failed: %v", err)
+	probes := stubMajorPauseProbe(t, nil)
+	for _, target := range []string{"v1.17.1", "v1.15.1", "v1.16.0"} {
+		opts.AllowSkippedMinor = target == "v1.17.1"
+		st.ImageVersion, opts.ImageVersion, opts.DcctlVersion = target, target, target
+		var err error
+		shown := captureOutput(t, func() { err = Upgrade(t.Context(), localProvider{}, opts) })
+		require.NoError(t, err)
+		require.Zero(t, *probes)
+		require.NotContains(t, shown, "service pause (advisory preview)")
 	}
 	assertV2EntryReadOnly(t, dyn.Actions())
 	assertV2EntryReadOnly(t, typed.Actions())
+}
+
+func TestRollingV2UpgradesSkipPausePreview(t *testing.T) {
+	const source = "v2.0.0"
+	dyn, typed, st, ns, areas := bridgeEntryFixture(t, source, bridgeTestCRD())
+	cfg, _ := helmActionConfigFor("")
+	rel, err := cfg.Releases.Deployed(helmReleaseNameFor(st.Instance))
+	require.NoError(t, err)
+	rel.Chart.Metadata.AppVersion, rel.Chart.Metadata.Version = source, source
+	rel.Chart.Metadata.Annotations = map[string]string{chartReleaseManifest: DefaultReleaseManifest}
+	require.NoError(t, cfg.Releases.Update(rel))
+	for _, area := range areas {
+		pod := bridgeTestPod(area, source, "sha256:"+strings.Repeat("b", 64))
+		_, err := typed.CoreV1().Pods(pod.Namespace).Update(t.Context(), pod, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+	probes := stubMajorPauseProbe(t, nil)
+	for _, target := range []string{"v2.0.1", "v2.1.0"} {
+		stampBridgeTestReleases(t, areas, target)
+		st.ImageVersion = target
+		_, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+		require.NoError(t, err, target)
+		shown := captureOutput(t, func() { previewMajorPause(t.Context(), typed, st) })
+		require.Empty(t, shown, target)
+		require.Zero(t, *probes, target)
+	}
 }
 
 func TestV2UpgradeRechecksAndRecordsItsAttemptUnderClaim(t *testing.T) {
@@ -984,6 +1016,7 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 	if err != nil || attempt == nil {
 		t.Fatalf("eligible bridge did not produce an attempt: %v", err)
 	}
+	stubMajorPauseProbe(t, errors.New("broker unreachable"))
 
 	oldRequire, oldLogin := requireOperatorFor, upgradeLoginSession
 	oldClients, oldAcquire := claimClientsFor, acquireClaimFor
@@ -1014,9 +1047,11 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 		return claim, nil
 	}
 	typed.ClearActions()
-	err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
-		Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
-		DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true,
+	shown := captureOutput(t, func() {
+		err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
+			Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
+			DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: true,
+		})
 	})
 	if mode == "isolation refused" {
 		require.ErrorIs(t, err, *refusal)
@@ -1039,6 +1074,8 @@ func testLeaseHeldV2Upgrade(t *testing.T, mode string) {
 		if err == nil || !strings.Contains(err.Error(), "has no declaration plan") {
 			t.Fatalf("upgrade did not reach the declaration boundary: %v", err)
 		}
+		require.Contains(t, shown, "Today's command still performs a rolling upgrade")
+		require.Contains(t, shown, "could not measure MQTT capture. broker unreachable")
 		if _, err := typed.CoreV1().ConfigMaps(ns).Get(t.Context(), attempt.Name, metav1.GetOptions{}); err != nil {
 			t.Fatalf("upgrade reached the declaration boundary without recording the attempt: %v", err)
 		}

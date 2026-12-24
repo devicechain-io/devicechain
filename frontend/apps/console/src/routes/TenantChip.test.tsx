@@ -27,6 +27,7 @@ vi.mock('@/lib/api/device-management', () => ({
   ),
 }));
 
+import i18n from '@/i18n/config';
 import { TenantChip } from './TenantChip';
 
 afterEach(cleanup);
@@ -36,6 +37,7 @@ describe('the tenant chip', () => {
     h.scope = ['customer:acme', 'group:north'];
     render(<TenantChip />);
     expect(await screen.findByText('Acme Corp, North wing · viewer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: i18n.t('common:copyAria', { value: 'oem' }) })).toBeTruthy();
   });
 
   it('shows a group it cannot name by its token, never as the whole tenant', async () => {

@@ -47,7 +47,7 @@ type UsageRollupSweep struct {
 // usageRoller is what the sweep needs from the API.
 type usageRoller interface {
 	RollupUsagePass(ctx context.Context, db *gorm.DB, now time.Time, maxHours int) (int, error)
-	PruneUsageWorkingTables(ctx context.Context, cutoff time.Time) error
+	PruneUsageWorkingTables(ctx context.Context, db *gorm.DB, cutoff time.Time) error
 }
 
 // usageLocker is the session lock the pass runs under (rdb.RdbManager.TryAdvisoryLockSession).
@@ -78,14 +78,24 @@ func (s *UsageRollupSweep) RunOnce(ctx context.Context) error {
 // reported so it is visible rather than a quietly stale record; the next pass resumes at the hour
 // that failed.
 func (s *UsageRollupSweep) rollup(ctx context.Context, db *gorm.DB) error {
-	now := s.now().UTC()
+	// Settle, initialise and prune by the EARLIER of the two clocks. Event times come from
+	// outside the database, so a database clock that jumps ahead must not close an hour
+	// whose events are still arriving, and a fast application clock must not either.
+	now, err := rdb.WallNow(db, s.now)
+	if err != nil {
+		return fmt.Errorf("reading the usage rollup clock: %w", err)
+	}
+	if app := s.now(); app.Before(now) {
+		now = app
+	}
+	now = now.UTC()
 	n, err := s.api.RollupUsagePass(ctx, db, now, usageMaxHoursPerPass)
 	if err != nil {
 		log.Error().Err(err).Int("finalized", n).Msg("Usage rollup failed; it resumes at the failed hour on the next pass.")
 		return fmt.Errorf("usage rollup: %w", err)
 	}
 	log.Debug().Int("finalized", n).Msg("Usage rolled up.")
-	if err := s.api.PruneUsageWorkingTables(ctx, now.Add(-usageWorkingRetention)); err != nil {
+	if err := s.api.PruneUsageWorkingTables(ctx, db, now.Add(-usageWorkingRetention)); err != nil {
 		return fmt.Errorf("usage rollup: %w", err)
 	}
 	return nil

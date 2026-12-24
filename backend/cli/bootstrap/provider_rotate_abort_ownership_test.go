@@ -581,7 +581,7 @@ func TestProviderRotateRecordedSwitchRestage(t *testing.T) {
 			g.drive(step)
 			name := g.staged()[0]
 			require.NoError(t, g.f.k.Tracker().Delete(secretsResource, "fleet", name))
-			g.f.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+			prependFakeReactor(&g.f.k.Fake, "create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 				s := a.(kt.CreateAction).GetObject().(*v1.Secret)
 				if s.Name != name {
 					return false, nil, nil
@@ -594,7 +594,7 @@ func TestProviderRotateRecordedSwitchRestage(t *testing.T) {
 			require.NoError(t, g.forward())
 			require.NoError(t, g.judgeRetired())
 			g.requireSecret(name, "recreated")
-			require.Equal(t, "recreated/2", g.f.r.versions[name])
+			require.Regexp(t, "^recreated/[0-9a-f]{64}/2$", g.f.r.versions[name])
 		})
 	}
 }
@@ -765,7 +765,7 @@ func TestProviderRotateRouteLossRetryAndRepublish(t *testing.T) {
 	require.NoError(t, g.f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
 	// The status write commits but its reply never reaches the caller.
 	lost := false
-	g.f.k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&g.f.k.Fake, "update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		obj := a.(kt.UpdateAction).GetObject().(*v1.Secret)
 		if !lost && obj.Labels["status"] == "deployed" {
 			lost = true

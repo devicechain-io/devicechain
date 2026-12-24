@@ -81,14 +81,13 @@ func installProviderWithSteps(ctx context.Context, o ProviderInstallOptions, out
 			cluster = target
 		}
 	}
-	// Finish durable route deletion before reading even the plan or
-	// release stamp. Normal preflight still gates any further rollout.
-	if !o.DryRun && !steps.offlineOnly && namespaceOK && cluster.typed != nil {
-		if err := o.recoverPublication(ctx, cluster); err != nil {
+	p, planErr := readProviderPlan(o.Plan)
+	// Recovery requires the original plan, even when other inputs are unavailable.
+	if !o.DryRun && !steps.offlineOnly && namespaceOK && cluster.typed != nil && planErr == nil {
+		if err := o.recoverPublication(ctx, cluster, p); err != nil {
 			return err
 		}
 	}
-	p, planErr := readProviderPlan(o.Plan)
 	if planErr != nil {
 		problems = append(problems, errors.New("public plan: supply a readable provider JSON plan with --plan and use only the documented fields"))
 	}

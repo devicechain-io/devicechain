@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -19,7 +20,7 @@ type testBoundary struct {
 }
 
 func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	ack := unitswap.Receipt{Binding: b, Owner: owner, Generation: g}
+	ack := unitswap.NewReceipt(b, owner, g)
 	if f.reply != nil {
 		return f.reply(ack)
 	}
@@ -115,4 +116,36 @@ func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
 	var count int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceReplacement{}).Count(&count).Error)
 	require.EqualValues(t, 1, count)
+}
+
+func TestCommandUnitSnapshot(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	schemaDB := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	require.NoError(t, schemaDB.AutoMigrate(&DeviceProfile{}, &DeviceProfileVersion{}))
+	d := seedReplacementDevice(t, api, ctx, "dozer")
+	seedReplacementDevice(t, api, core.WithTenant(context.Background(), "other"), "foreign")
+	for _, id := range []uint{0, 17, 39} {
+		if id != 0 {
+			journal := DeviceReplacement{ID: id, DeviceId: d.ID, RetiredCredentialTokens: []byte("[]")}
+			require.NoError(t, api.RDB.DB(ctx).Create(&journal).Error)
+			require.NoError(t, api.RDB.DB(ctx).Delete(&journal).Error)
+		}
+		rows, err := api.CommandUnits(ctx, []string{d.Token, "foreign", "missing"}, "reboot", nil)
+		require.NoError(t, err)
+		require.True(t, rows[0].Allowed)
+		require.NotNil(t, rows[0].Unit)
+		require.Equal(t, unitswap.ResolvedUnit{Tenant: "acme", DeviceID: d.ID, Generation: id, Anchors: []string{}}, *rows[0].Unit)
+		for _, row := range rows[1:] {
+			require.False(t, row.Allowed)
+			require.Equal(t, RejectDeviceNotFound, row.Code)
+			require.Nil(t, row.Unit)
+		}
+	}
+	require.NoError(t, schemaDB.Migrator().DropTable(&DeviceReplacement{}))
+	rows, err := api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
+	require.Error(t, err)
+	require.Nil(t, rows)
+	api.Replacement = nil
+	_, err = api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
 }

@@ -253,6 +253,7 @@ func TestEveryEdgeDeleteHoldsItsRowWhenItStampsTheDeletion(t *testing.T) {
 				return api.RDB.DB(ctx).Raw(fmt.Sprintf(`SELECT id FROM %q WHERE id = ? FOR UPDATE NOWAIT`, tc.table), id).
 					Scan(&ids).Error
 			})
+			guardCleanupDelete(t, api, tc.table)
 			deleted, err := tc.del(api, ctx)
 			require.NoError(t, err)
 			require.True(t, deleted)

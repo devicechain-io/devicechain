@@ -225,6 +225,8 @@ func runMigrateJob(ctx context.Context) error {
 // the area's configuration, then migrates the chain and applies RuntimeGrants (service.RunMigrate).
 // Nothing in it builds a peer, a broker connection or a listener.
 func migrate(ctx context.Context, ms *core.Microservice, instancePath, microserviceDir string) error {
+	// The Job has 540 s including startup, backoff and one retry.
+	ctx = rdb.WithMigrationLockBudget(ctx, 240*time.Second)
 	if ms.FunctionalArea != area {
 		return fmt.Errorf("automation migrate: deployed as functional area %q; this binary migrates only %q",
 			ms.FunctionalArea, area)

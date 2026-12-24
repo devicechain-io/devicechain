@@ -64,73 +64,102 @@ func newAreaDatabaseGeneration() (string, error) {
 }
 
 // ensureAreaDatabaseSecrets makes sure every area login wanted has its Secret, and returns the
-// logins with the passwords their Secrets hold. It writes nothing for an instance that runs no
-// area-bound relational area.
+// logins with the passwords their Secrets hold. Delete a staged writer Secret and
+// re-run upgrade to rotate just that role. A retry reuses any committed mint.
 func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, st *State, want []areaLimit) ([]areaLogin, error) {
 	if len(want) == 0 {
 		return nil, nil
 	}
 	ns := InstanceNamespace(st.Instance)
 	logins := make([]areaLogin, 0, len(want))
+	seen := make(map[string]bool)
 	for _, a := range want {
-		if err := validateAreaRoleName(st.Instance, a.Area); err != nil {
-			return nil, err
-		}
-		role := areaRoleName(st.Instance, a.Area)
-		name := areaDatabaseSecretName(st.Instance, a.Area)
-		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
-		switch {
-		case err == nil:
-			// 🔴 OWNERSHIP FIRST: the password below re-passwords a login, so a Secret that is not this
-			// instance's (not dcctl's, or a previous generation's) is refused before anything reads it.
-			if reason := foreignReason(readOwnership(s), instanceOwner(st.Instance, st.InstanceUID)); reason != "" {
-				return nil, &ErrForeignSecret{ns, name, reason}
-			}
-			user, pass := string(s.Data[secretKeyUsername]), string(s.Data[secretKeyPassword])
-			if user != role {
-				return nil, fmt.Errorf("Secret %s/%s names the login %q, and area %s of this instance signs in as %q. "+
-					"Refusing to re-password a login the Secret does not name: delete the Secret to have dcctl mint "+
-					"a new password, or correct its %q", ns, name, user, a.Area, role, secretKeyUsername)
-			}
-			if _, verr := scramSHA256Verifier(pass); verr != nil {
-				return nil, fmt.Errorf("Secret %s/%s exists but holds no usable %q (%v), so area %s could not sign "+
-					"in to the relational store. Refusing to mint over it: delete the Secret to have dcctl mint a new "+
-					"password", ns, name, secretKeyPassword, verr, a.Area)
-			}
-			logins = append(logins, areaLogin{Area: a.Area, Password: pass, Limit: a.Limit})
-			continue // present: never replaced here
-		case !apierrors.IsNotFound(err):
-			return nil, fmt.Errorf("reading the database login of %s from Secret %s/%s: %w", a.Area, ns, name, err)
-		}
-		pass, err := newAreaDatabasePassword()
+		login, err := ensureAreaDatabaseSecret(ctx, typed, st, a)
 		if err != nil {
+			if stagedWriter(a.Area) {
+				// API errors (including admission errors) may quote the submitted Secret.
+				if errors.Is(err, ErrClaimLost) {
+					return nil, ErrClaimLost
+				}
+				return nil, fmt.Errorf("cannot stage Secret %s/%s: check ownership, username, password and API access", ns, areaDatabaseSecretName(st.Instance, a.Area))
+			}
 			return nil, err
 		}
-		gen, err := newAreaDatabaseGeneration()
-		if err != nil {
-			return nil, err
+		if stagedWriter(a.Area) && (seen[login.Password] || (st.Credentials != nil && login.Password == st.Credentials.RDBInstancePassword)) {
+			return nil, fmt.Errorf("the %s database credential reuses another password, delete its Secret and re-run dcctl", a.Area)
 		}
-		if err := stillHoldsTheCluster(ctx, st, "creating the area's database login Secret"); err != nil {
-			return nil, err
-		}
-		if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
-			CreateOnly:  true,
-			Name:        name,
-			Namespace:   ns,
-			Type:        corev1.SecretTypeOpaque,
-			Labels:      map[string]string{"app.kubernetes.io/component": a.Area},
-			Annotations: map[string]string{areaDatabaseGenerationAnnotation: gen},
-			Data:        map[string]string{secretKeyUsername: role, secretKeyPassword: pass},
-		}, time.Now); err != nil {
-			return nil, err
-		}
+		seen[login.Password] = true
+		logins = append(logins, login)
+	}
+	return logins, nil
+}
+
+func ensureAreaDatabaseSecret(ctx context.Context, typed kubernetes.Interface, st *State, a areaLimit) (areaLogin, error) {
+	ns := InstanceNamespace(st.Instance)
+
+	if err := validateAreaRoleName(st.Instance, a.Area); err != nil {
+		return areaLogin{}, err
+	}
+	role := areaRoleName(st.Instance, a.Area)
+	name := areaDatabaseSecretName(st.Instance, a.Area)
+	s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		return existingAreaDatabaseLogin(st, a, s)
+	case !apierrors.IsNotFound(err):
+		return areaLogin{}, fmt.Errorf("reading the database login of %s from Secret %s/%s: %w", a.Area, ns, name, err)
+	}
+	pass, err := newAreaDatabasePassword()
+	if err != nil {
+		return areaLogin{}, err
+	}
+	gen, err := newAreaDatabaseGeneration()
+	if err != nil {
+		return areaLogin{}, err
+	}
+	if err := stillHoldsTheCluster(ctx, st, "creating the area's database login Secret"); err != nil {
+		return areaLogin{}, err
+	}
+	if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
+		CreateOnly:  true,
+		Name:        name,
+		Namespace:   ns,
+		Type:        corev1.SecretTypeOpaque,
+		Labels:      map[string]string{"app.kubernetes.io/component": a.Area},
+		Annotations: map[string]string{areaDatabaseGenerationAnnotation: gen},
+		Data:        map[string]string{secretKeyUsername: role, secretKeyPassword: pass},
+	}, time.Now); err != nil {
+		return areaLogin{}, err
+	}
+	if !stagedWriter(a.Area) {
 		if st.mintedAreaLogins == nil {
 			st.mintedAreaLogins = map[string]bool{}
 		}
 		st.mintedAreaLogins[a.Area] = true
-		logins = append(logins, areaLogin{Area: a.Area, Password: pass, Limit: a.Limit})
 	}
-	return logins, nil
+	return areaLogin{Area: a.Area, Password: pass, Limit: a.Limit}, nil
+}
+
+func existingAreaDatabaseLogin(st *State, a areaLimit, s *corev1.Secret) (areaLogin, error) {
+	ns, name := s.Namespace, s.Name
+	role := areaRoleName(st.Instance, a.Area)
+	// 🔴 OWNERSHIP FIRST: the password below re-passwords a login, so a Secret that is not this
+	// instance's (not dcctl's, or a previous generation's) is refused before anything reads it.
+	if reason := foreignReason(readOwnership(s), instanceOwner(st.Instance, st.InstanceUID)); reason != "" {
+		return areaLogin{}, &ErrForeignSecret{ns, name, reason}
+	}
+	user, pass := string(s.Data[secretKeyUsername]), string(s.Data[secretKeyPassword])
+	if user != role {
+		return areaLogin{}, fmt.Errorf("Secret %s/%s names the login %q, and area %s of this instance signs in as %q. "+
+			"Refusing to re-password a login the Secret does not name: delete the Secret to have dcctl mint "+
+			"a new password, or correct its %q", ns, name, user, a.Area, role, secretKeyUsername)
+	}
+	if _, verr := scramSHA256Verifier(pass); verr != nil {
+		return areaLogin{}, fmt.Errorf("Secret %s/%s exists but holds no usable %q (%v), so area %s could not sign "+
+			"in to the relational store. Refusing to mint over it: delete the Secret to have dcctl mint a new "+
+			"password", ns, name, secretKeyPassword, verr, a.Area)
+	}
+	return areaLogin{Area: a.Area, Password: pass, Limit: a.Limit}, nil
 }
 
 // areaDatabaseLogins is ensureAreaDatabaseSecrets on the run's cluster. Indirected so the
@@ -220,57 +249,92 @@ func areaDatabaseSecretValues(st *State) map[string]interface{} {
 	return out
 }
 
-// restartAreasOnNewLogins is releaseErr, after a FAILED release, with the pods of every area whose
-// login this run re-passworded restarted onto the new password.
-//
-// 🔴 THE LOGIN WAS RE-PASSWORDED BEFORE THE RELEASE, so a release that fails afterwards (a hook Job,
-// a timeout) leaves the area's running pods holding a password the login no longer takes: they keep
-// serving on the connections they have and cannot open another. The release would have rolled them
-// through the generation stamp on their pod template, and it did not get that far. So the stamp is
-// patched onto the Deployment here, which restarts its pods with the Secret's new password, and the
-// error says so. A Deployment that does not exist yet (a first install) has no pods to restart. A
-// release that succeeded is returned untouched: it rolled them itself.
+// A retry can reuse a Secret minted by a different process. Only the Deployment's
+// pod template tells us whether a rollout onto that generation has been requested.
+// A successful release rolls the pods itself.
 func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st *State, gens map[string]string, releaseErr error) error {
-	if releaseErr == nil || len(st.mintedAreaLogins) == 0 {
-		return releaseErr
+	if releaseErr == nil {
+		return nil
+	}
+	var areas []string
+	if gens == nil {
+		// Cleanup after an upgrade that may not even have reached Helm.
+		// Leave fresh mints alone if staging stopped before the active logins.
+		need, err := instanceConnectionNeed(st)
+		if err != nil {
+			return errors.Join(releaseErr, err)
+		}
+		for _, a := range need.Areas {
+			if !st.mintedAreaLogins[a.Area] {
+				areas = append(areas, a.Area)
+			}
+		}
+	} else {
+		for a := range gens {
+			areas = append(areas, a)
+		}
 	}
 	ns := InstanceNamespace(st.Instance)
-	areas := make([]string, 0, len(st.mintedAreaLogins))
-	for a := range st.mintedAreaLogins {
-		if a == deviceStateOwnerArea || isFenceLogin(a) {
-			continue // Neither is a Deployment's login: the affinity bootstrap Job, or the fence control path.
-		}
-		areas = append(areas, a)
-	}
 	slices.Sort(areas)
 	var notes []string
 	for _, area := range areas {
-		gen := gens[area]
-		if gen == "" {
-			notes = append(notes, fmt.Sprintf("this run minted a new password for area %s's database login before "+
-				"the release failed, and no generation was read for it; restart its pods (kubectl -n %s rollout "+
-				"restart deployment/%s)", area, ns, area))
+		if area == deviceStateOwnerArea || isFenceLogin(area) || stagedWriter(area) {
+			continue // No Deployment consumes these logins.
+		}
+		dep, err := typed.AppsV1().Deployments(ns).Get(ctx, area, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue // First install.
+		}
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("checking the database login generation on Deployment %s/%s failed (%v); re-run dcctl upgrade", ns, area, err))
 			continue
+		}
+		gen := gens[area]
+		var secret *corev1.Secret
+		if gens == nil {
+			name := areaDatabaseSecretName(st.Instance, area)
+			secret, err = typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				releaseErr = errors.Join(releaseErr, err)
+				continue
+			}
+			gen = secret.Annotations[areaDatabaseGenerationAnnotation]
+		}
+		if gen == "" || dep.Spec.Template.Annotations[areaDatabaseGenerationAnnotation] == gen {
+			continue
+		}
+		if secret != nil {
+			login, err := existingAreaDatabaseLogin(st, areaLimit{Area: area}, secret)
+			if err == nil {
+				err = recoverAreaPassword(ctx, st, login)
+			}
+			if err != nil {
+				releaseErr = errors.Join(releaseErr, err)
+				continue
+			}
 		}
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, areaDatabaseGenerationAnnotation, gen)
 		if err := stillHoldsTheCluster(ctx, st, "restarting "+area+" after the failed release"); err != nil {
 			releaseErr = errors.Join(releaseErr, err)
 			break
 		}
-		_, err := typed.AppsV1().Deployments(ns).Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
+		_, err = typed.AppsV1().Deployments(ns).Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
-			notes = append(notes, fmt.Sprintf("this run minted a new password for area %s's database login before "+
-				"the release failed, and patching its Deployment to restart its pods failed (%v); restart them "+
+			notes = append(notes, fmt.Sprintf("area %s's database login generation changed, and patching its "+
+				"Deployment to restart its pods failed (%v); restart them "+
 				"(kubectl -n %s rollout restart deployment/%s)", area, err, ns, area))
 		default:
 			// Says what dcctl did, and no more: the patch was accepted, which starts a rollout; whether
 			// the new pods come up, and whether the login takes the password they bring, is not
 			// something this path waited for or checked.
-			notes = append(notes, fmt.Sprintf("this run minted a new password for area %s's database login before "+
-				"the release failed, so dcctl patched its Deployment's pod template (%s=%s) to restart its pods "+
+			notes = append(notes, fmt.Sprintf("area %s's database login generation changed, so dcctl "+
+				"patched its Deployment's pod template (%s=%s) to restart its pods "+
 				"onto it, and did not wait for them; follow it with kubectl -n %s rollout status deployment/%s",
 				area, areaDatabaseGenerationAnnotation, gen, ns, area))
 		}

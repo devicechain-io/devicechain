@@ -27,21 +27,29 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="admin-tenants" alt="Tenants 列表，共三行。harbor-view-pilot（名称 Harbor View pilot）属于 pilot 层级，显示 Disabled 徽章和红色的 Deleting since 10/14/2026 徽章。sim-acme 和 sim-widgets 属于 silver 层级，状态为 Enabled。三行的 Config 列均为空。右上角有“New tenant”按钮。" />
 
-每一行显示租户的令牌和名称、以彩色标签表示的层级、状态以及任何自由格式的配置。正在删除的租户保留其行，标记为 **Deleting**（删除中）及删除开始的日期，直到删除完成。
+点击租户名称打开详情。名称相同时，可使用**租户 ID** 列中的复制按钮区分租户。
+没有名称的租户以 ID 作为链接。详情页和顶部栏也显示租户名称。
+删除期间，列表中的租户会标记为 **Deleting**（删除中），并显示删除开始的日期。
 
 ### 创建租户 {#creating-a-tenant}
 
 选择 **New tenant**（新建租户）。表单需要填写：
 
-- **Token**（令牌）：租户在整个平台中的 ID。它根据名称，按实例的[令牌掩码](/concepts/system-settings#token-masks)生成，掩码显示在字段下方，旁边的按钮可再生成一个。之后不可更改。
-- **Name**（名称）：显示名称。
+- **Tenant ID**（租户 ID）是租户在整个平台中的固定标识。DeviceChain 会生成 UUID，并提供复制按钮。重新加载当前标签页会恢复该 ID 和首次提交的所有设置。
+- **Name**（名称）是用户看到的名称，必填。已有同名租户时表单会给出提示，但仍可创建。正在删除的同名租户不会触发提示。
 - **Tier**（层级）：租户所遵循的套餐（参见[层级](#tiers)）。每个租户都有一个层级。
 - **Config (JSON)**（配置，JSON）：可选的自由格式 JSON 对象。
 - 租户自己的限额，见下文[租户的设置](#a-tenants-settings)。留空则继承。
 
 然后选择 **Create tenant**（创建租户）。
 
-<GuideShot id="admin-tenant-new" alt="New tenant 表单。Token 字段显示掩码 {slug} 和重新生成按钮，提示为 Pattern: {slug}。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
+如果未收到响应，请在同一标签页中重试，以继续使用同一个 ID。如果该 ID 对应的租户仍处于正常状态，且所有提交的设置都与首次请求一致，控制台会确认创建成功。如果你后来修改了表单，控制台会显示该租户的名称和页面链接，供你在那里进行更改。如果该 ID 属于其他租户或已删除的租户，可选择 **开始新的尝试**来生成新 ID。
+
+<GuideShot id="admin-tenant-new" alt="New tenant 表单。Tenant ID 字段显示生成的 UUID 和复制按钮。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
+
+使用具有 `tenant:write` 权限的运维身份，运行 `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"`，并用 `--instance` 或 `--server` 选择实例。CLI 会在发送前保存名称、层级和生成的 UUIDv4。可用 `--id` 指定 ID。如果答复丢失，请使用相同的目标及登录选项运行 `dcctl tenant create --resume` 重新发送同一请求。如果服务器明确拒绝请求（例如层级拼写错误），则没有创建任何租户，已保存的请求会被删除，下次运行将重新开始；`--resume` 例外：当无法读取注册表或注册表已列出该 ID 时会保留它。出现冲突时，只有具备 `tenant:read` 权限并确认该 ID 对应的租户处于活动且启用状态、名称和层级均匹配，才会报告成功。允许使用重复名称，CLI 查到同名租户时会给出提示。
+
+批量变更、意图以及设备凭据或令牌隔离状态查询均可使用 `--tenant "Acme Manufacturing"`。精确匹配的租户 ID 优先于可见名称。若两个租户同名，dcctl 会列出它们的 ID 供你选择。按名称匹配时，dcctl 会将名称和 ID 写入标准错误。没有终端时，更改状态或导出证据的命令要求提供确切的 ID。离线验证证据也需要 ID。重新运行命令时请使用 ID，因为名称可以更改或被其他租户重新使用。
 
 ### 租户页面 {#a-tenants-page}
 
@@ -69,15 +77,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 删除租户 {#deleting-a-tenant}
 
-**Delete** 会打开确认框。请仔细阅读：删除无法撤销。租户的登录会立即被吊销，其设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。在此完成之前，租户的令牌保持保留状态。
-
-<GuideShot id="admin-tenant-delete-confirm" alt="acme (sim) 页面上的“Delete tenant”确认框。内容为：Delete sim-acme? Sign-in is revoked immediately and this cannot be undone. 租户的设备、仪表板和历史数据随后在后台擦除，至少需要 12 小时。令牌 sim-acme 在此完成之前保持保留，完成后重新可用。有 Cancel 和 Delete 按钮。" />
+**Delete** 会打开确认框，显示租户名称和 ID。确认前请核对 ID，尤其是在多个租户同名时。
+登录权限会立即撤销，且删除无法撤销。设备、仪表板和历史记录会在后台清除，至少需要 12 小时。租户 ID 将永久停用。
 
 删除进行期间，租户页面不再有 **Disable** 和 **Delete** 按钮以及单点登录面板，同时出现一个 **Deletion**（删除）选项卡。该选项卡以一行状态开头，说明删除正在等待什么。依次为：
 
 1. **Waiting on**（正在等待）：仍保存着租户数据的一个或多个存储系统。
 2. 所有存储系统都报告已清理完毕，删除再多等一小段时间，以确认没有更多数据到达。
-3. 数据回收完成，令牌在重新可用之前处于保留期：默认约 12 小时。
+3. 数据回收完成。删除将在隔离期结束后完成，默认约 12 小时。
 4. 所有检查均已通过，删除将在下一次清扫时完成。
 
 状态下方的表格中，租户有数据的每个存储系统占一行，并显示其状态：
@@ -88,13 +95,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 每行还显示已擦除的记录数和上次检查的时间。**Detail**（详情）列包含存储系统自己的备注。其中一些是很长的内部说明，解释系统有意不处理的内容，例如生命周期很短的登录记录；**Clean** 行上的备注只是脚注，不是需要处理的问题。删除进行期间，该选项卡会自动刷新；如果你刚删除后它是空的，说明第一次检查尚未运行，一分钟内就会开始。
 
-<GuideShot id="admin-tenant-deletion" alt="Harbor View pilot 的页面，令牌 harbor-view-pilot，带有 pilot、Disabled 和 Deleting since 10/14/2026 徽章，没有操作按钮。Deletion 选项卡已打开。状态行写道：Data reclamation is complete. 令牌 harbor-view-pilot 约 12 小时后重新可用。表格列出存储系统，从 blob、broker、detect 和 kv 开始，每个均为 Clean，已擦除 0 条，并带有上次检查时间。kv 行的 Detail 列中有一条很长的技术备注。" />
-
 ### 删除列表 {#the-deletions-list}
 
 **Tenants → Deletions**（租户 → 删除）按从新到旧的顺序列出实例上的所有租户删除。使用 **All**（全部）、**In progress**（进行中）和 **Completed**（已完成）按钮进行过滤。每一行显示令牌、删除的请求时间、状态（附带与该租户 Deletion 选项卡相同的一行摘要）、已擦除的记录数，以及已清理或仍保存数据的存储系统数量。
-
-<GuideShot id="admin-deletions" alt="Tenant deletions 页面，带有 All、In progress 和 Completed 过滤按钮。一行：harbor-view-pilot，请求时间 10/14/2026 4:19:03 PM，状态为 In progress，附注数据回收已完成且令牌约 12 小时后重新可用，已擦除 0 条，6 个系统，全部为 clean。" />
 
 这个列表是长期记录。删除完成后，租户的行和页面都会消失，因此已完成的删除只出现在这里。当有人要求你证明某个客户的数据已被擦除时，请打开它。完整时间线请参阅[租户删除](/deployment/tenant-deletion)。
 
@@ -207,6 +210,8 @@ AI 提供商界面需要可选的 AI 服务。这些截图中的实例没有运�
 **Audit** 是实例范围的日志。它记录登录、失败的登录和会话刷新（**Auth**（认证）类别），以及跨所有租户对身份、角色、租户和身份提供商的变更（**Mutation**（变更）类别）。每行显示时间、类别、执行者、操作、租户和目标。
 
 可用 **All tenants**（已完成删除的租户也会连同日期一起列出，因此其日志仍可访问）、**All categories**（全部类别）和 **Filter by actor…**（按执行者筛选）筛选。**Export CSV**（导出 CSV）下载所有符合条件的内容，方式与租户的[审计](/user-guide/audit#exporting)导出相同。
+
+成员资格和身份提供商的选择器会同时显示租户名称和 ID。审计租户筛选器和现有租户的审计行也会显示两者。已完成的删除记录和保留的审计行会显示租户 ID 及发出删除请求的时间戳。
 
 <GuideShot id="admin-audit" alt="按 Mutation 类别和执行者 superuser@devicechain.local 过滤的 Audit 页面。每一行都是 superuser@devicechain.local 的 Mutation：对 iam_identities lee.park@acme-properties.example 的一次 Update，对 iam_memberships 和 iam_membership_tenant_roles 的 Create，对 iam_tenants harbor-view-pilot 的一次 Create 和一次 Update，以及对 acme-google 身份提供商连接及其租户和域的多次 Create 和一次 Update。Tenant 列显示短横线。右上角有“Export CSV”按钮。" />
 

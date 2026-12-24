@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/ota"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,7 +19,7 @@ func otaRequest(t *testing.T, ctx context.Context, api *Api, device, artifact st
 	require.NoError(t, err)
 	require.Equal(t, []string{"gateway"}, profiles)
 	return OTAAssignmentRequest{
-		OTAReceiptKey: OTAReceiptKey{SourceInstance: "source", OperationID: 10, LineID: 20},
+		OTAReceiptKey: OTAReceiptKey{SourceInstance: api.RDB.Microservice.InstanceId, OperationID: 10, LineID: 20},
 		DeviceToken:   device, DeviceIncarnation: 1, OTAArtifactIdentity: identity,
 	}
 }
@@ -115,6 +116,11 @@ func TestOTAReceiptReplaysLostReplyAfterTerminalAttempt(t *testing.T) {
 	status, err = e.api.ReadOTAAttemptStatus(tenantCtx("globex"), req.OTAReceiptKey, first.AssignmentToken, first.AttemptToken)
 	require.NoError(t, err)
 	require.Nil(t, status)
+	require.NoError(t, e.api.RDB.Database.Create(&rdb.PurgedTenant{
+		Token: "acme", Epoch: e.clock, PlantedAt: e.clock, CompletedAt: &e.clock,
+	}).Error)
+	_, err = e.api.ReadOTAReceipt(ctx, req)
+	require.ErrorIs(t, err, rdb.ErrTenantPurged)
 }
 
 func TestOTAReceiptPersistsRetiredArtifactRefusal(t *testing.T) {
@@ -161,6 +167,10 @@ func TestOTAReceiptHoldsForApprovedTrustAndRefusesReplacement(t *testing.T) {
 	_, err = e.api.AssignWithOTAReceipt(ctx, req)
 	require.ErrorIs(t, err, ErrOTASignedArtifactRequired)
 	replacement := sign("second")
+	_, err = e.api.AssignWithOTAReceipt(ctx, req)
+	require.ErrorIs(t, err, ErrOTASignedArtifactRequired)
+	req = otaRequest(t, ctx, e.api, "dev-1", "fw-1")
+	req.LineID++
 	decision, err := e.api.AssignWithOTAReceipt(ctx, req)
 	require.NoError(t, err)
 	view, err := e.api.AssignmentByToken(ctx, decision.AssignmentToken)

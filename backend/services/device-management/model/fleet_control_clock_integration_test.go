@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -117,4 +118,49 @@ func TestFleetPostgresControlStampsAndJudgesOnTheDatabaseClock(t *testing.T) {
 	cur = reload(p.op)
 	within(from, to, cur.StateChangedAt, "abort state_changed_at")
 	within(from, to, cur.DispatchedAt, "abort dispatched_at")
+}
+
+func TestFleetPostgresStartExpiresWhileWaitingForAdmission(t *testing.T) {
+	api, ctx, tenant, tokens := fleetPGFixture(t, 1)
+	op := readyOp(t, api, ctx, "late-start", FleetSafetyRequest{}, tokens...)
+	cleanupFleetTestOperation(t, api, ctx, op.Token)
+	db := api.RDB.DB(ctx)
+
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	defer holder.Rollback()
+	require.NoError(t, fleetLock(holder, fleetAdmissionTenantKey(tenant), false))
+	var pid int
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+
+	// Cross expiry inside the two-second admission lock timeout.
+	var expires time.Time
+	require.NoError(t, db.Raw("SELECT clock_timestamp() + interval '1 second'").Scan(&expires).Error)
+	require.NoError(t, db.Model(&FleetOperation{ID: op.ID}).Update("expires_at", expires).Error)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		_, err := api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+		done <- err
+	}()
+	t.Cleanup(func() { <-done })
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var blockedBeforeExpiry bool
+		err := db.Raw(`SELECT clock_timestamp() < ? AND EXISTS (
+			SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
+		)`, expires, pid).Scan(&blockedBeforeExpiry).Error
+		require.NoError(c, err)
+		require.True(c, blockedBeforeExpiry, "start must reach the admission lock before expiry")
+	}, time.Second, 10*time.Millisecond)
+	require.NoError(t, holder.Exec("SELECT pg_sleep_until(?)", expires).Error)
+	require.NoError(t, holder.Commit().Error)
+
+	err := <-done
+	current, readErr := api.FleetOperationByToken(ctx, op.Token)
+	require.NoError(t, readErr)
+	require.Equal(t, FleetDispatchReady, current.Dispatch, "an expired start must not publish RUNNING")
+	requireFleetCode(t, err, FleetCodeExpired)
+	n, err := api.ExpireFleetOperations(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "the expiry sweep can still close the refused operation")
 }

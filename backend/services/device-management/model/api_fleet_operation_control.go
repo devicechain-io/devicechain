@@ -152,6 +152,10 @@ func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error
 		switch transition {
 		case fleetEventStart, fleetEventResume, fleetEventAbort:
 			return nil
+		case fleetEventDispatched, fleetEventAutoPause:
+			if api.OTAHandoff != nil {
+				return nil
+			}
 		}
 	}
 	switch transition {
@@ -185,9 +189,9 @@ func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error
 // the transition not yet applied; it returns the changes and the event to append.
 // Only an explicit pause may touch a newer protocol: it changes no lines.
 //
-// now is the database's clock, read in this transaction once the row lock is held, and it is the
-// only time a transition may stamp or compare with: every replica, the driver and the executor's
-// STALLED rule read these stamps against clock_timestamp(), so this process's clock never enters.
+// now is the database's clock, read in this transaction once the row lock is held. It supplies the
+// transition's stamps and initial checks. Every replica, the driver and the executor's STALLED
+// rule read these stamps against clock_timestamp().
 func (api *Api) fleetControl(ctx context.Context, token, transition string, fn func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error), startDigest ...string) (*FleetOperation, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
@@ -213,7 +217,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	}
 	// The runtime row is outside the fence's lock order. Publish in autocommit and
 	// capture exactly the value written, so completion cannot clear a newer caller.
-	db := api.RDB.DB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	db := api.passDB(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
 	var request FleetOperationRuntime
 	written := db.Model(&request).Where("operation_id = ?", head.ID).
 		Clauses(clause.Returning{Columns: []clause.Column{{Name: "control_requested_at"}}}).
@@ -242,6 +246,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if err := api.fleetControlRefusal(&op, transition); err != nil {
 			return err
 		}
+		tx = fleetOperationAudit(tx, op.Kind)
 		now, err := fleetDBNow(tx)
 		if err != nil {
 			return err
@@ -276,6 +281,15 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 				return err
 			}
 		}
+		// Admission and the writes above can wait past expiry. Recheck before commit
+		// so an expired start rolls back its approval, dispatch change and event together.
+		if transition == fleetEventStart && op.ExpiresAt.Valid {
+			finishedAt, err := fleetDBNow(tx)
+			if err != nil {
+				return err
+			}
+			return checkFleetStartExpiry(&op, finishedAt)
+		}
 		return nil
 	})
 	if err == nil && enteredDispatch != "" {
@@ -295,7 +309,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		// context, outlives that request, and has its own bounded database wait.
 		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		clean := api.RDB.DB(clearCtx).Session(&gorm.Session{SkipDefaultTransaction: true})
+		clean := api.passDB(clearCtx).Session(&gorm.Session{SkipDefaultTransaction: true})
 		// A start or resume begins a new execution epoch, and a hold an earlier epoch left is not
 		// this one's. It is cleared BEFORE the marker, while the marker still holds every driver
 		// pass off, so no pass can see the new epoch with the old hold. The dependency auto-pause
@@ -359,8 +373,8 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		if contractDigest != op.ContractDigest {
 			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
 		}
-		if op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
-			return nil, nil, fleetErr(FleetCodeExpired, "the operation expired before it was started")
+		if err := checkFleetStartExpiry(op, now); err != nil {
+			return nil, nil, err
 		}
 		if err := fleetActivationCheck(tx); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
@@ -399,6 +413,13 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		return changes, &FleetOperationEvent{Kind: fleetEventStart, Actor: sql.NullString{String: by.Name, Valid: true},
 			ContractVersion: sql.NullInt32{Int32: op.ContractVersion, Valid: true}}, nil
 	}, contractDigest)
+}
+
+func checkFleetStartExpiry(op *FleetOperation, now time.Time) error {
+	if op.ExpiresAt.Valid && !op.ExpiresAt.Time.After(now) {
+		return fleetErr(FleetCodeExpired, "the operation expired before it was started")
+	}
+	return nil
 }
 
 func (api *Api) fleetApproveContract(tx *gorm.DB, op *FleetOperation, by FleetApprover, now time.Time) error {
@@ -552,9 +573,8 @@ func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	return open + planned, err
 }
 
-// PauseFleetOperation moves a RUNNING operation to PAUSED. Once it returns, no line of the operation
-// is applied or refused under the old state. Stopping never widens anything, so it needs no more
-// authority than writing a device.
+// PauseFleetOperation stops new reservations. An OTA reservation that already
+// committed can still post. Stopping needs no more authority than writing a device.
 func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventPause, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if op.Dispatch != FleetDispatchRunning {
@@ -565,9 +585,8 @@ func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*
 	})
 }
 
-// AbortFleetOperation cancels unapplied lines on supported protocols. Applied
-// lines keep settling. A dormant OTA reader cannot cancel protocol-4 reservations,
-// so fleetControlRefusal returns NEWER_THAN_SERVER. A running row can still be paused.
+// AbortFleetOperation cancels planned lines. Committed OTA handoffs can
+// still post after abort, and previously posted lines keep settling.
 func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		switch op.Dispatch {
@@ -673,7 +692,8 @@ func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, re
 			return nil, nil, errFleetWaveState
 		}
 		posted = total.Posted
-	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPosted).Count(&posted).Error; err != nil {
+	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND (posting = ? OR (? AND "+fleetOTAPendingSQL+"))",
+		op.ID, FleetPostingPosted, fleetOTAExplicit(op)).Count(&posted).Error; err != nil {
 		return nil, nil, err
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,
@@ -927,7 +947,7 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 	if core.IsSystemContext(ctx) {
 		return 0, errors.New("bulk-change expiry must not inherit system authority")
 	}
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	if tenant, ok := core.TenantFromContext(ctx); ok {
 		if err := rdb.ReadFenceIfEnforced(ctx, db, tenant); errors.Is(err, rdb.ErrTenantPurged) {
 			return 0, nil // the purge erases these rows; expiring them would only be in its way

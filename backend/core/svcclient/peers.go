@@ -112,3 +112,13 @@ func (p *Peers) mintReady() error {
 	}
 	return nil
 }
+
+// NewFleetOTASeam is device-management's peer for the update-management tenant plane. It mints as the
+// bound fleet-ota subject with its own mounted credential and asks for exactly the two OTA authorities,
+// so the one place that names that subject and grant is here, inside svcclient.
+func NewFleetOTASeam(um config.UserManagementConfiguration, url string) Seam {
+	return Seam{
+		Client: New(um, "", auth.FleetOTACaller, []string{string(auth.OTAEligibilityRead), string(auth.OTAFleetHandoff)}),
+		URL:    url,
+	}
+}

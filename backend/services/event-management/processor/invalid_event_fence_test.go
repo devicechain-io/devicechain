@@ -72,12 +72,12 @@ func TestAnErasedTenantsUnreadableEventIsNotArchived(t *testing.T) {
 			live := envelopeOf(t, r.acks, 1, fenceCostTenant, 6, 1, envelopeEvents(2)...)
 			r.run([]messaging.Message{bad, live})
 
+			require.Equal(t, tc.reports, drainFailed(eproc))
 			require.Equal(t, 1, r.acks.acked()[0], "the unreadable message is settled once, terminally")
 			if !tc.fenced {
 				require.Equal(t, 1, r.acks.acked()[1], "the live message beside it is acked")
 				require.EqualValues(t, 2, tenantEvents(t, r.db, fenceCostTenant), "the live events are stored")
 			}
-			require.Equal(t, tc.reports, drainFailed(eproc))
 			require.Len(t, writer.messages, tc.reports, "reports published")
 			if tc.reports == 0 {
 				return
@@ -111,7 +111,7 @@ func TestTheInvalidEventFenceReadIsBounded(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		eproc.OnInvalidEvent(errors.New("unreadable"), messaging.Message{Subject: "inst.tenant1.resolved-events", Value: []byte("bytes")})
+		eproc.OnInvalidEvent(errors.New("unreadable"), messaging.Message{Subject: "inst.tenant1.resolved-events", Value: []byte("bytes")}, func(error) {})
 	}()
 	select {
 	case <-returned:

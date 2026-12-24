@@ -23,8 +23,8 @@
       "translationSha256": "4ba244c1704dda6cbbc990c9247e3ad3a7b0d9952cf9d842b85647b852937f99"
     },
     "concepts/commands.md": {
-      "sourceSha256": "cf42383aa4aa2580e4d1854d34438a7164b71ba720c71a9acb146400c81e8a89",
-      "translationSha256": "3e24172ebcdc8c937f0a2c5084a227b07555efe85ea1967732cee96aeb8daf1f"
+      "sourceSha256": "fcf6931e101584ee3b411a64a326a34bf4b3e22f455dd460d446903987a9cca9",
+      "translationSha256": "0ac085a8a17e9f290b71ce1b686a8e4623a0b6877d4077a79f6e92b8ae3eda8d"
     },
     "concepts/dashboards.md": {
       "sourceSha256": "1fe77065be60066f8c735437490810b4279cc3f3c08c65d6ab7874e2c6c4b9eb",
@@ -55,8 +55,8 @@
       "translationSha256": "ddd12f2660c3c81e06ef2e410fe0aff0a443f6a1607f8487cc8bb65aaaac3ed1"
     },
     "concepts/lwm2m.md": {
-      "sourceSha256": "72b7ea16f0013bc1688fd081466cc1fa7b9f6588c94f8a316667116f0bbc4dd7",
-      "translationSha256": "552935434fbaddd4bc043c527c5f0a9e9e3c2fe76aef51111f91b9db0df504e4"
+      "sourceSha256": "4641e93425c35552bd922f1688067636bf734511b1b9e84601027abb839263d5",
+      "translationSha256": "d73c222cc83c95d5cdbe939ae50634dfc48c9207540aa9f00ba01be342ceff93"
     },
     "concepts/mcp.md": {
       "sourceSha256": "ddc8a3ff99414767be255ce4fae199885ba5b21e4575f8f4c8b1c06b0466b46e",
@@ -135,8 +135,8 @@
       "translationSha256": "fd7be44c5ecac108d978ce8c6033c0c6b0c90ee2174f037ebf004773fb1415da"
     },
     "deployment/edge-services.md": {
-      "sourceSha256": "71d77d0b1d76ba004806796a8cf21236797f2dad1952a933b914531f9922f49d",
-      "translationSha256": "ceb6f837c99a1839b28422fd3921c32ad0219ce3688f176c3ee87be27ed61f49"
+      "sourceSha256": "62c931fbc1b522d0e8657a2e864884006900e4c780b3704f8af2ccc723224e9c",
+      "translationSha256": "574166639f2eba5df28adc1be8678e4060c3a8092c500cf2890858bbb024d103"
     },
     "deployment/fleet-manager.md": {
       "sourceSha256": "b1817f16915a2fa85ee6f401894974bfb7ff43741482b6b4dcbcef99b6995554",
@@ -251,8 +251,8 @@
       "translationSha256": "edf053a9a8a76d563f08338454111b465956b80a4c103a5b86b9a2f54b581ae7"
     },
     "guides/device-credentials.md": {
-      "sourceSha256": "75fa4c77c30a9a5f6629e86799dc3a293ec02a82edba816f5c84897e1f5bccbf",
-      "translationSha256": "6f0b8f9ed5912334f1f02cb5609eb757e4f667e70a36447eb13a2af2fa54c602"
+      "sourceSha256": "726b8f33321f6fe431bcf76380d4da43336d88e7d04581a6a4bcd6622f10a15c",
+      "translationSha256": "e11b73531c5b9c69f64bc27c7a67ee3d7b60e39c2795c3620abdd86e4e87a751"
     },
     "guides/device-self-registration.md": {
       "sourceSha256": "2efd70d5e13d9122236f9702e621ff2875d843f050ffeffb5bf979c74661e22f",
@@ -315,8 +315,8 @@
       "translationSha256": "fae9dbdf8973d84c85a1906674a8f7b35cc2a95ec2ec8f2bcd2f83c3bc6cf5c3"
     },
     "guides/sending-commands.md": {
-      "sourceSha256": "e7aa4b23301f241042d076986fae7b0ac9015d5f931548cd7a74f058abcd829e",
-      "translationSha256": "4924f3fa1f327dc7a30507725006be5f47b1a33d43e961ae6b3d65f6a45505d7"
+      "sourceSha256": "c74638b651b3a778550475527911af9bd5c651f7f7d6042261b841a2406c5ab3",
+      "translationSha256": "6422ba91556f8af367f0adddfa6a38ead8df5283fab9c078df42bd281542d8df"
     },
     "guides/signed-webhooks.md": {
       "sourceSha256": "37b2f7e3183aa5e0678ecb056ee4b787400a7c659948865a54a3275d606c064e",

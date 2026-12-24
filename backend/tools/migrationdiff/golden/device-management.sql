@@ -1634,6 +1634,7 @@ CREATE INDEX ix_fleet_operation_lines_evidence_open ON "device-management".fleet
 CREATE INDEX ix_fleet_operation_lines_lock_order ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, id);
 CREATE INDEX ix_fleet_operation_lines_tenant_awaiting ON "device-management".fleet_operation_lines USING btree (tenant_id, id) WHERE (((posting)::text = 'POSTED'::text) AND (evidence_revision IS NULL) AND (redacted_at IS NULL));
 CREATE INDEX ix_fleet_operation_lines_unsettled ON "device-management".fleet_operation_lines USING btree (operation_id) WHERE (((posting)::text = 'POSTED'::text) AND (evidence_revision IS NULL) AND (redacted_at IS NULL) AND (settlement IS NULL));
+CREATE INDEX ix_fleet_ota_pending ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, next_attempt_at NULLS FIRST, id) WHERE (((posting)::text = 'DISPATCHING'::text) AND (redacted_at IS NULL));
 CREATE INDEX ix_geo_fences_list_order ON "device-management".geo_fences USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_profile_decoder_healths_profile_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, window_start);
 CREATE INDEX ix_profile_decoder_healths_window_start ON "device-management".profile_decoder_healths USING btree (window_start);
@@ -2329,7 +2330,8 @@ CREATE TABLE "device-management".audit_events (
  client_id text,
  session_id text,
  on_behalf_of text,
- proposal text
+ proposal text,
+ read_authority text
 );
 CREATE TABLE "device-management".automation_review_break_glass (
  id bigint NOT NULL,
@@ -2668,7 +2670,9 @@ CREATE TABLE "device-management".control_route_exclusions (
  evidence_digest bytea,
  actor character varying(256) NOT NULL,
  reason character varying(1024) NOT NULL,
+ eligibility_request_id character varying(128),
  CONSTRAINT control_route_exclusion_closed CHECK (((((state)::text = 'CLOSING'::text) AND (closed_at IS NULL) AND (evidence_digest IS NULL) AND (reopened_at IS NULL)) OR (((state)::text = 'CLOSED'::text) AND (closed_at IS NOT NULL) AND (evidence_digest IS NOT NULL) AND (reopened_at IS NULL) AND (closed_at >= closing_at) AND (octet_length(evidence_digest) = 32)) OR (((state)::text = 'OPEN'::text) AND (reopened_at IS NOT NULL) AND (reopened_at >= closing_at)))),
+ CONSTRAINT control_route_exclusion_eligibility CHECK (((eligibility_request_id IS NULL) OR (((state)::text = 'CLOSED'::text) AND (length(btrim((eligibility_request_id)::text)) > 0)))),
  CONSTRAINT control_route_exclusions_actor_check CHECK ((length(btrim((actor)::text)) > 0)),
  CONSTRAINT control_route_exclusions_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
  CONSTRAINT control_route_exclusions_generation_check CHECK ((generation > 0)),
@@ -3368,6 +3372,10 @@ CREATE TABLE "device-management".fleet_operation_lines (
  claim_verdict text,
  last_error_at timestamp with time zone,
  last_error_attempt integer,
+ ota_source_instance character varying(128),
+ ota_assignment_token character varying(128),
+ ota_attempt_token character varying(128),
+ ota_tenant_epoch timestamp with time zone,
  CONSTRAINT chk_fleet_operation_lines_posting CHECK (((posting)::text = ANY ((ARRAY['PLANNED'::character varying, 'POSTED'::character varying, 'REFUSED'::character varying, 'SKIPPED'::character varying, 'CANCELLED'::character varying, 'DISPATCHING'::character varying, 'POSTING_UNKNOWN'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operation_lines_prior CHECK (((prior IS NULL) OR ((posting)::text = 'POSTED'::text))),
  CONSTRAINT chk_fleet_operation_lines_settlement CHECK (((settlement IS NULL) OR (((posting)::text = 'POSTED'::text) AND ((settlement)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'FAILED'::character varying, 'SUPERSEDED'::character varying, 'AMBIGUOUS'::character varying, 'RESOLVED_CONFIRMED'::character varying, 'RESOLVED_FAILED'::character varying, 'SERVER_APPLIED'::character varying])::text[])))))
@@ -3815,7 +3823,9 @@ CREATE TABLE "device-management".unit_replacements (
  qualified_xid text,
  generation bigint,
  commands_released timestamp with time zone,
- updates_released timestamp with time zone
+ updates_released timestamp with time zone,
+ next_generation bigint,
+ tenant_epoch timestamp with time zone
 );
 CREATE TABLE "device-management".usage_inventory_seals (
  day date NOT NULL

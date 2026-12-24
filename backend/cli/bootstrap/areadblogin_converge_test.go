@@ -265,7 +265,7 @@ func secretPassword(t *testing.T, c *fake.Clientset, st *State, area string) str
 func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *testing.T) {
 	ctx := context.Background()
 	const inst = "ob-a"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea, "fence-own", "fence-ops", "fence-reg"}})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: append([]string{standInArea, "fence-own", "fence-ops", "fence-reg"}, stagedWriterKeys...)})
 	q := pgxSession{p}
 	su, _ := superuserConn(t)
 	c := fake.NewClientset()
@@ -342,7 +342,7 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter(t *testing.T) {
 	ctx := context.Background()
 	const inst = "ou-a"
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea, "fence-own", "fence-ops", "fence-reg"}})
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: append([]string{standInArea, "fence-own", "fence-ops", "fence-reg"}, stagedWriterKeys...)})
 	q := pgxSession{p}
 	checked := serverChecksPasswords(t, base)
 	su, _ := superuserConn(t)

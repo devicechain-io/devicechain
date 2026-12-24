@@ -290,10 +290,8 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 		// LEASED, not deleted: the row stays until the send is decided, so a sender that
 		// dies here leaves it to come due again when the lease runs out. The lease is
-		// measured from the wall clock at THIS moment, not the pass's `now`, which is as old
-		// as every release this pass has already sent.
-		until := n.clock().Add(n.releaseLease())
-		won, err := n.api.LeaseNotificationDeferral(ctx, d, until)
+		// measured from the database clock at acquisition, after any row lock wait.
+		won, err := n.api.LeaseNotificationDeferral(ctx, d, n.releaseLease(), n.clock)
 		if err != nil {
 			return fmt.Errorf("leasing held notification: %w", err)
 		}
@@ -302,7 +300,6 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			// read; either way this copy must not be sent.
 			continue
 		}
-		d.LeaseUntil = sql.NullTime{Time: until, Valid: true}
 		claimed = append(claimed, d)
 		var indices []int
 		deliveries = n.appendRuleDeliveries(p.Token, d.Severity, p.Rules, seen, deliveries, &indices)
@@ -317,10 +314,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	if len(deliveries) == 0 {
 		// Leased, but the policies route this severity nowhere any more (a rule was
 		// edited, a channel disabled). Nobody to page.
-		n.finish(ctx, alarm, claimed)
-		for _, d := range claimed {
-			n.countHeld(d, quietDroppedPolicy, 1)
-		}
+		n.finish(ctx, alarm, claimed, quietDroppedPolicy)
 		return nil
 	}
 
@@ -328,11 +322,9 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	if err := json.Unmarshal(latest.Event, &event); err != nil {
 		// Unreadable is permanent; putting it back would fail the same way forever.
 		err = fmt.Errorf("decoding held alarm event: %w", err)
-		n.finish(ctx, alarm, claimed)
-		for _, d := range claimed {
-			n.countHeld(d, quietDroppedExhausted, 1)
+		if n.finish(ctx, alarm, claimed, quietDroppedExhausted) {
+			n.deadLetterHeld(ctx, latest, deadletter.ReasonUnprocessable, err)
 		}
-		n.deadLetterHeld(ctx, latest, deadletter.ReasonUnprocessable, err)
 		return err
 	}
 
@@ -381,18 +373,16 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			case outcomeDelivered:
 				released = append(released, d)
 			case outcomeNoRoute:
-				n.finish(ctx, alarm, []*model.NotificationDeferral{d})
-				n.countHeld(d, quietDroppedPolicy, 1)
+				n.finish(ctx, alarm, []*model.NotificationDeferral{d}, quietDroppedPolicy)
 			default:
 				if err := n.settleUndelivered(ctx, alarm, d, outcome, deliveredAt, failure); err != nil {
 					settleErrs = append(settleErrs, err)
 				}
 			}
 		}
-		n.finish(ctx, alarm, released)
-		for _, d := range released {
-			n.countHeld(d, quietReleased, 1)
-		}
+		// The page went out, whoever holds the row now, so it is recorded below even when the
+		// lease was lost or a clear removed the row during the send.
+		n.finish(ctx, alarm, released, quietReleased)
 		// Settled, not logged-and-dropped: the page is out and its deferral rows are deleted, so
 		// this write is the only record that it happened. Without it the alarm has no throttle
 		// basis and never escalates. Held on the notifier's own Holder (the scheduler has no
@@ -432,10 +422,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	if tally.retryable() == 0 {
 		// Every channel refused it; a retry cannot change a refusal. The ordinary dispatch
 		// acks this case too, and deliveries_refused_total has already counted it.
-		n.finish(ctx, alarm, claimed)
-		for _, d := range claimed {
-			n.countHeld(d, quietDroppedExhausted, 1)
-		}
+		n.finish(ctx, alarm, claimed, quietDroppedExhausted)
 		return nil
 	}
 	// Each policy's deferral is settled on its own: one failed write leaves only that row on
@@ -496,8 +483,7 @@ func (n *PolicyNotifier) settleUndelivered(ctx context.Context, alarm string, d 
 	outcome releaseResult, now time.Time, failure error) error {
 	switch outcome {
 	case outcomeRefused:
-		n.finish(ctx, alarm, []*model.NotificationDeferral{d})
-		n.countHeld(d, quietDroppedExhausted, 1)
+		n.finish(ctx, alarm, []*model.NotificationDeferral{d}, quietDroppedExhausted)
 		return nil
 	case outcomeSkipped:
 		if err := n.api.ReturnUnattemptedDeferral(ctx, d, now); err != nil {
@@ -506,8 +492,9 @@ func (n *PolicyNotifier) settleUndelivered(ctx context.Context, alarm string, d 
 		return nil
 	}
 	if d.Attempts+1 >= maxReleaseAttempts {
-		n.finish(ctx, alarm, []*model.NotificationDeferral{d})
-		n.countHeld(d, quietDroppedExhausted, 1)
+		if !n.finish(ctx, alarm, []*model.NotificationDeferral{d}, quietDroppedExhausted) {
+			return nil
+		}
 		log.Error().Str("alarm", alarm).Uint("policy", d.PolicyId).Int("attempts", d.Attempts+1).
 			Msg("Dead-lettering a held notification: every release attempt reached no channel, " +
 				"so nobody was paged about it")
@@ -548,18 +535,30 @@ func releaseRetryDelay(attempt int) time.Duration {
 // a row that outlives its page comes due when its lease ends and is released a second time.
 // A failure that survives the hold is logged and not returned: the row keeps its lease and
 // comes due again, so the residual cost is that same duplicate — the side to err on.
-func (n *PolicyNotifier) finish(ctx context.Context, alarm string, done []*model.NotificationDeferral) {
+func (n *PolicyNotifier) finish(ctx context.Context, alarm string, done []*model.NotificationDeferral, outcome string) bool {
+	// Reports whether the outcome is still this worker's to record: false only when every row is
+	// known to belong to a newer lease or event, or to be gone.
+	record := false
 	for _, d := range done {
+		var removed bool
 		if err := n.settle(ctx, func(c context.Context) error {
 			fctx, cancel := context.WithTimeout(c, recordTimeout)
 			defer cancel()
-			return n.api.FinishNotificationDeferral(fctx, d)
+			var err error
+			removed, err = n.api.FinishNotificationDeferral(fctx, d)
+			record = record || err != nil
+			return err
 		}); err != nil {
 			log.Error().Err(err).Str("alarm", alarm).Uint("policy", d.PolicyId).
 				Msg("Could not remove a released held notification; it will be released again " +
 					"when its lease ends")
 		}
+		if removed {
+			n.countHeld(d, outcome, 1)
+			record = true
+		}
 	}
+	return record
 }
 
 // deadLetterHeld records a held notification that will never be sent, the way the

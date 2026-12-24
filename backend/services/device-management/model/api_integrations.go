@@ -490,7 +490,8 @@ func (api *Api) UpdateIntegration(ctx context.Context, token string, request *In
 	if len(matches) == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	itype := IntegrationType(matches[0].Type)
+	original := matches[0]
+	itype := IntegrationType(original.Type)
 
 	// Everything that can refuse resolves before anything is written.
 	var newScope []*DeviceType
@@ -548,16 +549,19 @@ func (api *Api) UpdateIntegration(ctx context.Context, token string, request *In
 		base.Generic = generic
 		return nil
 	}
-	preview := *matches[0]
+	preview := *original
 	if err := apply(&preview); err != nil {
 		return nil, err
 	}
 
 	var updated *Integration
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := lockIntegrationByToken(tx, token)
+		locked, err := rdb.LockPinned[Integration](tx, original.ID, "UPDATE")
 		if err != nil {
 			return err
+		}
+		if locked.Token != token {
+			return gorm.ErrRecordNotFound
 		}
 		if err := apply(locked); err != nil {
 			return err
@@ -744,16 +748,22 @@ func (api *Api) AuthenticateIntegration(ctx context.Context, integrationToken, p
 	}
 	var matched *Integration
 	lookup := func(ctx context.Context) (string, error) {
-		var found Integration
-		err := api.RDB.DB(ctx).Where("token = ?", integrationToken).First(&found).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			return "", nil
-		case err != nil:
+		err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(snapshotCtx context.Context, tx *gorm.DB) error {
+			var found Integration
+			err := tx.Where("token = ?", integrationToken).First(&found).Error
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				return nil
+			case err != nil:
+				return err
+			}
+			matched = &found
+			return api.loadIntegrationScopes(snapshotCtx, []*Integration{matched})
+		})
+		if err != nil || matched == nil {
 			return "", err
 		}
-		matched = &found
-		return found.TokenDigest, nil
+		return matched.TokenDigest, nil
 	}
 	err = api.IntegrationChecker.Check(ctx, credential.Principal{
 		Kind: credential.KindIntegration, ID: tenant + ":" + integrationToken, Tenant: tenant,
@@ -763,9 +773,6 @@ func (api *Api) AuthenticateIntegration(ctx context.Context, integrationToken, p
 	case err == nil, errors.Is(err, credential.ErrMismatch):
 		return nil, ErrIntegrationAuthFailed
 	default:
-		return nil, err
-	}
-	if err := api.loadIntegrationScopes(ctx, []*Integration{matched}); err != nil {
 		return nil, err
 	}
 	if !matched.Enabled {

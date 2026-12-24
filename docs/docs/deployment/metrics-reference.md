@@ -67,9 +67,9 @@ breaks every dashboard that reads it.)
 | `command_delivery_responses_refused_total` | Device responses rejected because the publishing device does not own the command they name. Expected to be zero: either a device is answering for another device, or dispatch addressed a command to the wrong one. |
 | `command_delivery_stranded_observed_total` | Commands found sitting in SENT with no outcome for longer than the platform could still have been retrying them. |
 | `command_response_lost_not_actionable_total` | Dead-lettered command responses this consumer left alone because their reason says the platform declined to write the answer rather than tried and failed. Nothing is settled: there is no lost outcome to record, and the command named may still be live. A rising rate on a reason nobody expected is worth looking at, because this gate is deliberately closed by default. |
-| `command_response_lost_not_answerable_total` | Dead-lettered responses whose command was not in a state a response could settle: it had already reached a terminal outcome some other way, or it has gone back to being live (re-dispatched or held) since the answer was lost. Nothing is written in either case — a late dead letter must not overwrite an outcome that really happened, nor fail a command the platform still intends to deliver. |
+| `command_response_lost_not_answerable_total` | Command delivery left the command unchanged. It was outside SENT or PARKED, the device or dispatch did not match, or an older dead letter lacked a dispatch nonce. The response remains in dead letters. |
 | `command_response_lost_settled_total` | Commands driven to a terminal state because the device's answer to them was dead-lettered, so a command whose response the platform lost stops reading as though it were still in flight. |
-| `command_response_lost_unsettled_total` | Dead-lettered responses that exhausted every delivery attempt without their command's disposition being written. Those commands read as in flight until their TTL and then lapse to TIMEOUT, blaming a device that did answer. |
+| `command_response_lost_unsettled_total` | Command delivery exhausted its write attempts or could not verify the dispatch because an older dead letter had a truncated response. Check the dead letter before treating a timeout as device silence. |
 | `control_evidence_devices_total{path, outcome}` | Devices a command enqueue sought control-admission evidence for, by the enqueue path (`single`, `batch`, `retry`, `campaign`, `proposal`) and what came back: `recorded` (the answer is kept with the command), `unavailable` (no answer could be read, so the command was enqueued without one), `not_found`, or `shortcircuit` (not asked: an answer in the last two seconds showed the tenant holds no claim, so the command keeps `ADMITTED` at generation `0`). Evidence only: no answer refuses or delays a command. `unavailable` is expected while device management is still on the earlier release during a rolling upgrade; a standing share after that means command delivery cannot read its answers. See [control holds](../guides/control-holds.md#command-evidence). |
 
 ## Device management {#device-management}
@@ -325,7 +325,7 @@ although the device was not at fault.
 | --- | --- |
 | `bad_requests_total` | Malformed /rd requests (e.g. a registration-item request with no location). |
 | `coap_requests_total{code}` | Transport-level CoAP requests handled by the L0 health probe, by response code. The /rd registration outcomes are metered by the registrations/updates/deregistrations/expiries counters. |
-| `command_drain_claim_errors_total` | Backlogged commands NOT dispatched because ownership could not be established with command-delivery (fail-closed; retried shortly, in order). |
+| `command_drain_claim_errors_total` | Backlogged commands NOT dispatched because ownership could not be established with command-delivery (fail-closed; retried shortly). |
 | `command_drain_claims_lost_total` | Backlogged commands another dispatcher or the delivery sweep claimed first, so this drain did not dispatch them — a duplicate actuation avoided, not a fault. |
 | `command_drain_errors_total` | Drain fetches that failed; retried after a short delay while the device stays live. |
 | `command_park_errors_total` | Undeliverable commands that could NOT be handed back to command-delivery; left unacked to retry on redelivery, and stuck in SENT until one succeeds. |
@@ -333,7 +333,7 @@ although the device was not at fault.
 | `command_park_skipped_total` | Undeliverable commands NOT handed back because no parker is wired or the delivery envelope carried no dispatch nonce; they stay SENT and ride their TTL. |
 | `command_response_publish_failures_total` | Command outcomes that could not be published to command-responses after local retries (the op already ran, so the command is not redelivered; it will TIMEOUT). |
 | `commands_attempted_total{op}` | LwM2M commands dispatched to a live device (= succeeded + failed), by operation. |
-| `commands_drained_total` | Backlogged (held or parked) commands dispatched to a live device by a drain, oldest first. |
+| `commands_drained_total` | Backlogged (held or parked) commands dispatched to a live device by a drain. |
 | `commands_poison_total` | Commands dropped as unprocessable (no parseable tenant in the subject, or an undecodable envelope). |
 | `commands_served_offline_total` | Commands for a device this adapter serves that had no live connection — parked in command-delivery and drained on the device's next wake, or EXPIRED at their TTL if it never wakes. |
 | `commands_succeeded_total{op}` | LwM2M commands the device acknowledged with a 2.xx, by operation. |
@@ -408,7 +408,7 @@ the store could not take is recorded nowhere, and `DeadLetterStoreLosing` fires 
 | `dead_letters_unstorable_total` | Dead-letter messages this consumer could not make sense of — no parseable tenant, or a body that is not an envelope. They are ACKED and counted rather than retried, because no redelivery makes a malformed message parse. |
 | `dead_letters_unstored_total` | Dead letters that exhausted every delivery attempt without being stored — the store was unreachable for longer than the retries last. The failure they described is now recorded nowhere, which is the one thing this consumer exists to prevent. |
 
-These count the tenant-deletion coordinator, which erases a deleted tenant's data from every storage system and then releases its token. None carries a tenant label. See [Tenant deletion](./tenant-deletion.md#blocked-store) for how to read them.
+These count the tenant-deletion coordinator, which erases a deleted tenant's data from every storage system and then records completion. None carries a tenant label. See [Tenant deletion](./tenant-deletion.md#blocked-store) for how to read them.
 
 | Metric | Means |
 | --- | --- |
@@ -417,10 +417,10 @@ These count the tenant-deletion coordinator, which erases a deleted tenant's dat
 | `tenant_purge_store_blocked{store,reason}` | Open deletions each storage system is holding back, by store (`rdb`, `tsdb`, `broker`, `kv`, `detect`, `blob`, `other`) and reason (`deferred`: data still present or arriving; `error`: the store could not be asked). `TenantPurgeStoreFailing` and `TenantPurgeStoreHolding` watch it. |
 | `tenant_purge_store_rows_erased_total{store}` | Rows, objects, messages or keys each store has erased for tenant deletions: the progress signal for a store that is blocked. |
 | `tenant_purge_store_erase_duration_seconds{store}` | Histogram of how long one store's erase call took. |
-| `tenant_purge_completed_total` | Tenant deletions completed: every store clean, settled and held, fences lifted, token released. |
+| `tenant_purge_completed_total` | Counts completed tenant deletions. Every store is clean, both waiting windows have elapsed, and the retired token stays blocked for database writes. |
 | `tenant_purge_erased_total` | Tenant erasure claims established: every storage system clean and settled, before the token hold elapses. A claim withdrawn because a store reported data again, and later re-established, counts again. |
 | `tenant_purge_failures_total` | Times the coordinator could not carry one tenant's deletion through a pass. It retries on the next pass, so this counts attempts. `TenantPurgeCoordinatorFailing` watches it. |
-| `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to its token being released. Includes the token hold. |
+| `tenant_purge_duration_seconds` | Histogram of seconds from a tenant's deletion to completion. Includes the quarantine period. |
 | `tenant_purge_clean_duration_seconds` | Histogram of seconds from a tenant's deletion to the last store reporting clean. Excludes the settle and token-hold waits that follow: the time the erasure itself took. |
 
 These count [two-factor authentication](../guides/two-factor-authentication.md). The first and last are what the `MfaVerificationFailuresSustained` and `MfaIdentityLocked` alerts watch. None carries an account or a tenant label.

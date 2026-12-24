@@ -364,7 +364,7 @@ func ensureDetectionRule(ctx context.Context, rt *sim.Runtime, cfg DetectionConf
 		return fmt.Errorf("detectionRulesByToken: %w", err)
 	}
 	if len(existing.DetectionRulesByToken) > 0 {
-		return fmt.Errorf("harness detection rule %q already exists on this tenant — the detection harness requires a FRESH tenant (destroy + recreate the sim) so residual detection latches / alarm rows cannot skew the durable verdict", HarnessRuleToken)
+		return fmt.Errorf("harness detection rule %q already exists on this tenant — the detection harness requires a FRESH tenant (destroy the sim and create one under a new name) so residual detection latches / alarm rows cannot skew the durable verdict", HarnessRuleToken)
 	}
 
 	def, err := cfg.ruleDefinitionJSON()

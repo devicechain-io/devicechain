@@ -36,6 +36,11 @@ type TenantActuation interface {
 // SetTenantActuation installs the tenant lifecycle notifier during startup.
 func (s *Service) SetTenantActuation(notifier TenantActuation) { s.tenantActuation = notifier }
 
+// SetTenantCreationInitializer installs the Command Delivery handoff at startup.
+func (s *Service) SetTenantCreationInitializer(initialize iam.TenantCreationInitializer) {
+	s.initializeTenant = initialize
+}
+
 // requireTenantActuation refuses incomplete wiring when agent actions can be in flight.
 func (s *Service) requireTenantActuation() error {
 	if s.tenantActuation == nil && s.agentActuation {
@@ -52,8 +57,9 @@ type Service struct {
 
 	// agentActuation is the instance flag for agent actions (SetAgentActuation): whether an OAuth
 	// client may be registered for an act:* scope.
-	agentActuation  bool
-	tenantActuation TenantActuation
+	agentActuation   bool
+	tenantActuation  TenantActuation
+	initializeTenant iam.TenantCreationInitializer
 
 	delegatedAlarmAck bool
 

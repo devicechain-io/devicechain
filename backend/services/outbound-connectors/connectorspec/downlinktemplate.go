@@ -8,12 +8,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/devicechain-io/dc-microservice/httpsink"
 )
 
 // DownlinkValues are the device and command values available to webhook templates.
@@ -162,26 +165,35 @@ func JoinWebhookURL(base *url.URL, path string) (*url.URL, error) {
 	return u, nil
 }
 func controls(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
-func headerToken(s string) bool {
-	if s == "" {
-		return false
+
+// ErrWebhookHeader marks a permanent refusal, including for previously published links.
+var ErrWebhookHeader = errors.New("invalid or forbidden LoRaWAN webhook header (X-DC-* and Proxy-Authorization are reserved)")
+
+func forbiddenHeader(name string, auth bool) bool {
+	if httpsink.ValidateHeader(name, "") != nil {
+		return true
 	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
-			return false
+	switch strings.ToLower(name) {
+	case "host", "content-length", "transfer-encoding", "connection", "content-type", "cookie", "set-cookie", "proxy-authorization":
+		return true
+	}
+	// Only the credential may set Authorization.
+	return httpsink.IsReservedHeader(name) && !(auth && strings.EqualFold(name, "Authorization"))
+}
+
+// ValidateWebhookHeaders checks the configured names both at authoring and before sending.
+func ValidateWebhookHeaders(authHeader string, headers map[string]string) error {
+	if forbiddenHeader(authHeader, true) {
+		return fmt.Errorf("%w: authHeader %q", ErrWebhookHeader, authHeader)
+	}
+	for name := range headers {
+		if forbiddenHeader(name, false) || strings.EqualFold(name, authHeader) {
+			return fmt.Errorf("%w: custom header %q", ErrWebhookHeader, name)
 		}
 	}
-	return true
+	return nil
 }
-func forbiddenHeader(s string, auth bool) bool {
-	switch strings.ToLower(s) {
-	case "host", "content-length", "transfer-encoding", "connection", "content-type", "cookie", "set-cookie":
-		return true
-	case "authorization", "proxy-authorization":
-		return !auth
-	}
-	return false
-}
+
 func parseWebhook(c lorawanConfig, base *url.URL) (*WebhookSpec, error) {
 	s := &WebhookSpec{Method: "POST", ContentType: "application/json", AuthHeader: "Authorization", AuthPrefix: "Bearer ", headers: make(map[string]downlinkTemplate), baseURL: base}
 	if c.URLTemplate == nil || *c.URLTemplate == "" {
@@ -216,8 +228,8 @@ func parseWebhook(c lorawanConfig, base *url.URL) (*WebhookSpec, error) {
 	if c.AuthHeader != nil {
 		s.AuthHeader = *c.AuthHeader
 	}
-	if !headerToken(s.AuthHeader) || forbiddenHeader(s.AuthHeader, true) {
-		return nil, fmt.Errorf("invalid authHeader")
+	if err := ValidateWebhookHeaders(s.AuthHeader, c.Headers); err != nil {
+		return nil, err
 	}
 	if c.AuthPrefix != nil {
 		s.AuthPrefix = *c.AuthPrefix
@@ -243,7 +255,7 @@ func parseWebhook(c lorawanConfig, base *url.URL) (*WebhookSpec, error) {
 	seen := make(map[string]bool)
 	for k, v := range c.Headers {
 		lower := strings.ToLower(k)
-		if !headerToken(k) || forbiddenHeader(k, false) || strings.EqualFold(k, s.AuthHeader) || seen[lower] {
+		if seen[lower] {
 			return nil, fmt.Errorf("forbidden or invalid custom header %q", k)
 		}
 		seen[lower] = true

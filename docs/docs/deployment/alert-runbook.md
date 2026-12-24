@@ -1149,6 +1149,14 @@ Events are arriving faster than the event store persists them
 
 **What it means and what to do.** Durable ‹durable› has ‹value› events waiting and the backlog has grown steadily for ten minutes. Either the event store is down or refusing writes (EventStoreRefusingWrites, DatabaseVolumeCritical), or ingest is outrunning persistence: compare the batch-size histogram on the persistence dashboard and the database's CPU and IOPS, and raise persistence.writers or persistence.maxBatch. At 90% of the resolved-events ceiling new events are refused (JetStreamIngestBackpressureEngaged) rather than discarded.
 
+### EventPersistenceFenceConflict {#eventpersistencefenceconflict}
+
+**Severity:** `critical` · **Rule group:** `devicechain.jetstream-delivery`
+
+A tenant write fence is holding events
+
+**What it means and what to do.** event-management is holding ‹value› events for tenants that are active or whose lifecycle could not be verified. Find tenant_token and, when present, fence_epoch in the conflict log. Check registry availability and verify that the registry and event store were restored to consistent points. Follow the disaster recovery guide and leave the fence in place while establishing which deletion decision is authoritative. Avoid restarting the consumer. JetStream retention and remaining deliveries bound recovery.
+
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
 **Severity:** `critical` · **Rule group:** `devicechain.jetstream-delivery`
@@ -1265,9 +1273,9 @@ A consumer's unread backlog is near its stream's ceiling
 
 **Severity:** `warning` · **Rule group:** `devicechain.jetstream-delivery`
 
-Messages that ran out of delivery attempts are waiting to be recorded
+Notices of exhausted deliveries are awaiting acknowledgement
 
-**What it means and what to do.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+**What it means and what to do.** ‹stream› has had pending notices for 15 minutes. ‹value› remain. Check service health and recorder logs. A repair may have failed even if the dead letter exists. Delete a notice only after confirming that the consumer was retired and no recording or repair is pending.
 
 ### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
 

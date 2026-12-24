@@ -61,7 +61,7 @@ func TestProviderSliceCompleteness(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, check(), "EndpointSlice", "terminating but still Ready")
 	second.Endpoints[0].Conditions.Terminating = nil
-	f.k.PrependReactor("list", "endpointslices", func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "list", "endpointslices", func(kt.Action) (bool, runtime.Object, error) {
 		return true, &discovery.EndpointSliceList{ListMeta: metav1.ListMeta{Continue: "more"}, Items: []discovery.EndpointSlice{*first, *second}}, nil
 	})
 	require.ErrorContains(t, check(), "EndpointSlice", "all expected pods on an incomplete page")
@@ -240,7 +240,7 @@ func TestProviderRecheckKeepsALiveConsole(t *testing.T) {
 		f.judge("")
 		writes := len(f.writes)
 		reads := 0
-		f.k.PrependReactor("get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+		prependFakeReactor(&f.k.Fake, "get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
 			if a.(kt.GetAction).GetName() != providerService {
 				return false, nil, nil
 			}
@@ -362,12 +362,12 @@ func TestProviderDelayedCreation(t *testing.T) {
 	require.NoError(t, <-committed)
 	require.ErrorContains(t, err, "acknowledgement lost")
 	// Only a recorded UID permits deletion. Waiting for the late route is what lets the error name
-	// it, so the operator learns that it is public. The acknowledged issuer route is closed.
+	// it, so the operator learns that it is public. Both routes stay for operator review.
 	require.ErrorContains(t, err, "unacknowledged TLSRoute/"+consoleRoute)
 	_, err = f.d.Tracker().Get(tlsRouteGVR, "fleet", consoleRoute)
 	require.NoError(t, err)
 	_, err = f.d.Tracker().Get(httpRouteGVR, "fleet", issuerRoute)
-	require.True(t, apierrors.IsNotFound(err), "issuer still public")
+	require.NoError(t, err, "deleted the peer of an unacknowledged route")
 	// Once the operator has closed it, the same request finishes.
 	require.NoError(t, f.d.Tracker().Delete(tlsRouteGVR, "fleet", consoleRoute))
 	f.d.ReactionChain = f.d.ReactionChain[1:]
@@ -407,11 +407,7 @@ func TestProviderRouteOwnership(t *testing.T) {
 			require.EqualValues(t, "replacement", saved.GetUID())
 			other := f.r.routes[1-i]
 			_, e = f.d.Tracker().Get(other.gvr, "fleet", other.name)
-			if i == 0 {
-				require.NoError(t, e)
-			} else {
-				require.True(t, apierrors.IsNotFound(e))
-			}
+			require.NoError(t, e, "deleted the peer of an ambiguous route")
 		})
 	}
 }
@@ -604,15 +600,11 @@ func TestProviderWithdrawalBeforePreflight(t *testing.T) {
 	require.NoError(t, err)
 	delete(ns.Annotations, providerPolicyAttestation)
 	require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
-	f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("storage offline")
 	})
-	f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
-		t.Fatal("withdrawal depended on Helm or database credentials")
-		return false, nil, nil
-	})
 	setPinTestStamp(t, "v2.0.0", "")
-	o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: h.o.Request}}
+	o := h.o
 	retry := func() error {
 		return installProvider(ctx, o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
 	}
@@ -651,20 +643,15 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 				require.PanicsWithValue(t, "interrupted after write", func() { _ = f.run() })
 				f.cut = 0
 				ctx := t.Context()
-				chain := f.k.ReactionChain
 				require.NoError(t, f.r.fence.claim.ReleaseChecked(ctx))
 				ns, err := f.k.CoreV1().Namespaces().Get(ctx, "fleet", metav1.GetOptions{})
 				require.NoError(t, err)
 				delete(ns.Annotations, providerPolicyAttestation)
 				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
-				f.k.PrependReactor("list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
+				restoreStorage := prependFakeReactor(&f.k.Fake, "list", "storageclasses", func(kt.Action) (bool, runtime.Object, error) {
 					return true, nil, errors.New("storage offline")
 				})
-				f.k.PrependReactor("*", "secrets", func(kt.Action) (bool, runtime.Object, error) {
-					t.Fatal("recovery required Helm or database credentials")
-					return false, nil, nil
-				})
-				o := ProviderInstallOptions{ProviderOptions: ProviderOptions{Namespace: "fleet", Context: h.o.Context, Request: h.o.Request}}
+				o := h.o
 				synctest.Test(t, func(t *testing.T) {
 					err = installProvider(t.Context(), o, io.Discard, func(string) (providerInstallCluster, error) { return f.r.c, nil })
 				})
@@ -674,6 +661,8 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 					if write == "create "+target.name {
 						require.NoError(t, e, "deleted route without durable acknowledgement")
 						require.ErrorContains(t, err, "API audit logs")
+					} else if write == "create "+consoleRoute {
+						require.NoError(t, e, "deleted peer without proving both UIDs")
 					} else if completed {
 						require.NoError(t, e, "withdrew verified installation")
 					} else {
@@ -685,7 +674,7 @@ func TestProviderPublicationBeforePreflight(t *testing.T) {
 					require.ErrorContains(t, err, "NetworkPolicy enforcement")
 				}
 				// With the prerequisites back, the same request must still finish.
-				f.k.ReactionChain = chain
+				restoreStorage()
 				ns.Annotations[providerPolicyAttestation] = "true"
 				require.NoError(t, f.k.Tracker().Update(v1.SchemeGroupVersion.WithResource("namespaces"), ns, ""))
 				for _, target := range f.r.routes {
@@ -744,12 +733,42 @@ func TestProviderPolicyLossBeforeWithdrawal(t *testing.T) {
 	}
 }
 
+func TestProviderWithdrawalMissingInput(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	for _, name := range []string{"fleet-provider-operator", "fleet-tls"} {
+		t.Run(name, func(t *testing.T) {
+			f := newRolloutFixture(t, h)
+			f.afterOpen = func() { panic("both routes acknowledged") }
+			require.PanicsWithValue(t, "both routes acknowledged", func() { _ = f.run() })
+			require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
+			require.NoError(t, f.k.Tracker().Delete(secretsResource, "fleet", name))
+			synctest.Test(t, func(t *testing.T) {
+				f.k.PrependReactor("get", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+					if a.(kt.GetAction).GetName() == name {
+						return true, nil, errors.New("read denied")
+					}
+					return false, nil, nil
+				})
+				require.ErrorContains(t, h.o.recoverPublication(t.Context(), f.r.c, h.p), name)
+				require.NoError(t, f.r.exposure(t.Context(), 2))
+				f.k.ReactionChain = f.k.ReactionChain[1:]
+				require.NoError(t, h.o.recoverPublication(t.Context(), f.r.c, h.p))
+			})
+			for _, target := range f.r.routes {
+				_, err := f.d.Tracker().Get(target.gvr, "fleet", target.name)
+				require.True(t, apierrors.IsNotFound(err), "%s still public", target.name)
+			}
+		})
+	}
+}
+
 func TestProviderCrashBeforeWithdrawalIntent(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
 	f := newRolloutFixture(t, h)
 	f.bad = "last"
-	f.k.PrependReactor("update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
+	restore := prependFakeReactor(&f.k.Fake, "update", "configmaps", func(a kt.Action) (bool, runtime.Object, error) {
 		cm := a.(kt.UpdateAction).GetObject().(*v1.ConfigMap)
 		var receipt providerReceipt
 		require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &receipt))
@@ -759,7 +778,7 @@ func TestProviderCrashBeforeWithdrawalIntent(t *testing.T) {
 		return false, nil, nil
 	})
 	require.PanicsWithValue(t, "verification failed before intent", func() { _ = f.run() })
-	f.k.ReactionChain = f.k.ReactionChain[1:]
+	restore()
 	require.Equal(t, "publishing", f.r.fence.lifecycle.state.Operation.Phase)
 	require.NoError(t, f.r.fence.claim.ReleaseChecked(t.Context()))
 	for _, target := range f.r.routes {

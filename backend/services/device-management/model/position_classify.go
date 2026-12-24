@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/rs/zerolog/log"
+	"gorm.io/gorm"
 )
 
 // Alarm position CLASSIFICATION: deciding, in device-management, whether an alarm is
@@ -28,7 +29,7 @@ import (
 //     classification task (ClassifyUnclassifiedAlarms, every replica, every minute) classifies
 //     them.
 //
-// So a NULL never outlives the next pass.
+// A successful pass classifies the outstanding NULLs.
 //
 // A false is a verdict about one contributor SET, and an old replica can change the set under it:
 // folding a geofence rule's edge into an alarm already classified false bumps contributor_version
@@ -58,10 +59,10 @@ import (
 // when it added the column; a migration is never edited.)
 
 // classifyAlarmsSQL classifies every unclassified alarm and stamps each verdict with the
-// contributor version it judged; a caller narrows it to one alarm by
-// appending " AND a.tenant_id = ? AND a.id = ?". It is a CONSTANT with unqualified table names on purpose: the
+// contributor version it judged; callers append a tenant predicate and one or more alarm IDs.
+// It is a CONSTANT with unqualified table names on purpose: the
 // connection's search_path is pinned to this area's schema (core/rdb), and a constant is what the
-// raw-SQL guard (backend/tools/rdbguard) can read, so the tables this cross-tenant statement
+// raw-SQL guard (backend/tools/rdbguard) can read, so the tables this statement
 // touches are visible to it and to its allow-list entry. Every join binds p.tenant_id to the
 // alarm's own tenant_id, so a rule is only ever resolved within the alarm's tenant.
 //
@@ -100,19 +101,20 @@ UPDATE alarms AS a
        position_classified_version = a.contributor_version
  WHERE a.position_derived IS NULL`
 
-// ClassifyUnclassifiedAlarms classifies every alarm whose position_derived is NULL, across all
-// tenants, and returns how many it classified. It is the periodic pass described above: one
-// conditional UPDATE, so two replicas running it at once each classify what the other has not.
-// The partial index on unclassified alarms keeps a pass with nothing to do a cheap probe.
+// ClassifyUnclassifiedAlarms classifies alarms whose position_derived is NULL and returns the
+// committed count. Each page rechecks the NULL verdict so overlapping passes can run safely.
 func (api *Api) ClassifyUnclassifiedAlarms(ctx context.Context) (int64, error) {
-	res := api.RDB.Database.WithContext(ctx).Exec(classifyAlarmsSQL)
-	if res.Error != nil {
-		return 0, res.Error
+	n, err := api.sweepTenantRows(ctx, &Alarm{}, func(db *gorm.DB) *gorm.DB {
+		// The classifier has always covered soft-deleted rows too.
+		return db.Unscoped().Where("position_derived IS NULL")
+	}, func(tctx context.Context, tenant string, ids []uint) (int64, error) {
+		res := api.RDB.DB(tctx).Exec(classifyAlarmsSQL+" AND a.tenant_id = ? AND a.id IN ?", tenant, ids)
+		return res.RowsAffected, res.Error
+	})
+	if n > 0 {
+		log.Info().Int64("alarms", n).Msg("Classified alarms whose position dependency was not known.")
 	}
-	if res.RowsAffected > 0 {
-		log.Info().Int64("alarms", res.RowsAffected).Msg("Classified alarms whose position dependency was not known.")
-	}
-	return res.RowsAffected, nil
+	return n, err
 }
 
 // classifyAlarm classifies one alarm, if it is still unclassified. A failure is logged and left

@@ -19,6 +19,7 @@ import (
 	zlog "github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 )
 
@@ -52,19 +53,20 @@ type pendingChallenge struct {
 type enrolment struct {
 	issuer    OwnerIssuer
 	publisher reviewPublisher
+	brokers   func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error)
 	check     checkOwner
 	review    reviewOwner
-	requests  *sourceLimit
+	requests  *cj.OwnerLimit
 	slots     chan struct{}
-	working   *sourceLimit
+	working   *cj.OwnerLimit
 	mu        sync.Mutex
 	pending   map[string]pendingChallenge
 }
 
 func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enrolment {
 	return &enrolment{issuer: issuer, check: check, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
-		working:  &sourceLimit{total: ownerConns, perSource: ownerConcurrentPerSource},
-		requests: &sourceLimit{total: ownerRequests, perSource: ownerRequestsPerSource, window: ownerRequestWindow}}
+		working:  cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0),
+		requests: cj.NewOwnerLimit(ownerRequests, ownerRequestsPerSource, ownerRequestWindow)}
 }
 
 func (e *enrolment) issue(q cj.OwnerHello, token string, boot cj.OwnerBoot) (cj.OwnerChallenge, error) {
@@ -143,6 +145,24 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 	return result, nil
 }
 
+// The dedicated observer transport is not wired. Both reviews must
+// independently obtain the same generation before a bound answer is issued.
+func (e *enrolment) reviewStart(ctx context.Context, token string, q cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
+	c, expiry, err := e.publisher(ctx, token, q)
+	if err != nil {
+		return c, expiry, err
+	}
+	if e.brokers != nil {
+		c.Brokers, err = e.brokers(ctx, c.Boot)
+		if err != nil || !c.Brokers.Valid() {
+			return cj.PublisherChallenge{}, time.Time{}, errReview
+		}
+	} else if control.Enforced {
+		return cj.PublisherChallenge{}, time.Time{}, errReview
+	}
+	return c, expiry, nil
+}
+
 // This exchange authenticates only the registration. It cannot sign an
 // endorsement, use the activation registry, or relax the normal ready check.
 func (e *enrolment) startPublisher(ctx context.Context, token string, h cj.PublisherHello) (cj.PublisherChallenge, error) {
@@ -150,7 +170,7 @@ func (e *enrolment) startPublisher(ctx context.Context, token string, h cj.Publi
 	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ContainerID == "" || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
 		return cj.PublisherChallenge{}, errReview
 	}
-	c, _, err := e.publisher(ctx, token, q)
+	c, _, err := e.reviewStart(ctx, token, q)
 	if err != nil {
 		return cj.PublisherChallenge{}, err
 	}
@@ -172,7 +192,7 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 	if p.start == nil || !time.Now().Before(p.until) || sha256.Sum256([]byte(token)) != p.projection || !p.start.Verify(p.hello.PublicKey, a.Proof) {
 		return cj.PublisherChallenge{}, errReview
 	}
-	c, expiry, err := e.publisher(ctx, token, p.hello)
+	c, expiry, err := e.reviewStart(ctx, token, p.hello)
 	c.Nonce, c.ProcessStartedAt = a.Nonce, p.start.ProcessStartedAt
 	now := time.Now()
 	if err != nil || !now.Before(p.until) || !now.Before(expiry) || c != *p.start {
@@ -183,8 +203,8 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	source := sourceOf(r.RemoteAddr)
-	if !e.requests.take(source, time.Now()) {
+	source := cj.OwnerSource(r.RemoteAddr)
+	if !e.requests.Take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -237,11 +257,11 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The place is held while the request waits for a slot too, so one source can neither
 	// hold the slots nor fill the queue for them.
-	if !e.working.take(source, time.Now()) {
+	if !e.working.Take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	defer e.working.give(source)
+	defer e.working.Give(source)
 	ctx, cancel := context.WithTimeout(r.Context(), ownerRequestTimeout)
 	defer cancel()
 	select {

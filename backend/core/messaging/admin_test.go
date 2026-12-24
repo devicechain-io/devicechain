@@ -38,7 +38,7 @@ func adminOn(t *testing.T, srv *natsserver.Server) *NatsManager {
 	admin := NewBrokerAdmin(ms)
 	require.NoError(t, admin.ExecuteInitialize(context.Background()))
 	t.Cleanup(admin.nc.Close)
-	return admin
+	return withTestJetStreamWait(t, admin)
 }
 
 // deployedOn builds and connects a manager over a DEPLOYED microservice of area.
@@ -50,7 +50,7 @@ func deployedOn(t *testing.T, srv *natsserver.Server, area string) *NatsManager 
 	nmgr := NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(*NatsManager) error { return nil })
 	require.NoError(t, nmgr.Initialize(context.Background()))
 	t.Cleanup(nmgr.nc.Close)
-	return nmgr
+	return withTestJetStreamWait(t, nmgr)
 }
 
 func drift(t *testing.T, err error) *BrokerDriftError {

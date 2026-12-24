@@ -22,7 +22,9 @@ func TestSingletonLockGuardPlantedFixtures(t *testing.T) {
 		}
 	}
 	plant("backend/services/example/pass.go", `package example
- func pass() { run := func() { db.TryAdvisoryLock(ctx, key, fn); db.TryAdvisoryLockSession(ctx, key, fn) }; run() }`)
+ func pass() { run := func() { db.TryAdvisoryLock(ctx, key, fn); db.TryAdvisoryLockSession(ctx, key, fn) }; run()
+ db.Exec("SELECT pg_advisory_xact_lock(1), pg_try_advisory_xact_lock_shared(2)")
+ }`)
 	plant("backend/core/rdb/pass.go", `package rdb; func internal() { db.TryAdvisoryLock(ctx, key, fn) }`)
 	plant("backend/services/example/pass_test.go", `package example; func test() { db.TryAdvisoryLock(ctx, key, fn) }`)
 	plant("backend/services/example/testdata/pass.go", `package example; func fixture() { db.TryAdvisoryLock(ctx, key, fn) }`)
@@ -60,6 +62,10 @@ func TestSingletonLockGuardRejectsPlantedBypasses(t *testing.T) {
 		{"method value", `f := db.TryAdvisoryLock; f(ctx, key, fn)`, 0},
 		{"extra sanctioned call", `db.TryAdvisoryLock(ctx, key, fn); db.TryAdvisoryLock(ctx, key, fn)`, 1},
 		{"plain to session swap", `db.TryAdvisoryLockSession(ctx, key, fn)`, 1},
+		{"raw try", `db.Raw("SELECT pg_try_advisory_lock(?)", key)`, 0},
+		{"raw shared", `db.Raw("SELECT pg_catalog.PG_TRY_ADVISORY_LOCK_SHARED (?)", key)`, 0},
+		{"raw unlock", `db.Exec("SELECT pg_advisory_" + "unlock_shared(?)", key)`, 0},
+		{"raw unlock all", `const query = "SELECT pg_advisory_unlock_all()"`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

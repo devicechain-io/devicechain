@@ -119,7 +119,8 @@ func TestOwnerEnrolmentObjects(t *testing.T) {
 	}
 	roles := decodeKind[rbacv1.Role](t, files["devicechain/templates/claim-readiness-census.yaml"], "Role")
 	if len(roles) != 1 || roles[0].Namespace != namespace || roles[0].Name != reviewer || !reflect.DeepEqual(roles[0].Rules, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list", "get"}},
-		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, ResourceNames: []string{"dc-nats"}, Verbs: []string{"get"}}}) {
+		{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, ResourceNames: []string{"dc-nats"}, Verbs: []string{"get"}},
+		{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{"dc-devicechain-owner-device-management", "dc-devicechain-owner-command-delivery"}, Verbs: []string{"get"}}}) {
 		t.Fatalf("census role: %+v", roles)
 	}
 

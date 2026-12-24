@@ -127,6 +127,10 @@
 #                                 replay the appropriate verdicts and controls for this session.
 #   hack/upgrade-rig.sh selftest v20
 #                                 feed all four judges recorded evidence and check interruption wiring.
+#   hack/upgrade-rig.sh pause-count <evidence-dir> <stored.tsv>
+#                                 compare a paused-upgrade sender's PUBACKs with Timescale row counts.
+#   hack/upgrade-rig.sh selftest pause-count
+#                                 prove the ACK-to-row judge and its planted defects without a cluster.
 #   hack/upgrade-rig.sh automation the automation area is enabled on the upgraded instance while BASELINE pods
 #                                 still serve: its migration finishes before its first pod exists, the
 #                                 baseline pods carry on, a baseline user-management with no credential for
@@ -506,13 +510,6 @@ superuser_password() {
 api_server="${DC_UPGRADE_HOST:-localhost}:18081"
 api_scheme="http"
 
-# The local registry. The name is fixed by the containerd mirror in the kind
-# config, and it is the SAME container dcctl and deploy/local use — shared on
-# purpose, so a developer box runs one registry rather than three.
-registry="localhost:5000"
-registry_container="kind-registry"
-kind_network="kind"
-
 # 🔴 PINNED BY DIGEST, and the tag is kept beside it only so a reader can see the
 # version. `registry:3` is not a version — it is a name Docker Hub can repoint, so
 # an unpinned tag is a third-party dependency that moves under a release with no
@@ -526,13 +523,8 @@ kind_network="kind"
 # the drill reproducible, makes an upstream repush a diff rather than a silent
 # behaviour change, and lets a cache satisfy the pull by content.
 #
-# dcctl and deploy/local start this SAME container, so both pin the same reference
-# (backend/cli/bootstrap/steps.go). Whichever runs first is the
-# one that decides what is running; they must not disagree.
-#
-# hack/check-image-pins.sh enforces the shape. To move the pin: resolve the digest
-# from the tag you want (`crane digest registry:<version>`) and write both.
-registry_image="registry:3.1.2@sha256:01cd312e67026f06f5d89c3e133a4a9adc7cb9eeb9b1194e0b2954dfd770efd2"
+# shellcheck source=hack/lib/rig-registry.sh
+source "$repo_root/hack/lib/rig-registry.sh"
 
 # The registry the release pipeline publishes to. Read as a constant here rather
 # than pulled from the chart: this is the registry an OPERATOR pulls from, and the
@@ -1270,45 +1262,14 @@ tofu_default() {
   ' "$file"
 }
 
-# ensure_registry starts the local registry the NEW images are published to.
-#
-# dcctl creates this itself on its --build path, but this rig's baseline install
-# uses PUBLISHED images and so never takes that path — the registry has to exist
-# before the upgrade regardless, and creating it here means the failure to create
-# it lands before an hour of cluster time rather than after.
-ensure_registry() {
-  local running port
-  # Derived, never written twice. The port appears in three places that must
-  # agree — this publish, the image references the chart is given, and the
-  # containerd mirror in the kind config — and two of them are out of reach from
-  # here, so at least the two that are in reach come from one value.
-  port="${registry##*:}"
-  running="$(docker inspect -f '{{.State.Running}}' "$registry_container" 2>/dev/null || true)"
-  if [[ "$running" != "true" ]]; then
-    say "starting the local registry container $registry_container"
-    docker rm -f "$registry_container" >/dev/null 2>&1 || true
-    # Pulled by digest through the Docker Hub mirror fallback; the helper prints the
-    # reference to run (a local tag if a mirror served it).
-    local run_image
-    run_image="$("$repo_root/hack/docker-pull.sh" "$registry_image")" ||
-      fail "could not pull $registry_image from Docker Hub or any mirror"
-    docker run -d --restart=always -p "127.0.0.1:$port:5000" \
-      --name "$registry_container" "$run_image" >/dev/null
-  fi
-  # Idempotent: ignore "already exists in network".
-  docker network connect "$kind_network" "$registry_container" >/dev/null 2>&1 || true
-}
-
 create_cluster() {
-  if grep -qx -- "$cluster" <<<"$(kind get clusters 2>/dev/null)"; then
-    if [[ "${DC_UPGRADE_SNAPSHOT_ROLL:-0}" == 1 ]]; then
-      fail "snapshot roll requires a fresh kind cluster, found $cluster"
-    fi
-    say "kind cluster $cluster already exists; reusing it"
-    return
-  fi
+  rig_registry_prepare "$cluster"
   say "creating kind cluster $cluster"
-  kind create cluster --name "$cluster" --config "$kind_config" --wait 120s
+  if [[ "$upgrade_images" == build ]]; then
+    sed "s/kind-registry:5000/$cluster-registry:5000/" "$kind_config"
+  else
+    sed '/registry.mirrors."localhost:5000"/,+1d' "$kind_config"
+  fi | kind create cluster --name "$cluster" --config - --wait 120s --retain
 }
 
 # wait_for_api blocks until the ingress actually routes to a live backend.
@@ -1566,8 +1527,8 @@ verify_prebuild() {
   for image in "${images[@]}"; do
     status="$(curl -sSI --max-time 15 -o /dev/null -w '%{http_code}' \
       -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-      "http://$registry/v2/$image/manifests/$tag")" && [[ "$status" == 200 ]] ||
-      fail "missing target image $registry/$image:$tag"
+      "http://$rig_registry_host/v2/$image/manifests/$tag")" && [[ "$status" == 200 ]] ||
+      fail "missing target image $rig_registry_host/$image:$tag"
   done
 }
 
@@ -1639,7 +1600,6 @@ image_census() {
 cmd_up() {
   local mode="${1:-}" host="${DC_UPGRADE_HOST:-localhost}"
   local area area_args=() baseline_cluster_flags=(--compact)
-  local cluster_pid=""
 
   if [[ "$mode" == --tokceil ]]; then
     # tokceil-rig supplies its private kind cluster, caller profile and fixture values.
@@ -1654,9 +1614,9 @@ cmd_up() {
     extract_baseline
     build_baseline_dcctl
     pin_baseline_charts
-    ensure_registry
   else
     need_all
+    create_cluster
     mkdir -p "$work"
     chmod 700 "$work"
     # The marker from a previous session must not certify this one. See ran_file. The
@@ -1666,23 +1626,17 @@ cmd_up() {
     # Fresh even for two local drills of the same baseline in the same work directory.
     openssl rand -hex 16 >"$work/claims-session"
     rm -rf "${work:?}/reviewroll"
-    if [[ "${UPGRADE_LAYOUT:-}" == queue ]]; then
-      # The kind node does not use either binary. Start it while they compile.
-      create_cluster &
-      cluster_pid=$!
+    if [[ "$upgrade_images" == build ]]; then
+      rig_registry_start "$cluster" "$repo_root"
+      rig_registry_attach "$cluster"
+      rig_registry_load "$cluster"
     fi
     build_apiprobe
     extract_baseline
     build_baseline_dcctl
-    if [[ -n "$cluster_pid" ]]; then
-      wait "$cluster_pid" || fail "could not create the upgrade cluster"
-    else
-      create_cluster
-    fi
-    if [[ "$release_target_cli" == 0 ]]; then ensure_registry; fi
     if ko_required && [[ -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
       # A separate process group lets baseline failure stop the whole build.
-      REGISTRY="$registry" TAG="$DC_UPGRADE_PREBUILD" \
+      REGISTRY="$rig_registry_host" TAG="$DC_UPGRADE_PREBUILD" \
         setsid nice -n 10 "$repo_root/deploy/local/build-images.sh" >"$work/target-build.log" 2>&1 &
       prebuild_pid=$!
       trap stop_prebuild EXIT
@@ -1866,7 +1820,8 @@ resolve_upgrade_target() {
     # first shows up.
     note "the pull is anonymous — every package for $target_tag must be public"
   else
-    target_registry="$registry"
+    rig_registry_load "$cluster"
+    target_registry="$rig_registry_ref"
     if [[ -n "${DC_UPGRADE_PREBUILD:-}" ]]; then
       target_tag="$DC_UPGRADE_PREBUILD"
       [[ -s "$work/prebuilt-tag" && "$(<"$work/prebuilt-tag")" == "$target_tag" ]] ||
@@ -1876,7 +1831,7 @@ resolve_upgrade_target() {
     fi
     target_tag="head-$(date -u +%Y%m%d%H%M%S)"
     say "building the working tree's images → $target_registry (tag $target_tag)"
-    REGISTRY="$target_registry" TAG="$target_tag" "$repo_root/deploy/local/build-images.sh"
+    REGISTRY="$rig_registry_host" TAG="$target_tag" "$repo_root/deploy/local/build-images.sh"
   fi
 }
 
@@ -2059,6 +2014,53 @@ it there. Read the two together before reading either as an upgrade defect."
   if [[ "$v20_mode" == continuity ]]; then v20_finish; fi
 }
 
+read_lease_holder() {
+  local ns="$1" lease="$2" observation
+  shift 2
+  # The prefix distinguishes an empty holder from a missing lease with --ignore-not-found.
+  observation="$(k -n "$ns" get "$lease" -o 'jsonpath={"holder="}{.spec.holderIdentity}' "$@")" || return 1
+  [[ -n "$observation" ]] || return 2
+  printf '%s\n' "${observation#holder=}"
+}
+
+wait_for_operator_leader() {
+  local ns="$1" lease="$2" previous="${3:-}" deadline=$((SECONDS + 60))
+  local holder pod phase remaining last="no lease observation"
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if holder="$(read_lease_holder "$ns" "$lease" --ignore-not-found --request-timeout="${remaining}s")"; then
+      if [[ -z "$holder" ]]; then
+        last="$lease has no holder"
+      elif [[ "$holder" == "$previous" ]]; then
+        last="$lease still names the previous holder $holder"
+      else
+        # controller-runtime uses <pod hostname>_<uuid> as its lease identity.
+        pod="${holder%%_*}"
+        last="could not check holder pod $pod before the deadline"
+        (( (remaining = deadline - SECONDS) > 0 )) || break
+        if ! phase="$(k -n "$ns" get pod "$pod" --ignore-not-found --request-timeout="${remaining}s" -o 'jsonpath={.status.phase}')"; then
+          ((SECONDS >= deadline)) || return 1
+          break
+        fi
+        if [[ "$phase" == Running ]]; then
+          printf '%s\n' "$holder"
+          return 0
+        fi
+        last="holder pod $pod phase: ${phase:-missing}"
+      fi
+    elif [[ "$?" == 2 ]]; then
+      last="$lease not found"
+    else
+      ((SECONDS >= deadline)) || return 1
+      last="could not read $lease before the deadline (kubectl error above)"
+      break
+    fi
+    sleep 1
+  done
+  printf 'Timed out after 60s waiting for %s in %s: %s\nOperator pods:\n' "$lease" "$ns" "$last" >&2
+  k -n "$ns" get pods -l control-plane=controller-manager -o wide --request-timeout=5s >&2 || true
+  return 1
+}
+
 install_with_instance_storage_overlap() (
   local crd=instances.core.devicechain.io beta=instances.v1beta1.core.devicechain.io v1=instances.v1.core.devicechain.io
   local storage ns pod deploy=deployment/dc-k8s-controller-manager lease=lease/27be0819.devicechain.io
@@ -2084,9 +2086,10 @@ install_with_instance_storage_overlap() (
   ns="$(operator_namespace)"
   pod="$(instance_storage_etcd_pod)" ||
     fail "the storage flip drill needs a single kind API server and etcd member"
-  leader="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the baseline operator leader"
+  # The baseline install waits for rollout, whose /readyz ping can pass before election.
+  leader="$(wait_for_operator_leader "$ns" "$lease")" || fail "could not establish the baseline operator leader"
   original="$(k get "$beta" "$instance" -o jsonpath='{.spec.imageVersion}')" || fail "could not read the beta Instance"
-  [[ -n "$leader" && -n "$original" ]] || fail "the baseline operator and seeded Instance must be ready for the flip"
+  [[ -n "$original" ]] || fail "the seeded Instance must be ready for the flip"
   record_instance_storage_snapshot "$pod" "$ns" "$work" || fail "could not verify the rig's snapshot"
   k get crd "$crd" -o jsonpath='{.metadata.uid}' >"$pending" || fail "could not record the pending storage flip"
 
@@ -2120,7 +2123,8 @@ install_with_instance_storage_overlap() (
   [[ "$raw" == core.devicechain.io/v1 ]] || fail "a beta write did not persist as v1 (stored as $raw)"
   k wait "$beta/$instance" --timeout=60s --for="jsonpath={.status.version.requested}=$probe" ||
     fail "the old leader did not write status through beta after the storage flip"
-  [[ "$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" == "$leader" ]] || fail "the old event was observed after the leader changed"
+  holder="$(read_lease_holder "$ns" "$lease")" || fail "could not check the operator leader after the old event"
+  [[ "$holder" == "$leader" ]] || fail "the old event was observed after the leader changed"
   overlap_uid="$(k get "$beta" "$instance" -o jsonpath='{.metadata.uid}')" || fail "could not read the beta Instance UID"
   [[ -n "$overlap_uid" && "$(k get "$v1" "$instance" -o jsonpath='{.metadata.uid}')" == "$overlap_uid" ]] ||
     fail "the two endpoints did not return the same Instance during the flip"
@@ -2129,13 +2133,7 @@ install_with_instance_storage_overlap() (
   paused=0
   wait "$install_pid" || fail "dcctl install failed after resuming the operator rollout"
   install_pid=
-  holder=
-  for attempt in {1..60}; do
-    holder="$(k -n "$ns" get "$lease" -o jsonpath='{.spec.holderIdentity}')" || fail "could not read the operator leader"
-    [[ -n "$holder" && "$holder" != "$leader" ]] && break
-    sleep 1
-  done
-  [[ -n "$holder" && "$holder" != "$leader" ]] || fail "the new operator never acquired leadership"
+  wait_for_operator_leader "$ns" "$lease" "$leader" >/dev/null || fail "could not establish the new operator leader"
   k patch "$beta" "$instance" --type=merge -p "$(jq -nc --arg version "$original" '{spec:{imageVersion:$version}}')" >/dev/null ||
     fail "could not restore the seeded Instance's requested version through beta"
   probe=""
@@ -10082,7 +10080,7 @@ selftest_prebuild() (
   cat > "$tmp/deploy/local/build-images.sh" <<'BUILD'
 #!/usr/bin/env bash
 set -eu
-[[ "$TAG" == head-1 && "$REGISTRY" == localhost:5000 ]]
+[[ "$TAG" == head-1 && "$REGISTRY" == localhost:53123 ]]
 trap 'touch "$fixture/stopped"; exit 1' TERM
 touch "$fixture/building"
 for _ in {1..200}; do
@@ -10102,7 +10100,9 @@ BUILD
   extract_baseline() { :; }
   build_baseline_dcctl() { :; }
   create_cluster() { :; }
-  ensure_registry() { :; }
+  rig_registry_start() { :; }
+  rig_registry_load() { rig_registry_host=localhost:53123; }
+  rig_registry_attach() { :; }
   rig_areas() { echo test; }
   pin_baseline_charts() { :; }
   choose_cluster_target() { :; }
@@ -10165,8 +10165,58 @@ DCCTL
   note "self-tests ignore a drill's exported settings and never run its dcctl"
 )
 
+selftest_operator_leader() (
+  local kube_context=kind-fixture lease=lease/27be0819.devicechain.io scenario=delayed poll=0 got
+  kubectl() {
+    case "$5 $6" in
+      "get $lease")
+        [[ " $* " == *' --ignore-not-found '* ]] || return 1
+        case "$scenario:$poll" in
+          missing:*|delayed:0) return 0 ;; # kubectl emits nothing on an ignored NotFound
+          delayed:1) printf 'holder=' ;;
+          delayed:2|delayed:3) printf 'holder=stalled-pod_stalled-uuid' ;;
+          handoff:0) printf 'holder=old-pod_old-uuid' ;;
+          forbidden:*) printf 'Error from server (Forbidden): leases are forbidden\n' >&2; return 1 ;;
+          *) printf 'holder=new-pod_new-uuid' ;;
+        esac
+        ;;
+      'get pod')
+        case "$scenario:$poll" in
+          delayed:2) [[ "$7" == stalled-pod ]] ;;
+          delayed:3) [[ "$7" == stalled-pod ]] && printf Pending ;;
+          handoff:0) [[ "$7" == old-pod ]] && printf Running ;;
+          connection:*) printf 'Unable to connect to the server: connection refused\n' >&2; return 1 ;;
+          *) [[ "$7" == new-pod ]] && printf Running ;;
+        esac
+        ;;
+      'get pods') printf 'operator-fixture  0/1  CrashLoopBackOff\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  sleep() {
+    [[ "$1" == 1 ]] || fail "expected one-second leader polls"
+    poll=$((poll + 1))
+    case "$scenario" in missing|forbidden|connection) SECONDS=$((SECONDS + 60)) ;; esac
+  }
+  got="$(wait_for_operator_leader fixture "$lease")" && [[ "$got" == new-pod_new-uuid ]] ||
+    fail "delayed lease did not yield the running holder"
+  scenario=handoff
+  got="$(wait_for_operator_leader fixture "$lease" old-pod_old-uuid)" && [[ "$got" == new-pod_new-uuid ]] ||
+    fail "leader handoff did not yield the new running holder"
+  scenario=missing
+  if got="$(wait_for_operator_leader fixture "$lease" 2>&1)"; then fail "accepted a missing lease"; fi
+  [[ "$got" == *'after 60s'* && "$got" == *"$lease not found"* && "$got" == *'operator-fixture  0/1  CrashLoopBackOff'* ]] ||
+    fail "missing lease control lacked the timeout, last error or pod state: $got"
+  for scenario in forbidden connection; do
+    if got="$(wait_for_operator_leader fixture "$lease" 2>&1)"; then fail "accepted a $scenario error"; fi
+    [[ "$got" == *"$scenario"* && "$got" != *'after 60s'* ]] || fail "lost the $scenario error: $got"
+  done
+  note "operator leader wait passed delayed election, handoff, and missing lease and kubectl error controls"
+)
+
 selftest() {
   local bulkroll=0 # Each recorded scenario chooses its own opt-ins.
+  selftest_operator_leader
   selftest_environment
   selftest_images
   selftest_prebuild
@@ -10686,6 +10736,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_bulkroll
   selftest_v118
   selftest_v20
+  v20_pause_count selftest
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -11121,9 +11172,12 @@ destroy_rig_instance() {
     warn "dcctl destroy of instance $instance exited $? (an instance the baseline built may be refused); deleting the cluster anyway"
 }
 
-cmd_down() {
-  need kind
+cmd_down() (
   need docker
+  local registry
+  registry="$(rig_registry_owned "$cluster")"
+  trap 'rig_registry_remove "$cluster" "$registry" || exit 1' EXIT
+  need kind
   need kubectl
   need jq
   destroy_rig_instance
@@ -11133,13 +11187,7 @@ cmd_down() {
     rm -rf "${work:?}"
   fi
   remove_instance_state "$instance"
-  # The registry container is deliberately LEFT RUNNING. It is the same
-  # kind-registry that dcctl's --build path uses, so
-  # removing it here would break a developer's own cluster to tidy up after this
-  # one. Its images are the cost: `docker rm -f kind-registry` reclaims them.
-  note "$registry_container is left running — it is shared with dcctl and deploy/local."
-  note "Remove it with 'docker rm -f $registry_container' to reclaim this run's images."
-}
+)
 
 # shellcheck source=hack/lib/upgrade-v118.sh
 source "$repo_root/hack/lib/upgrade-v118.sh"
@@ -11153,8 +11201,18 @@ if [[ "${1:-}" == selftest && "${2:-}" == images ]]; then
   exit
 fi
 
+# These modes take only local evidence and can run without the release CLI pair.
+if [[ "${1:-}" == pause-count ]]; then
+  v20_pause_count judge "${@:2}"
+  exit
+fi
+if [[ "${1:-}" == selftest && "${2:-}" == pause-count ]]; then
+  v20_pause_count selftest
+  exit
+fi
+
 if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
-  "${2:-}" != v20 && "${2:-}" != v20-shell ) ]]; then
+  "${2:-}" != v20 && "${2:-}" != v20-shell && "${2:-}" != operator-leader ) ]]; then
   select_drill_clis
 fi
 case "${1:-all}" in
@@ -11202,12 +11260,15 @@ recreate) cmd_recreate ;;
 images) cmd_images "${2:?baseline or target}" ;;
 build-target)
   need ko
-  ensure_registry
-  REGISTRY="$registry" TAG="${DC_UPGRADE_PREBUILD:?}" "$repo_root/deploy/local/build-images.sh"
+  rig_registry_start "$cluster" "$repo_root"
+  rig_registry_load "$cluster"
+  REGISTRY="$rig_registry_host" TAG="${DC_UPGRADE_PREBUILD:?}" "$repo_root/deploy/local/build-images.sh"
   verify_prebuild "$DC_UPGRADE_PREBUILD"
   ;;
+export-target) rig_registry_export "$cluster" ;;
 import-target)
-  docker cp - "$registry_container:/var/lib/registry/" <"${2:?registry archive}"
+  rig_registry_load "$cluster"
+  rig_registry_import "$cluster" <"${2:?registry archive}"
   verify_prebuild "${DC_UPGRADE_PREBUILD:?}"
   printf '%s\n' "$DC_UPGRADE_PREBUILD" >"$work/prebuilt-tag"
   ;;
@@ -11240,6 +11301,7 @@ selftest)
   # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
   case "${2:-}" in
   "") selftest ;;
+  operator-leader) selftest_operator_leader ;;
   clis) selftest_drill_clis ;;
   prebuild) selftest_prebuild ;;
   claims) selftest_claims ;;
@@ -11268,7 +11330,7 @@ selftest)
     selftest_bulkroll
     say "SELF-TEST PASSED (the bulkroll phase only)"
     ;;
-  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll', 'selftest bulkroll' or 'selftest v20'" ;;
+  *) fail "unknown selftest part '${2}'; try 'selftest', 'selftest automation', 'selftest reviewroll', 'selftest bulkroll', 'selftest v20' or 'selftest pause-count'" ;;
   esac
   ;;
 down) cmd_down ;;
@@ -11357,5 +11419,5 @@ and event history belongs to the DR drill, not this one."
   v118_ranwhat
   say "$(drill_complete_banner "$baseline_tag" "$(controls_not_run_file)")"
   ;;
-*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | automation | all | selftest | down" ;;
+*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | claims | reviewroll-seed | reviewroll | evidence-qualification | pause-count | automation | all | selftest | down" ;;
 esac

@@ -1087,7 +1087,19 @@ type CommandEnqueueVerdict {
     reason: String
 }
 
-"""One device a batch command check refused, and why."""
+"""Tenant-scoped physical identity used by command admission."""
+type CommandTargetUnit {
+    """Tenant that owns the target."""
+    tenant: String!
+    """Live device row ID as a decimal string."""
+    deviceId: String!
+    """Journal head as a decimal string, or zero for the original unit."""
+    generation: String!
+    """Current ownership anchors of the device."""
+    anchors: [String!]!
+}
+
+"""One device verdict. By default the batch check reports only refusals."""
 type BatchEnqueueRefusal {
     """The refused device's token, exactly as it appeared in the request."""
     deviceToken: String!
@@ -1099,8 +1111,12 @@ type BatchEnqueueRefusal {
     reason.
     """
     code: String!
-    """Why the command was refused, in words a person can act on. The wording may change."""
+    """Why the command was refused, in words a person can act on. The wording may change. Empty when allowed."""
     reason: String!
+    """Whether the device can receive the command."""
+    allowed: Boolean!
+    """The physical unit and ownership, when requested and the device exists."""
+    unit: CommandTargetUnit
 }
 
 # A maintenance window is a recurring weekly schedule in an IANA time zone. It gates the START
@@ -7879,7 +7895,7 @@ type Query {
     # published vocabulary is resolved once, rather than once per device.
     """
     Checks one command against many devices at once, with the same rules as
-    validateCommandEnqueue. Only refusals are returned: a device that may receive the
+    validateCommandEnqueue. By default only refusals are returned: a device that may receive the
     command produces no entry, so an empty list means every listed device may receive it.
     Duplicate tokens are collapsed, and refusals come back in the order each device was
     first named. More than 2000 tokens fails the request. Requires device:read.
@@ -7891,6 +7907,8 @@ type Query {
         commandKey: String!
         """The command's arguments as a JSON object, applied to every device. Omit it to check a command with no arguments."""
         payload: String
+        """Return each verdict with its physical unit from one snapshot. Requires a service token and replacement. Limited to 1000 tokens."""
+        physicalUnit: Boolean
     ): [BatchEnqueueRefusal!]!
     # It is a KEYSET walk rather than page-number paging, and that is a correctness
     # difference: with offset paging, a device leaving the group between two pages shifts

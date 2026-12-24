@@ -38,9 +38,9 @@ established as erased.
 
 "Erased" is the platform's own claim, read from the deletion record: every storage system has
 reported clean and has stayed clean for the settle window. It is not inferred here from an empty
-list of blockers. It comes before the deletion completes, because the tenant's token is then held
-for a further period (12 hours by default) before it can be reused. Use --until complete to wait
-for that release instead.
+list of blockers. It comes before the deletion completes. Completion also waits for the
+quarantine period (12 hours by default). Use --until complete to wait for final confirmation.
+The deleted tenant's token is permanently retired.
 
 -o json prints the deletion record as JSON on stdout (progress and errors go to stderr); the
 exit status is unchanged.
@@ -48,7 +48,7 @@ exit status is unchanged.
 With --wait the command polls until the target is reached, and exits non-zero if --timeout passes
 first. A tenant with no deletion record is an error, never a success.
 
-A token can be reused, so the command never reports "the newest record for the token". A tenant
+A token can have multiple deletion records from before the upgrade. A tenant
 that is being deleted is bound to its own deletion (its current epoch); a tenant that is not being
 deleted is an error; and once the tenant is gone, the newest completed deletion of the token is
 reported with its epoch printed. Pass --epoch to bind to one specific deletion regardless.
@@ -75,7 +75,7 @@ func init() {
 
 	tenantDeletionStatusCmd.Flags().BoolVar(&tdWait, "wait", false, "poll until the target is reached")
 	tenantDeletionStatusCmd.Flags().StringVar(&tdUntil, "until", string(deletions.TargetErased),
-		"what to wait for and require: erased (data established as gone) or complete (token released)")
+		"what to wait for and require: erased (data established as gone) or complete (erasure finalized)")
 	tenantDeletionStatusCmd.Flags().StringVar(&tdEpoch, "epoch", "",
 		"bind to the deletion at exactly this epoch (RFC 3339, as printed by this command)")
 	tenantDeletionStatusCmd.Flags().StringVarP(&tdOutput, "output", "o", "table", "output format: table or json")

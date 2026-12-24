@@ -36,6 +36,7 @@ func TestClaimsV20DMDeletesRetryAgainstPurgePostgres(t *testing.T) {
 		{"type", "device_types", (*Api).DeleteDeviceType},
 		{"area", "areas", (*Api).DeleteArea},
 		{"customer", "customers", (*Api).DeleteCustomer},
+		{"asset", "assets", (*Api).DeleteAsset},
 		{"group", "entity_groups", (*Api).DeleteEntityGroup},
 		{"command", "command_definitions", (*Api).DeleteCommandDefinition},
 		{"metric", "metric_definitions", (*Api).DeleteMetricDefinition},
@@ -61,6 +62,12 @@ func TestClaimsV20DMDeletesRetryAgainstPurgePostgres(t *testing.T) {
 					_, err := f.api.CreateAreaType(ctx, &AreaTypeCreateRequest{Token: "kind"})
 					require.NoError(t, err)
 					row, err := f.api.CreateArea(ctx, &AreaCreateRequest{Token: token, AreaTypeToken: "kind"})
+					require.NoError(t, err)
+					id = row.ID
+				case "asset":
+					_, err := f.api.CreateAssetType(ctx, &AssetTypeCreateRequest{Token: "kind"})
+					require.NoError(t, err)
+					row, err := f.api.CreateAsset(ctx, &AssetCreateRequest{Token: token, AssetTypeToken: "kind"})
 					require.NoError(t, err)
 					id = row.ID
 				case "customer":

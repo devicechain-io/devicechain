@@ -778,10 +778,9 @@ func (api *Api) DeviceCredentials(ctx context.Context, criteria DeviceCredential
 // statement: the owning device comes back on the same SELECT through a LEFT JOIN, which
 // carries the device's soft-delete predicate in its ON clause, so a soft-deleted device
 // leaves Device nil rather than dropping the credential row. Only enabled credentials
-// match; returns gorm.ErrRecordNotFound if none. This is the lookup behind every
-// credential-bearing event and every access-token MQTT connect (ADR-014), and it reads
-// every column of both rows. An MQTT password connect runs the same statement over far
-// fewer columns: deviceCredentialForConnect.
+// match. Returns gorm.ErrRecordNotFound if none. This finder reads both rows in full.
+// The event resolver and access-token MQTT connects use the narrower projection in
+// deviceCredentialForAuth. MQTT password connects use deviceCredentialForConnect.
 func (api *Api) DeviceCredentialByCredentialId(ctx context.Context, credentialType string, credentialId string) (*DeviceCredential, error) {
 	lookupId, err := api.presentedCredentialLookupId(ctx, credentialType, credentialId)
 	if err != nil {
@@ -902,7 +901,8 @@ func (api *Api) deviceCredentialForAuth(ctx context.Context, credentialType stri
 	return oneLiveCredential(result, found, credentialType, credentialId)
 }
 
-// ConnectReplacement is the id of the latest hardware replacement of the device, as the
+// ConnectReplacement is the legacy report hint when replacement admission is off. It is the
+// id of the latest hardware replacement of the device, as the
 // credential that authenticated its connect sees it (Device.ConnectCredentialID), for the grant
 // of the session it opens (natsauth.WithReplacement): zero for a device never replaced, for a
 // credential of earlier hardware, for a device no connect lookup returned, and when the read fails.

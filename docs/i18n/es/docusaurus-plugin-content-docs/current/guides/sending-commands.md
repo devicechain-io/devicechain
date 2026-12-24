@@ -214,9 +214,8 @@ lote](../concepts/commands.md#cancelling-a-batch).
 
 Cuando un dispositivo se [deshabilita](./device-credentials.md#disabling-a-device), los comandos
 que ya estaban encolados para él quedan **retenidos**: pasan a `HELD`, no se publican y no se
-cancelan. Cuando el dispositivo se habilita se liberan y salen, del más antiguo al más reciente, siempre
-que el dispositivo esté conectado: uno que sigue desconectado al habilitarlo los mantiene en
-`HELD` hasta que se reconecte, como cualquier dispositivo desconectado. Mientras esperan siguen
+cancelan. Los comandos pueden salir cuando el dispositivo está habilitado y conectado. Si al habilitarlo
+sigue desconectado, los comandos quedan en `HELD` hasta que se vuelva a conectar. Mientras esperan siguen
 venciendo en su propio `expiresAt`, como `EXPIRED`. Esta retención termina
 solo cuando se habilita el dispositivo, y eso la distingue de un comando retenido para un
 dispositivo que simplemente está desconectado.
@@ -310,9 +309,8 @@ comandos que siguen esperando a ese dispositivo — `HELD` y `PARKED`, menos tod
 su horizonte de expiración — **del más antiguo al más reciente**, acotados por `limit`. Un
 `limit` ausente o no positivo da 32, y 1000 es el techo.
 
-El orden es la razón de ser de la consulta. La escritura de una actualización de firmware
-tiene que llegar al dispositivo antes que su ejecución, así que una acumulación drenada en
-cualquier otro orden no solo llega tarde — ejecuta el despliegue al revés.
+Si los comandos deben ejecutarse en un orden concreto, [espera el resultado de cada uno antes
+de enviar el siguiente](../concepts/commands.md#delivery-order).
 
 `command:read` no abre esta consulta, y de todos modos una aplicación no la necesita. Para ver
 qué tiene esperando un dispositivo, usa la [consulta `commands`](#follow-it-to-an-outcome) con

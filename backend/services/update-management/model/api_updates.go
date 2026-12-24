@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -96,37 +97,58 @@ const DisabledCacheTTL = 5 * time.Second
 // still full, the answer is simply not remembered (the next message asks again).
 const maxDisabledCache = 50_000
 
+// A cached miss may be retried twice if its tenant and token are invalidated.
+const deviceLookupAttempts = 3
+
 type disabledEntry struct {
 	facts DeviceFacts
 	found bool
 	at    time.Time
 }
 
+type pendingDeviceLookups struct{ count int }
+
 // disabledCache remembers existence, incarnation, creation time and quarantine per tenant/device.
 // Successful answers are kept for DisabledCacheTTL; a failed lookup is never kept.
 type disabledCache struct {
-	mu sync.Mutex
-	m  map[string]disabledEntry
-	// A cache-wide epoch bounds invalidation bookkeeping even for unseen devices.
-	epoch uint64
+	mu      sync.Mutex
+	m       map[string]disabledEntry
+	pending map[string]*pendingDeviceLookups
 }
 
-func (c *disabledCache) get(key string, now time.Time) (facts DeviceFacts, found, ok bool, generation uint64) {
+// get returns cached facts or registers an in-flight lookup under the same lock.
+func (c *disabledCache) get(key string, now time.Time) (DeviceFacts, bool, *pendingDeviceLookups) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, hit := c.m[key]
-	if !hit || now.Sub(e.at) >= DisabledCacheTTL || now.Before(e.at) {
-		return DeviceFacts{}, false, false, c.epoch
+	if hit && now.Sub(e.at) < DisabledCacheTTL && !now.Before(e.at) {
+		return e.facts, e.found, nil
 	}
-	return e.facts, e.found, true, c.epoch
+	if c.pending == nil {
+		c.pending = make(map[string]*pendingDeviceLookups)
+	}
+	lookup := c.pending[key]
+	if lookup == nil {
+		lookup = &pendingDeviceLookups{}
+		c.pending[key] = lookup
+	}
+	lookup.count++
+	return DeviceFacts{}, false, lookup
 }
 
-func (c *disabledCache) put(key string, facts DeviceFacts, found bool, now time.Time, generation uint64) {
+// finishLookup rejects results overtaken by forget, even when there was no entry to evict.
+func (c *disabledCache) finishLookup(key string, lookup *pendingDeviceLookups, facts DeviceFacts, found bool, now time.Time, err error) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Any forget fences earlier lookups, conservatively including other keys.
-	if c.epoch != generation {
-		return
+	if c.pending[key] != lookup {
+		return false
+	}
+	lookup.count--
+	if lookup.count == 0 {
+		delete(c.pending, key)
+	}
+	if err != nil {
+		return true
 	}
 	if c.m == nil {
 		c.m = map[string]disabledEntry{}
@@ -138,16 +160,17 @@ func (c *disabledCache) put(key string, facts DeviceFacts, found bool, now time.
 			}
 		}
 		if len(c.m) >= maxDisabledCache {
-			return
+			return true
 		}
 	}
 	c.m[key] = disabledEntry{facts: facts, found: found, at: now}
+	return true
 }
 
 func (c *disabledCache) forget(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.epoch++
+	delete(c.pending, key)
 	delete(c.m, key)
 }
 
@@ -185,8 +208,7 @@ func (api *Api) DeviceRosterChanged(ctx context.Context, deviceToken string, ena
 	if err != nil {
 		return err
 	}
-	api.PublishSyncAnswer(ctx, deviceToken, views)
-	return nil
+	return api.publishSyncAnswer(ctx, deviceToken, views, false)
 }
 
 // deviceGate checks existence, identity and quarantine through a bounded cache. Assignments
@@ -212,20 +234,28 @@ func (api *Api) checkDevice(ctx context.Context, deviceToken string, cached bool
 	}
 	key := tenant + "/" + deviceToken
 	var facts DeviceFacts
-	var found, hit bool
-	var generation uint64
-	if cached {
-		facts, found, hit, generation = api.disabled.get(key, api.now())
-	}
-	if !hit {
+	var found bool
+	for attempt := 1; ; attempt++ {
+		var lookup *pendingDeviceLookups
+		if cached {
+			facts, found, lookup = api.disabled.get(key, api.now())
+			if lookup == nil {
+				break
+			}
+		}
 		var err error
 		facts, found, err = api.Devices.DeviceOf(ctx, tenant, deviceToken)
+		current := !cached || api.disabled.finishLookup(key, lookup, facts, found, api.now(), err)
+		if err == nil && !current {
+			if attempt < deviceLookupAttempts {
+				continue
+			}
+			err = errors.New("device changed during lookup")
+		}
 		if err != nil {
 			return DeviceFacts{}, false, fmt.Errorf("checking device %q: %w", deviceToken, err)
 		}
-		if cached {
-			api.disabled.put(key, facts, found, api.now(), generation)
-		}
+		break
 	}
 	if found && facts.Disabled {
 		return facts, found, ErrDeviceDisabled
@@ -245,8 +275,7 @@ func assignmentIsForDevice(asg UpdateAssignment, facts DeviceFacts) bool {
 }
 
 // DesiredPublisher puts one encoded message on a device's desired-state channel. The tenant comes
-// from ctx. Delivery is at-most-once and best effort: a message that does not arrive is repaired by
-// the device's next sync, so a failure never fails the write that caused it.
+// from ctx. A nil error means the broker acknowledged the publication.
 type DesiredPublisher interface {
 	PublishDesired(ctx context.Context, deviceToken string, body []byte) error
 }
@@ -501,6 +530,15 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	if err := core.ValidateToken(deviceToken); err != nil {
 		return nil, refuse(CodeInvalidAssignment, "deviceToken: %v", err)
 	}
+	issuers := api.issuers()
+	var scope issuerScope
+	if issuers.enabled {
+		pinned, _, err := issuers.readScope(api.RDB.DB(ctx), tenant)
+		if err != nil {
+			return nil, err
+		}
+		scope = pinned
+	}
 	artifact, err := api.ArtifactByToken(ctx, artifactToken)
 	if err != nil {
 		return nil, err
@@ -531,10 +569,13 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 	if err := checkAssignmentProfile(artifact, deviceToken, facts.Profile); err != nil {
 		return nil, err
 	}
+	if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
+		return nil, err
+	}
 
 	var view *UpdateAssignmentView
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := api.admitUpdate(ctx, deviceToken, artifact.Token); err != nil {
+		if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
 			return err
 		}
 		available, err := lockAvailableArtifact(tx, artifact.ID)
@@ -556,7 +597,7 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		}
 		return nil, err
 	}
-	api.publishCurrentAssignment(ctx, view)
+	api.publishCurrentAssignment(ctx, view, scope)
 	return view, nil
 }
 
@@ -600,7 +641,7 @@ const (
 )
 
 func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string, artifact *Artifact,
-	facts DeviceFacts, mode assignmentMode) (*UpdateAssignmentView, error) {
+	facts DeviceFacts, mode assignmentMode, approvedSigner ...string) (*UpdateAssignmentView, error) {
 	// Without an identity we cannot prove this writer may replace any current assignment.
 	if facts.Incarnation == 0 {
 		return nil, refuse(CodeDeviceLookupUnavailable, "device %q has no known incarnation", deviceToken)
@@ -682,6 +723,9 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 	if err != nil {
 		return nil, err
 	}
+	if pin != nil && len(approvedSigner) != 0 && approvedSigner[0] != pin.Signer.Token {
+		return nil, ErrOTASignedArtifactRequired
+	}
 	if pin == nil && mode == assignmentCreateSigned {
 		return nil, ErrOTASignedArtifactRequired
 	}
@@ -721,13 +765,17 @@ func (api *Api) assignInTx(ctx context.Context, tx *gorm.DB, deviceToken string,
 // REVOKED, or it waits until this transaction commits and the pin it leaves behind is the one
 // every later message uses. The lock is a no-op on SQLite, which the unit tests run on.
 func (api *Api) pinSignature(tx *gorm.DB, artifact *Artifact) (*SignaturePin, error) {
+	return api.selectSignature(tx, artifact, true)
+}
+
+func (api *Api) selectSignature(tx *gorm.DB, artifact *Artifact, lock bool) (*SignaturePin, error) {
 	var sigs []ArtifactSignature
 	if err := tx.Where("artifact_id = ?", artifact.ID).Order("created_at ASC, id ASC").Find(&sigs).Error; err != nil {
 		return nil, err
 	}
 	for _, sig := range sigs {
 		q := tx
-		if tx.Dialector.Name() == "postgres" {
+		if lock && tx.Dialector.Name() == "postgres" {
 			q = tx.Clauses(clause.Locking{Strength: "SHARE"})
 		}
 		var signers []ArtifactSigner
@@ -779,10 +827,10 @@ func (api *Api) CancelUpdate(ctx context.Context, assignmentToken string) (*Upda
 	if view == nil {
 		return nil, refuse(CodeAssignmentNotFound, "no update assignment with token %q", assignmentToken)
 	}
-	return api.cancelAssignment(ctx, view.Assignment)
+	return api.cancelAssignment(ctx, view.Assignment, true)
 }
 
-func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment) (*UpdateAssignmentView, error) {
+func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment, publish bool) (*UpdateAssignmentView, error) {
 	assignmentToken := asg.Token
 	for range casRetries {
 		view, err := api.AssignmentByToken(ctx, assignmentToken)
@@ -810,7 +858,9 @@ func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment) (*Up
 		if !won {
 			continue
 		}
-		api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token)
+		if publish {
+			api.publishCancel(ctx, view.Assignment.DeviceToken, view.Attempt.Token, view.Assignment.Token)
+		}
 		return api.AssignmentByToken(ctx, assignmentToken)
 	}
 	return nil, fmt.Errorf("update %q changed too often to cancel; try again", assignmentToken)
@@ -869,7 +919,7 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 
 // publishCurrentAssignment revalidates a committed write before its best-effort publication.
 // A failed check must never fail the write that already committed.
-func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView) {
+func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView, scope issuerScope) {
 	facts, found, err := api.freshDeviceGate(ctx, saved.Assignment.DeviceToken)
 	if err != nil || !found {
 		log.Debug().Err(err).Str("assignment", saved.Assignment.Token).Msg("Skipping assignment publication: device lookup refused.")
@@ -881,12 +931,12 @@ func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssig
 		log.Debug().Err(err).Str("assignment", saved.Assignment.Token).Msg("Skipping assignment publication: assignment is no longer current for the device.")
 		return
 	}
-	api.publishAssignment(ctx, v)
+	api.publishAssignment(ctx, v, scope)
 }
 
-func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) {
+func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, scope issuerScope) error {
 	if v.Attempt.CancelRequested || ota.State(v.Attempt.State).Terminal() {
-		return
+		return nil
 	}
 	trust, sig := ota.TrustUnverified, (*ota.AssignmentSignature)(nil)
 	if !v.Assignment.SignatureId.Valid && !api.AllowUnverified {
@@ -896,7 +946,7 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) 
 		api.Undelivered.Add(1)
 		log.Warn().Str("assignment", v.Assignment.Token).Str("device", v.Assignment.DeviceToken).
 			Msg("An unsigned update assignment is not delivered: this instance no longer allows unverified artifacts (updates.allowUnverifiedArtifacts).")
-		return
+		return nil
 	}
 	if v.Assignment.SignatureId.Valid {
 		// The assignment was made under a signature. If that signature or its signer cannot be
@@ -907,14 +957,14 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) 
 			api.Undelivered.Add(1)
 			log.Error().Str("assignment", v.Assignment.Token).Int64("signature", v.Assignment.SignatureId.Int64).
 				Msg("An update assignment's pinned signature or signer cannot be read; it is not delivered.")
-			return
+			return nil
 		}
 		alg, err := WireAlgorithm(v.Pin.Signer.Algorithm)
 		if err != nil {
 			api.Undelivered.Add(1)
 			log.Error().Err(err).Str("assignment", v.Assignment.Token).
 				Msg("An update assignment's pinned signer has an unmappable algorithm; it is not delivered.")
-			return
+			return nil
 		}
 		trust = ota.TrustSigned
 		sig = &ota.AssignmentSignature{
@@ -927,40 +977,59 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView) 
 	})
 	if err != nil {
 		log.Error().Err(err).Str("assignment", v.Assignment.Token).Msg("An update assignment could not be framed; it is not delivered.")
-		return
+		return nil
 	}
 	// Shared by the post-commit path and every sync answer. Cancellation
 	// stays available while new effects and grants are fenced.
 	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
 		api.Undelivered.Add(1)
-		return
+		return nil
 	}
-	api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+	// Admission for the write ended at commit. Reserve again at the last
+	// boundary, after the device and policy rechecks. Callers without a
+	// pinned scope (receipt, rollout, sync) fail closed when enforcing.
+	issuers := api.issuers()
+	work, err := issuers.begin(ctx, api.issuerBoot, scope)
+	if err != nil {
+		api.Undelivered.Add(1)
+		return nil
+	}
+	err = api.publish(ctx, v.Assignment.DeviceToken, body, "update.assignment")
+	// Only a synchronous acknowledgement clears the obligation. A failed
+	// send or settlement leaves it blocking idle, even across a restart.
+	if err == nil && issuers.enabled {
+		if err := issuers.finish(ctx, work); err != nil {
+			log.Error().Err(err).Msg("Unable to settle an acknowledged OTA assignment publication.")
+		}
+	}
+	return err
 }
 
-func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string) {
+func (api *Api) publishCancel(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
 	body, err := ota.EncodeUpdateCancel(attemptToken, assignmentToken)
 	if err != nil {
 		log.Error().Err(err).Str("assignment", assignmentToken).Msg("An update cancel could not be framed; it is not delivered.")
-		return
+		return err
 	}
-	api.publish(ctx, deviceToken, body, "update.cancel")
+	return api.publish(ctx, deviceToken, body, "update.cancel")
 }
 
-func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) {
+func (api *Api) publish(ctx context.Context, deviceToken string, body []byte, kind string) error {
 	if api.Desired == nil {
-		return
+		return refuse(CodeDeviceChannelUnwired, "the device channel is not available")
 	}
-	if err := api.Desired.PublishDesired(ctx, deviceToken, body); err != nil {
+	err := api.Desired.PublishDesired(ctx, deviceToken, body)
+	if err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Str("kind", kind).
-			Msg("Unable to publish to a device's desired channel; the device picks the state up at its next sync.")
+			Msg("Unable to publish to a device's desired channel.")
 	}
+	return err
 }
 
 // PublishCancelFor tells a device to drop an assignment the platform no longer holds for it. The
 // attempt may be unknown (empty).
-func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) {
-	api.publishCancel(ctx, deviceToken, attemptToken, assignmentToken)
+func (api *Api) PublishCancelFor(ctx context.Context, deviceToken, attemptToken, assignmentToken string) error {
+	return api.publishCancel(ctx, deviceToken, attemptToken, assignmentToken)
 }
 
 // ApplyReport folds one update.progress or update.inventory report from a device into its attempt
@@ -1105,30 +1174,34 @@ func (api *Api) inventoryStillCurrent(ctx context.Context, deviceToken string, i
 		Where("observed_at = ? AND source = ? AND version = ? AND digest = ?", observed, InstalledSourceInventory, running.Version, running.Digest)
 }
 
+func terminalAttemptStates() []ota.State {
+	return []ota.State{ota.StateUpdated, ota.StateFailed, ota.StateTimedOut, ota.StateCancelled}
+}
+
 // CurrentUpdates returns the device's current assignments whose attempt is still live, for a sync
 // to answer with. A cancel-requested attempt is included so the device is told again.
 func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]UpdateAssignmentView, error) {
-	var current []UpdateAssignment
-	if err := api.RDB.DB(ctx).Where("device_token = ? AND superseded_at IS NULL", deviceToken).
-		Order("created_at DESC").Limit(MaxComponentsPerSync).Find(&current).Error; err != nil {
+	current := api.RDB.DB(ctx).Model(&UpdateAssignment{}).
+		Joins("JOIN update_attempts ON update_attempts.assignment_id = update_assignments.id AND update_attempts.tenant_id = update_assignments.tenant_id").
+		Where("update_assignments.device_token = ? AND update_assignments.superseded_at IS NULL", deviceToken).
+		Where("update_attempts.state NOT IN ?", terminalAttemptStates())
+	var ids []uint
+	if err := current.Session(&gorm.Session{}).Limit(1).Pluck("update_assignments.id", &ids).Error; err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	if len(current) == 0 {
-		return nil, nil
-	}
-	// Asked only now that there is something to answer with: a sync with nothing to say costs no lookup.
 	facts, found, err := api.deviceGate(ctx, deviceToken)
-	if err != nil {
+	if err != nil || !found {
 		return nil, err
 	}
-	if !found {
-		return nil, nil
-	}
-	owned := current[:0]
-	for _, asg := range current {
-		if assignmentIsForDevice(asg, facts) {
-			owned = append(owned, asg)
-		}
+	// Match assignmentIsForDevice, including the creation-time fence on legacy rows.
+	var owned []UpdateAssignment
+	if err := current.Select("update_assignments.*").
+		Where("((update_assignments.device_incarnation > 0 AND update_assignments.device_incarnation = ?) OR "+
+			"(update_assignments.device_incarnation IS NULL AND ? AND update_assignments.created_at >= ?))",
+			int64(facts.Incarnation), !facts.CreatedAt.IsZero(), facts.CreatedAt).
+		Order("update_assignments.created_at DESC, update_assignments.id DESC").
+		Limit(MaxComponentsPerSync).Find(&owned).Error; err != nil {
+		return nil, err
 	}
 	if len(owned) == 0 {
 		return nil, nil
@@ -1149,17 +1222,36 @@ func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]Updat
 // MaxComponentsPerSync bounds how many components one device is answered for in a single sync.
 const MaxComponentsPerSync = 16
 
-// PublishSyncAnswer sends a device what it should be working on: each live assignment, and a
-// cancel for any whose cancellation it has not confirmed.
-func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView) {
+// PublishSyncAnswer offers each live assignment or its outstanding cancel.
+// The desired writer gives each component its own publish budget after
+// waiting up to five seconds for the device turn. Only the caller can cut short the list.
+func (api *Api) PublishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView) error {
+	return api.publishSyncAnswer(ctx, deviceToken, views, true)
+}
+
+func (api *Api) publishSyncAnswer(ctx context.Context, deviceToken string, views []UpdateAssignmentView, retryPublish bool) error {
+	var failed error
 	for i := range views {
-		v := &views[i]
-		if v.Attempt.CancelRequested {
-			api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
-			continue
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		api.publishAssignment(ctx, v)
+		v := &views[i]
+		var err error
+		if v.Attempt.CancelRequested {
+			err = api.publishCancel(ctx, deviceToken, v.Attempt.Token, v.Assignment.Token)
+		} else {
+			err = api.publishAssignment(ctx, v, issuerScope{})
+		}
+		if err != nil && retryPublish {
+			failed = err
+		}
 	}
+	// The writer uses a separate timer for a caller deadline. It can
+	// time out on the last component before our Done channel closes.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return errors.Join(ctx.Err(), failed)
 }
 
 // Download refusal reasons: a closed vocabulary, used as metric labels and in the consumer's log.
@@ -1251,9 +1343,7 @@ func (api *Api) GrantDownload(ctx context.Context, deviceToken, assignmentToken 
 	return &Grant{URL: DownloadURL(api.DownloadBaseURL, artifact.Token, capability), ExpiresAt: exp}, nil
 }
 
-// PublishGrant puts a minted capability on the device's desired channel. Unlike an assignment or a
-// cancel, a grant is the device's answer to a request it is waiting on, so a failure to publish is
-// returned and the request is retried rather than left for the next sync.
+// PublishGrant sends a minted capability and returns any error to the reports consumer.
 func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken string, g *Grant) error {
 	if api.Desired == nil {
 		return errors.New("the device channel is not available, so a download grant cannot be delivered")
@@ -1365,29 +1455,44 @@ type SweepResult struct {
 	LastErr  error
 }
 
-// maxSweepPages bounds how many pages one pass walks looking for work. A pass that finds nothing to
-// do on a page moves on to the next instead of stopping, so rows it cannot act on (a deleted
-// tenant, an attempt whose write keeps failing) cannot pin the front of the queue; this bounds the
-// reads a pass does when there is a great deal of such junk.
+// maxSweepPages is the number of tenant turns a pass may take beyond one per attempt it may move,
+// so turns that move nothing (a deleted tenant, a write that keeps failing) cannot starve the rest.
+// A pass takes at most limit+maxSweepPages turns in all.
 const maxSweepPages = 20
 
-// SweepDeadlines moves attempts whose phase deadline has elapsed: TIMED_OUT before installation is
-// reported started, UNKNOWN after. It reads pages across every tenant under a system context,
-// oldest first, and applies each change under that tenant own context with the same compare-and-set
-// the report path uses, so two replicas sweeping at once, or a report landing mid-sweep, resolve
-// to one outcome. A device whose attempt timed out is told to stop.
-//
-// limit is how many attempts a pass may MOVE, and also the page size. Rows it examines but does not
-// move (a tenant that has been deleted, an attempt that was lost to a concurrent writer, a write
-// that failed) do not count toward it: the walk is by keyset past them, so none of them can fill
-// every page and starve the rows behind. Tenants found deleted are excluded from the next page in
-// the query itself.
+type deadlinePosition struct {
+	reportAt time.Time
+	id       uint
+}
+
+// Only positions are kept between passes. A restart can rediscover the work from stored attempts.
+type deadlineSweepState struct {
+	mu         sync.Mutex
+	lastTenant string
+	after      map[string]deadlinePosition
+}
+
+// SweepDeadlines moves up to limit overdue attempts to TIMED_OUT or UNKNOWN. Each due tenant
+// gets one page before any gets a second, and the next pass starts after the last tenant served.
+// Within each tenant, the sweep moves past failed rows and retries them when the scan wraps.
 func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, error) {
 	var res SweepResult
 	if err := api.Policy.Validate(); err != nil {
 		return res, err
 	}
-	now := api.now()
+	if limit <= 0 {
+		return res, nil
+	}
+	s := &api.deadlineSweep
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// One clock sample for candidate selection and every CAS recheck in this pass.
+	discovery := api.RDB.DB(core.WithSystemContext(ctx))
+	now, err := rdb.WallNow(discovery, api.now)
+	if err != nil {
+		return res, err
+	}
 	var clauses []string
 	var args []any
 	for _, g := range deadlineGroups(api.Policy) {
@@ -1395,57 +1500,80 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 		args = append(args, g.states, now.Add(-g.after))
 	}
 	due := "(" + strings.Join(clauses, " OR ") + ")"
-	moved := 0
-	var skip []string // tenants found deleted during this pass
-	var after *UpdateAttempt
-	for page := 0; page < maxSweepPages && moved < limit; page++ {
-		// 🔴 THE ONLY TENANT-ISOLATION BYPASS IN THIS SERVICE, and it is one SELECT. Which attempts
-		// are overdue is a question across every tenant, and no tenant context can ask it. It reads
-		// rows (never writes) and returns them; every change made to one is made by tickOne under
-		// core.WithTenant(that attempt's own tenant), so the tenant predicate is injected and the
-		// fail-closed check is live for each write.
-		q := api.RDB.DB(core.WithSystemContext(ctx)).Where(due, args...)
-		if after != nil {
-			q = q.Where("(last_report_at > ? OR (last_report_at = ? AND id > ?))", after.LastReportAt, after.LastReportAt, after.ID)
+
+	// System scope discovers only tenant IDs with due rows. All attempt reads and writes below
+	// run with the tenant predicate enabled.
+	var tenants []string
+	if err := discovery.Model(&UpdateAttempt{}).Where(due, args...).Distinct().Pluck("tenant_id", &tenants).Error; err != nil {
+		return res, err
+	}
+	slices.Sort(tenants)
+	for tenant := range s.after {
+		if _, due := slices.BinarySearch(tenants, tenant); !due {
+			delete(s.after, tenant)
 		}
-		if len(skip) > 0 {
-			q = q.Where("tenant_id NOT IN ?", skip)
-		}
-		var rows []UpdateAttempt
-		if err := q.Order("last_report_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
-			return res, err
-		}
-		if len(rows) == 0 {
+	}
+	if s.after == nil {
+		s.after = make(map[string]deadlinePosition)
+	}
+	start, found := slices.BinarySearch(tenants, s.lastTenant)
+	if found {
+		start++
+	}
+	turns := slices.Concat(tenants[start:], tenants[:start])
+	ctx = core.WithoutSystemContext(ctx)
+	maxTurns := math.MaxInt
+	if limit <= math.MaxInt-maxSweepPages {
+		maxTurns = limit + maxSweepPages
+	}
+	for page := 0; page < maxTurns && page < len(turns); page++ {
+		remaining := limit - res.TimedOut - res.Unknown
+		if remaining == 0 {
 			break
 		}
-		for i := range rows {
-			d := rows[i]
-			after = &rows[i]
+		tenant := turns[page]
+		s.lastTenant = tenant
+		tenantCtx := core.WithTenant(ctx, tenant)
+		q := api.RDB.DB(tenantCtx).Where(due, args...)
+		if after := s.after[tenant]; after.id != 0 {
+			q = q.Where("(last_report_at > ? OR (last_report_at = ? AND id > ?))", after.reportAt, after.reportAt, after.id)
+		}
+		if api.TenantDeleted != nil && api.TenantDeleted(tenant) {
+			delete(s.after, tenant)
+			continue
+		}
+		// Detect an exhausted page even when it filled the move budget exactly.
+		readLimit := min(remaining, math.MaxInt-1) + 1
+		var rows []UpdateAttempt
+		if err := q.Order("last_report_at ASC, id ASC").Limit(readLimit).Find(&rows).Error; err != nil {
+			return res, err
+		}
+		if len(rows) > remaining {
+			rows = rows[:remaining]
+			last := rows[len(rows)-1]
+			s.after[tenant] = deadlinePosition{reportAt: last.LastReportAt, id: last.ID}
+			turns = append(turns, tenant)
+		} else {
+			delete(s.after, tenant)
+		}
+		for _, d := range rows {
 			res.Examined++
-			if api.TenantDeleted != nil && api.TenantDeleted(d.TenantId) {
-				if len(skip) < 100 && !slices.Contains(skip, d.TenantId) {
-					skip = append(skip, d.TenantId)
-				}
+			if api.TenantDeleted != nil && api.TenantDeleted(tenant) {
 				continue
 			}
-			out, err := api.tickOne(core.WithTenant(ctx, d.TenantId), d.ID)
+			out, err := api.tickOne(tenantCtx, d.ID, now)
 			if err != nil {
 				res.Failed++
 				res.LastErr = err
-				log.Warn().Err(err).Str("attempt", d.Token).Msg("An update attempt deadline could not be applied; it is retried at the next pass.")
+				log.Warn().Err(err).Str("attempt", d.Token).Msg("An update attempt deadline could not be applied; it will be retried on a later pass.")
 				continue
 			}
 			switch out {
 			case ota.StateTimedOut:
 				res.TimedOut++
-				moved++
 			case ota.StateUnknown:
 				res.Unknown++
-				moved++
 			}
-		}
-		if len(rows) < limit {
-			break
 		}
 	}
 	return res, nil
@@ -1453,7 +1581,7 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 
 // tickOne applies Tick to one attempt under its tenant's context and returns the state it moved to,
 // or "" when it did not move.
-func (api *Api) tickOne(ctx context.Context, attemptID uint) (ota.State, error) {
+func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota.State, error) {
 	for range casRetries {
 		var rows []UpdateAttempt
 		if err := rdb.FindByKeys(api.RDB.DB(ctx), &rows, "id", []uint{attemptID}); err != nil {
@@ -1470,7 +1598,7 @@ func (api *Api) tickOne(ctx context.Context, attemptID uint) (ota.State, error) 
 		if len(asg) == 0 {
 			return "", fmt.Errorf("update attempt %q has no assignment row", row.Token)
 		}
-		next, moved, err := ota.Tick(row.ToOTA(asg[0].Token), api.Policy, api.now())
+		next, moved, err := ota.Tick(row.ToOTA(asg[0].Token), api.Policy, now)
 		if err != nil {
 			return "", err
 		}

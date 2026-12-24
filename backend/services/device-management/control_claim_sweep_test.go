@@ -68,7 +68,7 @@ func TestControlClaimSweepServiceLifecycle(t *testing.T) {
 	require.Contains(t, string(source), "core.WithImmediateFirstPass()")
 	sweep, err := os.ReadFile("model/api_control_claims_sweep.go")
 	require.NoError(t, err)
-	require.Contains(t, string(sweep), "api.RDB.SingletonPass(ctx, controlClaimSweepLockName, pass)")
+	require.Contains(t, string(sweep), "api.runSingletonPass(ctx, controlClaimSweepLockName, pass)")
 	require.True(t, functionCalls(t, "model/api_control_claims_sweep.go", "SweepAllExpiredControlClaims", "api.SweepExpiredControlClaims"),
 		"the scheduled pass must call the store's sweep")
 }

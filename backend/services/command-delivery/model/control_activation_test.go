@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -457,21 +458,6 @@ func heldPullPage(t *testing.T, size int, includeFree bool) (*Api, context.Conte
 	db := api.RDB.DB(ctx)
 	var commands []Command
 	require.NoError(t, db.Order("id").Find(&commands).Error)
-	// Paging past 2*MaxPullBatch held claims is slow under -race. Give the
-	// evidence production's lifetimes rather than the fixture's: verdicts live
-	// for the full dispatchVerdictFreshness the dispatch worker grants, and the
-	// floor is restamped just before the pull, as its own worker would.
-	api.ControlEvidence = readerFunc(func(_ context.Context, devices []string) (ControlEvidenceAnswer, error) {
-		decisions := make(map[string]control.Decision)
-		for _, device := range devices {
-			at := time.Now().UTC()
-			v := commandControlVerdict{ReadAt: at, RefreshAfter: at.Add(dispatchVerdictFreshness), Generation: 7, CoverageEpoch: 4,
-				Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
-			stampReadinessDecision(&v)
-			decisions[device] = v.Decision
-		}
-		return ControlEvidenceAnswer{Decisions: decisions}, nil
-	})
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
 	api.syncDispatchGroup(ctx, "acme", "reboot", dispatchControlEffect(commands[0]), commands,
@@ -480,13 +466,14 @@ func heldPullPage(t *testing.T, size int, includeFree bool) (*Api, context.Conte
 	require.NoError(t, db.Where("token = ?", "held-0").Take(&v).Error)
 	v.Decision.Result, v.Decision.Reason, v.Decision.ClaimToken = control.OutcomeWouldRefuse, control.ReasonControlHold, "hold"
 	require.NoError(t, db.Model(&commandControlVerdict{}).Where("token LIKE ?", "held-%").Select("decision").Updates(&v).Error)
-	now := time.Now().UTC()
-	require.NoError(t, db.Model(&commandControlFloor{}).Where("tenant_id = ?", "acme").
-		Updates(map[string]any{"observed_at": now, "synced_at": now}).Error)
 	return api, ctx
 }
 
 func TestPullStopsAtInitialBacklog(t *testing.T) {
+	synctest.Test(t, checkPullStopsAtInitialBacklog)
+}
+
+func checkPullStopsAtInitialBacklog(t *testing.T) {
 	api, ctx := heldPullPage(t, MaxPullBatch, false)
 	db := api.RDB.DB(ctx)
 	appended := false
@@ -518,14 +505,19 @@ func TestPullStopsAtInitialBacklog(t *testing.T) {
 }
 
 func TestPullPastHeldPage(t *testing.T) {
+	// SQLite work must not spend the pull's time budget or age the held verdicts.
+	synctest.Test(t, checkPullPastHeldPage)
+}
+
+func checkPullPastHeldPage(t *testing.T) {
 	api, ctx := heldPullPage(t, 2*MaxPullBatch, true)
 	db := api.RDB.DB(ctx)
-	now := time.Now()
 	got, err := api.PullCommands(ctx, "d", 1)
-	t.Logf("pull took %s", time.Since(now))
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, "free", got[0].Command.Token)
+	require.Equal(t, 1, got[0].Attempt)
+	require.EqualValues(t, 1, commandRow(t, api, ctx, "free").DeliveryAttempts.Int32)
 	var spent int64
 	require.NoError(t, db.Model(&Command{}).Where("delivery_attempts IS NOT NULL").Count(&spent).Error)
 	require.EqualValues(t, 1, spent)

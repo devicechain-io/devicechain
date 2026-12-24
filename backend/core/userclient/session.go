@@ -35,6 +35,8 @@ type TenantSession struct {
 	tenant      string
 	otp         OTPFunc
 
+	initialIdentity string
+
 	schemaNegotiation *schemaNegotiation
 
 	group singleflight.Group
@@ -64,6 +66,13 @@ func NewTenantSession(httpc *http.Client, userGraphQL, email, password, tenant s
 // retry). Call it before the session is used; it returns s.
 func (s *TenantSession) WithOTP(otp OTPFunc) *TenantSession {
 	s.otp = otp
+	return s
+}
+
+// WithInitialIdentity uses an existing sign-in for the first tenant selection.
+// Call it before using the session. Renewal and step-up sign in as usual.
+func (s *TenantSession) WithInitialIdentity(identityToken string) *TenantSession {
+	s.initialIdentity = identityToken
 	return s
 }
 
@@ -302,6 +311,10 @@ func (s *TenantSession) reauth(ctx context.Context) (AuthToken, error) {
 			return at, nil
 		}
 		// Refresh token expired/revoked — fall through to a full re-login.
+	}
+	if token := s.initialIdentity; token != "" {
+		s.initialIdentity = ""
+		return SelectTenant(ctx, s.httpc, s.userGraphQL, token, s.tenant)
 	}
 	ia, err := LoginWithOTP(ctx, s.httpc, s.userGraphQL, s.email, s.password, s.otp)
 	if err != nil {

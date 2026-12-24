@@ -279,9 +279,22 @@ type MemberSearchCriteria struct {
 	ManagedByIdp *bool
 }
 
-// TenantMembers returns one page of a tenant's memberships, ordered by email, each with
-// its identity and roles. Only that tenant's memberships are ever read.
+// TenantMembers returns one page of a tenant's memberships ordered by email. The count,
+// memberships, identities and roles are read from one snapshot.
 func (s *Store) TenantMembers(ctx context.Context, tenant string, criteria MemberSearchCriteria) ([]TenantMember, rdb.SearchResultsPagination, error) {
+	var rows []TenantMember
+	var page rdb.SearchResultsPagination
+	if err := s.readPageSnapshot(ctx, func(ctx context.Context) error {
+		var err error
+		rows, page, err = s.tenantMembers(ctx, tenant, criteria)
+		return err
+	}); err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
+	}
+	return rows, page, nil
+}
+
+func (s *Store) tenantMembers(ctx context.Context, tenant string, criteria MemberSearchCriteria) ([]TenantMember, rdb.SearchResultsPagination, error) {
 	q := s.sys(ctx).Model(&Membership{}).
 		Joins("JOIN iam_identities ON iam_identities.id = iam_memberships.identity_id AND iam_identities.deleted_at IS NULL").
 		Where("iam_memberships.tenant_id = ?", tenant)
@@ -331,11 +344,13 @@ func (s *Store) TenantMembers(ctx context.Context, tenant string, criteria Membe
 	for _, m := range mems {
 		ids = append(ids, m.IdentityID)
 	}
-	var identities []Identity
-	if len(ids) > 0 {
-		if err := s.sys(ctx).Where("id IN ?", ids).Find(&identities).Error; err != nil {
-			return nil, rdb.SearchResultsPagination{}, err
-		}
+	identities, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]Identity, error) {
+		var identities []Identity
+		err := s.sys(ctx).Where("id IN ?", batch).Find(&identities).Error
+		return identities, err
+	})
+	if err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
 	}
 	byID := make(map[uint]Identity, len(identities))
 	for _, id := range identities {
@@ -426,8 +441,22 @@ func (s *Store) InvitationsForMemberships(ctx context.Context, membershipIDs []u
 	return out, nil
 }
 
-// TenantInvitations returns one page of a tenant's invitations, newest first.
+// TenantInvitations returns one page of a tenant's invitations, newest first, and its
+// total from the same snapshot.
 func (s *Store) TenantInvitations(ctx context.Context, tenant string, pag rdb.Pagination) ([]Invitation, rdb.SearchResultsPagination, error) {
+	var rows []Invitation
+	var page rdb.SearchResultsPagination
+	if err := s.readPageSnapshot(ctx, func(ctx context.Context) error {
+		var err error
+		rows, page, err = s.tenantInvitations(ctx, tenant, pag)
+		return err
+	}); err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
+	}
+	return rows, page, nil
+}
+
+func (s *Store) tenantInvitations(ctx context.Context, tenant string, pag rdb.Pagination) ([]Invitation, rdb.SearchResultsPagination, error) {
 	q := s.sys(ctx).Model(&Invitation{}).Where("tenant_id = ?", tenant)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -457,6 +486,13 @@ func (s *Store) RevokeOpenInvitations(ctx context.Context, membershipID uint, at
 		Where("membership_id = ? AND accepted_at IS NULL AND revoked_at IS NULL", membershipID).
 		Update("revoked_at", at)
 	return res.RowsAffected, res.Error
+}
+
+// WallNow is the database's current time, read when it is called. Inside a transaction, call it
+// after the locks the decision waits for.
+func (s *Store) WallNow(ctx context.Context) (time.Time, error) {
+	now, err := rdb.WallNow(s.sys(ctx), time.Now)
+	return now.UTC(), err
 }
 
 // MarkInvitationAccepted stamps accepted_at on an invitation.

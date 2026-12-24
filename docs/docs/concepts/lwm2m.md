@@ -50,9 +50,9 @@ Only **SenML-JSON** notifications are decoded today, and you should size that up
 
 Platform commands become LwM2M **Read / Write / Execute** operations on the device's resources.
 
-A firmware update is driven the same way, as an operator sequence rather than a single platform operation. You issue the Writes and the Execute against the standard Firmware Update object yourself, as ordinary commands. DeviceChain keeps one device's commands in the order you enqueued them, so a firmware write and its execute can never reorder. It does not model the update as one managed job, and the platform's [over-the-air updates](./over-the-air-updates.md) do not reach LwM2M devices. The steps are in [Firmware update with Object 5](#firmware-update-object-5).
+A firmware update is driven the same way, as an operator sequence rather than a single platform operation. You issue the Writes and the Execute against the standard Firmware Update object yourself, as ordinary commands. DeviceChain does not model the update as one managed job, and the platform's [over-the-air updates](./over-the-air-updates.md) do not reach LwM2M devices. The steps are in [Firmware update with Object 5](#firmware-update-object-5).
 
-When a device is slow to answer and its commands queue up, further commands for it are set aside and delivered moments later, still in order. One slow device does not hold up commands to the others.
+When a device is slow to answer and its commands queue up, further commands for it are set aside and delivered moments later. One slow device does not hold up commands to the others.
 
 A command for a device that is currently asleep is **held durably and delivered on its next wake** (queue mode) rather than dropped. The hold has a bounded horizon, so a command never waits forever. While it waits, the command records one of two states, so a real backlog is a mixture of the two:
 
@@ -63,7 +63,7 @@ Either way the platform still holds the command, so you can still cancel it. If 
 
 ### Firmware update with Object 5 {#firmware-update-object-5}
 
-This is the supported way to update the firmware of an LwM2M device today. It uses three commands that the device's profile declares like any other command: `lwm2m.write`, `lwm2m.execute` and `lwm2m.read`, each taking a `path` in its payload (and, for a write, a scalar `value`). Issue the steps **in order, and wait for each command to reach `SUCCESSFUL` before issuing the next**. DeviceChain keeps one device's commands in the order you enqueued them, but the device's own firmware state machine needs the ordering as well.
+This is the supported way to update the firmware of an LwM2M device today. It uses three commands that the device's profile declares like any other command: `lwm2m.write`, `lwm2m.execute` and `lwm2m.read`, each taking a `path` in its payload (and, for a write, a scalar `value`). Issue the steps **in order, and wait for each command to reach `SUCCESSFUL` before issuing the next**.
 
 1. **Set the package URI.** Write the location of the image to the Firmware Update object's Package URI resource. The device starts downloading.
 
@@ -83,7 +83,7 @@ This is the supported way to update the firmware of an LwM2M device today. It us
 
 3. **Watch progress and outcome.** Read the State resource (`/5/0/3`; `0` is idle, `1` downloading, `2` downloaded and `3` updating) and the Update Result resource (`/5/0/5`; `0` is initial, `1` is success and `2` or more is an error) with `lwm2m.read`.
 
-Reading is the only way to follow progress. DeviceChain observes only the sensor object range (3200 to 3441), so Object 5 is never observed and its state and result do not arrive as measurements. For a device in queue mode the whole sequence rides the same hold-and-deliver path as any command: each command is held, then delivered when the device wakes, oldest first.
+Reading is the only way to follow progress. DeviceChain observes only the sensor object range (3200 to 3441), so Object 5 is never observed and its state and result do not arrive as measurements. For a device in queue mode the whole sequence rides the same hold-and-deliver path as any command: each command is held, then delivered when the device wakes.
 
 **Managed updates do not reach LwM2M devices yet.** An artifact, a signature relay, an attempt that ends in `UPDATED` and a rollout all need things this transport does not have today:
 
@@ -109,7 +109,7 @@ They are ordinary commands. Declare them on the device profile like any other co
 
 Factory Reset is deliberately not offered by name: it is destructive and cannot be undone. Factory Reset cannot be sent as a raw `lwm2m.execute` either: an Execute of `/3/0/5` (on any instance of the Device object) is refused with `COMMAND_DESTRUCTIVE_REFUSED`, whether sent as a single command, in a batch, or from an automation rule. A confirmed named operation is planned. Firmware update likewise stays the operator sequence described in [Firmware update with Object 5](#firmware-update-object-5).
 
-The same Device-object information is also collected for you. When a device registers, DeviceChain reads those resources once and records them on the device as **client attributes** (`manufacturer`, `modelNumber`, `serialNumber`, `firmwareVersion`, `batteryLevel`), so they show on the device page. Resources the device did not report are listed in the `lwm2m.deviceInfoMissing` attribute. This never delays registration or telemetry: it runs after the registration is complete, in the same per-device order as commands, asks each resource once, retries a silent device only once, and reads a given device at most once an hour. Values that have not changed are not rewritten.
+The same Device-object information is also collected for you. When a device registers, DeviceChain reads those resources once and records them on the device as **client attributes** (`manufacturer`, `modelNumber`, `serialNumber`, `firmwareVersion`, `batteryLevel`), so they show on the device page. Resources the device did not report are listed in the `lwm2m.deviceInfoMissing` attribute. This never delays registration or telemetry: it runs after the registration is complete, without overlapping commands to that device, asks each resource once, retries a silent device only once, and reads a given device at most once an hour. Values that have not changed are not rewritten.
 
 ### The same pipeline
 

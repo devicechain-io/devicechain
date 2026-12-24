@@ -85,7 +85,7 @@ const managed = new GraphQLRequestError('managed', 200, [
 
 // The membership row's own controls: the page header carries an identity-wide Disable too.
 const button = (name: string) =>
-  within(screen.getByText('acme').parentElement!).getByRole('button', { name }) as HTMLButtonElement;
+  within(screen.getByRole('group', { name: 'acme' })).getByRole('button', { name }) as HTMLButtonElement;
 
 beforeEach(async () => {
   h.setRoles.mockReset();

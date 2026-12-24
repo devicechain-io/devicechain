@@ -47,9 +47,9 @@ title: 指标参考
 | `command_delivery_responses_refused_total` | 因发布的设备并不拥有其所指指令而被拒绝的设备响应。预期为零：要么某设备在替另一设备应答，要么分发把指令发给了错误的设备。 |
 | `command_delivery_stranded_observed_total` | 发现停留在 SENT 且没有结果的指令，其停留时间超过平台仍可能在重试的时长。 |
 | `command_response_lost_not_actionable_total` | 此消费者不予处理的死信指令响应，因为其原因表明平台拒绝写入该应答，而不是尝试后失败。没有任何内容被结算：没有需要记录的丢失结果，所指指令可能仍然有效。若某个无人预料的原因出现速率上升，值得关注，因为此门默认刻意关闭。 |
-| `command_response_lost_not_answerable_total` | 死信响应所对应的指令所处状态已无法被响应结算：它已经通过其他方式到达终态，或在应答丢失后已重新变为活跃（重新分发或被扣留）。两种情况都不会写入任何内容，因为迟到的死信不得覆盖真实发生的结果，也不得使平台仍打算投递的指令失败。 |
+| `command_response_lost_not_answerable_total` | 指令状态未变。指令不处于 SENT 或 PARKED 状态，设备或下发标识不匹配，或旧版死信缺少下发标识。响应仍可在死信中查看。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
-| `command_response_lost_unsettled_total` | 耗尽所有投递尝试，但其指令的处置未被写入的死信响应。这些指令在 TTL 之前一直显示为进行中，随后过期为 TIMEOUT，错误地归咎于确实应答了的设备。 |
+| `command_response_lost_unsettled_total` | 写入尝试次数已用尽，或旧版死信中的响应被截断，无法核实下发标识。将超时归因于设备未响应之前，请先检查死信。 |
 | `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
 
 ## 设备管理 {#device-management}
@@ -278,7 +278,7 @@ title: 指标参考
 | --- | --- |
 | `bad_requests_total` | 格式错误的 /rd 请求（例如没有位置的注册项请求）。 |
 | `coap_requests_total{code}` | 由 L0 健康探针处理的传输层 CoAP 请求，按响应码区分。/rd 注册结果由注册/更新/注销/过期计数器计量。 |
-| `command_drain_claim_errors_total` | 因无法与指令投递确立所有权而未分发的积压指令（失败即关闭；稍后按顺序重试）。 |
+| `command_drain_claim_errors_total` | 因无法与指令投递确立所有权而未分发的积压指令（失败即关闭；稍后重试）。 |
 | `command_drain_claims_lost_total` | 被另一个分发器或投递扫描先领取，因此此次排空没有分发的积压指令：避免了一次重复驱动，不是故障。 |
 | `command_drain_errors_total` | 失败的排空获取；设备保持在线期间，短暂延迟后重试。 |
 | `command_park_errors_total` | 无法投递且无法交还给指令投递的指令；保持未确认以便重投递时重试，并一直停留在 SENT，直到某次成功。 |
@@ -286,7 +286,7 @@ title: 指标参考
 | `command_park_skipped_total` | 因没有接入暂存器，或投递信封没有携带分发 nonce 而未被交还的无法投递指令；它们保持 SENT 并等到 TTL。 |
 | `command_response_publish_failures_total` | 本地重试后仍无法发布到 command-responses 的指令结果（操作已执行，因此指令不会被重投递；它将 TIMEOUT）。 |
 | `commands_attempted_total{op}` | 分发到在线设备的 LwM2M 指令（= 成功 + 失败），按操作区分。 |
-| `commands_drained_total` | 由一次排空按从旧到新的顺序分发到在线设备的积压（被扣留或暂存）指令。 |
+| `commands_drained_total` | 由一次排空分发到在线设备的积压（被扣留或暂存）指令。 |
 | `commands_poison_total` | 因无法处理而丢弃的指令（主题中没有可解析的租户，或信封无法解码）。 |
 | `commands_served_offline_total` | 发给此适配器所服务设备、但没有在线连接的指令：暂存在指令投递中并在设备下次唤醒时排空，或在设备始终不唤醒时于 TTL 处 EXPIRED。 |
 | `commands_succeeded_total{op}` | 设备以 2.xx 确认的 LwM2M 指令，按操作区分。 |
@@ -356,7 +356,7 @@ title: 指标参考
 | `dead_letters_unstorable_total` | 此消费者无法理解的死信消息：没有可解析的租户，或正文不是信封。它们被确认并计数而不重试，因为重投递不会让格式错误的消息变得可解析。 |
 | `dead_letters_unstored_total` | 耗尽所有投递尝试仍未被存储的死信：存储不可达的时间超过了重试持续的时间。它们所描述的失败现在不被记录在任何地方，而这正是此消费者存在要防止的唯一一件事。 |
 
-这些指标统计租户删除协调器，它从每个存储系统中擦除已删除租户的数据，然后释放其令牌。它们都不带租户标签。如何解读请参阅[租户删除](./tenant-deletion.md#blocked-store)。
+这些指标统计租户删除协调器，它从每个存储系统中擦除已删除租户的数据，然后记录删除完成。它们都不带租户标签。如何解读请参阅[租户删除](./tenant-deletion.md#blocked-store)。
 
 | 指标 | 含义 |
 | --- | --- |
@@ -365,10 +365,10 @@ title: 指标参考
 | `tenant_purge_store_blocked{store,reason}` | 各存储系统阻塞的未完成删除数量，按存储（`rdb`、`tsdb`、`broker`、`kv`、`detect`、`blob`、`other`）和原因（`deferred`：数据仍然存在或仍在写入；`error`：无法向该存储发出请求）区分。`TenantPurgeStoreFailing` 和 `TenantPurgeStoreHolding` 监控它。 |
 | `tenant_purge_store_rows_erased_total{store}` | 各存储为租户删除而擦除的行、对象、消息或键数量：被阻塞存储的进展信号。 |
 | `tenant_purge_store_erase_duration_seconds{store}` | 单次存储擦除调用耗时的直方图。 |
-| `tenant_purge_completed_total` | 已完成的租户删除：所有存储已清空、已稳定并已保留，屏障已解除，令牌已释放。 |
+| `tenant_purge_completed_total` | 统计已完成的租户删除。所有存储均已清空，两个等待期均已结束，数据库仍会拒绝使用已停用令牌的写入。 |
 | `tenant_purge_erased_total` | 已确立的租户数据清除声明：所有存储已清空并已稳定，早于令牌保留期结束。若某个存储再次报告有数据而使声明被撤回，之后又重新确立，则再次计数。 |
 | `tenant_purge_failures_total` | 协调器未能在一轮中推进某个租户删除的次数。下一轮会重试，因此统计的是尝试次数。`TenantPurgeCoordinatorFailing` 监控它。 |
-| `tenant_purge_duration_seconds` | 从租户删除到其令牌被释放的秒数直方图。包含令牌保留时间。 |
+| `tenant_purge_duration_seconds` | 从租户删除到删除完成的秒数直方图。包含隔离期。 |
 | `tenant_purge_clean_duration_seconds` | 从租户删除到最后一个存储报告已清空的秒数直方图。不含随后的稳定等待和令牌保留等待：即擦除本身所用时间。 |
 
 这些指标统计[双重身份验证](../guides/two-factor-authentication.md)。第一个和最后一个是 `MfaVerificationFailuresSustained` 与 `MfaIdentityLocked` 两条告警所监视的。都不带账号或租户标签。

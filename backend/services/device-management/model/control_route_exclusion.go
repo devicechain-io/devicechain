@@ -82,8 +82,7 @@ const routeFenceTimeout = "500ms"
 // ErrDeviceRouteExcluded refuses a write that would open a route closed for its tenant.
 var ErrDeviceRouteExcluded = errors.New("this device route is closed for the tenant")
 
-// ErrDeviceRouteFenced refuses to reopen a route while an activation could rely on it being
-// closed: a stage, an enforcing policy, a delivery hold or an unreleased identity.
+// ErrDeviceRouteFenced refuses to reopen a route while eligibility or activation relies on it.
 var ErrDeviceRouteFenced = errors.New("the device route stays closed until the tenant has returned to SHADOW")
 
 // ErrDeviceRouteNotClosable refuses to close a route whose evidence this service does not hold.
@@ -128,19 +127,20 @@ func (e *RouteDrainingError) Error() string {
 // is not OPEN fences the route. Only a CLOSED row bound to the tenant's current placement and
 // erasure epoch is evidence that it was drained; a purge or a move needs a new closure.
 type DeviceRouteExclusion struct {
-	TenantId       string `gorm:"primaryKey;size:128"`
-	Route          string `gorm:"primaryKey;size:64"`
-	State          string `gorm:"size:16;not null"`
-	Generation     int64  `gorm:"not null"`
-	PlacementGroup int64  `gorm:"not null"`
-	PlacementEpoch int64  `gorm:"not null"`
-	ErasureEpoch   int64  `gorm:"not null"`
-	ClosingAt      time.Time
-	ClosedAt       *time.Time
-	ReopenedAt     *time.Time
-	EvidenceDigest []byte
-	Actor          string `gorm:"size:256;not null"`
-	Reason         string `gorm:"size:1024;not null"`
+	TenantId             string `gorm:"primaryKey;size:128"`
+	Route                string `gorm:"primaryKey;size:64"`
+	State                string `gorm:"size:16;not null"`
+	Generation           int64  `gorm:"not null"`
+	PlacementGroup       int64  `gorm:"not null"`
+	PlacementEpoch       int64  `gorm:"not null"`
+	ErasureEpoch         int64  `gorm:"not null"`
+	ClosingAt            time.Time
+	ClosedAt             *time.Time
+	ReopenedAt           *time.Time
+	EvidenceDigest       []byte
+	Actor                string  `gorm:"size:256;not null"`
+	Reason               string  `gorm:"size:1024;not null"`
+	EligibilityRequestID *string `gorm:"column:eligibility_request_id;size:128"`
 }
 
 func (DeviceRouteExclusion) TableName() string { return "control_route_exclusions" }
@@ -255,6 +255,12 @@ func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
 	return nil
 }
 
+// The advisory key serializes the missing-row case. Both admission and eligibility also
+// lock the existing row, with a single read of the state after any wait.
+func deviceRouteForLock(tx *gorm.DB, tenant, route, strength string) *gorm.DB {
+	return tx.Clauses(clause.Locking{Strength: strength}).Where("tenant_id = ? AND route = ?", tenant, route).Limit(1)
+}
+
 // routeFenced reports whether a write on db takes the route fence: only in a build that closes
 // routes, and only on PostgreSQL (SQLite has no record).
 func routeFenced(db *gorm.DB) bool {
@@ -302,15 +308,15 @@ func fenceDeviceRoute(tx *gorm.DB, route string) error {
 	if err := lockRoute(db, tenant, route, false); err != nil {
 		return routeFenceError(err)
 	}
-	var closed int64
-	if err := db.Model(&DeviceRouteExclusion{}).Where("tenant_id = ? AND route = ? AND state <> ?", tenant, route, RouteOpen).
-		Count(&closed).Error; err != nil {
-		return routeFenceError(err)
+	var row DeviceRouteExclusion
+	result := deviceRouteForLock(db, tenant, route, "SHARE").Select("state").Find(&row)
+	if result.Error != nil {
+		return routeFenceError(result.Error)
 	}
 	if err := db.Exec(routeFenceTimeoutRestore, previous).Error; err != nil {
 		return err
 	}
-	if closed != 0 {
+	if result.RowsAffected != 0 && row.State != RouteOpen {
 		return ErrDeviceRouteExcluded
 	}
 	return nil
@@ -335,43 +341,64 @@ func routeFenceError(err error) error {
 func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 	fn func(tx *gorm.DB, row *DeviceRouteExclusion, now time.Time, b routeBinding) error) (DeviceRouteExclusion, error) {
 	var row DeviceRouteExclusion
+	err := api.changeRoutes(ctx, []string{route}, owner, func(tx *gorm.DB, rows []DeviceRouteExclusion, now time.Time, b routeBinding) error {
+		err := fn(tx, &rows[0], now, b)
+		row = rows[0]
+		return err
+	})
+	return row, err
+}
+
+// changeRoutes takes the route keys in caller-supplied sorted order, then the owner and
+// purge locks, then the rows in route order. It returns only after the writes commit.
+func (api *Api) changeRoutes(ctx context.Context, routes []string, owner bool,
+	fn func(*gorm.DB, []DeviceRouteExclusion, time.Time, routeBinding) error) error {
 	// Off, nothing here may touch the record: a build that does not fence its writers must
 	// not mark a closing route closed, nor lift one, while those writers bypass the lock.
 	if !routeExclusionEnabled {
-		return row, ErrDeviceRouteClosureUnavailable
+		return ErrDeviceRouteClosureUnavailable
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
-		return row, errControlDeferred
+		return errControlDeferred
 	}
-	if !closableRoute(route) {
-		return row, ErrDeviceRouteNotClosable
+	for _, route := range routes {
+		if !closableRoute(route) {
+			return ErrDeviceRouteNotClosable
+		}
 	}
 	db := api.RDB.DB(controlFactContext(ctx))
 	// The record is only evidence once committed, and the route protocol needs its own read
 	// committed transaction.
 	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested || db.Dialector.Name() != "postgres" {
-		return row, errControlDeferred
+		return errControlDeferred
 	}
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {
+		if err := fleetSetLockTimeout(tx, routeFenceTimeout); err != nil {
 			return err
 		}
-		if err := lockRoute(tx, tenant, route, true); err != nil {
-			return err
+		for _, route := range routes {
+			if err := lockRoute(tx, tenant, route, true); err != nil {
+				return err
+			}
 		}
 		if owner {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", tenant).Error; err != nil {
 				return err
 			}
 		}
-		// Protect the absence of a purge row: plant and lift both write this table.
-		if err := tx.Exec(`LOCK TABLE "device-management".purged_tenants IN SHARE MODE`).Error; err != nil {
+		if err := controljournal.LockCaptureFence(tx); err != nil {
 			return err
 		}
 		if err := schema.CheckControlRouteExclusions(tx); err != nil {
 			return errors.Join(errControlDeferred, err)
+		}
+		rows := make([]DeviceRouteExclusion, len(routes))
+		for i, route := range routes {
+			if err := deviceRouteForLock(tx, tenant, route, "UPDATE").Find(&rows[i]).Error; err != nil {
+				return err
+			}
 		}
 		now, err := controlClaimNow(tx)
 		if err != nil {
@@ -384,23 +411,80 @@ func (api *Api) routeChange(ctx context.Context, route string, owner bool,
 		if !b.known {
 			return errControlDeferred
 		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND route = ?", tenant, route).
-			Limit(1).Find(&row).Error; err != nil {
-			return err
-		}
-		return fn(tx, &row, now.UTC().Truncate(time.Microsecond), b)
+		return fn(tx, rows, now.UTC().Truncate(time.Microsecond), b)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err == nil && api.RDB.EvidencePlacementOf(ctx) != placement {
 		err = controljournal.ErrStoreUnavailable
 	}
-	return row, err
+	return err
+}
+
+// pinDeviceRoutesForEligibility is the first authoritative HTTP/MQTT5 eligibility check.
+// Its caller must authenticate the activation request and supply its expected local binding.
+// Both closures stay pinned across restarts. Only authenticated activation recovery may
+// clear them; the expiry of an individual request or receipt releases nothing.
+func (api *Api) pinDeviceRoutesForEligibility(ctx context.Context, requestID string, expected routeBinding) ([]DeviceRouteExclusion, error) {
+	if !validRouteNote(requestID, 128) {
+		return nil, errControlDeferred
+	}
+	var pinned []DeviceRouteExclusion
+	err := api.changeRoutes(ctx, pinRoutes, false, func(tx *gorm.DB, rows []DeviceRouteExclusion, _ time.Time, b routeBinding) error {
+		pinned = rows
+		return pinClosedRoutes(tx, rows, b, expected, requestID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pinned, nil
+}
+
+// pinRoutes are the routes an activation request pins, in lock order.
+var pinRoutes = []string{RouteHTTPPull, RouteMQTT5}
+
+// pinClosedRoutes pins both closed routes, rows read under their row lock, to the request, inside
+// the caller's transaction: a pin commits or rolls back with whatever the caller writes beside it.
+func pinClosedRoutes(tx *gorm.DB, rows []DeviceRouteExclusion, b, expected routeBinding, requestID string) error {
+	if b != expected {
+		return errControlDeferred
+	}
+	for _, row := range rows {
+		if !row.boundTo(b) || row.State != RouteClosed {
+			return errControlDeferred
+		}
+		if row.EligibilityRequestID != nil && *row.EligibilityRequestID != requestID {
+			return ErrDeviceRouteFenced
+		}
+		if err := row.verifyClosed(); err != nil {
+			return err
+		}
+	}
+	if err := checkHTTPPullTypes(tx, b.tenant); err != nil {
+		return err
+	}
+	httpPinned := rows[0].EligibilityRequestID != nil
+	mqttPinned := rows[1].EligibilityRequestID != nil
+	if httpPinned != mqttPinned {
+		return errControlDeferred
+	}
+	if httpPinned {
+		return nil
+	}
+	result := tx.Model(&DeviceRouteExclusion{}).Where("tenant_id = ? AND route IN ?", b.tenant, pinRoutes).
+		Update("eligibility_request_id", requestID)
+	if result.Error != nil || result.RowsAffected != int64(len(pinRoutes)) {
+		return errors.Join(errControlDeferred, result.Error)
+	}
+	for i := range rows {
+		rows[i].EligibilityRequestID = &requestID
+	}
+	return nil
 }
 
 // CloseDeviceRoute starts refusing the route for the context's tenant. When it returns, every
 // write that opened the route has committed, and no later one can; a failed desired publish
 // may still be buffered on its original connection. A record already closing or closed
-// under the current binding is returned as it is. One left by an earlier placement or
-// incarnation is restarted at a new generation: the refusal never lapses.
+// under the current binding is returned as it is. An unpinned record left by an earlier
+// placement or incarnation is restarted at a new generation. The refusal never lapses.
 func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason string) (DeviceRouteExclusion, error) {
 	if !routeExclusionEnabled {
 		return DeviceRouteExclusion{}, ErrDeviceRouteClosureUnavailable
@@ -414,6 +498,9 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(b) &&
 			(row.State != RouteClosed || row.verifyClosed() == nil) {
 			return nil
+		}
+		if row.EligibilityRequestID != nil {
+			return ErrDeviceRouteFenced
 		}
 		next := DeviceRouteExclusion{TenantId: b.tenant, Route: route, State: RouteClosing,
 			Generation: row.Generation + 1, PlacementGroup: int64(b.placement.Group),
@@ -471,13 +558,9 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 		// Counted again on a settled closure too: a pod of the previous release may have put a
 		// row back on the route since, and readiness then refuses it, so a repeated settle must
 		// not report it settled.
-		if q := routeOpeners(tx, route, b.tenant); q != nil {
-			var open int64
-			if err := q.Count(&open).Error; err != nil {
+		if route == RouteHTTPPull {
+			if err := checkHTTPPullTypes(tx, b.tenant); err != nil {
 				return err
-			}
-			if open != 0 {
-				return &RouteDrainingError{Route: route, Open: open}
 			}
 		}
 		if row.State == RouteClosed {
@@ -501,9 +584,19 @@ func (api *Api) SettleDeviceRoute(ctx context.Context, route string) (DeviceRout
 	})
 }
 
-// routeReopenFenced reports whether an activation could still rely on the closure: readiness
-// was read before the stage, and nothing rereads the route before release. Only a tenant back
-// in SHADOW, with no stage, no hold and its identity released to SHADOW, may reopen.
+func checkHTTPPullTypes(tx *gorm.DB, tenant string) error {
+	var open int64
+	if err := routeOpeners(tx, RouteHTTPPull, tenant).Count(&open).Error; err != nil {
+		return err
+	}
+	if open != 0 {
+		return &RouteDrainingError{Route: RouteHTTPPull, Open: open}
+	}
+	return nil
+}
+
+// routeReopenFenced checks the owner state after the route's eligibility pin is checked.
+// Only a tenant in SHADOW, with no stage, no hold and its identity released to SHADOW, may reopen.
 func routeReopenFenced(tx *gorm.DB, tenant string) (bool, error) {
 	for _, q := range []*gorm.DB{
 		tx.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant),
@@ -527,6 +620,9 @@ func (api *Api) ReopenDeviceRoute(ctx context.Context, route, actor, reason stri
 		return DeviceRouteExclusion{}, errControlDeferred
 	}
 	return api.routeChange(ctx, route, true, func(tx *gorm.DB, row *DeviceRouteExclusion, now time.Time, b routeBinding) error {
+		if row.EligibilityRequestID != nil {
+			return ErrDeviceRouteFenced
+		}
 		if row.TenantId == "" || row.State == RouteOpen {
 			return nil
 		}

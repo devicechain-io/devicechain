@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
@@ -105,4 +107,22 @@ func TestCancelledPasswordRecovery(t *testing.T) {
 		return false, nil
 	})
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// A refusal names the failed step, and of the cause only a timeout or the
+// server's code: the server's text can hold a verifier or a login.
+func TestRotationRefusalNamesTheStepOnly(t *testing.T) {
+	const secret = "SCRAM-SHA-256$verifier"
+	for want, cause := range map[string]error{
+		"the change failed with SQLSTATE 25006": &pgconn.PgError{Code: "25006", Message: secret, Where: secret},
+		"the change timed out":                  fmt.Errorf("%s: %w", secret, context.DeadlineExceeded),
+		"the change failed":                     errors.New(secret),
+	} {
+		err := unverified("the change", cause)
+		require.ErrorIs(t, err, errRotation)
+		require.Equal(t, errRotation.Error()+": "+want, err.Error())
+	}
+	_, err := passwordState(true, false, nil, unverified("the login", context.DeadlineExceeded))
+	require.ErrorIs(t, err, errRotation)
+	require.ErrorContains(t, err, "the login timed out, with the candidate password")
 }

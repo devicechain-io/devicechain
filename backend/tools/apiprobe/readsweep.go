@@ -634,6 +634,7 @@ var sweepExemptions = map[string]string{
 	"update-management.otaAssignmentEligibility": "only device-management with the dedicated service grant " +
 		"can check an artifact for OTA assignment. The tenant administrator running this sweep is refused. " +
 		"The update-management GraphQL tests cover the service query and its authorization.",
+	"update-management.otaFleetReceipt": "only the bound OTA peer can read a receipt for its original reservation",
 	"update-management.updateAssignment": "an assignment is addressed by a token the platform mints when " +
 		"the artifact is assigned, so the sweep has no value to supply; the update-assignment entity " +
 		"reads the SAME door back by the token its receipt recorded, and updateAssignments is swept",
@@ -732,6 +733,8 @@ var sweepExemptions = map[string]string{
 	"device-management.commandControlFloor": "answers only command-delivery's service token, which reads " +
 		"the tenant's claim floor to record dispatch evidence, and refuses a user token, a tenant " +
 		"administrator's included; the claim heads it reads are read back through the control claims they summarise",
+	"user-management.tenantAgentActuationStates": "requires a service token with the system-tier tenant:read; " +
+		"the owner query is exercised over service claims in user-management's GraphQL tests",
 	"user-management.tenantTokens": "requires the system-tier tenant:read, for the reason tenantGovernance " +
 		"is exempt: a tenant user, even one with every tenant authority, cannot list tenants",
 	"user-management.agentActuationDecision": "answers only an AI agent's token, one that carries a " +

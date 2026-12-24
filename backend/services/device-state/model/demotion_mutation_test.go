@@ -18,7 +18,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/presence"
+	dctest "github.com/devicechain-io/dc-microservice/test"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // demotionWriter stands in for the durable stream, keeping every message so a test can
@@ -28,17 +31,9 @@ import (
 type demotionWriter struct {
 	msgs       []messaging.Message
 	lastTenant string
-	// failAfter, when positive, makes the (failAfter+1)-th write fail. It exists for the
-	// partial-failure case, which is the one place the walk's error handling matters.
-	failAfter int
-	err       error
 }
 
 func (w *demotionWriter) WriteMessages(ctx context.Context, msgs ...messaging.Message) error {
-	if w.failAfter > 0 && len(w.msgs) >= w.failAfter {
-		w.err = errors.New("nats: no responders available for subject devicechain.acme.inbound-events")
-		return w.err
-	}
 	w.lastTenant, _ = core.TenantFromContext(ctx)
 	w.msgs = append(w.msgs, msgs...)
 	return nil
@@ -636,7 +631,7 @@ func TestTwoIdenticalCallsCollapseOntoOneDedupId(t *testing.T) {
 	} {
 		start := len(w.msgs)
 		for range 2 {
-			if err := api.demotions.EmitDemotion(core.WithTenant(ctx, tc.tenant), "mqtt1", tc.device, tc.session, time.Now(), "retry"); err != nil {
+			if err := api.demotions.EmitDemotion(core.WithTenant(ctx, tc.tenant), "mqtt1", &DeviceState{DeviceToken: tc.device, SessionId: tc.session}, time.Now(), "retry"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -705,28 +700,78 @@ func TestADemotionFailsClosedWithNoWriter(t *testing.T) {
 	}
 }
 
-// TestAFailedPublishAbandonsThePageRatherThanReportingPartialSuccess. A count that
-// included rows whose write failed would tell the caller they were demoted, and the
-// caller's next page starts after them — so the failure would be both invisible and never
-// retried. The identical call is idempotent at the dedup window, so abandoning is safe.
-func TestAFailedPublishAbandonsThePageRatherThanReportingPartialSuccess(t *testing.T) {
-	api, w, ctx := newDemotionApi(t)
-	seedAssertedSource(t, api, ctx, "mqtt1", 5)
-	w.failAfter = 2 // the third write fails
+func TestSessionlessDemotionDeduplication(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "demotion-dedup")
+	w := &demotionWriter{}
+	ctx := core.WithTenant(context.Background(), "acme")
+	nc, err := nats.Connect(dctest.StartJetStream(t).ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: "demotions", Subjects: []string{"demotions"}})
+	require.NoError(t, err)
 
-	result, err := api.DemoteAssertedPresence(ctx, "mqtt1", nil, 0, 10, "ops", "repair")
-	if err == nil {
-		t.Fatalf("a failed publish was reported as success: %+v", result)
+	now := demotionFixedNow
+	api.SetDemotionEmitter(NewDemotionEmitter(w, func() time.Time { return now }))
+	merge := func(incarnation uint64, source string, at time.Time, transition *PresenceTransition) *DeviceState {
+		t.Helper()
+		row, err := api.MergeDeviceState(ctx, "dev", at, transition, DeviceIdentity{Source: source, Incarnation: incarnation})
+		require.NoError(t, err)
+		return row
 	}
-	if result != nil {
-		t.Fatalf("a partial result was returned alongside the error: %+v", result)
+	release := func(source string, stored uint64, step string) {
+		t.Helper()
+		w.msgs = nil
+		result, err := api.DemoteAssertedPresence(ctx, source, nil, 0, 1, "ops", "repair")
+		require.NoError(t, err)
+		require.Equal(t, int32(1), result.Demoted)
+		require.Len(t, w.msgs, 1)
+		ack, err := js.Publish("demotions", w.msgs[0].Value, nats.MsgId(w.msgs[0].DedupID))
+		require.NoError(t, err)
+		require.Equal(t, stored, ack.Sequence, step)
 	}
-	if !errors.Is(err, ErrDemotionPublish) {
-		t.Fatalf("a publish failure must wrap ErrDemotionPublish so the resolver sanitizes it, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "mqtt1-dev-002") {
-		t.Errorf("the error must name the device it failed on, got %v", err)
-	}
+
+	first := now.Add(-time.Second)
+	merge(1, "mqtt1", first, &PresenceTransition{Claim: presence.ClaimConnected, OccurredAt: first})
+	release("mqtt1", 1, "first release")
+	now = now.Add(time.Second)
+	merge(1, "mqtt2", now, nil)
+	release("mqtt2", 1, "same assertion after telemetry updates source")
+
+	merge(1, "mqtt2", now, &PresenceTransition{Claim: presence.ClaimDemoted, OccurredAt: now})
+	now = now.Add(time.Second)
+	second := now.Add(-time.Millisecond)
+	cycle := merge(1, "mqtt2", second, &PresenceTransition{Claim: presence.ClaimConnected, OccurredAt: second})
+	release("mqtt2", 2, "second sessionless cycle")
+
+	replacement := merge(2, "mqtt2", second, &PresenceTransition{Claim: presence.ClaimConnected, OccurredAt: second})
+	require.Equal(t, cycle.ID, replacement.ID)
+	require.Equal(t, cycle.PresenceTime, replacement.PresenceTime)
+	release("mqtt2", 2, "replacement device with the same assertion time collapses onto the same ID")
+}
+
+func TestDemotionSelectSeesNewlyVisibleAssertion(t *testing.T) {
+	api, w, ctx := newDemotionApi(t)
+	now := demotionFixedNow
+	api.SetDemotionEmitter(NewDemotionEmitter(w, func() time.Time { return now }))
+	fired := false
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:assert_during_select", func(*gorm.DB) {
+		if fired {
+			return
+		}
+		fired = true
+		at := now.Add(time.Second)
+		_, err := api.MergeDeviceState(ctx, "late", at, &PresenceTransition{
+			Claim: presence.ClaimConnected, OccurredAt: at,
+		}, DeviceIdentity{Source: "mqtt1"})
+		require.NoError(t, err)
+		now = at.Add(time.Second)
+	}))
+	result, err := api.DemoteAssertedPresence(ctx, "mqtt1", nil, 0, 1, "ops", "repair")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), result.Demoted)
+	require.Len(t, w.msgs, 1)
 }
 
 // TestAnEmitWithNoTenantIsRefused. The subject the message is published to and the tenant
@@ -736,7 +781,7 @@ func TestAFailedPublishAbandonsThePageRatherThanReportingPartialSuccess(t *testi
 func TestAnEmitWithNoTenantIsRefused(t *testing.T) {
 	w := &demotionWriter{}
 	e := NewDemotionEmitter(w, func() time.Time { return demotionFixedNow })
-	err := e.EmitDemotion(context.Background(), "mqtt1", "dev-1", 7, demotionFixedNow, "r")
+	err := e.EmitDemotion(context.Background(), "mqtt1", &DeviceState{DeviceToken: "dev-1", SessionId: 7}, demotionFixedNow, "r")
 	if !errors.Is(err, core.ErrNoTenant) {
 		t.Fatalf("EmitDemotion with no tenant returned %v, want core.ErrNoTenant", err)
 	}

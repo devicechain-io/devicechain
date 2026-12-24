@@ -7,18 +7,18 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 // staleLost sets up a sim whose tenant is alive but whose dcctl record is gone, with the
-// driver's ledger still naming it. It returns the sim, which is in a non-current slot.
+// driver's ledger still naming it. It returns the sim, which is from yesterday.
 func staleLost(t *testing.T, p *fakePlatform, d *Driver) string {
 	t.Helper()
 	p.now = at(1, 12)
-	plan := PlanRotation(p.now, d.Cfg)
-	name := plan.Destroy[0]
+	name := PlanRotation(at(0, 12), d.Cfg).Create[0]
 	p.tenants[name] = map[string]bool{"seed": true, "visitor-edit": true}
 	p.lostRecord = map[string]bool{name: true}
 	if err := d.Days.Set(name, 0); err != nil {
@@ -29,12 +29,12 @@ func staleLost(t *testing.T, p *fakePlatform, d *Driver) string {
 
 // A missing record must not clear the ledger while the tenant lives. dcctl made the tenant
 // and died before saving its record: destroy says "no sim named", and clearing the entry on
-// that alone would let the slot adopt the live tenant when it comes round.
+// that alone would let each rotation start accumulating live tenants.
 func TestAMissingRecordDoesNotClearTheLedgerWhileTheTenantLives(t *testing.T) {
 	p, d := ledgerPlatform(t)
 	name := staleLost(t, p, d)
-	if _, err := d.Rotate(context.Background(), p.now); err != nil {
-		t.Fatalf("a destroy that failed must only be logged: %v", err)
+	if _, err := d.Rotate(context.Background(), p.now); err == nil {
+		t.Fatal("a destroy that failed must block rotation")
 	}
 	if _, ok, _ := d.Days.Get(name); !ok {
 		t.Fatal("the ledger entry was cleared while the tenant is still alive")
@@ -47,12 +47,11 @@ func TestAMissingRecordDoesNotClearTheLedgerWhileTheTenantLives(t *testing.T) {
 	}
 }
 
-// The slot that comes round holding a live tenant behind a lost record is refused, not
-// adopted: no create runs over it and its ledger entry stays.
-func TestAStaleSlotWithALostRecordAndALiveTenantIsRefusedNotAdopted(t *testing.T) {
+// A live tenant from a past day still blocks a create if its sim record is missing.
+func TestALiveTenantWithALostRecordBlocksCreate(t *testing.T) {
 	p, d := ledgerPlatform(t)
 	p.now = at(1, 12)
-	cur := SimName("sitepulse", Slot(p.now, d.Cfg))
+	cur := SimName("sitepulse", Day(at(0, 12), d.Cfg.ResetHour))
 	p.tenants[cur] = map[string]bool{"seed": true, "visitor-edit": true}
 	p.lostRecord = map[string]bool{cur: true}
 	if err := d.Days.Set(cur, 0); err != nil { // an earlier day's entry
@@ -66,7 +65,7 @@ func TestAStaleSlotWithALostRecordAndALiveTenantIsRefusedNotAdopted(t *testing.T
 		t.Fatal("the ledger entry was cleared")
 	}
 	for _, l := range p.log {
-		if strings.HasPrefix(l, "sim create "+cur) {
+		if strings.HasPrefix(l, "sim create ") {
 			t.Fatalf("the driver created over a live tenant: %s", l)
 		}
 	}
@@ -109,8 +108,8 @@ func TestAMissingRecordIsNotClearedWhenThePlatformCannotBeAsked(t *testing.T) {
 			sim := staleLost(t, p, d)
 			delete(p.tenants, sim) // the tenant IS gone, but the driver cannot know that
 			tweak(p, d)
-			if _, err := d.Rotate(context.Background(), p.now); err != nil {
-				t.Fatal(err)
+			if _, err := d.Rotate(context.Background(), p.now); err == nil {
+				t.Fatal("rotation accepted an unknown cleanup result")
 			}
 			if _, ok, _ := d.Days.Get(sim); !ok {
 				t.Fatal("the entry was cleared on an answer the driver could not verify")
@@ -136,7 +135,7 @@ func TestSimsOfARemovedScenarioAreDestroyed(t *testing.T) {
 	p, d := ledgerPlatform(t)
 	p.now = at(1, 12)
 	// An earlier configuration also ran widgetlab; its slot-b sim is still alive and recorded.
-	old := SimName("widgetlab", 1)
+	old := "pg-widgetlab-b"
 	p.tenants[old] = map[string]bool{"seed": true}
 	if err := d.Days.Set(old, 0); err != nil {
 		t.Fatal(err)
@@ -159,19 +158,20 @@ func TestSimsOfARemovedScenarioAreDestroyed(t *testing.T) {
 	}
 }
 
-func TestSimsOfAReducedSlotCountAreDestroyed(t *testing.T) {
+func TestLegacyRecordWithoutALedgerEntryIsDestroyed(t *testing.T) {
 	p, d := ledgerPlatform(t)
 	p.now = at(1, 12)
-	old := SimName("sitepulse", 5) // slot f, beyond the three configured
+	d.RecordsDir = t.TempDir()
+	old := "pg-sitepulse-f"
 	p.tenants[old] = map[string]bool{"seed": true}
-	if err := d.Days.Set(old, 0); err != nil {
+	if err := os.WriteFile(filepath.Join(d.RecordsDir, old+".json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Rotate(context.Background(), p.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, still := p.tenants[old]; still {
-		t.Fatal("a sim beyond the configured slots survived the reset")
+		t.Fatal("a legacy sim without a ledger entry survived the reset")
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -122,7 +123,14 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 	if pending != 0 {
 		return active, errControlDeferred
 	}
-	if err := api.releasedProjection(db, tenant, policy); err != nil {
+	if delivery && control.Enforced && policy.Effective == control.ModeEnforce {
+		bound, err := api.OwnerTransport.Released(ctx)
+		if err != nil {
+			return active, errControlDeferred
+		}
+		db = db.WithContext(tenantWideReadContext(bound))
+	}
+	if err := api.checkRelease(db, tenant, policy, false, control.Enforced && !delivery); err != nil {
 		return active, err
 	}
 	if result.RowsAffected == 0 {
@@ -175,6 +183,12 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	}
 	key.pin = route.Pin
 	err = floorAt(tx.Where("tenant_id = ?", tenant), key).Clauses(clause.Locking{Strength: "SHARE"}).Take(&floor).Error
+	if control.Enforced && err == nil {
+		after, checkErr := api.floorRoute(tx.Statement.Context, tx, key)
+		if checkErr != nil || after.Pin != key.pin || after.Floors == nil || floor.SourceEpoch != after.Floors.Device {
+			return key, floor, errControlDeferred
+		}
+	}
 	version := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Generation: floor.Generation,
 		Presence: floor.Presence, CoverageEpoch: floor.CoverageEpoch, ObservedAt: floor.ObservedAt}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -186,30 +200,66 @@ func (api *Api) lockedControlFloor(tx *gorm.DB, tenant string, captured time.Tim
 	return key, floor, nil
 }
 
-func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string, devices []string, partial *[]BatchDeviceRefusal) error {
+type enqueueTarget struct {
+	*Command
+	hold *DispatchHold
+	unit unitswap.ResolvedUnit
+}
+
+// Caller fences come first. Take unit gates before control locks and command writes.
+func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, targets []enqueueTarget, partial *[]BatchDeviceRefusal) ([]enqueueTarget, error) {
+	if api.Replacement != nil && len(targets) != 0 {
+		units := make([]unitswap.ResolvedUnit, 0, len(targets))
+		for _, target := range targets {
+			units = append(units, target.unit)
+		}
+		admitted, err := unitswap.AdmitResolvedSet(tx, units)
+		if err != nil {
+			return nil, err
+		}
+		accepted := targets[:0]
+		for i, target := range targets {
+			if admitted[i] {
+				accepted = append(accepted, target)
+				continue
+			}
+			refusal := rejected(RejectDeviceReplaced, "the checked physical unit is no longer admitting commands")
+			if partial == nil {
+				return nil, errors.Join(unitswap.ErrBlocked, refusal)
+			}
+			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: target.DeviceToken, Code: refusal.Code, Reason: refusal.Reason})
+		}
+		targets = accepted
+	}
+	for _, target := range targets {
+		if target.hold != nil {
+			stampHold(target.Command, *target.hold)
+		}
+	}
 	active, err := api.commandActivation(tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if r != nil && r.activation != active {
-		return errControlDeferred
+		return nil, errControlDeferred
 	}
 	if !active.Verified {
-		return nil
+		return targets, nil
 	}
 	if r == nil {
-		return errControlDeferred
+		return nil, errControlDeferred
 	}
 	key, floor, err := api.lockedControlFloor(tx, active.Tenant, r.captured)
 	if err != nil || key.placement != r.placement {
-		return errors.Join(errControlDeferred, err)
+		return nil, errors.Join(errControlDeferred, err)
 	}
 	r.captured = time.Now()
-	for _, device := range devices {
-		row := r.row(active.Tenant, "", device, point)
+	accepted := targets[:0]
+	for _, target := range targets {
+		row := r.row(active.Tenant, "", target.DeviceToken, target.Name)
 		d := row.Decision
 		if d.ObservedAt == nil || !currentControlDecision(d, *d.ObservedAt, floor, r.captured) {
-			return errControlDeferred
+			return nil, errControlDeferred
 		}
 		api.controlBoundary(&row, active, r.activation.PolicyStamp)
 		var refusal *EnqueueRejected
@@ -217,22 +267,23 @@ func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, point string
 		case control.ActionContinue:
 			err := api.commandInterlock(tx, active, row, 0)
 			if err == nil {
+				accepted = append(accepted, target)
 				continue
 			}
 			if !errors.As(err, &refusal) {
-				return err
+				return nil, err
 			}
 		case control.ActionRefuse:
 			refusal = rejected(RejectionCode(d.Reason), "a control claim covers this command")
 		default:
-			return errControlDeferred
+			return nil, errControlDeferred
 		}
 		if partial == nil {
-			return refusal
+			return nil, refusal
 		}
-		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: device, Code: refusal.Code, Reason: refusal.Reason})
+		*partial = append(*partial, BatchDeviceRefusal{DeviceToken: target.DeviceToken, Code: refusal.Code, Reason: refusal.Reason})
 	}
-	return nil
+	return accepted, nil
 }
 
 // Mark only the admitted insert in its own transaction. A batch's children

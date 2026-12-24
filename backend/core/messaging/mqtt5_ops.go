@@ -55,7 +55,7 @@ func (nmgr *NatsManager) ReconcileMQTT5Preview(ctx context.Context, generation, 
 	}
 	nc, err := nats.Connect(urls, opts...)
 	if err != nil {
-		return report, fmt.Errorf("connecting to the broker as the MQTT 5 Preview hook login: %w", redactNatsParseError(err))
+		return report, fmt.Errorf("connecting to the broker as the MQTT 5 Preview hook login: %w", SanitizeNATSError(err))
 	}
 	defer nc.Close()
 	js, err := nc.JetStream(nats.APIPrefix(MQTT5OpsAPIPrefix), nats.Context(ctx))

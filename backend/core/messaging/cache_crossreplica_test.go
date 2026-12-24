@@ -363,6 +363,14 @@ func TestAReadInFlightAcrossATenantEvictionDoesNotFillMemory(t *testing.T) {
 	store.beforeGet = func() {
 		once.Do(func() { close(started); <-release })
 	}
+	var erased sync.Once
+	store.afterGet = func() { // the read returns "v"; the erasure has removed it from the bucket
+		erased.Do(func() {
+			store.mu.Lock()
+			delete(store.values, kvKey("acme|dev"))
+			store.mu.Unlock()
+		})
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -374,7 +382,7 @@ func TestAReadInFlightAcrossATenantEvictionDoesNotFillMemory(t *testing.T) {
 	close(release)
 	<-done
 
-	store.beforeGet = nil
+	store.beforeGet, store.afterGet = nil, nil
 	store.seed("acme|dev", `"changed"`)
 	if v, _ := mustGet(t, c, "acme|dev"); v != "changed" {
 		t.Errorf("the read begun before the erasure filled memory with %q, which was then served", v)

@@ -33,6 +33,8 @@ El visor tiene su propio formulario de inicio de sesión, con **Correo electrón
 **Iniciar sesión** e **Iniciar sesión con SSO**, y un selector de idioma. Para el inicio de sesión único, escribe
 primero tu dirección de correo y después elige **Iniciar sesión con SSO**. Si tu cuenta pertenece a
 varios inquilinos, el visor te pide que elijas uno.
+Cada opción muestra el nombre del inquilino y, debajo, su ID. Si dos nombres coinciden,
+usa los ID para distinguirlos. Los inquilinos sin nombre aparecen por su ID.
 
 <GuideShot id="dash-signin" alt="La tarjeta de inicio de sesión de /dash con un campo de correo que contiene sam.rivera@widgetlab.example, un campo de contraseña vacío, un botón para iniciar sesión, otro para iniciar sesión con SSO y los botones de idioma EN English y ES Español." />
 

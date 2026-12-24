@@ -36,18 +36,20 @@ something it provisions: creating one takes effect at once, with no new servers 
 
 <GuideShot id="admin-tenants" alt="The Tenants list with three rows. harbor-view-pilot, named Harbor View pilot, is on the pilot tier and shows a Disabled badge and a red Deleting since 10/14/2026 badge. sim-acme and sim-widgets are on the silver tier and Enabled. The Config column is empty for all three. A New tenant button is at the top right." />
 
-Each row shows the tenant's token and name, its tier as a coloured pill, its status and any freeform
-configuration. A tenant that is being deleted keeps its row, marked **Deleting** with the date the
-deletion started, until the deletion finishes.
+Open a tenant by its name. Use the copy button in the **Tenant ID** column to distinguish
+tenants with the same name. A tenant without a name uses its ID as the link. The detail page
+and its top bar also use the name. A tenant that is being deleted stays in the list with the
+**Deleting** badge and start date until deletion finishes.
 
 ### Creating a tenant
 
 Choose **New tenant**. The form asks for:
 
-- **Token**: the tenant's id across the platform. It is generated from the name using the
-  instance's [token mask](/concepts/system-settings#token-masks), shown under the field, and the
-  button beside it generates another. It cannot be changed later.
-- **Name**: a display name.
+- **Tenant ID** is the tenant's fixed identifier across the platform. DeviceChain generates a UUID
+  and shows it with a copy button. Reloading the tab restores the ID and all settings from the
+  first submission.
+- **Name** is what people see. It is required. An existing tenant with the same name triggers a
+  warning unless it is being deleted. You can still create the tenant.
 - **Tier**: the packaging the tenant is held to (see [Tiers](#tiers)). Every tenant has one.
 - **Config (JSON)**: an optional freeform JSON object.
 - The tenant's own limits, described under [Settings](#a-tenants-settings) below. Leave them blank
@@ -55,7 +57,17 @@ Choose **New tenant**. The form asks for:
 
 Then choose **Create tenant**.
 
-<GuideShot id="admin-tenant-new" alt="The New tenant form. The Token field shows the mask {slug} with a regenerate button and the hint Pattern: {slug}. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
+After a lost response, retry in the same tab to keep the same ID. If the ID belongs to an active
+tenant and all its submitted settings match the first request, the console confirms creation.
+If you edited the form in the meantime, it names the tenant and links to its page so you can make
+the changes there. If the ID belongs to a different tenant or a deleted tenant, **Start a new
+attempt** generates a new ID.
+
+<GuideShot id="admin-tenant-new" alt="The New tenant form. The Tenant ID field shows a generated UUID with a copy button. Below are Name (placeholder Acme Corp), a Tier picker reading Select a tier…, Config (JSON), Ingest rate and Ingest burst, Outbound rate and Outbound burst, all reading default, and the External AI routing checkbox, unticked." />
+
+With an operator identity that has `tenant:write`, run `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"` and select the instance with `--instance` or `--server`. The CLI saves the name, tier and generated UUIDv4 before sending. Use `--id` to supply an ID. After a lost answer, repeat the target and sign-in flags with `dcctl tenant create --resume` to resend the same request. If the server answers with a refusal, such as a mistyped tier, nothing was created and the saved request is removed so the next run starts clean; the exception is `--resume`, which keeps it when the registry cannot be read or already lists that ID. A conflict stays unresolved unless `tenant:read` confirms an enabled, active tenant with that ID, name and tier. Duplicate names are allowed and trigger a warning when visible.
+
+Use `--tenant "Acme Manufacturing"` with bulk changes, intents, and device credential or token-quarantine lookups. An exact tenant ID takes precedence over a visible name. If two tenants share a name, dcctl lists their IDs so you can choose one. A name match prints the name and ID on stderr. Without a terminal, commands that change state or export evidence require the exact ID. Offline evidence verification also takes the ID. Use the ID for retries across invocations, since a name can be renamed or reused.
 
 ### A tenant's page
 
@@ -105,11 +117,10 @@ limits and entitlement work, see [Tenant tiers](/concepts/tenant-tiers) and
 
 ### Deleting a tenant
 
-**Delete** opens a confirmation. Read it: deletion cannot be undone. Sign-in to the tenant is revoked
-at once, and its devices, dashboards and history are erased in the background afterwards, which
-takes at least 12 hours. The tenant's token stays reserved until that finishes.
-
-<GuideShot id="admin-tenant-delete-confirm" alt="The Delete tenant confirmation over the acme (sim) page. It reads: Delete sim-acme? Sign-in is revoked immediately and this cannot be undone. The tenant's devices, dashboards and history are erased in the background afterwards, which takes at least 12 hours. The token sim-acme stays reserved until that finishes, and becomes available again once it does. Cancel and Delete buttons." />
+**Delete** opens a confirmation with the tenant's name and ID. Check the ID before confirming,
+especially if several tenants share the name. Sign-in is revoked immediately and deletion cannot
+be undone. Devices, dashboards and history are erased in the background, which takes at least
+12 hours. The ID is permanently retired.
 
 While a deletion runs, the tenant's page loses its **Disable** and **Delete** buttons and the
 single sign-on panel, and gains a **Deletion** tab. The tab starts with a one-line status that says
@@ -118,8 +129,7 @@ what the deletion is waiting for. In order:
 1. **Waiting on** one or more storage systems that still hold the tenant's data.
 2. All storage systems report clean, and the deletion waits a short while longer to confirm nothing
    further arrives.
-3. Data reclamation is complete, and the token is held before it becomes available again: about 12
-   hours by default.
+3. Data reclamation is complete. The deletion waits out the quarantine period, about 12 hours by default.
 4. All checks have passed, and the deletion completes on the next sweep.
 
 Below the status, a table has one row per storage system the tenant had data in, with its state:
@@ -135,16 +145,12 @@ system deliberately leaves alone, such as short-lived sign-in records; a note on
 footnote, not a problem to act on. The tab refreshes itself while the deletion is in progress, and
 if it is empty just after you delete, the first check has not run yet; it starts within a minute.
 
-<GuideShot id="admin-tenant-deletion" alt="The page of Harbor View pilot, token harbor-view-pilot, with pilot, Disabled and Deleting since 10/14/2026 badges and no action buttons. The Deletion tab is open. Its status line reads: Data reclamation is complete. The token harbor-view-pilot becomes available again in about 12 hours. A table lists the storage systems, starting with blob, broker, detect and kv, each Clean with 0 erased and a last-checked time. The kv row carries a long technical note in its Detail column." />
-
 ### The deletions list
 
 **Tenants → Deletions** lists every tenant deletion on the instance, newest first. Use the **All**,
 **In progress** and **Completed** buttons to filter it. Each row shows the token, when the deletion
 was requested, its status with the same one-line summary as the tenant's Deletion tab, the number of
 records erased, and how many storage systems are clean or still holding data.
-
-<GuideShot id="admin-deletions" alt="The Tenant deletions page with All, In progress and Completed filter buttons. One row: harbor-view-pilot, requested 10/14/2026 4:19:03 PM, status In progress with the note that data reclamation is complete and the token becomes available again in about 12 hours, 0 erased, and 6 systems, all clean." />
 
 This list is the lasting record. When a deletion completes, the tenant's row and page disappear, so
 a finished deletion appears only here. Open it when someone asks you to show that a customer's data
@@ -333,9 +339,11 @@ See [AI providers](/concepts/ai-authoring#ai-providers-are-operator-configuratio
 **Mutation** category), across every tenant. Each row shows the time, category, actor, operation,
 tenant and target.
 
-Filter with **All tenants** (a tenant whose deletion has completed is listed too, with the date, so
-its journal stays reachable), **All categories** and **Filter by actor…**. **Export CSV** downloads everything that matches, the same way
-as the tenant [Audit](/user-guide/audit#exporting) export.
+Membership and identity provider pickers show the tenant's name and ID. The **All tenants**
+filter and live audit rows do the same. Completed deletions and retained audit rows identify
+the tenant by ID and deletion epoch (the time deletion was requested). Filter by category or
+actor to narrow the journal. **Export CSV** downloads everything that matches, the same way as
+the tenant [Audit](/user-guide/audit#exporting) export.
 
 <GuideShot id="admin-audit" alt="The Audit page filtered to the Mutation category and the actor superuser@devicechain.local. Every row is a Mutation by superuser@devicechain.local: an Update to iam_identities lee.park@acme-properties.example, Creates on iam_memberships and iam_membership_tenant_roles, a Create and an Update on iam_tenants harbor-view-pilot, and Creates and an Update on the acme-google identity provider connection and its tenants and domains. The Tenant column shows a dash. An Export CSV button is at the top right." />
 

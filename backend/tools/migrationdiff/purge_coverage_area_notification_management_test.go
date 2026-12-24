@@ -1,0 +1,19 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+var purgeCoverageNotificationManagement = purgeCoverageArea{
+	exemptions: map[string]string{
+		"notification-management.audit_events":                       sharedJournal,
+		"notification-management.notification_attempts":              representedTenantPredicate,
+		"notification-management.notification_channels":              representedTenantPredicate,
+		"notification-management.notification_deferrals":             representedTenantPredicate,
+		"notification-management.notification_management_migrations": migrationTable,
+		"notification-management.notification_policies":              representedTenantPredicate,
+		"notification-management.notification_rules":                 representedTenantPredicate,
+		"notification-management.notification_states":                representedTenantPredicate,
+		"notification-management.purged_tenants":                     purgeTombstone,
+		"notification-management.secrets":                            representedTenantPredicate,
+	},
+}

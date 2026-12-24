@@ -6,6 +6,7 @@ package messaging
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -72,9 +73,32 @@ func TestAttachRefusesAnEntryThatWasReplaced(t *testing.T) {
 	}
 }
 
-// TestGetClonedFillAcrossAWriteIsNotKept: a bucket read that was in flight across a write
-// on this replica returns what it read but keeps nothing in memory, decoded or not, so the
-// value from before the write cannot be served after it.
+// TestGetClonedReadsAgainAfterAWrite: a bucket read that was in flight across a write on
+// this replica is not what the caller gets: the read is repeated, and the second answer is
+// kept in memory.
+func TestGetClonedReadsAgainAfterAWrite(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingStore()
+	store.seed("t|k", `{"Name":"before"}`)
+	c := NewCacheOver(store)
+	var once sync.Once
+	store.beforeGet = func() { once.Do(func() { c.local.invalidate("t|k") }) } // a write lands as the first read starts
+	store.afterGet = func() { store.seed("t|k", `{"Name":"after"}`) }
+	got, found, err := GetCloned(ctx, c, "t|k", cloneTypedValue)
+	if err != nil || !found || got.Name != "after" {
+		t.Fatalf("= (%v, %v, %v), want the value after the write", got, found, err)
+	}
+	if n := store.gets.Load(); n != 2 {
+		t.Fatalf("bucket gets = %d, want 2", n)
+	}
+	if n, _ := c.local.len(); n != 1 {
+		t.Fatalf("memory holds %d entries after the second read, want 1", n)
+	}
+}
+
+// TestGetClonedFillAcrossAWriteIsNotKept: when writes keep landing, the read gives up after
+// fetchAttempts reads and returns the last answer, keeping nothing in memory, decoded or
+// not, so the value from before a write cannot be served after it.
 func TestGetClonedFillAcrossAWriteIsNotKept(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingStore()
@@ -92,8 +116,8 @@ func TestGetClonedFillAcrossAWriteIsNotKept(t *testing.T) {
 	if _, found, _ := GetCloned(ctx, c, "t|k", cloneTypedValue); !found {
 		t.Fatal("expected the bucket to answer")
 	}
-	if store.gets.Load() != 2 {
-		t.Fatalf("bucket gets = %d, want 2: the first read filled memory", store.gets.Load())
+	if want := int64(fetchAttempts) + 1; store.gets.Load() != want {
+		t.Fatalf("bucket gets = %d, want %d: a read filled memory", store.gets.Load(), want)
 	}
 }
 

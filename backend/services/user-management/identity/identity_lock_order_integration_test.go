@@ -39,6 +39,12 @@ func raceAtWrite(t *testing.T, db *gorm.DB, table string, wait bool, first, seco
 // insert or update.
 func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, second func() error) (error, error) {
 	t.Helper()
+	return raceAtWriteWithExpectation(t, db, table, &wait, first, second)
+}
+
+// A nil expectation lets both schedules commit so the test can judge the stored state.
+func raceAtWriteWithExpectation(t *testing.T, db *gorm.DB, table string, wait *bool, first, second func() error) (error, error) {
+	t.Helper()
 	hookTable, create := strings.CutSuffix(table, ":create")
 	hookTable, update := strings.CutSuffix(hookTable, ":update")
 	var started atomic.Bool
@@ -50,7 +56,7 @@ func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, 
 		go func() { done <- second() }()
 		for {
 			if len(done) != 0 {
-				if wait {
+				if wait != nil && *wait {
 					tx.AddError(errors.New("second operation returned without waiting for the first"))
 				}
 				return
@@ -65,7 +71,7 @@ func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, 
 				return
 			}
 			if blocked {
-				if !wait {
+				if wait != nil && !*wait {
 					tx.AddError(errors.New("second operation waited for the first"))
 				}
 				return
@@ -83,7 +89,7 @@ func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, 
 	case table == "iam_identities":
 		require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, park))
 		defer db.Callback().Update().Remove(hook)
-	case table == "iam_identity_links":
+	case table == "iam_identity_links" || table == "iam_roles":
 		require.NoError(t, db.Callback().Delete().Before("gorm:delete").Register(hook, park))
 		defer db.Callback().Delete().Remove(hook)
 	case table == "iam_invitations":
@@ -95,6 +101,55 @@ func raceAtWriteBoth(t *testing.T, db *gorm.DB, table string, wait bool, first, 
 		t.Fatalf("first operation missed the write to %s: %v", table, err)
 	}
 	return err, <-done
+}
+
+func TestPostgresDefaultRoleRacingDeletion(t *testing.T) {
+	for _, first := range []string{"assign", "delete"} {
+		t.Run(first+"-first", func(t *testing.T) {
+			db := newIdentityPgDB(t)
+			store := iam.NewStore(db)
+			m := &Manager{iam: store, db: db}
+			s := admin.NewService(store, 0, 0, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			const role, connection = "sso-viewer", "example-idp"
+			require.NoError(t, store.EnsureRole(ctx, iam.ScopeTenant, role, role, []string{"device:read"}))
+			require.NoError(t, store.CreateIdpConnection(ctx, &iam.IdpConnection{Token: connection, Kind: iam.IdpKindTenant}))
+
+			assign := func() error {
+				_, err := m.SetIdpJit(ctx, connection, true, []string{role}, false)
+				return err
+			}
+			var deleted bool
+			remove := func() error {
+				var err error
+				deleted, err = s.DeleteRole(ctx, "tenant", role)
+				return err
+			}
+			var assignErr, removeErr error
+			if first == "assign" {
+				assignErr, removeErr = raceAtWriteWithExpectation(t, db.Database, "iam_idp_connections:update", nil, assign, remove)
+			} else {
+				removeErr, assignErr = raceAtWriteWithExpectation(t, db.Database, "iam_roles", nil, remove, assign)
+			}
+			conn, err := store.IdpConnectionByToken(ctx, connection)
+			require.NoError(t, err)
+			require.NoError(t, m.syncSsoMemberships(ctx, conn, nil, nil, nil, nil), "sign-in must resolve the stored defaults")
+			if first == "assign" {
+				require.NoError(t, assignErr)
+				require.ErrorIs(t, removeErr, admin.ErrRoleInUseByMapping)
+				require.False(t, deleted)
+				require.Equal(t, []string{role}, conn.DefaultTenantRoles)
+				require.True(t, conn.JitEnabled)
+			} else {
+				require.NoError(t, removeErr)
+				require.True(t, deleted)
+				require.ErrorIs(t, assignErr, ErrIdpInvalid)
+				require.Empty(t, conn.DefaultTenantRoles)
+				require.False(t, conn.JitEnabled)
+			}
+		})
+	}
 }
 
 func TestPostgresClearPasswordRacingUnlink(t *testing.T) {

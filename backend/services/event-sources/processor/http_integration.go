@@ -686,13 +686,12 @@ func (es *HttpEventSource) handleIntegration(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// A rejection after the pre-check invalidates all lookups that relied on it,
-// including pending decoder lookups whose cached plans span bearer rotations.
+// A rejection after the pre-check invalidates only lookups made with that bearer.
 func (rt *IntegrationRoute) rejectCredential(w http.ResponseWriter, typ, tenant, slug, bearer string) {
 	rt.Auth.Forget(tenant, slug, bearer)
-	rt.Devices.Forget(tenant, slug)
+	rt.Devices.Forget(tenant, slug, bearer)
 	if rt.Decoders != nil {
-		rt.Decoders.Forget(tenant, slug)
+		rt.Decoders.Forget(tenant, slug, bearer)
 	}
 	rt.Metrics.request(typ, ResultUnauthorized)
 	w.Header().Set("WWW-Authenticate", "Bearer")

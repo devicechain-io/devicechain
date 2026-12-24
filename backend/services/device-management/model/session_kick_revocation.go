@@ -106,7 +106,7 @@ func (api *Api) drainRetirementKicks(ctx context.Context, tenant string, limit i
 	if api.CertificateSessionKicker == nil {
 		return nil
 	}
-	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	db := api.passDB(core.WithTenant(ctx, tenant))
 	var rows []PendingCertificateRetirementKick
 	if err := db.Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC()).
 		Order("requested_at, device_token, origin").Limit(limit).Find(&rows).Error; err != nil {
@@ -188,7 +188,7 @@ func (api *Api) drainCertificateKicks(ctx context.Context, tenant string, limit 
 	if api.SessionKicker == nil {
 		return nil
 	}
-	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	db := api.passDB(core.WithTenant(ctx, tenant))
 	q := db.Model(queue).Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC())
 	if anchorId > 0 {
 		q = q.Where("origin = ?", revocationKickOrigin(anchorId))
@@ -295,7 +295,7 @@ func (api *Api) dueRevocationKickRemains(ctx context.Context, tenant string, anc
 // hasDueRevocationKicks reports whether the tenant still holds a revocation kick that is due.
 func (api *Api) hasDueCertificateKicks(ctx context.Context, tenant string, queue any) (bool, error) {
 	var one []PendingRevocationKick
-	err := api.RDB.DB(core.WithTenant(ctx, tenant)).Model(queue).
+	err := api.passDB(core.WithTenant(ctx, tenant)).Model(queue).
 		Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC()).
 		Limit(1).Find(&one).Error
 	return len(one) > 0, err
@@ -305,7 +305,7 @@ func (api *Api) hasDueCertificateKicks(ctx context.Context, tenant string, queue
 // tenantsOwingKicks it is a cross-tenant read under a system context that selects only tenant ids.
 func (api *Api) tenantsOwingCertificateKicks(ctx context.Context, queue any) ([]string, error) {
 	tenants := make([]string, 0)
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(queue).
+	if err := api.passDB(core.WithSystemContext(ctx)).Model(queue).
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}

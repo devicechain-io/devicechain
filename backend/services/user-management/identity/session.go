@@ -554,12 +554,8 @@ func linkPredates(link *iam.IdentityLink, anchor time.Time) bool {
 	return !link.CreatedAt.After(anchor)
 }
 
-// sessionMemberships is the membership list a sign-in is shown: for a password sign-in,
-// every membership, with those in a tenant that requires single sign-on marked SsoRequired
-// (never for a superuser, who is let in), so the person is told to use their identity
-// provider rather than finding the tenant gone; and for a single sign-on only the tenants
-// admitTenant would let it enter (none through an instance connection, whose operator
-// enters a tenant by breaking glass rather than by membership).
+// sessionMemberships preserves the choices each sign-in was already shown.
+// Password sign-ins also see SSO and MFA requirements on entries they cannot enter.
 func (m *Manager) sessionMemberships(ctx context.Context, sid auth.SessionID, id *iam.Identity) ([]MembershipInfo, error) {
 	rec, err := m.loadSession(sid, id.Email)
 	if err != nil {
@@ -569,63 +565,73 @@ func (m *Manager) sessionMemberships(ctx context.Context, sid auth.SessionID, id
 		return nil, err
 	}
 	if rec.Method != SessionMethodSso {
-		// A membership its invitation password does not admit is not listed: the sign-in
-		// could not enter it (admitInvitedPassword), as a single sign-on's listing leaves out
-		// what it cannot enter.
-		mems := make([]iam.Membership, 0, len(id.Memberships))
-		for _, mem := range id.Memberships {
-			if id.PasswordFromInvitation && !mem.AdmitsInvitedPassword {
-				continue
-			}
-			mems = append(mems, mem)
-		}
-		if isSuperuser(id) {
-			return membershipInfos(mems), nil
-		}
-		tokens := make([]string, 0, len(mems))
-		for _, mem := range mems {
-			tokens = append(tokens, mem.TenantId)
-		}
-		enforced, err := m.iam.SsoEnforcedAmong(ctx, tokens)
+		return m.projectMemberships(ctx, rec, id, nil)
+	}
+
+	out := []MembershipInfo{}
+	err = m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
+		conn, err := m.admitSsoSession(ctx, rec, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		// Marked only when this sign-in lacks the factor the tenant requires: it is exactly
-		// what selectTenant would refuse.
-		var needsMfa map[string]bool
-		if !rec.secondFactor() {
-			if needsMfa, err = m.iam.MfaRequiredAmong(ctx, tokens); err != nil {
-				return nil, err
-			}
+		if conn.Kind != iam.IdpKindTenant {
+			return nil // Instance SSO uses break-glass instead of membership choices.
 		}
-		out := make([]MembershipInfo, 0, len(mems))
-		for _, mem := range mems {
-			out = append(out, MembershipInfo{
-				Tenant: mem.TenantId, Roles: roleTokens(mem.TenantRoles), SsoRequired: enforced[mem.TenantId],
-				MfaRequired: needsMfa[mem.TenantId],
-			})
+		tokens, err := m.iam.ConnectionTenants(ctx, conn.ID)
+		if err != nil {
+			return err
 		}
+		served := make(map[string]bool, len(tokens))
+		for _, token := range tokens {
+			served[token] = true
+		}
+		out, err = m.projectMemberships(ctx, rec, id, served)
+		return err
+	})
+	if errors.Is(err, errSessionEnded) {
+		return nil, ErrInvalidToken
+	}
+	return out, err
+}
+
+func (m *Manager) projectMemberships(ctx context.Context, rec *sessionRecord, id *iam.Identity, served map[string]bool) ([]MembershipInfo, error) {
+	out := make([]MembershipInfo, 0, len(id.Memberships))
+	if len(id.Memberships) == 0 {
 		return out, nil
 	}
-	if _, err := m.admitSsoSession(ctx, rec, id); err != nil {
-		if errors.Is(err, errSessionEnded) {
-			return nil, ErrInvalidToken
-		}
+	tenants, err := m.iam.MembershipTenants(ctx, id.ID)
+	if err != nil {
 		return nil, err
 	}
-	out := []MembershipInfo{}
+	sso := rec.Method == SessionMethodSso
+	superuser := isSuperuser(id)
 	for _, mem := range id.Memberships {
-		switch _, err := m.admitTenant(ctx, sid, id, mem.TenantId, false); {
-		case err == nil:
-			out = append(out, MembershipInfo{Tenant: mem.TenantId, Roles: roleTokens(mem.TenantRoles)})
-		case errors.Is(err, errTenantAccessDenied):
-		case errors.Is(err, errSessionEnded):
-			return nil, ErrInvalidToken
-		default:
-			return nil, err
+		if (sso && !served[mem.TenantId]) || (!sso && id.PasswordFromInvitation && !mem.AdmitsInvitedPassword) {
+			continue
 		}
+		info := MembershipInfo{Tenant: mem.TenantId, Roles: roleTokens(mem.TenantRoles), unavailable: true}
+		if tenant := tenants[mem.TenantId]; tenant != nil {
+			if !sso && !superuser {
+				info.SsoRequired = tenant.SsoEnforced
+				info.MfaRequired = !rec.secondFactor() && tenant.MfaEffectivelyRequired()
+			}
+			info.setTenantChoice(tenant, &mem, superuser)
+		}
+		out = append(out, info)
 	}
 	return out, nil
+}
+
+func (info *MembershipInfo) setTenantChoice(tenant *iam.Tenant, mem *iam.Membership, superuser bool) {
+	_, err := memberTenantScope(tenant, mem, superuser)
+	info.unavailable = err != nil || core.ValidateToken(info.Tenant) != nil
+	if info.canChooseTenant() && tenant.Name.Valid && strings.TrimSpace(tenant.Name.String) != "" {
+		info.TenantName = &tenant.Name.String
+	}
+}
+
+func (info MembershipInfo) canChooseTenant() bool {
+	return !info.unavailable && !info.SsoRequired && !info.MfaRequired
 }
 
 // clock is the current time, from the manager's injectable source.

@@ -18,7 +18,10 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/egress"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 	"github.com/stretchr/testify/require"
 )
@@ -35,6 +38,76 @@ func webhookTarget(t *testing.T, base string, correlation bool) connectorspec.Lo
 	require.NoError(t, err)
 	return tg.(connectorspec.LoRaWANDownlinkTarget)
 }
+
+func TestWebhookForbiddenHeaderDeadLettersCommand(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	for _, tc := range []struct{ name, field, header string }{
+		{"published custom", "headers", "x-Dc-Tenant"},
+		{"published auth", "authHeader", "X-DC-Service"},
+		{"published proxy", "authHeader", "Proxy-Authorization"},
+		{"already built auth", "", "x-dC-Other"},
+		{"already built proxy", "", "proxy-authorization"},
+		{"already built whitespace", "", " X-DC-Service "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.a.sender = NewWebhookWithTransport(http.DefaultTransport)
+			sec := &fakeSecrets{err: errors.New("credential lookup unavailable")}
+			wantNonce := "env-nonce"
+			if tc.field != "" {
+				cfg := map[string]any{"networkServer": "webhook", "baseUrl": srv.URL, "integration": "cs1", "urlTemplate": "/{{devEui}}", tc.field: tc.header}
+				if tc.field == "headers" {
+					cfg[tc.field] = map[string]string{tc.header: "private-value"}
+				}
+				raw, err := json.Marshal(cfg)
+				require.NoError(t, err)
+				r.a.links = NewStoreLinks(&fakeStore{rows: []connRow{{id: 1, typ: lw, published: true, cfg: string(raw)}}}, sec)
+			} else {
+				// Bypass parsing to exercise the final check on a previously built target.
+				r.links.target = webhookTarget(t, srv.URL, false)
+				r.links.target.Webhook.AuthHeader = tc.header
+				wantNonce = "claimed-nonce"
+			}
+
+			ack := &fakeAck{}
+			msg := messaging.NewConsumedMessage(subject, envelope(t, goodParams), 1, routed(), ack).
+				WithOrigin(messaging.Origin{Suffix: streams.DeviceCommands, Stream: "commands", Consumer: "lpwan", Seq: 42})
+			r.a.handle(context.Background(), msg)
+			require.Zero(t, hits.Load())
+			require.Zero(t, sec.calls)
+			require.True(t, ack.acked)
+			require.Len(t, r.resp.envs, 1)
+			resp := r.resp.envs[0]
+			require.False(t, resp.Success)
+			require.Equal(t, cmddownlink.ReachUnsent, resp.Reach)
+			require.Equal(t, wantNonce, resp.DispatchNonce)
+			require.Contains(t, *resp.Error, "X-DC-* and Proxy-Authorization")
+			require.JSONEq(t, `{"reason":"NETWORK_SERVER_LINK_INVALID"}`, *resp.Payload)
+			require.Len(t, r.letters.messages, 1)
+			letter, err := deadletter.Unmarshal(r.letters.messages[0].Value)
+			require.NoError(t, err)
+			require.Equal(t, deadletter.KindCommand, letter.Kind)
+			require.Equal(t, deadletter.ReasonUnprocessable, letter.Reason)
+			require.Equal(t, "cmd-1", letter.Reference)
+			require.Equal(t, *resp.Error, letter.Summary)
+			require.Equal(t, connectorspec.ErrWebhookHeader.Error(), letter.Summary)
+		})
+	}
+}
+
+func TestWebhookRefusesRenderedInternalHeader(t *testing.T) {
+	target := webhookTarget(t, "https://ns.example.com", false)
+	rendered, err := target.Webhook.Render(connectorspec.DownlinkValues{DevEUI: "0011223344556677"})
+	require.NoError(t, err)
+	rendered.Headers["x-DC-Internal"] = "private-value"
+	prepared, err := NewWebhook(nil).prepareRendered(ctx5(t), target, rendered, "key")
+	require.Nil(t, prepared.request)
+	require.ErrorIs(t, err, errWebhookHeader)
+	require.Equal(t, cmddownlink.ReachUnsent, sendErr(t, err).Reach)
+}
+
 func TestWebhookExactRequestAndGuard(t *testing.T) {
 	var method, path, query, body string
 	var headers http.Header

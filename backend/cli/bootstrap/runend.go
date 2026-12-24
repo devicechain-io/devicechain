@@ -110,6 +110,9 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 			}
 		}
 		if current == nil {
+			if st.pause != nil && runErr == nil {
+				return fmt.Errorf("Instance %q disappeared before recording Ready", instance)
+			}
 			return nil
 		}
 		if attempt == 1 && uid == "" {
@@ -119,6 +122,9 @@ func recordRunEnded(ctx context.Context, dyn dynamic.Interface, verb, instance s
 			return fmt.Errorf("refusing to record %s on instance %q because its declaration was replaced or is being deleted", phase, instance)
 		}
 		if current.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseDestroying {
+			if st.pause != nil && runErr == nil {
+				return fmt.Errorf("Instance %q is being destroyed and cannot be recorded Ready", instance)
+			}
 			out(ctx).println(color.YellowString(
 				"warning: instance %q is part-way through being DESTROYED, so this %s left the "+
 					"declaration saying so rather than recording itself as %s.\n"+
@@ -145,6 +151,9 @@ const maxRunEndStampAttempts = 3
 // warning and nil, which is what it always was. After a SUCCESSFUL run over an
 // unfinished one it is the run's error: see recordRunEnded.
 func runEndUnrecorded(c console, verb string, st *State, runErr, err error) error {
+	if st.pause != nil && runErr == nil {
+		return fmt.Errorf("recording Ready for Instance %q: %w. Rerun the same dcctl upgrade", st.Instance, err)
+	}
 	if runErr != nil || !st.UnfinishedBootstrap {
 		c.println(color.YellowString("warning: could not record the instance phase (%v)", err))
 		return nil

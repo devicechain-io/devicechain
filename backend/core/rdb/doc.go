@@ -26,7 +26,7 @@
 // Tags: bulk insert, create in batches, bind parameters
 //
 // Pattern: read several statements that must agree, or a page together with its total
-// Use: RdbManager.ReadSnapshot, ReadSnapshotDB, RdbManager.FindPage, SnapshotOptions
+// Use: RdbManager.ReadSnapshot, ReadSnapshotDB, RdbManager.FindPage, SnapshotOptions, SnapshotTimeoutForCaller
 // Replaces: db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}) built by hand, and a COUNT and a page run on separate connections, which can disagree
 // Example: backend/services/device-management/model/api_agent_proposals.go api.RDB.FindPage(ctx, &AgentProposal{}, filters, criteria.Pagination, &results)
 // Not for: a read that streams for a long time or writes (open the transaction yourself); user-management's iam.Store.ReadSnapshot predates this and keeps its own seam
@@ -45,6 +45,27 @@
 // Example: backend/services/device-management/model/api_alarm_state.go rdb.FindKeysetPage
 // Not for: random access by page number or a consistent snapshot across requests; the caller supplies a unique, ordered tuple and a matching strict seek predicate
 // Tags: keyset pagination, cursor, lookahead, live window
+//
+// Pattern: restrict the audit rows produced by a sensitive mutation
+// Use: WithAuditReadAuthority, AuditEventSearchCriteria
+// Replaces: inferring an audit row's visibility from an entity that retention may have deleted, or filtering after paging
+// Example: backend/services/device-management/model/fleet_kinds.go rdb.WithAuditReadAuthority
+// Not for: journals without a read_authority column; the service adds it in a migration and sets VisibleTo from verified grants
+// Tags: audit, permissions, pagination, totals
+//
+// Pattern: discover tenants with rows matching a sweep's work filter
+// Use: RdbManager.TenantsWithMatching, RdbManager.TenantsWith
+// Replaces: hand-written system-scope distinct tenant queries, or scanning every tenant's historical rows when only a subset needs work
+// Example: backend/services/device-management/model/tenant_row_sweep.go api.RDB.TenantsWithMatching(ctx, model, filter)
+// Not for: reading work across tenants or writing rows under system authority; use ForEachTenant to visit the returned IDs
+// Tags: tenant sweep, distinct tenant IDs, work discovery
+//
+// Pattern: hold a PostgreSQL session advisory lock across a job
+// Use: RdbManager.WithAdvisoryLock, RdbManager.SingletonPass, RdbManager.SingletonPassSession, RdbManager.TryAdvisoryLock, RdbManager.TryAdvisoryLockSession
+// Replaces: borrowing a connection and issuing session lock SQL without confirming release before pool reuse
+// Example: backend/services/device-management/model/api_attribute_orphans.go api.RDB.TryAdvisoryLock(ctx, attributeOrphanSweepLockKey, fn)
+// Not for: transaction locks. WithAdvisoryLock waits at startup and reports lock loss. Periodic passes skip contention. Use the Session variant when the work must stop with the lock connection. Prefer SingletonPass for named jobs and keep existing keys during upgrades.
+// Tags: postgres, advisory lock, singleton, periodic pass
 //
 // Pattern: lock a row you read earlier, and refuse if it was replaced meanwhile
 // Use: LockPinned
@@ -75,10 +96,10 @@
 // Tags: deadlock, 40P01, 40001, 55P03, unique violation, retry
 //
 // Pattern: add a trigger or constraint to tables that live pods keep writing
-// Use: AlterBusyTable
+// Use: AlterBusyTable, AlterBusyTables, WithMigrationLockBudget
 // Replaces: one LOCK TABLE a, b, c, or CREATE TRIGGER on several tables in one transaction, which deadlocks with writers that use them in another order, and a short lock_timeout with a fixed number of tries, which sustained writes can exhaust
 // Example: backend/services/device-management/schema/migration_control_writer_admission.go rdb.AlterBusyTable(ctx, db, table, change)
-// Not for: changes to several tables that must commit together, and row locks
+// Not for: row locks or a caller-owned transaction. Reserve AlterBusyTables for an atomic change in writer order or an ACCESS EXCLUSIVE change that must drain readers
 // Tags: LOCK TABLE, SHARE ROW EXCLUSIVE, CREATE TRIGGER, lock_timeout, deadlock, migration, writer stall
 //
 // Pattern: verify a serving pool against the migration ledger and runtime grants

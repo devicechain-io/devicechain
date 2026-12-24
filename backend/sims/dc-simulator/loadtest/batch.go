@@ -1074,7 +1074,7 @@ func ensureBatchVocabularies(ctx context.Context, rt *sim.Runtime) error {
 			return fmt.Errorf("commandDefinitions for %s: %w", profile, err)
 		}
 		if len(existing.CommandDefinitions.Results) > 0 {
-			return fmt.Errorf("profile %q already publishes %d command definition(s) — the batch harness requires a FRESH tenant (destroy + recreate the sim) so residual command rows cannot skew the durable verdict",
+			return fmt.Errorf("profile %q already publishes %d command definition(s) — the batch harness requires a FRESH tenant (destroy the sim and create one under a new name) so residual command rows cannot skew the durable verdict",
 				profile, len(existing.CommandDefinitions.Results))
 		}
 	}

@@ -1404,8 +1404,33 @@ func TestPostgresExpiryPassesLockedHead(t *testing.T) {
 	require.NoError(t, lock.Error)
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec("SELECT 1 FROM command_control_verdicts WHERE tenant_id = 'locked' FOR UPDATE").Error)
+
+	// Cut a page after the first delete commits, while the second still holds
+	// its row. Even a fast server must exercise the next tick after cancellation.
+	evidence := api.ControlJournal.EvidenceShardDB(core.WithTenant(t.Context(), "locked"), 0)
+	const hook = "test:cut_expiry_page"
+	deletes := 0
+	var cut error
+	require.NoError(t, evidence.Callback().Delete().After("gorm:delete").Before("gorm:commit_or_rollback_transaction").
+		Register(hook, func(tx *gorm.DB) {
+			if tx.RowsAffected != 1 {
+				return
+			}
+			deletes++
+			if deletes == 2 {
+				<-tx.Statement.Context.Done()
+				cut = tx.Statement.Context.Err()
+			}
+		}))
+	defer evidence.Callback().Delete().Remove(hook)
+
+	// A slow runner removes only a few rows per tick, so tick until none is left.
+	// Several ticks in a row that remove nothing mean the page is stuck behind
+	// the locked head, which is the defect this test exists to catch.
+	const maxTicks, maxStalled = 60, 5
 	var free, held int64
-	for tick := range 10 {
+	previous, stalled := int64(2*dispatchFloorPage), 0
+	for tick := range maxTicks {
 		// As in production, discovery uses the auxiliary connection first.
 		_, err := api.ControlJournal.DispatchCommandUpperID(t.Context(), 0)
 		require.NoError(t, err)
@@ -1414,13 +1439,30 @@ func TestPostgresExpiryPassesLockedHead(t *testing.T) {
 		api.expireDispatchVerdicts(ctx, 0, start)
 		stop()
 		elapsed := time.Since(start)
-		require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id <> 'locked'").Count(&free).Error)
+		// A client deadline can return before PostgreSQL releases the cancelled
+		// discovery page or delete. A plain count sees those rows even though
+		// SKIP LOCKED cannot. Between ticks, wait for every non-head row and
+		// release them all at statement end. Never skip one in the assertion.
+		probe, cancel := context.WithTimeout(db.Statement.Context, dispatchFloorInterval)
+		err = db.WithContext(probe).Raw(`SELECT count(*) FROM (
+			SELECT 1 FROM command_control_verdicts WHERE tenant_id <> 'locked' FOR UPDATE
+		) AS remaining`).Scan(&free).Error
+		cancel()
+		require.NoError(t, err)
 		t.Logf("tick %d took %v, %d unlocked rows left", tick, elapsed, free)
 		if free == 0 {
 			break
 		}
+		if free >= previous {
+			stalled++
+			require.Less(t, stalled, maxStalled, "%d ticks in a row removed no unlocked row", maxStalled)
+		} else {
+			stalled = 0
+		}
+		previous = free
 	}
 	require.Zero(t, free)
+	require.ErrorIs(t, cut, context.DeadlineExceeded, "the deadline must interrupt a delete")
 	require.NoError(t, db.Model(&commandControlVerdict{}).Where("tenant_id = 'locked'").Count(&held).Error)
 	require.EqualValues(t, dispatchFloorPage, held)
 }

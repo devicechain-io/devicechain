@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // call is one GraphQL round-trip the fake client saw.
@@ -400,8 +402,7 @@ func TestEveryPageCarriesSourceLimitAndReason(t *testing.T) {
 	}
 }
 
-// A page that failed wrote nothing, but the pages BEFORE it did. The summary comes
-// back with the error so an operator is not told "nothing happened".
+// The summary still includes each completed page when a transport error stops the walk.
 //
 // Killing mutation: return Summary{} on the error path.
 func TestAFailedPageStillReportsWhatTheWalkAlreadyWrote(t *testing.T) {
@@ -417,6 +418,18 @@ func TestAFailedPageStillReportsWhatTheWalkAlreadyWrote(t *testing.T) {
 	}
 	if sum.Demoted != 2 || sum.Pages != 1 {
 		t.Errorf("summary = %+v, want the one completed page reported", sum)
+	}
+}
+
+func TestDemotePrintsAcknowledgedProgressOnPublishFailure(t *testing.T) {
+	out := &bytes.Buffer{}
+	failure := &userclient.GraphQLError{Extensions: []json.RawMessage{
+		json.RawMessage(`{"acknowledged":2,"lastAcknowledgedId":"9007199254740993"}`),
+	}}
+	c := &fakeClient{responses: []string{demotePage(2, 1, 1, "7")}, errs: []error{nil, failure}}
+	sum, err := Run(context.Background(), c, baseOptions(out))
+	if sum.Demoted != 1 || !errors.Is(err, failure) || !strings.Contains(out.String(), "2 demotion(s) on the failed page through cursor 9007199254740993. It is safe to run the command again.") {
+		t.Fatalf("summary = %+v, error = %v, output = %q", sum, err, out.String())
 	}
 }
 

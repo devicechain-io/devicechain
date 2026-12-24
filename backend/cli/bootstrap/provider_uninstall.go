@@ -5,7 +5,6 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -47,19 +46,18 @@ func UninstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Wri
 
 func uninstallProvider(ctx context.Context, o ProviderInstallOptions, out io.Writer, connect func(string) (providerInstallCluster, error)) error {
 	o.Operation = "uninstall"
+	p, err := o.load()
+	if err != nil {
+		return fmt.Errorf("check --plan, --request and --namespace %s: %w", o.Namespace, err)
+	}
 	c, err := connect(o.Context)
 	if err != nil {
 		return errTarget
 	}
-	// Finish a recorded withdrawal before reading the plan, the files or
-	// the databases. Closing traffic must never wait on them.
-	if validProviderNamespace(o.Namespace) {
-		if err = o.recoverPublication(ctx, c); err != nil {
-			return err
-		}
+	if _, err = fmt.Fprintln(out, "Provider uninstall targets namespace", p.Namespace); err != nil {
+		return err
 	}
-	p, err := o.load()
-	if err != nil {
+	if err = o.recoverPublication(ctx, c, p); err != nil {
 		return err
 	}
 	if err = checkProviderHistory(ctx, c.typed.CoreV1().Secrets(p.Namespace)); err != nil {
@@ -250,28 +248,58 @@ func providerReplicas(ctx context.Context, k kubernetes.Interface, ns string, ow
 // Foreground deletion lets the garbage collector remove whatever a deleted
 // controller owns. Everything uninstall retains must be owned by nothing,
 // checked before the first deletion and again before and after each one.
-// Helm's release-history Secrets are not listed here: every pass re-reads
-// the observer revision and compares its UID with the receipt, so losing
-// one stops the run with errRevision.
-func (r *providerRollout) retainedUnowned(ctx context.Context) error {
-	s := r.fence.lifecycle.state
-	core := r.c.typed.CoreV1()
+func (l *providerLifecycle) retainedUnowned(ctx context.Context) error {
+	s := l.state
+	core := l.f.k.CoreV1()
+	api := core.Secrets(s.Namespace)
+	history, err := api.List(ctx, metav1.ListOptions{LabelSelector: releaseHistorySelector})
+	if err != nil || history.Continue != "" {
+		return errRevision
+	}
+	current := helmReleaseSecretName(s.Release, s.Revision)
+	found := false
+	for _, obj := range history.Items {
+		if len(obj.OwnerReferences) != 0 {
+			return ownershipError("Secret/" + obj.Name)
+		}
+		found = found || obj.Name == current && obj.UID == s.RevisionUID && obj.DeletionTimestamp == nil
+	}
+	if !found {
+		return ownershipError("Secret/" + current)
+	}
+	for _, name := range slices.Concat(providerTLSSecrets, []string{"fleet-provider-operator", providerFinalizerSecret}) {
+		obj, err := api.Get(ctx, name, metav1.GetOptions{})
+		// The finalizer is optional. During withdrawal a confirmed absence
+		// leaves no input for route deletion to garbage collect.
+		if apierrors.IsNotFound(err) && (name == providerFinalizerSecret || s.Operation.Phase == "withdrawing") {
+			continue
+		}
+		if err != nil || obj.DeletionTimestamp != nil || len(obj.OwnerReferences) != 0 {
+			return ownershipError("Secret/" + name)
+		}
+	}
+	for name := range s.outputNames() {
+		key := "Secret/" + name
+		if s.Objects[key] == "" && !s.rotationMayOmit(key) {
+			return ownershipError(key)
+		}
+	}
 	for key, uid := range s.Objects {
 		name, ok := strings.CutPrefix(key, "Secret/")
 		if !ok {
 			continue
 		}
-		obj, err := core.Secrets(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil || obj.UID != uid || len(obj.OwnerReferences) != 0 {
+		obj, err := api.Get(ctx, name, metav1.GetOptions{})
+		if err != nil || !unownedProviderSecret(obj) || obj.UID != uid {
 			return ownershipError(key)
 		}
 	}
-	pvc, err := core.PersistentVolumeClaims(r.p.Namespace).Get(ctx, brokerClaim, metav1.GetOptions{})
+	pvc, err := core.PersistentVolumeClaims(s.Namespace).Get(ctx, brokerClaim, metav1.GetOptions{})
 	if err != nil || retainedClaim(pvc, s.Objects["PersistentVolumeClaim/"+brokerClaim]) != nil {
 		return ownershipError("PersistentVolumeClaim/" + brokerClaim)
 	}
 	for _, name := range []string{lifecycleName, reservationName} {
-		cm, err := core.ConfigMaps(r.p.Namespace).Get(ctx, name, metav1.GetOptions{})
+		cm, err := core.ConfigMaps(s.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil || len(cm.OwnerReferences) != 0 {
 			return fmt.Errorf("ConfigMap/%s conflicts with %w", name, errReceipt)
 		}
@@ -283,7 +311,7 @@ func (r *providerRollout) checkUninstall(ctx context.Context) error {
 	if err := r.checkRelease(ctx); err != nil {
 		return err
 	}
-	if err := r.retainedUnowned(ctx); err != nil {
+	if err := r.fence.lifecycle.retainedUnowned(ctx); err != nil {
 		return err
 	}
 	if err := r.certificates(ctx); err != nil {
@@ -309,7 +337,7 @@ func (r *providerRollout) checkUninstall(ctx context.Context) error {
 		}
 		for i, t := range r.routes {
 			key := t.kind + "/" + t.name
-			if r.record.UID[i] == "" || s.Operation.Phase != "withdrawing" && s.Objects[key] != r.record.UID[i] {
+			if r.record.UID[i] == "" || s.Operation.Withdrawal == nil && s.Objects[key] != r.record.UID[i] {
 				return ownershipError(key)
 			}
 			obj, e := r.c.dyn.Resource(t.gvr).Namespace(r.p.Namespace).Get(ctx, t.name, metav1.GetOptions{})
@@ -327,14 +355,8 @@ func (r *providerRollout) checkUninstall(ctx context.Context) error {
 			if err = r.backendTLS(ctx, g); err != nil {
 				return err
 			}
-			// Legacy hashes include unrecoverable ConfigMap metadata. Closing
-			// routes needs no historical hash. Inventory and deletePrivate
-			// still require each recorded UID and a fresh delete precondition.
-			digest, decodeErr := hex.DecodeString(r.record.Workload)
-			if decodeErr != nil || len(digest) != 32 {
-				if err = r.publishedWorkload(ctx, r.record.Workload); err != nil {
-					return err
-				}
+			if err = r.publishedWorkload(ctx, r.record.Workload); err != nil {
+				return err
 			}
 		}
 		// The operator may have closed a route by hand when a recheck or this
@@ -453,7 +475,7 @@ func (r *providerRollout) deletePrivate(ctx context.Context, key string, obj *un
 			return errReceipt
 		}
 	}
-	if err = r.retainedUnowned(ctx); err != nil {
+	if err = l.retainedUnowned(ctx); err != nil {
 		return err
 	}
 	if err = l.plan(ctx, "delete "+key, ""); err != nil {
@@ -476,7 +498,7 @@ func (r *providerRollout) deletePrivate(ctx context.Context, key string, obj *un
 		return err
 	}
 	// An owner reference added while the delete was settling.
-	if err = r.retainedUnowned(ctx); err != nil {
+	if err = l.retainedUnowned(ctx); err != nil {
 		return err
 	}
 	return l.observed(ctx, key, "", "")

@@ -149,6 +149,18 @@ func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	return tenants, err
 }
 
+// LiveTenantChoices returns at most limit enabled, active tenants ordered by token, with
+// only the token, name and live state read: a tenant chooser needs nothing else, and a full row carries
+// the tier, config and an inline branding logo that thousands of tenants would turn into
+// hundreds of megabytes.
+func (s *Store) LiveTenantChoices(ctx context.Context, limit int) ([]Tenant, error) {
+	var tenants []Tenant
+	err := s.sys(ctx).Select("iam_tenants.token", "iam_tenants.name", "iam_tenants.enabled", "iam_tenants.purge_state").
+		Where("iam_tenants.enabled = ? AND iam_tenants.purge_state = ?", true, PurgeActive).
+		Order("iam_tenants.token").Limit(limit).Find(&tenants).Error
+	return tenants, err
+}
+
 // CreateIdentity inserts an identity (with any associated roles/memberships set
 // on the struct).
 func (s *Store) CreateIdentity(ctx context.Context, id *Identity) error {
@@ -389,6 +401,24 @@ func (s *Store) TenantByToken(ctx context.Context, token string) (*Tenant, error
 	return &t, nil
 }
 
+// MembershipTenants reads the tenant fields used by the sign-in roster in one
+// statement. The membership subquery keeps the SQL parameter count fixed.
+func (s *Store) MembershipTenants(ctx context.Context, identityID uint) (map[string]*Tenant, error) {
+	db := s.sys(ctx)
+	memberTokens := db.Model(&Membership{}).Select("tenant_id").Where("identity_id = ?", identityID)
+	var tenants []Tenant
+	if err := db.Select("iam_tenants.token, iam_tenants.name, iam_tenants.enabled, "+
+		"iam_tenants.purge_state, iam_tenants.sso_enforced, iam_tenants.mfa_required").
+		Joins("Tier").Where("iam_tenants.token IN (?)", memberTokens).Find(&tenants).Error; err != nil {
+		return nil, err
+	}
+	byToken := make(map[string]*Tenant, len(tenants))
+	for i := range tenants {
+		byToken[tenants[i].Token] = &tenants[i]
+	}
+	return byToken, nil
+}
+
 // MembershipByIdentityTenant resolves an identity's membership in a tenant (with
 // its tenant roles preloaded), or returns gorm.ErrRecordNotFound.
 func (s *Store) MembershipByIdentityTenant(ctx context.Context, identityID uint, tenant string) (*Membership, error) {
@@ -449,6 +479,11 @@ func (s *Store) CatalogueRoleByScopeToken(ctx context.Context, scope RoleScope, 
 		return nil, err
 	}
 	return &r, nil
+}
+
+// LockCatalogueRole pins a previously resolved catalogue role until the transaction ends.
+func (s *Store) LockCatalogueRole(ctx context.Context, role Role, strength string) (*Role, error) {
+	return rdb.LockPinned[Role](s.sys(ctx).Where("scope = ? AND token = ? AND tenant_id IS NULL", role.Scope, role.Token), role.ID, strength)
 }
 
 // ListCatalogueRoles returns the operator's role catalogue, optionally filtered to a single
@@ -568,7 +603,7 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 			Where("token = ?", t.Token).First(&tenant).Error; err != nil {
 			return err
 		}
-		// A completed purge releases the token; it may now name a different tenant.
+		// Before tokens were retired for good, a completed purge released the token to another tenant.
 		if tenant.ID != t.ID {
 			return ErrTenantPurging
 		}

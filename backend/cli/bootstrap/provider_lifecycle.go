@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	providerSchema  = 2
 	lifecycleName   = "fleet-provider-lifecycle"
 	reservationName = "fleet-provider-reservation"
 	lifecycleKey    = "receipt.json"
@@ -30,6 +31,8 @@ const (
 )
 
 var providerOutputs = []string{"fleet-provider-intent", consoleTrust, providerRoot, "fleet-identity-db", "fleet-identity-broker", "fleet-db", "fleet-auth", "fleet-browser", "fleet-standing"}
+
+var errProviderFormat = errors.New("unsupported provider receipt or pin format. Block traffic externally and verify route UIDs in the API audit log before manual removal")
 
 var errReceipt = errors.New("ConfigMap/" + lifecycleName + " missing, changed or invalid. Verify the original provider receipt before retrying")
 
@@ -160,7 +163,7 @@ func (f *providerInstallFence) inspect(ctx context.Context, p providerPlan, requ
 	}
 	l := &providerLifecycle{f: f, api: f.k.CoreV1().ConfigMaps(p.Namespace)}
 	f.lifecycle = l
-	expected := providerReceipt{Schema: 1, Cluster: p.ClusterUID, Namespace: p.Namespace, NamespaceUID: ns.UID, Realm: p.binding(), Project: p.Project, Identity: p.Identity, Fleet: p.Fleet, Release: FleetManagerReleaseName, Version: version, Objects: map[string]types.UID{}, Operation: providerOperation{Kind: kind, Request: request, Target: p.digest(), Phase: "preparing"}}
+	expected := providerReceipt{Schema: providerSchema, Cluster: p.ClusterUID, Namespace: p.Namespace, NamespaceUID: ns.UID, Realm: p.binding(), Project: p.Project, Identity: p.Identity, Fleet: p.Fleet, Release: FleetManagerReleaseName, Version: version, Objects: map[string]types.UID{}, Operation: providerOperation{Kind: kind, Request: request, Target: p.digest(), Phase: "preparing"}}
 	if err := l.load(ctx); err != nil {
 		return err
 	}
@@ -235,7 +238,10 @@ func (l *providerLifecycle) decode(cm *v1.ConfigMap) error {
 	}
 	s := &providerReceipt{}
 	issues, err := strict.UnmarshalStrict([]byte(cm.Data[lifecycleKey]), s)
-	if err != nil || len(issues) != 0 || s.Schema != 1 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
+	if err == nil && s.Schema != providerSchema {
+		return errProviderFormat
+	}
+	if err != nil || len(issues) != 0 || s.Session < 0 || s.Session > s.Revision || s.Origin != "" && !fleetNamespaceRE.MatchString(s.Origin) || s.Objects == nil || s.Operation.Phase == "" || !fleetNamespaceRE.MatchString(s.Operation.Request) || !(s.Operation.Kind == "bootstrap" || s.Operation.Kind == "install" || s.Operation.Kind == "restore" || s.Operation.Kind == "uninstall" || s.Operation.Kind == "upgrade" || s.Operation.Kind == "rotate" && s.Rotation != nil) || !validProviderPhase(s.Operation.Phase) {
 		return errReceipt
 	}
 	if !s.validUpgrade() || !s.validRetired() || !s.validRotation() || !s.validHandoff() {
@@ -299,6 +305,7 @@ func ownershipError(key string) error {
 	return fmt.Errorf("%s ownership, UID or configuration disagrees with %s", key, lifecycleName)
 }
 
+// A privileged swap for an identically stamped private object in the create gap is out of scope.
 // Only a recorded create or delete can explain a difference on retry.
 // The controller creates the broker claim asynchronously after the StatefulSet.
 func (l *providerLifecycle) compare(live providerReceipt) error {

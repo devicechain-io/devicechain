@@ -1030,6 +1030,8 @@ con `dcctl dead-letters list`). El stream es una cola de trabajo: un aviso regis
 así que en una instancia sana está vacío. El contador
 `devicechain_<área>_max_delivery_records_total{stream,outcome}` dice qué se hizo con cada aviso.
 
+El grabador traslada cada aviso a un segundo consumidor sin límite de entregas antes de confirmar el primero, de modo que una caída de la base de datos o del bróker mientras se escribe un mensaje fallido deja el aviso en espera y se reintenta hasta que el mensaje se escribe. El grabador ya no tiene un último intento. El resultado `lost` se conserva en el contador y los pods nuevos ya no lo generan; los pods de la versión anterior aún pueden generarlo mientras se despliega una actualización.
+
 Hay un consumidor que es una excepción, y está declarado como tal: el motor de detección de
 `event-processing` lee `resolved-events` desde su propio punto de control guardado. Confirma un
 evento solo cuando un punto de control lo cubre, y tras un reinicio vuelve a leer el stream desde
@@ -1278,6 +1280,7 @@ esa espera una sola vez.
 | `devicechain_eventmanagement_persist_collect_full_total` | Lotes que alcanzaron `persistence.maxBatch` sin agotar la espera. Una proporción cercana al 100% de las observaciones de `persist_batch_size` indica cola acumulada. |
 | `devicechain_eventmanagement_persist_handoff_depth` | Eventos esperando en el canal de entrega cuando un escritor terminó de recibir su lote. Cerca del tamaño del canal con lotes completos indica que el límite son los escritores o el almacén de eventos; cerca de 0 con pocos lotes completos es un goteo, lo cual es sano. |
 | `devicechain_eventmanagement_persist_store_held_events` | Eventos retenidos sin confirmar porque el almacén de eventos no puede aceptar escrituras. 0 cuando todo está sano; ve [Cuando el almacén de eventos no puede aceptar escrituras](#event-store-down). |
+| `devicechain_eventmanagement_persist_fence_conflict_held_events` | Eventos retenidos sin confirmar porque sigue activo el bloqueo de escritura del inquilino y este está activo o no se pudo verificar su estado. |
 
 `persist_duration_seconds` mide cada evento desde que un escritor lo toma hasta que su lote se
 confirma, incluido el tiempo, hasta `persistence.lingerMillis`, que espera a que el lote se llene y la espera a que otro escritor termine de recibir su lote,
@@ -1310,6 +1313,7 @@ retención y deja los eventos sin confirmar para el siguiente pod.
 | Alerta | Severidad | Qué significa | Qué hacer |
 | --- | --- | --- | --- |
 | `EventStoreRefusingWrites` | crítica | `event-management` retiene desde hace 2 minutos eventos que su base de datos rechazó (`devicechain_eventmanagement_persist_store_held_events` por encima de 0). No se está almacenando nada nuevo. | Averigüe por qué la base de datos rechaza escrituras. La causa habitual es un volumen lleno (`DatabaseVolumeCritical`; busca `No space left on device` en el registro del pod de la base de datos): amplíalo, ve [Dimensionar el almacén de eventos](./tuning-an-instance.md#event-store-sizing). Si no, busca un primario de solo lectura o un límite de conexiones agotado. Evita reiniciar `event-management` mientras tanto: cada reinicio gasta una de las cinco entregas de cada evento retenido. |
+| `EventPersistenceFenceConflict` | crítica | Un conflicto con el bloqueo de escritura de un inquilino lleva 2 minutos reteniendo eventos. | Comprueba el estado del inquilino y los puntos de restauración del registro y del almacén de eventos. |
 | `EventPersistBacklogGrowing` | advertencia | El consumidor de `event-management` tiene más de 1000 eventos en espera y la acumulación ha crecido de forma constante durante 10 minutos. | O bien el almacén está caído (`EventStoreRefusingWrites`), o bien la ingesta supera a la persistencia: ve [Ajustarlo](#tuning-it-1). |
 | `ConsumerHoldingForDatabase` | crítica | Un servicio retiene desde hace 2 minutos mensajes que su base de datos rechazó (`devicechain_<servicio>_store_held_messages` por encima de 0). Ese consumidor no avanza: no se resuelven eventos de dispositivos, no se aplican flancos de alarma, no se responden comandos, no se envían notificaciones o no se registran informes de actualización, según `consumer`. | Averigüe por qué la base de datos de ese servicio rechaza escrituras. La causa habitual es un volumen lleno (`DatabaseVolumeCritical`; busca `No space left on device` en el registro del pod de la base de datos): amplíalo (`spec.storage.size`). Si no, busca un primario de solo lectura o un límite de conexiones agotado. Evita reiniciar el servicio mientras tanto: cada reinicio gasta una de las cinco entregas de cada mensaje retenido. |
 

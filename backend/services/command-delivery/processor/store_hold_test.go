@@ -169,7 +169,7 @@ type outageDisposition struct {
 	calls    atomic.Int32
 }
 
-func (d *outageDisposition) MarkResponseLost(context.Context, string) (bool, error) {
+func (d *outageDisposition) MarkResponseLost(context.Context, model.LostResponse) (bool, error) {
 	if d.calls.Add(1) <= d.failures {
 		return false, d.err
 	}
@@ -256,9 +256,17 @@ func TestARosterFactIsHeldWhenItsFirstWriteFailsAndTheStoreIsDown(t *testing.T) 
 // last delivery.
 func TestAHeldRosterFactAndWritebackAreLeftUnackedOnShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
-
 	resumer := &outageResumer{failures: 1 << 30, err: holdtest.DiskFull}
+	// Shut down only once the handler is inside its hold: a fixed delay lets a loaded machine
+	// start the handler after the context is already done, which is a different path (no hold).
+	go func() {
+		for resumer.calls.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+
 	dead := &deadRecorder{}
 	rc := newTestRosterConsumer(realApi(t), nil)
 	rc.Resumer, rc.dead, rc.Hold = resumer, testDeadSink(dead), holdFor(&holdtest.Store{})

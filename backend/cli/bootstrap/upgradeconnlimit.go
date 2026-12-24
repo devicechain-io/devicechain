@@ -224,12 +224,27 @@ func growInstanceAndAreaLogins(ctx context.Context, q instanceDBQuerier, instanc
 	return have, ensureAreaLogins(ctx, q, instance, areas, peakAreaLimits(areaHave, want))
 }
 
+// An error past writer staging can follow a committed password change.
+type activeLoginError struct{ error }
+
+func (e activeLoginError) Unwrap() error { return e.error }
+
 // ensureAreaLogins runs ensureAreaLogin for every area login at the limit given for it.
 func ensureAreaLogins(ctx context.Context, q instanceDBQuerier, instance string, areas []areaLogin, limits []areaLimit) error {
-	for i, l := range areas {
-		l.Limit = limits[i].Limit
-		if err := ensureAreaLogin(ctx, q, instance, l); err != nil {
-			return err
+	// A staging failure stops the upgrade before Helm can restart pods. Finish
+	// every dormant role before changing a password used by the old release.
+	for _, staging := range []bool{true, false} {
+		for i, l := range areas {
+			if stagedWriter(l.Area) != staging {
+				continue
+			}
+			l.Limit = limits[i].Limit
+			if err := ensureAreaLogin(ctx, q, instance, l); err != nil {
+				if !staging {
+					return activeLoginError{err}
+				}
+				return err
+			}
 		}
 	}
 	return nil
@@ -326,6 +341,10 @@ func precheckUpgradeLogin(ctx context.Context, st *State) error {
 			"connections, re-sizing it (grow before the rollout, shrink after) and refusing a grow the "+
 			"relational store has no budget for", need.Instance))
 		for _, a := range need.Areas {
+			if stagedWriter(a.Area) {
+				wouldDo(fmt.Sprintf("stage the %s database role with NOLOGIN and mint its Secret if missing", a.Area))
+				continue
+			}
 			wouldDo(fmt.Sprintf("make area %s's database login %s exist with %d connections, minting its "+
 				"Secret %s if it is absent", a.Area, areaRoleName(st.Instance, a.Area), a.Limit,
 				areaDatabaseSecretName(st.Instance, a.Area)))
@@ -397,6 +416,12 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		}
 		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas,
 			lockFence(st, "changing the database logins"))
+		// Even a fresh mint may now be installed. From here on, compare
+		// generations for every consumer, including on a partial failure.
+		var active activeLoginError
+		if err == nil || errors.As(err, &active) {
+			clear(st.mintedAreaLogins)
+		}
 		return err
 	})
 	if errors.Is(err, errNoConnectionBudget) {
@@ -408,7 +433,7 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w%s",
 			st.Instance, admit.Limit, describeLoginLimit(have), err, describeConnectionShares(st))
 	}
-	if err != nil && dir == loginResizeShrink && !errors.Is(err, ErrClaimLost) {
+	if err != nil && dir == loginResizeShrink && st.pause == nil && !errors.Is(err, ErrClaimLost) {
 		// 🔴 A FAILED SHRINK WARNS; IT DOES NOT FAIL THE UPGRADE. By now the services are on
 		// the new release and running, and all a limit left too high costs is budget
 		// reserved that nothing uses — no instance is broken by it. Failing here would skip

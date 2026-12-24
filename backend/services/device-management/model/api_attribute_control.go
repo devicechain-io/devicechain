@@ -52,11 +52,14 @@ func attributeActivationTx(db *gorm.DB, readsActivation bool) []*sql.TxOptions {
 
 // Read the owning store's committed projection under the same transaction as
 // the effect. A prepared transition fences writes, it never authorizes one.
-func attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
+func (api *Api) attributeActivation(tx *gorm.DB, route rdb.EvidencePlacement) (control.Activation, error) {
 	if !attributeClaimsEnabled {
 		return control.Activation{}, nil
 	}
-	return readAttributeActivation(tx, route, true)
+	if state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState); state != nil && state.floor.placement.Known {
+		route = state.floor.placement
+	}
+	return api.readAttributeActivation(tx, route, true)
 }
 
 // A previously issued revision can be replayed without reading claim or
@@ -97,7 +100,7 @@ func lockAttributeActivation(tx *gorm.DB, delivery bool) (*gorm.DB, string, erro
 // calls it directly: a dormant writer must not wait on a policy read. Claim mutation rounds pass
 // delivery=false: they must still be able to settle their dispatch seals while a delivery hold
 // stands, but they cannot issue a configuration delivery.
-func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
+func (api *Api) readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
 	var active control.Activation
 	db, tenant, err := lockAttributeActivation(tx, delivery)
 	if err != nil {
@@ -120,6 +123,7 @@ func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery 
 	if err != nil {
 		return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 	}
+	var live uint64
 	if i.TenantId == "" {
 		if r.TenantId != "" {
 			return active, errControlDeferred
@@ -138,7 +142,8 @@ func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery 
 		if err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
-		if _, err := controljournal.CheckPlacement(db.Statement.Context, controljournal.DeviceManagement, i.binding(), route, now, false); err != nil {
+		live, err = api.controlWritePlacement(db.Statement.Context, i.binding(), route, now)
+		if err != nil {
 			return active, errControlDeferred
 		}
 		epoch, err := controlEpoch(db, tenant, now)
@@ -155,8 +160,40 @@ func readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery 
 	if policy.Effective != control.ModeEnforce || policy.ActivationEpoch == nil || *policy.ActivationEpoch <= 0 || policy.Revision == 0 {
 		return active, errControlDeferred
 	}
+	if state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState); delivery && state != nil {
+		state.floor.placement, state.floor.binding, state.floor.live = route, i.binding(), live
+	}
 	return control.Activation{Mode: control.ModeEnforce, Verified: true,
 		PolicyStamp: control.PolicyStamp{Tenant: tenant, Epoch: *policy.ActivationEpoch, Revision: policy.Revision}}, nil
+}
+
+type attributeWriteFloor struct {
+	placement              rdb.EvidencePlacement
+	binding                controljournal.ActivationBinding
+	live                   uint64
+	admittedAt, validUntil time.Time
+}
+
+func (api *Api) checkAttributeWriteFloor(ctx context.Context, floor attributeWriteFloor, now time.Time) error {
+	live, err := api.controlWritePlacement(ctx, floor.binding, floor.placement, now)
+	if err != nil || live != floor.live || now.Before(floor.admittedAt) ||
+		(!floor.validUntil.IsZero() && !now.Before(floor.validUntil)) {
+		return errControlDeferred
+	}
+	return nil
+}
+
+// The owner, device and claim locks hold the stored inputs. They do not
+// hold the live route or clock while the effect's SQL waits.
+func (api *Api) recheckAttributeWriteFloor(tx *gorm.DB, floor attributeWriteFloor) error {
+	if floor.binding.TenantId == "" {
+		return nil
+	}
+	now, err := controlClaimNow(tx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errControlDeferred, err)
+	}
+	return api.checkAttributeWriteFloor(tx.Statement.Context, floor, now)
 }
 
 func controlWriteMarker(stamp control.PolicyStamp) string {
@@ -235,10 +272,18 @@ func (api *Api) readLockedAttributeControl(tx *gorm.DB, device uint, active cont
 
 func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]controljournal.Row, active control.Activation) error {
 	fact := tx.WithContext(controlFactContext(tx.Statement.Context))
+	state, _ := fact.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+	if state == nil || state.floor.binding.TenantId != active.Tenant {
+		return errControlDeferred
+	}
 	now, err := controlClaimNow(fact)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errControlDeferred, err)
 	}
+	if err := api.checkAttributeWriteFloor(fact.Statement.Context, state.floor, now); err != nil {
+		return err
+	}
+	state.floor.admittedAt = now
 	for _, key := range keys {
 		row := rows[key]
 		row.TenantId, row.CapturedAt = active.Tenant, now
@@ -249,6 +294,9 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 		}
 		switch action {
 		case control.ActionContinue:
+			if until := row.Decision.ValidUntil; until != nil && (state.floor.validUntil.IsZero() || until.Before(state.floor.validUntil)) {
+				state.floor.validUntil = *until
+			}
 			rows[key] = row
 		case control.ActionRefuse:
 			return &ConfigurationRefusal{Code: string(row.Decision.Reason), Message: fmt.Sprintf("a control claim covers attribute %q; nothing was written", key)}
@@ -264,8 +312,8 @@ func (api *Api) admitAttributeKeys(tx *gorm.DB, keys []string, rows map[string]c
 // Both must respect a prepared transition and use the current tenant stamp,
 // and both pass the caller's current placement: a cleanup on a stale placement
 // is deferred exactly like a configuration write.
-func markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
-	active, err := attributeActivation(tx, route)
+func (api *Api) markAttributeCleanup(tx *gorm.DB, route rdb.EvidencePlacement) error {
+	active, err := api.attributeActivation(tx, route)
 	if err != nil || active.Mode != control.ModeEnforce {
 		return err
 	}
@@ -625,10 +673,10 @@ func (api *Api) ControlEnforced(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	var active control.Activation
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var err error
-		active, err = attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
+		active, err = api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 		return err
 	}, attributeActivationTx(db, true)...)
 	return err == nil && active.Verified && active.Mode == control.ModeEnforce, err

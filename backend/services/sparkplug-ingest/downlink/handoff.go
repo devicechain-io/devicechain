@@ -13,6 +13,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-sparkplug-ingest/host"
@@ -55,10 +56,12 @@ type dispatchAttempt struct {
 }
 
 func (d *Dispatcher) dispatchAvailable(tenant string) bool {
-	if d.handoffs == nil && !control.Enforced {
+	// CD checks the tenant's activation and route in the claim transaction.
+	// A configured reservation path must never fall back to a legacy claim.
+	if d.handoffs == nil {
 		return true
 	}
-	if d.handoffs != nil && d.handoffs.client != nil && d.handoffs.proofs != nil {
+	if d.handoffs.client != nil && d.handoffs.proofs != nil {
 		return true
 	}
 	log.Error().Str("tenant", tenant).Msg("Sparkplug dispatch requires the authenticated reservation client.")
@@ -66,20 +69,69 @@ func (d *Dispatcher) dispatchAvailable(tenant string) bool {
 }
 
 func (d *Dispatcher) claimLive(ctx context.Context, j *job) (string, bool, error) {
-	if d.handoffs == nil {
+	if d.handoffs != nil {
+		if j.nonce == "" {
+			return "", false, errors.New("live Sparkplug dispatch has no broker nonce")
+		}
+		return d.reserveHandoff(ctx, j, handoff.SiteSparkplugLive)
+	}
+	if !d.fenceClaims {
 		return d.claimer.ClaimDispatch(ctx, j.tenant, j.token, j.nonce)
 	}
-	if j.nonce == "" {
-		return "", false, errors.New("live Sparkplug dispatch has no broker nonce")
+	ref := cmddownlink.DispatchRef{Tenant: j.tenant, Token: j.token, PriorNonce: j.nonce}
+	confirmed, err := cmddownlink.ConfirmOnce(ctx, d.claimer, ref)
+	if err == cmddownlink.ErrDispatchLost {
+		return "", false, nil
 	}
-	return d.reserveHandoff(ctx, j, handoff.SiteSparkplugLive)
+	if err != nil {
+		return "", false, err
+	}
+	j.shadow = &shadowPermit{ctx: ctx, job: j, confirmed: confirmed}
+	return confirmed.Nonce(), true, nil
 }
 
 func (d *Dispatcher) claimWake(ctx context.Context, j *job) (string, bool, error) {
-	if d.handoffs == nil {
-		return d.claimer.Claim(ctx, j.tenant, j.token)
+	if d.handoffs != nil {
+		return d.reserveHandoff(ctx, j, handoff.SiteSparkplugWake)
 	}
-	return d.reserveHandoff(ctx, j, handoff.SiteSparkplugWake)
+	mark, won, err := d.claimer.Claim(ctx, j.tenant, j.token)
+	if !d.fenceClaims || err != nil || !won {
+		return mark, won, err
+	}
+	// The listing has no prior nonce. Rotate the mark through the same
+	// tenant-fenced confirmation as live, including if CD closed meanwhile.
+	j.nonce = mark
+	return d.claimLive(ctx, j)
+}
+
+// The awaiting record supplies the Sparkplug publish deadline.
+type shadowPermit struct {
+	ctx       context.Context
+	job       *job
+	confirmed *cmddownlink.ConfirmedDispatch
+	startBy   time.Time
+}
+
+func (p *shadowPermit) Consume(send func(time.Time) error) error {
+	outcome, err := p.confirmed.Send(p.ctx, func(context.Context) (handoff.Outcome, error) {
+		if p.job.nonce != p.confirmed.Nonce() || p.startBy.IsZero() {
+			return handoff.DefinitiveNoSend, host.ErrCommandAuthorization
+		}
+		if !p.job.stillLocated() {
+			return handoff.DefinitiveNoSend, host.ErrSessionDown
+		}
+		// The host classifies the MQTT result.
+		return handoff.Indeterminate, send(p.startBy)
+	})
+	if outcome == handoff.DefinitiveNoSend && err != nil && err == p.ctx.Err() {
+		return host.ErrTermEnded
+	}
+	return err
+}
+
+func (j *job) stillLocated() bool {
+	target, ok := j.src.Locate(j.device)
+	return ok && target == j.target
 }
 
 func (d *Dispatcher) reserveHandoff(ctx context.Context, j *job, site handoff.Site) (string, bool, error) {
@@ -128,7 +180,7 @@ func (d *Dispatcher) beginHandoff(ctx context.Context, j *job, w host.CommandWir
 		return nil, err
 	}
 	// A token can be remapped while the awaiting record is being written.
-	if target, ok := j.src.Locate(j.device); !ok || target != j.target {
+	if !j.stillLocated() {
 		return nil, host.ErrSessionDown
 	}
 	digest, err := hex.DecodeString(w.SHA256)
@@ -169,7 +221,7 @@ type sparkplugPermit struct {
 
 func (p sparkplugPermit) Consume(send func(startBy time.Time) error) error {
 	return p.SendOnce.Consume(func(startBy time.Time) error {
-		if target, ok := p.job.src.Locate(p.job.device); !ok || target != p.job.target {
+		if !p.job.stillLocated() {
 			return host.ErrSessionDown
 		}
 		if p.startBy.Before(startBy) {

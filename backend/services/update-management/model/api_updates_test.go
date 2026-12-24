@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/blob"
@@ -57,6 +59,66 @@ func (f *fakeDevices) DeviceOf(_ context.Context, tenant, device string) (Device
 type published struct {
 	device string
 	body   []byte
+}
+
+type slowDesired struct {
+	recorder
+}
+
+func (d *slowDesired) PublishDesired(ctx context.Context, device string, body []byte) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(4 * time.Second):
+		return d.recorder.PublishDesired(ctx, device, body)
+	}
+}
+
+func TestSlowSyncFirstPass(t *testing.T) {
+	testSlowOffers(t, false)
+}
+
+func TestSlowRosterFirstPass(t *testing.T) {
+	testSlowOffers(t, true)
+}
+
+func testSlowOffers(t *testing.T, roster bool) {
+	t.Helper()
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	components := []string{"radio", "boot", "display", "sensor"}
+	for _, name := range components {
+		e.availableComponent(t, "acme", name, "1.0.0", name, []byte(name))
+		_, err := e.api.AssignArtifact(ctx, "dev-1", name)
+		require.NoError(t, err)
+	}
+	views, err := e.api.CurrentUpdates(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, views, len(components))
+	synctest.Test(t, func(t *testing.T) {
+		d := &slowDesired{}
+		e.api.Desired = d
+		offer := func(c context.Context) error {
+			if roster {
+				return e.api.DeviceRosterChanged(c, "dev-1", true)
+			}
+			return e.api.PublishSyncAnswer(c, "dev-1", views)
+		}
+		err := offer(ctx)
+		var sent []string
+		for _, p := range d.sent {
+			msg, decodeErr := ota.DecodeDesiredUpdate(p.body)
+			require.NoError(t, decodeErr)
+			sent = append(sent, msg.Assignment.Component)
+		}
+		require.ElementsMatch(t, components, sent, "first pass truncated: %v", err)
+		require.NoError(t, err)
+
+		short, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		require.ErrorIs(t, offer(short), context.DeadlineExceeded, "truncated offer reported complete")
+		require.Len(t, d.sent, 7)
+	})
 }
 
 // recorder is the device-desired channel: it keeps every message in order.
@@ -133,9 +195,14 @@ func newUpdateEnv(t *testing.T) *updateEnv {
 // completion path.
 func (e *updateEnv) availableArtifact(t *testing.T, tenant, token, version string, content []byte) *Artifact {
 	t.Helper()
+	return e.availableComponent(t, tenant, token, version, "firmware", content)
+}
+
+func (e *updateEnv) availableComponent(t *testing.T, tenant, token, version, component string, content []byte) *Artifact {
+	t.Helper()
 	ctx := tenantCtx(tenant)
 	req := validRequest(token, content)
-	req.Version = version
+	req.Version, req.Component = version, component
 	a, err := e.api.CreateArtifact(ctx, req)
 	require.NoError(t, err)
 	ref, err := e.store.Put(ctx, blobKey(tenant, token), bytes.NewReader(content), blobPutOpts(int64(len(content))))
@@ -417,6 +484,53 @@ func TestDeadlineSweepCountsFailedWritesAndKeepsTheLastError(t *testing.T) {
 	require.Zero(t, res.TimedOut+res.Unknown)
 }
 
+func TestDeadlineSweepRotatesWhenOneTenantFillsThePass(t *testing.T) {
+	e := newUpdateEnv(t)
+	e.availableArtifact(t, "acme", "fw", "1.0.0", []byte("acme firmware"))
+	e.availableArtifact(t, "globex", "fw", "1.0.0", []byte("globex firmware"))
+	for _, device := range []string{"dev-1", "dev-2"} {
+		_, err := e.api.AssignArtifact(tenantCtx("acme"), device, "fw")
+		require.NoError(t, err)
+	}
+	e.advance(time.Minute)
+	other, err := e.api.AssignArtifact(tenantCtx("globex"), "dev-1", "fw")
+	require.NoError(t, err)
+	e.advance(2 * time.Hour)
+
+	res, err := e.api.SweepDeadlines(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.TimedOut)
+	require.Equal(t, ota.StateQueued, e.state(t, "globex", other))
+	res, err = e.api.SweepDeadlines(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.TimedOut)
+	require.Equal(t, ota.StateTimedOut, e.state(t, "globex", other))
+}
+
+// One overdue attempt in each of 50 tenants all move in one pass: tenant turns are bounded by the
+// move limit, not by a fixed page count, as the query this replaced was.
+func TestDeadlineSweepMovesOneAttemptOfEveryTenantInOnePass(t *testing.T) {
+	e := newUpdateEnv(t)
+	const tenants = 50
+	versions := make(map[string]*UpdateAssignmentView, tenants)
+	for i := 0; i < tenants; i++ {
+		tenant := fmt.Sprintf("tenant-%02d", i)
+		e.devices.profiles[tenant+"/dev-1"] = "gateway"
+		e.profiles.known[tenant] = []string{"gateway"}
+		e.availableArtifact(t, tenant, "fw", "1.0.0", []byte("firmware "+tenant))
+		v, err := e.api.AssignArtifact(tenantCtx(tenant), "dev-1", "fw")
+		require.NoError(t, err)
+		versions[tenant] = v
+	}
+	e.advance(2 * time.Hour)
+	res, err := e.api.SweepDeadlines(t.Context(), 200)
+	require.NoError(t, err)
+	require.Equal(t, tenants, res.TimedOut)
+	for tenant, v := range versions {
+		require.Equal(t, ota.StateTimedOut, e.state(t, tenant, v), tenant)
+	}
+}
+
 func TestDeadlinesTimeOutBeforeInstallAndLeaveUnknownAfter(t *testing.T) {
 	e := newUpdateEnv(t)
 	e.availableArtifact(t, "acme", "fw-1", "1.0.0", []byte("firmware one"))
@@ -560,3 +674,23 @@ func blobKey(tenant, token string) blob.Key {
 }
 
 func blobPutOpts(n int64) blob.PutOptions { return blob.PutOptions{MaxSize: n} }
+
+func TestSyncFindsLiveAssignmentBehindFinishedComponents(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	e.availableArtifact(t, "acme", "fw", "1", []byte("firmware"))
+	live, err := e.api.AssignArtifact(ctx, "dev-1", "fw")
+	require.NoError(t, err)
+	for i := range MaxComponentsPerSync {
+		name := "radio-" + string(rune('a'+i))
+		e.availableComponent(t, "acme", name, "1", name, []byte(name))
+		v, err := e.api.AssignArtifact(ctx, "dev-1", name)
+		require.NoError(t, err)
+		_, err = e.api.CancelUpdate(ctx, v.Assignment.Token)
+		require.NoError(t, err)
+	}
+	views, err := e.api.CurrentUpdates(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	require.Equal(t, live.Attempt.Token, views[0].Attempt.Token)
+}

@@ -94,7 +94,10 @@ hack/                         license headers, dev scripts, and the ten VALIDATI
                               mint judged straight after the recovery bootstrap, then its credentials
                               removed and repaired by `dcctl upgrade`, with a no-upgrade control and a
                               recovery bootstrap whose area repair is planted out; it shares its judges
-                              with `intent-rig.sh` through `hack/lib/area-rig.sh`),
+                              with `intent-rig.sh` through `hack/lib/area-rig.sh`; its opt-in
+                              `fences` stage restores a pre-deletion registry beside the latest
+                              events, which bootstrap must hold before Helm, with a planted-out
+                              check that must turn it red; run it when restore_fences.go changes),
                               `tofu-rerun-rig.sh` (a failed install recovers on re-run; run it when
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
                               `ota-rig.sh` (the reference device in examples/ota-device takes a
@@ -177,7 +180,8 @@ _legacy/                      archived pre-migration SiteWhere code — NOT in t
 
 ## Shared patterns — check before you write a helper
 
-Before writing a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
+Read the matching practice in [backend/PRACTICES.md](backend/PRACTICES.md) before you choose or write a
+helper. For a helper, retry loop, chunking loop, cache or lock sequence, look the need up in
 [`backend/core/PATTERNS.md`](backend/core/PATTERNS.md): SQL `IN` lists and batch lookups, row locking,
 consistent reads, stale writes, the database clock, per-tenant sweeps, Postgres error classification. The
 project skill `devicechain-shared-patterns` (`.claude/skills/`) carries the same catalog and loads on those tasks.

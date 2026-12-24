@@ -60,7 +60,7 @@ const alarmCycleLockBudget = 45 * time.Second
 // the commit marker: even a restart after a failed concurrent build must
 // not take the cutover locks again. Migrations are serialized by the area.
 func NewAlarmCyclesSchema() *gormigrate.Migration {
-	return &gormigrate.Migration{ID: "20270415000001", Migrate: func(db *gorm.DB) error {
+	return &gormigrate.Migration{ID: "20270420000302", Migrate: func(db *gorm.DB) error {
 		var captured bool
 		if err := db.Raw(`SELECT EXISTS (SELECT FROM pg_trigger
 			WHERE tgrelid = '"device-management".alarms'::regclass AND tgname = 'record_alarm_cycle')`).Scan(&captured).Error; err != nil {

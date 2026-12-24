@@ -138,6 +138,8 @@ dcctl install local --restore-rdb-from dc-rdb
 
 **2. 使用原根密钥重建实例，并恢复事件数据。**
 
+执行 bootstrap 前，将实例工作负载缩容到零，并暂停外部写入方和消息代理客户端，包括重放消费者。`dcctl` 会等待两个数据库的主节点就绪，并在启动 Helm 前检查租户删除写入屏障。如果仍有写入方在运行，请先停止它，然后重新运行 `dcctl bootstrap`。如果恢复因其他原因被阻止，重新运行 `dcctl bootstrap` 不会改变结果，因为已存在的数据库集群不会再次被恢复。请从更早的时间点重建超前的那个存储：事件存储先运行 `dcctl destroy --keep-backups`，再运行带 `--restore-tsdb-from` 和 `--restore-tsdb-at` 的 `dcctl bootstrap`（不要加 `--restore-root-key`）；关系存储运行带 `--restore-rdb-from` 和 `--restore-rdb-at` 的 `dcctl install`。即使重试时省略恢复参数，也会再次检查恢复后的数据库。
+
 ```bash
 dcctl bootstrap local my-instance \
   --restore-root-key ~/backups/my-instance-rootkey.escrow \
@@ -311,7 +313,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 
 `dcctl destroy` 会删除实例在共享关系存储中的数据库，其中保存的一切都随之消失：租户、用户和角色、设备类型和配置文件、设备及其凭据、检测规则、仪表板、出站连接器、通知渠道、告警以及最新已知状态。这些都无法跨越密钥更换保留下来。关系数据库备份也无济于事：其中的机密由旧密钥封装，而恢复它会把旧密钥一并带回，这与更换密钥恰恰相反。没有任何命令可以整体导出实例的配置。仪表板可以从控制台导出并导入新实例，设备可以从 CSV 文件导入（[导入设备](../guides/importing-devices.md)）。其余内容都需要重新创建。
 
-事件历史可以保留下来。事件存储中没有密文，因此其备份不需要根密钥。使用 `--keep-backups` 执行 destroy，再使用 `--restore-tsdb-from` 执行 bootstrap，方法见[恢复实例](#recover)。事件历史按租户令牌和设备令牌存储，因此会与你用相同令牌重新创建的租户和设备对应起来。对于没有重新创建的租户，其遥测数据会留在事件存储中，却没有租户行来驱动删除。如果不带 `--keep-backups`，destroy 会删除保存在集群自身对象存储中的事件存储备份。
+事件历史可以保留下来。事件存储中没有密文，因此其备份不需要根密钥。使用 `--keep-backups` 执行 destroy，再使用 `--restore-tsdb-from` 执行 bootstrap，方法见[恢复实例](#recover)。事件历史按租户令牌和设备令牌存储，因此会与你用相同令牌重建的原租户和原设备对应起来。重建前请核对租户名册和停用历史。保留已停用的令牌，并为替代租户分配新令牌。对于没有重新创建的租户，其遥测数据会留在事件存储中，却没有租户行来驱动删除。如果不带 `--keep-backups`，destroy 会删除保存在集群自身对象存储中的事件存储备份。
 
 ### 重新创建实例 {#replace-root-key-steps}
 

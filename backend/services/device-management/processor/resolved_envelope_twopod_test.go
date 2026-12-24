@@ -14,6 +14,7 @@ import (
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
+	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -77,7 +78,7 @@ func TestTwoPodsSharingTheDurableLoseAndDuplicateNothing(t *testing.T) {
 	t.Cleanup(func() { zerolog.SetGlobalLevel(prev) })
 
 	const events = 6000
-	srv := startReadersServer(t)
+	srv := dctest.StartJetStream(t)
 	instance := fmt.Sprintf("envtwo%d", time.Now().UnixNano())
 	base := time.Now().Add(-time.Minute)
 	spec := pipelineSpec{

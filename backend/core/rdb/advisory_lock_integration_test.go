@@ -354,3 +354,22 @@ func TestMigrationStartupAdvisoryLockPostgresCancelledWaiter(t *testing.T) {
 	advisoryWait(t, observer, key, false, 0)
 	require.Zero(t, advisoryRows(t, observer, key, true))
 }
+
+func TestMigrationStartupOneDeadlinePostgres(t *testing.T) {
+	for _, budget := range []time.Duration{0, 4 * time.Minute} {
+		var balances []time.Duration
+		mgr, _, _, _, _ := advisoryStartup(t, func(tx *gorm.DB) error {
+			left := tx.Statement.Context.Value(migrationLockKey{}).(*time.Duration)
+			balances = append(balances, *left)
+			*left -= time.Second
+			return nil
+		})
+		mgr.MigrationBudget = budget
+		mgr.Migrations = append(mgr.Migrations, &gormigrate.Migration{ID: "20261114000001", Migrate: mgr.Migrations[0].Migrate})
+		require.NoError(t, mgr.ExecuteInitialize(t.Context()))
+		if budget == 0 {
+			budget = 75 * time.Second
+		}
+		require.Equal(t, []time.Duration{budget, budget - time.Second}, balances)
+	}
+}

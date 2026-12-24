@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"strconv"
@@ -36,7 +37,8 @@ type stalledLogin struct {
 	final []byte
 }
 
-func startStalledLogin(t *testing.T, dsn, database, user, password string) *stalledLogin {
+// settings are startup parameters any client may choose for its own session.
+func startStalledLogin(t *testing.T, dsn, database, user, password string, settings map[string]string) *stalledLogin {
 	u, err := url.Parse(dsn)
 	require.NoError(t, err)
 	conn, err := net.DialTimeout("tcp", u.Host, 5*time.Second)
@@ -44,7 +46,9 @@ func startStalledLogin(t *testing.T, dsn, database, user, password string) *stal
 	t.Cleanup(func() { conn.Close() })
 	require.NoError(t, conn.SetDeadline(time.Now().Add(3*time.Minute)))
 	fe := pgproto3.NewFrontend(conn, conn)
-	fe.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersionNumber, Parameters: map[string]string{"user": user, "database": database}})
+	params := map[string]string{"user": user, "database": database}
+	maps.Copy(params, settings)
+	fe.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersionNumber, Parameters: params})
 	require.NoError(t, fe.Flush())
 	msg, err := fe.Receive()
 	require.NoError(t, err)
@@ -126,6 +130,108 @@ func (l *stalledLogin) finish() bool {
 			return false
 		}
 	}
+}
+
+// heldLogin is a login the server has accepted but does not list yet.
+type heldLogin struct {
+	*stalledLogin
+	pid int32
+	// release lets the login go on and reports whether it opened a session
+	// that answers. The server sends its acceptance even to a login it ends.
+	release func() bool
+}
+
+// holdUnlistedLogin opens a login of user that PostgreSQL accepts and then
+// holds before pg_stat_activity lists it. A client can do that to its own
+// login with post_auth_delay. Any signal to the backend ends that pause early,
+// so hold the login on a catalog lock instead: one that asks for another
+// client encoding reads pg_conversion before it is listed.
+//
+// The lock is in the identity database. In dcctl's own database it would also
+// hold a login of dcctl that has to rebuild the catalog cache file.
+func holdUnlistedLogin(t *testing.T, f installFixture, user, password string) heldLogin {
+	require.NoError(t, f.fleet.Gorm.Exec("GRANT CONNECT ON DATABASE "+f.Identity.Database+" TO "+rdb.QuoteIdentifier(user)).Error)
+	lock := f.um.Gorm.Begin()
+	require.NoError(t, lock.Error)
+	t.Cleanup(func() { lock.Rollback() })
+	require.NoError(t, lock.Exec("LOCK TABLE pg_catalog.pg_conversion IN ACCESS EXCLUSIVE MODE").Error)
+	h := heldLogin{stalledLogin: startStalledLogin(t, f.fleet.DSN, f.Identity.Database, user, password, map[string]string{"client_encoding": "LATIN1"})}
+	opened := make(chan bool, 1)
+	go func() { opened <- h.finish() }()
+	var pids []int32
+	for end := time.Now().Add(10 * time.Second); len(pids) != 1; time.Sleep(20 * time.Millisecond) {
+		require.True(t, time.Now().Before(end), "no unlisted login waits for the lock, so this case proves nothing")
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT pid FROM pg_locks WHERE relation = 'pg_conversion'::regclass AND NOT granted
+AND database = (SELECT oid FROM pg_database WHERE datname = ?) AND pid NOT IN (SELECT pid FROM pg_stat_activity)`, f.Identity.Database).Scan(&pids).Error)
+	}
+	h.pid = pids[0]
+	h.release = func() bool {
+		require.NoError(t, lock.Rollback().Error)
+		return <-opened && h.alive()
+	}
+	return h
+}
+
+// queryHook runs before each statement of a connection.
+type queryHook func(sql string)
+
+func (h queryHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	h(d.SQL)
+	return ctx
+}
+func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The proof that no session of the role remains must hold on a busy server,
+// where logins of other roles come and go, and must not take a login that
+// refuses to end for one that is gone.
+func TestFleetPGRotateProofOfNoSession(t *testing.T) {
+	t.Parallel()
+	f := newInstallFixture(t)
+	user := rdb.AreaRoleName(f.Fleet.Database, "fleet")
+	connect := func(t *testing.T, hook queryHook) *pgx.Conn {
+		cfg, err := pgx.ParseConfig(f.fleet.DSN)
+		require.NoError(t, err)
+		cfg.User, cfg.Password, cfg.Tracer = user, f.Fleet.RuntimePassword, hook
+		c, err := pgx.ConnectConfig(t.Context(), cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { c.Close(context.Background()) })
+		return c
+	}
+
+	t.Run("a login of another role that ends meanwhile", func(t *testing.T) {
+		var held *heldLogin
+		vanished := 0
+		conn := connect(t, func(sql string) {
+			switch {
+			case strings.Contains(sql, "FROM pg_locks WHERE pid IS NOT NULL"):
+				h := holdUnlistedLogin(t, f, f.Identity.Database, f.Identity.OwnerPassword)
+				held = &h
+			case strings.Contains(sql, "pg_terminate_backend($1") && held != nil:
+				var ended bool
+				require.NoError(t, f.fleet.Gorm.Raw("SELECT pg_terminate_backend(?, 5000)", held.pid).Scan(&ended).Error)
+				require.True(t, ended)
+				require.False(t, held.release())
+				held = nil
+				vanished++
+			}
+		})
+		require.NoError(t, endOtherSessions(t.Context(), conn))
+		require.NotZero(t, vanished, "no login ended before its termination, so this case proves nothing")
+	})
+
+	t.Run("a login that does not end", func(t *testing.T) {
+		held := holdUnlistedLogin(t, f, user, f.Fleet.RuntimePassword)
+		signal := func(name string) error {
+			return f.fleet.Gorm.Exec(fmt.Sprintf("COPY (SELECT 1) TO PROGRAM 'kill -%s %d'", name, held.pid)).Error
+		}
+		conn := connect(t, func(string) {})
+		require.NoError(t, signal("STOP"))
+		t.Cleanup(func() { _ = signal("CONT") })
+		require.ErrorIs(t, endOtherSessions(t.Context(), conn), errRotation)
+		require.NoError(t, signal("CONT"))
+		require.NoError(t, endOtherSessions(t.Context(), conn))
+		require.False(t, held.release(), "the login opened a session after the proof")
+	})
 }
 
 // A holder of the leaked runtime password must neither block the rotation
@@ -225,7 +331,7 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 	t.Run("a handshake stalled across the commit does not open a session", func(t *testing.T) {
 		t.Parallel()
 		f, _, user := setup(t)
-		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword)
+		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword, nil)
 		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
 		require.NoError(t, err)
 		require.True(t, changed)
@@ -238,17 +344,23 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 	t.Run("a handshake completed after the commit does not survive", func(t *testing.T) {
 		t.Parallel()
 		f, roots, user := setup(t)
-		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword)
+		stalled := startStalledLogin(t, f.fleet.DSN, f.Fleet.Database, user, f.Fleet.RuntimePassword, nil)
 		opened := make(chan bool, 1)
 		started := false
 		committed := func(ctx context.Context) error {
 			if started {
 				return nil
 			}
-			// The candidate logs in only once the change has committed.
+			// The candidate logs in only once the change has committed. Only
+			// a refused password means it has not. The rotation calls this
+			// once after the commit, so another error must not pass for that.
 			c, err := f.Fleet.connect(ctx, roots, user, candidate)
-			if err != nil {
+			if rdb.IsInvalidPassword(err) {
 				return nil
+			}
+			if err != nil {
+				t.Errorf("the probe for the commit could not connect: %v", err)
+				return err
 			}
 			c.Close(ctx)
 			started = true
@@ -266,6 +378,23 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 		require.False(t, stalled.alive(), "a session opened with the old password after the change survived the rotation")
 	})
 
+	t.Run("a login held after authentication does not survive", func(t *testing.T) {
+		t.Parallel()
+		f, _, user := setup(t)
+		held := holdUnlistedLogin(t, f, user, f.Fleet.RuntimePassword)
+		// Drop the catalog cache file of dcctl's database before and during the
+		// rotation, as autovacuum may at any moment. dcctl's next login opens
+		// every cached catalog to rebuild it.
+		vacuum := func(ctx context.Context) error {
+			return f.fleet.Gorm.WithContext(ctx).Exec("VACUUM (FREEZE) pg_catalog.pg_class").Error
+		}
+		require.NoError(t, vacuum(t.Context()))
+		changed, err := f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, vacuum)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, held.release(), "a login let in with the old password before the change opened a session after the rotation")
+	})
+
 	// A holder with a session from before the commit keeps ending every
 	// session of the role, dcctl's included. dcctl either wins and leaves no
 	// holder session, or stops with the administrator's step; after that
@@ -273,8 +402,20 @@ func TestFleetPGRotateRuntimePasswordAgainstAHolder(t *testing.T) {
 	t.Run("a holder ending dcctl's sessions gets the administrator's step", func(t *testing.T) {
 		t.Parallel()
 		f, roots, user := setup(t)
+		// On success the last fence runs after the password change is visible
+		// and before settleSessions opens its candidate-password connection.
+		// Use the server clock so the fence and backend_start are comparable.
+		var fencedAt time.Time
+		stampFence := func(ctx context.Context) error {
+			var err error
+			fencedAt, err = rdb.WallNow(f.fleet.Gorm.WithContext(ctx), time.Now)
+			return err
+		}
 		var holders []*pgx.Conn
 		killer := func(ctx context.Context) error {
+			if err := stampFence(ctx); err != nil {
+				return err
+			}
 			c, err := f.Fleet.connect(ctx, roots, user, f.Fleet.RuntimePassword)
 			if err != nil {
 				return nil
@@ -300,15 +441,61 @@ WHERE usename = current_user AND pid <> pg_backend_pid()`); err != nil {
 			require.ErrorIs(t, err, ErrRuntimeSessionsHeld)
 			// The administrator's step: end the role's sessions as a superuser.
 			require.NoError(t, f.fleet.Gorm.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ?", user).Error)
-			changed, err = f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, offline)
+			// If the first attempt stopped before commit, a holder can log
+			// in again before the retry. Leave that session open for the drain.
+			reconnected, reconnectErr := f.Fleet.connect(t.Context(), roots, user, f.Fleet.RuntimePassword)
+			if reconnectErr == nil {
+				t.Logf("the holder reconnected before the retry (pid %d)", reconnected.PgConn().PID())
+				t.Cleanup(func() { reconnected.Close(context.Background()) })
+			} else {
+				require.True(t, rdb.IsInvalidPassword(reconnectErr), "checking the holder's reconnect: %v", reconnectErr)
+			}
+			fencedAt = time.Time{}
+			changed, err = f.Fleet.RotateRuntimePassword(t.Context(), f.CA, "fleet", candidate, plain, stampFence)
 			require.NoError(t, err)
 			require.True(t, changed)
 		}
 		require.NotEmpty(t, holders, "the holder never connected")
-		// The holder's own loop uses its connection, so ask the server.
-		var left int64
-		require.NoError(t, f.fleet.Gorm.Raw("SELECT count(*) FROM pg_stat_activity WHERE usename = ?", user).Scan(&left).Error)
-		require.Zero(t, left, "a holder session survived the rotation")
+		require.False(t, fencedAt.IsZero(), "successful rotation never reached the offline fence")
+
+		// The candidate connection can still be listed while PostgreSQL
+		// processes its close. An old-password backend started before the
+		// post-commit fence, even if it finished authentication later.
+		var sessions []struct {
+			PID             int32 `gorm:"column:pid"`
+			BackendStart    time.Time
+			State           string
+			BackendType     string
+			ApplicationName string
+		}
+		require.NoError(t, f.fleet.Gorm.Raw(`SELECT pid, backend_start, state, backend_type, application_name
+FROM pg_stat_activity WHERE usename = ? ORDER BY pid`, user).Scan(&sessions).Error)
+		oldSessions := 0
+		for _, s := range sessions {
+			t.Logf("pid=%d backend_start=%s state=%q backend_type=%q application_name=%q",
+				s.PID, s.BackendStart.Format(time.RFC3339Nano), s.State, s.BackendType, s.ApplicationName)
+			if !s.BackendStart.After(fencedAt) {
+				oldSessions++
+			}
+		}
+		require.Zero(t, oldSessions, "a session started at or before the post-commit fence (%s) survived the rotation", fencedAt.Format(time.RFC3339Nano))
+		old, err := f.Fleet.connect(t.Context(), roots, user, f.Fleet.RuntimePassword)
+		if old != nil {
+			old.Close(t.Context())
+		}
+		require.True(t, rdb.IsInvalidPassword(err), "the server did not reject a new login with the old password: %v", err)
+	})
+
+	// Nobody ends dcctl's connections here, so the refusal must not say so.
+	t.Run("a server that does not answer dcctl's logins", func(t *testing.T) {
+		t.Parallel()
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer l.Close()
+		d := InstallDatabase{Host: "127.0.0.1", Port: uint16(l.Addr().(*net.TCPAddr).Port), Database: "silent"}
+		err = d.settleSessions(t.Context(), x509.NewCertPool(), "fleet", candidate)
+		require.ErrorIs(t, err, errTimedOut)
+		require.NotErrorIs(t, err, ErrRuntimeSessionsHeld)
 	})
 }
 

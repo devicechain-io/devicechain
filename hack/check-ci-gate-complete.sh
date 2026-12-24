@@ -40,7 +40,9 @@ except ImportError:
 
 path, bash, mode = sys.argv[1:]
 with open(path, encoding="utf-8") as fh:
-    jobs = yaml.safe_load(fh)["jobs"]
+    workflow = yaml.safe_load(fh)
+jobs = workflow["jobs"]
+
 
 def fleet_tests():
     """Every top-level Test function in the two packages the legs cover, read from the sources."""
@@ -158,16 +160,21 @@ def inspect(jobs):
     missing = set(jobs) - set(needs) - {"ci-complete"}
     if missing:
         raise ValueError(f"unguarded jobs: {sorted(missing)}")
-    if str(gate.get("if", "")).strip() not in ("always()", "${{ always() }}"):
-        raise ValueError("ci-complete must run on always()")
+    if gate.get("name") != "ci-complete" or gate.get("if") != "always()":
+        raise ValueError("ci-complete must report the required check on every run")
     # A tolerated failure can look like success in needs. Check the declaration,
     # including expressions, before trusting any result.
     for name, job in jobs.items():
         if job.get("continue-on-error", False) is not False:
             raise ValueError(f"unreviewed continue-on-error: {name}")
     # A tolerated step could hide a failed integration test or workspace audit.
-    for name in ("integration", "integration-pg17"):
-        for step in jobs[name].get("steps", []):
+    for name, output in (("integration", "integration"), ("integration-pg17", "integration_device_pg17")):
+        job = jobs[name]
+        plan = f"needs.discover.outputs.{output}"
+        if (job.get("needs") != "discover" or job.get("if") != f"{plan} != '[]'"
+                or job.get("strategy", {}).get("matrix") != {"leg": "${{ fromJson(" + plan + ") }}"}):
+            raise ValueError(f"{name} must schedule every planned leg")
+        for step in job.get("steps", []):
             if step.get("continue-on-error", False) is not False:
                 raise ValueError(f"{name} steps must block ci-complete")
     for job in ("sim-traffic", "demo-platform", "demo-hud", "towerpulse-model", "harborpulse-model", "video-capture"):
@@ -179,12 +186,21 @@ def inspect(jobs):
     checker = jobs["migrations-complete"]
     if set(checker["needs"]) != versions | {"discover"}:
         raise ValueError("migration receipts must cover every database")
+    pinned = "needs.discover.outputs.migrations == 'true'"
+    scope = "needs.discover.outputs.postgres_scope"
+    extra = pinned + f" && ({scope} == 'full' || {scope} == 'full-pr')"
     for name in versions | {"migrations-complete"}:
-        if jobs[name].get("if") != "needs.discover.outputs.migrations == 'true'":
+        expected_if = {"migrations": pinned, "migrations-complete": "always() && " + pinned}.get(name, extra)
+        if jobs[name].get("if") != expected_if:
             raise ValueError(f"{name} must follow the migrations plan")
         if any(step.get("continue-on-error", False) is not False for step in jobs[name]["steps"]):
             raise ValueError(f"{name} must enforce each step")
     for name in versions:
+        step, = [s for s in jobs[name]["steps"] if s.get("id") == "verify"]
+        major = "17" if name == "migrations-pg17" else "16"
+        if (step.get("env", {}).get("MDIFF_EXPECT_PG_MAJOR") != major or "if" in step
+                or step.get("run") != 'hack/migration-diff.sh verify "${{ matrix.part }}"'):
+            raise ValueError(f"{name} must verify every part against PostgreSQL {major}")
         matrix = jobs[name]["strategy"]["matrix"]
         parts = matrix.get("part", [])
         if set(matrix) != {"part"} or sorted(parts) != ["planner", "replay", "replay-fleet", "schema"]:
@@ -205,9 +221,9 @@ def inspect(jobs):
                                                   "Verify split Go coverage", "Verify full race coverage"]:
         raise ValueError("expected ci-complete job, integration, split Go and full-race verdicts")
     step, integration, split, race = verdicts
-    integration_if = "needs.discover.outputs.integration != '[]' || needs.discover.outputs.integration_device_pg17 != '[]'"
-    if (integration.get("if") != integration_if or integration.get("continue-on-error", False) is not False
-            or integration.get("env") != {"INTEGRATION_PLAN": "${{ needs.discover.outputs.integration }}",
+    if ("if" in integration or integration.get("continue-on-error", False) is not False
+            or integration.get("env") != {"INTEGRATION_ALL": "${{ needs.discover.outputs.integration_all }}",
+                                          "INTEGRATION_PLAN": "${{ needs.discover.outputs.integration }}",
                                           "INTEGRATION_PG17_PLAN": "${{ needs.discover.outputs.integration_device_pg17 }}"}
             or integration["run"] != 'python3 -I hack/ci-test-inventory.py verify-integration "$RUNNER_TEMP/integration-evidence"'):
         raise ValueError("ci-complete must verify every planned integration leg's receipt")
@@ -227,13 +243,38 @@ def inspect(jobs):
     return step["run"]
 
 
-def exercise(script):
+def run_verdict(bash, script, env, cwd):
     if os.name == "nt":
         # Native jq writes CRLF to pipes by default. Bash reads the CR as
         # part of the job name and never recognizes a planned skip for go.
         script = 'jq() { command jq -b "$@"; }\n' + script
+    return subprocess.run([bash, "-e", "-s"], input=script, text=True, encoding="utf-8",
+                          cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+
+
+def exercise(script, *, report=False):
+    script = r"""python3() {
+  local output
+  output=$("$CI_FIXTURE_PYTHON" "$@") || return
+  printf '%s\n' "${output//$'\r'/}"
+}
+""" + script
+    root = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+
+    def verdict(label, needs, green, event="merge_group", base="", error=""):
+        env = dict(os.environ, NEEDS=json.dumps(needs), GITHUB_EVENT_NAME=event,
+                   GITHUB_BASE_REF=base, GITHUB_REF="refs/heads/main", CI_FIXTURE_PYTHON=sys.executable)
+        proc = run_verdict(bash, script, env, root)
+        diagnostic = error or "::error::"
+        if proc.returncode != (0 if green else 1) or (not green and diagnostic not in proc.stdout):
+            raise ValueError(f"{label}: unexpected verdict (exit {proc.returncode})\n{proc.stdout}")
+        if report and not green:
+            detail = next(line for line in proc.stdout.splitlines() if diagnostic in line)
+            print(f"  {label}: {detail}")
+
     # Use the same script for both directions so a missing jq, broken shell or
     # unconditional exit cannot satisfy the negative controls.
+    all_success = {name: {"result": "success", "outputs": {}} for name in jobs if name != "ci-complete"}
     for label, job, result, outputs, green in [
         ("all pass", "go", "success", {"draft": "false"}, True),
         ("planned skip", "go", "skipped", {"draft": "false", "go_legs": "[]"}, True),
@@ -263,33 +304,55 @@ def exercise(script):
         ("PG17 result missing", "integration-pg17", None, {"draft": "false"}, False),
         ("integration planned skip", "integration", "skipped", {"draft": "false", "integration": "[]"}, True),
         ("integration unexpected skip", "integration", "skipped", {"draft": "false", "integration": "[{}]"}, False),
+        ("PG17 planned skip", "integration-pg17", "skipped", {"draft": "false", "integration_device_pg17": "[]"}, True),
+        ("planned PG17 job skipped", "integration-pg17", "skipped", {"draft": "false", "integration_device_pg17": "[{}]"}, False),
+        ("planned PG17 job cancelled", "integration-pg17", "cancelled", {"draft": "false", "integration_device_pg17": "[{}]"}, False),
         ("reported PG17 failure", "integration-pg17", "failure", {"draft": "false"}, False),
         ("missing migration receipts", "migrations-complete", "failure", {"draft": "false", "migrations": "true"}, False),
         ("migration receipts cancelled", "migrations-complete", "cancelled", {"draft": "false", "migrations": "true"}, False),
         ("migration receipts skipped", "migrations-complete", "skipped", {"draft": "false", "migrations": "true"}, False),
-        ("migration receipts planned skip", "migrations-complete", "skipped", {"draft": "false", "migrations": "false"}, True),
-        ("migrations all pass", "migrations-pg17", "success", {"draft": "false", "migrations": "true"}, True),
         ("migrations PG16 failure", "migrations", "failure", {"draft": "false", "migrations": "true"}, False),
         ("migrations PG17 failure", "migrations-pg17", "failure", {"draft": "false", "migrations": "true"}, False),
         ("migrations PG17 cancelled", "migrations-pg17", "cancelled", {"draft": "false", "migrations": "true"}, False),
         ("migrations PG17 unexpected skip", "migrations-pg17", "skipped", {"draft": "false", "migrations": "true"}, False),
-        ("migrations PG17 skip without a plan", "migrations-pg17", "skipped", {"draft": "false"}, False),
         ("migrations PG16 unexpected skip", "migrations", "skipped", {"draft": "false", "migrations": "true"}, False),
-        ("migrations planned skip", "migrations-pg17", "skipped", {"draft": "false", "migrations": "false"}, True),
     ]:
-        needs = {name: {"result": "success", "outputs": {}} for name in jobs if name != "ci-complete"}
-        needs["discover"]["outputs"] = outputs
+        needs = copy.deepcopy(all_success)
+        needs["discover"]["outputs"] = {"migrations": "true", "postgres_scope": "full", **outputs}
         if result is None:
             del needs[job]
         else:
             needs[job]["result"] = result
-        proc = subprocess.run([bash, "-e", "-s"], input=script, text=True, encoding="utf-8",
-                              env=dict(os.environ, NEEDS=json.dumps(needs)),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
-        if proc.returncode != (0 if green else 1):
-            raise ValueError(f"{label}: unexpected exit {proc.returncode}\n{proc.stdout}")
-        if mode:
-            print(f"  {label}: verdict exit {proc.returncode}")
+        verdict(label, needs, green)
+
+    extra = ("migrations-pg17", "migrations-timescaledb-next")
+    all_migrations = ("migrations", "migrations-complete", *extra)
+    mismatch = "migration results do not match"
+    for label, event, base, scope, plan, skipped, missing, error in [
+        ("merge group full", "merge_group", "main", "full", "true", (), "", ""),
+        ("merge group missing version", "merge_group", "", "full", "true", (), extra[1], mismatch),
+        ("merge group rejects skipped version", "merge_group", "", "full", "true", extra[:1], "", mismatch),
+        ("merge group rejects narrowed scope", "merge_group", "main", "main-pr", "true", extra, "", mismatch),
+        ("merge group cannot opt out", "merge_group", "", "full", "false", all_migrations, "", mismatch),
+        ("nightly full", "schedule", "", "full", "true", (), "", ""),
+        ("dispatch full", "workflow_dispatch", "", "full", "true", (), "", ""),
+        ("main push cache warm-up", "push", "", "cache-warm", "false", all_migrations, "", ""),
+        ("main PR pinned only", "pull_request", "main", "main-pr", "true", extra, "", ""),
+        ("main PR needs receipt verifier", "pull_request", "main", "main-pr", "true", (*extra, "migrations-complete"), "", mismatch),
+        ("main PR without migration inputs", "pull_request", "main", "main-pr", "false", all_migrations, "", ""),
+        ("release PR full", "pull_request", "release-1.18", "full-pr", "true", (), "", ""),
+        ("release PR rejects the pinned plan", "pull_request", "release-1.18", "full-pr", "true", extra, "", mismatch),
+        ("PR base missing", "pull_request", "", "main-pr", "true", extra, "", "no PostgreSQL policy"),
+        ("missing migration plan", "pull_request", "main", "main-pr", "", extra, "", mismatch),
+        ("unknown event", "unknown", "", "full", "true", (), "", "no PostgreSQL policy"),
+    ]:
+        needs = copy.deepcopy(all_success)
+        needs["discover"]["outputs"] = {"draft": "false", "migrations": plan, "postgres_scope": scope}
+        for name in skipped:
+            needs[name]["result"] = "skipped"
+        if missing:
+            del needs[missing]
+        verdict(label, needs, not error, event, base, error=error)
 
 
 def self_test():
@@ -339,12 +402,23 @@ def self_test():
         ("no-op migration receipt check", lambda j, g: j["migrations-complete"]["steps"][-1].update(run="true")),
         ("unguarded PostgreSQL 17 migrations job", lambda j, g: g["needs"].remove("migrations-pg17")),
         ("unguarded PostgreSQL 16 migrations job", lambda j, g: g["needs"].remove("migrations")),
+        ("renamed required check", lambda j, g: g.update(name="validation")),
+        ("PG17 expected major changed", lambda j, g: next(
+            s for s in j["migrations-pg17"]["steps"] if s.get("id") == "verify"
+        )["env"].update(MDIFF_EXPECT_PG_MAJOR="16")),
         ("missing always()", lambda j, g: g.pop("if")),
         ("no steps", lambda j, g: g.pop("steps")),
         ("deleted gate", lambda j, g: j.pop("ci-complete")),
         ("tolerated upstream failure", lambda j, g: j["go"].update({"continue-on-error": True})),
         ("conditional tolerance", lambda j, g: j["go"].update({"continue-on-error": "${{ matrix.experimental }}"})),
         ("unguarded PostgreSQL 17 integration shards", lambda j, g: g["needs"].remove("integration-pg17")),
+        ("merge build drops PostgreSQL 17 integration", lambda j, g: j["integration-pg17"].update(
+            {"if": j["integration-pg17"]["if"] + " && github.event_name != 'merge_group'"})),
+        ("skipped PG17 integration counted as passed", lambda j, g: g["steps"][1].update(
+            run=g["steps"][1]["run"].replace('[ "$result" = success ] && continue',
+                'if [[ "$result" == success || ( "$job" == integration-pg17 && "$result" == skipped ) ]]; then continue; fi'))),
+        ("conditional integration verification", lambda j, g: next(
+            s for s in g["steps"] if s.get("name") == "Verify integration coverage").update({"if": "false"})),
         ("tolerated PostgreSQL 17 integration job", lambda j, g: j["integration-pg17"].update({"continue-on-error": True})),
         ("no-op integration verification", lambda j, g: next(
             s for s in g["steps"] if s.get("name") == "Verify integration coverage").update(run="true")),
@@ -354,14 +428,17 @@ def self_test():
         ("tolerated integration step", lambda j, g: next(
             s for s in j["integration"]["steps"] if "hack/integration-tests.sh" in s.get("run", "")
         ).update({"continue-on-error": True})),
-        ("tolerated verdict", lambda j, g: g["steps"][0].update({"continue-on-error": True})),
+        ("tolerated verdict", lambda j, g: g["steps"][1].update({"continue-on-error": True})),
         ("nightly skips race verification", lambda j, g: g["steps"][-1].update({"if": "false"})),
         ("no-op race verification", lambda j, g: g["steps"][-1].update(run="true")),
-        ("no-op verdict", lambda j, g: g["steps"][0].update(run="true")),
-        ("PostgreSQL 17 migrations skip always tolerated", lambda j, g: g["steps"][0].update(
-            run=g["steps"][0]["run"].replace('"migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and $d.outputs.migrations == "false"', '"migrations","migrations-pg17","migrations-timescaledb-next","migrations-complete"] | index($job)) != null and true'))),
-        ("PostgreSQL 17 migrations left out of the skip rule", lambda j, g: g["steps"][0].update(
-            run=g["steps"][0]["run"].replace('"migrations","migrations-pg17",', '"migrations",'))),
+        ("no-op verdict", lambda j, g: g["steps"][1].update(run="true")),
+        ("merge group drops PostgreSQL 17 migrations", lambda j, g: j["migrations-pg17"].update(
+            {"if": j["migrations-pg17"]["if"] + " && github.event_name != 'merge_group'"})),
+        ("merge group counts skipped PostgreSQL 17 migrations as passed", lambda j, g: g["steps"][1].update(
+            run=g["steps"][1]["run"].replace('.["migrations-pg17"].result == $extra',
+                '(.["migrations-pg17"].result == $extra or ($extra == "success" and .["migrations-pg17"].result == "skipped"))'))),
+        ("PostgreSQL 17 migrations left out of the skip rule", lambda j, g: g["steps"][1].update(
+            run=g["steps"][1]["run"].replace('"migrations","migrations-pg17",', '"migrations",'))),
         ("tolerated PostgreSQL 17 migrations job", lambda j, g: j["migrations-pg17"].update({"continue-on-error": True})),
     ]:
         bad = copy.deepcopy(jobs)
@@ -376,7 +453,7 @@ def self_test():
 
 
 try:
-    exercise(inspect(jobs))
+    exercise(inspect(jobs), report=bool(mode))
 except ValueError as error:
     sys.exit(f"FAILED: {error}")
 if mode:

@@ -109,12 +109,14 @@ func TestRelationalWALRecordRetainsFailedApplyChoiceAndReset(t *testing.T) {
 			retry(nil)
 			for _, value := range []int{4096, 0} {
 				st := installState(ClusterBinding{}, "local", InstallOptions{RelationalStoreMaxWALMiB: &value})
-				if err := markInstallApplying(ctx, typed, testClusterUID, "test", installClock, st.RelationalStoreMaxWALMiB); err != nil {
+				st.ClusterUID, st.DcctlVersion = testClusterUID, "test"
+				if _, err := markInstallApplying(ctx, typed, st, clusterArchiveState{}, installClock); err != nil {
 					t.Fatal(err)
 				}
 				st = retry(&value)
 				// Another failed flagless apply must keep the choice too.
-				if err := markInstallApplying(ctx, typed, testClusterUID, "test", installClock, st.RelationalStoreMaxWALMiB); err != nil {
+				st.ClusterUID, st.DcctlVersion = testClusterUID, "test"
+				if _, err := markInstallApplying(ctx, typed, st, clusterArchiveState{}, installClock); err != nil {
 					t.Fatal(err)
 				}
 				retry(&value)

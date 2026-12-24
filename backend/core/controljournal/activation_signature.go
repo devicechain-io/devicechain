@@ -24,6 +24,14 @@ import (
 type ActivationPurpose string
 
 const (
+	PurposeReleasedContinuity   ActivationPurpose = "released-continuity"
+	PurposeRegistered           ActivationPurpose = "registered"
+	PurposeIdentify             ActivationPurpose = "identify"
+	PurposeIdentified           ActivationPurpose = "identified"
+	PurposeRenew                ActivationPurpose = "renew"
+	PurposeRenewed              ActivationPurpose = "renewed"
+	PurposeMQTT5Challenge       ActivationPurpose = "mqtt5-drain-challenge-v1"
+	PurposeMQTT5Report          ActivationPurpose = "mqtt5-drain-report-v1"
 	PurposePublisherStart       ActivationPurpose = "publisher-start"
 	PurposePublisherRestart     ActivationPurpose = "publisher-restart"
 	PurposeContinuity           ActivationPurpose = "placement-continuity"
@@ -47,8 +55,9 @@ var ErrActivationEvidence = errors.New("invalid signed activation evidence")
 
 func (p ActivationPurpose) valid() bool {
 	switch p {
-	case PurposePublisherStart, PurposePublisherRestart, PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
-		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization:
+	case PurposeReleasedContinuity, PurposeRegistered, PurposeIdentify, PurposeIdentified, PurposeRenew, PurposeRenewed, PurposePublisherStart, PurposePublisherRestart, PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
+		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization,
+		PurposeMQTT5Challenge, PurposeMQTT5Report:
 		return true
 	}
 	return false

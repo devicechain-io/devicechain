@@ -42,6 +42,8 @@ func NewWebhookWithTransport(rt http.RoundTripper) *Webhook {
 	}, rand: rand.Read}
 }
 
+var errWebhookHeader = &SendError{Reach: cmddownlink.ReachUnsent, Text: connectorspec.ErrWebhookHeader.Error()}
+
 // Enqueue sends a rendered webhook request under the adapter's context deadline.
 func (c *Webhook) Enqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, deviceID string, p Params, expires time.Time) (string, error) {
 	request, err := c.prepareEnqueue(ctx, t, deviceID, p, expires)
@@ -67,6 +69,13 @@ func (c *Webhook) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDow
 	rendered, err := t.Webhook.Render(connectorspec.DownlinkValues{DevEUI: deviceID, FPort: p.FPort, Payload: p.Data, Confirmed: p.Confirmed, CorrelationID: key})
 	if err != nil {
 		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "could not render the downlink request"}
+	}
+	return c.prepareRendered(ctx, t, rendered, key)
+}
+
+func (c *Webhook) prepareRendered(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, rendered connectorspec.RenderedRequest, key string) (preparedEnqueue, error) {
+	if err := connectorspec.ValidateWebhookHeaders(t.Webhook.AuthHeader, rendered.Headers); err != nil {
+		return preparedEnqueue{}, errWebhookHeader
 	}
 	if t.Webhook.ContentType == "application/json" && rendered.Body != "" && !json.Valid([]byte(rendered.Body)) {
 		return preparedEnqueue{}, &SendError{Reach: cmddownlink.ReachUnsent, Text: "the downlink request did not render valid JSON"}

@@ -24,11 +24,20 @@ func TestFencePostgresCIRequiresTheLiveSuite(t *testing.T) {
 	require.NoError(t, err)
 	for _, required := range []string{
 		`-run Postgres ./rolloutfence`,
-		`--- PASS: TestFencePostgresOwnershipAndWriterExclusion (`,
-		`--- PASS: TestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements (`,
+		`names="$(read_witnesses rollout-fence)"`,
+		`require_witness_passes "$fence_pg_out" "$names"`,
 		`grep -q -- '--- SKIP' <<<"$fence_pg_out"`,
 	} {
 		require.True(t, strings.Contains(string(script), required), "real-server gate lacks %q", required)
+	}
+	// The names the gate requires live in one list file.
+	witnesses, err := os.ReadFile("../../../hack/witnesses/rollout-fence.txt")
+	require.NoError(t, err)
+	for _, required := range []string{
+		"\nTestFencePostgresOwnershipAndWriterExclusion\n",
+		"\nTestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements\n",
+	} {
+		require.Contains(t, "\n"+string(witnesses), required, "the real-server gate's witness list lacks a test")
 	}
 	allowlist, err := os.ReadFile("../../../hack/silent-skip-allowlist.txt")
 	require.NoError(t, err)

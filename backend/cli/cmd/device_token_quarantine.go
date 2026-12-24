@@ -32,7 +32,7 @@ is no deletion record for the token.`,
 			if strings.TrimSpace(args[0]) == "" {
 				return errors.New("a device token is required")
 			}
-			sessions, endpoint, err := tenantSessions(cmd)
+			session, _, endpoint, err := tenantSessions(cmd, false)
 			if err != nil {
 				return err
 			}
@@ -40,7 +40,7 @@ is no deletion record for the token.`,
 				DeviceTokenQuarantine json.RawMessage
 			}
 			vars := map[string]any{"token": args[0]}
-			if err := sessions(otpFunc(otpFlag(cmd))).Query(cmd.Context(), endpoint, deviceTokenQuarantineQuery, vars, &data); err != nil {
+			if err := session.Query(cmd.Context(), endpoint, deviceTokenQuarantineQuery, vars, &data); err != nil {
 				return err
 			}
 			enc := json.NewEncoder(cmd.OutOrStdout())
@@ -51,7 +51,7 @@ is no deletion record for the token.`,
 	flags := cmd.Flags()
 	flags.StringP("server", "s", "localhost", "instance host for platform API calls")
 	flags.Bool("tls", true, "use HTTPS for platform endpoints")
-	flags.StringP("tenant", "t", "", "tenant that owns the token")
+	flags.StringP("tenant", "t", "", "tenant ID or visible name of the token owner")
 	flags.String("email", "", "tenant identity with device:write")
 	flags.String("password", "", "password for the tenant identity")
 	flags.String("otp", "", otpFlagHelp)

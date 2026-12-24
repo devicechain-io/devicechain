@@ -13,9 +13,9 @@ import (
 	"sync"
 )
 
-// DayLedger remembers, per sim, the playground day it was created on. It lives beside the
-// sim records on the same volume: a record without an entry is a sim an older driver made,
-// and is trusted; an entry from another day is a tenant a destroy failed to remove.
+// DayLedger records attempted creates before dcctl can make a tenant. It lives
+// beside the sim records on the same volume, so stale tenants remain discoverable
+// even if their sim records are missing.
 //
 // A nil ledger records nothing and finds nothing, so callers need not guard it.
 type DayLedger struct {
@@ -72,9 +72,7 @@ func (l *DayLedger) Get(name string) (int64, bool, error) {
 	return d, ok, nil
 }
 
-// Set records the day a sim was created on. The driver only calls it after Get has
-// shown the sim is unrecorded or recorded for this same day, so a restart inside the day
-// writes what is already there.
+// Set records the day a create was attempted. Same-day retries keep the entry.
 func (l *DayLedger) Set(name string, day int64) error {
 	if l == nil {
 		return nil

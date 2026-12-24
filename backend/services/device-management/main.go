@@ -45,6 +45,7 @@ import (
 )
 
 var (
+	ownerTransport           *controljournal.OwnerTransport
 	ownerProcess             *controljournal.OwnerProcess
 	usageInventory           *core.PeriodicTask
 	membershipEnrollmentOnce sync.Once
@@ -309,12 +310,22 @@ func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw [
 	if err != nil {
 		return err
 	}
-	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, cfg.Persistence.Rdb,
-		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
 	if err := mgr.ExecuteInitialize(ctx); err != nil {
 		return preflightFailure(err)
 	}
-	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(ctx)), mgr.ExecuteTerminate(ctx))
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return errors.Join(schema.CheckUnitVeto(mgr.Database.WithContext(check)), mgr.ExecuteTerminate(ctx))
+}
+
+func replacementPreflightManager(ms *core.Microservice, database mscfg.DatastoreConfiguration) *rdb.RdbManager {
+	mgr := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), schema.Migrations, database,
+		mscfg.MicroserviceDatastoreConfiguration{MaxOpenConnections: preflightConnections, MaxIdleConnections: preflightConnections})
+	// Each attempt can spend four minutes waiting for DDL locks.
+	// The Job's 540 s also covers backfill, backoff and a retry.
+	mgr.MigrationBudget = 4 * time.Minute
+	return mgr
 }
 
 // preflightConnections is the owner chain's minimum: the advisory lock's and the chain's.
@@ -911,6 +922,10 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// the alarm-event relay retries until the broker acknowledges them. Agent effects
 	// and deletion cascades retain their independent outboxes. Poison is retained in
 	// quarantine for operator repair, without depending on a dead-letter broker write.
+	brokerConnected := func() bool {
+		conn := nmgr.Conn()
+		return conn != nil && conn.IsConnected()
+	}
 	aevents, err := nmgr.NewWriter(streams.AlarmEvents)
 	if err != nil {
 		return err
@@ -919,10 +934,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// Ordinary transitions always enqueue first; this writer serves the durable relays.
 	// Through the setter: on a broker restart this runs again while relay passes may be running.
 	Api.SetAlarmPublisher(processor.NewAlarmEventWriter(AlarmEventsWriter, deadLetters,
-		AlarmEventMetrics).WithConnected(func() bool {
-		conn := nmgr.Conn()
-		return conn != nil && conn.IsConnected()
-	}))
+		AlarmEventMetrics).WithConnected(brokerConnected))
 	Api.SetAlarmEventDeadLetter(newAlarmEventDeadLetter(deadLetters))
 
 	// Add the entity-deleted writer and inject a publisher over it into the shared
@@ -932,7 +944,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	if err != nil {
 		return err
 	}
-	Api.EntityDeletedPublisher = processor.NewEntityDeletedWriter(devents)
+	Api.EntityDeletedPublisher = processor.NewEntityDeletedWriter(devents, brokerConnected)
 
 	// Add the detection-rules-published writer and inject a publisher into the shared
 	// Api (ADR-051 slice 4b-3): PublishDeviceProfile emits the enabled detection rules
@@ -967,7 +979,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	Api.DeviceOwnershipPublisher = processor.NewDeviceOwnershipWriter(ownershippub,
-		FactPublishFails.WithLabelValues(factDeviceOwnership))
+		FactPublishFails.WithLabelValues(factDeviceOwnership), brokerConnected)
 
 	// Add the device-attribute writer and inject a publisher into the shared Api (ADR-051
 	// slice 4c-3): a numeric, platform-set device attribute upsert/delete emits a fact so
@@ -1110,7 +1122,7 @@ func initSessionKickDrain() error {
 const agentProposalReaperInterval = time.Minute
 
 // initAgentProposalReaper builds the agent-proposal reaper. Every replica runs it: the transition
-// is one conditional update, so two passes at once each move what the other has not.
+// is conditional, so overlapping passes each move what the other has not.
 func initAgentProposalReaper() error {
 	AgentProposalReaper = core.NewPeriodicTask(Microservice.FunctionalArea, "agent-proposal-reaper", agentProposalReaperInterval,
 		func(ctx context.Context) error {
@@ -1122,12 +1134,12 @@ func initAgentProposalReaper() error {
 }
 
 // alarmPositionClassifierInterval is how often unclassified alarms are classified: the longest an
-// alarm written by an older replica during a rolling upgrade stays withheld from a caller without
+// alarm written by an older replica during a rolling upgrade normally stays withheld from a caller without
 // location:read when it need not be.
 const alarmPositionClassifierInterval = time.Minute
 
 // initAlarmPositionClassifier builds the alarm position classifier. Every replica runs it: a pass
-// is one conditional UPDATE of the unclassified rows, so two passes at once each classify what the
+// conditionally updates pages of unclassified rows, so two passes at once each classify what the
 // other has not, and a pass with nothing to do is a probe of a partial index. It runs a first pass
 // at start, so the alarms an older replica wrote before this one started wait no longer.
 func initAlarmPositionClassifier() error {
@@ -1522,6 +1534,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			Api.OwnerTransport = ownerTransport
+			Api.PlacementMirror = ownerTransport.Mirror
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
@@ -1904,12 +1919,17 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 
 	// Both kick transports must be installed before the first pass can run.
-	return SessionKickDrain.Start(ctx)
+	if err := SessionKickDrain.Start(ctx); err != nil {
+		return err
+	}
+	ownerTransport.Start(ctx, NatsManager)
+	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	if err := ownerProcess.Stop(ctx); err != nil {
+	// An owner request still running would use the boot row and the database closed below.
+	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
 		return err
 	}
 	if usageInventory != nil {
@@ -2062,6 +2082,14 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if replayBroker != nil {
 		replayBroker.Close()
 	}
+	if ownerTransport.Serving() {
+		// The observer's last flush reads the placement mirror, which ends with the broker
+		// connection, so it runs before that closes. The call below then does nothing.
+		Svc.OnGraphQLStopped(func(ctx context.Context) {
+			Api.StopControlObservation(ctx)
+			ownerTransport.StopPlacement(ctx)
+		})
+	}
 	err = Svc.Stop(ctx)
 	// 🔴 THE CONTROL OBSERVER STOPS LAST OF ALL THAT COMMITS, AND BEFORE THE DATABASE CLOSES.
 	// Everything that commits a device effect has stopped by this line: the bulk-change driver,
@@ -2072,6 +2100,7 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
 	if Api != nil {
 		Api.StopControlObservation(ctx)
+		ownerTransport.StopPlacement(ctx) // when the GraphQL server failed to stop
 		if closeErr := Api.CloseCommandEvidence(); closeErr != nil {
 			log.Warn().Err(closeErr).Msg("Closing the command evidence pools")
 		}

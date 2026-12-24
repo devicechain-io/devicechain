@@ -13,13 +13,14 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"gorm.io/gorm"
 )
 
 // Recovery can replay a decision or abandon an expired seal. It never
 // manufactures caller authority to commit a pending change.
 func (api *Api) recoverHold(ctx context.Context, cancelID string, purge bool) error {
-	db := api.RDB.DB(controlFactContext(ctx))
+	db := api.passDB(controlFactContext(ctx))
 	row, err := outstandingHold(db)
 	if err != nil {
 		return err
@@ -113,7 +114,7 @@ func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
 	if r.row.Drain != nil {
 		return nil
 	}
-	p, err := api.holds.gate.Seal(ctx, r.seal)
+	p, err := r.drain(ctx)
 	if err != nil {
 		return fmt.Errorf("%s: %w", handoff.PurgeHeldReason, err)
 	}
@@ -129,7 +130,7 @@ func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
 		if err := r.checkPending(tx, p, now); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(p)
+		raw, err := workload.Canonical(p)
 		if err != nil {
 			return err
 		}
@@ -153,7 +154,7 @@ func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
 const holdRetention = MaxControlHoldDuration + 24*time.Hour
 
 func (api *Api) pruneHolds(ctx context.Context) error {
-	db := api.RDB.DB(controlFactContext(ctx))
+	db := api.passDB(controlFactContext(ctx))
 	now, err := controlClaimNow(db)
 	if err != nil {
 		return err

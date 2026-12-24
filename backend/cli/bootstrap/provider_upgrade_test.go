@@ -290,7 +290,7 @@ func (f *rolloutFixture) changePublishedDigest() {
 	require.NoError(t, err)
 	var record publicationRecord
 	require.NoError(t, json.Unmarshal([]byte(last.Info.Notes), &record))
-	record.Workload = "v2/" + providerHash("another workload")
+	record.Workload = providerPinVersion + providerHash("another workload")
 	last.Info.Notes = record.notes()
 	// Another writer: a plain Helm driver, not dcctl's guarded one.
 	require.NoError(t, storage.Init(driver.NewSecrets(f.k.CoreV1().Secrets("fleet"))).Update(last))
@@ -330,13 +330,27 @@ func TestProviderUpgradeSourceDigestsComeFromThePair(t *testing.T) {
 	child := "sha256:" + strings.Repeat("c", 64)
 	other := "sha256:" + strings.Repeat("d", 64)
 	plain := &providerRollout{}
-	require.Nil(t, plain.stamped("user-management", pinned), "a digest outside the stamped manifest")
 	source := &providerRollout{qualifiedSource: true, sourceRunning: map[string][]string{"user-management": {child}}}
-	allowed := source.stamped("user-management", pinned)
-	require.True(t, allowed[pinned])
-	require.True(t, allowed[child])
-	require.False(t, allowed[other])
-	require.Equal(t, map[string]bool{pinned: true}, source.stamped("fleet-provider", pinned))
+	for _, tc := range []struct {
+		images            providerRunningImages
+		digest            string
+		verified, foreign bool
+	}{
+		{plain.stamped("user-management", pinned), pinned, false, false},
+		{source.stamped("user-management", pinned), pinned, true, false},
+		{source.stamped("user-management", pinned), child, true, false},
+		{source.stamped("user-management", pinned), other, false, true},
+		{source.stamped("fleet-provider", pinned), pinned, true, false},
+		{source.stamped("fleet-provider", pinned), child, false, true},
+	} {
+		verified, foreign, err := tc.images.verify([]v1.ContainerStatus{{ImageID: tc.digest}}, func() (string, error) {
+			t.Fatal("historical or unstamped image evidence must not need a node read")
+			return "", nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, tc.verified, verified)
+		require.Equal(t, tc.foreign, foreign)
+	}
 }
 
 // A completed receipt can only start a new upgrade from the published
@@ -383,7 +397,7 @@ func TestProviderUpgradeWaitsForEachRoll(t *testing.T) {
 				}
 				return false, nil, nil
 			})
-			f.k.PrependReactor("get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
+			prependFakeReactor(&f.k.Fake, "get", "deployments", func(a kt.Action) (bool, runtime.Object, error) {
 				name := a.(kt.GetAction).GetName()
 				if name != identityService || held == 0 {
 					return false, nil, nil
@@ -655,7 +669,7 @@ func TestProviderRevisionUpdatePreservesPreconditions(t *testing.T) {
 	require.NotEmpty(t, expected.UID)
 	require.NotEmpty(t, expected.ResourceVersion)
 	var sent *v1.Secret
-	f.k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+	prependFakeReactor(&f.k.Fake, "update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		sent = a.(kt.UpdateAction).GetObject().(*v1.Secret).DeepCopy()
 		return true, sent, nil
 	})

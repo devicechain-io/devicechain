@@ -180,11 +180,6 @@ const writerRelations = "control_admission_policies control_activation_stages co
 
 const writerSchema = `"command-delivery".`
 
-// writerInstallBudget bounds the search for a moment to guard each table. The startup
-// probe allows a pod 150 seconds, and a pod that restarts goes on where this stopped.
-// rdb.AlterBusyTable waits gently for the first half and up to 8 seconds after it.
-const writerInstallBudget = 90 * time.Second
-
 // NewControlWriterAdmissionSchema installs the interlock in steps, because live
 // v1.18 pods keep writing the guarded tables. The floor and its routines commit first
 // and touch no existing table. Each table then gets its guard in a
@@ -210,10 +205,9 @@ func NewControlWriterAdmissionSchema() *gormigrate.Migration {
 		if err := commandMigrationV20(id, createWriterAdmission).Migrate(db); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(db.Statement.Context, writerInstallBudget)
-		defer cancel()
+		ctx := db.Statement.Context
 		var missing []string
-		if err := db.WithContext(ctx).Raw(`SELECT name FROM unnest(string_to_array(?, ' ')) WITH ORDINALITY guarded(name, n)
+		if err := db.Raw(`SELECT name FROM unnest(string_to_array(?, ' ')) WITH ORDINALITY guarded(name, n)
  WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgname = 'dc_admit_control_writer'
   AND tgrelid = pg_catalog.format('"command-delivery".%I', name)::pg_catalog.regclass) ORDER BY n`, writerRelations).Scan(&missing).Error; err != nil {
 			return err

@@ -109,6 +109,19 @@ func TestHourlyRefreshRetriesOnlyTheTimeoutChange(t *testing.T) {
 	}
 }
 
+func TestHourlyRefreshReplacesExpiredTimeoutWithPositiveBudget(t *testing.T) {
+	db, mock := hourlyMockDB(t)
+	end := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	start := end.Add(-time.Hour)
+	mock.ExpectExec(`^SET statement_timeout = 1$`).WillReturnError(&pgconn.PgError{
+		Code: "57014", Message: "canceling statement due to statement timeout",
+	})
+	mock.ExpectExec(`^SET statement_timeout = 1$`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, start, end).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, (&hourlyDBProgress{db: db}).refresh(t.Context(), start, end, time.Microsecond))
+}
+
 // Calculated backfills and the tail sweep still need both levels, in order.
 // Keep their refresh/error guarantees when the hour-only worker is changed.
 func TestRefreshRollupsMaintainsBothLevelsInOrder(t *testing.T) {
@@ -119,7 +132,7 @@ func TestRefreshRollupsMaintainsBothLevelsInOrder(t *testing.T) {
 			start := end.Add(-time.Hour)
 			boom := errors.New("refresh interrupted")
 			for _, view := range []string{rollupView, rollupViewHourly} {
-				mock.ExpectExec(`SELECT set_config`).WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(`^SET statement_timeout = [1-9][0-9]*$`).WillReturnResult(sqlmock.NewResult(0, 1))
 				expect := mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(view, start, end)
 				if view == failView {
 					expect.WillReturnError(boom)

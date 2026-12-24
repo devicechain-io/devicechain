@@ -127,7 +127,7 @@ func TestESIMReportSubjectAndAppendTime(t *testing.T) {
 type acceptingReplacementBoundary struct{}
 
 func (acceptingReplacementBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	return unitswap.Receipt{Binding: b, Owner: owner, Generation: g}, nil
+	return unitswap.NewReceipt(b, owner, g), nil
 }
 func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding) error { return nil }
 func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error      { return nil }
@@ -136,7 +136,7 @@ func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding) error   
 // cannot choose the next unit's topic, even if it guesses the exact ID.
 func TestESIMReplacementGrantAtBroker(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}))
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceCredential{}, &model.DeviceESIM{}, &model.DeviceReplacement{}, &model.UnitReplacement{}, &rdb.PurgedTenant{}, &model.DeviceClaim{}, &model.DeviceCertificateReset{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()

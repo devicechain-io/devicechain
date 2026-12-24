@@ -601,3 +601,24 @@ func TestIssuerProofCoversEveryUserManagementPod(t *testing.T) {
 		require.NotEqual(t, controljournal.UserManagement, b.Area)
 	}
 }
+
+func TestIssuerInventoryBeforeOwnersReady(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	pods := release(c, releasePod(c, "um-b", selfImage))
+	for i := range pods {
+		pods[i].Status.Conditions = nil
+	}
+	require.NoError(t, BootstrapSigner(t.Context(), func(context.Context) (map[string][]Writer, error) {
+		return classifyIssuerPods("acme", "", selfUID, c, pods), nil
+	}, func(_ context.Context, census Census) error {
+		if len(census.IssuerBlockers()) != 0 {
+			return ErrOldIssuer
+		}
+		return nil
+	}), "unready owners must not prevent the first signing key")
+	issuers := func() []controljournal.ReadinessBlocker {
+		return (Census{Writers: classifyIssuerPods("acme", "", selfUID, c, pods)}).IssuerBlockers()
+	}
+	pods = append(pods, releasePod(testCatalogue("v1.18.0"), "um-old", selfImage))
+	require.Equal(t, []controljournal.ReadinessBlocker{{Area: selfImage, Code: "USER_MANAGEMENT_RELEASE_UNPROVEN", Subject: "um-old"}}, issuers())
+}

@@ -317,9 +317,8 @@ says whether a stock install already runs the feature, or whether you must turn 
 ./tour.sh sites/site-b.env down
 ```
 
-stops the simulated devices. The tenants stay. Deleting a tenant revokes access at once, but its
-token is held for at least 12 hours before it can be used again, and a tenant that still has
-members is refused. See [Tenant deletion](../deployment/tenant-deletion.md). To run the tour again
+stops the simulated devices. The tenants stay. Deleting a tenant revokes access at once, and permanently
+retires its token. A tenant that still has members cannot be deleted. See [Tenant deletion](../deployment/tenant-deletion.md). To run the tour again
 from nothing straight away, destroy the instance with `dcctl destroy local <instance>` and bootstrap
 a new one, or give the site file new tenant tokens.
 

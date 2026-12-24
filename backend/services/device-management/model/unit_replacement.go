@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -51,8 +53,10 @@ type ReplacementBoundary interface {
 type UnitReplacement struct {
 	TenantId                          string `gorm:"primaryKey;uniqueIndex:uix_unit_expected"`
 	Operation                         string `gorm:"primaryKey"`
-	DeviceID                          uint   `gorm:"uniqueIndex:uix_unit_expected"`
-	Expected                          uint   `gorm:"uniqueIndex:uix_unit_expected"`
+	NextGeneration                    uint
+	TenantEpoch                       *time.Time
+	DeviceID                          uint `gorm:"uniqueIndex:uix_unit_expected"`
+	Expected                          uint `gorm:"uniqueIndex:uix_unit_expected"`
 	Actor                             string
 	PreparedAt                        time.Time
 	CommandsClosed, UpdatesClosed     *time.Time
@@ -62,7 +66,11 @@ type UnitReplacement struct {
 }
 
 func (op UnitReplacement) binding() unitswap.Binding {
-	return unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Operation: op.Operation}
+	b := unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Next: op.NextGeneration, Operation: op.Operation}
+	if op.TenantEpoch != nil {
+		b.Incarnation = rdb.TenantIncarnation{Known: true, Epoch: *op.TenantEpoch}
+	}
+	return b
 }
 
 // Read the ID and generation in ONE statement, before any preload, proof
@@ -107,8 +115,17 @@ func refuseQualifiedUnit(tx *gorm.DB, deviceID, generation uint) error {
 	return nil
 }
 
-// CheckConnectUnit is called only after proof of the password or token.
-// It is independent of ConnectReplacement, the best-effort report address.
+// ConnectUnit is the transient admission snapshot carried on a connect's credential copy.
+// Checked distinguishes generation zero from the legacy path, which has no snapshot.
+type ConnectUnit struct {
+	Generation uint
+	Prior      bool
+	Pending    bool
+	Checked    bool
+}
+
+// CheckConnectUnit is called only after proof of the password or token. MQTT
+// grants use the resulting snapshot, including the prepared-operation fence.
 func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 	if api.Replacement == nil {
 		return nil
@@ -117,7 +134,7 @@ func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 	return err
 }
 
-// Read the matched credential and owner, stamp, mark and qualification in
+// Read the matched credential and owner, generation, qualification and fence in
 // one statement. Renewal also needs the generation for historical units.
 // Like lockedGeneration include all journal rows. Adding zero keeps MAX
 // from walking the primary key backwards for a never-replaced device.
@@ -132,16 +149,19 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 		Group("tenant_id, device_id")
 	qualified := db.Model(&UnitReplacement{}).Select("1").
 		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation = latest.generation")
+	pending := db.Model(&UnitReplacement{}).Select("1").
+		Where("tenant_id = matched.tenant_id AND device_id = matched.device_id AND generation IS NULL")
 	var row struct {
 		DeviceCredential
 		UnitGeneration uint
 		Qualified      bool
+		Pending        bool
 	}
 	result := db.Raw(`SELECT matched.prior_unit, matched.replacement_generation,
- COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified
+ COALESCE(latest.generation, 0) AS unit_generation, EXISTS (?) AS qualified, EXISTS (?) AS pending
  FROM (?) AS matched LEFT JOIN (?) AS latest
  ON latest.tenant_id = matched.tenant_id AND latest.device_id = matched.device_id`,
-		qualified, matched, latest).Scan(&row)
+		qualified, pending, matched, latest).Scan(&row)
 	if result.Error != nil {
 		return 0, result.Error
 	}
@@ -151,12 +171,109 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 	if row.Qualified && !currentCredential(&row.DeviceCredential, row.UnitGeneration) {
 		return 0, ErrCredentialNotResolved
 	}
+	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true}
 	return row.UnitGeneration, nil
 }
 
 func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {
 	return db.Unscoped().Model(&DeviceReplacement{}).
 		Select("COALESCE(MAX(id), 0)").Where("device_id = " + owner)
+}
+
+type CommandUnitVerdict struct {
+	DeviceToken string
+	CommandEnqueueVerdict
+	Unit *unitswap.ResolvedUnit
+}
+
+// CommandUnits resolves each target, its current journal head, ownership and
+// published vocabulary in a single tenant-scoped snapshot.
+func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, payload []byte) ([]CommandUnitVerdict, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if api.Replacement == nil || !ok || core.IsSystemContext(ctx) {
+		return nil, unitswap.ErrUnavailable
+	}
+	out := make([]CommandUnitVerdict, 0, min(len(tokens), rdb.MaxLookupKeys))
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+		var devices []unitDevice
+		query := tx.Model(&Device{}).Select("devices.id, devices.tenant_id, devices.token, devices.device_type_id, devices.disabled_at, (?) AS unit_generation",
+			unitGenerationQuery(tx, "devices.id"))
+		if err := rdb.FindByKeys(query, &devices, "token", tokens); err != nil {
+			return err
+		}
+		byToken := make(map[string]unitDevice, len(devices))
+		ids := make([]uint, 0, len(devices))
+		tokenOf := make(map[uint]string, len(devices))
+		types := make([]uint, 0, len(devices))
+		for _, device := range devices {
+			if device.TenantId != tenant || deviceidentity.ValidateID(uint64(device.ID)) != nil {
+				return unitswap.ErrUnavailable
+			}
+			byToken[device.Token] = device
+			tokenOf[device.ID] = device.Token
+			ids = append(ids, device.ID)
+			if !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
+				types = append(types, device.DeviceTypeId)
+			}
+		}
+		anchors, err := deviceScopeAnchorsFor(tx, ids, tokenOf)
+		if err != nil {
+			return err
+		}
+		decisions, err := commandUnitDecisions(tx, types, key, payload)
+		if err != nil {
+			return err
+		}
+		freeForm := decideAgainstVocabulary(vocabularyOf(nil), key, payload)
+		for _, token := range dedupeTokens(tokens) {
+			row := CommandUnitVerdict{DeviceToken: token}
+			device, found := byToken[token]
+			if !found {
+				row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceNotFound, "%s", deviceNotFoundReason(token))
+			} else {
+				row.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: device.ID, Generation: device.UnitGeneration, Anchors: anchors[token]}
+				decision, ok := decisions[device.DeviceTypeId]
+				if !ok {
+					decision = freeForm
+				}
+				row.CommandEnqueueVerdict = *decision.verdictFor(token)
+				if device.IsDisabled() {
+					row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceDisabled, "%s", deviceDisabledReason(token))
+				}
+			}
+			out = append(out, row)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func commandUnitDecisions(tx *gorm.DB, types []uint, key string, payload []byte) (map[uint]vocabularyDecision, error) {
+	decisions := make(map[uint]vocabularyDecision)
+	if len(types) == 0 {
+		return decisions, nil
+	}
+	version := tx.Model(&DeviceProfileVersion{}).Select("snapshot").
+		Where("device_profile_id = device_profiles.id AND version = device_profiles.active_version")
+	profile := tx.Model(&DeviceProfile{}).Select("(?)", version).Where("id = device_types.profile_id")
+	var rows []struct {
+		ID       uint
+		Snapshot datatypes.JSON
+	}
+	if err := rdb.FindByKeys(tx.Model(&DeviceType{}).Select("id, (?) AS snapshot", profile), &rows, "id", types); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		snapshot, err := parseProfileSnapshot(row.Snapshot)
+		if err != nil {
+			return nil, err
+		}
+		decisions[row.ID] = decideAgainstVocabulary(vocabularyOf(snapshot.Commands), key, payload)
+	}
+	return decisions, nil
 }
 
 func deviceUnit(db *gorm.DB, token string) (*unitDevice, error) {
@@ -483,12 +600,19 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		return op, gorm.ErrInvalidTransaction
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
+		incarnation, err := unitswap.ReadIncarnation(tx, d.TenantId)
+		if err != nil {
+			return err
+		}
+		if !incarnation.Known {
+			return unitswap.ErrBlocked
+		}
 		gen, err := lockUnit(tx, d.ID)
 		if err != nil {
 			return err
 		}
 		if resume != nil {
-			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen {
+			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
 				return unitswap.ErrBlocked
 			}
 			if err := operationRow(tx, *resume).Take(&op).Error; err != nil {
@@ -506,17 +630,51 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		if err != nil {
 			return err
 		}
-		op = UnitReplacement{TenantId: d.TenantId, Operation: uuid.NewString(), DeviceID: d.ID, Expected: gen, Actor: actor, PreparedAt: at}
+		const journal = "device_replacements"
+		var next uint
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite fixtures also reserve from the journal's own counter.
+			if err := tx.Exec(`INSERT INTO sqlite_sequence(name, seq)
+				SELECT ?, 0 WHERE NOT EXISTS (
+					SELECT 1 FROM sqlite_sequence WHERE name = ?)`, journal, journal).Error; err != nil {
+				return err
+			}
+			if err := tx.Raw(`UPDATE sqlite_sequence SET seq = seq + 1
+				WHERE name = ? RETURNING seq`, journal).Scan(&next).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Raw(`SELECT nextval(pg_get_serial_sequence(?, 'id'))`, `"device-management".`+journal).Scan(&next).Error; err != nil {
+			return err
+		}
+		op = UnitReplacement{TenantId: d.TenantId, Operation: uuid.NewString(), DeviceID: d.ID, Expected: gen,
+			NextGeneration: next, TenantEpoch: &incarnation.Epoch, Actor: actor, PreparedAt: at}
 		if err := op.binding().Validate(ctx); err != nil {
 			return err
 		}
 		return tx.Create(&op).Error
-	})
+	}, readCommittedTx(db)...)
 	return op, err
 }
 
 func operationRow(tx *gorm.DB, b unitswap.Binding) *gorm.DB {
-	return tx.Model(&UnitReplacement{}).Where("tenant_id = ? AND operation = ? AND device_id = ? AND expected = ?", b.Tenant, b.Operation, b.DeviceID, b.Expected)
+	return tx.Model(&UnitReplacement{}).Where("tenant_id = ? AND operation = ? AND device_id = ? AND expected = ? AND next_generation = ? AND tenant_epoch = ?",
+		b.Tenant, b.Operation, b.DeviceID, b.Expected, b.Next, b.Incarnation.Epoch)
+}
+
+// An older deleter can leave a prepared row behind, even after discovery
+// or between two owner replies. Re-pin the original ID before each close
+// and drain. Release the locks before calling out. Only replacement-aware
+// deleters respect the outstanding operation across that gap, so rollout
+// qualification must still exclude older writers before enablement.
+func (api *Api) checkPreparedUnit(ctx context.Context, b unitswap.Binding) error {
+	db := api.RDB.DB(ctx)
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return gorm.ErrInvalidTransaction
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		_, err := lockPreparedUnit(tx, b)
+		return err
+	}, readCommittedTx(db)...)
 }
 
 // Record each reply separately. A lost response replays the same owner
@@ -532,9 +690,13 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 	var generation uint
 	if op.Generation != nil {
 		generation = *op.Generation
-		if generation <= op.Expected {
+		if generation != b.Next {
 			return unitswap.ErrBlocked
 		}
+	}
+	store := api.RDB.DB(ctx)
+	if _, nested := store.Statement.ConnPool.(gorm.TxCommitter); nested {
+		return gorm.ErrInvalidTransaction
 	}
 	var failures error
 	for _, owner := range []string{unitswap.Commands, unitswap.Updates} {
@@ -551,26 +713,39 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 		if stamp != nil {
 			continue
 		}
+		if generation == 0 {
+			if err := api.checkPreparedUnit(ctx, b); err != nil {
+				return err
+			}
+		}
 		ack, err := api.Replacement.Exchange(ctx, owner, b, generation)
 		if err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
-		if ack != (unitswap.Receipt{Binding: b, Owner: owner, Generation: generation}) {
-			return unitswap.ErrBlocked
+		if err := unitswap.VerifyReceipt(ctx, ack, b, owner, generation); err != nil {
+			return err
 		}
-		db := operationRow(api.RDB.DB(ctx), b)
-		if generation == 0 {
-			db = db.Where("generation IS NULL")
-		} else {
-			db = db.Where("generation = ?", generation)
-		}
-		result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return unitswap.ErrBlocked
+		if err := store.Transaction(func(tx *gorm.DB) error {
+			if err := unitswap.CheckIncarnation(tx, b); err != nil {
+				return err
+			}
+			db := operationRow(tx, b)
+			if generation == 0 {
+				db = db.Where("generation IS NULL")
+			} else {
+				db = db.Where("generation = ?", generation)
+			}
+			result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return unitswap.ErrBlocked
+			}
+			return nil
+		}, readCommittedTx(store)...); err != nil {
+			return err
 		}
 	}
 	return failures
@@ -586,8 +761,12 @@ func (api *Api) RecoverReplacements(ctx context.Context) error {
 	if api.Replacement == nil {
 		return unitswap.ErrUnavailable
 	}
+	// Leave orphaned preparations as history without retrying them forever.
+	// Committed releases still belong to the original owner gates.
+	db := api.RDB.DB(ctx)
+	live := db.Model(&Device{}).Select("id")
 	var pending []UnitReplacement
-	if err := api.RDB.DB(ctx).Where("commands_closed IS NULL OR updates_closed IS NULL OR (generation IS NOT NULL AND (commands_released IS NULL OR updates_released IS NULL))").Find(&pending).Error; err != nil {
+	if err := db.Where("((commands_closed IS NULL OR updates_closed IS NULL) AND device_id IN (?)) OR (generation IS NOT NULL AND (commands_released IS NULL OR updates_released IS NULL))", live).Find(&pending).Error; err != nil {
 		return err
 	}
 	var failures error
@@ -597,19 +776,33 @@ func (api *Api) RecoverReplacements(ctx context.Context) error {
 	return failures
 }
 
-func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
+func lockPreparedUnit(tx *gorm.DB, b unitswap.Binding) (UnitReplacement, error) {
+	var op UnitReplacement
+	if err := unitswap.CheckIncarnation(tx, b); err != nil {
+		return op, err
+	}
 	gen, err := lockUnit(tx, b.DeviceID)
+	if err != nil {
+		return op, err
+	}
+	if gen != b.Expected {
+		return op, unitswap.ErrBlocked
+	}
+	if err := operationRow(tx, b).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&op).Error; err != nil {
+		return op, err
+	}
+	if op.Generation != nil {
+		return op, unitswap.ErrBlocked
+	}
+	return op, nil
+}
+
+func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
+	op, err := lockPreparedUnit(tx, b)
 	if err != nil {
 		return err
 	}
-	if gen != b.Expected {
-		return unitswap.ErrBlocked
-	}
-	var op UnitReplacement
-	if err := operationRow(tx, b).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&op).Error; err != nil {
-		return err
-	}
-	if op.Generation != nil || op.CommandsClosed == nil || op.UpdatesClosed == nil {
+	if op.CommandsClosed == nil || op.UpdatesClosed == nil {
 		return unitswap.ErrBlocked
 	}
 	if err := api.Replacement.Qualify(tx, b); err != nil {
@@ -625,7 +818,7 @@ func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding) error {
 }
 
 func commitUnit(tx *gorm.DB, b unitswap.Binding, generation uint) error {
-	if generation <= b.Expected {
+	if generation != b.Next {
 		return unitswap.ErrBlocked
 	}
 	result := operationRow(tx, b).Where("generation IS NULL").Update("generation", generation)

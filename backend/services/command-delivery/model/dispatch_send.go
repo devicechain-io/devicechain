@@ -60,8 +60,9 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 		return nil, errControlDeferred
 	}
 	var reply h.Envelope[h.Authorization]
+	var releaseUntil time.Time
 	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
-		if err := controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(ctx)), g.TenantId); err != nil {
+		if err := s.deliveryOpen(tx, g); err != nil {
 			return errors.Join(errControlDeferred, err)
 		}
 		if g.State != h.BeginRequires || g.Sequence != b.GateSequence {
@@ -124,13 +125,23 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 		if err != nil {
 			return err
 		}
-		return saveReceipt(tx, b, string(h.OpAuthorize), reply.Certificate.Producer, reply, digest)
+		if err := saveReceipt(tx, b, string(h.OpAuthorize), reply.Certificate.Producer, reply, digest); err != nil {
+			return err
+		}
+		if control.Enforced {
+			releaseUntil, err = s.deliveryWindow(tx, g)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	// Even a lost budget here leaves the committed obligation in place.
 	until := started.Add(reply.Body.Remaining)
+	if control.Enforced && releaseUntil.Before(until) {
+		until = releaseUntil
+	}
 	if !time.Now().Before(until) {
 		return nil, errControlDeferred
 	}
@@ -159,7 +170,11 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			if err != nil || g.Sequence != b.GateSequence || g.State != h.GateOpen || time.Until(until) <= 0 {
 				return errors.Join(errControlDeferred, err)
 			}
-			return controljournal.RequireDeliveryOpen(tx.WithContext(tenantWideReadContext(check)), g.TenantId)
+			window, err := s.deliveryWindow(tx, g)
+			if control.Enforced && window.Before(until) {
+				until = window
+			}
+			return err
 		}, s.API.activationTx(db)...)
 		if err != nil {
 			return errors.Join(errControlDeferred, err)
@@ -169,6 +184,21 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 		}
 		if !time.Now().Before(until) {
 			return errControlDeferred
+		}
+		// A sender may have paused after COMMIT. Recheck the live mirror
+		// and both floors, and pass the earlier deadline down to the wire.
+		if control.Enforced {
+			now := time.Now()
+			end, err := s.deliveryDeadline(ctx, b, now)
+			if err != nil {
+				return errControlDeferred
+			}
+			if local := now.Add(end.Sub(now)); local.Before(until) {
+				until = local
+			}
+			if !time.Now().Before(until) {
+				return errControlDeferred
+			}
 		}
 		return send(until)
 	}}, nil
@@ -343,4 +373,52 @@ func (s *DispatchStore) repairCancelled(tx *gorm.DB, r dispatchReservation) erro
 		updates["delivery_attempts"] = r.Original.DeliveryAttempts
 	}
 	return tx.Model(&c).Where("id = ? AND dispatch_nonce = ?", r.CommandID, r.WinningNonce).Updates(updates).Error
+}
+
+// deliveryOpen runs only for granting or spending a send right. Status
+// and settlement must remain available when renewal stops.
+func (s *DispatchStore) deliveryOpen(tx *gorm.DB, g dispatchGate) error {
+	_, err := s.deliveryWindow(tx, g)
+	return err
+}
+
+// Anchor the remaining lifetime before querying the database. Pool, query,
+// commit and scheduler delays all spend it, even if the host clock is slow.
+func (s *DispatchStore) deliveryWindow(tx *gorm.DB, g dispatchGate) (time.Time, error) {
+	ctx := tenantWideReadContext(tx.Statement.Context)
+	if !control.Enforced {
+		return time.Time{}, controljournal.RequireDeliveryOpen(tx.WithContext(ctx), g.TenantId)
+	}
+	active, err := s.API.commandActivation(tx)
+	if err != nil || !active.Verified || active.PolicyStamp != g.binding("").Activation {
+		return time.Time{}, errControlDeferred
+	}
+	sampled := time.Now()
+	now, err := rdb.WallNow(tx, time.Now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	end, err := s.deliveryDeadline(ctx, g.binding(""), now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return releaseStartBy(sampled, now, end)
+}
+
+func releaseStartBy(sampled, dbNow, deadline time.Time) (time.Time, error) {
+	until := sampled.Add(deadline.Sub(dbNow))
+	if !time.Now().Before(until) {
+		return time.Time{}, errControlDeferred
+	}
+	return until, nil
+}
+
+func (s *DispatchStore) deliveryDeadline(ctx context.Context, b h.Binding, now time.Time) (time.Time, error) {
+	c, err := s.API.OwnerTransport.CurrentRelease(ctx, controljournal.CommandDelivery, s.API.RDB.EvidencePlacementOf(ctx), now)
+	if err != nil || c.TenantId != b.Activation.Tenant || c.Epoch != b.Activation.Epoch || c.Revision != b.Activation.Revision ||
+		c.Incarnation != b.Incarnation || c.PlacementEpoch != b.PlacementEpoch || c.PlacementGroup != b.PlacementGroup ||
+		c.Floors.Command != b.CDErasureEpoch || c.Floors.Device != b.DMErasureEpoch {
+		return time.Time{}, errControlDeferred
+	}
+	return c.Deadline, nil
 }

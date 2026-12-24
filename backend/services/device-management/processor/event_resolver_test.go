@@ -142,6 +142,16 @@ func (suite *EventResolverTestSuite) TestCredentialAuthFails() {
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason)
 }
 
+func (suite *EventResolverTestSuite) TestInvalidatedCredentialReadRetriesAsAnAPIFailure() {
+	suite.API.Mock.On("AuthenticateDevice").Return((*dmodel.Device)(nil), dmodel.ErrCredentialReadInvalidated)
+
+	device, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
+
+	assert.ErrorIs(suite.T(), err, dmodel.ErrCredentialReadInvalidated)
+	assert.Nil(suite.T(), device)
+	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_ApiCallFailed), reason)
+}
+
 // required mode rejects an event that presents no credential.
 func (suite *EventResolverTestSuite) TestRequiredNoCredentialRejected() {
 	event := &esmodel.UnresolvedEvent{Device: "TEST-123", EventType: eventtype.Location}

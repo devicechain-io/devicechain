@@ -199,6 +199,9 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 			replicas = overlayAreaReplicas(chartDefaults, effective, string(a))
 			pool = overlayAreaPool(effective, string(a))
 		}
+		if st.pauseTarget.Replicas != nil {
+			replicas = int(st.pauseTarget.Replicas[string(a)])
+		}
 		switch a {
 		case functionalarea.OutboundConn, functionalarea.AiInference:
 			// Each receipt pool uses the same login as the pod's live pool.

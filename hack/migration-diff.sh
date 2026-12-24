@@ -161,11 +161,71 @@ write_report() {
 }
 
 fleetpg_counts=''
+postgres_ready=''
+
+postgres_failure_excerpt() {
+  # Fleet tests enable SQL/debug logging. Verifiers can appear in STATEMENT,
+  # DETAIL (including the crashing query), CONTEXT and multiline continuations.
+  # Copy only PostgreSQL lifecycle messages with fixed text or numeric fields.
+  LC_ALL=C awk '
+    {
+      sub(/\r$/, "")
+      message = $0
+      sub(/^[0-9-]+ [0-9:.]+ (UTC|GMT|[+-][0-9:]+) \[[0-9]+\] /, "", message)
+      prefix = substr($0, 1, length($0) - length(message))
+      crash = match(message, /^LOG: +(server process \(PID [0-9]+\) was terminated by signal [0-9]+(: (Segmentation fault|Killed|Aborted|Bus error))?|database system was interrupted|all server processes terminated; reinitializing)/)
+      if (crash) {
+        line = prefix substr(message, 1, RLENGTH)
+      } else if (message ~ /^LOG: +(terminating any other active server processes|automatic recovery in progress|database system is ready to accept (read-only )?connections)$/ ||
+                 message ~ /^FATAL: +the database system is (starting up|in recovery mode|shutting down)$/) {
+        line = prefix message
+      } else {
+        line = ""
+      }
+
+      # Keep the final 60 raw lines, or a 60-line window through 20 lines
+      # after the last crash marker. Recovery errors can push the crash far back.
+      slot = NR % 60
+      recent[slot] = line
+      if (crash) {
+        anchor = NR
+        for (i = 0; i < 60; i++) excerpt[i] = recent[i]
+      } else if (anchor && NR <= anchor + 20) {
+        excerpt[slot] = line
+      }
+    }
+    END {
+      if (anchor) print "PostgreSQL crashed during this stage; the migrations are not judged"
+      else print "PostgreSQL restart evidence: none found in the server log"
+      print "PostgreSQL server log (up to 60 lines; potentially sensitive messages omitted):"
+      end = anchor && NR > anchor + 20 ? anchor + 20 : NR
+      for (i = (end > 60 ? end - 59 : 1); i <= end; i++) {
+        line = anchor ? excerpt[i % 60] : recent[i % 60]
+        if (line != "") print line
+      }
+    }
+  '
+}
+
+report_postgres_failure() {
+  local state excerpt
+  state="$(docker inspect --format 'status={{.State.Status}} OOMKilled={{.State.OOMKilled}} exit_code={{.State.ExitCode}}' "$CONTAINER" 2>/dev/null)" || state='unavailable'
+  printf 'PostgreSQL container state: %s\n' "$state"
+  if excerpt="$(docker logs "$CONTAINER" 2>&1 | postgres_failure_excerpt)"; then
+    printf '%s\n' "$excerpt"
+  else
+    echo 'PostgreSQL server log unavailable; restart status unknown'
+  fi
+}
+
 cleanup() {
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 }
 finish() {
   local rc="$1"
+  if (( rc != 0 )) && [[ -n "$postgres_ready" ]]; then
+    report_postgres_failure >&2 || true
+  fi
   phase start "PostgreSQL cleanup"
   cleanup
   phase end "PostgreSQL cleanup"
@@ -239,10 +299,14 @@ case "$LAUNCH" in
       phase end "image pull"
     fi
     phase start "PostgreSQL readiness"
+    # Every database made from template1 has TimescaleDB and holds one scheduler worker. The
+    # stages leave more of them than the default limit of 16, and past it a new database's
+    # jobs never start, which the v2 pause test needs.
     docker run -d --name "$CONTAINER" \
       -e POSTGRES_PASSWORD="$PASSWORD" \
       -p "$PUBLISH" \
-      "$IMAGE" >/dev/null
+      "$IMAGE" -c max_prepared_transactions=10 \
+      -c timescaledb.max_background_workers=64 -c max_worker_processes=128 >/dev/null
 
     # Discover the host port Docker actually bound (the ephemeral one, or the pinned one).
     # `docker port <c> 5432/tcp` prints e.g. "127.0.0.1:49153"; take the port after the colon.
@@ -272,7 +336,25 @@ case "$LAUNCH" in
     exit 2
     ;;
 esac
+postgres_ready=1
 phase end "PostgreSQL readiness"
+
+if [[ "$MODE" == verify ]]; then
+  # Query the running server once, before any stage can publish a receipt.
+  if ! server_version="$(docker exec "$CONTAINER" psql -U postgres -X -tAc 'SHOW server_version_num' | tr -d '[:space:]')" ||
+     [[ ! "$server_version" =~ ^[1-9][0-9]{5}$ ]]; then
+    echo "::error::could not read PostgreSQL server_version_num from $CONTAINER" >&2
+    exit 1
+  fi
+  server_major="$((server_version / 10000))"
+  if [[ -n "${MDIFF_EXPECT_PG_MAJOR:-}" && "$server_major" != "$MDIFF_EXPECT_PG_MAJOR" ]]; then
+    echo "::error::migration verify expected PostgreSQL $MDIFF_EXPECT_PG_MAJOR, but the server reports PostgreSQL $server_major (server_version_num=$server_version)" >&2
+    exit 1
+  fi
+  # This expectation belongs to this server. Nested fixtures start their own.
+  unset MDIFF_EXPECT_PG_MAJOR
+  echo "==> Verified running PostgreSQL $server_major (server_version_num=$server_version)"
+fi
 phase end "PostgreSQL setup"
 
 migrationdiff() {
@@ -305,6 +387,48 @@ require_replay_summary() {
   '
 }
 
+# Witness files list one Go test or subtest per line, in C-locale order.
+read_witnesses() {
+  local file="$ROOT/hack/witnesses/$1.txt"
+  if [[ ! -f "$file" || ! -r "$file" ]]; then
+    echo "missing or unreadable PostgreSQL witness list: $file" >&2
+    return 1
+  fi
+  LC_ALL=C awk '
+    function reject(reason) {
+      print FILENAME ":" FNR ": " reason > "/dev/stderr"
+      invalid = 1
+      exit 1
+    }
+    /^[[:space:]]*(#|$)/ { next }
+    $0 !~ /^Test[A-Za-z0-9_]+(\/[A-Za-z0-9_-]+)*$/ { reject("invalid witness name: " $0) }
+    seen[$0]++ { reject("duplicate witness: " $0) }
+    $0 < previous { reject("unsorted witness: " $0 " follows " previous) }
+    { previous = $0; print }
+    END { if (!invalid && !previous) reject("empty PostgreSQL witness list") }
+  ' "$file"
+}
+
+require_witness_passes() {
+  local output="$1" names="$2" label="$3"
+  LC_ALL=C awk -v names="$names" -v label="$label" '
+    /^--- PASS: [^ /]+ [(]/ || /^[[:blank:]]+--- PASS: [^ /]+\/[^ ]+ [(]/ {
+      sub(/^[[:blank:]]*--- PASS: /, "")
+      passed[$1] = 1
+    }
+    END {
+      count = split(names, required, "\n")
+      for (i = 1; i <= count; i++) {
+        if (!passed[required[i]]) {
+          print "missing " label " pass for " required[i] > "/dev/stderr"
+          missing = 1
+        }
+      }
+      exit missing
+    }
+  ' <<<"$output"
+}
+
 stage_migration_tests() {
   # The purge DRILL, which is a different claim from the coverage gate above and the only
   # one that touches a row. Coverage proves every table is accounted for; this proves a
@@ -317,12 +441,26 @@ stage_migration_tests() {
   # drill) every area's chain applied. The `go` job has no database at all, which is why
   # both suites were previously only VETTED and never executed.
   #
-  # -count=1 because they read a database, and a cached PASS would replay over a broken
-  # tree. No -run filter, deliberately: naming the tests here is the same
-  # remember-to-add-it coverage a list always turns out to be, and an integration test
-  # added tomorrow should run tomorrow.
+  # Run the entire suite uncached, and require a live drill pass even if other tests pass.
+  local output status
   echo "==> Running the tenant-purge drill"
-  DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m ./...
+  output="$(DC_IT_PGPORT="$HOST_PORT" go test -tags integration -count=1 -timeout 20m -v ./... 2>&1)" || {
+    status=$?
+    printf '%s\n' "$output"
+    return "$status"
+  }
+  grep -E '^ok[[:space:]]' <<<"$output" || true
+  require_witness_passes "$output" TestPurgeDrillErasesOneTenantAndLeavesTheOther "tenant-purge drill" || return 1
+
+  # Use the same psql protocol and verdict as the stamped overlap, on temp tables.
+  local names
+  names="$(read_witnesses upgrade-overlap)" || return 1
+  output="$(python3 "$ROOT/hack/lib/upgrade-overlap.py" TestUpgradeOverlapPostgres "$CONTAINER")" || {
+    printf '%s\n' "$output"
+    return 1
+  }
+  printf '%s\n' "$output"
+  require_witness_passes "$output" "$names" "upgrade overlap PostgreSQL" || return 1
 }
 
 stage_guest() {
@@ -340,22 +478,17 @@ stage_guest() {
     exit 1
   fi
   grep -E -- '^(ok|---|FAIL)' "$rdb_out" | grep -v -- '^--- PASS' || true
+  require_witness_passes "$(<"$rdb_out")" $'TestAGuestConnectsToADatabaseItDoesNotOwn\nTestARealMissingDatabaseSurvivesEveryLayerAsOne' "core/rdb guest" || return 1
   # Tests that exist only from a major onward skip below it, and the go job's integration
   # (core) leg runs PostgreSQL 16, where hack/silent-skip-allowlist.txt allows their skip on
   # the promise kept HERE: on a PostgreSQL 17 server they must PASS, not skip and not vanish.
-  rdb_major="$(docker exec "$CONTAINER" psql -U postgres -X -tAc 'SHOW server_version_num' | tr -d '[:space:]')"
-  case "$rdb_major" in
-    ''|*[!0-9]*) echo "could not read the server version from $CONTAINER (got '$rdb_major')" >&2; exit 1 ;;
-  esac
-  if [ "$rdb_major" -ge 170000 ]; then
-    # The tests that exist only from PostgreSQL 17; add each new one here.
-    rdb_pg17_only=(TestVerifyRefusesADefinerLoginTrigger)
-    for t in "${rdb_pg17_only[@]}"; do
-      if ! grep -q -- "--- PASS: $t (" "$rdb_out"; then
-        echo "core/rdb's integration suite did not PASS $t on PostgreSQL $rdb_major" >&2
-        exit 1
-      fi
-    done
+  # The lock cleanup's witness must PASS on every major, not skip.
+  local names
+  names="$(read_witnesses guest-pg)" || return 1
+  require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $server_major" || return 1
+  if [ "$server_major" -ge 17 ]; then
+    names="$(read_witnesses guest-pg17)" || return 1
+    require_witness_passes "$(<"$rdb_out")" "$names" "core/rdb PostgreSQL $server_major" || return 1
   fi
   rm -f "$rdb_out"
 }
@@ -387,7 +520,7 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 118 40 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 123 41 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
@@ -496,7 +629,7 @@ stage_bulk_change() {
       # The dormant ota.assign create: replay after a lost reply, and both orders of a device
       # delete against the seal. They need row locks, so SQLite cannot stand in for them.
       DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGOTA' ./model |
-      record_fleetpg_count fleet_ota TestFleetPGOTA 3 3
+      record_fleetpg_count fleet_ota TestFleetPGOTA 7 7
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
     exit 1
@@ -522,6 +655,7 @@ stage_snapshot_planner() {
 }
 
 stage_rollout_fence() {
+  local names
   # The fence's ownership, privilege and writer-exclusion checks need a real
   # server. This verify block runs on both supported PostgreSQL majors.
   echo "==> Running core's rollout fence PostgreSQL suite"
@@ -537,11 +671,8 @@ stage_rollout_fence() {
     echo "core's rollout fence PostgreSQL suite SKIPPED against a live server" >&2
     exit 1
   fi
-  if ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion (' <<<"$fence_pg_out" ||
-     ! grep -q -- '--- PASS: TestFencePostgresOwnershipAndWriterExclusion/pending_operation_and_guard_acknowledgements (' <<<"$fence_pg_out"; then
-    echo "core's rollout fence PostgreSQL suite did not run its ownership and writer checks" >&2
-    exit 1
-  fi
+  names="$(read_witnesses rollout-fence)" || return 1
+  require_witness_passes "$fence_pg_out" "$names" "core rollout fence PostgreSQL" || return 1
 
   # The user-management migration must refuse a table owned by the wrong role.
   if ! fence_migration_out="$(cd "$ROOT/backend/services/user-management" &&
@@ -551,10 +682,8 @@ stage_rollout_fence() {
     exit 1
   fi
   printf '%s\n' "$fence_migration_out"
-  if ! grep -q -- '--- PASS: TestRolloutFenceOwnershipPostgres (' <<<"$fence_migration_out"; then
-    echo "user-management's rollout fence PostgreSQL migration test did not run" >&2
-    exit 1
-  fi
+  names="$(read_witnesses rollout-fence-migration)" || return 1
+  require_witness_passes "$fence_migration_out" "$names" "user-management rollout fence PostgreSQL" || return 1
 }
 
 stage_claims_journal() {
@@ -567,53 +696,67 @@ stage_claims_journal() {
   # shellcheck source=hack/lib/claims-fixture.sh
   . "$ROOT/hack/lib/claims-fixture.sh"
 
+  echo "==> Checking guard installation under live writes on PostgreSQL $claims_major"
+  claims_witnesses migration-lock
+  run_claims_tests backend/tools/migrationdiff . integration '^TestMigrationLock' "${witness_names[@]}"
+  claims_witnesses migration-upgrade
+  run_claims_tests backend/tools/migrationdiff . integration '^TestUpgrade(UnderOldWriters|CredentialReaders|LostCommit|PriorUnit)' "${witness_names[@]}"
+  claims_witnesses alter-busy
+  run_claims_tests backend/core ./rdb integration '^Test(AlterBusyTable(AlarmCyclePurge|AttemptSharesOneWait|CallbackRollback|ChangeSpendsTheSharedWait)|AlterBusyTables(ReleasesBeforeRetry|ShareOnlyLockTime)|MigrationStartupOneDeadlinePostgres)$' "${witness_names[@]}"
+  claims_witnesses purge-two-slots
+  run_claims_tests backend/services/user-management ./purge integration '^TestPurgeTwoSlots' "${witness_names[@]}"
+  claims_witnesses provider-runtime
+  run_claims_tests backend/services/user-management . integration '^TestProviderRuntimePostgres$' "${witness_names[@]}"
+  claims_witnesses replacement-preflight
+  run_claims_tests backend/services/device-management . integration '^TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres$' "${witness_names[@]}"
+
+  echo "==> Checking AI provider credential pairing on PostgreSQL $claims_major"
+  run_claims_tests backend/services/ai-inference ./model integration '^TestProviderCreateHidesRowUntilKeyCommitPG$' \
+    TestProviderCreateHidesRowUntilKeyCommitPG
+  run_claims_tests backend/services/ai-inference ./inference integration '^TestResolveProviderCredentialPairPG$' \
+    TestResolveProviderCredentialPairPG
+
+  echo "==> Checking notification channel credentials on PostgreSQL $claims_major"
+  claims_witnesses notification-channel-pair
+  DC_IT_PGPASSWORD="$PASSWORD" run_claims_tests backend/services/notification-management ./model integration '^TestChannelPair' \
+    "${witness_names[@]}"
+
   echo "==> Running user-management's claims journal suite on PostgreSQL $claims_major"
-  run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' \
-    TestClaimsV20{RequestReplayAndConflict,OneOpenOperationAndLeaseTakeover,ReceiptBindingAndDecisionUniqueness} \
-    TestClaimsV20{PolicyRevisionConstraintsAndOldWriter,UMCrashReplayAndTenantErasure,CoordinatorUsesTheDurableSigner} \
-    TestClaimsV20{OldPolicyWriteStopsAnOpenActivation,PolicyEpochGuard,LegacyInstanceInsertWaitsForPrepare} \
-    TestClaimsV20{LegacyPolicyIsolation,PolicyEpochBusyMigration,PolicyEpochMigrationPurgeOrder} \
-    TestClaimsV20{DeliveryReturnProtectsRouteUntilBothLifts,PostCommitDeliveryRecovery,DeliveryHoldRecovery,DeliveryDeadlineOnASlowPod,RestrictedRecovery}
-  run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' \
-    TestClaimsV20ActivationSigner{FirstKey,Registry,Journal,OldPod}Postgres
+  claims_witnesses claims-journal
+  run_claims_tests backend/services/user-management ./iam integration '^TestClaimsV20' "${witness_names[@]}"
+  claims_witnesses claims-signer
+  run_claims_tests backend/services/user-management ./identity integration '^TestClaimsV20ActivationSigner' "${witness_names[@]}"
+
+  echo "==> Running device-management's attribute orphan sweep on PostgreSQL $claims_major"
+  claims_witnesses attribute-orphan-sweep
+  run_claims_tests backend/services/device-management ./model integration '^TestAttributeOrphanSweep.*Postgres$' \
+    "${witness_names[@]}"
 
   echo "==> Running device-management claims owner tests on PostgreSQL $claims_major"
+  claims_witnesses claims-device-management
   claims_fixture_witnesses backend/services/device-management
   run_claims_tests backend/services/device-management ./model integration,claimsfixture \
-    "^(TestClaimsV20DM.*|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
-    TestClaimsV20DM{ExactPredecessorAndReplay,WarmPolicyAndLegacyWriter,StageOldAndNewTenant,ReleaseProofAndProjectionLoss} \
-    TestClaimsV20DM{RequiresReadCommitted,HoldPendingStopsOtherPods,HoldCancelRacesCommit,HoldWritersDoNotDeadlock} \
-    TestClaimsV20DM{WriteDoesNotSendAnotherHeldKey,HeldKeyWritersDoNotDeadlock,ConfigurationRevisionGuard} \
-    TestClaimsV20DM{ConfigurationGuardMigration,ReadinessNamesTheGuard} \
-    TestClaimsV20DM{RouteExclusionPostgres,RouteClosureWaitsForWriterPostgres,RouteClosureWaitsForDeliveryPostgres} \
-    TestClaimsV20DM{RouteWriterReadsAfterTheLockPostgres,RouteFenceDormantPostgres,RouteCancelledDeliveryHoldsTheRoutePostgres} \
-    TestClaimsV20DM{RouteDeletedTypeStaysDeletedPostgres,ProfileNeverOutlivesItsTypePostgres,RouteSettleAgreesWithReadinessPostgres} \
-    TestClaimsV20DM{DefinitionNeverOutlivesItsProfilePostgres,DeletedParentStaysDeletedPostgres,TypeNeverOutlivesItsProfilePostgres} \
-    TestClaimsV20DM{ProfileDeleteWaitIsBoundedPostgres,ReviewNeverOutlivesItsProfilePostgres,OrphanRepairPostgres} \
-    TestClaimsV20DM{TypeRepointsDoNotDeadlockPostgres,StaleRetypeDoesNotDeadlockPostgres,StaleRetypeIsRefusedPostgres} \
-    TestClaimsV20DM{RetypeFromADeletedSourceIsStalePostgres,ParentWritersDoNotDeadlockWithPurgePostgres,CrossTenantOrphanRepairsDoNotDeadlockPostgres} \
-    TestClaimsV20DM{TypeRepointBusyDevicePostgres,DeletesRetryAgainstPurgePostgres,AreaDeleteRetriesLateLockTimeoutPostgres} \
-TestClaimsV20DM{RestoredProfileIsNotPassedOverPostgres,LateRestoredProfileVictimIsStalePostgres} \
-    TestClaimsV20DM{RouteMQTT5Postgres,RouteMQTT5DormantPostgres} \
-    TestClaimsV20DMWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall} \
-    TestClaimsV20DMWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay} \
-    TestClaimsWriterAndCleanupOnPostgres TestAttributeJournalHoldBracketsFleetPostingOnPostgres "${fixture_witnesses[@]}"
+    "^(TestClaimsV20DM.*|TestEveryEdgeDeleteHoldsItsRowWhenItStampsTheDeletion|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
+    "${witness_names[@]}" "${fixture_witnesses[@]}"
+
+  echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
+  claims_witnesses claims-update-management
+  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' "${witness_names[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
+  claims_witnesses claims-command-delivery
   claims_fixture_witnesses backend/services/command-delivery
-  local cd_witnesses=(
-    TestClaimsV20CDConsumeStartBudgetPostgres
-    TestClaimsV20CDExternal{HistoryPostgres,PurgePostgres,RollbackPostgres}
-    TestClaimsV20CDRoute{ExclusionPostgres,ClosureWaitsForClaimPostgres,ClaimReadsAfterTheLockPostgres}
-    TestClaimsV20CDRouteFence{Dormant,UnderActivation}Postgres
-    TestClaimsV20CDWriter{Compatibility,Catalog,RaceAndReplay,SnapshotBeforeInstall}
-    TestClaimsV20CDWriter{InstallOverlaps,InstallUnderTraffic,HistoricalReplay}
-    TestClaimsV20CDReadinessNamesTheGuard
-    "${fixture_witnesses[@]}"
-  )
+  local cd_witnesses=("${witness_names[@]}" "${fixture_witnesses[@]}")
   # Bounds the memory this package's build takes beside the replay.
   GOFLAGS="${GOFLAGS:-} -p=2" run_claims_tests backend/services/command-delivery ./model integration,claimsfixture \
     "^($(IFS='|'; echo "${cd_witnesses[*]}"))\$" "${cd_witnesses[@]}"
+}
+
+# claims_witnesses <list>: sets witness_names to the names in hack/witnesses/<list>.txt.
+claims_witnesses() {
+  local names
+  names="$(read_witnesses "$1")" || exit 1
+  mapfile -t witness_names <<<"$names"
 }
 
 # claims_fixture_witnesses <module>: sets fixture_witnesses to every listed test of the module.
@@ -638,49 +781,60 @@ run_claims_tests() {
 }
 
 stage_effect_permit() {
+  local names
   # The device permit's partial unique index and recovery transitions need actual
   # PostgreSQL sessions. Run on both majors, with each witness required to pass.
   echo "==> Running device-management's effect permit PostgreSQL suite"
+  names="$(read_witnesses effect-permit)" || return 1
   if ! permit_pg_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       go test -tags integration -count=1 -timeout 5m -v -run '^TestEffectPermitPostgres' ./model 2>&1)"; then
     printf '%s\n' "$permit_pg_out"
     exit 1
   fi
   printf '%s\n' "$permit_pg_out"
-  for permit_test in Contention Recovery EffectIdentityRace IdentityStorageAndPurge \
-      ConcurrentConsumeSucceedsOnce HandoffClaimWaitsForRelease HandoffFence ReplayAfterDeviceChange; do
-    if ! grep -q -- "--- PASS: TestEffectPermitPostgres$permit_test (" <<<"$permit_pg_out"; then
-      echo "device-management's effect permit PostgreSQL suite did not pass $permit_test" >&2
-      exit 1
-    fi
-  done
+  require_witness_passes "$permit_pg_out" "$names" "effect permit PostgreSQL" || return 1
 }
 
 stage_protocol_storage() {
+  local names
   # The trigger, rolling writes and purge must agree on both PostgreSQL majors.
   echo "==> Running device-management's protocol-2 storage PostgreSQL suite"
+  names="$(read_witnesses protocol-storage)" || return 1
   if ! fleet_storage_out="$(cd "$ROOT/backend/services/device-management" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
       go test -tags integration -count=1 -timeout 5m -v -run '^TestFleetExecutionV2Postgres' ./schema ./model 2>&1)"; then
     printf '%s\n' "$fleet_storage_out"
     exit 1
   fi
   printf '%s\n' "$fleet_storage_out"
-  for storage_test in ReplayAndOldShape Counters PurgeLineWriter ErasureChunks ScalePlanning ScalePlanningCachedRead PartitionedDueGenericPlan StripedAccounting StripedPromotion \
-      StripedMigrationTakesNoLineLock PurgeLocksLinesInOrder PurgeRetriesForPlanners PurgePlannerRace OldPurgePlannerRace; do
-    if ! grep -q -- "--- PASS: TestFleetExecutionV2Postgres$storage_test (" <<<"$fleet_storage_out"; then
-      echo "device-management's protocol-2 storage PostgreSQL suite did not pass $storage_test" >&2
-      exit 1
-    fi
-  done
+  require_witness_passes "$fleet_storage_out" "$names" "protocol-2 storage PostgreSQL" || return 1
+}
+
+# Every database holds a TimescaleDB job scheduler for as long as it exists, and the stages
+# before this one leave more databases than there are worker slots. The v2 pause test needs a
+# job to start in a database it creates, so give the slots back.
+free_job_schedulers() {
+  docker exec -i "$CONTAINER" bash -euo pipefail <<'EOS'
+q=(psql -h 127.0.0.1 -U postgres -X -v ON_ERROR_STOP=1 -Atq)
+dbs="$("${q[@]}" -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate")"
+while read -r db; do
+  # Without the extension the function does not exist, and naming it is an error.
+  has="$("${q[@]}" -d "$db" -c "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'" </dev/null)"
+  [ "$has" = 0 ] || "${q[@]}" -d "$db" -c "SELECT _timescaledb_functions.stop_background_workers()" </dev/null >/dev/null
+done <<< "$dbs"
+used="$("${q[@]}" -c "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'TimescaleDB Background Worker Scheduler'")"
+echo "==> Job schedulers still running, over $(wc -l <<< "$dbs") databases: $used"
+EOS
 }
 
 stage_instance_logins() {
+  local names
   # dcctl's per-instance database logins. PostgreSQL 16 changed what CREATEROLE grants,
   # and whether one instance's login is refused by another instance's database — the
   # property these exist for — is the server's behaviour, which nothing short of a
   # server can check. So they run on every major this script is run against. Without
   # DCCTL_TEST_POSTGRES_URL they skip, which is why the `go` job's green says nothing
   # about them.
+  free_job_schedulers || { echo "could not stop the job schedulers the earlier stages left" >&2; exit 1; }
   echo "==> Running dcctl's per-instance database suite"
   if ! dcctl_db_out="$(cd "$ROOT/backend/cli" &&
       DCCTL_TEST_POSTGRES_URL="postgres://postgres:$PASSWORD@127.0.0.1:$HOST_PORT/postgres?sslmode=disable" \
@@ -696,78 +850,9 @@ stage_instance_logins() {
     echo "dcctl's per-instance database suite SKIPPED against a live server" >&2
     exit 1
   fi
-  if ! grep -q -- '--- PASS: TestInstanceDatabaseLoginsCannotReachEachOthersDatabases' <<<"$dcctl_db_out"; then
-    echo "dcctl's per-instance database suite did not run its isolation test" >&2
-    exit 1
-  fi
-  # The area logins' own tests ride the same filter by name (TestInstanceDatabase*), so a
-  # rename out of it would skip them everywhere without a SKIP line to catch here.
-  for t in TestInstanceDatabaseAreaLoginConnectsAndCanBuildNothing \
-           TestInstanceDatabaseAreaLoginRefusesWhatIsNotDcctls \
-           TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce \
-           TestInstanceDatabaseAdmissionCountsRetainedAreaLogins \
-           TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently \
-           TestInstanceDatabaseDestroyDropsAreaLogins \
-           TestInstanceDatabaseDestroyEndsOpenAreaLoginSessions \
-           TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin \
-           TestInstanceDatabaseAreaLoginSwitchedToNologinIsRestored \
-           TestInstanceDatabaseRolloutPeakRefusesAShrinkingInstanceThatAddsAnAreaLogin \
-           TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword \
-           TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords \
-           TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter \
-           TestInstanceDatabaseReEnablingADisabledAreaLoginIsAdmittedAsNew \
-           TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded \
-           TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission \
-           TestInstanceDatabaseBridgeWriterIsolation \
-           TestInstanceDatabaseFenceTakeoverLeavesNoSchemaOrConnect; do
-    if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
-      echo "dcctl's per-instance database suite did not run $t" >&2
-      exit 1
-    fi
-  done
-  # The provider proofs run against the migrated databases behind verified TLS.
-  for t in TestProviderPublicationPostgres \
-           TestProviderHandoffPostgres \
-           TestProviderHandoffPostgres/user-management \
-           TestProviderHandoffPostgres/fleet \
-           TestProviderAbortProofPostgres \
-           TestProviderAbortProofPostgres/identity-db \
-           TestProviderAbortProofPostgres/fleet-db \
-           TestProviderAbortProofPostgres/adoption \
-           TestProviderAbortProofPostgres/signing; do
-    if ! grep -q -- "--- PASS: $t " <<<"$dcctl_db_out"; then
-      echo "dcctl's per-instance database suite did not run $t" >&2
-      exit 1
-    fi
-  done
-  # `dcctl disable-area`'s guarded login drop. This step is the ONLY place these run: what a
-  # REVOKE by the grantor takes with it, what DROP ROLE refuses, and how the server spells an
-  # object's kind are the server's, so without it the drop that must never take a table is
-  # checked against a script of what its author believed. Subtests are named too: a parent
-  # passes when a subtest is renamed out of existence.
-  for t in TestInstanceDatabaseDisableDropsTheAreaLoginAndKeepsTheData \
-           TestInstanceDatabaseDisableRefusesAnAreaLoginThatOwnsATable \
-           TestInstanceDatabaseDisableRefusesALoginThatIsNotDcctlsAreaLogin \
-           TestInstanceDatabaseDisableRefusesALoginThatIsNotDcctlsAreaLogin/not_created_by_the_provisioner \
-           TestInstanceDatabaseDisableRefusesALoginThatIsNotDcctlsAreaLogin/a_member_of_another_role \
-           TestInstanceDatabaseReEnablingAfterADisableBringsTheSameRowsBack \
-           TestInstanceDatabaseDisableCleanupDropsTheLoginThenTheSecrets \
-           TestInstanceDatabaseDisableReportsAGrantMadeByAnotherRole \
-           TestInstanceDatabaseDisableRevokesEveryKindOfGrantItKnows \
-           TestInstanceDatabaseDisableRefusesAPrivilegeItHasNoRevokeFor \
-           TestInstanceDatabaseDisableResumesAfterAKilledRun \
-           TestInstanceDatabaseDisableResumesAfterAKilledRun/killed_before_the_privileges_were_removed \
-           TestInstanceDatabaseDisableResumesAfterAKilledRun/killed_after_the_privileges_were_removed \
-           TestInstanceDatabaseEnableAfterAKilledDisableTakesBackWhatItLeft \
-           TestInstanceDatabaseDisableTakesBackConnectWhenTheRunIsCut \
-           TestInstanceDatabaseDisableTakesBackConnectWhenTheRunIsCut/the_run_is_cancelled_inside_the_drop \
-           TestInstanceDatabaseDisableTakesBackConnectWhenTheRunIsCut/the_session_it_was_given_is_gone; do
-    # Anchored at the end of the name: "--- PASS: TestX" alone is also a prefix of TestX/sub.
-    if ! grep -q -- "--- PASS: $t (" <<<"$dcctl_db_out"; then
-      echo "dcctl's disable-area database suite did not run $t" >&2
-      exit 1
-    fi
-  done
+  # Require named subtests too. Their parent can pass if a subtest is renamed away.
+  names="$(read_witnesses instance-logins)" || return 1
+  require_witness_passes "$dcctl_db_out" "$names" "dcctl instance database PostgreSQL" || return 1
 }
 
 run_stages() {

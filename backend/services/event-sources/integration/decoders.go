@@ -7,13 +7,10 @@ import (
 	"context"
 	"errors"
 	"regexp"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/payloaddecode/plancost"
 	"github.com/devicechain-io/dc-microservice/svcclient"
-	"golang.org/x/sync/singleflight"
 )
 
 // DecoderPlan is what ingest needs to know about the payload decoder of a device type: whether
@@ -169,7 +166,7 @@ type DecoderLookup struct {
 	Unsupported bool
 }
 
-// Decoders remembers, per (tenant, integration, device type), whether the type has a decoder and how
+// Decoders remembers, per (tenant, integration, credential, device type), whether the type has a decoder and how
 // an uplink for it is charged.
 //
 // 🔴 EVERY ANSWER IS ADVISORY, NOT AN AUTHORITY. The resolver decides what runs at the event from
@@ -193,16 +190,7 @@ type Decoders struct {
 	cfg     DecoderConfig
 	backend DecoderBackend
 
-	mu      sync.Mutex
-	entries map[string]decoderEntry
-	flights map[string]*decoderFlights
-}
-
-// Only integrations with outstanding lookups need a group. Forget detaches the group so new
-// callers cannot join an old flight and its eventual answer cannot refill the cache.
-type decoderFlights struct {
-	sf      singleflight.Group
-	callers int
+	lookupCache[decoderEntry]
 }
 
 type decoderEntry struct {
@@ -214,31 +202,23 @@ type decoderEntry struct {
 // NewDecoders builds the cache over a backend.
 func NewDecoders(backend DecoderBackend, cfg DecoderConfig) *Decoders {
 	return &Decoders{
-		cfg:     cfg.withDefaults(),
-		backend: backend,
-		entries: make(map[string]decoderEntry),
-		flights: make(map[string]*decoderFlights),
+		cfg:         cfg.withDefaults(),
+		backend:     backend,
+		lookupCache: newLookupCache[decoderEntry](),
 	}
-}
-
-func decoderPrefix(tenant, integration string) string {
-	return tenant + "\x00" + integration + "\x00"
 }
 
 // Lookup returns the plan for a device type. An error is a failure to ask or to understand the
 // answer, and must be answered 503, except ErrDecoderUnauthenticated, which the route answers as
 // it answers a token that stopped matching.
 func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, deviceTypeToken string) (DecoderLookup, error) {
-	prefix := decoderPrefix(tenant, integration)
+	prefix := lookupPrefix(tenant, integration, bearer)
 	key := prefix + deviceTypeToken
 	stale, have, flights := d.begin(prefix, key, d.cfg.Now())
 	if flights == nil {
 		return DecoderLookup{Plan: stale.plan, Cached: true, Unsupported: stale.unsupported}, nil
 	}
-	// The flight is keyed on the bearer too: a flight runs with its first caller's token, and a
-	// token that device-management rejects must not become the answer of waiters that hold a
-	// good one.
-	v, err, _ := flights.sf.Do(key+sep+bearer, func() (any, error) {
+	v, err, _ := flights.sf.Do(key, func() (any, error) {
 		// A flight is shared by callers whose contexts differ: run it detached, as the device
 		// lookup does.
 		plan, err := d.backend.Decoder(context.WithoutCancel(ctx), tenant, integration, bearer, deviceTypeToken)
@@ -259,10 +239,14 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 		d.put(prefix, key, e, flights)
 		return e, nil
 	})
-	current := d.end(prefix, flights)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.leaveLocked(prefix, flights) {
+		return DecoderLookup{}, errLookupInvalidated
+	}
 	if err != nil {
 		// The plan can cross StaleMax while the backend is answering.
-		if have && current && !errors.Is(err, ErrDecoderUnauthenticated) && d.cfg.Now().Sub(stale.at) < d.cfg.StaleMax {
+		if have && !errors.Is(err, ErrDecoderUnauthenticated) && d.cfg.Now().Sub(stale.at) < d.cfg.StaleMax {
 			return DecoderLookup{Plan: stale.plan, Cached: true, Stale: true, Unsupported: stale.unsupported}, nil
 		}
 		return DecoderLookup{}, err
@@ -273,7 +257,7 @@ func (d *Decoders) Lookup(ctx context.Context, tenant, integration, bearer, devi
 
 // begin returns a fresh hit without a flight. On a miss, register under the same lock
 // as the stale fallback so Forget invalidates both together.
-func (d *Decoders) begin(prefix, key string, now time.Time) (decoderEntry, bool, *decoderFlights) {
+func (d *Decoders) begin(prefix, key string, now time.Time) (decoderEntry, bool, *lookupFlight) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	e, have := d.entries[key]
@@ -287,31 +271,13 @@ func (d *Decoders) begin(prefix, key string, now time.Time) (decoderEntry, bool,
 			have = false
 		}
 	}
-	f := d.flights[prefix]
-	if f == nil {
-		f = &decoderFlights{}
-		d.flights[prefix] = f
-	}
-	f.callers++
-	return e, have, f
+	return e, have, d.joinLocked(prefix)
 }
 
-// end reports whether the caller's stale fallback still belongs to the current group.
-func (d *Decoders) end(prefix string, f *decoderFlights) bool {
+func (d *Decoders) put(prefix, key string, e decoderEntry, flights *lookupFlight) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	f.callers--
-	current := d.flights[prefix] == f
-	if current && f.callers == 0 {
-		delete(d.flights, prefix)
-	}
-	return current
-}
-
-func (d *Decoders) put(prefix, key string, e decoderEntry, flights *decoderFlights) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.flights[prefix] != flights {
+	if !flightIsCurrent(d.flights, prefix, flights) {
 		return
 	}
 	if _, ok := d.entries[key]; !ok && len(d.entries) >= d.cfg.Entries {
@@ -320,18 +286,7 @@ func (d *Decoders) put(prefix, key string, e decoderEntry, flights *decoderFligh
 	d.entries[key] = e
 }
 
-// Forget drops the plans and detaches pending lookups for one integration across bearers.
-func (d *Decoders) Forget(tenant, integration string) {
-	prefix := decoderPrefix(tenant, integration)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(d.flights, prefix)
-	for k := range d.entries {
-		if strings.HasPrefix(k, prefix) {
-			delete(d.entries, k)
-		}
-	}
+// Forget drops cached answers and detaches pending lookups for the rejected credential.
+func (d *Decoders) Forget(tenant, integration, bearer string) {
+	d.forget(tenant, integration, bearer)
 }
-
-// sep separates the parts of a flight key.
-const sep = ""

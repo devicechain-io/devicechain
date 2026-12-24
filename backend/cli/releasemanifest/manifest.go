@@ -230,10 +230,8 @@ func (a Artifact) IndexChild(platform string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, image := range images {
-		if image.Platform == platform || strings.HasPrefix(image.Platform, platform+"/") {
-			return image.Digest, nil
-		}
+	if child := imageindex.ChildDigest(images, platform); child != "" {
+		return child, nil
 	}
 	return "", fmt.Errorf("index %s has no child for node platform %q", a.Digest, platform)
 }

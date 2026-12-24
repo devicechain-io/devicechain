@@ -41,7 +41,7 @@ func managerOnServer(t *testing.T) (*NatsManager, *natsserver.Server) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
+	js, err := testJetStream(nc)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

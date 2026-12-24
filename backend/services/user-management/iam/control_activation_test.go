@@ -159,6 +159,15 @@ func testCoordinator(s *Store) *Coordinator {
 		return v
 	}, &cr.Owners{Collect: ownerFixture, Registered: registeredFixture}, fixtureKeys(ed25519.NewKeyFromSeed(make([]byte, 32))), "worker")
 	c.canEnforce = true
+	// The coordinator now asks every tenant for its creation proof; the fixture tenants were
+	// born through the restricted path.
+	db := s.sys(context.Background())
+	if err := schema.NewTenantCreationMigration().Migrate(db); err != nil {
+		panic(err)
+	}
+	if err := db.Model(&Tenant{}).Where("1 = 1").UpdateColumn("control_creation_pending", false).Error; err != nil {
+		panic(err)
+	}
 	c.capable = scannedCapabilities(c)
 	c.discovery = newDiscoveryFixture(c, s.db.Database)
 	return c
@@ -887,7 +896,9 @@ func TestShadowNoOpReturnsItsOwnReceipt(t *testing.T) {
 func TestActivationAcceptsAnInheritedEffectiveRevision(t *testing.T) {
 	c, in := placedCoordinatorFixture(t)
 	ctx := t.Context()
-	require.NoError(t, c.store.sys(ctx).Create(&Tenant{Token: "peer", Enabled: true}).Error)
+	peer := Tenant{Token: "peer", Enabled: true}
+	require.NoError(t, c.store.sys(ctx).Create(&peer).Error)
+	require.NoError(t, c.store.sys(ctx).Model(&peer).UpdateColumn("control_creation_pending", false).Error)
 	in.Tenant = "peer"
 	in.ExpectedRevision, in.ExpectedEffectiveRevision = 0, 0
 	_, err := c.Request(ctx, in)
@@ -1241,4 +1252,16 @@ func TestRecoveryRefusesOldWriters(t *testing.T) {
 			require.Equal(t, prepareActivation, status.Phase)
 		})
 	}
+}
+
+func TestNonHomeOwnerRequestDoesNotOpen(t *testing.T) {
+	c, in := placedCoordinatorFixture(t)
+	for vp := range 4 {
+		require.NoError(t, c.store.AssignVPartition(t.Context(), vp, 1))
+	}
+	_, err := c.Request(t.Context(), in)
+	require.ErrorIs(t, err, errActivationFenced)
+	var rows int64
+	require.NoError(t, c.store.sys(t.Context()).Model(&journalRequest{}).Count(&rows).Error)
+	require.Zero(t, rows)
 }

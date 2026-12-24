@@ -73,19 +73,19 @@ func recordControlClaimSweep(marked, restored int) {
 // Lapsed is judged on the database's clock, as the sweep itself judges it.
 func (api *Api) controlClaimSweepTenants(ctx context.Context) ([]string, error) {
 	system := core.WithSystemContext(ctx)
-	now, err := fleetDBNow(api.RDB.DB(system))
+	now, err := fleetDBNow(api.passDB(system))
 	if err != nil {
 		return nil, err
 	}
 	var tenants []string
-	if err := api.RDB.DB(system).Model(&ControlClaim{}).
+	if err := api.passDB(system).Model(&ControlClaim{}).
 		Where("released_at IS NULL AND (scope_kind = ? OR lease_until <= ? OR (? AND holder_kind = ?))", string(ControlScopeGroupVersion), now.UTC(), attributeClaimsEnabled, ControlHolderPrincipal).
 		Distinct("tenant_id").Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}
 	if attributeClaimsEnabled {
 		var outstanding []string
-		if err := api.RDB.DB(system).Model(&holdIntent{}).Where("NOT reopened OR started_at < ?", now.UTC().Add(-holdRetention)).Distinct().Pluck("tenant_id", &outstanding).Error; err != nil {
+		if err := api.passDB(system).Model(&holdIntent{}).Where("NOT reopened OR started_at < ?", now.UTC().Add(-holdRetention)).Distinct().Pluck("tenant_id", &outstanding).Error; err != nil {
 			return nil, err
 		}
 		tenants = append(tenants, outstanding...)
@@ -123,7 +123,7 @@ func (api *Api) controlClaimSweepTenants(ctx context.Context) ([]string, error) 
 func (api *Api) SweepAllExpiredControlClaims(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, controlClaimSweepPassTimeout)
 	defer cancel()
-	pass := func() error {
+	pass := func(ctx context.Context) error {
 		tenants, err := api.controlClaimSweepTenants(ctx)
 		if err != nil {
 			return err
@@ -168,10 +168,7 @@ func (api *Api) SweepAllExpiredControlClaims(ctx context.Context) error {
 		}
 		return core.PassResult(len(tenants), failed, lastErr)
 	}
-	if api.RDB.Database.Dialector.Name() != "postgres" {
-		return pass() // SQLite exercises the pass; advisory locks are PostgreSQL-only.
-	}
-	return api.RDB.SingletonPass(ctx, controlClaimSweepLockName, pass)
+	return api.runSingletonPass(ctx, controlClaimSweepLockName, pass)
 }
 
 type controlHolderChecker interface {
@@ -197,7 +194,7 @@ func (api *Api) sweepControlHolders(ctx context.Context) error {
 		return errControlDeferred
 	}
 	placement := api.RDB.EvidencePlacementOf(ctx)
-	db := api.RDB.DB(ctx)
+	db := api.passDB(ctx)
 	now, err := controlClaimNow(db)
 	if err != nil {
 		return err

@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	"github.com/prometheus/client_golang/prometheus"
@@ -34,6 +37,15 @@ import (
 // response finds the command in a state it cannot settle.
 func realApi(t testing.TB) *model.Api {
 	t.Helper()
+	return newRealApi(t)
+}
+
+// newRealApi builds realApi's store. The PostgreSQL test replaces it, so the same scenarios
+// run on both.
+var newRealApi = sqliteApi
+
+func sqliteApi(t testing.TB) *model.Api {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -48,7 +60,7 @@ func realApi(t testing.TB) *model.Api {
 	// whether a failed publish returns the command to the queue or retires it as cancelled.
 	// Without the table the release fails on "no such table" and the premise of this test
 	// collapses in a way that looks unrelated.
-	if err := db.AutoMigrate(&model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}, &controljournal.ActivationStage{}); err != nil {
+	if err := db.AutoMigrate(&model.CommandDispatchAttempt{}, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{}, &controljournal.ActivationStage{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	require.NoError(t, model.NewShadowHandoffsSchema().Migrate(db))
@@ -483,6 +495,63 @@ func TestAnAnswerToADispatchedCommandStillSettlesIt(t *testing.T) {
 	}
 }
 
+func dispatchForReuse(t *testing.T, ctx context.Context, api *model.Api) string {
+	t.Helper()
+	cmd, err := api.CreateCommand(ctx, &model.CommandCreateRequest{
+		Token: "cmd-1", DeviceToken: "pump-1", Name: "reboot",
+	})
+	require.NoError(t, err)
+	w := &recordingWriter{}
+	require.NoError(t, procWith(api, w).deliverCommand(ctx, cmd, pathSweep, routing{}))
+	return dispatchNonceOf(t, w.messages)
+}
+
+func TestLostResponseBeforeReplacementDispatch(t *testing.T) {
+	ctx := core.WithTenant(t.Context(), "acme")
+	old := dispatchForReuse(t, ctx, realApi(t))
+	api := realApi(t) // Purged and recreated tenant, no replacement command yet.
+	dead := &deadRecorder{}
+	consumer := responseConsumer(api, dead, nil)
+	consumer.handleResponse(t.Context(), responseMessage(answer("cmd-1", old), messaging.MaxDeliver, nil, nil))
+	require.Len(t, dead.msgs, 1)
+	e, err := deadletter.Unmarshal(dead.msgs[0].Value)
+	require.NoError(t, err)
+	require.Equal(t, deadletter.ReasonExhausted, e.Reason)
+	require.Equal(t, gorm.ErrRecordNotFound.Error(), e.Detail)
+
+	current := dispatchForReuse(t, ctx, api)
+	require.NotEqual(t, old, current)
+	w := newTestWriteback(t, api)
+	ack := &countingAck{}
+	w.Handle(messaging.NewConsumedMessage("inst-1.acme.dead-letters", dead.msgs[0].Value, 1, nil, ack))
+	require.Equal(t, 1, ack.acks)
+	require.Equal(t, model.CommandSent.String(), statusOf(t, api, ctx, "cmd-1"))
+	require.Equal(t, 1.0, counterValue(t, w.notAnswerable))
+
+	consumer.handleResponse(t.Context(), responseMessage(answer("cmd-1", current), 1, nil, nil))
+	require.Equal(t, model.CommandSuccessful.String(), statusOf(t, api, ctx, "cmd-1"))
+}
+
+func TestLateResponseAfterTenantTokenReuse(t *testing.T) {
+	ctx := core.WithTenant(t.Context(), "acme")
+	// A fresh store models reuse of all three tokens after erasure.
+	old := dispatchForReuse(t, ctx, realApi(t))
+	api := realApi(t)
+	current := dispatchForReuse(t, ctx, api)
+	require.NotEqual(t, old, current)
+	dead := &deadRecorder{}
+	consumer := responseConsumer(api, dead, answer("cmd-1", old))
+	readAndHandleOne(consumer, t.Context())
+	require.Equal(t, 1.0, counterValue(t, consumer.ResponsesStaleNonce))
+	require.Len(t, dead.msgs, 1)
+	cmd := loadByToken(t, api, ctx, "cmd-1")
+	require.Equal(t, model.CommandSent.String(), cmd.Status)
+	require.Equal(t, current, cmd.DispatchNonce.String)
+	require.False(t, cmd.RespondedTime.Valid)
+	readAndHandleOne(responseConsumer(api, dead, answer("cmd-1", current)), t.Context())
+	require.True(t, loadByToken(t, api, ctx, "cmd-1").RespondedTime.Valid)
+}
+
 // loadByToken reads a command back through the public API.
 func loadByToken(t *testing.T, api *model.Api, ctx context.Context, token string) *model.Command {
 	t.Helper()
@@ -605,21 +674,14 @@ func TestTheWritebackDoesNotSettleACommandItsProducerDeclinedToSettle(t *testing
 // genuinely unanswerable and must stop reading as in flight.
 func TestTheWritebackStillSettlesAnExhaustedLetter(t *testing.T) {
 	api := realApi(t)
-	ctx := core.WithTenant(context.Background(), "acme")
-
-	created, err := api.CreateCommand(ctx, &model.CommandCreateRequest{
-		Token: "cmd-1", DeviceToken: "pump-1", Name: "reboot",
-	})
-	if err != nil {
-		t.Fatalf("CreateCommand: %v", err)
-	}
-	if err := procWith(api, &recordingWriter{}).deliverCommand(ctx, created, pathSweep, routing{}); err != nil {
-		t.Fatalf("deliverCommand: %v", err)
-	}
-
+	ctx := core.WithTenant(t.Context(), "acme")
+	nonce := dispatchForReuse(t, ctx, api)
 	w := newTestWriteback(t, api)
 	ack := &countingAck{}
-	w.Handle(letter(t, "acme", responseLetter("cmd-1"), 1, ack))
+	e := responseLetter("cmd-1")
+	e.Subject = "inst.acme.command-responses.pump-1"
+	e.Payload = answer("cmd-1", nonce)
+	w.Handle(letter(t, "acme", e, 1, ack))
 
 	after := loadByToken(t, api, ctx, "cmd-1")
 	if after.Status != model.CommandFailed.String() {
@@ -652,10 +714,171 @@ func TestTheWritebackIsANoOpBeforeTheRedispatch(t *testing.T) {
 	}
 
 	w := newTestWriteback(t, api)
-	w.Handle(letter(t, "acme", responseLetter("cmd-1"), 1, &countingAck{}))
+	e := responseLetter("cmd-1")
+	e.Subject = "inst.acme.command-responses.pump-1"
+	e.Payload = answer("cmd-1", loadByToken(t, api, ctx, "cmd-1").DispatchNonce.String)
+	w.Handle(letter(t, "acme", e, 1, &countingAck{}))
+	require.Equal(t, 1.0, counterValue(t, w.notAnswerable))
 
 	if got := statusOf(t, api, ctx, "cmd-1"); got != model.CommandQueued.String() {
 		t.Fatalf("status = %s, want QUEUED; a queued command is not one the platform has "+
 			"given up on delivering", got)
+	}
+}
+
+func TestWritebackRequiresOriginalResponse(t *testing.T) {
+	api := realApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	nonce := dispatchForReuse(t, ctx, api)
+	body := answer("cmd-1", nonce)
+	const subject = "inst.acme.command-responses.pump-1"
+	for _, tc := range []struct {
+		name, subject string
+		body          []byte
+		unreadable    bool
+	}{
+		{"wrong device", "inst.acme.command-responses.pump-2", body, false},
+		{"wrong dispatch", subject, answer("cmd-1", "superseded"), false},
+		{"wrong tenant", "inst.other.command-responses.pump-1", body, true},
+		{"wrong stream", "inst.acme.events.pump-1", body, true},
+		{"missing device", "inst.acme.command-responses", body, true},
+		{"wrong command", subject, answer("cmd-2", nonce), true},
+		{"missing payload", subject, nil, true},
+		{"bad nonce", subject, []byte(`{"commandToken":"cmd-1","dispatchNonce":42}`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := responseLetter("cmd-1")
+			e.Subject, e.Payload = tc.subject, tc.body
+			w := newTestWriteback(t, api)
+			ack := &countingAck{}
+			w.Handle(letter(t, "acme", e, 1, ack))
+			require.Equal(t, 1, ack.acks)
+			require.Equal(t, model.CommandSent.String(), statusOf(t, api, ctx, "cmd-1"))
+			if tc.unreadable {
+				require.Equal(t, 1.0, counterValue(t, w.unreadable))
+			} else {
+				require.Equal(t, 1.0, counterValue(t, w.notAnswerable))
+			}
+		})
+	}
+}
+
+func TestWritebackTruncatedResponse(t *testing.T) {
+	pad := strings.Repeat("a", payloadredact.DiagnosticMaxBytes)
+	for _, tc := range []struct {
+		name                       string
+		field                      string // the oversized field; the diagnostic sorts its keys
+		legacy, superseded, settle bool
+	}{
+		// "a" sorts before the nonce and pushes it past the cut. "payload" sorts after it.
+		{name: "current", field: "a", settle: true},
+		{name: "current, old dispatch", field: "a", superseded: true},
+		{name: "v1.18, nonce cut off", field: "a", legacy: true},
+		{name: "v1.18, nonce kept", field: "payload", legacy: true, settle: true},
+		{name: "v1.18, nonce kept, old dispatch", field: "payload", legacy: true, superseded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := realApi(t)
+			ctx := core.WithTenant(t.Context(), "acme")
+			nonce := dispatchForReuse(t, ctx, api)
+			body, err := json.Marshal(map[string]any{
+				"commandToken": "cmd-1", "dispatchNonce": nonce, "success": true, tc.field: pad,
+			})
+			require.NoError(t, err)
+			msg := responseMessage(body, messaging.MaxDeliver, nil, nil)
+			dead := &deadRecorder{}
+			if tc.legacy {
+				// The envelope v1.18 wrote: the same sink, with no dispatch of its own.
+				require.NoError(t, testDeadSink(dead).WriteFor(ctx, msg, deadletter.Envelope{
+					Reason: deadletter.ReasonExhausted, Reference: "cmd-1", Payload: body,
+					Summary: "could not record response", OccurredAt: time.Now().UTC(),
+				}))
+			} else {
+				p := responseProcessorAtCap(t, &fakeApi{responseErr: errors.New("database unavailable")}, dead, messaging.MaxDeliver)
+				p.handleResponse(t.Context(), msg)
+			}
+			require.Len(t, dead.msgs, 1)
+			e, err := deadletter.Unmarshal(dead.msgs[0].Value)
+			require.NoError(t, err)
+			require.Contains(t, string(e.Payload), "...[truncated ")
+			require.Equal(t, tc.field == "payload", strings.Contains(string(e.Payload), nonce))
+			if tc.superseded {
+				redispatch(t, ctx, api, nonce)
+			}
+			w := newTestWriteback(t, api)
+			ack := &countingAck{}
+			w.Handle(messaging.NewConsumedMessage("inst-1.acme.dead-letters", dead.msgs[0].Value, 1, nil, ack))
+			require.Equal(t, 1, ack.acks)
+			row := loadByToken(t, api, ctx, "cmd-1")
+			switch {
+			case tc.settle:
+				require.Equal(t, model.CommandFailed.String(), row.Status)
+				require.Equal(t, model.ResponseLostReason, row.Error.String)
+				require.Equal(t, 1.0, counterValue(t, w.settled))
+			case tc.superseded:
+				require.Equal(t, model.CommandSent.String(), row.Status)
+				require.Equal(t, 1.0, counterValue(t, w.notAnswerable))
+			default:
+				require.Equal(t, model.CommandSent.String(), row.Status)
+				require.Equal(t, 1.0, counterValue(t, w.stranded))
+			}
+		})
+	}
+}
+
+// redispatch returns the command to the queue and claims it again, under a new nonce.
+func redispatch(t *testing.T, ctx context.Context, api *model.Api, nonce string) string {
+	t.Helper()
+	row := loadByToken(t, api, ctx, "cmd-1")
+	_, ok, err := api.ReleaseClaim(ctx, row.ID, nonce)
+	require.NoError(t, err)
+	require.True(t, ok)
+	next, ok, err := api.MarkSent(ctx, row.ID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotEqual(t, nonce, next)
+	return next
+}
+
+// A response with no nonce cannot say which dispatch it answers, so its letter must change
+// nothing, whichever dispatch the command is on. This build marks the letter unprocessable,
+// which v1.18 consumers also leave alone; v1.18 marked it exhausted.
+func TestWritebackWithoutNonce(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		for _, redispatched := range []bool{false, true} {
+			t.Run(fmt.Sprintf("legacy=%t redispatched=%t", legacy, redispatched), func(t *testing.T) {
+				api := realApi(t)
+				ctx := core.WithTenant(t.Context(), "acme")
+				nonce := dispatchForReuse(t, ctx, api)
+				dead := &deadRecorder{}
+				p := responseProcessorAtCap(t, &fakeApi{responseErr: errors.New("database unavailable")}, dead, messaging.MaxDeliver)
+				p.handleResponse(t.Context(), responseMessage(answer("cmd-1", ""), messaging.MaxDeliver, nil, nil))
+				require.Len(t, dead.msgs, 1)
+				e, err := deadletter.Unmarshal(dead.msgs[0].Value)
+				require.NoError(t, err)
+				require.Equal(t, deadletter.ReasonUnprocessable, e.Reason)
+				if legacy {
+					e.Reason = deadletter.ReasonExhausted
+				}
+				if redispatched {
+					nonce = redispatch(t, ctx, api, nonce)
+				}
+				before := loadByToken(t, api, ctx, "cmd-1")
+				w := newTestWriteback(t, api)
+				ack := &countingAck{}
+				w.Handle(letter(t, "acme", e, 1, ack))
+				require.Equal(t, 1, ack.acks)
+				require.Equal(t, before, loadByToken(t, api, ctx, "cmd-1"))
+				if legacy {
+					require.Equal(t, 1.0, counterValue(t, w.notAnswerable))
+				} else {
+					require.Equal(t, 1.0, counterValue(t, w.notActionable))
+				}
+				// The same letter with the current nonce does settle the command.
+				e.Reason, e.DispatchNonce = deadletter.ReasonExhausted, nonce
+				w.Handle(letter(t, "acme", e, 1, ack))
+				require.Equal(t, model.CommandFailed.String(), statusOf(t, api, ctx, "cmd-1"))
+			})
+		}
 	}
 }

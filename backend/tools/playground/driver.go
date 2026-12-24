@@ -5,22 +5,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// noSuchSim is the text dcctl's sim-record loader answers a name it has no record of
-// with. A destroy of a slot that was never created is the normal case on a first run
-// and after the record volume is wiped, and it must not stop the rotation. The text is
-// pinned against dcctl's source by TestNoSuchSimMatchesDcctl: a message that changed
-// would turn every first night into a failure, or hide a real one.
+// noSuchSim is the error dcctl reports when a sim record is missing.
 const noSuchSim = "no sim named"
 
 // Runner runs a command to completion and returns its combined output.
@@ -98,7 +97,7 @@ func (r execRunner) Run(ctx context.Context, name string, args ...string) (strin
 	return buf.String(), err
 }
 
-// Driver performs a rotation and then keeps the current slot's simulators running.
+// Driver performs a rotation and then keeps the current day's simulators running.
 type Driver struct {
 	Cfg Config
 	// Dcctl is the dcctl binary; Simulator is passed to `dcctl sim run --simulator`.
@@ -116,9 +115,11 @@ type Driver struct {
 	// --tls, --email). Without them a missing record is never taken as "the tenant is gone".
 	ProbeArgs     []string
 	AdminPassword string
-	// Days records, per sim, the playground day it was created on, so a slot that comes
-	// round again still holding an earlier day's tenant is noticed. Nil records nothing.
+	// Days tracks attempted creates, including ones interrupted before dcctl saved a record.
 	Days *DayLedger
+	// RecordsDir is dcctl's sim record directory. Older drivers may have records without
+	// ledger entries.
+	RecordsDir string
 	// BaseControlPort is the first of the control ports; each scenario gets one.
 	BaseControlPort int
 	Runner          Runner
@@ -130,9 +131,10 @@ type Driver struct {
 	RestartPause time.Duration
 }
 
-// controlPort gives each scenario its own port. A slot has the same scenarios in the
-// same order every day, so a sim has the same port every day.
-func (d *Driver) controlPort(i int) int { return d.BaseControlPort + i }
+// Stable ports let today's saved records coexist with a changed scenario list.
+func (d *Driver) controlPort(scenario string) int {
+	return d.BaseControlPort + slices.Index(AllowedScenarios, scenario)
+}
 
 func (d *Driver) logf(format string, a ...any) {
 	if d.Log != nil {
@@ -140,129 +142,107 @@ func (d *Driver) logf(format string, a ...any) {
 	}
 }
 
-// createArgs is the `dcctl sim create` command line for scenario i of the slot.
-func (d *Driver) createArgs(scenario, name string, i int) []string {
+// createArgs is the `dcctl sim create` command line for a scenario.
+func (d *Driver) createArgs(scenario, name string) []string {
 	args := []string{"sim", "create", name,
 		"--manifest", scenario,
 		"--seed", strconv.FormatInt(d.Cfg.Seed, 10),
 		"--tenant-name", "Playground " + scenario,
-		"--control-addr", fmt.Sprintf("http://localhost:%d", d.controlPort(i)),
+		"--control-addr", fmt.Sprintf("http://localhost:%d", d.controlPort(scenario)),
 	}
 	args = append(args, d.ReachArgs...)
 	return append(args, d.CreateArgs...)
 }
 
-// Rotate carries out the plan for now. The current slot is created FIRST and a failure
-// there is fatal: a playground with nothing in it is the failure that matters, and the
-// 12-hour hold on a token means a create that was refused is not worth retrying in a
-// loop. Destroys come second and only log: a slot that could not be torn down tonight is
-// torn down again at the next start, and the slot after it is still free.
+// Rotate clears stale tenants before creating anything. A failed cleanup is retried
+// on restart and prevents a persistent deletion failure from growing the live set.
 func (d *Driver) Rotate(ctx context.Context, now time.Time) (Plan, error) {
 	if err := d.Cfg.Validate(); err != nil {
 		return Plan{}, err
 	}
 	p := PlanRotation(now, d.Cfg)
-	day := Day(now, d.Cfg.ResetHour)
-	for i, sc := range d.Cfg.Scenarios {
-		name := SimName(sc, p.Slot)
-		if !ValidSimName(name) {
-			return p, fmt.Errorf("sim name %q is not valid", name)
-		}
-		// 🔴 A SLOT THAT IS STILL HOLDING AN EARLIER DAY'S TENANT IS NOT FRESH. `dcctl sim
-		// create` is idempotent: against a tenant that survived (its destroy failed on each
-		// of the nights since, because a member was added to it, say) it succeeds and keeps
-		// whatever a visitor left there, and the reset would report success. Refusing is
-		// loud. The tenant is destroyed here, so the slot heals by itself: the platform
-		// then holds its token for twelve hours, `create` is refused (loudly, in the pod's
-		// log) until the hold ends, and the first create after it makes a fresh tenant.
-		if was, ok, err := d.Days.Get(name); err != nil {
-			return p, err
-		} else if ok && was != day {
-			if err := d.destroy(ctx, name); err != nil {
-				return p, fmt.Errorf("%s still holds the tenant of playground day %d (today is day %d) and destroying it failed: %w",
-					name, was, day, err)
+	saved, err := d.cleanup(ctx, p)
+	if err != nil {
+		return p, err
+	}
+	for i, name := range p.Create {
+		if slices.Contains(saved, name) {
+			record, err := os.ReadFile(filepath.Join(d.RecordsDir, name+".json"))
+			if err != nil {
+				return p, err
 			}
-			return p, fmt.Errorf("%s still held the tenant of playground day %d (today is day %d), left by a destroy that "+
-				"failed; it has been destroyed now, and the slot is unavailable until the platform releases the token "+
-				"(about twelve hours), after which this driver creates it fresh", name, was, day)
+			// Keep scenario identities in a saved record. Retry a create that was
+			// interrupted while dcctl was writing it.
+			if json.Valid(record) {
+				continue
+			}
 		}
-		// Recorded BEFORE the create, not after: a driver stopped between a successful create
-		// and the record would leave a tenant the ledger cannot see, and a visit by the same
-		// slot a cycle later would reuse it unnoticed. A create that then fails leaves the
-		// entry, which only costs a destroy-and-wait at the next day's visit.
-		if err := d.Days.Set(name, day); err != nil {
+		if err := d.Days.Set(name, p.Day); err != nil {
 			return p, err
 		}
-		if out, err := d.Runner.Run(ctx, d.Dcctl, d.createArgs(sc, name, i)...); err != nil {
+		if out, err := d.Runner.Run(ctx, d.Dcctl, d.createArgs(d.Cfg.Scenarios[i], name)...); err != nil {
 			return p, fmt.Errorf("create %s: %w\n%s", name, err, out)
 		}
 		d.logf("created %s", name)
 	}
-	// Sims this driver created that the configuration no longer names (a scenario taken off
-	// the list, or fewer slots) would otherwise survive every reset with their tenants and
-	// credentials. The ledger knows them.
-	orphans, err := d.orphans(p)
-	if err != nil {
-		return p, err
-	}
-	var failed []string
-	for _, name := range append(append([]string(nil), p.Destroy...), orphans...) {
-		if err := d.destroy(ctx, name); err != nil {
-			d.logf("destroy %s failed, will retry at the next start: %v", name, err)
-			failed = append(failed, name)
-		}
-	}
-	if len(failed) > 0 {
-		d.logf("%d stale sim(s) could not be destroyed: %s", len(failed), strings.Join(failed, ", "))
-	}
 	return p, nil
 }
 
-// orphans are the ledger's sims that the plan neither creates nor destroys.
-func (d *Driver) orphans(p Plan) ([]string, error) {
-	known := map[string]bool{}
-	for _, n := range p.Create {
-		known[n] = true
-	}
-	for _, n := range p.Destroy {
-		known[n] = true
-	}
+func (d *Driver) cleanup(ctx context.Context, p Plan) ([]string, error) {
 	names, err := d.Days.Names()
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for _, n := range names {
-		if !known[n] && strings.HasPrefix(n, "pg-") && ValidSimName(n) {
-			out = append(out, n)
+	var saved []string
+	if d.RecordsDir != "" {
+		entries, err := os.ReadDir(d.RecordsDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read sim records: %w", err)
+		}
+		for _, entry := range entries {
+			if name, ok := strings.CutSuffix(entry.Name(), ".json"); ok && entry.Type().IsRegular() {
+				saved = append(saved, name)
+			}
 		}
 	}
-	return out, nil
+
+	names = append(names, saved...)
+	slices.Sort(names)
+	var stale []string
+	for _, name := range slices.Compact(names) {
+		m := rotationName.FindStringSubmatch(name)
+		if m == nil || !slices.Contains(AllowedScenarios, m[1]) {
+			continue
+		}
+		if day, err := strconv.ParseInt(strings.TrimPrefix(m[2], "d"), 10, 64); err == nil {
+			if day > p.Day {
+				return nil, fmt.Errorf("%s is from a future playground day, check the clock", name)
+			}
+			if day == p.Day {
+				continue
+			}
+		}
+		stale = append(stale, name)
+	}
+	var failures []error
+	for _, name := range stale {
+		if err := d.destroy(ctx, name); err != nil {
+			failures = append(failures, fmt.Errorf("destroy %s: %w", name, err))
+		}
+	}
+	return saved, errors.Join(failures...)
 }
 
-// destroy tears a sim down and drops it from the ledger. A sim dcctl has no record of was
-// never created or is already gone, which is nothing to tear down and not a failure, but
-// only once the platform confirms its tenant is not there.
-//
-// 🔴 A MISSING LOCAL RECORD IS NOT EVIDENCE THE TENANT IS GONE. dcctl creates the tenant
-// before it saves the record, so a create that died between the two (or a record volume
-// that was wiped) leaves a live tenant dcctl can no longer destroy. Forgetting the ledger
-// entry then would let the slot's next visit adopt that tenant and report a clean reset
-// over a visitor's leftovers. When the ledger says this driver created the sim, the entry
-// is cleared only after the platform answers that the tenant does not exist; any other
-// answer keeps it and fails the destroy.
+// A missing record can mean create was interrupted after the platform made the
+// tenant. Keep the ledger entry until the platform confirms the tenant is gone.
 func (d *Driver) destroy(ctx context.Context, name string) error {
 	out, err := d.Runner.Run(ctx, d.Dcctl, append([]string{"sim", "destroy", name}, d.ReachArgs...)...)
 	switch {
 	case err == nil:
 		d.logf("destroyed %s", name)
 	case strings.Contains(out, noSuchSim):
-		if _, recorded, err := d.Days.Get(name); err != nil {
+		if err := d.confirmTenantGone(ctx, name); err != nil {
 			return err
-		} else if recorded {
-			if err := d.confirmTenantGone(ctx, name); err != nil {
-				return err
-			}
 		}
 	default:
 		return fmt.Errorf("%w\n%s", err, out)
@@ -301,8 +281,8 @@ func (d *Driver) confirmTenantGone(ctx context.Context, name string) error {
 	}
 }
 
-// Run rotates and then supervises one `dcctl sim run` per scenario of the current slot.
-// It returns nil when ctx is cancelled, and an error when the slot's day ends with the
+// Run rotates and then supervises one `dcctl sim run` per scenario.
+// It returns nil when ctx is cancelled, and an error when the playground day ends with the
 // pod still up: the exit is what hands the next day to a fresh start, which rotates.
 func (d *Driver) Run(ctx context.Context, now func() time.Time) error {
 	p, err := d.Rotate(ctx, now())
@@ -312,8 +292,7 @@ func (d *Driver) Run(ctx context.Context, now func() time.Time) error {
 	var wg sync.WaitGroup
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	for _, sc := range d.Cfg.Scenarios {
-		name := SimName(sc, p.Slot)
+	for _, name := range p.Create {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -333,10 +312,10 @@ func (d *Driver) Run(ctx context.Context, now func() time.Time) error {
 			wg.Wait()
 			return nil
 		case <-tick.C:
-			if Slot(now(), d.Cfg) != p.Slot {
+			if Day(now(), d.Cfg.ResetHour) != p.Day {
 				stop()
 				wg.Wait()
-				return fmt.Errorf("the playground day ended (slot %d is over); exiting so the next start rotates", p.Slot)
+				return fmt.Errorf("playground day %d ended, exiting so the next start rotates", p.Day)
 			}
 		}
 	}

@@ -343,6 +343,54 @@ func TestClaimsV20DMRequiresReadCommitted(t *testing.T) {
 	}
 }
 
+const legacyRevisionInsert = `INSERT INTO "device-management".device_configuration_revisions AS r
+ (created_at, tenant_id, device_id, revision, document, digest, actor) VALUES (now(), ?, ?, ?, '{}', 'old', 'device-sync')`
+
+// A v1.18.0 sync is still committing when the upgrade reaches the revision guard.
+func TestClaimsV20DMConfigurationGuardSlowWriterPostgres(t *testing.T) {
+	guard := schema.NewControlConfigurationGuardSchema()
+	n := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == guard.ID })
+	require.Positive(t, n)
+	name := fmt.Sprintf("dcconfigguard%d", time.Now().UnixNano())
+	db := postgresRdbManagerWithMigrations(t, name, schema.Migrations[:n]).DB(core.WithSystemContext(t.Context()))
+	upgrade := postgresRdbManagerUnstarted(t, name, schema.Migrations[:n+1])
+
+	writer := db.Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	var original string
+	require.NoError(t, writer.Raw(legacyRevisionInsert+` RETURNING to_jsonb(r)::text`, "legacy", 42, 1).Row().Scan(&original))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- upgrade.ExecuteInitialize(ctx) }()
+	waitForRowWaiter(t, db, done, "configuration guard", backendPID(t, writer),
+		`%LOCK TABLE "device-management".device_configuration_revisions IN SHARE ROW EXCLUSIVE MODE%`)
+	// Start the clock at an observed conflict. Three 500 ms waits and two
+	// pauses of up to 300 ms used to exhaust the entire retry window.
+	select {
+	case err := <-done:
+		t.Fatalf("migration returned before the old writer committed: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	require.NoError(t, writer.Commit().Error)
+	require.NoError(t, <-done)
+
+	check := func() {
+		t.Helper()
+		require.NoError(t, schema.CheckControlConfigurationGuard(db))
+		var rows []string
+		require.NoError(t, db.Raw(`SELECT to_jsonb(r)::text FROM "device-management".device_configuration_revisions r
+ WHERE tenant_id = 'legacy' AND device_id = 42`).Scan(&rows).Error)
+		require.Equal(t, []string{original}, rows)
+	}
+	check()
+	require.NoError(t, guard.Migrate(db.WithContext(ctx)))
+	check()
+	require.NoError(t, db.Exec(legacyRevisionInsert, "legacy", 42, 2).Error)
+}
+
 // An older pod mints a configuration revision at a sync or a repair with a plain insert. It
 // may go on doing so until the tenant is enforced, and not after: only a transaction that
 // passed admission carries the marker.
@@ -354,9 +402,7 @@ func TestClaimsV20DMConfigurationRevisionGuard(t *testing.T) {
 	revision := 1000
 	oldPod := func(tx *gorm.DB, tenant string) error {
 		revision++
-		return tx.Exec(`INSERT INTO `+revisions+`
- (created_at, tenant_id, device_id, revision, document, digest, actor) VALUES (now(), ?, ?, ?, '{}', 'old', 'device-sync')`,
-			tenant, device, revision).Error
+		return tx.Exec(legacyRevisionInsert, tenant, device, revision).Error
 	}
 	rewrite := func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE `+revisions+` SET document='{"forged":1}' WHERE tenant_id=?`, tenant).Error
@@ -517,12 +563,12 @@ func TestClaimsWriterAndCleanupOnPostgres(t *testing.T) {
 	require.NoError(t, tx.Exec(clearMarker).Error)
 	require.NoError(t, tx.Exec("DELETE FROM devices WHERE id = ? AND tenant_id = ?", orphan, tenant).Error)
 	require.NoError(t, markAttributeOrphanSweep(tx))
-	n, err := deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(ctx), "entity_attributes")
+	n, err := api.deleteAttributeOrphanBatch(tx, api.RDB.EvidencePlacementOf(ctx), "entity_attributes")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, n)
 	require.NoError(t, tx.Exec(clearMarker).Error)
 	require.NoError(t, refuseDeleteOfGateway(tx, id))
-	require.NoError(t, deleteEntityAttributesOnTx(tx, api.RDB.EvidencePlacementOf(ctx), entity.TypeDevice, id))
+	require.NoError(t, api.deleteEntityAttributesOnTx(tx, api.RDB.EvidencePlacementOf(ctx), entity.TypeDevice, id))
 	var left int64
 	require.NoError(t, tx.Unscoped().Model(&EntityAttribute{}).Where("entity_id IN ?", []uint{id, orphan}).Count(&left).Error)
 	require.Zero(t, left)

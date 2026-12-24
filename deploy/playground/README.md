@@ -31,36 +31,22 @@ decision of its own, left to you).
 
 ## How the nightly reset works
 
-A deleted tenant's token is held for at least 12 hours (see the tenant deletion page), so
-a reset that deletes the tenants and creates them again under the same names is refused by
-the platform. The driver rotates instead.
+The playground day begins at `reset_hour_utc`. Each scenario gets a fresh
+`sim-pg-<scenario>-d<day>` token, where `day` is the day number since the Unix
+epoch at that reset hour. The display name stays `Playground <scenario>`.
+New tokens work both with the 12-hour deletion hold and with permanent retirement.
 
-The playground owns `slots` (default 3) sets of tenants, named `sim-pg-<scenario>-<slot>`.
-The playground's *day* begins at `reset_hour_utc`. On a new day the driver creates the new
-day's slot from the fixed seed, then destroys every other slot. A visitor's changes live in
-a slot that is destroyed the next morning, and the slot that replaces it is made from the
-seed, so what a visitor sees at the start of a day is the seed and nothing else. A slot is
-destroyed on the day after it was used and not recreated until `slots - 1` days later, so
-its token has been free for at least a day.
-
-- The CronJob fires at five past the hour and its only job is to roll the driver
-  Deployment. A rolled driver starts fresh and rotates. A driver that merely restarts in the
-  middle of a day finds the same day and keeps it.
-- The driver also exits at the day boundary by itself, so a missed CronJob is a late reset
-  and not a missed one.
-- A failed destroy is logged and retried at the next start; a failed create is fatal and the
-  pod crash-loops where the maintainer will see it.
-- A slot whose destroy keeps failing (a member added to its tenant blocks the delete) would
-  be reused, with a visitor's changes, when it came round again. The driver keeps a ledger
-  of the day each sim was created on (written before the create). When a slot comes round
-  holding an earlier day's tenant, the driver destroys that tenant and stops with a message
-  naming the slot instead of reporting a reset that did not happen. The platform then holds
-  the token for twelve hours, so the pod's log shows the create being refused until the hold
-  ends; after that the driver creates the slot fresh by itself. If the destroy itself keeps
-  failing, the message says so and what to look at (a member added to the tenant).
-- The ledger and the sim records share the driver's volume. If that volume is lost, tenants
-  the driver can no longer name are left behind on the instance (their destroy reports no
-  such sim): remove them with the instance's admin API.
+- The CronJob rolls the driver Deployment five minutes after the reset hour. The driver
+  also exits at the day boundary so it restarts even if the CronJob misses a run.
+- The driver reuses today's sim records on restart. It destroys older sims, including
+  legacy fixed-slot sims, before creating today's missing sims from the fixed seed.
+  A failed destroy blocks creation and is retried on restart. If extra memberships
+  are blocking deletion, remove them so the driver can continue.
+- Keep the persistent volume when upgrading and remove any `slots` setting from your
+  OpenTofu inputs. The volume holds the sim records and a ledger written before each
+  create. If a stale tenant is live but its record is missing, a superuser must delete
+  it through the admin API. If the entire volume is lost, any tenants left behind
+  also need admin cleanup.
 
 ## Prerequisites
 
@@ -186,7 +172,6 @@ tofu destroy -var create_cluster=true ...
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `scenarios` | `sitepulse, buildingpulse, fleetpulse` | Also allowed: `widgetlab`, `devicepulse`. Not `towerpulse`. |
-| `slots` | `3` | Never fewer than 3. |
 | `reset_hour_utc` | `3` | The driver and the CronJob follow this one number. |
 | `spot` | `true` | |
 | `budget_usd` | see `variables.tf` | The monthly budget the alert is set on, in US dollars. |
@@ -207,7 +192,7 @@ CI runs the same (`opentofu` job).
 
 ## What was validated {#validated}
 
-On a kind cluster, never on Google Cloud. A lane-private kind cluster took a released
+The original fixed-slot driver was validated on a lane-private kind cluster. It took a released
 DeviceChain (compact install, default profile) and this root's in-cluster half with a driver
 image built from `image/`. Then:
 
@@ -215,8 +200,8 @@ image built from `image/`. Then:
   devices) and their simulators fed them: device state kept updating;
 - a device was added to a live tenant, a driver restart inside the same day kept it, and the
   reset CronJob (run by hand) rolled the driver through its role, which allows nothing else;
-- the day was moved forward, the driver created the next slot with exactly the seeded devices
-  (the added one absent), destroyed the old slot (its tenants `purging`, its identities
+- the day was moved forward, the driver created the next set of tenants with exactly the seeded devices
+  (the added one absent), destroyed the old set (its tenants `purging`, its identities
   gone, its logins refused), and left no failed destroy in its log;
 - recreating one of the old tenants under its own name was refused by the platform with "that
   tenant token is reserved", which is why the reset rotates.
@@ -237,5 +222,5 @@ The Google Cloud half (`create_cluster`) is validated by `tofu validate` and the
   scenarios it does have.
 - **A runtime seed check.** The reset creates a tenant from a fixed seed; that the new tenant
   holds exactly the seed was checked on kind by listing its devices, and is not checked on
-  each night. Telemetry is not part of the seed: a new slot starts with no history.
+  each night. Telemetry is not part of the seed: a new tenant starts with no history.
 - **Anything public.** See "Going public".

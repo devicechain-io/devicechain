@@ -6,6 +6,8 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -84,4 +86,39 @@ func TestApplyControlOperationRefusesAnOpenedOperationPastItsDeadline(t *testing
 	var stages int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&controljournal.ActivationStage{}).Count(&stages).Error)
 	require.Zero(t, stages)
+}
+
+func TestRegisteredAnswerBindsExactInventory(t *testing.T) {
+	api, ctx := commandActivationFixture(t)
+	a, o := registerQualifiedBoot(t, api, "a", "v2")
+	b := registerTestBoot(t, NewApi(api.RDB), "b", "v2")
+	api.PlacementMirror = o.Mirror
+	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
+	bound := o.Bind(t, ctx, &op)
+	op.Action = controljournal.ReceiptStaged
+	_, err := api.ApplyControlOperation(bound, o.Open(t, op))
+	require.NoError(t, err)
+	op.Action = controljournal.ReceiptWritersIdle
+	raw, err := op.Encode()
+	require.NoError(t, err)
+	request := o.Sign(t, controljournal.PurposeActivationBinding, raw)
+	answer, err := api.AnswerRegistered(t.Context(), o.OwnerProcess, request)
+	require.NoError(t, err)
+	verify := func(answer []byte) ([]controljournal.ShadowBoot, error) {
+		return op.VerifyRegistered(request, answer, controljournal.CollectorKeys{Live: o.Live}, time.Now())
+	}
+	boots, err := verify(answer)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []controljournal.ShadowBoot{a, b}, boots)
+	full, _ := json.Marshal(boots)
+	for _, list := range [][]controljournal.ShadowBoot{boots[:1], {boots[0], boots[0]}, {boots[1], boots[0]}} {
+		altered, _ := json.Marshal(list)
+		damaged := bytes.Replace(answer, full, altered, 1)
+		require.NotEqual(t, answer, damaged)
+		_, err = verify(damaged)
+		require.Error(t, err, "valid receipt accepted altered publisher membership")
+	}
+	op.Deadline = op.Deadline.Add(time.Second)
+	_, err = verify(answer)
+	require.Error(t, err)
 }

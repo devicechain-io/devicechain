@@ -20,7 +20,7 @@ import (
 )
 
 func cfg3() Config {
-	return Config{Scenarios: []string{"sitepulse", "buildingpulse"}, Slots: 3, ResetHour: 3, Seed: 1}
+	return Config{Scenarios: []string{"sitepulse", "buildingpulse"}, ResetHour: 3, Seed: 1}
 }
 
 func at(day int, hour int) time.Time {
@@ -44,10 +44,13 @@ type fakePlatform struct {
 	// created the tenant and died before saving the record, or the record volume was wiped.
 	lostRecord map[string]bool
 	probes     []string // tenant-deletion status command lines, as run
+
+	permanent  bool
+	ledgerPath string
 }
 
-func newPlatform() *fakePlatform {
-	return &fakePlatform{tenants: map[string]map[string]bool{}, heldTil: map[string]time.Time{}, failOn: map[string]bool{}}
+func newPlatform(t *testing.T) *fakePlatform {
+	return &fakePlatform{ledgerPath: filepath.Join(t.TempDir(), "days.json"), tenants: map[string]map[string]bool{}, heldTil: map[string]time.Time{}, failOn: map[string]bool{}}
 }
 
 func (p *fakePlatform) Run(ctx context.Context, name string, args ...string) (string, error) {
@@ -77,7 +80,7 @@ func (p *fakePlatform) Run(ctx context.Context, name string, args ...string) (st
 	switch {
 	case strings.HasPrefix(line, "sim create "):
 		sim := args[2]
-		if until, held := p.heldTil[sim]; held && p.now.Before(until) {
+		if until, held := p.heldTil[sim]; held && (p.permanent || p.now.Before(until)) {
 			return "tenant token is still held", errors.New("exit 1")
 		}
 		if _, ok := p.tenants[sim]; !ok {
@@ -125,73 +128,59 @@ func (p *fakePlatform) Run(ctx context.Context, name string, args ...string) (st
 var destroyFlags = map[string]bool{"--server": true, "--instance": true, "--host-header": true, "--tls": true}
 
 func (p *fakePlatform) driver(c Config) *Driver {
-	return &Driver{Cfg: c, Dcctl: "dcctl", Simulator: "dc-simulator", BaseControlPort: 8090, Runner: p,
+	return &Driver{Cfg: c, Dcctl: "dcctl", Simulator: "dc-simulator", BaseControlPort: 8090, Runner: p, Days: NewDayLedger(p.ledgerPath),
 		ProbeArgs: []string{"--server", "dc.example", "--email", "su@example"}, AdminPassword: "pw"}
 }
 
-func TestSlotChangesExactlyAtTheResetHour(t *testing.T) {
+func TestDayChangesExactlyAtTheResetHour(t *testing.T) {
 	c := cfg3()
 	before := time.Date(2026, 11, 8, 2, 59, 59, 0, time.UTC)
 	after := time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
-	if Slot(before, c) == Slot(after, c) {
-		t.Fatalf("slot did not change at the reset hour")
+	if Day(before, c.ResetHour) == Day(after, c.ResetHour) {
+		t.Fatalf("day did not change at the reset hour")
 	}
-	if Slot(after, c) != Slot(after.Add(20*time.Hour), c) {
-		t.Fatalf("slot changed inside a day")
+	if Day(after, c.ResetHour) != Day(after.Add(20*time.Hour), c.ResetHour) {
+		t.Fatalf("day changed inside a day")
 	}
 }
 
-func TestSlotIsTimeZoneIndependent(t *testing.T) {
+func TestDayIsTimeZoneIndependent(t *testing.T) {
 	c := cfg3()
 	utc := time.Date(2026, 11, 8, 2, 30, 0, 0, time.UTC)
 	tokyo := utc.In(time.FixedZone("x", 9*3600))
-	if Slot(utc, c) != Slot(tokyo, c) {
-		t.Fatalf("the same instant is in two slots")
+	if Day(utc, c.ResetHour) != Day(tokyo, c.ResetHour) {
+		t.Fatalf("the same instant is in two playground days")
 	}
 }
 
-func TestEverySlotIsVisitedAndNeverTwiceRunning(t *testing.T) {
+func TestPlannedTokensAreUniqueAndValid(t *testing.T) {
 	c := cfg3()
-	seen := map[int]bool{}
-	for d := 0; d < c.Slots; d++ {
-		seen[Slot(at(d, 12), c)] = true
-	}
-	if len(seen) != c.Slots {
-		t.Fatalf("visited %d of %d slots", len(seen), c.Slots)
-	}
-}
-
-func TestPlanCreatesTheCurrentSlotAndDestroysTheRest(t *testing.T) {
-	c := cfg3()
-	p := PlanRotation(at(4, 12), c)
-	if len(p.Create) != len(c.Scenarios) || len(p.Destroy) != len(c.Scenarios)*(c.Slots-1) {
-		t.Fatalf("plan sizes: %+v", p)
-	}
-	for _, d := range p.Destroy {
-		for _, cr := range p.Create {
-			if d == cr {
-				t.Fatalf("%s is both created and destroyed", d)
-			}
+	c.Scenarios = AllowedScenarios
+	seen := map[string]bool{}
+	grammar := regexp.MustCompile("^[a-z0-9][a-z0-9-]*$")
+	for d := 0; d < 12; d++ {
+		p := PlanRotation(at(d, 12), c)
+		if len(p.Create) != len(c.Scenarios) {
+			t.Fatalf("plan sizes: %+v", p)
 		}
-	}
-	for _, n := range append(p.Create, p.Destroy...) {
-		if !ValidSimName(n) {
-			t.Fatalf("invalid sim name %q", n)
+		for _, n := range p.Create {
+			token := "sim-" + n
+			if seen[token] || len(token) > 128 || !grammar.MatchString(token) {
+				t.Fatalf("repeated or invalid tenant token %q", token)
+			}
+			seen[token] = true
 		}
 	}
 }
 
 func TestValidate(t *testing.T) {
 	bad := map[string]Config{
-		"one slot":       {Scenarios: []string{"sitepulse"}, Slots: 1, ResetHour: 3},
-		"two slots":      {Scenarios: []string{"sitepulse"}, Slots: 2, ResetHour: 3},
-		"too many slots": {Scenarios: []string{"sitepulse"}, Slots: MaxSlots + 1, ResetHour: 3},
-		"hour 24":        {Scenarios: []string{"sitepulse"}, Slots: 3, ResetHour: 24},
-		"hour -1":        {Scenarios: []string{"sitepulse"}, Slots: 3, ResetHour: -1},
-		"no scenarios":   {Slots: 3, ResetHour: 3},
-		"towerpulse":     {Scenarios: []string{"towerpulse"}, Slots: 3, ResetHour: 3},
-		"unknown":        {Scenarios: []string{"coldline"}, Slots: 3, ResetHour: 3},
-		"duplicate":      {Scenarios: []string{"sitepulse", "sitepulse"}, Slots: 3, ResetHour: 3},
+		"hour 24":      {Scenarios: []string{"sitepulse"}, ResetHour: 24},
+		"hour -1":      {Scenarios: []string{"sitepulse"}, ResetHour: -1},
+		"no scenarios": {ResetHour: 3},
+		"towerpulse":   {Scenarios: []string{"towerpulse"}, ResetHour: 3},
+		"unknown":      {Scenarios: []string{"coldline"}, ResetHour: 3},
+		"duplicate":    {Scenarios: []string{"sitepulse", "sitepulse"}, ResetHour: 3},
 	}
 	for name, c := range bad {
 		if err := c.Validate(); err == nil {
@@ -208,7 +197,7 @@ func TestValidate(t *testing.T) {
 // is what shows the fake platform enforces that, so the rotation test below is passing
 // against a platform that CAN refuse.
 func TestNaiveSameNameResetIsRefused(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	p.now = at(0, 3)
 	if _, err := p.Run(context.Background(), "dcctl", "sim", "create", "pg-sitepulse-a"); err != nil {
 		t.Fatal(err)
@@ -225,7 +214,7 @@ func TestNaiveSameNameResetIsRefused(t *testing.T) {
 }
 
 func TestNightlyRotationRestoresTheSeedAndDropsAPlantedMutation(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	d := p.driver(cfg3())
 	var prev string
 	var logbuf strings.Builder
@@ -282,7 +271,7 @@ func (c *clock) now() time.Time  { c.mu.Lock(); defer c.mu.Unlock(); return c.t 
 func (c *clock) set(t time.Time) { c.mu.Lock(); c.t = t; c.mu.Unlock() }
 
 func TestRunKeepsOneSimulatorPerScenarioAndStopsOnCancel(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	d := p.driver(cfg3())
 	d.CheckEvery = 5 * time.Millisecond
 	clk := &clock{t: at(1, 12)}
@@ -302,7 +291,7 @@ func TestRunKeepsOneSimulatorPerScenarioAndStopsOnCancel(t *testing.T) {
 }
 
 func TestRunExitsWhenTheDayEndsSoTheNextStartRotates(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	d := p.driver(cfg3())
 	d.CheckEvery = 5 * time.Millisecond
 	clk := &clock{t: at(1, 12)}
@@ -314,7 +303,7 @@ func TestRunExitsWhenTheDayEndsSoTheNextStartRotates(t *testing.T) {
 		t.Fatalf("exited inside the day: %v", err)
 	case <-time.After(30 * time.Millisecond):
 	}
-	clk.set(at(2, 3).Add(time.Minute))
+	clk.set(at(4, 3).Add(time.Minute))
 	select {
 	case err := <-done:
 		if err == nil {
@@ -326,9 +315,9 @@ func TestRunExitsWhenTheDayEndsSoTheNextStartRotates(t *testing.T) {
 }
 
 func TestADeadSimulatorIsRestarted(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	p.runDies = true
-	d := p.driver(Config{Scenarios: []string{"sitepulse"}, Slots: 3, ResetHour: 3, Seed: 1})
+	d := p.driver(Config{Scenarios: []string{"sitepulse"}, ResetHour: 3, Seed: 1})
 	d.RestartPause = time.Millisecond
 	d.CheckEvery = time.Hour
 	var logbuf lockedBuilder
@@ -368,10 +357,19 @@ func waitFor(t *testing.T, ok func() bool) {
 }
 
 func TestACrashRestartInsideADayKeepsTheDay(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	d := p.driver(cfg3())
 	p.now = at(2, 3).Add(5 * time.Minute)
-	plan, _ := d.Rotate(context.Background(), p.now)
+	plan, err := d.Rotate(context.Background(), p.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = p.driver(cfg3())
+	d.RecordsDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(d.RecordsDir, plan.Create[0]+".json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.failOn["sim create "+plan.Create[0]] = true
 	p.tenants[plan.Create[0]]["live-state"] = true
 	p.now = at(2, 15)
 	if _, err := d.Rotate(context.Background(), p.now); err != nil {
@@ -382,61 +380,33 @@ func TestACrashRestartInsideADayKeepsTheDay(t *testing.T) {
 	}
 }
 
-func TestCreateFailureIsFatalAndNothingIsDestroyed(t *testing.T) {
-	p := newPlatform()
-	p.failOn["sim create "] = true
+func TestCleanupPrecedesCreateFailure(t *testing.T) {
+	p := newPlatform(t)
 	d := p.driver(cfg3())
-	if _, err := d.Rotate(context.Background(), at(1, 12)); err == nil {
-		t.Fatal("a failed create was swallowed")
-	}
-	for _, l := range p.log {
-		if strings.HasPrefix(l, "sim destroy") {
-			t.Fatalf("destroyed %q after the create failed", l)
-		}
-	}
-}
-
-func TestDestroyFailureIsNotFatal(t *testing.T) {
-	p := newPlatform()
-	p.tenants["pg-sitepulse-b"] = map[string]bool{"seed": true}
-	p.failOn["sim destroy pg-sitepulse-b"] = true
-	var buf strings.Builder
-	d := p.driver(cfg3())
-	d.Log = &buf
-	if _, err := d.Rotate(context.Background(), at(0, 12)); err != nil {
-		t.Fatalf("a failed destroy stopped the rotation: %v", err)
-	}
-	if !strings.Contains(buf.String(), "pg-sitepulse-b") {
-		t.Fatalf("the stale sim was not reported: %q", buf.String())
-	}
-}
-
-func TestCreatesPrecedeDestroys(t *testing.T) {
-	p := newPlatform()
-	d := p.driver(cfg3())
-	if _, err := d.Rotate(context.Background(), at(1, 12)); err != nil {
+	p.now = at(0, 12)
+	if _, err := d.Rotate(context.Background(), p.now); err != nil {
 		t.Fatal(err)
 	}
-	lastCreate, firstDestroy := -1, len(p.log)
-	for i, l := range p.log {
-		if strings.HasPrefix(l, "sim create") {
-			lastCreate = i
-		}
-		if strings.HasPrefix(l, "sim destroy") && i < firstDestroy {
-			firstDestroy = i
-		}
+	p.now = at(1, 12)
+	p.failOn["sim create "] = true
+	if _, err := d.Rotate(context.Background(), p.now); err == nil {
+		t.Fatal("a failed create was swallowed")
 	}
-	if lastCreate > firstDestroy {
-		t.Fatalf("a destroy ran before the last create: %v", p.log)
+	if len(p.tenants) != 0 {
+		t.Fatalf("the stale tenants were not removed before create: %v", p.tenants)
 	}
 }
 
 func TestCreateCarriesTheSeedAndDeploymentArgs(t *testing.T) {
-	p := newPlatform()
+	p := newPlatform(t)
 	d := p.driver(cfg3())
 	d.Cfg.Seed = 7
 	d.ReachArgs = []string{"--server", "x.example", "--instance", "pg"}
 	d.CreateArgs = []string{"--ingress", "http://ingress.example:8081"}
+	p.tenants["pg-sitepulse-a"] = map[string]bool{"seed": true}
+	if err := d.Days.Set("pg-sitepulse-a", 0); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.Rotate(context.Background(), at(1, 12)); err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +419,7 @@ func TestCreateCarriesTheSeedAndDeploymentArgs(t *testing.T) {
 			destroy = l
 		}
 	}
-	for _, want := range []string{"--manifest buildingpulse", "--seed 7", "--control-addr http://localhost:8091", "--server x.example", "--instance pg", "--ingress http://ingress.example:8081"} {
+	for _, want := range []string{"--manifest buildingpulse", "--tenant-name Playground buildingpulse", "--seed 7", "--control-addr http://localhost:8091", "--server x.example", "--instance pg", "--ingress http://ingress.example:8081"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("create %q lacks %q", create, want)
 		}

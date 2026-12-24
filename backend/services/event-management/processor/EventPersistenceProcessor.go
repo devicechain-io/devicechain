@@ -11,9 +11,11 @@ import (
 	emmodel "github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 	"strconv"
@@ -39,10 +41,18 @@ type failedItem struct {
 	tenant        string
 	event         resolvedevent.FailedEvent
 	correlationId string
-	// dedupID is the record's broker dedup id: set for a failed member of an event envelope
-	// (fe:<tenant>:<envelope seq>:<member index>), so the envelope's redelivery - which a
-	// stubborn neighbour causes - folds into the one record. Empty for a legacy message.
-	dedupID string
+	dedupID       string
+	complete      func(error)
+}
+
+// failedReportID preserves the member's existing ID. Standalone messages and
+// unreadable envelopes use their subject and sequence, which also distinguishes shards.
+func failedReportID(msg messaging.Message, tenant string) string {
+	id := msg.MemberDedupID(messaging.DedupKindFailed, tenant)
+	if id != "" || msg.StreamSeq == 0 {
+		return id
+	}
+	return messaging.DedupKindFailed + ":" + msg.Subject + ":" + strconv.FormatUint(msg.StreamSeq, 36)
 }
 
 type EventPersistenceProcessor struct {
@@ -53,6 +63,7 @@ type EventPersistenceProcessor struct {
 
 	replayEnabled    bool
 	incarnationFloor uint64
+	tenantLookup     tenantLifecycleLookup
 
 	// invalidFence reads the erasure fence for an unreadable message's tenant before its
 	// report is published (see OnInvalidEvent and WithInvalidEventFence). Nil reads as a
@@ -82,6 +93,8 @@ type EventPersistenceProcessor struct {
 	procCancel context.CancelFunc
 	readerWG   sync.WaitGroup
 	workerWG   sync.WaitGroup
+	// fence is the shared holder of events a tenant write fence refused; stop waits for its goroutines.
+	fence      *fenceHolder
 	outboundWG sync.WaitGroup
 
 	// readPacer spaces out the retries after a non-EOF read error and ends the loop once
@@ -117,7 +130,8 @@ type PersistMetrics struct {
 	insertFallbacks prometheus.Counter
 	// held is persist_store_held_events: events a writer is holding, unacked, because the
 	// event store cannot take writes (disk full, read-only, unreachable). Zero when healthy.
-	held prometheus.Gauge
+	held      prometheus.Gauge
+	fenceHeld prometheus.Gauge
 	// rows is persist_rows_total: stored rows, which for a measurement event is one per
 	// entry (derived entries included), so rows/s stays comparable between a profile with
 	// calculated metrics and one without.
@@ -221,6 +235,8 @@ func NewPersistMetrics(ms *core.Microservice) *PersistMetrics {
 			"Batches whose plain-INSERT first pass met rows already stored, and were written again with ON CONFLICT."),
 		held: ms.NewGauge("persist_store_held_events",
 			"Events held unacked because the event store cannot take writes (disk full, read-only, unreachable); they are written when it recovers. Zero when healthy."),
+		fenceHeld: ms.NewGauge("persist_fence_conflict_held_events",
+			"Events held unacknowledged behind a tenant write fence while the tenant is active or its lifecycle is unknown."),
 		rows: ms.NewCounter("persist_rows_total", "Rows stored by committed persistence transactions."),
 		batchRows: ms.NewHistogramVec("persist_batch_rows", "Rows stored per committed persistence transaction.",
 			nil, batchRowBuckets).WithLabelValues(),
@@ -237,6 +253,23 @@ func NewPersistMetrics(ms *core.Microservice) *PersistMetrics {
 
 // ProcessorOption configures an EventPersistenceProcessor.
 type ProcessorOption func(*EventPersistenceProcessor)
+
+// WithPersistenceTenantPeer supplies the uncached tenant lifecycle read after a fence refusal.
+func WithPersistenceTenantPeer(peer svcclient.Seam) ProcessorOption {
+	return func(eproc *EventPersistenceProcessor) {
+		if peer.Client != nil {
+			eproc.tenantLookup = func(ctx context.Context, tenant string) error {
+				_, err := governance.ReadTenantIncarnation(ctx, peer, tenant)
+				return err
+			}
+		}
+	}
+}
+
+// TenantLookupConfigured reports whether the post-refusal tenant lifecycle read reaches the writers.
+func (eproc *EventPersistenceProcessor) TenantLookupConfigured() bool {
+	return eproc.tenantLookup != nil
+}
 
 // WithPersistence sizes the writers from the service's configuration. Without it the
 // processor runs the configuration's defaults.
@@ -328,6 +361,7 @@ func (eproc *EventPersistenceProcessor) ProcessFailedEvent(ctx context.Context) 
 		bytes, err := marshalFailedEvent(&item.event)
 		if err != nil {
 			log.Error().Err(err).Msg("unable to marshal event to protobuf")
+			item.complete(err)
 			return false
 		}
 
@@ -341,6 +375,7 @@ func (eproc *EventPersistenceProcessor) ProcessFailedEvent(ctx context.Context) 
 		}.WithCorrelationID(item.correlationId)
 		err = eproc.FailedEventsWriter.WriteMessages(core.WithTenant(ctx, item.tenant), msg)
 		eproc.FailedEventsWriter.HandleResponse(err)
+		item.complete(err)
 		return false
 	} else {
 		return true
@@ -350,10 +385,11 @@ func (eproc *EventPersistenceProcessor) ProcessFailedEvent(ctx context.Context) 
 // Called when a message can not be unmarshaled to an event. The tenant is
 // re-derived from the message subject (the worker only reaches this callback
 // after confirming the subject carries a parseable tenant).
-func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.Message) {
+func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.Message, complete func(error)) {
 	tenant, ok := messaging.ParseTenantFromSubject(msg.Subject)
 	if !ok {
 		log.Warn().Msg(fmt.Sprintf("Dropping invalid event with no parseable tenant in subject %q", msg.Subject))
+		complete(nil)
 		return
 	}
 	message, payload := "message could not be parsed", msg.Value
@@ -366,14 +402,12 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 	//     be read, so redelivery cannot help) and the refusal is logged without its bytes.
 	//   - unreadable fence (an outage, a timeout): the refusal is still reported, but without
 	//     its payload. Keeping the bytes would need the answer the read could not give, so they
-	//     are withheld, failing closed on retention. Holding or redelivering the message
-	//     instead would put an unreadable message back in front of the live stream on every
-	//     retry for as long as the outage lasts, and the writers carry on with live ingest
-	//     exactly as they do now. What is lost is the bytes of a message nothing can read.
+	//     are withheld, failing closed on retention.
 	switch ferr := eproc.readInvalidFence(tenant); {
 	case errors.Is(ferr, rdb.ErrTenantPurged):
 		log.Warn().Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
 			Msg(fmt.Sprintf("Dropping an unreadable event for an erased tenant (subject %q); nothing archived", msg.Subject))
+		complete(nil)
 		return
 	case ferr != nil:
 		log.Warn().Err(ferr).Str("correlation", msg.CorrelationID()).Uint64("streamSeq", msg.StreamSeq).
@@ -396,7 +430,7 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 	// The bytes came from the resolved stream. Upstream authority is unknown.
 	failed.Provenance = &resolvedevent.PFailureProvenance{}
 	eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: msg.CorrelationID(),
-		dedupID: msg.MemberDedupID(messaging.DedupKindFailed, tenant)}
+		dedupID: failedReportID(msg, tenant), complete: complete}
 }
 
 // readInvalidFence is the fence read OnInvalidEvent makes for tenant, bounded by
@@ -416,11 +450,12 @@ var errNoInvalidFence = errors.New("no erasure fence read is configured for unre
 
 // Called when a message can not be persisted. The inbound correlation id (E15)
 // is threaded through from the worker so the emitted failed event carries it.
-func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint, event resolvedevent.ResolvedEvent, perr error, correlationId, dedupID string) {
+func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint, event resolvedevent.ResolvedEvent, perr error, correlationId, dedupID string, complete func(error)) {
 	// Marshal event message to protobuf.
 	bytes, err := resolvedevent.MarshalResolvedEvent(&event)
 	if err != nil {
 		log.Error().Err(err).Msg("unable to marshal resolved event to protobuf")
+		complete(err)
 	} else {
 		failed := resolvedevent.NewFailedEvent(reason, eproc.Microservice.FunctionalArea,
 			"event could not be processed", perr, bytes)
@@ -429,7 +464,7 @@ func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint
 			failed.Provenance.BindTarget(*event.SenderPrincipalKind, event.SenderPrincipalId,
 				tenant, event.SourceDeviceToken, event.DeviceIncarnation)
 		}
-		eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: correlationId, dedupID: dedupID}
+		eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: correlationId, dedupID: dedupID, complete: complete}
 	}
 }
 
@@ -438,6 +473,9 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 	// Make channels and workers for distributed processing.
 	eproc.messages = make(chan messaging.Message, MESSAGE_BACKLOG_SIZE)
 	eproc.workers = make([]*EventPersistenceWorker, 0, eproc.persistence.Writers)
+	// Workers drain in-flight persistence after the cancelable read context ends.
+	workerCtx := context.WithValue(context.Background(), persistenceTenantLookupKey{}, eproc.tenantLookup)
+	var fence *fenceHolder
 	for w := 1; w <= eproc.persistence.Writers; w++ {
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
@@ -447,14 +485,16 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 		resolver.Linger = eproc.persistence.Linger()
 		resolver.Halt = eproc.procCtx.Done()
 		resolver.collector = &eproc.collector
+		if fence == nil {
+			fence = newFenceHolder(resolver)
+		}
+		resolver.fence = fence
+		eproc.fence = fence
 		eproc.workers = append(eproc.workers, resolver)
-		// Workers run on a background context (not the cancelable read context)
-		// so that on shutdown they drain the remaining buffered messages to
-		// completion and ack them rather than aborting in-flight persistence.
 		eproc.workerWG.Add(1)
 		go func(r *EventPersistenceWorker) {
 			defer eproc.workerWG.Done()
-			r.Process(context.Background())
+			r.Process(workerCtx)
 		}(resolver)
 	}
 	// The operator's way to confirm a setting took.
@@ -569,6 +609,9 @@ func (eproc *EventPersistenceProcessor) ExecuteStop(context.Context) error {
 	eproc.readerWG.Wait()   // reader stopped: no more sends to messages
 	close(eproc.messages)   //
 	eproc.workerWG.Wait()   // workers drained + exited: no more sends to failed
+	if eproc.fence != nil { // the fence holder reports to failed too: it ends before the channel closes
+		eproc.fence.goroutines.Wait()
+	}
 	close(eproc.failed)     //
 	eproc.outboundWG.Wait() // outbound loop drained + exited
 	return nil

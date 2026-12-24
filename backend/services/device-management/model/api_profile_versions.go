@@ -259,9 +259,14 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 	if err != nil {
 		return nil, err
 	}
-	// Build the candidate bytes before opening the transaction. Protected publishes
-	// rebuild and verify them again inside the transaction under the profile lock.
-	snapshot, err := api.buildProfileSnapshot(ctx, profile.ID)
+	// Read the draft from one snapshot before validation and the write transaction.
+	// Protected publishes rebuild and verify it again under the profile lock.
+	var snapshot datatypes.JSON
+	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+		var err error
+		snapshot, err = api.buildProfileSnapshotDB(tx, profile.ID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

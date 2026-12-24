@@ -106,7 +106,7 @@ func (f *pgFixture) count(model any) int64 {
 // holdRegistration installs a callback that PAUSES the registration of externalId right after
 // its credential row is written (so it holds the profile and device locks and has uncommitted
 // rows), signalling `reached` and waiting for `release`. It pauses only the first such write.
-func (f *pgFixture) holdRegistration(externalId string) (reached <-chan struct{}, release func()) {
+func (f *pgFixture) holdRegistration(externalId string, holder ...*int) (reached <-chan struct{}, release func()) {
 	f.t.Helper()
 	reachedCh, releaseCh := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -119,6 +119,9 @@ func (f *pgFixture) holdRegistration(externalId string) (reached <-chan struct{}
 			return
 		}
 		once.Do(func() {
+			if len(holder) != 0 {
+				db.AddError(db.Session(&gorm.Session{NewDB: true}).Raw("SELECT pg_backend_pid()").Row().Scan(holder[0]))
+			}
 			close(reachedCh)
 			<-releaseCh
 		})
@@ -137,16 +140,6 @@ func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	case <-ch:
 	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
-	}
-}
-
-// notDone asserts that done has not fired within a grace period: the call is still blocked.
-func notDone(t *testing.T, done <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-done:
-		t.Fatalf("%s finished while the registration still held its locks; it does not wait for them", what)
-	case <-time.After(750 * time.Millisecond):
 	}
 }
 
@@ -409,30 +402,48 @@ func TestProvisionAUniqueViolationIsRetriedInAFreshTransaction(t *testing.T) {
 	f.profile("pp-a", ProvisionAllowNew)
 	f.profile("pp-b", ProvisionAllowNew)
 
-	reached, release := f.holdRegistration("SN-RACE")
-	type out struct {
-		res *ProvisionResult
-		err error
-	}
-	a, b := make(chan out, 1), make(chan out, 1)
-	go func() { r, e := f.register("pp-a", "SN-RACE", material(1)); a <- out{r, e} }()
+	var holder int
+	reached, release := f.holdRegistration("SN-RACE", &holder)
+	var uniqueViolation atomic.Bool
+	create := f.mgr.Database.Callback().Create()
+	require.NoError(t, create.After("gorm:create").Register("test:observe-provision-unique", func(db *gorm.DB) {
+		if rdb.IsUniqueViolation(db.Error) {
+			uniqueViolation.Store(true)
+		}
+	}))
+	t.Cleanup(func() { _ = create.Remove("test:observe-provision-unique") })
+	a, b := make(chan regResult, 1), make(chan regResult, 1)
+	go func() { r, e := f.register("pp-a", "SN-RACE", material(1)); a <- regResult{r, e} }()
 	awaitSignal(t, reached, "profile A to write its device and credential")
-
-	go func() { r, e := f.register("pp-b", "SN-RACE", material(2)); b <- out{r, e} }()
-	waitForBlockedBackend(t, f.mgr.Database)
-	select {
-	case got := <-b:
-		t.Fatalf("B finished (%v, %v) while A's device was uncommitted", got.res, got.err)
-	default:
-	}
+	go func() { r, e := f.register("pp-b", "SN-RACE", material(2)); b <- regResult{r, e} }()
+	waitForBlockedBackends(t, f.mgr.Database, 1, holder)
 	release()
 
 	ra, rb := <-a, <-b
 	require.NoError(t, ra.err)
 	assert.Equal(t, ProvisionCreated, ra.res.Outcome)
 	require.Error(t, rb.err)
+	assert.True(t, uniqueViolation.Load(), "B must hit PostgreSQL's unique violation before re-reading")
 	assert.NotContains(t, rb.err.Error(), "current transaction is aborted", "the violation was resolved inside the aborted transaction")
 	assert.ErrorIs(t, rb.err, ErrProvisioningNotEarmarked, "B's retry must have re-read A's device: %v", rb.err)
+	assert.EqualValues(t, 1, f.count(&Device{}))
+	assert.EqualValues(t, 1, f.count(&DeviceCredential{}))
+}
+
+func TestProvisionContentionIsReportedAsRegistrationBusy(t *testing.T) {
+	f := newPgFixture(t)
+	f.profile("pp-a", ProvisionAllowNew)
+	f.profile("pp-b", ProvisionAllowNew)
+
+	reached, release := f.holdRegistration("SN-BUSY")
+	a := make(chan error, 1)
+	go func() { _, err := f.register("pp-a", "SN-BUSY", material(1)); a <- err }()
+	awaitSignal(t, reached, "profile A to write its device and credential")
+	_, err := f.register("pp-b", "SN-BUSY", material(2))
+	release()
+	require.NoError(t, <-a)
+	require.ErrorIs(t, err, ErrProvisioningBusy)
+	assert.EqualError(t, err, "device registration is busy; retry the connection")
 	assert.EqualValues(t, 1, f.count(&Device{}))
 	assert.EqualValues(t, 1, f.count(&DeviceCredential{}))
 }
@@ -457,9 +468,7 @@ func TestProvisionRevokeWaitsForARegistrationInFlight(t *testing.T) {
 	var n int
 	var revokeErr error
 	go func() { n, revokeErr = f.api.RevokeProvisionedDevices(f.ctx, "pp-1"); close(revoked) }()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, revoked, "revokeProvisionedDevices")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, revoked, "the revoke")
 	require.NoError(t, revokeErr)
@@ -488,9 +497,7 @@ func TestProvisionDeleteProfileWaitsForARegistrationInFlight(t *testing.T) {
 	var ok bool
 	var delErr error
 	go func() { ok, delErr = f.api.DeleteProvisioningProfile(f.ctx, "pp-1"); close(deleted) }()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, deleted, "deleteProvisioningProfile")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, deleted, "the delete")
 	require.NoError(t, (<-regDone).err)
@@ -523,9 +530,7 @@ func TestProvisionResetWaitsForAnAdoptInFlightAndThenRemovesItsCredential(t *tes
 	var removed int
 	var resetErr error
 	go func() { removed, resetErr = f.api.ResetDeviceProvisioning(f.ctx, "dev-1"); close(reset) }()
-	waitForBlockedBackend(t, f.mgr.Database)
-	notDone(t, reset, "resetDeviceProvisioning")
-
+	waitForBlockedBackends(t, f.mgr.Database, 1)
 	release()
 	awaitSignal(t, reset, "the reset")
 	reg := <-regDone
@@ -621,7 +626,10 @@ func TestProvisionMixedOperationsOnOneProfileNeverDeadlock(t *testing.T) {
 	var bad atomic.Int64
 	var mu sync.Mutex
 	var problems []string
-	check := func(op string, err error) {
+	check := func(op string, run func() error) {
+		// A busy or stale refusal rolled back and wrote nothing: tried again, as a client would.
+		// Anything else, and running out of tries, is judged below.
+		err := retryWhileBusy(run)
 		if err == nil {
 			return
 		}
@@ -642,21 +650,17 @@ func TestProvisionMixedOperationsOnOneProfileNeverDeadlock(t *testing.T) {
 			ext := fmt.Sprintf("SN-%d", i%devices)
 			switch i % 5 {
 			case 0, 1:
-				_, err := f.register("pp-1", ext, material(i%devices))
-				check("register", err)
+				check("register", func() error { _, err := f.register("pp-1", ext, material(i%devices)); return err })
 			case 2:
-				_, err := f.api.RevokeProvisionedDevices(f.ctx, "pp-1")
-				check("revoke", err)
+				check("revoke", func() error { _, err := f.api.RevokeProvisionedDevices(f.ctx, "pp-1"); return err })
 			case 3:
 				tok := core.DeriveDeviceToken(ext, "pv-")
 				if i%2 == 0 {
 					tok = fmt.Sprintf("d-%d", i%devices)
 				}
-				_, err := f.api.ResetDeviceProvisioning(f.ctx, tok)
-				check("reset", err)
+				check("reset", func() error { _, err := f.api.ResetDeviceProvisioning(f.ctx, tok); return err })
 			case 4:
-				_, err := f.api.DeleteProvisioningProfile(f.ctx, "pp-1")
-				check("delete", err)
+				check("delete", func() error { _, err := f.api.DeleteProvisioningProfile(f.ctx, "pp-1"); return err })
 			}
 		}
 	}
@@ -677,17 +681,24 @@ func TestProvisionMixedOperationsOnOneProfileNeverDeadlock(t *testing.T) {
 // ─── Writes that must be computed under the lock, and columns that are never written ──────
 
 // waitForBlockedBackends polls until at least n backends of this database wait on a lock.
-func waitForBlockedBackends(t *testing.T, db *gorm.DB, n int64) {
+// When a holder is given, only waits on that backend count.
+func waitForBlockedBackends(t *testing.T, db *gorm.DB, n int64, holder ...int) {
 	t.Helper()
+	probe := `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`
+	var args []any
+	if len(holder) != 0 {
+		require.Positive(t, holder[0], "the lock holder did not report its backend PID")
+		probe += ` AND ? = ANY(pg_blocking_pids(pid))`
+		args = append(args, holder[0])
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		var got int64
-		require.NoError(t, db.Raw(`SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&got).Error)
+		require.NoError(t, db.Raw(probe, args...).Scan(&got).Error)
 		if got >= n {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("fewer than %d backends ever blocked on a lock", n)
 }

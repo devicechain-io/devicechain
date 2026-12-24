@@ -15,13 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/devicechain-io/dc-microservice/handoff"
 	sppb "github.com/devicechain-io/dc-sparkplug-ingest/proto"
 )
 
 type testCommandPermit func(func(time.Time) error) error
-
-func (testCommandPermit) Authorization() (none handoff.Envelope[handoff.Authorization]) { return none }
 
 func (p testCommandPermit) Consume(send func(time.Time) error) error { return p(send) }
 
@@ -30,7 +27,7 @@ func TestCommandBeginAfterFinalTableCheck(t *testing.T) {
 	ref, err := c.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
 	beginCalls := 0
-	begin := func(w CommandWire) (handoff.SendOnce, error) {
+	begin := func(w CommandWire) (CommandPermit, error) {
 		beginCalls++
 		assert.Equal(t, uint64(77), *w.Alias)
 		return testCommandPermit(func(send func(time.Time) error) error { return send(time.Now().Add(time.Second)) }), nil
@@ -61,7 +58,7 @@ func TestGuardedCommandRechecksAfterBegin(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			replacement := newFakeClient()
-			_, err = c.PublishMetric(ctx, ref, 5, func(CommandWire) error { return nil }, func(CommandWire) (handoff.SendOnce, error) {
+			_, err = c.PublishMetric(ctx, ref, 5, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
 				remaining := time.Second
 				switch name {
 				case "alias moved":
@@ -85,7 +82,7 @@ func TestGuardedCommandRechecksAfterBegin(t *testing.T) {
 func TestGuardedRebirthRequiresBegin(t *testing.T) {
 	c, mqttClient, _ := bornClient(t, enabledCommands())
 	refused := errors.New("gate sealed")
-	_, err := c.PublishRebirth(context.Background(), wireDevT, func(CommandWire) error { return nil }, func(CommandWire) (handoff.SendOnce, error) {
+	_, err := c.PublishRebirth(context.Background(), wireDevT, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
 		return nil, refused
 	})
 	assert.ErrorIs(t, err, refused)
@@ -97,7 +94,7 @@ func TestGuardedPublishDoesNotRetryLostAcknowledgement(t *testing.T) {
 	mqttClient.pubErr = errors.New("publish acknowledgement lost")
 	ref, err := c.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
-	_, err = c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error { return nil }, func(CommandWire) (handoff.SendOnce, error) {
+	_, err = c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
 		return testCommandPermit(func(send func(time.Time) error) error { return send(time.Now().Add(time.Second)) }), nil
 	})
 	var unknown *PublishIndeterminateError
@@ -112,7 +109,7 @@ func TestGuardedPublishRefusesASecondOrLateCallback(t *testing.T) {
 		ref, err := c.LookupMetric(wireNodeT, "Setpoint")
 		require.NoError(t, err)
 		var kept func(time.Time) error
-		_, err = c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error { return nil }, func(CommandWire) (handoff.SendOnce, error) {
+		_, err = c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
 			return testCommandPermit(func(send func(time.Time) error) error {
 				kept = send
 				if !use {
@@ -153,7 +150,7 @@ func TestGuardedCommandStartDeadlineHoldsAfterTheSessionLock(t *testing.T) {
 	require.NoError(t, err)
 	node := CommandTarget{Group: ref.Target.Group, Node: ref.Target.Node}
 	const budget = 100 * time.Millisecond
-	_, err = c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (handoff.SendOnce, error) {
+	_, err = c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
 		return testCommandPermit(func(send func(time.Time) error) error {
 			c.sessions.mu.Lock() // a rebirth answer holds the tracker past the deadline
 			time.AfterFunc(4*budget, c.sessions.mu.Unlock)
@@ -162,4 +159,34 @@ func TestGuardedCommandStartDeadlineHoldsAfterTheSessionLock(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrCommandAuthorization)
 	require.Empty(t, mqttClient.sentTo(node.Topic()), "published after the start deadline")
+}
+
+// A guarded rebirth is recorded against the BIRTH the node had when it was asked for. If a newer
+// BIRTH lands before the bytes go out, the rebirth is stale and publishes nothing.
+func TestGuardedRebirthRefusesANewerBirth(t *testing.T) {
+	c, mqttClient, _ := bornClient(t, enabledCommands())
+	node := CommandTarget{Group: wireNodeT.Group, Node: wireNodeT.Node}
+	before := len(mqttClient.sentTo(node.Topic()))
+	_, err := c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
+		remapCommandAlias(t, c) // the node re-births while the command is being authorized
+		return testCommandPermit(func(send func(time.Time) error) error {
+			return send(time.Now().Add(time.Second))
+		}), nil
+	})
+	require.ErrorIs(t, err, ErrTableMoved)
+	assert.Len(t, mqttClient.sentTo(node.Topic()), before, "a stale rebirth was published")
+}
+
+// A guarded rebirth against the BIRTH that is still current is sent exactly once.
+func TestGuardedRebirthSendsAgainstTheCurrentBirth(t *testing.T) {
+	c, mqttClient, _ := bornClient(t, enabledCommands())
+	node := CommandTarget{Group: wireNodeT.Group, Node: wireNodeT.Node}
+	before := len(mqttClient.sentTo(node.Topic()))
+	_, err := c.PublishRebirth(context.Background(), node, func(CommandWire) error { return nil }, func(CommandWire) (CommandPermit, error) {
+		return testCommandPermit(func(send func(time.Time) error) error {
+			return send(time.Now().Add(time.Second))
+		}), nil
+	})
+	require.NoError(t, err)
+	assert.Len(t, mqttClient.sentTo(node.Topic()), before+1)
 }

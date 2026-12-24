@@ -34,6 +34,8 @@ every ID already on `main`.
 | 20270413000051 | command-delivery | durable route exclusion records |
 | 20270413000100 | device-management | durable route exclusion records |
 | 20270415000001 | command-delivery | external grant history |
+| 20270415000001 | update-management | issuer boot registry, fences, idle receipts and work tickets (supersedes the 2D reservation above) |
+| 20270416000001 | command-delivery | HTTP_PULL claim closure |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -97,16 +99,111 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
 | `placement-continuity` | user-management | protected interval, original proof, instance, route, current generation and optional floor pair |
+| `released-continuity` | user-management | the same proof and both floors, issued only after verifying the durable RELEASE and both RELEASED receipts in the placement snapshot |
+| `mqtt5-drain-challenge-v1` | user-management | exact CLOSED MQTT 5 binding, listener member and process key, fresh nonce and deadline |
+| `mqtt5-drain-report-v1` | the listener boot's process key | digest of the exact signed challenge, observation time, whether the boot drained, whether the policy door answered |
 | `floor-challenge` | user-management | fresh nonce, exact boot, signed continuity and any pending ABORT |
 | `floor-response` | an owner's per-boot key | digest of the exact challenge, database time, primary floor, absence of erasure, catalog and undo checks |
+| `identify`, `renew` | user-management | workload, nonce and deadline, with process key and released continuity required for renewal |
+| `identified`, `renewed` | owner's process key | exact challenge digest, endorsement and protocol |
+| `registered` | command-delivery process key | exact WRITERS_IDLE digest, signed receipt and complete ordered boot list |
 
-user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. The first activation that must sign creates it. No migration and no start may. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
+user-management's `ActivationSigner` holds the only long-lived key, apart from the JWT keys. When enforcement is compiled on, a bounded startup pass opens the committed key or uses `Mint` before either owner has to answer. `Mint` creates the first key only when the census proves that the release catalogue attests every user-management pod (`Census.IssuerBlockers`). An older, unattested or leaving pod, or no catalogue, answers `USER_MANAGEMENT_RELEASE_UNPROVEN`. The proof holds for the moment of the census; a downgrade afterwards is not supported.
 
 A start only reads the key. A missing or unreadable key blocks activation (`ACTIVATION_KEY_MISSING`, `ACTIVATION_KEY_UNREADABLE`) and never stops user-management. Nothing creates another key in its place. The private half is sealed under the instance root key and exists only while the key is active. The public half is committed to `iam_control_activation_signing_keys` in the same transaction, before its first signature. A database trigger refuses to delete or change it, because an owner database can hold a release that names it. A replacement instance root key needs the matching escrow restore, as for the JWT keys.
 
 The signature does not name the instance. A database restored under another name must still verify its own receipts, so a copied database is the same trust domain as its original. Owner enrolment binds the instance on its own channel.
 
 `iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
+
+## Route-bound proofs (7a, no service caller)
+
+The signature envelope remains version 1. A route-bound round uses a
+version 2 `RouteProof` containing the exact version 1 manifest, its SHA-256
+and the three-area writer hash. The round's `CensusHash` is SHA-256 of
+`devicechain/control-activation/census/v2`, one zero byte, the writer hash
+and the manifest hash, in that order. Both hashes are 32 raw bytes. The
+stored CENSUS signs the receipt columns and that proof. The issued
+`RouteContinuity` signs the proof alongside placement. `RouteOperation`
+signs the manifest hash, a fresh nonce and the complete owner operation
+including the signed continuity. Its answer covers the exact signed request.
+Renewing deadlines, nonces and live placement observations leaves the
+manifest unchanged. Never substitute the live generation for the pin.
+
+`RouteRequirements` is the complete ordered list for all nine public
+codes. Use exactly one component per listed route, part and owner, in
+that order. Every component binds a positive generation and evidence
+digest plus the admission generation and qualified roster digest.
+Only include verified, positive evidence. A digest alone cannot prove
+who participated, continuous admission, a drain or prohibited startup.
+Do not hash expiring envelopes or diagnostics into these digests.
+
+* HTTP_PULL requires independent device type and command claim closures,
+  with responses clear at the claim generation. Desired configuration
+  requires publisher clearance at the device closure generation.
+* MQTT5 requires the lease closure plus listener drain and policy
+  verification at that generation on the same admitted listener roster.
+* Command-delivery owns both command closures and all three adapters.
+  Each adapter requires the same CLEAN history generation and digest,
+  both command closures and its own qualified sender roster. Inventory
+  counts from device-management qualify none of them.
+* OTA requires update-management's positive readiness to fence and a
+  verified issuer floor, even when zero. This does not establish idle or
+  expiry. The old floor challenge covers only the two original owners.
+  Without independent issuer discovery the manifest cannot be established.
+
+### Readers during overlap
+
+| Reader | Document without a manifest | Route-bound document |
+| --- | --- | --- |
+| `Authenticate` for CENSUS and `PinnedFloors` (both pod versions) | Accept the exact signed floor pair only. An earlier bare receipt fails. | Refuse |
+| `PinnedRoutes` | Refuse, even with both legacy floors | Verify signature, columns, combined hash, manifest and original scope |
+| Legacy continuity, floor challenge, owner and delivery readers | Keep their original checks and purposes | Refuse the new statement or request |
+| `VerifyRouteContinuity`, `VerifyRouteOperation`, route receipt verification | Refuse | Require the exact current statement or request and its proof |
+| Other stored observations, ABORT and RELEASE | Original signatures and shapes remain readable | Same shapes bind the combined census hash. Require the matching route CENSUS separately. |
+
+A signature check alone does not select a format. Unknown fields, versions,
+duplicate keys and noncanonical encodings fail the route readers. Never
+retry a rejected route document with the legacy reader. The coordinator
+still produces only the old format. An old UM pod cannot authenticate a
+new CENSUS. A new pod can read old history but cannot use it as route
+proof. Keep issuance blocked during mixed participation. An older open
+epoch with no independently provable pins stays fenced.
+
+Before enabling, persist and compare owner pins under ordered route locks
+through release, verify the issuer and its uninterrupted drain, and check
+the frozen proof on takeover, delivery holds and return. Discovery needs
+a pre-manifest challenge before the floors are known. Never infer floors
+from a default struct. Match only outstanding challenges and consume each
+once. Keep both durable holds after committed loss even if a later scan
+looks clean.
+
+### Enablement blockers (route-bound proofs)
+
+None of these affects a running system while enforcement is compiled off and
+nothing calls the route protocol. Each must be closed before it is enabled.
+
+* **Operation deadline.** A route operation may not outlive the placement
+  statement it carries: `RouteOperation` refuses an operation deadline past
+  the placement deadline, because only the operation deadline is persisted.
+  Owners still compare both deadlines against their database clock.
+* **Frozen round.** `VerifyRouteOperation` compares only the manifest hash.
+  A different signed epoch, round or writer inventory with the same manifest
+  passes that comparison. An owner must compare the complete expected
+  `ActivationProof`, including the combined `CensusHash`, before applying.
+* **LoRaWAN (6a).** Shared CLEAN history alone misses LoRaWAN's cross-placement
+  exposure and the non-broker reservation vetoes. Qualifying that component
+  must keep both checks.
+* **OTA (7d).** The manifest already carries an issuer floor. OTA still needs
+  its own operation format, or an extension of the boot area, floor matching
+  and the ABORTED and ACK vocabulary. Today's validators and SQL exclude those
+  outcomes.
+* **SHADOW return (7e).** A fresh return to SHADOW cannot require all 14
+  positive components once an exclusion is lost. It needs a separate recovery
+  proof that references the frozen ENFORCE evidence. An ABORT before CENSUS
+  needs an explicit path of its own.
+* **Component digests (7b-7c).** The manifest encoding can stay. Define what
+  each component digest covers before any two services rely on it.
 
 ## Owner enrolment
 
@@ -146,7 +243,44 @@ A RELEASED request carries user-management's stored RELEASE evidence, and the ow
 
 **A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
 
-No endpoint carries a request yet, and both services refuse one while enforcement is compiled off.
+The owner transport is compiled off. No listener, mirror task or outbound RPC
+runs in this build. Existing enrolment on 8444 and publisher registration
+continue independently. Ship the required chart changes with the first
+change that starts the transport.
+
+POST binary evidence to `/internal/claims/v2/{identify,floor,operation,delivery,renew}`
+or CD's `/registered` over TLS 1.3. Each call uses one direct connection,
+a 3-second budget and a 65,536-byte limit each way. Verify the serving
+key against the live endorsement and independently observed workload.
+Only identify can discover the key ID. A successful response still needs
+a fresh census and verification under the journal lock. CD brackets the
+registry scan with authenticated stage readbacks. Compare every signed
+row with the census before using it for clearance. Never drop old rows.
+
+Each enabled owner watches placement independently of stream sharding.
+An unsharded primary can report physical generation zero. The validated
+mirror must still agree with signed continuity for the tenant's current
+home route. Missing evidence blocks protected work. Only user-management
+can establish uninterrupted placement history. An endpoint comparison
+alone cannot detect a move away and back. The owner accepts renewals only
+under `released-continuity`. An open lease can sign `placement-continuity`
+with the same ENFORCE target and floors but cannot authorize delivery.
+The command sender bounds its final start by the remaining lifetime on
+the database clock, measured from before the query on a monotonic clock.
+
+### Owner transport enablement blockers
+
+| Boundary | Work still required before enforcement |
+| --- | --- |
+| Placement watch | Command-delivery has no placement read grant. Missing access leaves the mirror unknown and blocks protected work. Ship the grant and catalogue declaration with the first running watch. Limit consumer creation and deletion to that service's own consumer name. Verify on a real broker that it cannot disturb another watch, write a key, purge or delete data, including through response permissions and transitional logins. |
+| Private chart transport | The release catalogue provisions the owners' pod-only port, same-instance ingress and named ServiceAccount reads for the census. The ordinary chart still permits public `service.port: 8445`. With the catalogue, that port is reserved for the owner on device-management and command-delivery. Qualify traffic in both directions on an enforcing CNI, including extra ports and overlapping policies. Check the Helm identity can grant the census Role when opting in. |
+| Shutdown | Both owners stop the listener first and join every request it accepted before the boot row is retired and the database closes. A request that does not end fails the stop. The placement watch ends after the last writer, send and observation flush, just before the broker connection closes. Qualify both owner exits under the pod grace period. |
+| Peer identity | Any reachable peer can handshake. Authenticate requests separately with the enrolled issuer, derive tenant scope from signed evidence and refuse system or conflicting scope. Verify the full workload tuple independently across account recreation, pod IP reuse, container restart and key turnover. Only identify may omit the process key. |
+| Replay and clocks | A nonce binds the reply but is not consumed. Match outstanding requests and reverify under lock. Qualify same-boot retries, signer rotation and clock steps. A rollback can revive signed evidence and a slow host can refuse a full-lifetime challenge. Exercise expiry through real lock waits and paused sends. |
+| Coordinator | Wire authenticated discovery, both owner adapters, collection, resume and periodic renewal to qualified boots. Verify hold and lift over the wire, including independent recovery with one peer absent. Refuse non-home placement before queuing a new return while preserving recovery of existing epochs. |
+| Inventory and admission | Bound the registry scan before serialization. Reconcile every signed row with the live census, companion runtime pin and historical publishers, including replacement and retirement. A CD inventory cannot clear DM's outstanding desired publishes or other publisher boots. Protocol 3 is also reported by builds with `CanEnforce=false`. Require the positive writer admission described below. |
+| Effect boundaries | Revalidate DM's cached activation at the write after later locks, preserving unit-generation lock order. Qualify CD verdict and reservation waits against expiry. Separate DM claim-seal settlement (`delivery=false`) from live renewal and review CD's historical exemption for Seal and Reopen. |
+| Placement after return | A released SHADOW identity can strand writes when physical generation advances or is zero. Readiness may use the physical floor instead of the pin. Bind observation routing to durable release identity beyond the effective policy and qualify every delivery and refresh path. Non-home stores still need per-shard purge and migration guarantees. |
 
 ## Cancel an uncommitted epoch
 
@@ -281,8 +415,10 @@ renews continuity under the open request lease. Only verified lift answers
 from both live owners allow COMPLETE and release of the placement fence.
 See [delivery holds](DELIVERY_HOLD.md) for retry and interval rules.
 
-There is no production transport or mirror hookup in this build, and the
-writer admission gate is installed at floor 0, where it refuses no protocol. The compiled-off path issues no challenge or statement.
+Both owners construct the transport and attach its mirror. With enforcement
+compiled off they start neither the listener nor the watch. The coordinator
+has no production owner adapters and issues no challenge or statement.
+The writer admission gate is installed at floor 0, where it refuses no protocol.
 Placement generation is separate from the route exclusion evidence below.
 
 ### Decision and delivery
@@ -558,6 +694,66 @@ move to a new placement cannot infer CLEAN from current commands.
 | MQTT5 | CONNECT authorizes a session. A live write or PUBACK can deliver a command or desired state queued earlier. |
 | DESIRED_CONFIGURATION | A new revision, sync or re-enable can publish desired state. |
 
+**LoRaWAN send fence (enforcing build only).** With enforcement compiled
+off the outbound connector sends exactly as before. A build that can
+enforce prepares the request (including its correlation ID) before it asks
+command-delivery to confirm, uses one fresh HTTP/1 connection with no
+request replay, and accepts only a confirmation that rotated the dispatch
+nonce. A confirmed send that is lost, aborted or left unanswered is never
+repeated and stays EXPOSED, and an eligible LoRaWAN history also needs no
+conflicting external exposure and no retained reservation outside the
+qualified MQTT site. Nothing here can establish CLEAN. Each item below must
+close before LORAWAN is reported excluded:
+
+* **Sender after closure (P0).** A sender may pause after its confirmation
+  and resume after both command closures. Require continuously qualified
+  senders, both command closures and positively established CLEAN history
+  pinned through activation (`lpwan` adapter confirmation and send).
+* **Unsent or untracked work outlives a terminal command (P0).** Queued,
+  untracked or uncertain work survives a terminal command status. Keep it
+  EXPOSED until independent server-side drain evidence exists.
+* **Native reservations (P0).** Settlement reports HANDED_OFF at queue
+  acceptance, not delivery. Keep native reservations disabled until their
+  outstanding work takes part in durable eligibility accounting.
+* **Placement and identity (P0).** Old placements and reused tenant
+  identities can leave external work behind. Bind historical coverage to the
+  authoritative incarnation, placement and monotonic purge evidence, which
+  is the same condition as the purge-epoch requirement above.
+* **Cross-transport rearming (P0).** A confirmed downlink awaiting its ACK
+  can become stranded, and a dual-stack device's latest LwM2M event then
+  permits parking and a fresh wake dispatch, because external exposure takes
+  no part in the outstanding-reservation predicate. Keep the original
+  transport and the unresolved physical delivery through recovery.
+* **Closure can strand unsent work (P1).** Closing the route returns an error
+  to the connector's confirmation, which leaves the message unacknowledged and
+  the command SENT, and a command with no expiry can then block settlement
+  indefinitely. Tell a definitive closure from an uncertain confirmation and
+  retire work known to be unsent.
+* **ACK recovery gap (P1).** A crash after the network server accepts a
+  downlink and before the pending record is inserted leaves nothing to
+  correlate, and the ACK feed drops the second unmatched delivery. The
+  restart test starts after a successful insert.
+* **Network-server retries (P1).** The network server may retry, expire or
+  cancel independently of the connector. Qualify those semantics before any
+  drain evidence is accepted.
+
+### LwM2M and Sparkplug: enablement blockers
+
+The LwM2M and Sparkplug adapters carry their route fences, compiled off. With
+enforcement off they behave as before. These conditions hold the routes
+closed to enforcement, and each needs its own qualification first.
+
+| Priority | Route and adversarial schedule | Required activation condition |
+| --- | --- | --- |
+| P0 | **Both: outstanding grant.** Pause after the last successful confirmation or mark, expire the row, settle the closure, resume the sender. The old grant remains usable. | Require both closures, continuously qualified senders and a positively established CLEAN history pinned through activation. Exposure recording has no production CLEAN initializer yet. |
+| P0 | **LwM2M: unknown outcome and takeover.** A physical write succeeds but its response is lost, the stranded pass parks it, and another leader wins a fresh grant on an open route. NON stops local retransmission, not this second actuation. | Distinguish a definitive no-send from possible exposure, durably. Never re-arm an indeterminate physical operation automatically. |
+| P0 | **Sparkplug: live, BIRTH and operator rebirth.** Production has no reservation client when enforcement is on, and command-delivery rejects adapter reservations at reserve and begin. | Qualify tenant-aware legacy SHADOW delivery through command-delivery's two fenced claims, keeping denial for excluded tenants. Prove startup and peer delivery in an enforcing build. |
+| P0 | **Sparkplug: automatic rebirth.** A missed BIRTH, a sequence gap or an unknown alias loses telemetry. A reconnect loses command addressing, a failed registration cannot recover, and a missed death can leave a node falsely online. Gap detection leaves `rebirthPending` set after a refusal, so a duplicate NBIRTH can reset state. | Grant one authenticated, short-lived, closure-serialized repair NCMD per tenant, incarnation, source, boot, group and node, bound to the exact `Node Control/Rebirth=true` payload at QoS 0 without retain. Account for exposure, reject replay and restore the pending state on a definitive refusal. |
+| P0 | **LwM2M: blockwise.** The session-wide switch breaks large Block2 reads and Observe notifications, can leave Block1 registrations incomplete, and removes segmentation for writes and executes up to 8 KiB. | Keep registration and telemetry reassembly. Isolate command exchanges and authorize each outbound block or continuation, bound to the same session, request, block number and payload. Reject unsupported sizes before sending. |
+| P1 | **LwM2M: sleeping wake and multi-GET.** A closure after the mark or between GETs correctly stops the next operation. A lost confirmation or a session change after rotation can strand an unsent command, and later commands can overtake it. | Restore known-unsent claims using the latest confirmed nonce, keep ordering, and reconcile ambiguous confirmations without replaying an uncertain operation. |
+| P1 | **LwM2M: old nonce, restart and standby.** Stale and echoed nonces are rejected and a replacement must claim again. A former leader paused after its final confirmation still passes its local connection check. Registration harvest issues its own GETs and retries. | Qualify overlapping leaders and retired sessions. Classify automatic harvest as permitted telemetry, or fence its GETs separately. |
+| P1 | **Sparkplug: old nonce, unknown publish and recovery.** KV restoration settles without resending and a refused begin blocks publication. The legacy claimer accepts a non-empty echoed nonce, and takeover tests stop the original leader first. | Require fresh nonce rotation and qualify a simultaneous predecessor and replacement, an indeterminate publication, session replacement and closure after the grant, against the real command-delivery service. |
+
 **Device-management's routes have a durable record.**
 `control_route_exclusions` holds one row per tenant and route, keyed by
 generation and bound to placement group, placement epoch and erasure epoch.
@@ -742,14 +938,50 @@ publishes, keyed by the source a device already reported through, so
 deleting the inbound integration leaves it. Each needs a fence at its own
 send boundary before it can be closed.
 
-HTTP_PULL's record covers the device types, not a poll already under way: a
-poll that passed its channel check can still claim from command-delivery
-after the type left the channel and the route settled. Nor does it cover the
-served `pullCommands` mutation, which checks `command:claim` and goes straight
-to command-delivery's claim path without asking the device's channel. Both
-are command-delivery's, so before enforcement HTTP_PULL is reported excluded
-only with evidence from that claim boundary as well, and until then the
-device types alone are not relied on.
+HTTP_PULL needs both device-management's device type exclusion and
+command-delivery's claim fence. A poll may already have passed the channel
+check. The served `pullCommands` mutation checks only `command:claim`.
+With route enforcement enabled, command-delivery takes the shared route
+lock for each page, then again for each conditional claim or reclaim.
+The winning UPDATE repeats selection under that lock. It rejects a changed
+closure generation, placement or completed purge epoch. The lock is never
+held over the response. The companion table `control_http_pull_exclusions`
+has the same close, settle and reopen protocol as the two routes above.
+
+Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT
+pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
+Even CLOSED is diagnostic only. Terminal status cannot recall an earlier
+response. Response receipts, composite evidence in user-management, and
+stage pins through release are still required. A v1.18 writer can still
+claim and reclaim during closure without recording exposure. Writer
+admission and a continuous qualified census must exclude such writers,
+and a period of unqualified grants cannot establish clean history.
+
+When the fence is enabled, a later claim error returns earlier winners
+even without a backlog scan. With enforcement off, a pull without a scan
+still discards a partial answer on error and the committed attempts stand.
+
+A stale binding or a digest that does not match gives UNKNOWN. An attempt
+count that is not positive on a SENT pull command is an error, never zero:
+settlement refuses it, the readiness scan fails, and the route cannot reach
+CLOSED. Three things this closure does not cover, all owed before the route
+can be reported excluded:
+
+* **A parked attempt is still answerable.** CLOSED counts attempts on SENT
+  commands only. A dual-stack device whose latest presence is LwM2M can have
+  its unacknowledged pull command parked by the stranded-command pass. A
+  PARKED command keeps its dispatch nonce and a response can still be
+  recorded against it, yet it drops out of the count. Count every
+  nonterminal pull attempt that can still be answered.
+* **No writer-admission coverage.** `control_http_pull_exclusions` is not in
+  the writer-admission guard's table list, so a writer that is not admitted
+  could change it without being refused. Cover it before the interlock floor
+  is raised.
+* **Reserved pulls skip the selection comparison.** The draft reservation
+  path takes the route lock for its claim, but its request carries no
+  closure generation, so it does not compare the generation the page was
+  selected under. Qualify that site, or carry the generation in the
+  request, before the reserved pull is enabled.
 
 DESIRED_CONFIGURATION's settlement proves the fence covered every delivery,
 not that each delivery left this process. A publish that times out returns
@@ -799,11 +1031,41 @@ carry uplinks only. `SettleDeviceRoute` therefore refuses MQTT5 with
 plus `MQTT5DoorClockSkew`, and readiness counts no devices for a CLOSED MQTT5
 route. A CLOSED record is judged by its own two times and not by the clock, by
 a repeated settle and by readiness alike: one whose `ClosedAt` is short of that
-wait is no evidence, and one that waited stays closed if the clock moves back. Three things this record cannot see, all owed before enforcement:
+wait is no evidence, and one that waited stays closed if the clock moves back.
+
+A CONNECT is fenced at both ends in a build that can enforce. Device-management
+takes the same route fence before it grants a session (`CheckMQTT5Session`).
+A grant it issued just before the closure can still be waiting in the listener,
+or come from a pod that does not fence, so the listener needs its own current
+SHADOW answer after authorization: it checks that answer again under the lock
+that registers the session, and no successful CONNACK is written past it. A
+session therefore opens only while an answer given before `ClosingAt` holds,
+which is inside the wait that settling already takes. Sessions opened before
+the closure stay connected until their next downlink or their grant's expiry;
+they get no downlink, but nothing here ends or counts them. Ending them, and a
+signed report from every listener that none is left, is owed before enforcement.
+
+Three things this record cannot see, all owed before enforcement:
 
 * **The bound is conditional on the database clock.** Settling compares two readings of the PostgreSQL wall clock, while the lease runs on the listener's monotonic clock. A constant offset between them cancels out, but a forward step of the database clock during the wait, or a rate difference beyond the allowance, satisfies `ClosingAt` plus the wait while a listener can still write. `MQTT5DoorClockSkew` bounds request deadlines between listener and responder; it says nothing about elapsed time. Before CLOSED counts as proof, either demonstrate the bound for the deployment (a database clock that is slewed, never stepped, and checked) or replace it with listener drain acknowledgements bound to the closure's generation.
 * A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.
 * A device-management pod that does not fence answers the question without reading the record. A v1.18 pod does not answer it (it drops the question); a v2.0 pod from a build that cannot enforce answers SHADOW. Writer admission must cover the answering pods too.
+
+### MQTT 5 listener reports
+
+`MQTT5Challenge` names one closed tenant (instance, tenant, user-management's row ID, closure generation,
+placement and erasure coordinates, digest) and one listener boot (its session-control member and process
+public key), with a nonce and a deadline of at most ten seconds. A listener opens it only with the
+instance's activation issuer key, drains the tenant with its local fence, asks one policy question through
+the deployed policy door once drained, and signs an `MQTT5Report` over the digest of the exact challenge.
+`Drained` is false while the SHADOW lease the seal waits out has not elapsed or any local work remains.
+`PolicyAnswered` is false when the policy door did not answer, which is how a broker that lacks the
+listener's policy grant shows even though CONNECT health answers. A listener that cannot drain (a build
+with enforcement compiled off), a challenge for another boot or instance, and any failure give no report.
+A v1.18 listener never answers. Silence is the blocker.
+
+The listener answers through `AnswerMQTT5Drain`; no transport carries a challenge to it yet, so nothing
+asks. The seal outlives the observation: a sealed tenant stays refused by that boot until it restarts.
 
 Two known limits:
 
@@ -818,14 +1080,29 @@ Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
 * Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
-* Cover HTTP_PULL at command-delivery's claim boundary. A poll already under way, and the served `pullCommands` mutation, reach the claim path without device-management's fence (see Command routes); HTTP_PULL is reported excluded only with that boundary's own evidence.
+* Prove the HTTP_PULL response drain and require both owners’ evidence (see Command routes).
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
-* Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Wire the authenticated capability and delivery transport before allowing an abort.
-* Wire authenticated discovery, independent placement mirrors and renewal on every delivery and refresh path. Qualify the complete inventory through replacement and retirement before enabling. A non-home database still needs per-shard purge and migration guarantees.
+* Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Require the coordinator checks in the [owner transport table](#owner-transport-enablement-blockers) before allowing an abort.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.
-* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the authenticated transport above is wired.
+* Give an open operation a way to end without a COMMIT. A v1.18 user-management pod could change policy before the database guard was installed. Every later step then refuses (`POLICY_CHANGED`), so nothing commits, but the operation stays open and a queued return waits behind it. user-management must not close it alone: an owner that staged it refuses every later epoch until it releases that stage, and today only a COMMIT leads to a release. User-management decides and signs that ABORT in this build, and both owners apply it to a PREPARED stage and return a signed ABORTED readback. It stays unreachable until the coordinator has production owner adapters.
 * **Publisher clearance blocker: broker generations before the first look.** The two looks show that a dead publisher has no connection to the servers running now. They do not show which servers ran while it was alive. If a broker pod was replaced before the first look, a message that the publisher handed to the old server has no evidence here. Record the broker's StatefulSet, pod and server identities when a publisher registers, and require either the same servers at clearance or proof that the old one ended and its streams were taken over. Nothing in this build clears a row in production, so no row can be lost to this yet.
 * Keep the census unavailable in dcctl until all enablement blockers close. Qualify node clock steps, runtime ID visibility, observer credential removal and broker continuity on the deployment targets. Only the dedicated observer may request route, gateway and leaf reports.
 * Clear the rows of crashed publishers with a check at the broker. GRANTS_CLEAR carries every boot ID in one signed request, and about 970 of them exceed the 64 KiB evidence limit. Send a digest of the set, or clear old rows first.
 * Run the published v1.18 command-delivery image against the migrated schema, beside a v2.0 pod, for an unprotected tenant: direct and batch insert, claim, settlement, cancel and expiry. The 2C tests use this build's own calls in their place.
 * Run a direct insert whose token equals one a batch derives, while an activation step waits. Either the calls succeed or one caller gets the retryable contention error, and nothing is half-written. 2C pins the error and the rollback with an injected 40P01, not with that race.
+
+## OTA issuer fence: storage in place, enablement blockers
+
+update-management ships the issuer fence storage (registry, fences, receipts, work tickets) with
+enforcement compiled off. Only the direct assignment path calls it: its write transaction asks for
+admission and its publication after commit takes a reservation. With enforcement off both return
+before any statement or lock, and trace tests pin the statements of a direct assignment, a rollout
+step and a cancel. A startup test pins that startup writes no issuer row. These items must close
+before enforcement is switched on. None of them can occur while it is off.
+
+| Blocker | What goes wrong | Needed |
+| --- | --- | --- |
+| Purge and reuse erase proof of live work | A purge deletes the fence, receipts and tickets of a tenant. A holder that took a ticket before the purge can still mint, publish or stream after the tenant is reused, while the reused tenant reaches QUIESCED with zero tickets. After a backward clock step a later purge can carry a lower wall-clock epoch than an earlier one, and the completed-floor lookup then picks the older, higher epoch. | A non-reusable incarnation supplied by the owner protocol, and external work joined or revoked before a purge forgets it. |
+| Restart loses the monotonic witness | The drain wait needs the process-local monotonic clock as well as the database clock. A restart of the witness holder loses it, and a fresh observation starts a full wait. The monotonic part cannot be serialized (a stored `time.Time` falls back to wall time). The ten-second allowance also assumes bounded minting and redemption clocks. | Qualify takeover and restart with a real clock step, and bound the allowance. |
+| 6d2 and 6d3 (admission and tickets) | The existing tables carry basic admission and tickets. Receipts and rollout effects are not yet guarded in their own write transactions. Their publication carries no pinned scope, so with enforcement on it is refused and the assignment stays committed; sync publication refuses the same way, and nothing can repair that delivery. Cancel publication, grant and mint delivery have no reservation. Downloads need admission before headers (HEAD and Range included) and cancellation and join until the stream ends. A work row has no durable placement epoch, no recoverable effect identity or outcome, and `finish` is not idempotent after a lost reply. | A guard in every effect transaction, a fresh reservation for each post-commit effect, and additional storage (or a proven external source) for recovery. |
+| 7d (owner protocol) | There is no authenticated boot enrolment or retirement, no complete shard and legacy coverage, no signed decision and readback evidence, and no active-fence record that lets an authorized ABORT or SHADOW return preserve history. The binding rejects a different operation, admission counts every historical fence row, a replacement after COMMITTED blocks RELEASE and readback while `close` refuses to refresh it, and the owner protocol has no OTA boot, floor or required phase receipt. | Durable enrolment and retirement, signed evidence, and an active-fence record. |

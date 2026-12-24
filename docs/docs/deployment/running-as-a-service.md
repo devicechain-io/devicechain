@@ -214,8 +214,8 @@ need first.
 
 The tenant is disabled and marked **Deleting**, and its members can no longer sign in to it or
 refresh their sessions. An access token already issued can stay valid until it expires, 15 minutes
-from issuance by default. The tenant's data is then erased in the background, and its token stays
-reserved until the deletion completes, at least 12 hours later with the default settings.
+from issuance by default. The tenant's data is erased in the background and its token is permanently
+retired. With the default settings, deletion completes after at least 12 hours.
 
 ### Following a deletion
 
@@ -226,7 +226,7 @@ matter when you close a customer's account:
 
 - **Erased**: every storage system has reported clean and stayed clean for the settle window, five
   minutes by default. The token is still held.
-- **Complete**: the deletion has finished and the token is free to reuse. The record stays under
+- **Complete**: the deletion has finished and the token is permanently retired. The record stays under
   **Tenants → Deletions**, where **Completed** filters it.
 
 The same check runs from the command line, and exits non-zero unless the target is reached:
@@ -237,8 +237,7 @@ dcctl tenant-deletion status acme \
   --email ops@example.com --password "$DC_PASSWORD"
 ```
 
-By default it checks for erased. To wait until the token is released and print the record as
-JSON:
+By default it checks for erased. To wait for completion and print the record as JSON:
 
 ```bash
 dcctl tenant-deletion status acme \
@@ -247,7 +246,7 @@ dcctl tenant-deletion status acme \
   --wait --until complete --timeout 24h -o json
 ```
 
-A token can be reused, so once the tenant is gone the command reports the newest completed deletion
+Legacy histories can contain multiple deletions. Once the tenant is gone, the command reports the latest completed deletion
 of the token and prints its epoch. Pass `--epoch` to bind to one particular deletion. See
 [Tenant deletion](./tenant-deletion.md) for the full timeline and what can hold a deletion open.
 
@@ -265,4 +264,4 @@ packaged with the release. See
    tenant was on during the period.
 3. **After changing a tier**, check the affected tenants' **Effective settings**, including any
    overrides.
-4. **Before reusing a tenant's token**, confirm its deletion is **Complete**.
+4. **For a replacement tenant**, choose a fresh token.

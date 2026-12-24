@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/go-gormigrate/gormigrate/v2"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -77,6 +79,11 @@ func (deviceControlReleaseV20Snapshot) ddl() string {
 // is a whole transaction, so a retry replays from a clean catalog.
 const ownerMigrationAttempts = 3
 
+const (
+	ownerSearchPath       = `SET LOCAL search_path = pg_catalog, "device-management", pg_temp`
+	ownerStatementTimeout = "SET LOCAL statement_timeout = '10s'"
+)
+
 func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migration {
 	return &gormigrate.Migration{ID: id, Migrate: func(db *gorm.DB) error {
 		if db.Dialector.Name() == "sqlite" {
@@ -86,7 +93,7 @@ func ownerMigration(id string, install func(*gorm.DB) error) *gormigrate.Migrati
 		defer cancel()
 		return retryOwnerMigration(ctx, func() error {
 			return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				for _, q := range []string{`SET LOCAL search_path = pg_catalog, "device-management", pg_temp`, "SET LOCAL lock_timeout = '500ms'", "SET LOCAL statement_timeout = '10s'"} {
+				for _, q := range []string{ownerSearchPath, "SET LOCAL lock_timeout = '500ms'", ownerStatementTimeout} {
 					if err := tx.Exec(q).Error; err != nil {
 						return err
 					}
@@ -110,6 +117,7 @@ func retryOwnerMigration(ctx context.Context, attempt func() error) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(100*time.Millisecond + rand.N(200*time.Millisecond)):
+			log.Warn().Err(err).Int("attempt", n+1).Msg("Retrying rolled-back device-management migration transaction")
 		}
 	}
 }
@@ -153,7 +161,7 @@ const controlTableCatalog = `WITH rel AS (
 )
 SELECT coalesce(encode(sha256(convert_to(string_agg(v,E'\n' ORDER BY v COLLATE "C"),'UTF8')),'hex'),'') FROM facts`
 
-func checkControlTable(tx *gorm.DB, table, want string) error {
+func checkControlTable(tx *gorm.DB, table string, accepted ...string) error {
 	var digest string
 	query := controlTableCatalog
 	if table != "control_writer_admission" && table != "control_writer_generations" {
@@ -166,7 +174,7 @@ func checkControlTable(tx *gorm.DB, table, want string) error {
 	if err := tx.Raw(query, table).Scan(&digest).Error; err != nil {
 		return err
 	}
-	if digest != want {
+	if !slices.Contains(accepted, digest) {
 		return fmt.Errorf("unexpected device control catalog for %s (%s)", table, digest)
 	}
 	return nil

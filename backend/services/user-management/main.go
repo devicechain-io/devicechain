@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
@@ -26,6 +27,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-user-management/admin"
@@ -55,6 +57,7 @@ var (
 	// ControlActivationSigner signs and checks the claims activation journal, and endorses
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
+	OwnerSignerBootstrap    *core.PeriodicTask
 	// OwnerServer is the owner enrolment listener, nil unless the chart turned it on.
 	OwnerServer     *claimreadiness.OwnerServer
 	SettingsService *settings.Service
@@ -246,6 +249,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			}
 			DeadLetterConsumer = deadletters.NewConsumer(Microservice, reader, DeadLetterStore,
 				core.NewNoOpLifecycleCallbacks(), DeadLetterMetrics)
+			DeadLetterConsumer.Hold = storehold.New(Microservice, "dead-letters", storehold.RDBProbe(RdbManager))
 			return DeadLetterConsumer.Initialize(context.Background())
 		})
 	// Built by hand rather than through core/service, so the max-delivery recorder is
@@ -397,6 +401,22 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	SigningKeyFollow = IdentityManager.NewSigningKeyFollowTask(keyMaxAge, keyRetention)
 	if err := SigningKeyFollow.Initialize(ctx); err != nil {
 		return err
+	}
+	if control.Enforced {
+		inventory := claimreadiness.InClusterIssuerInventory(Microservice.InstanceId)
+		bootstrapped := false
+		const name = "claims_signer_bootstrap"
+		OwnerSignerBootstrap = core.NewPeriodicTask(Microservice.FunctionalArea, name, 5*time.Second, func(ctx context.Context) error {
+			if bootstrapped {
+				return nil
+			}
+			err := claimreadiness.BootstrapSigner(ctx, inventory, ControlActivationSigner.Mint)
+			bootstrapped = err == nil
+			return err
+		}, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
+		if err := OwnerSignerBootstrap.Initialize(ctx); err != nil {
+			return err
+		}
 	}
 
 	// Serve the platform signing keys so other services can validate tokens.
@@ -915,7 +935,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := RdbManager.Start(ctx); err != nil {
 		return err
 	}
-	// It answers 503 until an activation has created the first signing key, and creates none.
+	// Enrolment returns 503 until the first signing key commits.
 	OwnerServer = claimreadiness.StartOwnerEnrolment(ctx, Microservice.InstanceId, ControlActivationSigner)
 	if err := NatsManager.Start(ctx); err != nil {
 		return err
@@ -972,11 +992,19 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if OwnerSignerBootstrap != nil {
+		return OwnerSignerBootstrap.Start(ctx)
+	}
 	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if OwnerSignerBootstrap != nil {
+		if err := OwnerSignerBootstrap.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if err := GraphQLManager.Stop(ctx); err != nil {
 		return err
 	}
@@ -1036,6 +1064,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 
 // Called before microservice has been terminated.
 func beforeMicroserviceTerminated(ctx context.Context) error {
+	if OwnerSignerBootstrap != nil {
+		if err := OwnerSignerBootstrap.Terminate(ctx); err != nil {
+			return err
+		}
+	}
 	if err := GraphQLManager.Terminate(ctx); err != nil {
 		return err
 	}
