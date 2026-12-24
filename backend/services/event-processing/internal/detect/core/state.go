@@ -59,7 +59,7 @@ func (e *Engine) finalizeDeltaRate(key SeriesKey, r Rule, s pendingSample) {
 	// qualifying sample whose delta/rate is back within threshold resolves. Observed per sample —
 	// a series that stops reporting stays raised (Absence covers the went-dark case).
 	if cmp(r.Op, q, r.Thresh) {
-		e.emitValue(r, key, s.t, q) // q = the delta (raw) or rate the detection is about
+		e.emitValue(r, key, s.t, q, s.unit) // q = the delta (raw) or rate the detection is about
 	} else {
 		e.resolve(r, key, s.t)
 	}
@@ -421,7 +421,7 @@ func (e *Engine) applySlidingAgg(ev Event, r Rule) {
 	case st.satisfies(r):
 		e.cancelLateResolve(ev.Key)
 		if folds {
-			e.emitValue(r, ev.Key, now, st.value(r.Agg))
+			e.emitValue(r, ev.Key, now, st.value(r.Agg), ev.Unit)
 		}
 	default:
 		if !e.holdLateResolve(ev, now) {

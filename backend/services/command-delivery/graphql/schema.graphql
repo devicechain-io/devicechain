@@ -350,6 +350,16 @@ input CommandCreateRequest {
     automation), never from a person's token, which is refused as forbidden. Optional.
     """
     cause: CommandCauseInput
+    """The physical source of a rule-triggered command. Accepted only from a platform service."""
+    sourceUnit: CommandSourceUnitInput
+}
+
+"""The physical unit a rule-triggered command was frozen to: the device row ID and the replacement generation."""
+input CommandSourceUnitInput {
+    """The device row ID, as a decimal string."""
+    deviceId: String!
+    """The unit generation, as a decimal string; 0 is the original unit."""
+    generation: String!
 }
 
 """

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func compatSnapshot(t *testing.T) ([]Rule, SeriesKey, time.Time, []byte) {
@@ -231,5 +233,39 @@ func TestSnapshotCompatFallRecordingFrontier(t *testing.T) {
 	e.ClearRaised(key)
 	if len(e.fell) != 0 {
 		t.Fatal("ClearRaised retained expired memo")
+	}
+}
+
+func TestSourceUnitSurvivesSnapshot(t *testing.T) {
+	for _, kind := range []RuleKind{Duration, Aggregate, Session, CountWindow, DeltaRate, Absence} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			rules := []Rule{{ID: "r", Kind: kind, Hold: 10 * time.Second, Timeout: 10 * time.Second,
+				Window: time.Minute, Gap: 10 * time.Second, Count: 2, Agg: AggSum, Op: GT, Thresh: 0}}
+			a := &SourceUnit{DeviceID: 42}
+			b := &SourceUnit{DeviceID: 42, Generation: 88}
+			for _, units := range [][2]*SourceUnit{{nil, nil}, {a, a}, {a, b}} {
+				e := NewEngine(rules, 5*time.Second)
+				for i, unit := range units {
+					e.ProcessEvent(Event{Seq: uint64(i + 1), Time: at(i + 1), Match: true,
+						Key: SeriesKey{Rule: "r", Series: "d"}, Value: float64(i + 1), Unit: unit})
+				}
+				raw := compatBytes(t, e)
+				if units[0] == nil {
+					require.NotContains(t, string(raw), `"unit`)
+				}
+				restore, err := RestoreSharded(4, rules, 5*time.Second, raw)
+				require.NoError(t, err)
+				e.Advance(at(120))
+				restore.Advance(at(120))
+				want := units[1]
+				if kind == Absence || (kind == Duration || kind == Aggregate || kind == Session) && units[0] != want {
+					want = nil
+				}
+				for _, got := range [][]Detection{e.Drain(), restore.Drain()} {
+					require.Len(t, got, 1)
+					require.Equal(t, want, got[0].Unit)
+				}
+			}
+		})
 	}
 }

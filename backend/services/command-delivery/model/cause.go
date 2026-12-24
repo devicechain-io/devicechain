@@ -10,9 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/unitswap"
 )
 
 const (
@@ -20,7 +18,7 @@ const (
 	// that supplies a cause, answers it by sending the command again without one, so a defective
 	// cause never costs the actuation.
 	RejectCauseInvalid RejectionCode = "CAUSE_INVALID"
-	// RejectDeviceReplaced refuses automation without a frozen physical unit.
+	// RejectDeviceReplaced refuses stale or unattributed automation.
 	RejectDeviceReplaced RejectionCode = "DEVICE_REPLACED"
 )
 
@@ -184,35 +182,4 @@ func (c *Command) CauseDetails() *CommandCauseDetails {
 	default:
 		return nil
 	}
-}
-
-// CreateCommandFromCaller applies the REACT provenance rule at the API edge.
-// Wrap the same unit resolution used by CreateCommand so its replay lookup
-// and transaction keep their existing ordering.
-func (api *Api) CreateCommandFromCaller(ctx context.Context, req *CommandCreateRequest) (*Command, error) {
-	claims, _ := auth.ClaimsFromContext(ctx)
-	if api.Replacement != nil && (req.Cause != nil ||
-		claims != nil && claims.TokenType == auth.TokenTypeService && claims.Username == "event-processing") {
-		if claims != nil && claims.TokenType == auth.TokenTypeService && claims.Tenant == "" {
-			// The service token is instance-wide. GraphQL authenticated its
-			// tenant header and put that tenant in context for this request.
-			bound := *claims
-			bound.Tenant, _ = core.TenantFromContext(ctx)
-			ctx = auth.WithClaims(ctx, &bound)
-		}
-		reactAPI := *api
-		reactAPI.Replacement = originalUnitValidator(api.Replacement.ValidateUnitEnqueue)
-		api = &reactAPI
-	}
-	return api.CreateCommand(ctx, req)
-}
-
-type originalUnitValidator func(context.Context, string, string, []byte) (unitswap.ResolvedUnit, error)
-
-func (v originalUnitValidator) ValidateUnitEnqueue(ctx context.Context, device, command string, payload []byte) (unitswap.ResolvedUnit, error) {
-	unit, err := v(ctx, device, command, payload)
-	if err == nil && unit.Generation != 0 {
-		return unit, rejected(RejectDeviceReplaced, "the automation has no binding to the replacement unit")
-	}
-	return unit, err
 }

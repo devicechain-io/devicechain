@@ -398,7 +398,14 @@ type CommandCreateRequest struct {
 	MaxAttempts  *int32
 	// Cause is why the platform sent the command. Only a SERVICE may supply one (the GraphQL
 	// resolver refuses it from anyone else before anything else runs); nil for a person's command.
-	Cause *CommandCauseInput
+	Cause      *CommandCauseInput
+	SourceUnit *CommandSourceUnitInput
+}
+
+// CommandSourceUnitInput carries the decimal row ID and generation frozen by DETECT.
+type CommandSourceUnitInput struct {
+	DeviceID   string
+	Generation string
 }
 
 // CommandCauseInput is the cause an automation (REACT) records on the command it sends.
