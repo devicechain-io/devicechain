@@ -31,6 +31,14 @@ const (
 // backend/cli/bootstrap), and as a subset of the area-bound areas (AreaDocumentAreas).
 var areaDatabaseLoginAreas = []string{"automation"}
 
+// schemaOwnerLogins are the areas that own their schema through a login of their own: the login acts
+// as the role that owns the schema (`ALTER ROLE login SET role = owner`), and no other service writes
+// it. The value is the key the login is named by (LoginRoleName).
+var schemaOwnerLogins = map[string]string{"device-management": "dm-serve", "command-delivery": "cd-serve"}
+
+// SchemaOwnerLoginKey returns the key of the login area owns its schema through, or "".
+func SchemaOwnerLoginKey(area string) string { return schemaOwnerLogins[area] }
+
 // AreaDatabaseLoginAreas returns the areas whose serving pods sign in as their own database login,
 // sorted.
 func AreaDatabaseLoginAreas() []string { return slices.Sorted(slices.Values(areaDatabaseLoginAreas)) }
@@ -42,6 +50,15 @@ func NeedsAreaDatabaseLogin(area string) bool { return slices.Contains(areaDatab
 // rdb.AreaRoleName, spelled here because rdb imports this package; a test in rdb holds the two
 // together, and dcctl's areaRoleName is held to rdb's.
 func AreaDatabaseRoleName(instance, area string) string { return instance + "_" + area }
+
+// LoginRoleName names a login by its key and keeps out of PostgreSQL's reserved pg_ prefix, also
+// for the instance named pg.
+func LoginRoleName(instance, key string) string {
+	if instance == "pg" {
+		return "_pg_" + key
+	}
+	return instance + "_" + key
+}
 
 // ApplyAreaDatabaseLogin makes a serving pod of area sign in to the relational store as the area's
 // own login instead of the instance's. It is called once, as the instance document is loaded for a

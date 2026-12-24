@@ -52,8 +52,14 @@ const (
 // writer look stuck after a long wait, which costs the next one its turn. The parameters
 // are the seconds since that attempt queued and since it let go (-1 without one), and the
 // age limit. Seconds, because the two clocks need not agree.
+//
+// 🔴 PostgreSQL shows a session's age only to a role with the privileges of the login that opened
+// it. A service whose login acts as its schema's owner would see none of its own pods' ages, so
+// readBusyTable reads as the login itself. A session of any other login (the tenant purge, dcctl)
+// still has no age: that is unknown, which is neither stuck nor known to be brief.
 const busyTableProbe = `SELECT count(*) > 0 AS busy,
- coalesce(bool_or(l.pid IS NULL OR CASE WHEN a.age <= CAST(? AS float8) THEN least(a.age, CAST(? AS float8)) ELSE a.age END > CAST(? AS float8)), false) AS stuck
+ coalesce(bool_or(l.pid IS NULL OR CASE WHEN a.age <= CAST(? AS float8) THEN least(a.age, CAST(? AS float8)) ELSE a.age END > CAST(? AS float8)), false) AS stuck,
+ coalesce(bool_or(l.pid IS NOT NULL AND a.age IS NULL), false) AS unknown
  FROM pg_catalog.pg_locks l LEFT JOIN (SELECT pid, CAST(extract(epoch FROM clock_timestamp() - xact_start) AS float8) AS age
   FROM pg_catalog.pg_stat_activity) a ON a.pid = l.pid
  WHERE l.locktype = 'relation' AND l.granted AND l.relation = CAST(? AS pg_catalog.regclass)
@@ -66,6 +72,25 @@ const busyTableHolders = busyTableProbe + busyTableConflicts
 
 // A lock attempt that ran out of time or no longer fits after the vacuum wait.
 var errBusyTableLate = errors.New("out of time for this lock attempt")
+
+type busyTableHolding struct{ Busy, Stuck, Unknown bool }
+
+func readBusyTable(db *gorm.DB, probe, table string, began, ended, long float64) (h busyTableHolding, err error) {
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if tx.Name() == "postgres" { // Not the SQLite of the unit tests.
+			// Resolved first: the login itself may have no USAGE on the schema. A regclass also reads
+			// as its number.
+			if err := tx.Raw("SELECT CAST(CAST(CAST(? AS pg_catalog.regclass) AS pg_catalog.oid) AS text)", table).Scan(&table).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("SET LOCAL ROLE NONE").Error; err != nil {
+				return err
+			}
+		}
+		return tx.Raw(probe, began, ended, long, table).Scan(&h).Error
+	})
+	return h, err
+}
 
 type migrationLockKey struct{}
 
@@ -195,20 +220,24 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 			longest, longHolder = busyTableLongestWait, busyTableLongestWait
 			wait = max(wait, 2*busyTableGentleWait)
 		}
-		var busy, stuck bool
+		var busy, stuck, unknown bool
 		began, ended := -1.0, -1.0
 		if !heldFrom.IsZero() {
 			began, ended = time.Since(heldFrom).Seconds(), time.Since(heldTo).Seconds()
 		}
 		for _, name := range tables {
-			var holders struct{ Busy, Stuck bool }
-			if err := probes.Raw(probe, began, ended, longHolder.Seconds(), name).Scan(&holders).Error; err != nil {
+			holders, err := readBusyTable(probes, probe, name, began, ended, longHolder.Seconds())
+			if err != nil {
 				if ctx.Err() != nil {
 					return expired(err)
 				}
 				return errors.Join(err, last)
 			}
-			busy, stuck = busy || holders.Busy, stuck || holders.Stuck
+			busy, stuck, unknown = busy || holders.Busy, stuck || holders.Stuck, unknown || holders.Unknown
+		}
+		if unknown {
+			// One of the holders may never finish. Do not stall writers for longer than the gentle wait.
+			longest, wait = busyTableGentleWait, min(wait, busyTableGentleWait)
 		}
 		pause := 5*time.Millisecond + rand.N(5*time.Millisecond)
 		queue := busy && !stuck && time.Since(start) > busyTableQuiet && fits(wait)
@@ -216,7 +245,7 @@ func AlterBusyTables(ctx context.Context, db *gorm.DB, mode BusyTableMode, table
 			limit := busyTableFree
 			if queue {
 				limit = wait
-				log.Warn().Str("table", table).Str("wait", wait.String()).Bool("escalated", wait > busyTableGentleWait).
+				log.Warn().Str("table", table).Str("wait", wait.String()).Bool("escalated", wait > busyTableGentleWait).Bool("holder_age_unknown", unknown).
 					Msg("Queueing for a busy table lock. Conflicting reads or writes will wait.")
 			}
 			var callbackConflict bool

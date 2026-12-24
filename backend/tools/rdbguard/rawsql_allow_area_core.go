@@ -94,9 +94,19 @@ var rawAllowCore = rawAreaAllowList{
 
 		// --- ddl-catalog: the lock step of a migration ---
 		{
-			Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTables", Count: 4,
+			Path: "backend/core/rdb/busy_table.go", Func: "AlterBusyTables", Count: 3,
 			Why: "reads PostgreSQL lock metadata, sets local timeouts and locks tables named in migration code, " +
 				"first to drain vacuum and then in the requested mode. No tenant rows are accessed",
+		},
+		{
+			Path: "backend/core/rdb/busy_table.go", Func: "readBusyTable", Count: 1,
+			Why: "runs one of the two constant probe texts in the same file, which read pg_locks and pg_stat_activity " +
+				"for a table named in migration code. No tenant rows are accessed",
+		},
+		{
+			Path: "backend/core/rdb/purge_grants.go", Func: "grantTenantPurge", Count: 1,
+			Why: "GRANT and REVOKE on the area's own schema for the tenant deletion login. The schema and the login are " +
+				"quoted identifiers built from the area and the instance id. Privilege statements: they read and write no tenant row",
 		},
 
 		// --- qualification ---

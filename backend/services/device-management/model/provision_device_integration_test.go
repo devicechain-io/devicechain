@@ -58,7 +58,11 @@ type pgFixture struct {
 
 func newPgFixture(t *testing.T) *pgFixture {
 	t.Helper()
-	mgr := newPostgresRdbManager(t)
+	return pgFixtureOn(t, newPostgresRdbManager(t))
+}
+
+func pgFixtureOn(t *testing.T, mgr *rdb.RdbManager) *pgFixture {
+	t.Helper()
 	api := NewApi(mgr)
 	api.DeviceSecretKey = testSecretKey
 	api.EnrollmentKeys = testEnrollmentKeys

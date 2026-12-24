@@ -3,6 +3,8 @@
 
 package rdb
 
+import "gorm.io/gorm"
+
 // ApproveEventTriggersForTest approves event triggers by name for the length of a test and
 // returns the restore. Only a test instrument that is itself an event trigger needs it.
 func ApproveEventTriggersForTest(names ...string) (restore func()) {
@@ -29,4 +31,11 @@ func ApproveDefinerRoutinesForTest(approvals ...DefinerApproval) (restore func()
 		approvedDefinerRoutines[a] = true
 	}
 	return func() { approvedDefinerRoutines = saved }
+}
+
+// ReadBusyTableForTest reports whether a table is held, by a transaction of any age, and by one
+// whose age db cannot see.
+func ReadBusyTableForTest(db *gorm.DB, table string) ([]bool, error) {
+	h, err := readBusyTable(db, busyTableHolders, table, -1, -1, 0)
+	return []bool{h.Busy, h.Stuck, h.Unknown}, err
 }
