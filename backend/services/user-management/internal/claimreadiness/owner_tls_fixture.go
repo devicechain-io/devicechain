@@ -43,7 +43,12 @@ func OwnerClientForTest(t testing.TB, b cj.OwnerBoot, addr string, sign func(con
 	t.Cleanup(server.Close)
 	cat := &releasecatalogue.Catalogue{Release: b.Release, Registry: "local", Images: []releasecatalogue.Image{{Name: b.Area, Repository: b.Area, Digest: b.ImageDigest}}}
 	reviewer := ownerReviewer{client: server.Client(), base: server.URL, namespace: b.Namespace, instance: b.Instance, accounts: map[string]string{b.Area: b.ServiceAccount}, catalogue: cat}
+	writer := Writer{Name: b.PodName, UID: b.PodUID, IP: p.Status.PodIP, ContainerID: b.ContainerID, ExpectedArea: true, Trusted: true}
 	return &OwnerClient{
+		// Reading the registry counts only if the writers stayed the same across it.
+		inventory: func(context.Context) (map[string][]Writer, error) {
+			return OwnerRosterForTest(b.Area, writer), nil
+		},
 		sign: sign,
 		keys: func(context.Context) cj.CollectorKeys { return keys },
 		open: func() (ownerReviewer, error) { return reviewer, nil },
@@ -53,5 +58,18 @@ func OwnerClientForTest(t testing.TB, b cj.OwnerBoot, addr string, sign func(con
 			}
 			return cj.CallOwnerForTest(ctx, addr, boot, k, action, request)
 		},
-	}, Writer{Name: b.PodName, UID: b.PodUID, IP: p.Status.PodIP, ContainerID: b.ContainerID, ExpectedArea: true, Trusted: true}
+	}, writer
+}
+
+// OwnerRosterForTest is writer beside a pod of each other area: an inventory is only
+// comparable when all three areas have writers.
+func OwnerRosterForTest(area string, writer Writer) map[string][]Writer {
+	roster := map[string][]Writer{}
+	for _, other := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+		peer := writer
+		peer.UID += "-" + other
+		roster[other] = []Writer{peer}
+	}
+	roster[area] = []Writer{writer}
+	return roster
 }

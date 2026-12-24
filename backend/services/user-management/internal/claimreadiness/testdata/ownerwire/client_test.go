@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	j "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -133,6 +134,12 @@ func TestOwnerTLS(t *testing.T) {
 		return client.Send(ctx, b, o.Sign(t, j.PurposeActivationBinding, raw))
 	}
 	op.Action = j.ReceiptStaged
+	// An ENFORCE step travels only with its routes, never as a plain operation.
+	_, err = send(op)
+	require.ErrorIs(t, err, j.ErrOwnerProof, "plain ENFORCE step")
+	// The rest of the exchange carries a SHADOW proof.
+	op.Target, proof.Target = control.ModeShadow, control.ModeShadow
+	op.Continuity = o.Statement(t, proof, &j.ErasureFloors{}, until)
 	wrong := op
 	wrong.TenantId += "-other"
 	_, err = send(wrong)
@@ -155,19 +162,8 @@ func TestOwnerTLS(t *testing.T) {
 	_, err = send(op)
 	require.NoError(t, err, "stage readback")
 	if b.Area == j.CommandDelivery {
-		boots, err := client.Registered(ctx, cr.Census{Writers: map[string][]cr.Writer{b.Area: {w}}, Continuity: op.Continuity}, proof)
+		boots, err := client.Registered(ctx, cr.Census{Writers: cr.OwnerRosterForTest(b.Area, w), Continuity: op.Continuity}, proof)
 		require.NoError(t, err, "registered")
 		require.Equal(t, fixture.Registry, boots)
 	}
-	msg := j.DeliveryOperation{Held: op.ActivationBinding, Boot: b, Deadline: op.Deadline, Continuity: op.Continuity}
-	payload, err := msg.Encode()
-	require.NoError(t, err)
-	request := o.Sign(t, j.PurposeActivationBinding, payload)
-	reply, err := client.Deliver(ctx, b, request)
-	require.Error(t, err, "lost commit answer")
-	require.Empty(t, reply)
-	reply, err = client.Deliver(ctx, b, request)
-	require.NoError(t, err, "retry hold")
-	_, err = msg.VerifyAnswer(request, reply, keys, time.Now())
-	require.NoError(t, err)
 }

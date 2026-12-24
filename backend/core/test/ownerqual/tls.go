@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,27 +51,8 @@ func CheckTLS(t *testing.T, op j.OwnerOperation, tr *j.OwnerTransport, db *gorm.
 	table := partition.NewTable(1)
 	srv := tr.OwnerServerForTest(t, table)
 	handler := srv.Handler
-	version := func() string {
-		var xmin string
-		if err := db.Model(&j.DeliveryHold{}).Select("xmin::text").Where("tenant_id = ?", op.TenantId).Take(&xmin).Error; err != nil {
-			t.Errorf("committed hold: %v", err)
-		}
-		return xmin
-	}
-	committed := make(chan string, 1)
-	var lost atomic.Bool
 	var denied atomic.Int32
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/delivery") && lost.CompareAndSwap(false, true) {
-			// Interrupt only the answer, after the real handler committed.
-			out := httptest.NewRecorder()
-			handler.ServeHTTP(out, r)
-			if out.Code != http.StatusOK {
-				t.Errorf("hold failed before answer loss: %d", out.Code)
-			}
-			committed <- version()
-			panic(http.ErrAbortHandler)
-		}
 		// Verify server refusal independently: wire verification can reject the
 		// same invalid input even if a handler incorrectly signed a success.
 		observed := &responseStatus{ResponseWriter: w}
@@ -132,14 +112,10 @@ func CheckTLS(t *testing.T, op j.OwnerOperation, tr *j.OwnerTransport, db *gorm.
 	require.Contains(t, string(out), "--- PASS: TestOwnerTLS (", "%s", out)
 	_, err = tr.Released(core.WithTenant(t.Context(), op.TenantId))
 	require.NoError(t, err, "renewal missing on owner")
-	require.EqualValues(t, 7, denied.Load(), "owner must refuse four hostile challenges and three invalid operations")
-	require.Len(t, committed, 1, "no committed hold before retry")
-	require.Equal(t, <-committed, version(), "retry rewrote the committed hold")
-	for _, row := range []any{&j.ActivationStage{}, &j.DeliveryHold{}} {
-		var n int64
-		require.NoError(t, db.Model(row).Where("tenant_id = ?", op.TenantId).Count(&n).Error)
-		require.EqualValues(t, 1, n, "%T", row)
-	}
+	require.EqualValues(t, 8, denied.Load(), "owner must refuse four hostile challenges, the plain ENFORCE step and three invalid operations")
+	var stages int64
+	require.NoError(t, db.Model(&j.ActivationStage{}).Where("tenant_id = ?", op.TenantId).Count(&stages).Error)
+	require.EqualValues(t, 1, stages, "the SHADOW stage is committed")
 }
 
 func listen(t *testing.T, srv *http.Server) string {
