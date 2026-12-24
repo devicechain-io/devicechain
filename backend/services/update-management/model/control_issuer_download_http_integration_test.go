@@ -6,15 +6,20 @@
 package model_test
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/blob"
+	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-update-management/download"
 	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/stretchr/testify/require"
@@ -22,7 +27,8 @@ import (
 
 type pausedBlob struct {
 	blob.Store
-	resume <-chan struct{}
+	resume  <-chan struct{}
+	reading chan struct{}
 }
 
 func (b pausedBlob) OpenRange(ctx context.Context, ref blob.Ref, off, size int64) (io.ReadCloser, blob.Info, error) {
@@ -30,16 +36,20 @@ func (b pausedBlob) OpenRange(ctx context.Context, ref blob.Ref, off, size int64
 	if err != nil {
 		return nil, info, err
 	}
-	return pausedBody{r, ctx, b.resume}, info, nil
+	return pausedBody{r, ctx, b.resume, b.reading}, info, nil
 }
 
 type pausedBody struct {
 	io.ReadCloser
-	ctx    context.Context
-	resume <-chan struct{}
+	ctx     context.Context
+	resume  <-chan struct{}
+	reading chan struct{}
 }
 
 func (b pausedBody) Read(p []byte) (int, error) {
+	if b.reading != nil {
+		close(b.reading)
+	}
 	select {
 	case <-b.ctx.Done():
 		return 0, b.ctx.Err()
@@ -75,6 +85,59 @@ func (w flushingHeaders) SetWriteDeadline(t time.Time) error {
 	return http.NewResponseController(w.ResponseWriter).SetWriteDeadline(t)
 }
 
+func TestClaimsV20OTAKilledDownloadPostgres(t *testing.T) {
+	const child, marker = "DC_OTA_DOWNLOAD_CHILD", "OTA_BODY_OPEN "
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if os.Getenv(child) == "1" {
+		f := model.NewDownloadIssuerFixture(t)
+		reading := make(chan struct{})
+		f.API.Blobs = pausedBlob{Store: f.API.Blobs, reading: reading}
+		mux := http.NewServeMux()
+		download.Register(mux, f.API, 2, nil)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.ServeHTTP(flushingHeaders{w, &deadlines{}}, r)
+		}))
+		res, err := server.Client().Get(server.URL + f.URL.RequestURI())
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, res.StatusCode)
+		<-reading
+		fmt.Println(marker + f.Tenant)
+		<-ctx.Done()
+		t.Fatal("child was not killed during the download")
+	}
+	cmd := dctest.Subprocess(ctx, t)
+	cmd.Env = append(cmd.Environ(), child+"=1")
+	out, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	cmd.Stderr = cmd.Stdout
+	require.NoError(t, cmd.Start())
+	var tenant string
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		value, ok := strings.CutPrefix(scanner.Text(), marker)
+		if ok {
+			tenant = value
+			break
+		}
+		t.Log(scanner.Text())
+	}
+	killed := cmd.Process.Kill()
+	exited := cmd.Wait()
+	require.NoError(t, killed)
+	require.Error(t, exited)
+	require.NotEmpty(t, tenant)
+	f := model.RecoverKilledDownload(t, tenant)
+	count, err := f.OpenCount()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count, "the killed HTTP process left a durable ticket")
+	f.Close()
+	require.NoError(t, f.Join(ctx))
+	count, err = f.OpenCount()
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
 func (w flushingHeaders) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w flushingHeaders) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
@@ -87,7 +150,7 @@ func TestClaimsV20OTADownloadJoinPostgres(t *testing.T) {
 			f := model.NewDownloadIssuerFixture(t)
 			rec := &deadlines{}
 			resume := make(chan struct{})
-			f.API.Blobs = pausedBlob{f.API.Blobs, resume}
+			f.API.Blobs = pausedBlob{Store: f.API.Blobs, resume: resume}
 			mux := http.NewServeMux()
 			download.Register(mux, f.API, 2, nil)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

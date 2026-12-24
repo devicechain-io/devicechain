@@ -92,8 +92,7 @@ func (r *otaAssignmentReceipt) replay(req OTAAssignmentRequest) (OTAAssignmentDe
 	return r.OTAAssignmentDecision, nil
 }
 
-// otaReceiptTx pins the tenant life for both reads and writes, including receipt replay.
-func (api *Api) otaReceiptTx(ctx context.Context, key OTAReceiptKey, fn func(*gorm.DB) error) error {
+func (api *Api) checkOTAReceiptKey(ctx context.Context, key OTAReceiptKey) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return core.ErrNoTenant
@@ -101,6 +100,27 @@ func (api *Api) otaReceiptTx(ctx context.Context, key OTAReceiptKey, fn func(*go
 	if api.RDB.Microservice == nil || key.SourceInstance != api.RDB.Microservice.InstanceId ||
 		core.ValidateToken(key.SourceInstance) != nil || key.OperationID <= 0 || key.LineID <= 0 {
 		return refuse(CodeInvalidAssignment, "invalid OTA receipt key")
+	}
+	return nil
+}
+
+// otaReceiptTx pins the tenant life for both reads and writes, including receipt replay.
+func (api *Api) otaReceiptTx(ctx context.Context, key OTAReceiptKey, scope *issuerScope, fn func(*gorm.DB) error) error {
+	if err := api.checkOTAReceiptKey(ctx, key); err != nil {
+		return err
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	if scope != nil {
+		s := api.issuers()
+		return s.transaction(ctx, func(tx *gorm.DB) error {
+			if _, err := s.locked(tx, *scope, false); err != nil {
+				return err
+			}
+			if !key.TenantEpoch.Equal(timeFromErasureEpoch(scope.ErasureEpoch)) {
+				return rdb.ErrTenantPurged
+			}
+			return fn(tx)
+		})
 	}
 	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := controljournal.LockCaptureFence(tx); err != nil {
@@ -121,12 +141,19 @@ func (api *Api) otaReceiptTx(ctx context.Context, key OTAReceiptKey, fn func(*go
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
+func timeFromErasureEpoch(epoch int64) time.Time {
+	if epoch == 0 {
+		return time.Time{}
+	}
+	return time.UnixMicro(epoch)
+}
+
 func (api *Api) ReadOTAReceipt(ctx context.Context, req OTAAssignmentRequest) (*OTAAssignmentDecision, error) {
 	if err := req.validate(); err != nil {
 		return nil, err
 	}
 	var decision *OTAAssignmentDecision
-	err := api.otaReceiptTx(ctx, req.OTAReceiptKey, func(tx *gorm.DB) error {
+	err := api.otaReceiptTx(ctx, req.OTAReceiptKey, nil, func(tx *gorm.DB) error {
 		if _, err := api.admitOTAReceiptUnit(ctx, tx, req); err != nil {
 			return err
 		}
@@ -166,30 +193,58 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 	tenant, _ := core.TenantFromContext(ctx)
 	issuers := api.issuers()
 	var scope issuerScope
+	var scopePin *issuerScope
+	var facts DeviceFacts
+	var unitErr, preflightErr error
+	if issuers.enabled {
+		if err := api.checkOTAReceiptKey(ctx, req.OTAReceiptKey); err != nil {
+			return OTAAssignmentDecision{}, err
+		}
+		var err error
+		scope, err = issuers.capture(ctx)
+		if err != nil {
+			return OTAAssignmentDecision{}, err
+		}
+		if !req.TenantEpoch.Equal(timeFromErasureEpoch(scope.ErasureEpoch)) {
+			return OTAAssignmentDecision{}, rdb.ErrTenantPurged
+		}
+		scopePin = &scope
+		facts, unitErr = api.resolveOTAReceiptUnit(ctx, req)
+		if unitErr == nil && api.requireUpdatePlane() == nil {
+			facts, preflightErr = api.prepareOTAReceiptAssignment(ctx, tenant, req, facts)
+		}
+	}
 	var decision OTAAssignmentDecision
 	var created *UpdateAssignmentView
-	err := api.otaReceiptTx(ctx, req.OTAReceiptKey, func(tx *gorm.DB) error {
+	admitUnit := func(tx *gorm.DB) error {
+		if !issuers.enabled {
+			facts, unitErr = api.admitOTAReceiptUnit(ctx, tx, req)
+			return unitErr
+		}
+		if unitErr != nil {
+			return unitErr
+		}
+		if api.PhysicalUnits && facts.Unit != nil {
+			return unitswap.AdmitResolved(tx, *facts.Unit)
+		}
+		return nil
+	}
+	err := api.otaReceiptTx(ctx, req.OTAReceiptKey, scopePin, func(tx *gorm.DB) error {
 		if prior, err := req.OTAReceiptKey.read(tx); err != nil {
 			return err
 		} else if prior != nil {
-			if _, err := api.admitOTAReceiptUnit(ctx, tx, req); err != nil {
+			if err := admitUnit(tx); err != nil {
 				return err
 			}
 			decision, err = prior.replay(req)
 			return err
 		}
 		if issuers.enabled {
-			var err error
-			scope, _, err = issuers.readScope(tx, tenant)
-			if err != nil {
-				return err
-			}
-			if err := issuers.admitInTx(tx, api.issuerBoot, scope); err != nil {
+			if err := issuers.admitLocked(tx, api.issuerBoot, tenant); err != nil {
 				return err
 			}
 		}
-		facts, err := api.admitOTAReceiptUnit(ctx, tx, req)
-		if err != nil {
+		if err := admitUnit(tx); err != nil {
 			return err
 		}
 		// The unique key arbitrates across replicas. A loser waits for the winner's
@@ -223,11 +278,19 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		}
 		// A refusal can follow a supersede CAS, and a PostgreSQL conflict aborts
 		// its statement. Roll back the assignment work before recording either.
-		err = tx.Transaction(func(sp *gorm.DB) error {
-			var err error
-			created, err = api.assignOTAInTx(ctx, sp, tenant, req, facts)
-			return err
-		})
+		err := preflightErr
+		if err == nil {
+			err = tx.Transaction(func(sp *gorm.DB) error {
+				if !issuers.enabled {
+					facts, err = api.prepareOTAReceiptAssignment(ctx, tenant, req, facts)
+					if err != nil {
+						return err
+					}
+				}
+				created, err = api.assignOTAInTx(ctx, sp, req, facts)
+				return err
+			})
+		}
 		switch {
 		case err == nil:
 			decision.AssignmentToken, decision.AttemptToken = created.Assignment.Token, created.Attempt.Token
@@ -259,6 +322,14 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 }
 
 func (api *Api) admitOTAReceiptUnit(ctx context.Context, tx *gorm.DB, req OTAAssignmentRequest) (DeviceFacts, error) {
+	facts, err := api.resolveOTAReceiptUnit(ctx, req)
+	if err != nil || facts.Unit == nil {
+		return facts, err
+	}
+	return facts, unitswap.AdmitResolved(tx, *facts.Unit)
+}
+
+func (api *Api) resolveOTAReceiptUnit(ctx context.Context, req OTAAssignmentRequest) (DeviceFacts, error) {
 	if !api.PhysicalUnits {
 		if req.UnitGeneration.Valid {
 			return DeviceFacts{}, unitswap.ErrUnavailable
@@ -273,39 +344,40 @@ func (api *Api) admitOTAReceiptUnit(ctx context.Context, tx *gorm.DB, req OTAAss
 	if !found || facts.Incarnation != uint64(req.DeviceIncarnation) || facts.unitGeneration() != req.UnitGeneration {
 		return DeviceFacts{}, refuse(CodeDeviceReplaced, "device %q does not have the approved physical unit", req.DeviceToken)
 	}
-	return facts, unitswap.AdmitResolved(tx, *facts.Unit)
+	return facts, nil
 }
 
-func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, tenant string, req OTAAssignmentRequest, facts DeviceFacts) (*UpdateAssignmentView, error) {
+func (api *Api) prepareOTAReceiptAssignment(ctx context.Context, tenant string, req OTAAssignmentRequest, facts DeviceFacts) (DeviceFacts, error) {
 	if facts.Unit == nil {
 		var found bool
 		var err error
 		facts, found, err = api.Devices.DeviceOf(ctx, tenant, req.DeviceToken)
 		if err != nil {
-			return nil, refuse(CodeDeviceLookupUnavailable, "reading fresh OTA device facts: %v", err)
+			return facts, refuse(CodeDeviceLookupUnavailable, "reading fresh OTA device facts: %v", err)
 		}
 		if !found {
-			return nil, refuse(CodeDeviceNotFound, "no device with token %q", req.DeviceToken)
+			return facts, refuse(CodeDeviceNotFound, "no device with token %q", req.DeviceToken)
 		}
 	}
 	if err := deviceidentity.ValidateID(facts.Incarnation); err != nil {
-		return nil, refuse(CodeDeviceLookupUnavailable, "device %q has no valid incarnation", req.DeviceToken)
+		return facts, refuse(CodeDeviceLookupUnavailable, "device %q has no valid incarnation", req.DeviceToken)
 	}
 	code, detail, hold := rolloutTargetIdentity(UpdateRolloutTarget{
 		DeviceToken: req.DeviceToken, DeviceIncarnation: sql.NullInt64{Int64: req.DeviceIncarnation, Valid: true},
 	}, facts, sql.NullTime{})
 	if hold {
-		return nil, refuse(CodeDeviceLookupUnavailable, "device %q identity is older than the approved incarnation", req.DeviceToken)
+		return facts, refuse(CodeDeviceLookupUnavailable, "device %q identity is older than the approved incarnation", req.DeviceToken)
 	}
 	if code != "" {
-		return nil, refuse(code, "%s", detail)
+		return facts, refuse(code, "%s", detail)
 	}
 	if facts.Disabled {
-		return nil, refuse(CodeDeviceDisabled, "device %q is disabled", req.DeviceToken)
+		return facts, refuse(CodeDeviceDisabled, "device %q is disabled", req.DeviceToken)
 	}
-	if err := api.admitUpdate(ctx, req.DeviceToken, req.ArtifactToken); err != nil {
-		return nil, err
-	}
+	return facts, api.admitUpdate(ctx, req.DeviceToken, req.ArtifactToken)
+}
+
+func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, req OTAAssignmentRequest, facts DeviceFacts) (*UpdateAssignmentView, error) {
 	artifact, err := rdb.LockPinned[Artifact](tx, req.ArtifactID, clause.LockingStrengthShare)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, refuse(CodeArtifactNotAvailable, "the approved artifact %q is missing", req.ArtifactToken)
@@ -370,7 +442,7 @@ func (api *Api) OTAAssignmentEligibility(ctx context.Context, artifactToken stri
 // readable attempt. Superseded assignments still resolve to their original attempt.
 func (api *Api) ReadOTAAttemptStatus(ctx context.Context, key OTAReceiptKey, assignmentToken, attemptToken string) (*ota.FleetAttemptStatus, error) {
 	var rows []ota.FleetAttemptStatus
-	err := api.otaReceiptTx(ctx, key, func(tx *gorm.DB) error {
+	err := api.otaReceiptTx(ctx, key, nil, func(tx *gorm.DB) error {
 		return key.query(tx).
 			Select("at.state, at.version, at.failure_code, at.failure_detail").
 			Joins("JOIN update_assignments a ON a.tenant_id = ota_assignment_receipts.tenant_id AND a.token = ota_assignment_receipts.assignment_token").
