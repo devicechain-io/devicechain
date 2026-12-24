@@ -1574,6 +1574,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			initBulkChangeMetrics()
+			if err = wireFleetOTA(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
+				return err
+			}
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}

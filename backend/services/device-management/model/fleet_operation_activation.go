@@ -15,7 +15,7 @@ import (
 // post right now", and the answer is no unless the guard is provably in place.
 var ErrFleetOperationNotActivated = errors.New("fleet operations are not activated: the database does not enforce the device attribute writer protocol")
 
-// CheckFleetOperationActivation is the check every fleet-operation posting transaction makes
+// CheckFleetOperationActivation is the check attribute-protocol posting transactions make
 // before its first write, inside that transaction.
 //
 // It first takes ROW EXCLUSIVE on the device attribute table, the lock the posting writes need

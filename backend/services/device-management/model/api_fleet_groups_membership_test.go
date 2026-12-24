@@ -33,7 +33,7 @@ func TestFleetMembershipAdmissionAndReplay(t *testing.T) {
 		return
 	}
 	require.True(t, ledger.Executable(FleetKindGroupsMembership))
-	require.Contains(t, FleetOperationKindAvailability(ledger.ExecutableKinds()), FleetKindAvailability{FleetKindGroupsMembership, 2, true})
+	require.Contains(t, FleetOperationKindAvailability(ledger.ExecutableKinds(), false), FleetKindAvailability{FleetKindGroupsMembership, 2, true})
 	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 1, fleetTargetKindDeviceList))
 	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 3, fleetTargetKindDeviceList))
 	require.False(t, fleetCanDrive(FleetKindGroupsMembership, 2, fleetTargetKindSnapshot))

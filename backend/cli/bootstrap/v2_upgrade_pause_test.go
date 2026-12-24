@@ -148,7 +148,7 @@ func TestMajorPauseRecoveryPrecedesPendingAndDeployedChecks(t *testing.T) {
 func TestPausePreparationOrder(t *testing.T) {
 	data, err := os.ReadFile("upgrade.go")
 	require.NoError(t, err)
-	order := regexp.MustCompile(`(?s)planUpgradeInfra\(.*?if paused && xkeyPending\(st\).*?return fmt.Errorf\(".*?v1.18 dcctl.*?recordMajorPausePlan\(.*?renewBrokerCertificate\(.*?waitForBrokerRollout\(.*?applyUpgradeInfra\(.*?if paused .*?runBrokerRebalance\(.*?return executeUpgradePause\(.*?upgradeRollout\(`)
+	order := regexp.MustCompile(`(?s)planUpgradeInfra\(.*?if paused && xkeyPending\(st\).*?return fmt.Errorf\(".*?v1.18 dcctl.*?recordMajorPausePlan\(.*?renewBrokerCertificate\(.*?waitForBrokerRollout\(.*?applyUpgradeInfra\(.*?if paused .*?runBrokerRebalance\(.*?return finishFleetOTAAfterPause\(ctx, st, executeUpgradePause\(.*?upgradeRollout\(`)
 	require.True(t, order.Match(data), "refuse a second broker apply before admission and finish broker work before stopping")
 }
 

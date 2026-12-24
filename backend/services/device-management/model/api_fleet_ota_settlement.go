@@ -29,10 +29,17 @@ func fleetOTACanary(db *gorm.DB, op *FleetOperation) (*FleetOperationLine, error
 	if err := fleetOTACanaryLine(db, op.ID, &line); err != nil {
 		return nil, err
 	}
-	if line.Settlement.String == string(ledger.SettlementConfirmed) {
+	if fleetOTACanaryPassed(&line) {
 		return nil, nil
 	}
 	return &line, nil
+}
+
+// fleetOTACanaryPassed reports whether the rest may be sent the update: the first line was confirmed
+// by the device, or by a person who resolved it.
+func fleetOTACanaryPassed(line *FleetOperationLine) bool {
+	return line.Settlement.String == string(ledger.SettlementConfirmed) ||
+		line.Settlement.String == string(ledger.SettlementResolvedConfirmed)
 }
 
 // fleetOTACanaryAmbiguous pauses an operation whose first line is ambiguous.
@@ -50,6 +57,9 @@ func fleetOTACanaryFailure(line *FleetOperationLine) string {
 		// The first line decides whether the rest go out, and nobody knows what it did: hold the
 		// operation for a person, who resolves the line (or aborts) before it can resume.
 		return fleetOTACanaryAmbiguous
+	case line.Settlement.String == string(ledger.SettlementResolvedFailed):
+		// A fixed reason: the line's code may still say why it was ambiguous.
+		return "OTA_CANARY_RESOLVED_FAILED"
 	case line.Settlement.String == string(ledger.SettlementFailed),
 		line.Settlement.String == string(ledger.SettlementSuperseded):
 		return "OTA_CANARY_" + line.Code

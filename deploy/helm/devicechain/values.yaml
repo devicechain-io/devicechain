@@ -164,6 +164,8 @@ instance:
   # from the Secret's identity and version; an install that manages its own Secrets sets it, or
   # restarts those pods itself.
   areaMintCredentialStamps: {}
+  # dcctl records preparation and opens admission after compatible workloads roll out.
+  fleetOTAAdmission: ""
   # The area-bound areas' reduced instance documents. Each such area (automation) mounts
   # `dci-<id>-config-<area>` at /etc/dci-config in place of the instance document: the same
   # document reduced to an allow-list of leaves (devicechain.areaDocumentPaths, held to the Go

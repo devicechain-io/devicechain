@@ -17,6 +17,7 @@ import (
 type FleetOperationReadinessResolver struct {
 	protocolVersion int32
 	enforcement     string
+	otaAvailable    bool
 	executableKinds []string
 	orphans         func() (int64, error)
 
@@ -31,6 +32,9 @@ func (r *FleetOperationReadinessResolver) ProtocolVersion() int32 { return r.pro
 func (r *FleetOperationReadinessResolver) Enforcement() string    { return r.enforcement }
 
 func (r *FleetOperationReadinessResolver) DriverProtocol() int32 {
+	if r.otaAvailable {
+		return int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{OTAAssignment: true}))
+	}
 	return int32(ledger.SupportedDriverProtocol)
 }
 
@@ -59,10 +63,8 @@ func (r *FleetOperationReadinessResolver) KindAvailability() []*FleetKindAvailab
 	return out
 }
 
-// ExecutableKinds is what the caller can run now: the kinds with an implemented driver, while the database
-// enforces the writer protocol and the caller's tenant has no orphaned attribute rows. Those are the
-// two conditions start and resume check. An orphan count that cannot be read answers no kinds here and
-// its error on orphanedAttributeRows, in the same response.
+// ExecutableKinds uses the same gates as start and resume: the rollout gate for
+// OTA, and writer enforcement and an orphan check for the attribute drivers.
 func (r *FleetOperationReadinessResolver) ExecutableKinds() []string {
 	out := []string{}
 	for _, kind := range r.kindAvailability() {
@@ -75,13 +77,13 @@ func (r *FleetOperationReadinessResolver) ExecutableKinds() []string {
 
 func (r *FleetOperationReadinessResolver) kindAvailability() []model.FleetKindAvailability {
 	if r.enforcement != "ENFORCED" {
-		return model.FleetOperationKindAvailability(nil)
+		return model.FleetOperationKindAvailability(nil, r.otaAvailable)
 	}
 	r.once.Do(func() { r.orphanRows, r.orphanErr = r.orphans() })
 	if r.orphanErr != nil || r.orphanRows != 0 {
-		return model.FleetOperationKindAvailability(nil)
+		return model.FleetOperationKindAvailability(nil, r.otaAvailable)
 	}
-	return model.FleetOperationKindAvailability(r.executableKinds)
+	return model.FleetOperationKindAvailability(r.executableKinds, r.otaAvailable)
 }
 
 // OrphanedAttributeRows is read at its own field so a count that cannot be read becomes a null
@@ -113,6 +115,7 @@ func (r *SchemaResolver) BulkChangeReadiness(ctx context.Context) (*FleetOperati
 	return &FleetOperationReadinessResolver{
 		protocolVersion: model.FleetOperationWriterProtocolVersion,
 		enforcement:     enforcement,
+		otaAvailable:    api.FleetOTAActive(),
 		executableKinds: ledger.ExecutableKinds(),
 		orphans:         func() (int64, error) { return api.CountOrphanedDeviceAttributes(ctx) },
 	}, nil
