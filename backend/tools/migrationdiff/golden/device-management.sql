@@ -181,6 +181,8 @@ ALTER TABLE ONLY "device-management".control_activation_releases
  ADD CONSTRAINT control_activation_releases_pkey PRIMARY KEY (tenant_id, incarnation, epoch);
 ALTER TABLE ONLY "device-management".control_activation_releases
  ADD CONSTRAINT control_activation_releases_tenant_id_incarnation_request_i_key UNIQUE (tenant_id, incarnation, request_id);
+ALTER TABLE ONLY "device-management".control_activation_rounds
+ ADD CONSTRAINT control_activation_rounds_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_activation_stages
  ADD CONSTRAINT control_activation_stages_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".control_activation_undo
@@ -2520,6 +2522,22 @@ CREATE TABLE "device-management".control_activation_releases (
  CONSTRAINT control_activation_releases_revision_check CHECK ((revision > 0)),
  CONSTRAINT control_activation_releases_target_check CHECK (((target)::text = ANY ((ARRAY['SHADOW'::character varying, 'ENFORCE'::character varying])::text[]))),
  CONSTRAINT control_activation_releases_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
+);
+CREATE TABLE "device-management".control_activation_rounds (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ epoch bigint NOT NULL,
+ proof_round bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ census_hash bytea NOT NULL,
+ manifest bytea NOT NULL,
+ CONSTRAINT control_activation_rounds_census_hash_check CHECK ((octet_length(census_hash) = 32)),
+ CONSTRAINT control_activation_rounds_epoch_check CHECK ((epoch > 0)),
+ CONSTRAINT control_activation_rounds_incarnation_check CHECK ((incarnation > 0)),
+ CONSTRAINT control_activation_rounds_manifest_check CHECK (((octet_length(manifest) >= 1) AND (octet_length(manifest) <= 65536))),
+ CONSTRAINT control_activation_rounds_proof_round_check CHECK ((proof_round > 0)),
+ CONSTRAINT control_activation_rounds_request_id_check CHECK ((length(btrim((request_id)::text)) > 0)),
+ CONSTRAINT control_activation_rounds_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
 CREATE TABLE "device-management".control_activation_stages (
  tenant_id character varying(128) NOT NULL,

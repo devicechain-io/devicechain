@@ -75,6 +75,7 @@ type placementCheck struct {
 	mirror    PlacementMirror
 	live      KeyLookup
 	evidence  []byte
+	pin       *RoutePin // set for a route-bound statement
 }
 
 // WithContinuity carries the result of a preflight outside the transaction.
@@ -116,7 +117,15 @@ func (check placementCheck) resolve(physical rdb.EvidencePlacement, now time.Tim
 	if check.released {
 		purpose = PurposeReleasedContinuity
 	}
-	s, err := verifyContinuity(purpose, check.evidence, check.live, now)
+	var s Continuity
+	var err error
+	if check.pin != nil {
+		var routed RouteContinuity
+		routed, err = VerifyRouteContinuity(check.evidence, check.live, *check.pin, now)
+		s = routed.Placement
+	} else {
+		s, err = verifyContinuity(purpose, check.evidence, check.live, now)
+	}
 	if err != nil || check.mirror == nil || s.Instance != check.instance || !physical.Known || physical.Group != 0 || s.PlacementGroup != 0 ||
 		physical.Generation != 0 && physical.Generation != s.Generation {
 		return Continuity{}, ErrOwnerProof

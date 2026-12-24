@@ -13,6 +13,9 @@ import (
 
 func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "device-management".control_activation_rounds
+ (tenant_id,incarnation,epoch,proof_round,request_id,census_hash,manifest)
+ VALUES (?,1,1,1,'drill',sha256('census'),'manifest')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_undo
  VALUES (?,1,3,sha256('binding'),'null',sha256('null'))`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_aborts

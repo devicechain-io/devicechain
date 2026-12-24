@@ -609,6 +609,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// supplies no explicit expiresAt (ADR-075 L4b).
 			Api = model.NewApi(RdbManager)
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			ownerTransport.RouteOperation = Api.AnswerRouteOperation
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			// Names the broker connection. The registry row itself waits for start.

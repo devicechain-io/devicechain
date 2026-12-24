@@ -63,6 +63,22 @@ func (c Census) RouteBlockers(tenant string) []cj.ReadinessBlocker {
 				}
 			}
 		}
+		if matches == 1 && clear && r.route == "HTTP_PULL" {
+			// Two owners close this route. Command-delivery never excludes it as a
+			// whole, so its parts of the manifest are its answer.
+			for _, need := range cj.RouteRequirements() {
+				if !clear || need.Route != r.route || need.Owner != cj.CommandDelivery {
+					continue
+				}
+				// Only the store's answer counts here. A pod that is still starting
+				// leaves the roster without a digest, and that opens no route.
+				part, _ := c.routeComponent(tenant, need)
+				part.QualifiedRosterDigest = part.Digest
+				if !part.Valid() {
+					clear, subject = false, need.Part+" evidence from "+need.Owner
+				}
+			}
+		}
 		if matches != 1 || !clear {
 			out = append(out, cj.ReadinessBlocker{Area: r.area, Code: r.route + "_EXCLUSION_UNPROVEN", Subject: subject})
 		}
@@ -92,7 +108,8 @@ func (c Census) unrecognizedRoutes() []cj.ReadinessBlocker {
 // for this tenant. An owner's exclusion of MQTT 5, for one, accounts for the database and the
 // policy lease, not for a listener's sockets, queued packets and cached answers. Without the
 // complete manifest no owner can be asked for a receipt, so an activation must not open. Losing a
-// part is not a loss to detect once a decision is committed, so RouteBlockers leaves it out.
+// part is not a loss to detect once a decision is committed, so RouteBlockers leaves it out, except
+// command-delivery's half of HTTP_PULL, which it reports in no other way.
 func (c Census) ReadinessBlockers(tenant string) []cj.ReadinessBlocker {
 	out := append(slices.Clone(c.Blockers), c.RouteBlockers(tenant)...)
 	_, missing := c.routeComponents(tenant)
