@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -30,13 +31,12 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 	api := newCampaignTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.ActivationStage{}, &rdb.PurgedTenant{},
 		&commandControlFloor{}, &commandControlVerdict{}, &controljournal.Row{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{},
 		&commandIdentity{}, &commandRelease{}, &dispatchGate{}, &dispatchReservation{}, &handoffReceipt{}, &shadowBoot{}))
 	// ActivationBinding also supplies the composite release key. The
 	// identity has a stronger, tenant-only conflict key in PostgreSQL.
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX identity_tenant ON control_activation_identities (tenant_id)").Error)
-	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD COLUMN activation_epoch bigint").Error)
 	require.NoError(t, db.Create(&controljournal.Policy{TenantId: "acme", Requested: control.ModeEnforce, Effective: control.ModeEnforce, Revision: 3}).Error)
 	require.NoError(t, db.Model(&controljournal.Policy{}).Where("tenant_id = ?", "acme").UpdateColumn("activation_epoch", 17).Error)
 	// Some tests present SQLite as PostgreSQL. It has no database clock: any stored time does.

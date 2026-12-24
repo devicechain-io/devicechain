@@ -68,6 +68,11 @@ func MemoryDSN(t testing.TB, params ...string) string {
 	return dsn
 }
 
+// Prepare, when a package's test files set it, runs on every database this package
+// opens, before the caller registers anything on it. It adds tables that every
+// fixture of a package needs, such as controltest.Tables.
+var Prepare func(testing.TB, *gorm.DB)
+
 // OpenMemory opens a fresh database at MemoryDSN(t, params...) and closes its
 // pool when the test ends. A nil cfg means a zero gorm.Config.
 //
@@ -118,6 +123,9 @@ func OpenDSN(t testing.TB, dsn string, cfg *gorm.Config) *gorm.DB {
 			t.Errorf("closing sqlite %s: %v", dsn, err)
 		}
 	})
+	if Prepare != nil {
+		Prepare(t, db)
+	}
 	return db
 }
 

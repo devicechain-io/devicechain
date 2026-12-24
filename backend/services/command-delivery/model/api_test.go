@@ -82,6 +82,7 @@ func newTestApi(t *testing.T) *Api {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
+	controlTables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("failed to register tenant scoping: %v", err)
 	}
