@@ -6,14 +6,10 @@ package model
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
-	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"gorm.io/gorm"
 )
 
@@ -76,77 +72,6 @@ func (api *Api) CancelPendingControlHold(ctx context.Context, id string) error {
 		return err
 	}
 	return api.recoverHold(ctx, id, false)
-}
-
-// DrainControlHoldsForPurge is the DM pre-fence operation for the purge
-// coordinator. A prior hold is resolved first. Only CD knows the attempts
-// that survived cancellation. A purge seal stays closed through erasure and
-// has no Decision. The varchar tenant_id puts every phase in ClassDirect.
-func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || core.IsSystemContext(ctx) {
-		return core.ErrNoTenant
-	}
-	if _, ok := auth.ClaimsFromContext(ctx); ok {
-		return errControlDeferred
-	}
-	if !attributeClaimsEnabled {
-		return nil
-	}
-	if _, nested := api.RDB.DB(ctx).Statement.ConnPool.(gorm.TxCommitter); nested {
-		return errControlDeferred
-	}
-	if err := api.recoverHold(ctx, "", true); err != nil {
-		return err
-	}
-	r := holdRound{api: api}
-	req := holdRequest{Operation: holdPurge, Actor: "tenant-purge"}
-	err := r.prepare(ctx, func(tx *gorm.DB, now time.Time) error {
-		_, err := r.admit(tx, now, req)
-		return err
-	})
-	if err != nil || r.row.RequestID == "" {
-		return err
-	}
-	if r.row.Phase != holdPending {
-		return errControlDeferred
-	}
-	if r.row.Drain != nil {
-		return nil
-	}
-	p, err := r.drain(ctx)
-	if err != nil {
-		return fmt.Errorf("%s: %w", handoff.PurgeHeldReason, err)
-	}
-	if err := r.readCoordinates(ctx); err != nil {
-		return err
-	}
-	r.final = true
-	r.id = r.row.RequestID
-	err = api.runControlClaimTx(ctx, false, func(tx *gorm.DB, now time.Time) error {
-		if _, err := r.admit(tx, now, req); err != nil {
-			return err
-		}
-		if err := r.checkPending(tx, p, now); err != nil {
-			return err
-		}
-		raw, err := workload.Canonical(p)
-		if err != nil {
-			return err
-		}
-		res := tx.Model(&holdIntent{}).Where("request_id = ? AND phase = ? AND seal = ? AND drain IS NULL", r.id, holdPending, r.row.Seal).Update("drain", raw)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != 1 {
-			return errControlDeferred
-		}
-		return nil
-	})
-	if errors.Is(err, errHoldChanged) {
-		return api.cancelRefusedHold(ctx, r.row, errHoldCancelled)
-	}
-	return err
 }
 
 // Keep replay history for at least the maximum life of a hold. Never
