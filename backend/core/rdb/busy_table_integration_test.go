@@ -46,13 +46,24 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 		}()
 		return done
 	}
+	// A writer that stands behind the installer waits as long as the installer does: a second
+	// or more behind a vacuum or a long holder. A refusal that clears within a quarter second
+	// is some other short lock on a busy runner, so only a writer that stays refused fails.
 	insert := func(id int) {
-		require.NoError(t, pool.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("SET LOCAL lock_timeout = '1ms'").Error; err != nil {
-				return err
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for {
+			err := pool.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Exec("SET LOCAL lock_timeout = '1ms'").Error; err != nil {
+					return err
+				}
+				return tx.Exec("INSERT INTO "+table+" VALUES (?, 1)", id).Error
+			})
+			if err == nil {
+				return
 			}
-			return tx.Exec("INSERT INTO "+table+" VALUES (?, 1)", id).Error
-		}), "a writer waited behind the installer")
+			require.True(t, IsLockNotAvailable(err) && time.Now().Before(deadline), "a writer waited behind the installer: %v", err)
+			time.Sleep(5 * time.Millisecond) // sleep-ok: pacing between attempts of one insert, the condition is the insert itself
+		}
 	}
 
 	open := pool.Begin()

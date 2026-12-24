@@ -94,6 +94,13 @@ func TestDelegatedAlarmReviewPostgres(t *testing.T) {
 	require.Equal(t, before+2, events())
 	require.True(t, r.alarm(t, "hot").Acknowledged)
 	require.True(t, r.alarm(t, "low").Acknowledged)
+	var acknowledged []string
+	require.NoError(t, db.Raw(`SELECT a.token FROM "device-management".alarms a
+		JOIN "device-management".alarm_cycle_owners o ON o.tenant_id = a.tenant_id AND o.alarm_id = a.id
+		JOIN "device-management".alarm_cycle_milestones m ON m.tenant_id = o.tenant_id AND m.cycle_id = o.current_cycle_id
+		WHERE a.tenant_id = ? AND m.kind = 'ACK' AND m.acknowledged_by = a.acknowledged_by
+		AND m.occurred_at = a.acknowledged_time`, r.tenant).Scan(&acknowledged).Error)
+	require.ElementsMatch(t, []string{"hot", "low"}, acknowledged)
 	_, err = other.ApproveDelegatedAlarmACK(ctx, "acme", row.Token, row.Digest)
 	require.ErrorIs(t, err, actiongate.ErrNotPending)
 	require.Equal(t, before+2, events())

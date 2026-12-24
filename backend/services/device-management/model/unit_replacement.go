@@ -189,6 +189,15 @@ type CommandUnitVerdict struct {
 // CommandUnits resolves each target, its current journal head, ownership and
 // published vocabulary in a single tenant-scoped snapshot.
 func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, payload []byte) ([]CommandUnitVerdict, error) {
+	return api.unitTargets(ctx, tokens, &key, payload)
+}
+
+// DeviceUnits returns the same unit snapshot used for command admission.
+func (api *Api) DeviceUnits(ctx context.Context, tokens []string) ([]CommandUnitVerdict, error) {
+	return api.unitTargets(ctx, tokens, nil, nil)
+}
+
+func (api *Api) unitTargets(ctx context.Context, tokens []string, key *string, payload []byte) ([]CommandUnitVerdict, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if api.Replacement == nil || !ok || core.IsSystemContext(ctx) {
 		return nil, unitswap.ErrUnavailable
@@ -212,7 +221,7 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 			byToken[device.Token] = device
 			tokenOf[device.ID] = device.Token
 			ids = append(ids, device.ID)
-			if !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
+			if key != nil && !device.IsDisabled() && !slices.Contains(types, device.DeviceTypeId) {
 				types = append(types, device.DeviceTypeId)
 			}
 		}
@@ -220,11 +229,15 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 		if err != nil {
 			return err
 		}
-		decisions, err := commandUnitDecisions(tx, types, key, payload)
-		if err != nil {
-			return err
+		var decisions map[uint]vocabularyDecision
+		var freeForm vocabularyDecision
+		if key != nil {
+			decisions, err = commandUnitDecisions(tx, types, *key, payload)
+			if err != nil {
+				return err
+			}
+			freeForm = decideAgainstVocabulary(vocabularyOf(nil), *key, payload)
 		}
-		freeForm := decideAgainstVocabulary(vocabularyOf(nil), key, payload)
 		for _, token := range dedupeTokens(tokens) {
 			row := CommandUnitVerdict{DeviceToken: token}
 			device, found := byToken[token]
@@ -232,6 +245,10 @@ func (api *Api) CommandUnits(ctx context.Context, tokens []string, key string, p
 				row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceNotFound, "%s", deviceNotFoundReason(token))
 			} else {
 				row.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: device.ID, Generation: device.UnitGeneration, Anchors: anchors[token]}
+				if key == nil {
+					out = append(out, row)
+					continue
+				}
 				decision, ok := decisions[device.DeviceTypeId]
 				if !ok {
 					decision = freeForm

@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"time"
@@ -19,6 +20,7 @@ type otaFleetRequest struct {
 	DeviceToken, DeviceIncarnation, ArtifactID       string
 	ArtifactToken, Digest, Component, MinimumTrust   string
 	SignerToken                                      string
+	UnitGeneration                                   *string
 }
 
 func (in otaFleetRequest) request() (model.OTAAssignmentRequest, error) {
@@ -27,11 +29,18 @@ func (in otaFleetRequest) request() (model.OTAAssignmentRequest, error) {
 	epoch, e3 := time.Parse(time.RFC3339Nano, in.TenantEpoch)
 	device, e4 := strconv.ParseInt(in.DeviceIncarnation, 10, 64)
 	artifact, e5 := strconv.ParseUint(in.ArtifactID, 10, strconv.IntSize)
+	var generation sql.NullInt64
+	var e6 error
+	if in.UnitGeneration != nil {
+		generation.Int64, e6 = strconv.ParseInt(*in.UnitGeneration, 10, 64)
+		generation.Valid = true
+	}
 	return model.OTAAssignmentRequest{
 		OTAReceiptKey: model.OTAReceiptKey{SourceInstance: in.SourceInstance, OperationID: op, LineID: line, TenantEpoch: epoch}, DeviceToken: in.DeviceToken, DeviceIncarnation: device,
+		UnitGeneration: generation,
 		OTAArtifactIdentity: model.OTAArtifactIdentity{ArtifactID: uint(artifact), ArtifactToken: in.ArtifactToken,
 			Digest: in.Digest, Component: in.Component, MinimumTrust: in.MinimumTrust, SignerToken: in.SignerToken},
-	}, errors.Join(e1, e2, e3, e4, e5)
+	}, errors.Join(e1, e2, e3, e4, e5, e6)
 }
 
 type otaFleetDecision struct{ value model.OTAAssignmentDecision }

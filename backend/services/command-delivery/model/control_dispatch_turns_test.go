@@ -162,12 +162,24 @@ func checkStalledTenants(t *testing.T, stalled int) {
 	api.ControlEvidence = askReader{ControlEvidenceReader: api.ControlEvidence, asked: &asked,
 		stalled: func(tenant, _ string) bool { return tenant != "acme" }}
 	var scan dispatchScan
+	// Four stalled turns use up a whole tick (each has a quarter of it), so on the first tick
+	// the healthy tenant is asked, if at all, at the very instant the tick's time ends, and
+	// whether the tick's context has noticed by then is a race. The stalled tenants being first
+	// is what matters, so judge the order: when the healthy tenant is asked, every stalled one
+	// has been asked before it.
+	seen := make(map[string]bool)
 	for tick := 1; tick <= stalled+1; tick++ {
 		asked = nil
 		api.syncEnforcingVerdicts(t.Context(), 0, &scan, allActive)
-		if slices.ContainsFunc(asked, func(a askedFor) bool { return a.tenant == "acme" }) {
-			require.Greater(t, tick, 1, "the stalled tenants were not first")
+		if i := slices.IndexFunc(asked, func(a askedFor) bool { return a.tenant == "acme" }); i >= 0 {
+			for _, a := range asked[:i] {
+				seen[a.tenant] = true
+			}
+			require.Len(t, seen, stalled, "the healthy tenant was asked before every stalled one had been (tick %d)", tick)
 			break
+		}
+		for _, a := range asked {
+			seen[a.tenant] = true
 		}
 	}
 	var verdict commandControlVerdict

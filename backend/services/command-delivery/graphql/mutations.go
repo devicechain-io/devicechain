@@ -8,6 +8,8 @@ import (
 	"errors"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	util "github.com/devicechain-io/dc-microservice/graphql"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 )
@@ -79,6 +81,33 @@ func (r *SchemaResolver) CreateCommand(ctx context.Context, args struct {
 
 	api := r.GetApi(ctx)
 	created, err := api.CreateCommandFromCaller(ctx, &args.Request)
+	return r.commandEnqueueResult(ctx, created, err)
+}
+
+func (r *SchemaResolver) ReissueCommand(ctx context.Context, args struct {
+	Of             *gql.ID
+	Token          *string
+	IncludeUnknown *bool
+}) (*CreateCommandResultResolver, error) {
+	if _, err := auth.AuthorizeScoped(ctx, auth.CommandWrite); err != nil {
+		return nil, err
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+	if claims.TokenType != auth.TokenTypeAccess {
+		return nil, auth.ErrForbidden
+	}
+	if args.Of == nil || args.Token == nil || *args.Token == "" {
+		return nil, errors.New("reissue requires a predecessor ID and a fresh token")
+	}
+	ids, err := util.AsUintIds([]string{string(*args.Of)})
+	if err != nil || ids[0] == 0 {
+		return nil, errors.New("invalid predecessor ID")
+	}
+	created, err := r.GetApi(ctx).ReissueCommand(ctx, *args.Token, ids[0], args.IncludeUnknown != nil && *args.IncludeUnknown)
+	return r.commandEnqueueResult(ctx, created, err)
+}
+
+func (r *SchemaResolver) commandEnqueueResult(ctx context.Context, created *model.Command, err error) (*CreateCommandResultResolver, error) {
 	if err != nil {
 		var rejection *model.EnqueueRejected
 		if errors.As(err, &rejection) {

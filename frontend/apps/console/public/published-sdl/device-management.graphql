@@ -1070,6 +1070,8 @@ type DeviceScopeAnchors {
     customer:acme). Empty when the device has no tracked relationship.
     """
     anchors: [String!]!
+    """Current physical unit, available on service requests for a unit snapshot."""
+    unit: CommandTargetUnit
 }
 
 # The enqueue gate, evaluated here because this service owns the
@@ -8059,6 +8061,11 @@ type Query {
     deviceScopeAnchors(
         """Tokens of the devices, at most 1000."""
         deviceTokens: [String!]!
+        """
+        Also answer each device's current physical unit. Available on service requests only;
+        omitted or false answers the anchors alone.
+        """
+        physicalUnit: Boolean
     ): [DeviceScopeAnchors!]!
     """
     Lists the commands a device currently accepts, from the active published version of

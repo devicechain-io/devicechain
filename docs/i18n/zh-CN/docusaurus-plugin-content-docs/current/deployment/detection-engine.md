@@ -339,6 +339,7 @@ dcctl dead-letters list --server <host> --email <you> --password <secret> \
 
 | 设置（位于 `device-management`） | 默认值 | 作用 |
 |---|---|---|
+| `alarmCycleRetentionDays` | 30 | 告警解除后保留周期历史记录的整天数。确认告警不会开始或重置计时。未解除的周期不会过期。删除告警时，系统会将其全部历史记录加入队列，分批删除。请等所有设备管理 Pod 都支持此设置后，再单独升级 Helm，将 `functionalAreas.device-management.config.alarmCycleRetentionDays` 设为 1 至 106751 之间的整数。省略此项或设为 0 时使用默认值。 |
 | `raiseAlarm.workers` | 8；会被调低，使其与 `resolution.workers` 合计后至少为连接池留出 4 个空闲连接（默认连接池为 20 时取 6），且不低于 1 | 同时应用多少项告警变更，取值从 1 到 `rdbConfiguration.maxOpenConnections` 减一（未设置时该值为 20）。超出该范围会使服务在启动时停止，并指明该设置。每个工作线程在写入期间占用一个数据库连接，因此超过连接池一半的取值会被记录到日志。显式取值只单独检查，不会与 `resolution.workers` 合并检查，请一并选定这两项。生效的数值会在启动时记录到日志。仅在启动时读取一次。 |
 
 在同一个副本内，无论如何设置，针对**同一条**告警的变更都按到达顺序应用；只有针对不同告警的变更会并发进行。结果从来不依赖这一顺序：同一规则的判定若晚于一条更新的判定到达，会被忽略，因此重新投递的变更或由另一个副本应用的变更，都无法撤销更新的变更。设为 1 则逐条应用。

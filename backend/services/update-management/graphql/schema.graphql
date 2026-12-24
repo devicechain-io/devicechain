@@ -671,6 +671,8 @@ input OtaFleetRequest {
     deviceToken: String!
     """Decimal logical device incarnation."""
     deviceIncarnation: String!
+    """Decimal physical unit generation, including zero for the original unit."""
+    unitGeneration: String
     """Decimal artifact row ID."""
     artifactId: String!
     """Sealed artifact token."""

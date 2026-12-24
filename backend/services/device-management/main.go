@@ -194,6 +194,7 @@ var (
 	// (model/api_group_enroll_marker.go), so an entity created after the upgrade joins a group
 	// registered before it.
 	CreateEnrollMarkerHeal         *core.PeriodicTask
+	AlarmCycleMaintenance          *core.PeriodicTask
 	ConfigurationReportMaintenance *core.PeriodicTask
 
 	// DecodeAccountant is the payload decoders' accounting: the per-(tenant, device type) record
@@ -1175,6 +1176,15 @@ func initCreateEnrollMarkerHeal() error {
 	return CreateEnrollMarkerHeal.Initialize(context.Background())
 }
 
+func initAlarmCycleMaintenance() error {
+	AlarmCycleMaintenance = core.NewPeriodicTask(Microservice.FunctionalArea, "alarm-cycle-maintenance", time.Minute,
+		func(ctx context.Context) error {
+			return Api.MaintainAlarmCycles(ctx, Configuration.AlarmCycleRetentionDays)
+		}, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("alarm_cycle_maintenance"),
+		core.WithImmediateFirstPass())
+	return AlarmCycleMaintenance.Initialize(context.Background())
+}
+
 const configurationReportMaintenanceInterval = 10 * time.Minute
 
 // Every replica prunes independently, as the classifier above does. The bounded
@@ -1553,6 +1563,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initCreateEnrollMarkerHeal(); err != nil {
 				return err
 			}
+			if err = initAlarmCycleMaintenance(); err != nil {
+				return err
+			}
 			if err = initConfigurationReportMaintenance(); err != nil {
 				return err
 			}
@@ -1730,6 +1743,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err = CreateEnrollMarkerHeal.Start(ctx); err != nil {
+		return err
+	}
+	if err = AlarmCycleMaintenance.Start(ctx); err != nil {
 		return err
 	}
 	if err = ConfigurationReportMaintenance.Start(ctx); err != nil {
@@ -1974,6 +1990,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := CreateEnrollMarkerHeal.Stop(ctx); err != nil {
 		return err
 	}
+	if err := AlarmCycleMaintenance.Stop(ctx); err != nil {
+		return err
+	}
 	if err := ConfigurationReportMaintenance.Stop(ctx); err != nil {
 		return err
 	}
@@ -2131,6 +2150,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := CreateEnrollMarkerHeal.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := AlarmCycleMaintenance.Terminate(ctx); err != nil {
 		return err
 	}
 	if err := ConfigurationReportMaintenance.Terminate(ctx); err != nil {

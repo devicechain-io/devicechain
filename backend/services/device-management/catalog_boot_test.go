@@ -97,6 +97,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	prevAlarmEvents := AlarmEventDrain
 	prevCallout, prevBackoff, prevKickDrain, prevTenants := CalloutResponder, MqttStoreBackoff, SessionKickDrain, ProvisioningTenants
 	prevReaper, prevClassifier, prevMarkerHeal := AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal
+	prevCycleMaintenance := AlarmCycleMaintenance
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
@@ -112,6 +113,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	InboundEventsProcessor, RaiseAlarmConsumer, DeviceReportsConsumer, AgentKillConsumer = nil, nil, nil, nil
 	AgentEffectsDrain, EntityDeletionDrain, AlarmEventDrain, OwnershipDrain = nil, nil, nil, nil
 	SessionKickDrain, AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = nil, nil, nil, nil
+	AlarmCycleMaintenance = nil
 	ConfigurationReportMaintenance, AttributeOrphanSweep, DecodeAccounting = nil, nil, nil
 	CalloutResponder, IssuerPin, MqttStoreBackoff, stopStreamSharding = nil, nil, nil, nil
 	t.Cleanup(func() {
@@ -125,6 +127,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		AlarmEventDrain = prevAlarmEvents
 		CalloutResponder, MqttStoreBackoff, SessionKickDrain = prevCallout, prevBackoff, prevKickDrain
 		AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = prevReaper, prevClassifier, prevMarkerHeal
+		AlarmCycleMaintenance = prevCycleMaintenance
 		ConfigurationReportMaintenance = prevReportMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
@@ -220,6 +223,9 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 				return err
 			}
 			if err = initCreateEnrollMarkerHeal(); err != nil {
+				return err
+			}
+			if err = initAlarmCycleMaintenance(); err != nil {
 				return err
 			}
 			if err = initConfigurationReportMaintenance(); err != nil {
@@ -535,6 +541,7 @@ func captureCatalogBootCleanup(ctx context.Context, svc *service.Service) func()
 	add("proposal reaper", AgentProposalReaper != nil, AgentProposalReaper.Stop)
 	add("alarm positions", AlarmPositionClassifier != nil, AlarmPositionClassifier.Stop)
 	add("enrollment heal", CreateEnrollMarkerHeal != nil, CreateEnrollMarkerHeal.Stop)
+	add("alarm cycles", AlarmCycleMaintenance != nil, AlarmCycleMaintenance.Stop)
 	add("report maintenance", ConfigurationReportMaintenance != nil, ConfigurationReportMaintenance.Stop)
 	add("attribute orphans", AttributeOrphanSweep != nil, AttributeOrphanSweep.Stop)
 	add("control claim sweep", ControlClaimSweep != nil, ControlClaimSweep.Stop)

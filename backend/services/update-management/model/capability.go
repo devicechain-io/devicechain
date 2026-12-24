@@ -53,12 +53,13 @@ var (
 // Capability is what a verified download capability grants: one artifact, to one device, under one
 // assignment, until Expires, within one tenant.
 type Capability struct {
-	Tenant       string
-	DeviceToken  string
-	AssignmentID string
-	Digest       string
-	ArtifactTok  string
-	Expires      time.Time
+	Tenant         string
+	DeviceToken    string
+	AssignmentID   string
+	Digest         string
+	ArtifactTok    string
+	Expires        time.Time
+	UnitGeneration *int64
 }
 
 // capabilityPayload is the signed content, carried in the capability so the download handler can
@@ -72,6 +73,7 @@ type capabilityPayload struct {
 	G string `json:"g"`
 	X string `json:"x"`
 	E int64  `json:"e"`
+	U *int64 `json:"u,omitempty"`
 }
 
 // macInput is the exact byte string the signature covers: a domain tag, then every field
@@ -90,6 +92,9 @@ func macInput(p capabilityPayload) []byte {
 	put(p.G)
 	put(p.X)
 	b = binary.AppendVarint(b, p.E)
+	if p.U != nil {
+		b = binary.AppendVarint(b, *p.U)
+	}
 	return b
 }
 
@@ -280,7 +285,7 @@ func (api *Api) signCapability(ctx context.Context, c Capability) (string, error
 
 func (api *Api) signCapabilityWith(key []byte, c Capability) (string, error) {
 	p := capabilityPayload{V: capabilityVersion, T: c.Tenant, D: c.DeviceToken, A: c.AssignmentID,
-		G: c.Digest, X: c.ArtifactTok, E: c.Expires.Unix()}
+		G: c.Digest, X: c.ArtifactTok, E: c.Expires.Unix(), U: c.UnitGeneration}
 	body, err := json.Marshal(p)
 	if err != nil {
 		return "", err
@@ -339,7 +344,7 @@ func (api *Api) VerifyCapability(ctx context.Context, raw, artifactToken string)
 	if api.CapabilityExpired(exp) {
 		return nil, ErrCapabilityExpired
 	}
-	return &Capability{Tenant: p.T, DeviceToken: p.D, AssignmentID: p.A, Digest: p.G, ArtifactTok: p.X, Expires: exp}, nil
+	return &Capability{Tenant: p.T, DeviceToken: p.D, AssignmentID: p.A, Digest: p.G, ArtifactTok: p.X, Expires: exp, UnitGeneration: p.U}, nil
 }
 
 // CapabilityExpired reports whether a verified grant has reached its expiry.
