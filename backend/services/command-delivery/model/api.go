@@ -1313,7 +1313,17 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	if broker, _ := ctx.Value(lwmBrokerKey{}).(bool); broker {
 		capture.provenance = "broker"
 	}
-	claim := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
+	db := api.RDB.DB(ctx)
+	if shadow, ok := ctx.Value(shadowDispatchKey{}).(shadowDispatch); ok {
+		// The wire may only follow the commit of a claim on the registry's store.
+		placement := api.RDB.EvidencePlacementOf(ctx)
+		if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested ||
+			shadow.api != api || !placement.Known || placement.Group != 0 || db.Dialector.Name() != "postgres" {
+			return "", false, errControlDeferred
+		}
+		capture.shadow = &shadow
+	}
+	claim := capture.returning(db.Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).Where(gorm.Expr(unrestricted)).
 		Where("NOT EXISTS (?)", api.deletedCovers(ctx)).
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
