@@ -137,15 +137,17 @@ func TestMajorPauseFindsPinnedRecordAfterDeclarationMoves(t *testing.T) {
 	require.Nil(t, p, "a finished pause must not hold back later upgrades of the same version")
 }
 
-func TestMajorPauseDoesNotChangeRollingSelection(t *testing.T) {
-	require.False(t, majorPauseUpgradeEnabled)
-	require.False(t, selectsMajorPause(majorPauseUpgradeEnabled, true), "the v1.18 crossing still rolls with the switch off")
-	require.False(t, selectsMajorPause(true, false), "rolling minors and patches must still roll with the switch on")
-	require.True(t, selectsMajorPause(true, true))
-	// Nil clients prove the switch-off path performs no Instance or ConfigMap read.
-	p, err := findUpgradePause(t.Context(), nil, nil, UpgradeOptions{}, majorPauseUpgradeEnabled)
-	require.NoError(t, err)
-	require.Nil(t, p)
+// rollingCrossing tests the crossing as it was before the planned pause.
+func rollingCrossing(t *testing.T) {
+	old := majorPauseAvailable
+	majorPauseAvailable = func() bool { return false }
+	t.Cleanup(func() { majorPauseAvailable = old })
+}
+
+func TestMajorPauseSelection(t *testing.T) {
+	require.True(t, majorPauseAvailable())
+	require.True(t, selectsMajorPause(true, true), "the v1.18 crossing pauses")
+	require.False(t, selectsMajorPause(true, false), "minors and patches still roll")
 }
 
 func TestMajorPauseRecoveryPrecedesPendingAndDeployedChecks(t *testing.T) {

@@ -88,7 +88,7 @@ func (*signedDispatchEvidence) ProveSettlement(context.Context, h.Envelope[h.Set
 	return nil
 }
 
-func (e *signedDispatchEvidence) ProveReconciliation(_ context.Context, _ h.Envelope[h.Reconciliation], begin h.Digest, state h.AttemptState) error {
+func (e *signedDispatchEvidence) ProveReconciliation(_ context.Context, _ h.Envelope[h.Reconciliation], _ h.Send, begin h.Digest, state h.AttemptState) error {
 	e.proofs++
 	if state != h.Unknown || begin != e.stopProof {
 		return errControlDeferred
@@ -210,4 +210,26 @@ func TestSignedDispatchRecoverySurvivesTakeoverAndLostReplies(t *testing.T) {
 	var gate dispatchGate
 	require.NoError(t, f.db.Take(&gate).Error)
 	require.Equal(t, b.GateSequence+1, gate.Sequence)
+}
+
+// A boot that was retired is refused on a fresh request. Only the exact replay of
+// a receipt it already holds is judged after the retirement.
+func TestRetiredBootIsRefusedOnAFreshRequest(t *testing.T) {
+	f := newDispatchFixture(t)
+	b := f.request.Body.Binding
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	issuer := identity.Certifier{Issuer: "um", Key: key, ClusterIssuer: "cluster", ClusterKey: &key.PublicKey}
+	const cd = "command-delivery"
+	holder := certifyDispatchBoot(t, issuer, b, cd, cd, "holder", h.OpReserve)
+	by := holder.certs[h.OpReserve].Producer
+	evidence := &signedDispatchEvidence{issuer: issuer, registered: map[h.Producer]bool{by: true}}
+	authority := NewSignedDispatchAuthority(evidence)
+	in := signedRequest(t, holder, h.OpReserve, f.request.Body)
+	want := DispatchExpected{Workload: cd, Binding: b}
+	_, err = authority.Verify(f.ctx, h.OpReserve, in, want, time.Now())
+	require.NoError(t, err, "the live boot is trusted")
+	evidence.registered[by] = false
+	_, err = authority.Verify(f.ctx, h.OpReserve, in, want, time.Now())
+	require.ErrorIs(t, err, errControlDeferred, "a retired boot cannot begin anything new")
 }

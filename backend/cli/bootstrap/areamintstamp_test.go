@@ -98,9 +98,9 @@ func TestAMintSecretThisRunCreatedChangesTheStampAndNoOtherRunDoes(t *testing.T)
 // read after ensureAreaMintSecrets is an error, never a release without the stamp.
 func TestAreaMintStampsFailClosedAndStayOutOfOtherProfiles(t *testing.T) {
 	ctx := context.Background()
-	t.Run("no area-bound area", func(t *testing.T) {
+	t.Run("no mint subject", func(t *testing.T) {
 		st := mintState(t)
-		st.Profile = "default"
+		st.Profile = "telemetry"
 		c := fake.NewSimpleClientset()
 		stamps, err := areaMintCredentialStamps(ctx, c, st)
 		if err != nil || stamps != nil || len(c.Actions()) != 0 {

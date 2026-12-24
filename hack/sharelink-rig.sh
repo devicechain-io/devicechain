@@ -2032,7 +2032,7 @@ resave() {
 
 s_roll() {
   stage_begin S-ROLL "a live $baseline -> $target_id rollout carrying an existing public link"
-  local tag sel rc out samples=0 notready=0 overlap=0 during="" upid s code overlap_code=""
+  local tag sel rc out samples=0 notready=0 overlap=0 during="" upid s code overlap_code="" rolling=1 accept_pause=()
   tag="$(image_of dashboard-management)"
   [[ "$(image_tag "$tag")" == "$baseline" ]] || fail "S-ROLL needs the instance on $baseline, and its dashboard-management runs $tag: run 'down' then 'up' (S-ROLL's first half is the upgrade itself)"
   [[ -s "$state_dir/seeded" ]] || fail "the seed is missing: run 'up'"
@@ -2073,17 +2073,23 @@ s_roll() {
   old_pod_share
   green "old pod saves the audience before the upgrade" j_same "shareDashboard($customer) through the old pod" "$OPS" "200 $board"
 
-  say "dcctl install + dcctl upgrade to $target_id, keeping the allowlist while the old pod serves"
+  # From v1.18 dcctl stops the instance, asks first and refuses a pod it does not know, so the old pod goes
+  # before the upgrade and there is no overlap to read through.
+  if [[ "$baseline" == v1.18.* ]]; then
+    rolling=0 accept_pause=(--accept-major-pause)
+    k -n "$namespace" delete pod "$old_pod" --wait --timeout=180s >/dev/null || fail "could not remove the old pod before the upgrade"
+  fi
+  say "dcctl install + dcctl upgrade to $target_id, keeping the allowlist"
   sel="$(selector_of "$namespace" dashboard-management)"
   (
     # A baseline CRD that stores v1beta1 makes this install a storage flip, which needs a
     # verified control-plane snapshot receipt first (hack/lib/instance-storage-receipt.sh).
     ensure_instance_storage_receipt "$repo_root" "$state_dir/instance-storage" &&
     "$target_dcctl" install local --yes --cluster "$cluster" --no-monitoring --registry "$target_registry" --version "$target_tag" &&
-      "$target_dcctl" upgrade local "$instance" --yes --registry "$target_registry" --version "$target_tag"
+      "$target_dcctl" upgrade local "$instance" --yes ${accept_pause[@]+"${accept_pause[@]}"} --registry "$target_registry" --version "$target_tag"
   ) >"$state_dir/upgrade.log" 2>&1 &
   upid=$!
-  while kill -0 "$upid" 2>/dev/null; do
+  while ((rolling)) && kill -0 "$upid" 2>/dev/null; do
     s="$(old_pod_state)"
     samples=$((samples + 1))
     [[ "$s" == "ready=true restarts=0"* ]] || notready=$((notready + 1))
@@ -2105,13 +2111,15 @@ s_roll() {
   green "the release under test is running" j_same "dashboard-management tag" "$(image_tag "$(image_of dashboard-management)")" "$target_tag"
   note "dashboard-management: $(image_of dashboard-management)"
   note "frontend: $(image_of frontend)"
-  green "the overlap happened" j_same "a $target_id pod Ready while the old pod served" "overlap=$overlap" "overlap=1"
-  green "the old pod was watched" j_count_ge "old-pod readiness samples during the rollout" "$samples" 3
-  green "the old pod stayed Ready" j_count_eq "old-pod samples not Ready during the rollout" "$notready" 0
-  green "the old pod saved an existing audience during the overlap" j_same "shareDashboard($customer) through the old pod" "$during" "200 $board"
-  green "the baseline link opens during overlap" j_http "during-overlap" "$overlap_code" 200
-  green "the baseline link still serves the board" j_same "during-overlap title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-during-overlap.b")" "$board_title"
-  green "the old pod is still Ready" j_pod_ready "old pod after the rollout" "$(old_pod_state)"
+  if ((rolling)); then
+    green "the overlap happened" j_same "a $target_id pod Ready while the old pod served" "overlap=$overlap" "overlap=1"
+    green "the old pod was watched" j_count_ge "old-pod readiness samples during the rollout" "$samples" 3
+    green "the old pod stayed Ready" j_count_eq "old-pod samples not Ready during the rollout" "$notready" 0
+    green "the old pod saved an existing audience during the overlap" j_same "shareDashboard($customer) through the old pod" "$during" "200 $board"
+    green "the baseline link opens during overlap" j_http "during-overlap" "$overlap_code" 200
+    green "the baseline link still serves the board" j_same "during-overlap title" "$(jq -r '.data.sharedDashboard.payload.title // empty' "$ev/carried-during-overlap.b")" "$board_title"
+    green "the old pod is still Ready" j_pod_ready "old pod after the rollout" "$(old_pod_state)"
+  fi
 
   wait_single_template dashboard-management
   discover

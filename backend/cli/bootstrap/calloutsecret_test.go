@@ -218,6 +218,7 @@ func TestPublisherObserverSecretSurvivesUntilDeviceManagementRolls(t *testing.T)
 	shortRolloutPoll(t)
 	st, creds := calloutState(t)
 	withComposeBasics(st)
+	st.Profile = "telemetry"
 	ns, name := InstanceNamespace(st.Instance), calloutSecretName(st.Instance)
 	c := uidAssigningClientset()
 	st.releaseCatalogue = "catalogue"

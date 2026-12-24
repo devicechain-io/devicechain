@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"math"
 	"reflect"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-update-management/schema"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -190,9 +192,56 @@ func (w issuerWait) elapsed(f issuerFence, dbNow, localNow time.Time) bool {
 		!w.sampled.Before(w.quiesced) && dbNow.Sub(w.sampled) >= issuerDrain && localNow.Sub(w.started) >= issuerDrain
 }
 
-// idle records a complete verified batch atomically. A later proof needs
-// fresh receipts, even if it can attest the same uninterrupted interval.
+var errIssuerDownloads = errors.New("OTA issuer downloads are still open")
+
 func (s issuerStore) idle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle) (issuerWait, error) {
+	return s.joinAndRecordIdle(ctx, p, g, reports, IssuerDownloadWindow+2*cj.OwnerClockSkew)
+}
+
+func (s issuerStore) joinAndRecordIdle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle, window time.Duration) (issuerWait, error) {
+	ctx, cancel := context.WithTimeout(ctx, window+2*time.Second)
+	defer cancel()
+	w, err := s.recordIdle(ctx, p, g, reports)
+	if !errors.Is(err, errIssuerDownloads) {
+		return w, err
+	}
+	// The fence was already visible when we saw the open tickets. A full
+	// monotonic response window from this observation also covers lost
+	// finish replies and dead processes, regardless of wall-clock steps.
+	started := time.Now()
+	log.Info().Str("tenant", p.TenantId).Dur("window", window).Msg("Waiting for OTA issuer downloads.")
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	expiry := time.NewTimer(window)
+	defer expiry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return issuerWait{}, errors.Join(errIssuerDownloads, ctx.Err())
+		case <-expiry.C:
+			err = s.change(ctx, p, false, func(tx *gorm.DB, r *issuerRound) error {
+				if r.f.Generation != g {
+					return errUpdateDeferred
+				}
+				return tx.Where("tenant_id = ? AND work_id LIKE ?", p.TenantId, downloadWorkPrefix+"%").Delete(&issuerWork{}).Error
+			})
+			if err != nil {
+				return issuerWait{}, err
+			}
+			log.Info().Str("tenant", p.TenantId).Dur("elapsed", time.Since(started)).Msg("OTA issuer download window elapsed.")
+			return s.recordIdle(ctx, p, g, reports)
+		case <-poll.C:
+			w, err = s.recordIdle(ctx, p, g, reports)
+			if !errors.Is(err, errIssuerDownloads) {
+				return w, err
+			}
+		}
+	}
+}
+
+// recordIdle records a complete verified batch atomically. A later proof needs
+// fresh receipts, even if it can attest the same uninterrupted interval.
+func (s issuerStore) recordIdle(ctx context.Context, p cj.ActivationProof, g int64, reports []issuerIdle) (issuerWait, error) {
 	var wait issuerWait
 	err := s.change(ctx, p, false, func(tx *gorm.DB, r *issuerRound) error {
 		f := &r.f
@@ -204,6 +253,12 @@ func (s issuerStore) idle(ctx context.Context, p cj.ActivationProof, g int64, re
 			return err
 		}
 		if pending != 0 {
+			if err := tx.Model(&issuerWork{}).Where("tenant_id = ? AND work_id LIKE ?", p.TenantId, downloadWorkPrefix+"%").Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending != 0 {
+				return errIssuerDownloads
+			}
 			return errUpdateDeferred
 		}
 		for _, a := range reports {
