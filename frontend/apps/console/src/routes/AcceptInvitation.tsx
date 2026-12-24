@@ -9,6 +9,8 @@ import { MfaCodeStep } from '@/components/mfa/MfaCodeStep';
 import { MFA_CODE, mfaChallengeOf, type MfaChallenge } from '@/lib/mfaChallenge';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
+import { TenantChoice } from '@/routes/TenantChoice';
+import { useTenantNames } from '@/routes/useTenantNames';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -54,6 +56,7 @@ export default function AcceptInvitationPage() {
   const [ssoRequired, setSsoRequired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState<IdentityAuth | null>(null);
+  const tenantNames = useTenantNames(accepted?.identityToken, accepted?.memberships.length ?? 0);
   // The challenge the existing account's sign-in was held for: its password was right but it has
   // two-factor authentication on. Component state only.
   const [mfa, setMfa] = useState<MfaChallenge | null>(null);
@@ -212,21 +215,19 @@ export default function AcceptInvitationPage() {
               {accepted.memberships
                 .filter((m) => !m.ssoRequired)
                 .map((m) => (
-                  <Button
+                  <TenantChoice
                     key={m.tenant}
-                    variant="outline"
-                    className="w-full justify-start"
+                    tenant={m.tenant}
+                    name={tenantNames[m.tenant]}
                     disabled={busy}
-                    onClick={() => {
+                    onSelect={(tenant) => {
                       setBusy(true);
-                      enter(accepted, m.tenant).catch((err) => {
+                      enter(accepted, tenant).catch((err) => {
                         setError(t(signInErrorKey(err, 'login:enterTenantFailed')));
                         setBusy(false);
                       });
                     }}
-                  >
-                    {m.tenant}
-                  </Button>
+                  />
                 ))}
             </>
           ) : identityToken ? (

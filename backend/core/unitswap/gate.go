@@ -35,31 +35,27 @@ var (
 // Binding identifies one transition. Expected is the last journal ID, zero
 // only for the original unit. DeviceID survives replacement but not recreation.
 type Binding struct {
-	Tenant    string
-	DeviceID  uint
-	Expected  uint
-	Operation string
+	Tenant      string
+	Incarnation rdb.TenantIncarnation
+	DeviceID    uint
+	Expected    uint
+	Next        uint
+	Operation   string
 }
 
 func (b Binding) Validate(ctx context.Context) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	id, err := uuid.Parse(b.Operation)
-	if !ok || b.Tenant != tenant || deviceidentity.ValidateID(uint64(b.DeviceID)) != nil || err != nil || id == uuid.Nil || id.String() != b.Operation {
+	if !ok || b.Tenant != tenant || !b.Incarnation.Known || deviceidentity.ValidateID(uint64(b.DeviceID)) != nil ||
+		b.Next <= b.Expected || deviceidentity.ValidateID(uint64(b.Next)) != nil || err != nil || id == uuid.Nil || id.String() != b.Operation {
 		return ErrBlocked
 	}
 	return nil
 }
 
-// Receipt is returned only after the owner's transaction commits. Generation
-// zero acknowledges closure. A release acknowledges the exact new journal ID.
-type Receipt struct {
-	Binding
-	Owner      string
-	Generation uint
-}
-
 // Gate is the current admission record and the owner's durable reply. Retain
 // the previous operation across release so a lost release reply is replayable.
+// Generation is the reserved incoming ID while the gate is closed.
 type Gate struct {
 	TenantId   string `gorm:"primaryKey;size:128"`
 	DeviceID   uint   `gorm:"primaryKey;autoIncrement:false"`
@@ -211,22 +207,20 @@ func (o Owner) Close(ctx context.Context, b Binding) (Receipt, error) {
 
 // Release is called only with the committed journal ID from DM's outbox.
 func (o Owner) Release(ctx context.Context, b Binding, generation uint) (Receipt, error) {
-	if generation <= b.Expected || deviceidentity.ValidateID(uint64(generation)) != nil {
+	if generation != b.Next {
 		return Receipt{}, ErrBlocked
 	}
 	return o.apply(ctx, b, generation)
 }
 
 func (o Owner) apply(ctx context.Context, b Binding, generation uint) (Receipt, error) {
-	if err := b.Validate(ctx); err != nil {
-		return Receipt{}, err
-	}
 	if o.Store == nil || o.Store.Microservice == nil {
 		return Receipt{}, ErrUnavailable
 	}
 	area := o.Store.Microservice.FunctionalArea
-	if area != Commands && area != Updates {
-		return Receipt{}, ErrUnavailable
+	ack := NewReceipt(b, area, generation)
+	if err := VerifyReceipt(ctx, ack, b, area, generation); err != nil {
+		return Receipt{}, err
 	}
 	db := o.Store.DB(ctx)
 	// A nested GORM transaction only releases a savepoint. Its reply would
@@ -235,6 +229,9 @@ func (o Owner) apply(ctx context.Context, b Binding, generation uint) (Receipt, 
 		return Receipt{}, gorm.ErrInvalidTransaction
 	}
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := CheckIncarnation(tx, b); err != nil {
+			return err
+		}
 		g, err := lock(tx, b.DeviceID)
 		if err != nil {
 			return err
@@ -249,24 +246,15 @@ func (o Owner) apply(ctx context.Context, b Binding, generation uint) (Receipt, 
 			}
 			return nil
 		}
-		same := g.Operation == b.Operation && g.Expected == b.Expected && g.ClosedAt != nil
+		same := g.Operation == b.Operation && g.Expected == b.Expected && g.Generation == b.Next && g.ClosedAt != nil
 		if generation != 0 {
 			if !same {
 				return ErrBlocked
 			}
 			if g.ReleasedAt != nil {
-				if g.Generation != generation {
-					return ErrBlocked
-				}
 				return nil
 			}
-			if g.Generation != b.Expected {
-				return ErrBlocked
-			}
-			return write(map[string]any{"generation": generation, "released_at": rdb.WallNowExpr(tx, time.Now)})
-		}
-		if g.Generation != b.Expected {
-			return ErrBlocked
+			return write(map[string]any{"released_at": rdb.WallNowExpr(tx, time.Now)})
 		}
 		if g.ClosedAt != nil && g.ReleasedAt == nil {
 			if !same {
@@ -274,14 +262,14 @@ func (o Owner) apply(ctx context.Context, b Binding, generation uint) (Receipt, 
 			}
 			return nil
 		}
-		if g.Operation == b.Operation {
+		if g.Operation == b.Operation || g.Generation != b.Expected {
 			return ErrBlocked
 		}
 		if o.CloseWork == nil {
 			return ErrUnavailable
 		}
 		if err := write(map[string]any{
-			"operation": b.Operation, "expected": b.Expected,
+			"operation": b.Operation, "expected": b.Expected, "generation": b.Next,
 			"closed_at": rdb.WallNowExpr(tx, time.Now), "released_at": nil,
 		}); err != nil {
 			return err
@@ -291,5 +279,5 @@ func (o Owner) apply(ctx context.Context, b Binding, generation uint) (Receipt, 
 	if err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{Binding: b, Owner: area, Generation: generation}, nil
+	return ack, nil
 }

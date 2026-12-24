@@ -54,11 +54,11 @@ executableKinds and orphanedAttributeRows.`,
 	// The readiness alias signs in as a tenant member and needs all three. Under bulk-change,
 	// evidence verify reads only local files and the operator evidence commands select no
 	// tenant, so the requirement is stated per command in its help.
-	tenantUsage := "tenant to inspect (required)"
+	tenantUsage := "tenant ID or visible name to inspect (required)"
 	emailUsage := "identity to authenticate as; it must be a member of the tenant (required)"
 	passwordUsage := "password for the identity (required)"
 	if name == "bulk-change" {
-		tenantUsage = "tenant token (required for tenant operations and offline evidence verification)"
+		tenantUsage = "tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)"
 		emailUsage = "identity email (required when signing in)"
 		passwordUsage = "identity password (required when signing in)"
 	}
@@ -83,34 +83,40 @@ executableKinds and orphanedAttributeRows.`,
 var fleetOpSession = newFleetOpSession
 
 func newFleetOpSession(cmd *cobra.Command) (bulkchange.Client, string, error) {
-	sessions, endpoint, err := tenantSessions(cmd)
-	if err != nil {
-		return nil, "", err
-	}
-	return sessions(otpFunc(otpFlag(cmd))), endpoint, nil
+	session, _, endpoint, err := tenantSessions(cmd, false)
+	return session, endpoint, err
 }
 
-// tenantSessions reads the command's identity and target once and answers a builder of
-// not-yet-signed-in sessions for them, each answering a second-factor challenge with the otp it
-// is given. Sessions that must never offer the same --otp twice share one otp.
-func tenantSessions(cmd *cobra.Command) (func(userclient.OTPFunc) *userclient.TenantSession, string, error) {
+// tenantSessions pins one ID for the command and for any fresh step-up session.
+// Both sessions share the OTP provider so only the first sign-in uses --otp.
+func tenantSessions(cmd *cobra.Command, writes bool) (*userclient.TenantSession, func() *userclient.TenantSession, string, error) {
 	server, tls, err := targetFlags(cmd)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	tenant, _ := cmd.Flags().GetString("tenant")
 	email, _ := cmd.Flags().GetString("email")
 	password, _ := cmd.Flags().GetString("password")
 	if strings.TrimSpace(tenant) == "" {
-		return nil, "", fmt.Errorf("--tenant is required: bulk changes are per-tenant, and there is no default")
+		return nil, nil, "", fmt.Errorf("--tenant is required")
 	}
 	if strings.TrimSpace(email) == "" || strings.TrimSpace(password) == "" {
-		return nil, "", fmt.Errorf("--email and --password are required: bulk changes are authorized as the identity that requests them")
+		return nil, nil, "", fmt.Errorf("--email and --password are required")
 	}
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
-	return func(otp userclient.OTPFunc) *userclient.TenantSession {
+	otp := otpFunc(otpFlag(cmd))
+	identity, err := userclient.LoginWithOTP(cmd.Context(), nil, endpoints.UserGraphQL, email, password, otp)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	tenant, err = resolveTenant(cmd, tenant, identity, endpoints.UserGraphQL, sim.AdminURL(server, tls), writes)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	fresh := func() *userclient.TenantSession {
 		return userclient.NewTenantSession(nil, endpoints.UserGraphQL, email, password, tenant).WithOTP(otp)
-	}, endpoints.DeviceMgmtGraphQL, nil
+	}
+	return fresh().WithInitialIdentity(identity.IdentityToken), fresh, endpoints.DeviceMgmtGraphQL, nil
 }
 
 func runFleetOpReadiness(cmd *cobra.Command, _ []string) error {

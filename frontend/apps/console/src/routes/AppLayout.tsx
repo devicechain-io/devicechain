@@ -108,7 +108,7 @@ function TenantShell({ title, back }: { title: string; back: { to: string; label
       <SidebarSkipLink />
       <AppSidebar nav={nav} />
       <SidebarInset className="min-w-0">
-        <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-3 sm:px-4">
+        <header className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border px-3 py-1 sm:px-4">
           <SidebarTrigger className="-ml-1 h-9 w-9" />
           <span className="min-w-0 truncate text-sm font-semibold text-foreground sm:text-base">{title}</span>
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -19,12 +18,14 @@ import (
 )
 
 const (
-	shadowLookWait   = time.Minute
-	shadowLookBudget = 30 * time.Second
+	shadowLookWait      = time.Minute
+	shadowLookBudget    = 30 * time.Second
+	shadowBrokerChanged = "BROKER_CHANGED"
 )
 
-// One row per boot. OBSERVED is the terminal audit record, retained
-// independently of the registration. A failed look consumes its ID.
+// One row per boot. OBSERVED is the clearance audit, retained independently
+// of registration. BROKER_CHANGED preserves an unresolved registration. A
+// failed look consumes its ID.
 type shadowObservation struct {
 	BootID                      string `gorm:"primaryKey"`
 	Registration, State, LookID string
@@ -49,6 +50,7 @@ type shadowReview struct {
 var (
 	errReviewChanged = errors.New("boot or observation changed, start a fresh census")
 	errReviewGone    = errors.New("this boot is no longer registered, so there is nothing to clear")
+	errReviewBrokers = errors.New("broker membership differs from the publisher's registration")
 )
 
 // Serialize replicas on the registration itself, including the first
@@ -81,7 +83,15 @@ func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB
 		if res.RowsAffected != 1 || !pin.Complete() {
 			return errors.New("publisher registration lacks a verified container binding")
 		}
+		var brokers shadowBrokers
+		if err := tx.Where("boot_id = ?", id).Take(&brokers).Error; err != nil {
+			return errors.Join(errors.New("publisher registration lacks a broker pin"), err)
+		}
+		if !brokers.Generation.Valid() {
+			return errors.New("publisher registration has an invalid broker pin")
+		}
 		boot.Registered = pin.PublisherIdentity
+		boot.Registered.Brokers = brokers.Generation
 		boot.Registered.ContainerStartedAt = boot.Registered.ContainerStartedAt.UTC()
 		boot.Registered.ProcessStartedAt = boot.Registered.ProcessStartedAt.UTC()
 		boot.StartedAt = boot.StartedAt.UTC()
@@ -93,6 +103,8 @@ func (s shadowReview) locked(ctx context.Context, id string, apply func(*gorm.DB
 		switch {
 		case fresh:
 			record.BootID, record.Registration = id, string(raw)
+		case record.State == shadowBrokerChanged:
+			return errReviewBrokers
 		case record.State == "OBSERVED":
 			return errReviewChanged
 		case record.Registration != string(raw):
@@ -181,12 +193,23 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 	if e.StatefulSetUID == "" || e.Replicas < 1 || len(e.BrokerPods) != e.Replicas {
 		return errors.New("check access to the dc-nats StatefulSet and wait for all expected pods")
 	}
-	return e.Broker.Check(look, e.BrokerPods)
-}
-
-func sameShadowServers(a, b cj.ShadowCensusObservation) bool {
-	return a.StatefulSetUID == b.StatefulSetUID && a.NodeUID == b.NodeUID && maps.Equal(a.BrokerPods, b.BrokerPods) &&
-		maps.EqualFunc(a.Broker.Servers, b.Broker.Servers, func(x, y cj.ShadowServerObservation) bool { return x.ID == y.ID })
+	if err := e.Broker.Check(look, e.BrokerPods); err != nil {
+		return err
+	}
+	// Two matching inventories can both be from a replacement roster. Each
+	// look must name the StatefulSet and every ordinal from registration.
+	var registered cj.BrokerGeneration
+	if json.Unmarshal([]byte(look.Registered.Brokers), &registered) != nil ||
+		registered.StatefulSetUID != e.StatefulSetUID || len(registered.Ordinals) != e.Replicas {
+		return errReviewBrokers
+	}
+	for i, ordinal := range registered.Ordinals {
+		server := e.Broker.Servers[fmt.Sprintf("dc-nats-%d", i)]
+		if server.PodUID != ordinal.PodUID || server.ID != ordinal.ServerID {
+			return errReviewBrokers
+		}
+	}
+	return nil
 }
 
 // Supply an empty observation on read failure. A timeout or crash before
@@ -224,6 +247,10 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 		}
 		if blocked != nil {
 			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
+			if errors.Is(blocked, errReviewBrokers) {
+				// Seeing the original roster again cannot establish its continuity.
+				r.State = shadowBrokerChanged
+			}
 			return nil // commit the reset before reporting the blocker
 		}
 		raw, err := json.Marshal(e)
@@ -241,11 +268,6 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 			first.ShadowBoot != b.ShadowBoot || first.Registered != b.Registered || first.NodeName != b.NodeName || checkShadowLook(first.ShadowLook, first) != nil {
 			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
 			blocked = errors.New("stored observation is incomplete or mismatched, repeat both looks")
-			return nil
-		}
-		if !sameShadowServers(first, e) {
-			r.State, r.FirstAt, r.FirstLook = "RETRY", nil, ""
-			blocked = errors.New("node or broker membership changed, repeat both looks after the rollout")
 			return nil
 		}
 		// Measure from completion of the first to START of the second.

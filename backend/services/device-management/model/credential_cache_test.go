@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
@@ -61,7 +62,7 @@ type ccFixture struct {
 // credentialCacheTables is everything the writes under test touch: the credential and its
 // device, and every table DeleteDevice's cascade and ReplaceDevice's journal write.
 func credentialCacheTables() []any {
-	return append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &DeviceClaim{}, &DeviceCertificateReset{}, &DeviceAlias{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
+	return append(append([]any{}, deviceProfileTables...), &DeviceCredential{}, &DeviceReplacement{}, &UnitReplacement{}, &rdb.PurgedTenant{}, &DeviceClaim{}, &DeviceCertificateReset{}, &DeviceAlias{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},
 		&EntityRelationship{}, &EntityAttribute{}, &AttributeGeneration{}, &Alarm{}, &EntityGroupMembership{}, &PendingEntityDeletion{}, &PendingAlarmEvent{})
 }
 

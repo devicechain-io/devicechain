@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/nats-io/nats.go"
 )
 
 // Ending a device's live broker sessions (the revocation half of the platform MQTT broker
@@ -93,7 +94,7 @@ func KickDevices(ctx context.Context, r Requester, instanceId, tenant string, to
 			continue
 		}
 		for _, cid := range cids {
-			if err := kickOne(ctx, r, id, cid); err != nil {
+			if err := KickConnection(ctx, r.RequestWithContext, id, cid); err != nil {
 				failures = append(failures, err)
 				continue
 			}
@@ -118,7 +119,7 @@ func findSessions(ctx context.Context, r Requester, instanceId, tenant string, w
 		if err != nil {
 			return nil, err
 		}
-		msg, err := requestPage(ctx, r, subject, body)
+		msg, err := requestPage(ctx, r.RequestWithContext, subject, body)
 		if err != nil {
 			return nil, fmt.Errorf("requesting connections from server %s: %w", serverID, err)
 		}
@@ -150,13 +151,13 @@ func findSessions(ctx context.Context, r Requester, instanceId, tenant string, w
 	return nil, fmt.Errorf("server %s did not finish listing connections within %d pages", serverID, connzPageLimit)
 }
 
-// kickOne ends one connection. A connection that is already gone counts as ended.
-func kickOne(ctx context.Context, r Requester, serverID string, cid uint64) error {
+// KickConnection ends a connection on the named server. A connection that is already gone counts as ended.
+func KickConnection(ctx context.Context, request func(context.Context, string, []byte) (*nats.Msg, error), serverID string, cid uint64) error {
 	body, err := json.Marshal(map[string]any{"cid": cid})
 	if err != nil {
 		return err
 	}
-	msg, err := requestPage(ctx, r, fmt.Sprintf(sysServerDirect, serverID, sysKick), body)
+	msg, err := requestPage(ctx, request, fmt.Sprintf(sysServerDirect, serverID, sysKick), body)
 	if err != nil {
 		return fmt.Errorf("kicking connection %d on server %s: %w", cid, serverID, err)
 	}

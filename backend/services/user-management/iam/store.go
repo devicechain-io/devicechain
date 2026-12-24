@@ -149,6 +149,18 @@ func (s *Store) ListTenants(ctx context.Context) ([]Tenant, error) {
 	return tenants, err
 }
 
+// LiveTenantChoices returns at most limit enabled, active tenants ordered by token, with
+// only the token, name and live state read: a tenant chooser needs nothing else, and a full row carries
+// the tier, config and an inline branding logo that thousands of tenants would turn into
+// hundreds of megabytes.
+func (s *Store) LiveTenantChoices(ctx context.Context, limit int) ([]Tenant, error) {
+	var tenants []Tenant
+	err := s.sys(ctx).Select("iam_tenants.token", "iam_tenants.name", "iam_tenants.enabled", "iam_tenants.purge_state").
+		Where("iam_tenants.enabled = ? AND iam_tenants.purge_state = ?", true, PurgeActive).
+		Order("iam_tenants.token").Limit(limit).Find(&tenants).Error
+	return tenants, err
+}
+
 // CreateIdentity inserts an identity (with any associated roles/memberships set
 // on the struct).
 func (s *Store) CreateIdentity(ctx context.Context, id *Identity) error {

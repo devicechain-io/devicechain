@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-update-management/schema"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ func TestUnitAdmissionPostgres(t *testing.T) {
 	for range 2 {
 		require.NoError(t, schema.NewUnitAdmissionSchema().Migrate(sys))
 	}
-	b := unitswap.Binding{Tenant: tenant, DeviceID: 4, Operation: "8b13afd7-547a-43fc-a814-fc4b6e66596c"}
+	b := unitswap.Binding{Tenant: tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 4, Next: 7, Operation: "8b13afd7-547a-43fc-a814-fc4b6e66596c"}
 	owner := unitswap.Owner{Store: mgr, CloseWork: func(tx *gorm.DB, b unitswap.Binding) error { return nil }}
 	db := mgr.DB(ctx)
 	tx := db.Begin()
@@ -44,7 +45,7 @@ func TestUnitAdmissionPostgres(t *testing.T) {
 	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
 	ack, err := owner.Release(ctx, b, 7)
 	require.NoError(t, err)
-	require.Equal(t, unitswap.Receipt{Binding: b, Owner: unitswap.Updates, Generation: 7}, ack)
+	require.Equal(t, unitswap.NewReceipt(b, unitswap.Updates, 7), ack)
 	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
 	require.NoError(t, admit(7))
 }

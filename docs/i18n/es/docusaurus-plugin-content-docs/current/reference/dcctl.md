@@ -674,7 +674,7 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -724,7 +724,7 @@ dcctl bulk-change abort TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -777,7 +777,7 @@ dcctl bulk-change create [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -804,7 +804,7 @@ An auditor verifies it offline with verify, against the instance's public trust 
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -845,7 +845,7 @@ dcctl bulk-change evidence export TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -874,7 +874,7 @@ dcctl bulk-change evidence initialize [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -911,7 +911,7 @@ dcctl bulk-change evidence trust [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -952,7 +952,7 @@ dcctl bulk-change evidence verify FILE [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -992,7 +992,7 @@ dcctl bulk-change lines TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1029,7 +1029,7 @@ dcctl bulk-change pause TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1082,7 +1082,7 @@ dcctl bulk-change plan [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1131,7 +1131,7 @@ dcctl bulk-change readiness [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1174,7 +1174,7 @@ dcctl bulk-change resolve TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1215,7 +1215,7 @@ dcctl bulk-change resume TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1266,7 +1266,7 @@ dcctl bulk-change reverse TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1304,7 +1304,7 @@ dcctl bulk-change start TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1361,7 +1361,7 @@ dcctl bulk-change state [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1400,7 +1400,7 @@ dcctl bulk-change status TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     identity password (required when signing in)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant token (required for tenant operations and offline evidence verification)
+  -t, --tenant string       tenant ID or visible name (exact ID required for offline verification, or for changes and export without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -1662,7 +1662,7 @@ dcctl device credentials DEVICE_TOKEN [flags]
       --page-size int32         maximum entries per list (default 100)
       --password string         password for the tenant identity
   -s, --server string           instance host for platform API calls (default "localhost")
-  -t, --tenant string           tenant that owns the device
+  -t, --tenant string           tenant ID or visible name of the device owner
       --tls[=true|false]        use HTTPS for platform endpoints (default true)
 ```
 
@@ -1810,7 +1810,7 @@ dcctl device token-quarantine <token> [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the tenant identity
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant that owns the token
+  -t, --tenant string       tenant ID or visible name of the token owner
       --tls[=true|false]    use HTTPS for platform endpoints (default true)
 ```
 
@@ -3898,7 +3898,7 @@ Read and change tenant intents using your own tenant identity. Reading requires 
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -3949,7 +3949,7 @@ dcctl intent counts TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -3987,7 +3987,7 @@ dcctl intent create [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4025,7 +4025,7 @@ dcctl intent edit TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4062,7 +4062,7 @@ dcctl intent get TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4100,7 +4100,7 @@ dcctl intent list [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4139,7 +4139,7 @@ dcctl intent plans TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4178,7 +4178,7 @@ dcctl intent preview [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4216,7 +4216,7 @@ dcctl intent publish TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4253,7 +4253,7 @@ dcctl intent resume TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4290,7 +4290,7 @@ dcctl intent retire TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4328,7 +4328,7 @@ dcctl intent rollback TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4367,7 +4367,7 @@ dcctl intent shadow-report TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4406,7 +4406,7 @@ dcctl intent status TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4444,7 +4444,7 @@ dcctl intent suspend TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 
@@ -4481,7 +4481,7 @@ dcctl intent versions TOKEN [flags]
       --otp string          one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --password string     password for the identity (required)
   -s, --server string       instance host for platform API calls (default "localhost")
-  -t, --tenant string       tenant whose intents to read or change (required)
+  -t, --tenant string       tenant ID or visible name (exact ID required for changes without a terminal)
       --tls[=true|false]    use https for platform endpoints
 ```
 

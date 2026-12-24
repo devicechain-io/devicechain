@@ -122,6 +122,9 @@ func finishOwnedSecrets(ctx context.Context, st *State, releaseErr error, steps 
 			return err
 		}
 		if err := s.run(ctx); err != nil {
+			if st.pause != nil {
+				return fmt.Errorf("finishing the paused release's Secret %s: %w. Rerun the same dcctl upgrade", s.Secret, err)
+			}
 			warn(fmt.Sprintf("the release succeeded, but Secret %s still holds credentials the release no longer uses: %v. "+
 				"Finish it with: %s", s.Secret, err, s.Cleanup))
 		}

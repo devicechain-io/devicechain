@@ -254,10 +254,10 @@ func pingServers(ctx context.Context, r Requester, gather time.Duration) ([]stri
 // which the failure happens: one server going away mid-walk should cost one page's
 // timeout, not the whole pass's remaining budget. The pass deadline (Reconciler.Run)
 // still bounds the total.
-func requestPage(ctx context.Context, r Requester, subject string, body []byte) (*nats.Msg, error) {
+func requestPage(ctx context.Context, request func(context.Context, string, []byte) (*nats.Msg, error), subject string, body []byte) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, connzRequestTimeout)
 	defer cancel()
-	return r.RequestWithContext(ctx, subject, body)
+	return request(ctx, subject, body)
 }
 
 // collectServer pages one server's connections into devices.
@@ -269,7 +269,7 @@ func collectServer(ctx context.Context, r Requester, instanceId, serverID string
 		if err != nil {
 			return err
 		}
-		msg, err := requestPage(ctx, r, subject, body)
+		msg, err := requestPage(ctx, r.RequestWithContext, subject, body)
 		if err != nil {
 			return fmt.Errorf("requesting connections from server %s: %w", serverID, err)
 		}

@@ -6,6 +6,7 @@
 package model
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -45,18 +46,33 @@ func cleanShadowLook(look cj.ShadowLook) cj.ShadowCensusObservation {
 	return e
 }
 
-func seedPublisher(t *testing.T, db *gorm.DB, b cj.ShadowBoot) {
+func registerReviewBoot(t *testing.T, db *gorm.DB, pod string) shadowBoot {
 	t.Helper()
-	require.NoError(t, db.Create(&shadowPublisher{b.BootID, b.PodUID, cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), ProcessStartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}).Error)
+	id := rand.Text()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	b := shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: id, PodName: pod, PodUID: pod + "-uid"},
+		NodeName: "node", Release: "v2", ProcessKeyID: id, StartedAt: at}
+	pin := cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: at, ProcessStartedAt: at}
+	look := cj.ShadowLook{ShadowBoot: b.ShadowBoot, Registered: pin, LookID: rand.Text()}
+	e := cleanShadowLook(look)
+	generation := cj.BrokerGeneration{StatefulSetUID: e.StatefulSetUID, Generation: 1, Revision: "rev"}
+	for i := range e.Replicas {
+		name := fmt.Sprintf("dc-nats-%d", i)
+		generation.Ordinals = append(generation.Ordinals, cj.BrokerOrdinal{PodUID: e.BrokerPods[name], ContainerID: name, ContainerStartedAt: at})
+	}
+	var err error
+	pin.Brokers, err = e.Broker.Pin(look, generation)
+	require.NoError(t, err)
+	require.NoError(t, insertShadowBoot(db, b, pin))
+	return b
 }
 
 func reviewFixture(t *testing.T) (shadowReview, string, *time.Time) {
 	t.Helper()
 	api := newCampaignTestApi(t)
 	db := api.RDB.Database
-	require.NoError(t, db.AutoMigrate(&shadowBoot{}, &shadowObservation{}, &shadowPublisher{}))
-	b := registerTestBoot(t, api, "old", "v2")
-	seedPublisher(t, db, b)
+	require.NoError(t, db.AutoMigrate(&shadowBoot{}, &shadowObservation{}, &shadowPublisher{}, &shadowBrokers{}))
+	b := registerReviewBoot(t, db, "old")
 	now := time.Date(2031, 1, 2, 3, 4, 5, 0, time.UTC)
 	return shadowReview{db, func() time.Time { return now }}, b.BootID, &now
 }
@@ -153,14 +169,19 @@ func TestShadowObservationBlockers(t *testing.T) {
 					e.ContainerID = ""
 				}
 			}
-			if name != "server replaced" && name != "set replaced" && name != "broker replaced with matching response" {
-				require.Error(t, checkShadowLook(second, e), "must also refuse as a first observation")
-			}
+			lookErr := checkShadowLook(second, e)
+			require.Error(t, lookErr, "must also refuse as a first observation")
 			require.Error(t, s.finish(t.Context(), second, e))
 			r := reviewRecord(t, s.db, id, 1)
 			require.Empty(t, r.FirstLook)
 			require.Nil(t, r.FirstAt)
 			require.Nil(t, r.ObservedAt)
+			if lookErr == errReviewBrokers {
+				require.Equal(t, shadowBrokerChanged, r.State)
+				_, err := s.begin(t.Context(), id)
+				require.ErrorIs(t, err, errReviewBrokers)
+				return
+			}
 			require.Equal(t, "RETRY", r.State)
 			firstReview(t, s, id) // a later clean answer cannot bridge the gap
 		})
@@ -329,23 +350,19 @@ func TestShadowObservationStallBeforeDeletion(t *testing.T) {
 func TestShadowObservationDropsAbandonedReviews(t *testing.T) {
 	ctx := t.Context()
 	s, id, now := reviewFixture(t)
-	var b shadowBoot
-	require.NoError(t, s.db.Take(&b).Error)
-	for _, name := range []string{"left", "waiting", "next"} {
-		b.BootID, b.ProcessKeyID = name, name
-		require.NoError(t, s.db.Create(&b).Error)
-		seedPublisher(t, s.db, b.ShadowBoot)
-	}
+	leftBoot := registerReviewBoot(t, s.db, "left").BootID
+	waiting := registerReviewBoot(t, s.db, "waiting").BootID
+	next := registerReviewBoot(t, s.db, "next").BootID
 	for range 2 { // clear one, so that its audit must survive
 		look, err := s.begin(ctx, id)
 		require.NoError(t, err)
 		_ = s.finish(ctx, look, cleanShadowLook(look))
 		*now = now.Add(time.Minute)
 	}
-	firstReview(t, s, "left")
-	firstReview(t, s, "waiting")
-	require.NoError(t, deleteShadowBoot(s.db, "left"))
-	_, err := s.begin(ctx, "next")
+	firstReview(t, s, leftBoot)
+	firstReview(t, s, waiting)
+	require.NoError(t, deleteShadowBoot(s.db, leftBoot))
+	_, err := s.begin(ctx, next)
 	require.NoError(t, err)
 	var left []shadowObservation
 	require.NoError(t, s.db.Order("boot_id").Find(&left).Error)
@@ -353,7 +370,7 @@ func TestShadowObservationDropsAbandonedReviews(t *testing.T) {
 	for _, r := range left {
 		states[r.BootID] = r.State
 	}
-	require.Equal(t, map[string]string{id: "OBSERVED", "waiting": "WAITING", "next": "CHECKING"}, states)
+	require.Equal(t, map[string]string{id: "OBSERVED", waiting: "WAITING", next: "CHECKING"}, states)
 }
 
 func TestShadowPinRequired(t *testing.T) {
@@ -378,6 +395,26 @@ func TestShadowPinRequired(t *testing.T) {
 			if column != "legacy" {
 				require.NoError(t, tx.Save(&original).Error)
 			}
+		})
+	}
+}
+
+func TestShadowReviewRequiresRegisteredBrokers(t *testing.T) {
+	for _, fault := range []string{"missing", "invalid"} {
+		t.Run(fault, func(t *testing.T) {
+			s, id, _ := reviewFixture(t)
+			pin := shadowBrokers{BootID: id}
+			want := "lacks a broker pin"
+			if fault == "missing" {
+				require.NoError(t, s.db.Delete(&pin).Error)
+				registerReviewBoot(t, s.db, "peer")
+			} else {
+				require.NoError(t, s.db.Model(&pin).UpdateColumn("generation", `{}`).Error)
+				want = "invalid broker pin"
+			}
+			look, err := s.begin(t.Context(), id)
+			require.ErrorContains(t, err, want)
+			require.Empty(t, look)
 		})
 	}
 }

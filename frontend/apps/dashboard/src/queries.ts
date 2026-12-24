@@ -11,7 +11,7 @@
 // A board is loaded one of two ways: fetched by token (the published snapshot, below), or
 // pasted in by an external embedder with no access to the service.
 
-import type { TypedDocument } from '@devicechain/client';
+import { gql, type TypedDocument } from '@devicechain/client';
 
 // ── user-management: authenticate a global identity ──────────────────────────
 // Anonymous (no bearer). Returns an instance-scoped identity token + the tenants
@@ -82,6 +82,34 @@ export interface SelectTenantResult {
 export interface SelectTenantVariables {
   identityToken: string;
   tenant: string;
+}
+
+// A tenant's display name is read by its own query, apart from sign-in, so that sign-in keeps
+// working against a user-management pod of the previous release (which refuses any document
+// selecting a field it does not serve) while old and new pods run side by side.
+// readMembershipNames never throws: a refused or failed read returns no names and the
+// chooser shows tenant IDs.
+export const IDENTITY_MEMBERSHIP_NAMES = `
+  query IdentityMembershipNames($identityToken: String!) {
+    identityMemberships(identityToken: $identityToken) {
+      tenant
+      tenantName
+    }
+  }
+` as unknown as TypedDocument<
+  { identityMemberships: { tenant: string; tenantName: string | null }[] },
+  { identityToken: string }
+>;
+
+export async function readMembershipNames(identityToken: string): Promise<Record<string, string>> {
+  try {
+    const data = await gql('user-management', IDENTITY_MEMBERSHIP_NAMES, { identityToken }, { anonymous: true });
+    const names: Record<string, string> = {};
+    for (const m of data.identityMemberships) if (m.tenantName?.trim()) names[m.tenant] = m.tenantName;
+    return names;
+  } catch {
+    return {};
+  }
 }
 
 export const SELECT_TENANT = `

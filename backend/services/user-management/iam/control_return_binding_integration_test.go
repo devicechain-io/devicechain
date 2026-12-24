@@ -186,7 +186,7 @@ func TestClaimsV20ReturnScanChanges(t *testing.T) {
 				require.NoError(t, c.Resume(ctx))
 			}
 			if change == "owner-to-local" {
-				back.ExpectedRevision, back.ExpectedEffectiveRevision = 3, 3
+				back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
 				for range 5 {
 					require.NoError(t, c.Resume(ctx))
 				}
@@ -233,7 +233,7 @@ func TestClaimsV20ReturnScanChanges(t *testing.T) {
 					}
 				case "owner-to-local":
 					other := back
-					other.RequestID, other.ExpectedRevision, other.ExpectedEffectiveRevision = "fast", 2, 2
+					other.RequestID = "fast"
 					_, err := c.Request(ctx, other)
 					require.NoError(t, err)
 					for range 6 {
@@ -264,8 +264,8 @@ func TestClaimsV20ReturnGoverningRevision(t *testing.T) {
 		require.NoError(t, c.Resume(ctx))
 	}
 
-	// A cancelled SHADOW leaves epoch one governing. The caller still
-	// expects revision one, so the fence commits but no return is queued.
+	// A cancelled SHADOW leaves epoch one governing. Only a caller
+	// expecting the live policy revisions can fence that release.
 	back := in
 	back.Target, back.RequestID = control.ModeShadow, "cancelled"
 	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
@@ -282,6 +282,13 @@ func TestClaimsV20ReturnGoverningRevision(t *testing.T) {
 	back.RequestID, back.ExpectedRevision, back.ExpectedEffectiveRevision = "stale", 1, 1
 	_, err = c.Request(ctx, back)
 	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+	var count int64
+	require.NoError(t, db.Model(&deliveryRecovery{}).Count(&count).Error)
+	require.Zero(t, count)
+	back.RequestID, back.ExpectedRevision, back.ExpectedEffectiveRevision = "recover", 2, 2
+	queued, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", queued.Phase)
 	var d deliveryRecovery
 	require.NoError(t, db.Take(&d).Error)
 	require.Equal(t, opened.Incarnation, d.Incarnation)
@@ -290,7 +297,68 @@ func TestClaimsV20ReturnGoverningRevision(t *testing.T) {
 	require.Equal(t, opened.Revision, d.Revision)
 	require.EqualValues(t, 1, d.ProofRound)
 	require.Equal(t, "PARTICIPATION_LOST", d.Reason)
-	var count int64
-	require.NoError(t, db.Model(&pendingReturn{}).Count(&count).Error)
-	require.Zero(t, count)
+	var pending pendingReturn
+	require.NoError(t, db.Take(&pending).Error)
+	require.Equal(t, cancelled.Epoch, pending.AfterEpoch)
+}
+
+func TestClaimsV20StatusDoesNotDecideDeliveryLoss(t *testing.T) {
+	ctx := t.Context()
+	c, db, in := returnFixture(t)
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	released := resumeUntil(t, c, in.Tenant, completeActivation)
+	require.True(t, released.Active)
+
+	scan := c.scan
+	c.scan = lostParticipation
+	for range 3 {
+		status, err := c.Status(ctx, in.Tenant)
+		require.NoError(t, err)
+		require.False(t, status.Active)
+		require.True(t, status.Fenced)
+		require.Equal(t, control.ModeShadow, status.Effective)
+		require.Equal(t, released.Epoch, status.Epoch)
+		var n int64
+		require.NoError(t, db.Model(&deliveryRecovery{}).Count(&n).Error)
+		require.Zero(t, n, "status must not commit a recovery decision")
+		require.True(t, hasBlocker(status, "PARTICIPATION_LOST"))
+	}
+	c.scan = scan
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, released, status, "a later healthy read can attest the same release")
+}
+
+func TestClaimsV20StaleReturnAfterSuccessorRelease(t *testing.T) {
+	ctx := t.Context()
+	c, db, in := returnFixture(t)
+	_, err := c.Request(ctx, in)
+	require.NoError(t, err)
+	first := resumeUntil(t, c, in.Tenant, completeActivation)
+	back := in
+	back.Target, back.RequestID = control.ModeShadow, "back"
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	_, err = c.Request(ctx, back)
+	require.NoError(t, err)
+	resumeUntil(t, c, in.Tenant, completeActivation)
+	in.RequestID, in.ExpectedRevision, in.ExpectedEffectiveRevision = "successor", 3, 3
+	_, err = c.Request(ctx, in)
+	require.NoError(t, err)
+	successor := resumeUntil(t, c, in.Tenant, completeActivation)
+	require.Greater(t, successor.Epoch, first.Epoch)
+	require.True(t, successor.Active)
+
+	scan := c.scan
+	c.scan = lostParticipation
+	back.RequestID = "stale"
+	_, err = c.Request(ctx, back)
+	require.ErrorIs(t, err, ErrControlAdmissionPolicyRevision)
+	var n int64
+	require.NoError(t, db.Model(&deliveryRecovery{}).Count(&n).Error)
+	require.Zero(t, n, "the stale return must not fence the successor")
+	c.scan = scan
+	status, err := c.Status(ctx, in.Tenant)
+	require.NoError(t, err)
+	require.Equal(t, successor, status)
 }

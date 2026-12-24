@@ -223,6 +223,30 @@ const IDENTITY_MEMBERSHIPS = graphql(`
   }
 `);
 
+// A tenant's display name is read by its own query, apart from sign-in, because a
+// service of the previous release refuses any document that selects the field and sign-in
+// must keep working while old and new pods run side by side. getIdentityMembershipNames
+// never throws: a refused or failed read returns no names and every list shows tenant IDs.
+const IDENTITY_MEMBERSHIP_NAMES = graphql(`
+  query IdentityMembershipNames($identityToken: String!) {
+    identityMemberships(identityToken: $identityToken) {
+      tenant
+      tenantName
+    }
+  }
+`);
+
+export async function getIdentityMembershipNames(identityToken: string): Promise<Record<string, string>> {
+  try {
+    const data = await gql('user-management', IDENTITY_MEMBERSHIP_NAMES, { identityToken }, { anonymous: true });
+    const names: Record<string, string> = {};
+    for (const m of data.identityMemberships) if (m.tenantName) names[m.tenant] = m.tenantName;
+    return names;
+  } catch {
+    return {};
+  }
+}
+
 // getIdentityMemberships re-reads the caller's live memberships from a valid
 // identity token so the tenant picker reflects a mid-session membership change
 // without a re-login. Runs anonymously — the token is validated as an argument.

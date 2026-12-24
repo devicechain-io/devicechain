@@ -609,21 +609,29 @@ func (m *Manager) projectMemberships(ctx context.Context, rec *sessionRecord, id
 		if (sso && !served[mem.TenantId]) || (!sso && id.PasswordFromInvitation && !mem.AdmitsInvitedPassword) {
 			continue
 		}
-		info := MembershipInfo{Tenant: mem.TenantId, Roles: roleTokens(mem.TenantRoles)}
+		info := MembershipInfo{Tenant: mem.TenantId, Roles: roleTokens(mem.TenantRoles), unavailable: true}
 		if tenant := tenants[mem.TenantId]; tenant != nil {
 			if !sso && !superuser {
 				info.SsoRequired = tenant.SsoEnforced
 				info.MfaRequired = !rec.secondFactor() && tenant.MfaEffectivelyRequired()
 			}
-			if _, err := memberTenantScope(tenant, &mem, superuser); err == nil &&
-				!info.SsoRequired && !info.MfaRequired && core.ValidateToken(info.Tenant) == nil &&
-				tenant.Name.Valid && strings.TrimSpace(tenant.Name.String) != "" {
-				info.TenantName = &tenant.Name.String
-			}
+			info.setTenantChoice(tenant, &mem, superuser)
 		}
 		out = append(out, info)
 	}
 	return out, nil
+}
+
+func (info *MembershipInfo) setTenantChoice(tenant *iam.Tenant, mem *iam.Membership, superuser bool) {
+	_, err := memberTenantScope(tenant, mem, superuser)
+	info.unavailable = err != nil || core.ValidateToken(info.Tenant) != nil
+	if info.canChooseTenant() && tenant.Name.Valid && strings.TrimSpace(tenant.Name.String) != "" {
+		info.TenantName = &tenant.Name.String
+	}
+}
+
+func (info MembershipInfo) canChooseTenant() bool {
+	return !info.unavailable && !info.SsoRequired && !info.MfaRequired
 }
 
 // clock is the current time, from the manager's injectable source.

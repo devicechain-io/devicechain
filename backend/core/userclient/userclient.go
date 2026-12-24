@@ -55,6 +55,8 @@ const (
 type Membership struct {
 	Tenant string   `json:"tenant"`
 	Roles  []string `json:"roles"`
+
+	TenantName string `json:"tenantName"`
 }
 
 // IdentityAuth is the result of login: the tenant-less identity token plus the
@@ -65,6 +67,21 @@ type IdentityAuth struct {
 	ExpiresAt     string       `json:"expiresAt"`
 	Superuser     bool         `json:"superuser"`
 	Memberships   []Membership `json:"memberships"`
+}
+
+// ReadTenantNames reads the current membership roster with display names. Keeping
+// this separate from sign-in allows ID-based sign-in on servers without tenantName.
+func (a IdentityAuth) ReadTenantNames(ctx context.Context, userGraphQL string) ([]Membership, error) {
+	var out struct{ IdentityMemberships []Membership }
+	err := graphqlPost(ctx, nil, userGraphQL, nil,
+		`query($token:String!){identityMemberships(identityToken:$token){tenant tenantName}}`,
+		map[string]any{"token": a.IdentityToken}, &out)
+	return out.IdentityMemberships, err
+}
+
+// QueryAdmin uses this already authenticated identity for an admin GraphQL request.
+func (a IdentityAuth) QueryAdmin(ctx context.Context, endpoint, query string, out any) error {
+	return graphqlPost(ctx, nil, endpoint, map[string]string{"Authorization": "Bearer " + a.IdentityToken}, query, nil, out)
 }
 
 // AuthToken is the result of selectTenant/refresh: a tenant access+refresh pair.

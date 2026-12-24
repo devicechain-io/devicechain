@@ -113,11 +113,10 @@ func runBulkChangeEvidenceExport(cmd *cobra.Command, args []string) error {
 	if err := bulkchange.RequireHTTPS(endpoint); err != nil {
 		return err
 	}
-	client, endpoint, err := bulkChangeSession(cmd)
+	client, endpoint, tenant, err := bulkChangeSession(cmd)
 	if err != nil {
 		return err
 	}
-	tenant, _ := cmd.Flags().GetString("tenant")
 	out, _ := cmd.Flags().GetString("out")
 	api := bulkchange.API{Client: client, Endpoint: endpoint}
 	if err := api.ExportEvidence(cmd.Context(), tenant, args[0], out); err != nil {
