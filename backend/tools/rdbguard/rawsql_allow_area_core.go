@@ -20,6 +20,13 @@ var rawAllowCore = rawAreaAllowList{
 				"Both tables carry CHECK (tenant_id IS NULL), so no tenant row can exist",
 		},
 
+		{
+			Path: "backend/core/controljournal/deletion_drain.go", Func: "CloseDeliveryForDeletion", Count: 2,
+			Why: "the tenant purge runs in the system context and names the two command-delivery tables by " +
+				"schema. The hold upsert writes tenant_id from the bound tenant and conflicts on it alone, and " +
+				"the open-send count filters tenant_id = ? with that same tenant",
+		},
+
 		// --- isolated PostgreSQL writer admission fixtures (integration only) ---
 		{
 			Path: "backend/core/test/writeradmission/postgres.go", Func: "Compatibility", Count: 4,
