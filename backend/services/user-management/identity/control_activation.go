@@ -304,8 +304,14 @@ func (s *ActivationSigner) Active(ctx context.Context) error {
 
 // ActiveKey resolves the key in use for distribution to owners. A retired one is refused.
 func (s *ActivationSigner) ActiveKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+	return s.OwnerKeys(ctx).Live(kid)
+}
+
+// OwnerKeys reads the instance registry for evidence on the owner transport. A signed release
+// or abort may outlive a rotation, so it needs the retired keys as well as the active one.
+func (s *ActivationSigner) OwnerKeys(ctx context.Context) controljournal.CollectorKeys {
 	// System context: a public key belongs to the instance, not to a tenant.
-	return s.CollectorKeys(s.db.DB(core.WithSystemContext(ctx))).Live(kid)
+	return s.CollectorKeys(s.db.DB(core.WithSystemContext(ctx)))
 }
 
 func activationPublicKey(db *gorm.DB, kid string) (ed25519.PublicKey, error) {
