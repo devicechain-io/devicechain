@@ -120,15 +120,27 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		api.touchFleetRuntime(ctx, op, &posted, &res.Hold)
 	}()
 
-	if fleetOTAExplicit(op) {
-		if err := api.retryFleetOTA(ctx, op, caps, mode, res); err != nil || op.Dispatch != FleetDispatchRunning {
-			return res, err
-		}
-	}
-
 	// 0. A timed-out control caller needs a chance to win the fence on retry.
 	// An abandoned marker expires; PostgreSQL never consults the process clock.
 	db := api.RDB.DB(ctx)
+	var canary *FleetOperationLine
+	if fleetOTAExplicit(op) {
+		recoverErr := api.retryFleetOTA(ctx, op, caps, mode, res)
+		settleErr := api.settleFleetOTA(ctx, op)
+		if err := errors.Join(recoverErr, settleErr); err != nil || op.Dispatch != FleetDispatchRunning {
+			return res, err
+		}
+		canary, err = fleetOTACanary(db, op)
+		if err != nil {
+			return res, err
+		}
+		if reason := fleetOTACanaryFailure(canary); reason != "" {
+			return api.pauseDriven(ctx, res, op, reason)
+		}
+		if canary != nil && canary.Posting != FleetPostingPlanned {
+			return res, nil
+		}
+	}
 	cutoff := fleetTimestampAfter(db, -30*time.Second, time.Time{})
 	var pending int64
 	if err := db.Model(&FleetOperationRuntime{}).
@@ -146,7 +158,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if err != nil {
 		return nil, err
 	}
-	if finish {
+	if finish && canary == nil {
 		return api.finishDriven(ctx, res, op)
 	}
 	if !post {
@@ -235,7 +247,12 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if !mode.holds() {
 		return api.holdWithdrawnPass(db, op, res)
 	}
-	due, err := api.selectFleetDueLines(db, op, limit, mode)
+	var due []FleetOperationLine
+	if canary != nil {
+		due, err = fleetDueLinesInRange(db, op, min(limit, 1), &fleetOrdinalBounds{hi: 1})
+	} else {
+		due, err = api.selectFleetDueLines(db, op, limit, mode)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -381,7 +398,7 @@ posting:
 	// is still a withdrawal: the pass holds for it rather than looking unheld.
 	stillPacing()
 	// 6. Completion.
-	if res.Hold == "" && !stop {
+	if res.Hold == "" && !stop && canary == nil {
 		_, finish, err := fleetDriveWork(db, op)
 		if err != nil {
 			return res, err

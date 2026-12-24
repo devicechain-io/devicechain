@@ -73,7 +73,7 @@ type fleetErasureLine struct {
 func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts fleetRowCounts) error {
 	query := tx.Model(&FleetOperationLine{}).Select("id").Where("target_id = ? AND redacted_at IS NULL", deviceID)
 	if repair {
-		query = query.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
+		query = query.Where("operation_id IN (?)", fleetErasureScope(tx.Model(&FleetOperation{}).Select("id")))
 	}
 	query = query.Limit(fleetErasureChunk).Session(&gorm.Session{})
 	var lines []fleetErasureLine
@@ -137,7 +137,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 		// settlement which committed after the hint read must not be overwritten.
 		changes := map[string]any{
 			"target_key": "", "prior": nil, "posted_value": nil, "claim_verdict": nil, "detail": "", "redacted_at": now,
-			"ota_source_instance": nil, "ota_assignment_token": nil, "ota_attempt_token": nil,
+			"ota_source_instance": nil, "ota_assignment_token": nil, "ota_attempt_token": nil, "ota_tenant_epoch": nil,
 			"posting":    gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL) THEN 'SKIPPED' ELSE posting END"),
 			"code":       gorm.Expr("CASE WHEN posting = 'PLANNED' OR (posting = 'DISPATCHING' AND ota_source_instance IS NOT NULL) OR (posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS')) THEN 'TARGET_ERASED' ELSE code END"),
 			"settlement": gorm.Expr("CASE WHEN posting = 'POSTED' AND (settlement IS NULL OR settlement = 'AMBIGUOUS') THEN 'AMBIGUOUS' ELSE settlement END"),
@@ -148,7 +148,7 @@ func redactFleetDeviceLinesOnTx(tx *gorm.DB, deviceID uint, repair bool, counts 
 			{Name: "id"}, {Name: "tenant_id"}, {Name: "operation_id"}, {Name: "resolution_id"},
 		}}).Where("id IN ? AND redacted_at IS NULL", ids)
 		if repair {
-			update = update.Where("operation_id IN (?)", fleetDrivableScope(tx.Model(&FleetOperation{}).Select("id")))
+			update = update.Where("operation_id IN (?)", fleetErasureScope(tx.Model(&FleetOperation{}).Select("id")))
 		}
 		if err := update.Updates(changes).Error; err != nil {
 			return err
@@ -258,7 +258,7 @@ func (api *Api) RepairFleetErasure(ctx context.Context) error {
 	lines := q("FleetOperationLine")
 	devices := db.Model(&Device{}).Select("1").Where(q("Device") + ".id = " + lines + ".target_id").
 		Where(q("Device") + ".tenant_id = " + lines + ".tenant_id")
-	ops := fleetDrivableScope(db.Model(&FleetOperation{}).Select("1")).
+	ops := fleetErasureScope(db.Model(&FleetOperation{}).Select("1")).
 		Where(q("FleetOperation") + ".id = " + lines + ".operation_id").Where(q("FleetOperation") + ".tenant_id = " + lines + ".tenant_id")
 	window := db.Where("target_id > ?", after)
 	next := int64(0) // the cursor after a finished window: the window's last device, or the start again

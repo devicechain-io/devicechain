@@ -231,7 +231,7 @@ func (c *OwnerClient) collectBoot(ctx context.Context, census Census, need Requi
 
 // Call addresses an exact, previously identified boot using the existing signed routes.
 func (c *OwnerClient) Call(ctx context.Context, boot cj.OwnerBoot, action string, request []byte) ([]byte, error) {
-	if c == nil || boot.KeyID == "" || (action != "floor" && action != "delivery" && (action != "registered" || boot.Area != cj.CommandDelivery)) {
+	if c == nil || boot.KeyID == "" || (action != "floor" && action != "operation" && action != "delivery" && (action != "registered" || boot.Area != cj.CommandDelivery)) {
 		return nil, cj.ErrOwnerProof
 	}
 	ctx, cancel := context.WithTimeout(ctx, ownerRequestTimeout)
