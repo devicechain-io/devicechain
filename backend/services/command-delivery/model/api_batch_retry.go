@@ -60,6 +60,7 @@ type retryPlan struct {
 	original       *CommandBatch
 	includeUnknown bool
 	provenRefused  map[string]bool
+	expected       map[string]frozenUnit
 }
 
 // RetryCommandBatch re-issues the original batch's command to a subset of its devices that did
@@ -142,8 +143,10 @@ func (api *Api) decideRetry(ctx context.Context, request *CommandBatchRetryReque
 
 // retryTargetState is one device's standing in the original batch.
 type retryTargetState struct {
-	status  string
-	outcome string
+	DeviceToken                       string
+	Status                            string
+	Outcome                           sql.NullString
+	DeviceIncarnation, UnitGeneration sql.NullInt64
 }
 
 // checkRetryEligibility proves every named device may be retried, or refuses with the devices
@@ -165,17 +168,25 @@ type retryTargetState struct {
 // larger refusal set it cannot say whether a device outside the sample was a member.
 func (api *Api) checkRetryEligibility(db *gorm.DB, plan *retryPlan, devices []string) error {
 	states := make(map[string]retryTargetState, len(devices))
-	for start := 0; start < len(devices); start += retryLookupChunk {
-		end := min(start+retryLookupChunk, len(devices))
-		var rows []Command
-		if err := db.Model(&Command{}).
-			Select("device_token", "status", "outcome").
-			Where("batch_id = ? AND device_token IN ?", plan.original.ID, devices[start:end]).
-			Find(&rows).Error; err != nil {
+	if api.Replacement != nil {
+		plan.expected = make(map[string]frozenUnit, len(devices))
+	}
+	for chunk := range slices.Chunk(devices, retryLookupChunk) {
+		var rows []retryTargetState
+		q := db.Model(&Command{}).Select("device_token", "status", "outcome")
+		if plan.expected != nil {
+			q = q.Select("commands.device_token, commands.status, commands.outcome, commands.device_incarnation, binding.unit_generation").
+				Joins(`LEFT JOIN "command-delivery".command_units AS binding
+					ON binding.tenant_id = commands.tenant_id AND binding.command_id = commands.id`)
+		}
+		if err := q.Where("batch_id = ? AND device_token IN ?", plan.original.ID, chunk).Find(&rows).Error; err != nil {
 			return err
 		}
 		for _, row := range rows {
-			states[row.DeviceToken] = retryTargetState{status: row.Status, outcome: row.Outcome.String}
+			states[row.DeviceToken] = row
+			if plan.expected != nil {
+				plan.expected[row.DeviceToken] = frozenUnit{row.DeviceIncarnation, row.UnitGeneration}
+			}
 		}
 	}
 
@@ -221,6 +232,10 @@ func (api *Api) checkRetryEligibility(db *gorm.DB, plan *retryPlan, devices []st
 	}
 	for _, device := range devices {
 		state, hasRow := states[device]
+		if plan.expected != nil && (hasRow || refusedOK[device]) && !plan.expected[device].known() {
+			flag(device, RejectRetryNotEligible, "this batch did not bind a physical unit; issue a fresh command")
+			continue
+		}
 		if !hasRow {
 			if !refusedOK[device] {
 				flag(device, RejectRetryNotAMember,
@@ -235,11 +250,11 @@ func (api *Api) checkRetryEligibility(db *gorm.DB, plan *retryPlan, devices []st
 			flag(device, RejectRetryNotEligible, "another retry of this batch, or of a batch it retries or that retries it, already covers this device")
 			continue
 		}
-		if !CommandStatus(state.status).Terminal() {
+		if !CommandStatus(state.Status).Terminal() {
 			flag(device, RejectRetryNotEligible, "this device's command is still in flight")
 			continue
 		}
-		switch CommandOutcome(state.outcome) {
+		switch CommandOutcome(state.Outcome.String) {
 		case OutcomeNotDelivered, OutcomeRejected:
 		case OutcomeSucceeded:
 			flag(device, RejectRetryNotEligible, "this device's command already succeeded")

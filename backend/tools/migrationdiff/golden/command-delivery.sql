@@ -800,7 +800,9 @@ CREATE TABLE "command-delivery".campaign_elements (
  retry_batch_token character varying(128),
  claimed_by character varying(64),
  claimed_at timestamp with time zone,
- origin_class character varying(16)
+ origin_class character varying(16),
+ planned_device_id bigint,
+ planned_unit_generation bigint
 );
 CREATE TABLE "command-delivery".campaigns (
  id bigint NOT NULL,

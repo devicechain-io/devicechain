@@ -197,15 +197,16 @@ func (v *EnqueueValidator) ValidateUnitEnqueueBatch(ctx context.Context, tokens 
 				continue
 			}
 			delete(rows, token)
+			if row.Unit != nil {
+				units[token] = row.resolved
+			}
 			if !*row.Allowed {
 				reason := row.Reason
 				if reason == "" {
 					reason = "command is not valid for this device"
 				}
 				refusals = append(refusals, model.BatchDeviceRefusal{DeviceToken: token, Code: row.Code, Reason: reason})
-				continue
 			}
-			units[token] = row.resolved
 		}
 	}
 	return refusals, units, nil

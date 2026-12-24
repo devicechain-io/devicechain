@@ -33,7 +33,7 @@ func TestUnitBatchAsksForEachTokenOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]string{{"a", "b"}}, asked)
 	require.Len(t, refusals, 1)
-	require.Len(t, units, 1)
+	require.Len(t, units, 2, "a refused device keeps its resolved unit: a campaign judges it by that identity")
 }
 
 // A refusal that arrives without a reason still carries one, in the single and the batch path.

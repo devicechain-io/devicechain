@@ -99,7 +99,9 @@ type batchOptions struct {
 	// campaign marks the batch as a campaign's scheduled cycle: its commands are this service's
 	// own effect, so the control-admission evidence names this service as the writer, not
 	// whoever's token the scheduler pass happens to run under.
-	campaign bool
+	campaign       bool
+	expected       map[string]frozenUnit
+	settleReplaced func(*gorm.DB, []BatchDeviceRefusal) error
 	// refusals, when set, receives the COMPLETE per-device refusal list of a batch this call
 	// created. The stored record keeps at most a hundred per code; an in-process caller that
 	// tracks every device needs every refusal. Left untouched on a replay, whose refusals this
@@ -254,9 +256,6 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// assumption the metric quietly depends on.
 	acct.targetKind = targetKindLabel(targets.kind)
 
-	if retry != nil && api.Replacement != nil {
-		return nil, unitswap.ErrUnavailable
-	}
 	refusals, incarnations, units, err := api.validateBatchTargets(ctx, targets.deviceTokens, request.Name, payload)
 	if err != nil {
 		return nil, err
@@ -266,7 +265,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// A retry copies a command decided for specific devices, not for whoever holds their tokens
 	// now. A replaced device is refused like any other, so one of them obeys allowPartial and
 	// does not block the rest of the fleet.
-	if retry != nil {
+	if retry != nil && api.Replacement == nil {
 		judged := make(map[string]bool, len(admissible))
 		for _, device := range admissible {
 			judged[device] = true
@@ -292,6 +291,15 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	if len(windowRefusals) > 0 {
 		refusals = append(refusals, windowRefusals...)
 		admissible = withoutRefused(admissible, windowRefusals)
+	}
+	// A campaign's replacement verdict also applies to targets already refused before admission.
+	if opts != nil && opts.expected != nil {
+		for i, refusal := range refusals {
+			unit := units[refusal.DeviceToken]
+			if !opts.expected[refusal.DeviceToken].matches(unit.DeviceID, unit.Generation) {
+				refusals[i] = replacedUnitRefusal(refusal.DeviceToken)
+			}
+		}
 	}
 
 	// 🔴 A per-device refusal fails the WHOLE batch unless the caller opted in. allowPartial
@@ -429,6 +437,18 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			partial = &denied
 		}
 		prepared := prepareBatchCommands(created, admissible, holds, stamps, incarnations, units, expiresAt, effect)
+		var expected map[string]frozenUnit
+		if retry != nil {
+			expected = retry.expected // Re-read above under the batch lock.
+		} else if opts != nil {
+			expected = opts.expected
+		}
+		if expected != nil {
+			for i := range prepared {
+				unit := expected[prepared[i].DeviceToken]
+				prepared[i].expected = &unit
+			}
+		}
 		admitted, err := api.admitEnqueue(tx, receipt, prepared, partial)
 		if err != nil {
 			return err
@@ -518,6 +538,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			acct.replay = true
 			conflicted = true
 			return nil
+		}
+		if opts != nil && opts.settleReplaced != nil {
+			if err := opts.settleReplaced(tx, refusals); err != nil {
+				return err
+			}
 		}
 		var insertErr error
 		written, insertErr = insertBatchCommands(tx, created, admitted, evidence)

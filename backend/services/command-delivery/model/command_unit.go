@@ -21,6 +21,19 @@ type CommandUnit struct {
 	ScopeAnchors                    rdb.Anchors `gorm:"type:text[]"`
 }
 
+// A zero generation is valid only when it was explicitly recorded.
+type frozenUnit struct {
+	deviceID, generation sql.NullInt64
+}
+
+func (u frozenUnit) known() bool {
+	return u.deviceID.Valid && u.deviceID.Int64 > 0 && u.generation.Valid
+}
+
+func (u frozenUnit) matches(id, generation uint) bool {
+	return u.known() && uint(u.deviceID.Int64) == id && uint(u.generation.Int64) == generation
+}
+
 func (CommandUnit) ScopedBy() rdb.ScopeRule {
 	return rdb.AnchorColumn("scope_anchors", rdb.AllowScopedCreate)
 }
