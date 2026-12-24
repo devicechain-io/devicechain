@@ -50,4 +50,26 @@ spec:
       port: {{ $port.port }}
       targetPort: {{ $port.name }}
     {{- end }}
+{{- if and (eq $area "command-delivery") (include "devicechain.claimReadinessReleaseName" $root) (has "device-management" (splitList "," (include "devicechain.enabledAreas" $root))) }}
+---
+{{- /* The one name for command-delivery's private owner port. Headless, so it routes to pod
+addresses only, and the NetworkPolicy lets only device-management's and user-management's pods
+connect. The area's own Service above never names the port. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: command-delivery-gate
+  namespace: {{ include "devicechain.instanceNamespace" $root }}
+  labels:
+    {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 4 }}
+  ports:
+    - name: owner-rpc
+      protocol: TCP
+      port: {{ include "devicechain.ownerRPCPort" $root }}
+      targetPort: owner-rpc
+{{- end }}
 {{- end }}

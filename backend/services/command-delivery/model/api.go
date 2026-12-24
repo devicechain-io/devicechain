@@ -189,7 +189,10 @@ type HeldCommandCeilingResolver interface {
 }
 
 type Api struct {
-	OwnerTransport  *controljournal.OwnerTransport
+	OwnerTransport *controljournal.OwnerTransport
+	// DispatchGate is the store the owner listener serves the signed gate through; nil until a
+	// build with the dispatch authority installs it.
+	DispatchGate    *DispatchStore
 	PlacementMirror controljournal.PlacementMirror
 	shadow          *shadowSender
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
