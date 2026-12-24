@@ -8,13 +8,19 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	dctest "github.com/devicechain-io/dc-microservice/test"
+	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -317,4 +323,196 @@ func TestClaimsV20CDPublisherInstallMeetsOldWriters(t *testing.T) {
 	_, err = tenantpurge.Sweep(ctx, session(), plan, "staying", time.Now().UTC(), nil)
 	require.NoError(t, err)
 	require.ErrorContains(t, api.shadowClear(ctx, nil), "during", "a purge removed an instance registration")
+}
+
+// JetStream's NoAck stream stores the publish and withholds its PubAck.
+// The count below proves this is an ambiguous write, not a refused request.
+func TestShadowPublishSurvivesTakeoverPG(t *testing.T) {
+	for _, scenario := range []string{"lost", "replacement", "acknowledged", "refused"} {
+		t.Run(scenario, func(t *testing.T) {
+			database := "dcshadow_" + scenario
+			api := newPostgresApiOn(t, database)
+			sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+			require.NoError(t, sys.Exec("TRUNCATE command_dispatch_reservations, command_shadow_boots, command_shadow_observations CASCADE").Error)
+			peer := reopenPostgresApi(t, database, len(Migrations))
+			ctx := core.WithTenant(t.Context(), "acme")
+			cmd := pgCommand(t, api, ctx, "send", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+			broker := dctest.StartJetStream(t)
+			nc, err := nats.Connect(broker.ClientURL())
+			require.NoError(t, err)
+			t.Cleanup(nc.Close)
+			js, err := nc.JetStream()
+			require.NoError(t, err)
+			lost := scenario == "lost" || scenario == "replacement"
+			_, err = js.AddStream(&nats.StreamConfig{Name: "COMMAND", Subjects: []string{"device.pump"}, NoAck: lost})
+			require.NoError(t, err)
+			for i, replica := range []*Api{api, peer} {
+				replica.shadow.boot = registerReviewBoot(t, sys, fmt.Sprintf("cd-%d", i), nc.ConnectedServerId()).ShadowBoot
+			}
+			type result struct {
+				api   *Api
+				ctx   context.Context
+				leave func()
+				nonce string
+				won   bool
+				err   error
+			}
+			start := make(chan struct{})
+			results := make(chan result, 2)
+			for _, replica := range []*Api{api, peer} {
+				go func() {
+					<-start
+					claim, leave, err := replica.enterShadowSend(ctx, true)
+					r := result{api: replica, ctx: claim, leave: leave, err: err}
+					if err == nil {
+						r.nonce, r.won, r.err = replica.MarkSent(claim, cmd.ID)
+					}
+					results <- r
+				}()
+			}
+			close(start)
+			first, other := <-results, <-results
+			require.NoError(t, first.err)
+			require.NoError(t, other.err)
+			defer first.leave()
+			defer other.leave()
+			if other.won {
+				first, other = other, first
+			}
+			require.True(t, first.won)
+			require.False(t, other.won)
+			api, peer = first.api, other.api
+			boot, claim, nonce := api.shadow.boot, first.ctx, first.nonce
+			// The takeover can see the obligation even before a byte was sent.
+			require.ErrorContains(t, checkShadowDispatches(peer.RDB.Database, boot.BootID), "unresolved SHADOW handoffs")
+			var sendErr error
+			if scenario == "refused" {
+				sendErr = messaging.ErrDevicePublishUnavailable
+			} else {
+				send, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				ack, err := nc.RequestWithContext(send, "device.pump", []byte(nonce))
+				sendErr = err
+				if lost {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.NoError(t, err)
+					require.Contains(t, string(ack.Data), `"stream":"COMMAND"`)
+				}
+			}
+			// In the lost case the publisher dies before recording any outcome.
+			if scenario != "lost" {
+				open, err := SettleShadowPublish(claim, cmd.ID, nonce, sendErr, scenario == "refused")
+				require.NoError(t, err)
+				require.Equal(t, lost, open)
+			}
+			if scenario == "refused" {
+				require.NoError(t, api.DeferClaim(ctx, cmd.ID, nonce))
+				assertStatus(t, api, ctx, cmd.Token, CommandQueued)
+			}
+			want := uint64(1)
+			if scenario == "refused" {
+				want = 0
+			}
+			info, err := js.StreamInfo("COMMAND")
+			require.NoError(t, err)
+			require.Equal(t, want, info.State.Msgs)
+			if lost {
+				// The persisted obligation survives even with no local sockets or sends.
+				stopped := NewApi(peer.RDB)
+				stopped.shadow.boot = boot
+				require.ErrorContains(t, stopped.stopShadowSends(ctx, true), "unresolved SHADOW handoffs")
+				// Even a stale worker's release cannot return the open command.
+				_, moved, err := peer.ReleaseClaim(ctx, cmd.ID, nonce)
+				require.NoError(t, err)
+				require.False(t, moved)
+				_, won, err := peer.MarkSent(ctx, cmd.ID)
+				require.NoError(t, err)
+				require.False(t, won)
+				assertStatus(t, peer, ctx, cmd.Token, CommandSent)
+
+				// A prior pull and a long wait cannot make a new handout safe.
+				require.NoError(t, sys.Exec("UPDATE commands SET delivery_attempts=1,sent_time=? WHERE id=?",
+					time.Now().Add(-2*PullAckWait), cmd.ID).Error)
+				peer.commandBoundary = func(*cj.Row, control.Activation, control.PolicyStamp) control.Action {
+					return control.ActionDefer
+				}
+				old := loadOrFail(t, peer, ctx, cmd.ID)
+				pull, err := peer.claimForPull(ctx, old, cmd.DeviceToken)
+				require.NoError(t, err)
+				require.Nil(t, pull, "HTTP pull reused an uncertain broker send")
+			}
+
+			review := shadowReview{db: sys}
+			look, err := review.begin(ctx, boot.BootID)
+			require.NoError(t, err)
+			observed := func(look cj.ShadowLook, id string) cj.ShadowCensusObservation {
+				e := cleanShadowLook(look)
+				member := e.Broker.Servers["dc-nats-0"]
+				member.ID = id
+				e.Broker.Servers["dc-nats-0"] = member
+				return e
+			}
+			original := nc.ConnectedServerId()
+			require.ErrorContains(t, review.finish(ctx, look, observed(look, original)), "first observation")
+			require.NoError(t, sys.Exec("UPDATE command_shadow_observations SET first_at=clock_timestamp()-interval '61 seconds' WHERE boot_id=?", boot.BootID).Error)
+			review = shadowReview{db: peer.RDB.DB(core.WithSystemContext(t.Context()))}
+			second, err := review.begin(ctx, boot.BootID)
+			require.NoError(t, err)
+			if scenario == "replacement" {
+				broker.Shutdown()
+				replacement := dctest.StartJetStream(t)
+				require.NotEqual(t, original, replacement.ID())
+				require.ErrorIs(t, review.finish(ctx, second, observed(second, replacement.ID())), errReviewBrokers)
+				_, err := review.begin(ctx, boot.BootID)
+				require.ErrorIs(t, err, errReviewBrokers)
+				require.ErrorContains(t, checkShadowDispatches(peer.RDB.Database, boot.BootID), "unresolved SHADOW handoffs")
+			} else {
+				err := review.finish(ctx, second, observed(second, original))
+				if lost {
+					require.ErrorContains(t, err, "unresolved SHADOW handoffs")
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, "OBSERVED", reviewRecord(t, sys, boot.BootID, 0).State)
+					late := pgCommand(t, api, ctx, "late", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+					_, won, err := api.MarkSent(claim, late.ID)
+					require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+					require.False(t, won, "a cleared boot cannot open another send")
+				}
+			}
+		})
+	}
+}
+
+func TestShadowClearanceSeesCommittedBeginPG(t *testing.T) {
+	api := newPostgresApiOn(t, "dcshadowclearancewait")
+	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+	ctx := core.WithTenant(t.Context(), "acme")
+	boot := registerReviewBoot(t, sys, "old")
+	cmd := pgCommand(t, api, ctx, "wait", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+	review := shadowReview{db: sys}
+	firstReview(t, review, boot.BootID)
+	require.NoError(t, sys.Exec("UPDATE command_shadow_observations SET first_at=clock_timestamp()-interval '61 seconds' WHERE boot_id=?", boot.BootID).Error)
+	second, err := review.begin(ctx, boot.BootID)
+	require.NoError(t, err)
+
+	writer := api.RDB.DB(ctx).Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	pending := shadowDispatch{api, boot.ShadowBoot}
+	require.NoError(t, pending.lock(writer))
+	clear := make(chan error, 1)
+	go func() {
+		clear <- sys.Connection(func(conn *gorm.DB) error {
+			if err := conn.Exec("SET default_transaction_isolation TO 'repeatable read'").Error; err != nil {
+				return err
+			}
+			defer conn.Exec("RESET default_transaction_isolation")
+			return (shadowReview{db: conn}).finish(core.WithSystemContext(t.Context()), second, cleanShadowLook(second))
+		})
+	}()
+	waitForLockWaiters(t, sys, 1)
+	require.NoError(t, pending.record(writer, cmd, uuid.NewString()))
+	require.NoError(t, writer.Commit().Error)
+	require.ErrorContains(t, <-clear, "unresolved SHADOW handoffs")
 }
