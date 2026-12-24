@@ -20,6 +20,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.event_scope_versions", `"device-management".event_scope_versions`, "tenant_id = ?", 1},
 		{"device-management.geo_fence_set_versions", `"device-management".geo_fence_set_versions`, "tenant_id = ?", 1},
 		{"device-management.control_activation_identities", `"device-management".control_activation_identities`, "tenant_id = ?", 1},
+		{"device-management.control_activation_rounds", `"device-management".control_activation_rounds`, "tenant_id = ?", 1},
 		{"device-management.control_activation_undo", `"device-management".control_activation_undo`, "tenant_id = ?", 1},
 		{"device-management.control_activation_aborts", `"device-management".control_activation_aborts`, "tenant_id = ?", 1},
 		{"device-management.control_delivery_holds", `"device-management".control_delivery_holds`, "tenant_id = ?", 1},

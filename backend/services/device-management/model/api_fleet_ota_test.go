@@ -207,6 +207,7 @@ func (s *otaStanding) PrincipalStanding(_ context.Context, principals, authoriti
 
 func TestFleetOTAApproval(t *testing.T) {
 	api, ctx := otaFixture(t)
+	api.OTAHandoff = FleetOTAPeer{}
 	r := otaRequest("d1")
 	weak := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: alice.Name, Authorities: []string{"device:write", "fleet:operate"}})
 	_, err := api.CreateFleetOperation(weak, r, alice.Name)
@@ -241,6 +242,64 @@ func TestFleetOTAApproval(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.FleetEvidenceStatus(weak, r.Token)
 	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestFleetOTAAdmission(t *testing.T) {
+	api, ctx := otaFixture(t)
+	db := api.RDB.DB(ctx)
+	req := otaRequest("d1")
+	op, err := api.CreateFleetOperation(ctx, req, alice.Name)
+	require.NoError(t, err)
+	_, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	api.OTAHandoff = FleetOTAPeer{}
+	restore := OpenFleetActivationForTest(func(*gorm.DB) error { return ErrFleetOperationNotActivated })
+	defer restore()
+	op, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, alice)
+	require.NoError(t, err)
+	var line FleetOperationLine
+	require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)
+	lease := FleetLease{op.ExecutionEpoch, op.Grantee, time.Now().Add(FleetLeaseTTL)}
+	for _, tc := range []struct {
+		kind, target string
+		protocol     int32
+		want         bool
+	}{
+		{FleetKindOTAAssign, fleetTargetKindDeviceList, 4, true},
+		{FleetKindOTAAssign, fleetTargetKindDeviceList, 3, false},
+		{FleetKindOTAAssign, fleetTargetKindSnapshot, 4, false},
+		{FleetKindConfigSet, fleetTargetKindDeviceList, 4, false},
+	} {
+		header := *op
+		header.Kind, header.TargetKind, header.DriverProtocol = tc.kind, tc.target, tc.protocol
+		require.NoError(t, db.Model(op).Updates(map[string]any{
+			"kind": tc.kind, "target_kind": tc.target, "driver_protocol": tc.protocol,
+		}).Error)
+		require.Equal(t, tc.want, api.fleetCanPost(&header), tc)
+		var count int64
+		require.NoError(t, db.Model(op).Where("id = ?", op.ID).Scopes(api.fleetDriverScope).Count(&count).Error)
+		require.Equal(t, tc.want, count == 1, tc)
+	}
+	require.NoError(t, db.Model(op).Updates(map[string]any{"kind": FleetKindOTAAssign, "driver_protocol": 4}).Error)
+	closed := OpenFleetKindsForTest(ledger.Executable)
+	defer closed()
+	require.False(t, api.fleetCanPost(op), "closed admission permitted a reservation")
+	result, err := api.PostFleetLine(ctx, op.ID, line.ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostFenceRefused, result.Outcome)
+	var count int64
+	require.NoError(t, db.Model(op).Where("id = ?", op.ID).Scopes(api.fleetDriverScope).Count(&count).Error)
+	require.Zero(t, count, "closed admission discovered a fresh reservation")
+	require.NoError(t, db.Model(&line).Update("posting", fleetOTAPending).Error)
+	require.NoError(t, db.Model(op).Where("id = ?", op.ID).Scopes(api.fleetDriverScope).Count(&count).Error)
+	require.EqualValues(t, 1, count, "committed reservations must stay discoverable")
+	_, err = api.PauseFleetOperation(ctx, req.Token, alice.Name)
+	require.NoError(t, err)
+	_, err = api.ResumeFleetOperation(ctx, req.Token, op.ContractDigest, nil, alice)
+	requireFleetCode(t, err, FleetCodeNotActivated)
+	closed()
+	_, err = api.ResumeFleetOperation(ctx, req.Token, op.ContractDigest, nil, alice)
+	require.NoError(t, err)
 }
 
 func TestFleetOTAReversalVisibility(t *testing.T) {

@@ -324,6 +324,26 @@ func TestAreaBoundPeersAreReadyOnTheCredentialAlone(t *testing.T) {
 	}
 }
 
+func TestFleetOTAMintReadiness(t *testing.T) {
+	withAreaCredential(t, "")
+	infra := config.InfrastructureConfiguration{UserManagement: config.UserManagementConfiguration{Hostname: "um", Port: 8080, InternalPort: 8082}}
+	infra.ServiceAuth.Secret = testAreaCredential
+	if err := BoundMintReady(infra, auth.FleetOTACaller); !errors.Is(err, ErrPeerNotConfigured) {
+		t.Fatalf("missing mounted credential: Ready() = %v", err)
+	}
+	path := auth.AreaMintCredentialFile(areaCredentialDir, auth.FleetOTACaller)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(testAreaCredential), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	infra.ServiceAuth.Secret = ""
+	if err := BoundMintReady(infra, auth.FleetOTACaller); err != nil {
+		t.Fatalf("mounted credential: Ready() = %v", err)
+	}
+}
+
 // The credential reaches only the mint request's header: not an error, not the target.
 func TestAreaBoundCredentialIsNeverEchoed(t *testing.T) {
 	withAreaCredential(t, testAreaCredential)

@@ -14,6 +14,11 @@ var rawAllowCore = rawAreaAllowList{
 				"has a singleton primary key and CHECK (tenant_id IS NULL), so no tenant row can exist. The schema name is " +
 				"formatted in and is refused unless it is one of the two owner constants",
 		},
+		{
+			Path: "backend/core/test/ownerqual/route.go", Func: "RaiseWriterFloor", Count: 1,
+			Why: "a disposable owner database: registers the test server's logins and raises the instance floor, then undoes both. " +
+				"Both tables carry CHECK (tenant_id IS NULL), so no tenant row can exist",
+		},
 
 		// --- isolated PostgreSQL writer admission fixtures (integration only) ---
 		{

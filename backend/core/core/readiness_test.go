@@ -97,6 +97,17 @@ func TestReadinessGate_BeginDrainIdempotent(t *testing.T) {
 	assert.True(t, g.Draining())
 }
 
+// awaitAuthGateEnd waits for the loop itself. The gate opens before its last log line, so a test
+// that returned on an open gate left the loop reading the global logger under the next test.
+func awaitAuthGateEnd(t *testing.T, ended <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(30 * time.Second):
+		t.Error("the auth loop did not end")
+	}
+}
+
 // StartAuthGate opens the gate once the background fetch succeeds, after retrying
 // past transient failures.
 func TestStartAuthGate_OpensAfterRetries(t *testing.T) {
@@ -114,18 +125,18 @@ func TestStartAuthGate_OpensAfterRetries(t *testing.T) {
 		return v, nil
 	}
 
-	ms.StartAuthGate(context.Background(), fetch)
+	ended := ms.StartAuthGate(context.Background(), fetch)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	assert.NoError(t, ms.Readiness.WaitReady(ctx))
 	assert.Same(t, v, ms.Readiness.Validator())
+	awaitAuthGateEnd(t, ended)
 }
 
 // StartAuthGate stops retrying when its context is cancelled and never opens. "Stopped" is
-// told apart from "still spinning" by counting fetches: with a 1ms retry interval a loop that
-// kept going would fetch dozens of times in the window, while one that honours the cancellation
-// fetches exactly once (the attempt it was already making) and never again.
+// told apart from "still spinning" by the loop ending: one that honours the cancellation fetches
+// exactly once (the attempt it was already making) and never again.
 func TestStartAuthGate_StopsOnCancel(t *testing.T) {
 	defer func(d time.Duration) { authGateRetryInterval = d }(authGateRetryInterval)
 	authGateRetryInterval = time.Millisecond
@@ -135,12 +146,12 @@ func TestStartAuthGate_StopsOnCancel(t *testing.T) {
 	cancel()
 
 	var fetches atomic.Int32
-	ms.StartAuthGate(ctx, func(context.Context) (*auth.Validator, error) {
+	ended := ms.StartAuthGate(ctx, func(context.Context) (*auth.Validator, error) {
 		fetches.Add(1)
 		return nil, context.Canceled
 	})
 
-	time.Sleep(100 * time.Millisecond)
+	awaitAuthGateEnd(t, ended)
 	assert.False(t, ms.Readiness.Ready())
 	assert.Equal(t, int32(1), fetches.Load(), "the auth loop kept fetching after its context was cancelled")
 }

@@ -303,6 +303,23 @@ func (c Census) CreationWriterHash() []byte {
 	return c.writerHash(cj.UserManagement, cj.CommandDelivery)
 }
 
+// CreationCapable reports whether a tenant can be born through these writers. A birth records
+// only shadow mode over an empty history, so it needs every writer of both areas verified on
+// this release, and not the enforcement or transport support that activation needs. Capable,
+// which recovery reads, still needs those.
+func (c Census) CreationCapable(tenant string) bool {
+	if len(c.IssuerBlockers()) != 0 || c.CreationWriterHash() == nil {
+		return false
+	}
+	for _, b := range c.Blockers {
+		if b.Code != "WRITER_ENFORCEMENT_UNAVAILABLE" && b.Code != "WRITER_TRANSPORT_UNSUPPORTED" {
+			return false
+		}
+	}
+	e := c.Evidence[cj.CommandDelivery]
+	return e.Tenant == tenant && e.WriterProtocol == cj.WriterProtocol
+}
+
 // HasOwnerInventory checks only the area still owing a durable readback.
 // Never use a partial inventory to establish a new proof round.
 func (c Census) HasOwnerInventory(area string) bool {

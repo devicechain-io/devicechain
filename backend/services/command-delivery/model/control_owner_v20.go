@@ -172,12 +172,34 @@ func (api *Api) AnswerControlOperation(ctx context.Context, process *controljour
 		return nil, errControlDeferred
 	}
 	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) {
+		if op.Target == control.ModeEnforce && op.Action != controljournal.ReceiptAborted {
+			return time.Time{}, errControlDeferred // only with its routes, see AnswerRouteOperation
+		}
 		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.TenantId)
 		if err != nil {
 			return time.Time{}, err
 		}
 		return api.ApplyControlOperation(bound, op)
 	})
+}
+
+// AnswerRouteOperation is the only way an ENFORCE step but ABORT reaches this owner.
+func (api *Api) AnswerRouteOperation(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	if !api.checksControl() {
+		return nil, errControlDeferred
+	}
+	return process.AnswerRoute(ctx, request, api.PlacementMirror, api.RDB.DB, api.ApplyControlOperation)
+}
+
+// ownRouteParts reads this store's parts at the placement the activation pinned.
+// No build proves HTTP_PULL RESPONSES_CLEAR yet, so CheckRound refuses every
+// real manifest here. Tests supply the missing part.
+var ownRouteParts = func(tx *gorm.DB, b controljournal.ActivationBinding) ([]controljournal.RouteComponentEvidence, error) {
+	key := dispatchTenantEpoch{tenant: b.TenantId, epoch: *b.ErasureEpoch, known: true, pin: uint64(b.PlacementEpoch),
+		placement: rdb.EvidencePlacement{Known: true, Group: int(b.PlacementGroup), Generation: uint64(b.PlacementEpoch)}}
+	own := controljournal.ReadinessProbe(b.TenantId)
+	err := commandRouteEvidence(tx, &own, key)
+	return own.RouteComponents, err
 }
 
 func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
@@ -206,7 +228,7 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 // and the authority for the phase, with both ACKs for RELEASED.
 // The listener and this operation both refuse while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !api.checksControl() || !op.Authenticated() || op.Owner != controljournal.CommandDelivery || !op.CheckContinuity(ctx) {
+	if !api.checksControl() || op.Owner != controljournal.CommandDelivery || !op.Bound(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	command := commandOperation{Binding: op.ActivationBinding, Phase: controljournal.OwnerPrepared,
@@ -384,6 +406,10 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 		replayed, err := controljournal.CheckOwnerRecovery(tx, b, op.Abort, op.Phase == controljournal.OwnerPrepared && op.Delivery == nil && !same)
 		if err != nil || replayed {
 			return err
+		}
+		if err := controljournal.CheckRound(ctx, tx, controljournal.CommandDelivery, !same,
+			func() ([]controljournal.RouteComponentEvidence, error) { return ownRouteParts(tx, b) }); err != nil {
+			return errors.Join(errControlDeferred, err)
 		}
 		if delivery := op.Delivery; delivery != nil {
 			if !same {

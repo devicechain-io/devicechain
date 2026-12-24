@@ -538,6 +538,18 @@ func (j *Journal) auxiliaryStore(ctx context.Context, group int, floors bool) *g
 	return db.WithContext(ctx)
 }
 
+// OpenStores opens the journal's read pools and starts their first connections, so that the
+// first read does not have to. It does not wait for them.
+func (j *Journal) OpenStores() {
+	for group := range j.live.EvidenceStores() {
+		for _, floors := range []bool{false, true} {
+			if db := j.auxiliaryStore(context.Background(), group, floors); db != nil {
+				rdb.ConnectInBackground(db)
+			}
+		}
+	}
+}
+
 // EvidenceShardDB opens a tenant-scoped handle on the specified shard. Expired
 // verdicts may remain on a former shard after a tenant moves.
 func (j *Journal) EvidenceShardDB(ctx context.Context, group int) *gorm.DB {

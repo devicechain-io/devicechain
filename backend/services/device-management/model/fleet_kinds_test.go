@@ -55,6 +55,6 @@ func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
 		{FleetKindFacetsSet, 2, true},
 		{FleetKindGroupsMembership, 2, false},
 		{FleetKindOTAAssign, 4, false},
-	}, FleetOperationKindAvailability(executable))
-	require.Contains(t, FleetOperationKindAvailability(nil), FleetKindAvailability{FleetKindDevicesSetEnabled, 2, false})
+	}, FleetOperationKindAvailability(executable, false))
+	require.Contains(t, FleetOperationKindAvailability(nil, false), FleetKindAvailability{FleetKindDevicesSetEnabled, 2, false})
 }

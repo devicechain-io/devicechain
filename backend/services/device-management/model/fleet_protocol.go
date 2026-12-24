@@ -165,6 +165,9 @@ func (api *Api) fleetOTADriverScope(db *gorm.DB) *gorm.DB {
 	// Closing admission suppresses new reservations, but the worker still
 	// needs the original operation to recover a committed handoff or attempt.
 	running := "dispatch = ?"
+	if !api.FleetOTAActive() {
+		running += " AND NOT (" + fleetOTASQL + ")"
+	}
 	lines := fleetSettlementTable(db, "FleetOperationLine")
 	return db.Where("(("+running+") OR (("+fleetOTASQL+") AND evidence = 'OPEN' AND (dispatch IN ('ABORTED','DISPATCHED') OR "+
 		"(dispatch IN ('RUNNING','PAUSED') AND EXISTS (SELECT 1 FROM "+lines+

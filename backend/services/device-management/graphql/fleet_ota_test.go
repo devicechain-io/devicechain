@@ -145,22 +145,21 @@ func TestBulkChangeOTAVisibility(t *testing.T) {
 	})
 }
 
-func TestBulkChangeOTADormantAbort(t *testing.T) {
+func TestBulkChangeOTAStopWhileAdmissionClosed(t *testing.T) {
 	ctx, api := fleetWireCtx(t, person(auth.DeviceWrite))
 	require.False(t, ledger.Executable(model.FleetKindOTAAssign))
 	op := &model.FleetOperation{Token: "install", Kind: model.FleetKindOTAAssign, TargetKind: "DEVICE_LIST", DriverProtocol: 4, Dispatch: model.FleetDispatchRunning}
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.Create(op).Error)
 	require.NoError(t, db.Create(&model.FleetOperationRuntime{OperationId: int64(op.ID)}).Error)
-	_, errs := execFleet(t, ctx, `mutation{abortBulkChange(token:"install"){dispatch}}`, nil)
-	require.Len(t, errs, 1)
-	require.Equal(t, model.FleetCodeNewerThanServer, strings.SplitN(errs[0], "|", 2)[0])
-	require.NoError(t, db.First(op, op.ID).Error)
-	require.Equal(t, model.FleetDispatchRunning, op.Dispatch)
-	_, errs = execFleet(t, ctx, `mutation{pauseBulkChange(token:"install"){contract}}`, nil)
+	_, errs := execFleet(t, ctx, `mutation{pauseBulkChange(token:"install"){contract}}`, nil)
 	require.Equal(t, []string{"FORBIDDEN|the operation succeeded but reading its result requires artifact:read"}, errs)
 	require.NoError(t, db.First(op, op.ID).Error)
 	require.Equal(t, model.FleetDispatchPaused, op.Dispatch)
+	_, errs = execFleet(t, ctx, `mutation{abortBulkChange(token:"install"){dispatch}}`, nil)
+	require.Equal(t, []string{"FORBIDDEN|the operation succeeded but reading its result requires artifact:read"}, errs)
+	require.NoError(t, db.First(op, op.ID).Error)
+	require.Equal(t, model.FleetDispatchAborted, op.Dispatch)
 }
 
 func TestBulkChangeOTAResults(t *testing.T) {

@@ -163,3 +163,16 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 		require.Equal(t, kind.Kind() == model.FleetKindConfigSet || kind.Kind() == model.FleetKindDevicesSetEnabled || kind.Kind() == model.FleetKindFacetsSet, kind.Available(), kind.Kind())
 	}
 }
+
+func TestBulkChangeOTAReadiness(t *testing.T) {
+	ctx, api := fleetWireCtx(t, person(auth.FleetOperate))
+	withEngine(t)
+	query := `{bulkChangeReadiness{driverProtocol enforcement executableKinds}}`
+	data, errs := execFleet(t, ctx, query, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChangeReadiness":{"driverProtocol":2,"enforcement":"UNREADABLE","executableKinds":[]}}`, string(data))
+	api.OTAHandoff = model.FleetOTAPeer{}
+	data, errs = execFleet(t, ctx, query, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"bulkChangeReadiness":{"driverProtocol":4,"enforcement":"UNREADABLE","executableKinds":["ota.assign"]}}`, string(data))
+}

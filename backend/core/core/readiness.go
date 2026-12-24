@@ -247,7 +247,8 @@ func (ms *Microservice) exportReady() {
 // is released. A slow or absent user-management therefore degrades this service
 // rather than failing its startup (amends ADR-008's fatal startup fetch), without
 // ever processing traffic before auth is live. The loop exits on ctx
-// cancellation (shutdown).
+// cancellation (shutdown). The returned channel closes when it has ended, which is
+// after the gate opens: services need not wait for it, a test that replaces global state does.
 //
 // 🔴 THE LOOP ENDS WHEN THE GATE IS OPEN, NOT WHEN THE FETCH RETURNED NO ERROR, and
 // those came apart the moment MarkReady gained the right to refuse. A fetch yielding
@@ -258,7 +259,7 @@ func (ms *Microservice) exportReady() {
 // than live; it is fixed anyway because "the caller happens not to do it" is the
 // property that keeps changing, and a log line that states an invariant nothing
 // enforces is the shape this whole change exists to remove.
-func (ms *Microservice) StartAuthGate(ctx context.Context, fetch func(context.Context) (*auth.Validator, error)) {
+func (ms *Microservice) StartAuthGate(ctx context.Context, fetch func(context.Context) (*auth.Validator, error)) <-chan struct{} {
 	// 🔴 THE GATE IS RESOLVED HERE, SYNCHRONOUSLY, AND NOT INSIDE THE GOROUTINE BELOW. A
 	// missing gate is a construction mistake wherever it is noticed, but WHERE it is
 	// noticed decides what happens to the process. From a spawned goroutine a panic is
@@ -273,7 +274,9 @@ func (ms *Microservice) StartAuthGate(ctx context.Context, fetch func(context.Co
 	// a test that restores it after the loop has stopped would otherwise race the loop's last read.
 	retryInterval := authGateRetryInterval
 
+	ended := make(chan struct{})
 	go func() {
+		defer close(ended)
 		for {
 			if ms.authAttempts != nil {
 				ms.authAttempts.Inc()
@@ -299,6 +302,7 @@ func (ms *Microservice) StartAuthGate(ctx context.Context, fetch func(context.Co
 			}
 		}
 	}()
+	return ended
 }
 
 // StartInstanceAuthGate is the standard data-plane wiring: it starts the

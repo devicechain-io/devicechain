@@ -370,7 +370,9 @@ func TestAttributeJournalReaderPanicOnPostgres(t *testing.T) {
 	group := api.RDB.EvidencePlacementOf(ctx).Group
 	reader, err := api.commandEvidence.store(group, api.RDB.EvidenceStores()[group])
 	require.NoError(t, err)
-	panicOnAttributeRead(t, reader)
+	// The read runs on a connection of its own, so the panic is planted on the statement, not the pool.
+	require.NoError(t, reader.Callback().Raw().Before("gorm:raw").Register("test:panic_reader",
+		func(*gorm.DB) { panic("attribute reader panic") }))
 	setSharedClimate(t, api, ctx, "d-humid", "arid")
 	rows := finishAttributeJournal(t, api, ctx)
 	require.Len(t, rows, 1)

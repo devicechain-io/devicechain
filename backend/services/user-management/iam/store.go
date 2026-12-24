@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
@@ -609,6 +610,16 @@ func (s *Store) SetTenantEnabledAndBumpGeneration(ctx context.Context, t *Tenant
 		}
 		if tenant.PurgeState.Deleted() {
 			return ErrTenantPurging
+		}
+		if enabled && control.Enforced {
+			// The row is locked above. The table's own check refuses this too, unreadably.
+			pending, err := tenantCreationPending(tx, t.ID)
+			if err != nil {
+				return err
+			}
+			if pending != nil && *pending {
+				return ErrTenantCreationUnfinished
+			}
 		}
 		if err := setTenantEnabled(tx, t, enabled); err != nil {
 			return err

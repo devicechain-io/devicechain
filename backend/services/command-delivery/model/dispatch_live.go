@@ -110,6 +110,26 @@ func (p *BrokerProofs) prepare(ctx context.Context, b h.Binding, ops ...h.Operat
 	return nil
 }
 
+// brokerRenewTimeout leaves most of a settlement's five seconds for its commit.
+const brokerRenewTimeout = 2 * time.Second
+
+// renew fetches only the credentials this boot cannot use as they are, so a
+// stalled user-management cannot delay a send or a settlement that needs nothing
+// from it. It uses the network: call it outside every gate lock.
+func (p *BrokerProofs) renew(ctx context.Context, b h.Binding, ops ...h.Operation) error {
+	ctx, cancel := context.WithTimeout(ctx, brokerRenewTimeout)
+	defer cancel()
+	for _, op := range ops {
+		if _, err := p.local(b, op, time.Now()); err == nil {
+			continue
+		}
+		if err := p.prepare(ctx, b, op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p *BrokerProofs) local(b h.Binding, op h.Operation, now time.Time) (h.Certification, error) {
 	s := dispatchScope(b, op)
 	c, err := p.client.Local(s, now)
@@ -121,13 +141,22 @@ func (p *BrokerProofs) local(b h.Binding, op h.Operation, now time.Time) (h.Cert
 	return c, nil
 }
 
-func (p *BrokerProofs) Trust(_ context.Context, b h.Binding, op h.Operation, by h.Producer, kid string, _ bool, now time.Time) (string, *rsa.PublicKey, error) {
-	c, err := p.local(b, op, now)
-	key := p.key(kid)
-	if err != nil || key == nil || c.Producer != by || c.IssuerKeyID != kid || by.Workload != cj.CommandDelivery {
+// Trust names the issuer and key that signed a certificate. A new message needs
+// this boot's own live credential for the scope. A replay only reads back what an
+// earlier boot or credential already did, so it needs no live credential, which
+// may have expired or been rotated since: the saved digest still has to match.
+func (p *BrokerProofs) Trust(_ context.Context, b h.Binding, op h.Operation, by h.Producer, kid string, replay bool, now time.Time) (string, *rsa.PublicKey, error) {
+	issuer, key := p.issuer(), p.key(kid)
+	if issuer == "" || key == nil || kid == "" || by.Workload != cj.CommandDelivery {
 		return "", nil, cj.ErrOwnerProof
 	}
-	return p.issuer(), key, nil
+	if replay {
+		return issuer, key, nil
+	}
+	if c, err := p.local(b, op, now); err != nil || c.Producer != by || c.IssuerKeyID != kid {
+		return "", nil, cj.ErrOwnerProof
+	}
+	return issuer, key, nil
 }
 
 func (p *BrokerProofs) SigningKey(_ context.Context, b h.Binding, op h.Operation, to h.Producer, now time.Time) (h.Certification, crypto.Signer, error) {
@@ -244,18 +273,30 @@ func (p *BrokerProofs) SignReserve(ctx context.Context, r h.ReserveRequest) (h.E
 	return signBroker(p, r.Binding, h.OpReserve, r)
 }
 
-func (p *BrokerProofs) SignBegin(_ context.Context, s h.Send) (in h.Envelope[h.Send], d h.Digest, err error) {
+// SignBegin renews the reply's credential too. Another tenant can have evicted
+// either one since the reserve. Refused here, the sender still cancels cleanly;
+// refused inside BeginSend, the attempt would stay RESERVED.
+func (p *BrokerProofs) SignBegin(ctx context.Context, s h.Send) (in h.Envelope[h.Send], d h.Digest, err error) {
 	if len(s.Attempts) != 1 {
 		return h.Envelope[h.Send]{}, h.Digest{}, errControlDeferred
 	}
-	in, err = signBroker(p, s.Attempts[0].Request.Binding, h.OpBegin, s)
+	b := s.Attempts[0].Request.Binding
+	if err := p.renew(ctx, b, h.OpBegin, h.OpAuthorize); err != nil {
+		return h.Envelope[h.Send]{}, h.Digest{}, err
+	}
+	in, err = signBroker(p, b, h.OpBegin, s)
 	if err == nil {
 		d, err = identity.Digest(in)
 	}
 	return in, d, err
 }
 
-func (p *BrokerProofs) SignSettlement(_ context.Context, s h.Settlement) (h.Envelope[h.Settlement], error) {
+// SignSettlement runs after the publish, long after the reserve that prepared
+// its credential, which may have run out or been evicted since.
+func (p *BrokerProofs) SignSettlement(ctx context.Context, s h.Settlement) (h.Envelope[h.Settlement], error) {
+	if err := p.renew(ctx, s.Attempt.Request.Binding, h.OpSettle); err != nil {
+		return h.Envelope[h.Settlement]{}, err
+	}
 	return signBroker(p, s.Attempt.Request.Binding, h.OpSettle, s)
 }
 

@@ -215,7 +215,7 @@ func resumeUpgradePauseAdmission(ctx context.Context, dyn dynamic.Interface, typ
 		return err
 	}
 	st.Claim = claim
-	return finishUpgradePhase(ctx, dyn, st.Instance, st, claim, executeUpgradePause(ctx, dyn, typed, st))
+	return finishUpgradePhase(ctx, dyn, st.Instance, st, claim, finishFleetOTAAfterPause(ctx, st, executeUpgradePause(ctx, dyn, typed, st)))
 }
 
 var (

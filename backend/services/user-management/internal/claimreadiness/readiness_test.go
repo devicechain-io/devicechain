@@ -452,3 +452,42 @@ func TestCapabilitiesAskOnlyTheNamedArea(t *testing.T) {
 	require.False(t, down(t.Context(), "acme", dm).Capable("acme", dm))
 	require.False(t, Census{}.Capable("acme"))
 }
+
+// A birth needs writers on this release, not the enforcement or transports activation needs.
+func TestCreationNeedsCurrentWritersNotEnforcement(t *testing.T) {
+	const cd, um = controljournal.CommandDelivery, controljournal.UserManagement
+	for _, tc := range []struct {
+		name     string
+		protocol int32
+		trusted  bool
+		want     bool
+	}{
+		{"mqtt only, cannot enforce", controljournal.WriterProtocol, true, true},
+		{"old writer", controljournal.WriterProtocol - 1, true, false},
+		{"unattested writer", controljournal.WriterProtocol, false, false},
+		{"rolling update", controljournal.WriterProtocol, true, false}, // one more replica, still old
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writers := map[string][]Writer{
+				cd: {{Name: "cd", UID: "cd", IP: "127.0.0.2", ExpectedArea: true, Trusted: tc.trusted}},
+				um: {{Name: "um", UID: "um", IP: "127.0.0.3", ExpectedArea: true, Trusted: true}},
+			}
+			if tc.name == "rolling update" {
+				writers[cd] = append(writers[cd], Writer{Name: "old", UID: "old", IP: "127.0.0.4", ExpectedArea: true, Trusted: true})
+			}
+			peer := queryFunc(func(_ context.Context, url, _, _ string, _ map[string]any, out any) error {
+				e := controljournal.ReadinessEvidence{Tenant: "acme", WriterUID: "cd", WriterProtocol: tc.protocol, Transports: []string{"mqtt"}}
+				if strings.Contains(url, "127.0.0.4") {
+					e.WriterUID, e.WriterProtocol = "old", controljournal.WriterProtocol-1
+				}
+				data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": e})
+				require.NoError(t, err)
+				return json.Unmarshal(data, out)
+			})
+			at := config.ServiceEndpoint{Port: 8080}
+			census := NewCapabilities(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) { return writers, nil }, at, at)(t.Context(), "acme", cd)
+			require.Equal(t, tc.want, census.CreationCapable("acme"))
+			require.False(t, census.Capable("acme", cd), "activation and recovery still need enforcement")
+		})
+	}
+}

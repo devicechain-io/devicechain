@@ -24,6 +24,9 @@ func seedTenantCommandDelivery(t *testing.T, db *gorm.DB, tenant string, base in
             'drill', 1, 1, 'device', '{}', '{}', 'NOT_SENT', now(), NULL)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_handoff_receipts
         VALUES (?, ?, '00000000-0000-4000-8000-000000000001', 'RESERVED', 1, '{}', '{}', sha256('drill'))`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_rounds
+ (tenant_id,incarnation,epoch,proof_round,request_id,census_hash,manifest)
+ VALUES (?,1,1,1,'drill',sha256('census'),'manifest')`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_undo
  VALUES (?,1,3,sha256('binding'),'null',sha256('null'))`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_activation_aborts

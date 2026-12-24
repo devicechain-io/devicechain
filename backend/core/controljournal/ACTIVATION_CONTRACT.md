@@ -36,6 +36,8 @@ every ID already on `main`.
 | 20270415000001 | command-delivery | external grant history |
 | 20270415000001 | update-management | issuer boot registry, fences, idle receipts and work tickets (supersedes the 2D reservation above) |
 | 20270416000001 | command-delivery | HTTP_PULL claim closure |
+| 20270420000305 | device-management | the route manifest each tenant's activation was staged with |
+| 20270420000405 | command-delivery | the route manifest each tenant's activation was staged with |
 
 Each migration owns its snapshot structs and frozen SQL. Never import live models (including the
 types in this package) into DDL. Append, run in an explicit transaction with bounded lock waits,
@@ -115,7 +117,7 @@ The signature does not name the instance. A database restored under another name
 
 `iam_control_activation_signing_keys` has a `tenant_id varchar(128)` column that must be NULL. A v1.18 user-management pod refuses every tenant purge while the catalog holds a table it cannot classify, and an empty table counts. The column makes it classify this one, and its purge then matches no row. Every later instance-wide table needs the same column, or must not be created until no v1.18 pod runs. A trigger that refuses a delete must be FOR EACH ROW, so that a purge which matches nothing passes.
 
-## Route-bound proofs (7a, no owner answers yet)
+## Route-bound proofs (7a)
 
 The signature envelope remains version 1. A route-bound round uses a
 version 2 `RouteProof` containing the exact version 1 manifest, its SHA-256
@@ -205,6 +207,28 @@ statements, `Continuity` for the registry read-back and delivery, and
 `RouteContinuity`, signed for each step, for `Collect`. ACK and RELEASED accept
 writers that changed since the round, because no new round can follow COMMIT.
 
+### The owner's stored round
+
+An owner takes an ENFORCE step only as a `route-operation`. `AnswerControlOperation`
+refuses it, except ABORT. `AnswerRoute` takes the pin and the manifest from the owner's
+`control_activation_rounds` row, not from the request, and `CheckRound` compares
+the row and the owner's own parts under the owner lock.
+
+* The first STAGED has no row. The owner uses its own instance, partition and
+  purge floor, and the closures it holds. The peer's parts and floor, the issuer
+  floor and the incarnation come from user-management's signature: no owner can
+  read them. STAGED writes the row in the transaction that creates the stage.
+* Every later step must match the row in incarnation, epoch, proof round,
+  request, combined census hash and manifest. Only STAGED of a later proof round
+  replaces it, and only before COMMIT.
+* Every step compares the parts again, at the pinned placement generation. It then
+  reads the database clock again and refuses past the operation deadline, because
+  the wait for the row may have outlived the request.
+* ABORT has the plain placement statement and no manifest. It must work after a
+  closure is lost, and at an owner that never staged the round.
+* The row stays after release and ABORT, for replays. The next activation
+  overwrites it and a purge sweeps it.
+
 ### Enablement blockers (route-bound proofs)
 
 None of these affects a running system while enforcement is compiled off and
@@ -214,10 +238,9 @@ nothing calls the route protocol. Each must be closed before it is enabled.
   statement it carries: `RouteOperation` refuses an operation deadline past
   the placement deadline, because only the operation deadline is persisted.
   Owners still compare both deadlines against their database clock.
-* **Frozen round.** `VerifyRouteOperation` compares only the manifest hash.
-  A different signed epoch, round or writer inventory with the same manifest
-  passes that comparison. An owner must compare the complete expected
-  `ActivationProof`, including the combined `CensusHash`, before applying.
+* **A part lost after COMMIT.** ACK replays and RELEASED compare the parts too.
+  If command-delivery's history loses CLEAN between COMMIT and RELEASED, the
+  tenant stays staged and fenced, and nothing can finish or cancel the epoch.
 * **LoRaWAN (6a).** Shared CLEAN history alone misses LoRaWAN's cross-placement
   exposure and the non-broker reservation vetoes. Qualifying that component
   must keep both checks.
@@ -669,11 +692,8 @@ closed again at a new generation. `ReopenCommandRoute` also takes the owner
 lock, after the route lock, and refuses while the tenant has a stage, an
 outstanding delivery hold (a returned one is history), a policy other than plain SHADOW, or an identity not released
 to SHADOW. So once the stage exists the closure holds through release.
-PREPARE does not reread the record: a reopen that commits after readiness
-read CLOSED and before the stage is installed is caught only by the next
-census, which then refuses to advance, and the tenant stays staged until the
-route is closed and settled again or the activation is aborted. Closing that
-gap is listed below, before enforcement. A
+PREPARE compares the record under the owner lock (see "The owner's stored
+round"), so a reopen between the readiness scan and the stage refuses the stage. A
 previous-release pod does not know the record. The census refuses
 activation while one runs, and GRANTS_CLEAR at the stage still requires
 every SENT row to settle. A caller may still hold a command it took before
@@ -948,10 +968,9 @@ new generation. A purge sweeps the row; a stale row still refuses until it
 is closed again at a new generation. `ReopenDeviceRoute` takes the owner
 lock after the route lock and refuses while the tenant has a stage, an
 outstanding delivery hold (a returned one is history), a policy other than
-plain SHADOW, or an identity not released to SHADOW. PREPARE does not reread
-the record, so a reopen between readiness and the stage is caught only by
-the next census, which then refuses to advance; closing that gap is listed
-below, before enforcement.
+plain SHADOW, or an identity not released to SHADOW. PREPARE compares
+the record under the owner lock, so a reopen between readiness and the stage
+refuses the stage.
 
 The other device routes cannot be closed by this build, and
 `CloseDeviceRoute` refuses them with `ErrDeviceRouteNotClosable`; readiness
@@ -1129,8 +1148,7 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
-* Bind route exclusion to the stage. PREPARE does not reread a route record, so a reopen between the readiness scan and the stage strands the tenant at the stage until the next census refuses it (see Command routes). PREPARE must recheck every route record under the owner lock, or the reopen must fence on the readiness scan, before any activation relies on a closure.
-* Prove the HTTP_PULL response drain and require both owners’ evidence (see Command routes).
+* Prove the HTTP_PULL response drain (see Command routes). User-management already requires both owners’ parts.
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Require the coordinator checks in the [owner transport table](#owner-transport-enablement-blockers) before allowing an abort.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.

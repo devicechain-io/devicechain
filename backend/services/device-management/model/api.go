@@ -136,9 +136,9 @@ type Api struct {
 	// RuleComparer is nil when recorded comparison is unavailable; runs fail closed.
 	RuleComparer      RuleComparer
 	PrincipalStanding PrincipalStandingChecker
-	// OTAEligibility stays unwired until the mixed-version admission gate ships.
+	// The peer can recover committed reservations while new admission is closed.
 	OTAEligibility func(context.Context, string) (FleetOTAArtifact, []string, error)
-	OTAHandoff     fleetOTAPeer // dormant, no production wiring
+	OTAHandoff     fleetOTAPeer
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam

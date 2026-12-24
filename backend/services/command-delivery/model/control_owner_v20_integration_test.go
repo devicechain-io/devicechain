@@ -1130,3 +1130,12 @@ func TestBrokerRefusedAuthorizationPostgres(t *testing.T) {
 	f, _, requests := pgDispatchFixture(t, "dcdispatchrefused", "mqtt")
 	exerciseBrokerRefusedAuthorization(t, f, requests[0].Body)
 }
+
+func TestLiveSendOverARealBrokerPostgres(t *testing.T) {
+	for name, run := range liveSends {
+		t.Run(name, func(t *testing.T) {
+			f, _, requests := pgDispatchFixture(t, "dcdispatchlive", "mqtt")
+			exerciseLiveSend(t, f, requests[0].Body, run)
+		})
+	}
+}
