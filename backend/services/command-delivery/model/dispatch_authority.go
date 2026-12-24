@@ -54,14 +54,15 @@ type DispatchExpected struct {
 // under the gate lock. Sign fills only the envelope metadata. Both return the
 // canonical signed digest.
 // ProveSettlement must exclude further sender capability for terminal reports.
-// ProveReconciliation must judge both records of a reconciliation: what became
+// ProveReconciliation receives the recorded send (every member and its wire hash) and
+// must judge both records of a reconciliation: what became
 // of the winning nonce, and that its holder can no longer deliver it.
 // These methods may run under the gate lock and must use local evidence.
 type DispatchAuthority interface {
 	Verify(ctx context.Context, op h.Operation, envelope any, want DispatchExpected, now time.Time) (h.Digest, error)
 	Sign(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, envelope any) (h.Digest, error)
 	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
-	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Digest, h.AttemptState) error
+	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Send, h.Digest, h.AttemptState) error
 }
 
 // DispatchEvidence supplies independently trusted lifecycle, boot and transport
@@ -75,7 +76,7 @@ type DispatchEvidence interface {
 	Trust(ctx context.Context, b h.Binding, op h.Operation, by h.Producer, keyID string, replay bool, now time.Time) (string, *rsa.PublicKey, error)
 	SigningKey(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, now time.Time) (h.Certification, ed25519.PrivateKey, error)
 	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
-	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Digest, h.AttemptState) error
+	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Send, h.Digest, h.AttemptState) error
 }
 
 type signedDispatchAuthority struct{ DispatchEvidence }

@@ -77,9 +77,20 @@ func closeReplacedCommands(tx *gorm.DB, b unitswap.Binding) error {
 	}
 }
 
-// DrainReplacementPublisher checks this boot's existing broker handoffs after
-// closure commits. The coordinator must obtain proof for every publisher and
-// clear broker sessions before releasing the incoming unit.
+// replacementBlocksSend also fences legacy work whose device was pinned by
+// the reservation but absent from the command when replacement closed work.
+func replacementBlocksSend(tx *gorm.DB, device uint64, c Command) *gorm.DB {
+	db := tx.WithContext(tenantWideReadContext(tx.Statement.Context))
+	generation := db.Model(&CommandUnit{}).Select("unit_generation").
+		Where("tenant_id = ? AND command_id = ?", c.TenantId, c.ID)
+	return db.Model(&unitswap.Gate{}).Select("1").
+		Where("tenant_id = ? AND device_id = ?", c.TenantId, device).
+		Where("(generation > COALESCE((?), 0) OR (closed_at IS NOT NULL AND released_at IS NULL))", generation)
+}
+
+// DrainReplacementPublisher checks both ordinary and reserved broker handoffs
+// from this boot after closure commits. The coordinator obtains proof for every
+// publisher and clears broker sessions before releasing the incoming unit.
 func (api *Api) DrainReplacementPublisher(ctx context.Context, b unitswap.Binding, bootID string) error {
 	if err := b.Validate(ctx); err != nil {
 		return err
