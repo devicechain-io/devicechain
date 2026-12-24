@@ -85,13 +85,7 @@ func (w wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(
 	}
 	return nil
 }
-func (wireBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof, error) {
-	return model.ReplacementProof{
-		DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
-		HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
-		LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
-	}, nil
-}
+func (wireBoundary) ClosedRoutes(*gorm.DB, string, bool) (bool, bool, error)       { return true, true, nil }
 func (wireBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error { return nil }
 
 func TestReplaceDeviceBusyRefusal(t *testing.T) {

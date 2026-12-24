@@ -10116,6 +10116,9 @@ type Mutation {
     Requests a hardware swap for an existing logical device identity. This build refuses new swaps
     before preparation because the service integrations for replacement are unavailable. Replacement
     records from completed swaps remain readable. Requires device:write.
+    An LwM2M or Sparkplug adapter finds a device by its external ID. If a person created the device, nothing
+    here shows that: first remove the old unit from the adapter, or its readings keep arriving as this device
+    and can trigger rules.
     """
     replaceDevice(
         """The surviving device and the credential for the incoming unit."""

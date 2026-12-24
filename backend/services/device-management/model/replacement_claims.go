@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/unitswap/unitclient"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Sends that were on the wire when the unit closed normally end within one publish.
@@ -107,11 +108,17 @@ var _ unitOwners = (*unitclient.Client)(nil)
 // ClaimsReplacement serves replacements. Only in a tenant that enforces claims does every command
 // send leave a row in command-delivery's ledger, which is what makes Drain's answer complete. Any
 // other tenant needs an operator's confirmation.
-// It has no RouteProof, so it cannot be wired until an owner of that evidence exists.
 type ClaimsReplacement struct {
 	unitOwners
 	Api  *Api
 	wait time.Duration
+}
+
+var _ ReplacementOwners = ClaimsReplacement{}
+
+// NewClaimsReplacement asks command-delivery and update-management through client.
+func NewClaimsReplacement(api *Api, client *unitclient.Client) ClaimsReplacement {
+	return ClaimsReplacement{Api: api, unitOwners: client}
 }
 
 // Admit reads the activation under the owner fence, with the database clock after its lock waits.
@@ -127,7 +134,40 @@ func (r ClaimsReplacement) Admit(tx *gorm.DB) (control.PolicyStamp, error) {
 	if !active.Verified {
 		return none, nil
 	}
+	// In any other mode an event without a credential is taken at its word, over HTTP or an
+	// external broker, so the old unit could still speak as this device.
+	if mode := r.Api.DeviceAuthMode; mode != "required" {
+		return none, fmt.Errorf("%w: deviceAuthMode is %q. Set it to required in device-management's configuration, "+
+			"or the old device can still send data as this device", unitswap.ErrBlocked, mode)
+	}
 	return active.PolicyStamp, nil
+}
+
+// ClosedRoutes uses the same closure as readiness: bound to this tenant incarnation and placement,
+// and settled.
+func (r ClaimsReplacement) ClosedRoutes(tx *gorm.DB, tenant string, pin bool) (configuration, mqtt5 bool, err error) {
+	if !routeFenced(tx) {
+		return false, false, nil
+	}
+	now, err := rdb.WallNow(tx, time.Now)
+	if err != nil {
+		return false, false, err
+	}
+	b, err := readRouteBinding(tx, tenant, r.Api.RDB.EvidencePlacementOf(tx.Statement.Context), now)
+	if err != nil {
+		return false, false, err
+	}
+	rows := tx
+	if pin {
+		rows = tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"})
+	}
+	closed, err := excludedDeviceRoutes(rows.Session(&gorm.Session{}), b)
+	if err != nil {
+		return false, false, err
+	}
+	_, configuration = closed[RouteDesiredConfiguration]
+	_, mqtt5 = closed[RouteMQTT5]
+	return configuration, mqtt5, nil
 }
 
 // Drain asks both owners for the sends that have not ended. It asks again for a few seconds and

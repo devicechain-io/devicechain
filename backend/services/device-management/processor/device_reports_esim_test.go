@@ -139,12 +139,8 @@ func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding, str
 func (acceptingReplacementBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	return nil
 }
-func (acceptingReplacementBoundary) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof, error) {
-	return model.ReplacementProof{
-		DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
-		HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
-		LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
-	}, nil
+func (acceptingReplacementBoundary) ClosedRoutes(*gorm.DB, string, bool) (bool, bool, error) {
+	return true, true, nil
 }
 func (acceptingReplacementBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error {
 	return nil
