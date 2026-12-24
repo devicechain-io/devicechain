@@ -42,6 +42,8 @@ const (
 	PurposeStoredReceipt        ActivationPurpose = "stored-receipt"
 	PurposeAbortAuthorization   ActivationPurpose = "abort-authorization"
 	PurposeReleaseAuthorization ActivationPurpose = "release-authorization"
+	PurposeUnitClose            ActivationPurpose = "unit-close-v1"
+	PurposeUnitRelease          ActivationPurpose = "unit-release-v1"
 )
 
 const (
@@ -56,7 +58,7 @@ func (p ActivationPurpose) valid() bool {
 	switch p {
 	case PurposeReleasedContinuity, PurposeRegistered, PurposeIdentify, PurposeIdentified, PurposeRenew, PurposeRenewed, PurposePublisherStart, PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
 		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization,
-		PurposeMQTT5Challenge, PurposeMQTT5Report:
+		PurposeMQTT5Challenge, PurposeMQTT5Report, PurposeUnitClose, PurposeUnitRelease:
 		return true
 	}
 	return false

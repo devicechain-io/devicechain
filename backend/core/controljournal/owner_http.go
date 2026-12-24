@@ -154,6 +154,9 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 	if err != nil || len(raw) <= activationEvidenceHeader {
 		return nil, 400
 	}
+	if strings.HasPrefix(r.URL.Path, unitPrefix) {
+		return t.handleUnit(ctx, r.URL.Path, raw)
+	}
 	if strings.HasPrefix(r.URL.Path, gatePrefix) {
 		return t.handleGate(ctx, r.URL.Path, raw)
 	}
