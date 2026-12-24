@@ -1109,3 +1109,18 @@ func TestBrokerProofsPostgres(t *testing.T) {
 	}
 	exerciseBrokerProofs(t, f, requests[0].Body)
 }
+
+func TestBrokerSettlementProofPostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchsettle", "mqtt")
+	exerciseBrokerSettlement(t, f, requests[0].Body, h.ConfirmedHandoff)
+}
+
+func TestBrokerStoppedBeforeWirePostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchstopped", "mqtt")
+	exerciseBrokerStoppedBeforeWire(t, f, requests[0].Body)
+}
+
+func TestBrokerRefusedAuthorizationPostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchrefused", "mqtt")
+	exerciseBrokerRefusedAuthorization(t, f, requests[0].Body)
+}

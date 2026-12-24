@@ -328,7 +328,7 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 		return errControlDeferred
 	}
 	next := h.AttemptState(report.Outcome)
-	return s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+	err := s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
 		r, err := storedAttempt(tx, report.Attempt.Request.Binding)
 		if err != nil || !sameAttempt(r.Attempt, report.Attempt) || in.Certificate.Producer != r.Attempt.Holder {
 			return errors.Join(errControlDeferred, err)
@@ -388,6 +388,10 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, out)
 		return err
 	})
+	if err == nil {
+		s.Authority.SettlementCommitted(report)
+	}
+	return err
 }
 
 // discharge ends an attempt, or leaves it UNKNOWN. Only a send that never
