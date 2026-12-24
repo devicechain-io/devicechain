@@ -37,11 +37,11 @@ afterEach(async () => {
   await i18n.changeLanguage('en');
 });
 
-function renderPanel(enforced: boolean, onChanged = vi.fn()) {
+function renderPanel(enforced: boolean, onChanged = vi.fn(), name?: string) {
   render(
     <ToastProvider>
       <ConfirmProvider>
-        <TenantSsoPanel tenant="acme" enforced={enforced} onChanged={onChanged} />
+        <TenantSsoPanel tenant="acme" name={name} enforced={enforced} onChanged={onChanged} />
       </ConfirmProvider>
     </ToastProvider>,
   );
@@ -52,7 +52,7 @@ const clickRequire = () => fireEvent.click(screen.getByRole('button', { name: i1
 
 async function answerConfirm(confirmIt: boolean) {
   const dialog = await screen.findByRole('dialog');
-  expect(within(dialog).getByText(i18n.t('tenants:ssoEnableConfirm', { token: 'acme' }))).toBeTruthy();
+  expect(within(dialog).getByText(i18n.t('tenants:ssoEnableConfirm', { name: 'acme' }))).toBeTruthy();
   fireEvent.click(
     within(dialog).getByRole('button', {
       name: confirmIt ? i18n.t('tenants:ssoRequire') : i18n.t('common:cancel'),
@@ -119,4 +119,14 @@ describe('TenantSsoPanel', () => {
       expect(i18n.t(`tenants:${key}`)).not.toBe(key);
     }
   });
+});
+
+it('names the tenant by its name, not its ID, in the confirmation and the toast', async () => {
+  setTenantSsoEnforced.mockResolvedValue({ token: 'acme', ssoEnforced: true });
+  renderPanel(false, vi.fn(), 'Acme Manufacturing');
+  clickRequire();
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(i18n.t('tenants:ssoEnableConfirm', { name: 'Acme Manufacturing' }))).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('tenants:ssoRequire') }));
+  expect(await screen.findByText(i18n.t('tenants:ssoEnabledToast', { name: 'Acme Manufacturing' }))).toBeTruthy();
 });

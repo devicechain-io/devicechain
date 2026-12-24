@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
+import { tenantName } from './TenantName';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,10 +28,12 @@ const REFUSAL_KEYS: Record<string, string> = {
 // first) and a toast would be gone before it was read.
 export function TenantSsoPanel({
   tenant,
+  name,
   enforced,
   onChanged,
 }: {
   tenant: string;
+  name?: string | null;
   enforced: boolean;
   onChanged: () => void;
 }) {
@@ -45,8 +48,8 @@ export function TenantSsoPanel({
     if (
       !enforced &&
       !(await confirm({
-        title: t('ssoEnableConfirmTitle', { token: tenant }),
-        description: t('ssoEnableConfirm', { token: tenant }),
+        title: t('ssoEnableConfirmTitle', { name: tenantName({ token: tenant, name }) }),
+        description: t('ssoEnableConfirm', { name: tenantName({ token: tenant, name }) }),
         confirmLabel: t('ssoRequire'),
       }))
     ) {
@@ -55,7 +58,7 @@ export function TenantSsoPanel({
     setBusy(true);
     try {
       await setTenantSsoEnforced(tenant, !enforced);
-      toast(t(enforced ? 'ssoDisabledToast' : 'ssoEnabledToast', { token: tenant }));
+      toast(t(enforced ? 'ssoDisabledToast' : 'ssoEnabledToast', { name: tenantName({ token: tenant, name }) }));
       onChanged();
     } catch (err) {
       const key = REFUSAL_KEYS[serverErrorCode(err) ?? ''];
