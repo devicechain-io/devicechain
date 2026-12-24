@@ -48,7 +48,6 @@ backend/core/governance/existence_test.go:TestAwaitExistence_WaitIsBoundedByCont
 backend/core/governance/fleet_ceiling_test.go:TestFleetCeilingRefusesFailedOrInvalidReads # grandfathered: bounded-wait/deadline behaviour
 backend/core/governance/refresh_group_test.go:TestCloseIsBoundedByItsContext # grandfathered: bounded-wait/deadline behaviour
 backend/core/governance/refresh_group_test.go:TestNoRefreshStartsAfterClose # grandfathered: bounded-wait/deadline behaviour
-backend/core/graphql/cost_test.go:checkQuickly # grandfathered: bounded-wait/deadline behaviour
 backend/core/graphql/exec_deadline_test.go:TestExecDeadlineEndsABlockedResolver # grandfathered: bounded-wait/deadline behaviour
 backend/core/graphql/exec_deadline_test.go:TestExecDeadlineHandlerOverride # grandfathered: bounded-wait/deadline behaviour
 backend/core/graphql/exec_deadline_test.go:TestSlowBodyIsCutOffAtTheReadDeadline # grandfathered: bounded-wait/deadline behaviour
