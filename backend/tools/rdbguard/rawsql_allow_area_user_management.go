@@ -37,6 +37,10 @@ var rawAllowUserManagement = rawAreaAllowList{
 			Why: "a fixed LOCK TABLE in SHARE ROW EXCLUSIVE mode reads and writes no rows. It serializes every reader of the revisions that goes on to append one, and waits out an append by an older pod, which takes no other lock.",
 		},
 		{
+			Path: "backend/services/user-management/iam/control_admission_policy.go", Func: "holdControlPolicies", Count: 1,
+			Why: "a fixed LOCK TABLE in SHARE mode reads and writes no rows. It keeps every append out while a release is renewed, and lets other renewals run beside it.",
+		},
+		{
 			Path: "backend/services/user-management/iam/store.go", Func: "Store.DeleteRole", Count: 3,
 			Why: "deletes the identity-, membership- and service-account-to-role join rows of the ONE role being deleted, by its " +
 				"primary key, under the system context; the caller has already resolved and authorised that role " +

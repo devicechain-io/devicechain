@@ -6,9 +6,12 @@ package iam
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -16,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -100,67 +104,156 @@ func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proo
 // Qualify outside the transaction. Recheck status, including any ABORTED
 // returns, under the tenant, policy and placement locks used by fenceRelease.
 func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]byte, error) {
-	return c.releasedContinuity(ctx, tenant, nil)
-}
-
-// RenewReleased refreshes all live writers of the governing releases. A
-// durable hold or an unqualified release cannot produce a renewal statement.
-func (c *Coordinator) RenewReleased(ctx context.Context, renew func(context.Context, string, cr.Writer, []byte) error) error {
-	if !c.recoveryArmed() || renew == nil || InSnapshot(ctx) {
-		return errOwnersNeeded
-	}
-	readCtx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
-	db := c.store.sys(readCtx)
-	var tenants []string
-	err := db.Model(&journalRequest{}).Distinct("tenant_id").
-		Where("phase = ? AND target = ? AND (tenant_id, incarnation, epoch) IN (?)", completeActivation, control.ModeEnforce,
-			latestJournalEpochs(db).Where("phase <> ?", abortedActivation)).
-		Order("tenant_id").Pluck("tenant_id", &tenants).Error
-	cancel()
-	if err != nil {
-		return err
-	}
-	_, err = core.ForEachTenantN(ctx, tenants, 4, func(ctx context.Context, tenant string) error {
-		ctx, cancel := context.WithTimeout(ctx, resumeTimeout)
-		defer cancel()
-		var census cr.Census
-		statement, err := c.releasedContinuity(ctx, tenant, &census)
-		if err != nil {
-			return err
-		}
-		var pending error
-		for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
-			for _, writer := range census.Writers[area] {
-				pending = errors.Join(pending, renew(ctx, area, writer, statement))
-			}
-		}
-		return pending
-	})
-	return err
-}
-
-func (c *Coordinator) releasedContinuity(ctx context.Context, tenant string, census *cr.Census) ([]byte, error) {
 	if !c.recoveryArmed() || InSnapshot(ctx) {
 		return nil, errOwnersNeeded
 	}
-	qualified, err := c.liveStatus(ctx, journalKey{tenant: tenant}, census)
+	qualified, err := c.liveStatus(ctx, journalKey{tenant: tenant}, nil)
 	if err != nil {
 		return nil, err
 	}
 	if qualified == nil || !qualified.Active {
 		return nil, errActivationFenced
 	}
+	return c.releasedStatement(ctx, releasedTenant{tenant, qualified.Incarnation, qualified.Epoch})
+}
+
+// renewTenants statements are signed at once. Each holds one tenant's locks and one connection.
+const renewTenants = 16
+
+// RenewalPause is the time between two passes. A tenant keeps its place in the pass, so its
+// next renewal comes one pass and one pause later, or two of each when a whole pass fails.
+// With passes of up to renewalSlow both fit in cj.ContinuityLifetime, jitter included.
+const RenewalPause = 4 * time.Second
+
+// renewalSlow is the longest pass that leaves room for a failed one. A test changes it.
+var renewalSlow = 10 * time.Second
+
+// ReleasePass delivers one pass of signed releases to all writers. Send does not wait for a
+// writer, and Close reports the writers that gave no answer.
+type ReleasePass interface {
+	Send(statement []byte)
+	Close() error
+}
+
+type releasedTenant struct {
+	TenantId    string
+	Incarnation uint
+	Epoch       int64
+}
+
+// releasedTenants lists the governing releases, after a tenant and up to a limit when given.
+func (c *Coordinator) releasedTenants(ctx context.Context, after string, limit int) ([]releasedTenant, error) {
 	ctx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
 	defer cancel()
-	key := journalKey{tenant: tenant, incarnation: qualified.Incarnation}
+	db := c.store.sys(ctx)
+	q := db.Model(&journalRequest{}).Select("tenant_id", "incarnation", "epoch").
+		Where("phase = ? AND target = ? AND tenant_id > ? AND (tenant_id, incarnation, epoch) IN (?)", completeActivation, control.ModeEnforce, after,
+			latestJournalEpochs(db).Where("phase <> ?", abortedActivation)).
+		Order("tenant_id, incarnation DESC")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	var out []releasedTenant
+	return out, q.Scan(&out).Error
+}
+
+// inPlace starts every pass of this process with the same tenant. Moving the start between
+// passes would double the time to a tenant's next renewal. The first start is random, so that
+// a process that is restarted in the middle of its passes does not always miss the same ones.
+func (c *Coordinator) inPlace(tenants []releasedTenant) []releasedTenant {
+	first := slices.IndexFunc(tenants, func(t releasedTenant) bool { return t.TenantId == c.renewalFrom })
+	if first < 0 {
+		first = rand.IntN(len(tenants))
+		c.renewalFrom = tenants[first].TenantId
+	}
+	return append(slices.Clone(tenants[first:]), tenants[:first]...)
+}
+
+// RenewReleased sends every governing release to all live writers. One inventory, one
+// capability probe and one proof of each writer's boot serve the whole pass. Each tenant is
+// still checked under its own locks, and each owner checks its own guard and routes, so the
+// pass needs no full read of the owners. It records no loss: ReviewReleased does.
+func (c *Coordinator) RenewReleased(ctx context.Context, open func(ctx context.Context, writers map[string][]cr.Writer, tenants int) ReleasePass) error {
+	if !c.recoveryArmed() || open == nil || InSnapshot(ctx) {
+		return errOwnersNeeded
+	}
+	started := time.Now()
+	tenants, err := c.releasedTenants(ctx, "", 0)
+	if err != nil || len(tenants) == 0 {
+		return err
+	}
+	// Only the newest incarnation of a tenant can hold a release.
+	tenants = slices.CompactFunc(tenants, func(a, b releasedTenant) bool { return a.TenantId == b.TenantId })
+	tenants = c.inPlace(tenants)
+	writers := c.capable(ctx, tenants[0].TenantId, cj.DeviceManagement, cj.CommandDelivery)
+	if !writers.Renewable() {
+		return errActivationFenced
+	}
+	names := make([]string, len(tenants))
+	byName := make(map[string]releasedTenant, len(tenants))
+	for i, t := range tenants {
+		names[i], byName[t.TenantId] = t.TenantId, t
+	}
+	pass := open(ctx, writers.Writers, len(tenants))
+	_, err = core.ForEachTenantN(ctx, names, renewTenants, func(ctx context.Context, tenant string) error {
+		statement, err := c.releasedStatement(ctx, byName[tenant])
+		if err == nil {
+			pass.Send(statement)
+		}
+		return err
+	})
+	err = errors.Join(err, pass.Close())
+	took := time.Since(started)
+	if slow := took > renewalSlow; slow != c.renewalSlow {
+		c.renewalSlow = slow
+		if slow {
+			log.Warn().Dur("took", took).Int("tenants", len(tenants)).Msg("Claim release renewal is too slow for its lifetime")
+		} else {
+			log.Info().Dur("took", took).Int("tenants", len(tenants)).Msg("Claim release renewal is back in time")
+		}
+	}
+	return err
+}
+
+// ReviewReleased reads both owners in full for the next released tenant, and records a loss
+// when they show one. An owner serves about one full read a second to all callers, so this
+// takes one tenant a turn. A release its owner no longer earns stops earlier, at the owner.
+func (c *Coordinator) ReviewReleased(ctx context.Context) error {
+	if !c.recoveryArmed() || InSnapshot(ctx) {
+		return errOwnersNeeded
+	}
+	next, err := c.releasedTenants(ctx, c.reviewed, 1)
+	if err == nil && len(next) == 0 && c.reviewed != "" {
+		next, err = c.releasedTenants(ctx, "", 1)
+	}
+	if err != nil || len(next) == 0 {
+		return err
+	}
+	c.reviewed = next[0].TenantId
+	ctx, cancel := context.WithTimeout(ctx, resumeTimeout)
+	defer cancel()
+	var census cr.Census
+	status, err := c.liveStatus(ctx, journalKey{tenant: next[0].TenantId, incarnation: next[0].Incarnation}, &census)
+	if err == nil && (status == nil || !status.Active) {
+		return errActivationFenced
+	}
+	return err
+}
+
+func (c *Coordinator) releasedStatement(ctx context.Context, t releasedTenant) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
+	defer cancel()
+	key := journalKey{tenant: t.TenantId, incarnation: t.Incarnation}
 	return c.issueContinuity(ctx, cj.PurposeReleasedContinuity, func(sign signPayload) error {
-		return c.store.advanceActivation(ctx, key, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, place activationPlace) error {
+		return c.store.renewActivation(ctx, key, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, place activationPlace) error {
+			c := *c
+			c.keys = newTransactionKeys(tx, c.keys)
 			var row journalRequest
 			status, err := c.storedStatus(context.WithValue(ctx, snapshotKey{}, tx), key, &row)
 			if err != nil {
 				return err
 			}
-			if status == nil || !status.Active || status.Epoch != qualified.Epoch {
+			if status == nil || !status.Active || status.Epoch != t.Epoch {
 				return errActivationFenced
 			}
 			set, hash, err := c.proofs(tx, row)
@@ -177,6 +270,34 @@ func (c *Coordinator) releasedContinuity(ctx context.Context, tenant string, cen
 			}
 			return sign(c.continuityPayload(tx, place, row.proof(hash), &floors, now, cj.Continuity.Encode))
 		})
+	})
+}
+
+// transactionKeys reads each public key once, in one transaction and after its locks. One
+// renewal checks about thirty signatures, nearly all by the same key. Use it for nothing longer:
+// the next tenant's transaction has to see a key that changed meanwhile.
+type transactionKeys struct {
+	cr.Keys
+	stored cj.KeyLookup
+	seen   map[string]ed25519.PublicKey
+}
+
+func newTransactionKeys(tx *gorm.DB, keys cr.Keys) *transactionKeys {
+	return &transactionKeys{keys, keys.CollectorKeys(tx).Stored, map[string]ed25519.PublicKey{}}
+}
+
+// Verify reads the same registry row as the signer's own Verify, retired keys included: stored
+// evidence outlives a rotation.
+func (k *transactionKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence []byte) ([]byte, error) {
+	return cj.VerifyActivationEvidence(purpose, evidence, func(kid string) (ed25519.PublicKey, error) {
+		if key, ok := k.seen[kid]; ok {
+			return key, nil
+		}
+		key, err := k.stored(kid)
+		if err == nil {
+			k.seen[kid] = key
+		}
+		return key, err
 	})
 }
 

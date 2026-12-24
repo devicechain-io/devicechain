@@ -274,6 +274,21 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 	return blockers
 }
 
+// Renewable reports whether a pass may renew releases on these writers. Each area
+// has a writer that proved its capabilities, and the only thing wrong with any other
+// is that it did not answer. The pass skips that one, and learns nothing from it.
+func (c Census) Renewable() bool {
+	if c.Hash() == nil || slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code != "WRITER_UNVERIFIED" }) {
+		return false
+	}
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		if e, ok := c.Evidence[area]; !ok || e.WriterBlocker(area) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // Unanswered reports that this pod learned nothing about either owner. An old
 // release does answer, without evidence, and an inventory that shows a replica
 // nobody qualified is knowledge too.
@@ -290,6 +305,60 @@ func (c Census) Unanswered() bool {
 		}
 	}
 	return !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
+}
+
+// SilentWriter is a listed writer that gave no answer. Without a name or UID it stands for an
+// area that lists no writer at all.
+type SilentWriter struct{ Area, Name, UID string }
+
+// Silence names the writers that gave no usable answer, and reports whether the census shows
+// anything else against participation: an answer that disqualifies a writer, or a pod that
+// nobody qualified. Silence alone can be a pod that is starting, so the caller waits for it to
+// last. A census without an inventory names nobody.
+func (c Census) Silence() (silent []SilentWriter, other bool) {
+	add := func(w SilentWriter) {
+		if !slices.Contains(silent, w) {
+			silent = append(silent, w)
+		}
+	}
+	uids := map[string]bool{}
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+		if len(c.Writers) != 0 && len(c.Writers[area]) == 0 {
+			if area == cj.UserManagement {
+				other = true // this process is one
+			} else {
+				add(SilentWriter{Area: area})
+			}
+		}
+		for _, w := range c.Writers[area] {
+			if !w.Trusted || !w.ExpectedArea || w.UID == "" || uids[w.UID] {
+				other = true
+			} else if net.ParseIP(w.IP) == nil {
+				add(SilentWriter{area, w.Name, w.UID})
+			}
+			uids[w.UID] = true
+		}
+		if e, ok := c.Evidence[area]; ok && e.WriterBlocker(area) != "" {
+			other = true
+		}
+	}
+	for _, b := range c.Blockers {
+		switch b.Code {
+		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE",
+			"STORE_EVIDENCE_UNAVAILABLE", "WRITER_INVENTORY_UNAVAILABLE":
+			// Each follows from a silent writer, or says nothing about participation.
+		case "WRITER_UNVERIFIED":
+			i := slices.IndexFunc(c.Writers[b.Area], func(w Writer) bool { return w.Name == b.Subject })
+			if i < 0 {
+				other = true
+				continue
+			}
+			add(SilentWriter{b.Area, b.Subject, c.Writers[b.Area][i].UID})
+		default:
+			other = true
+		}
+	}
+	return silent, other
 }
 
 // Include every replica, even when only one returned full store evidence.

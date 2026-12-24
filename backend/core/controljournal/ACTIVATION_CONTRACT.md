@@ -1043,6 +1043,13 @@ neither owner, it records nothing and tries again: it may be the one that is cut
 off. Its releases are not renewed meanwhile, so they expire. A replica that is
 only busy still answers the capability probe, so that is a retry too.
 
+A writer that stays silent while others answer may be a pod that is starting. Its
+silence is a loss only when the same pod was silent in two reviews of that tenant
+at least five minutes apart, with no answer and no other pod in its place between
+them. An area that lists no pod counts in the same way. The times are in memory,
+so a restart of user-management only delays the record. A writer that answers with
+its guard off, an old release and an unqualified pod are recorded at once.
+
 The MQTT 5 listener asks device-management for the tenant's mode before it
 writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
 A staged tenant gets no SHADOW answer, and a socket write ends with the

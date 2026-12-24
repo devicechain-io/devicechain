@@ -100,6 +100,10 @@ func ownerTLS(boot OwnerBoot, live KeyLookup, peer *OwnerBoot) *tls.Config {
 
 func (t *OwnerTransport) newServer(ctx context.Context) *http.Server {
 	rate, working := NewOwnerLimit(300, 60, 10*time.Second), NewOwnerLimit(8, 2, 0)
+	// A renewal is one request per released tenant and user-management pod, so its own window
+	// holds two passes of 500 tenants from each of three pods. Work stays bounded by the
+	// places: one is taken before the body is read or any signature is checked.
+	renewals := NewOwnerLimit(3000, 1000, 10*time.Second)
 	return &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadTimeout: 2 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: t.process.certificate, SessionTicketsDisabled: true, NextProtos: []string{"http/1.1"}},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,20 +113,18 @@ func (t *OwnerTransport) newServer(ctx context.Context) *http.Server {
 			}
 			defer t.requests.RUnlock()
 			source, now := OwnerSource(r.RemoteAddr), time.Now()
-			take := func(limit *OwnerLimit, reserve, perSource int) bool {
-				if r.Method == http.MethodPost && r.RequestURI == ownerRenewPath {
-					return limit.Take(source, now)
-				}
-				return limit.takeLeaving(source, now, reserve, perSource)
+			// Leave places for renewals from the same UM pod. Only charge a
+			// window once a place is available.
+			window, reserve, perSource := rate, 2, 1
+			if r.Method == http.MethodPost && r.RequestURI == ownerRenewPath {
+				window, reserve, perSource = renewals, 0, 0
 			}
-			// Leave workers and window capacity for renewals from the same
-			// UM pod. Only charge the window once a worker is available.
-			if !take(working, 2, 1) {
+			if !working.takeLeaving(source, now, reserve, perSource) {
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
 			defer working.Give(source)
-			if !take(rate, 60, 12) {
+			if !window.Take(source, now) {
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
