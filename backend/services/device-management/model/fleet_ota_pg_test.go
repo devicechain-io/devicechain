@@ -744,6 +744,17 @@ func TestFleetPGOTAUnansweredReservationBecomesAmbiguousAndResolvable(t *testing
 
 // A canary no one can read the outcome of holds the operation for a person; and a resumer learns the
 // canary's state only after presenting the contract's current digest.
+// otaAllStanding says every asked principal still holds its authorities.
+type otaAllStanding struct{}
+
+func (otaAllStanding) PrincipalStanding(_ context.Context, principals, _ []string) (map[string]bool, error) {
+	answer := map[string]bool{}
+	for _, p := range principals {
+		answer[p] = true
+	}
+	return answer, nil
+}
+
 func TestFleetPGOTAAmbiguousCanaryPausesAndResumeChecksTheDigestFirst(t *testing.T) {
 	for _, verdict := range []string{"CONFIRMED", "FAILED"} {
 		t.Run(verdict, func(t *testing.T) {
@@ -782,6 +793,7 @@ func TestFleetPGOTAAmbiguousCanaryPausesAndResumeChecksTheDigestFirst(t *testing
 			db := api.RDB.DB(ctx)
 			require.NoError(t, db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID).Update("control_requested_at", nil).Error)
 			peer.status = nil
+			api.PrincipalStanding = otaAllStanding{}
 			_, err = api.DriveFleetOperation(ctx, op.Token, DefaultFleetCaps)
 			require.NoError(t, err)
 			var second FleetOperationLine
