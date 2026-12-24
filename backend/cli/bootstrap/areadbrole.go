@@ -55,11 +55,24 @@ var stagedWriterKeys = []string{
 	"cd-serve", "cd-migrate", "cd-purge",
 }
 
+// tenantPurgeLogin is the login user-management erases deleted tenants with, and nothing else. It
+// is not an area: its Secret is named by user-management's Deployment alone.
+//
+// 🔴 UNLIKE EVERY AREA LOGIN IT IS A MEMBER OF THE INSTANCE'S LOGIN, because an erasure sweeps every
+// area's schema. It INHERITS that login's rights and may not SET ROLE to it, so session_user and
+// current_user both stay the purge login and what it creates is never the instance's.
+const (
+	tenantPurgeLogin = "tenant-purge"
+	// tenantPurgeConnections is fixed: a user-management pod holds at most one such connection,
+	// and only while a pass runs or tries the coordinator's lock.
+	tenantPurgeConnections = 4
+)
+
 func stagedWriter(area string) bool { return slices.Contains(stagedWriterKeys, area) }
 
 // areaRoleName is the name of an area's runtime or provisioning login.
 func areaRoleName(instance, area string) string {
-	if area == rolloutfence.OwnerRoleKey || isFenceLogin(area) || stagedWriter(area) {
+	if area == rolloutfence.OwnerRoleKey || area == tenantPurgeLogin || isFenceLogin(area) || stagedWriter(area) {
 		return rolloutfence.LoginRoleName(instance, area)
 	}
 	return instance + "_" + area
@@ -69,9 +82,9 @@ func areaRoleName(instance, area string) string {
 // Admission and destroy use this list even when an area is disabled. A variable so tests
 // can stand in areas the catalog does not have.
 var areaLoginAreas = func() []string {
-	out := make([]string, 0, len(relationalAreas)+4+len(stagedWriterKeys))
+	out := make([]string, 0, len(relationalAreas)+5+len(stagedWriterKeys))
 	out = append(out, stagedWriterKeys...)
-	out = append(out, deviceStateOwnerArea)
+	out = append(out, deviceStateOwnerArea, tenantPurgeLogin)
 	out = append(out, rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey, rolloutfence.RegistrarLoginKey)
 	for a := range relationalAreas {
 		out = append(out, string(a))
@@ -323,6 +336,12 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			l.Area, instance, grantErr)
 	}
 
+	if l.Area == tenantPurgeLogin {
+		if err := grantPurgeMembership(ctx, q, role, instance); err != nil {
+			return err
+		}
+	}
+
 	// Read back the required privileges because PostgreSQL may warn instead of
 	// failing a GRANT. Also check that the login holds no unexpected privileges.
 	var canConnect bool
@@ -343,6 +362,28 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		}
 	}
 	return refuseAreaLoginGrants(ctx, q, role, instance, allowCreate)
+}
+
+// grantPurgeMembership lets the purge login inherit the instance login's rights without being able
+// to act as it, and reads the result back. The GRANT also resets the options of a membership that
+// exists already.
+func grantPurgeMembership(ctx context.Context, q instanceDBQuerier, role, instance string) error {
+	if _, err := q.Exec(ctx, fmt.Sprintf("GRANT %s TO %s WITH INHERIT TRUE, SET FALSE, ADMIN FALSE",
+		pgx.Identifier{instance}.Sanitize(), pgx.Identifier{role}.Sanitize())); err != nil {
+		return fmt.Errorf("letting the tenant deletion login of instance %q inherit the instance's rights: %w", instance, err)
+	}
+	var inherits, sets bool
+	if err := q.QueryRow(ctx, `select pg_has_role($1::name, $2::name, 'USAGE'), pg_has_role($1::name, $2::name, 'SET')
+		or exists (select from pg_auth_members m where m.admin_option
+			and m.member = (select oid from pg_roles where rolname = $1::name))`, role, instance).Scan(&inherits, &sets); err != nil {
+		return fmt.Errorf("checking the membership of the tenant deletion login %q: %w", role, err)
+	}
+	if !inherits || sets {
+		return fmt.Errorf("%w: the tenant deletion login %q must inherit the rights of %q and must not be able to "+
+			"act as it or administer it (inherits=%t, can act or administer=%t). Another grant gives it more; revoke "+
+			"that and re-run dcctl", errInstanceDatabaseNotOurs, role, instance, inherits, sets)
+	}
+	return nil
 }
 
 // A previous attempt may have committed just the Secret or also the ALTER.
@@ -395,10 +436,18 @@ func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, insta
 		where m.member = (select oid from pg_roles where rolname = $1)`, role).Scan(&memberOf); err != nil {
 		return fmt.Errorf("reading the memberships of the database login %q: %w", role, err)
 	}
+	purge := role == areaRoleName(instance, tenantPurgeLogin)
+	if purge {
+		// grantPurgeMembership holds this one membership to INHERIT alone.
+		memberOf = slices.DeleteFunc(memberOf, func(r string) bool { return r == instance })
+	}
 	if len(memberOf) > 0 {
 		return fmt.Errorf("%w: the database login %q is a member of %s, and an area's login is a member of "+
 			"nothing — through a membership it could act as another role. Refusing to hand it to services",
 			errInstanceDatabaseNotOurs, role, strings.Join(memberOf, ", "))
+	}
+	if purge {
+		return nil // It inherits the database owner's TEMPORARY and CREATE.
 	}
 	var canTemp, canCreate bool
 	if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'TEMPORARY'),

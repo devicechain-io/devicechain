@@ -99,6 +99,10 @@ var (
 	// It is deliberately NOT a lifecycle component: it has no start or stop phase, and
 	// the one it used to have made shutdown fail. See rdb.Guest.Initialize.
 	TsdbGuest *rdb.Guest
+
+	// closePurgeLogin closes the purge's own relational login. The login itself is given to the
+	// coordinator and kept nowhere else, so no request handler can reach it.
+	closePurgeLogin func(context.Context) error
 )
 
 func main() {
@@ -518,8 +522,14 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return err
 		}
 
-		PurgeCoordinator = purge.NewCoordinator(Microservice, newIAMStore(), RdbManager,
-			purge.DefaultStores(RdbManager, TsdbGuest, NatsManager, Microservice.InstanceId,
+		purgeDatabase, err := purge.OpenLogin(RdbManager, os.Getenv)
+		if err != nil {
+			return err
+		}
+		closePurgeLogin = purgeDatabase.ExecuteTerminate
+
+		PurgeCoordinator = purge.NewCoordinator(Microservice, newIAMStore(), purgeDatabase,
+			purge.DefaultStores(purgeDatabase, TsdbGuest, NatsManager, Microservice.InstanceId,
 				BlobStore, newIAMStore(), Microservice.InstanceConfiguration.Infrastructure.Nats.ShardGroups), interval, Configuration.TenantPurgeSettle(),
 			Configuration.TenantPurgeTokenHold(), core.NewNoOpLifecycleCallbacks())
 		if err := PurgeCoordinator.Initialize(ctx); err != nil {
@@ -1147,7 +1157,12 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 			return err
 		}
 	}
-	// After the coordinator, which is its only user.
+	// After the coordinator, which is the only user of both.
+	if closePurgeLogin != nil {
+		if err := closePurgeLogin(ctx); err != nil {
+			return err
+		}
+	}
 	if TsdbGuest != nil {
 		if err := TsdbGuest.Close(); err != nil {
 			return err

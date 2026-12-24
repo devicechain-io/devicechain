@@ -220,7 +220,7 @@ datos, dimensionado a partir de las áreas que habilita. `dcctl bootstrap` recha
 instancia cuya reserva no cabe en lo que queda.
 
 El perfil por defecto ejecuta ocho servicios que usan la base de datos, así que una instancia
-con el perfil por defecto reserva 320 conexiones y `700` admite dos. Un clúster instalado con un
+con el perfil por defecto reserva 327 conexiones y `700` admite dos. Un clúster instalado con un
 valor por defecto anterior (`600`) conserva su presupuesto en una nueva ejecución, por lo que una
 segunda instancia con el perfil por defecto, o una actualización que aumente la reserva de una
 instancia, puede rechazarse: sube antes el presupuesto volviendo a ejecutar el `dcctl install` con el que se instaló el clúster, añadiendo `--max-connections 700` (por ejemplo `dcctl install local --max-connections 700`).

@@ -43,6 +43,15 @@ func NeedsAreaDatabaseLogin(area string) bool { return slices.Contains(areaDatab
 // together, and dcctl's areaRoleName is held to rdb's.
 func AreaDatabaseRoleName(instance, area string) string { return instance + "_" + area }
 
+// LoginRoleName names a login by its key and keeps out of PostgreSQL's reserved pg_ prefix, also
+// for the instance named pg.
+func LoginRoleName(instance, key string) string {
+	if instance == "pg" {
+		return "_pg_" + key
+	}
+	return instance + "_" + key
+}
+
 // ApplyAreaDatabaseLogin makes a serving pod of area sign in to the relational store as the area's
 // own login instead of the instance's. It is called once, as the instance document is loaded for a
 // SERVING pod, so the relational manager and anything else that reads this datastore configuration

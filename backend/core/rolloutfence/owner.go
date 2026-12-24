@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -18,13 +19,9 @@ const (
 	RegistrarLoginKey = "fence-reg"
 )
 
-// LoginRoleName keeps the per-instance suffix namespace separate from
-// PostgreSQL's reserved pg_ prefix, including for the instance named pg.
+// LoginRoleName is config.LoginRoleName.
 func LoginRoleName(instance, key string) string {
-	if instance == "pg" {
-		return "_pg_" + key
-	}
-	return instance + "_" + key
+	return config.LoginRoleName(instance, key)
 }
 
 // Install provisions the private fence schema, its tables and the owner-held

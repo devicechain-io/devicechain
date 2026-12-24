@@ -470,6 +470,7 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
 		t.Fatal(err)
 	}
+	mintPurgeSecret(t, c, st)
 	gens, err := areaDatabaseLoginGenerations(ctx, c, st)
 	if err != nil {
 		t.Fatal(err)
@@ -479,7 +480,7 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := s.Annotations[areaDatabaseGenerationAnnotation]; want == "" || gens["automation"] != want || len(gens) != 1 {
+	if want := s.Annotations[areaDatabaseGenerationAnnotation]; want == "" || gens["automation"] != want || len(gens) != 2 || gens[tenantPurgeLogin] == "" {
 		t.Fatalf("generations %v, the Secret's stamp %q", gens, want)
 	}
 	vals := map[string]interface{}{"instance": map[string]interface{}{"id": st.Instance}}
@@ -510,12 +511,13 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 		t.Error("a missing Secret was released without a generation")
 	}
 
-	// An instance without the area reads nothing and opens nothing.
+	// An instance without the area reads the tenant deletion login's alone.
 	def := mintState(t)
 	def.Profile = string(functionalarea.ProfileDefault)
 	quiet := fake.NewClientset()
-	if gens, err := areaDatabaseLoginGenerations(ctx, quiet, def); err != nil || gens != nil || len(quiet.Actions()) != 0 {
-		t.Fatalf("the default profile read generations %v (%v), actions %v", gens, err, quiet.Actions())
+	mintPurgeSecret(t, quiet, def)
+	if gens, err := areaDatabaseLoginGenerations(ctx, quiet, def); err != nil || len(gens) != 1 || gens[tenantPurgeLogin] == "" {
+		t.Fatalf("the default profile read generations %v (%v)", gens, err)
 	}
 }
 

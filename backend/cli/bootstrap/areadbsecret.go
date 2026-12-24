@@ -182,15 +182,13 @@ var areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) 
 // one. It runs after provisioning has made sure every Secret exists, so a Secret missing here, or
 // one that is not this instance's, or one with no stamp, is refused rather than released without
 // the stamp: the pods would then keep a password the login no longer takes, with nothing to roll
-// them. An instance that runs no area-bound relational area reads nothing.
+// them. The tenant deletion login is always among them; it rolls user-management.
 func areaDatabaseLoginGenerations(ctx context.Context, typed kubernetes.Interface, st *State) (map[string]string, error) {
 	need, err := instanceConnectionNeed(st)
 	if err != nil {
 		return nil, err
 	}
-	if len(need.Areas) == 0 {
-		return nil, nil
-	}
+	need.Areas = append(need.Areas, areaLimit{Area: tenantPurgeLogin})
 	ns := InstanceNamespace(st.Instance)
 	out := make(map[string]string, len(need.Areas))
 	for _, a := range need.Areas {
@@ -235,8 +233,8 @@ func withAreaDatabaseLoginGenerations(vals map[string]interface{}, gens map[stri
 // names when the chart will wire affinity credentials.
 func areaDatabaseSecretValues(st *State) map[string]interface{} {
 	areas := config.AreaDatabaseLoginAreas()
-	out := make(map[string]interface{}, len(areas))
-	for _, a := range areas {
+	out := make(map[string]interface{}, len(areas)+1)
+	for _, a := range append(areas, tenantPurgeLogin) {
 		out[a] = areaDatabaseSecretName(st.Instance, a)
 	}
 	if hasAreaLogin(st, deviceStateArea) {
@@ -247,6 +245,15 @@ func areaDatabaseSecretValues(st *State) map[string]interface{} {
 		}
 	}
 	return out
+}
+
+// loginDeployment is the Deployment whose pods hold a login, and the pod template annotation that
+// carries the login's generation.
+func loginDeployment(area string) (deployment, annotation string) {
+	if area == tenantPurgeLogin {
+		return string(functionalarea.UserManagement), "devicechain.io/tenant-purge-login-generation"
+	}
+	return area, areaDatabaseGenerationAnnotation
 }
 
 // A retry can reuse a Secret minted by a different process. Only the Deployment's
@@ -264,7 +271,7 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 		if err != nil {
 			return errors.Join(releaseErr, err)
 		}
-		for _, a := range need.Areas {
+		for _, a := range append(need.Areas, areaLimit{Area: tenantPurgeLogin}) {
 			if !st.mintedAreaLogins[a.Area] {
 				areas = append(areas, a.Area)
 			}
@@ -281,12 +288,13 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 		if area == deviceStateOwnerArea || isFenceLogin(area) || stagedWriter(area) {
 			continue // No Deployment consumes these logins.
 		}
-		dep, err := typed.AppsV1().Deployments(ns).Get(ctx, area, metav1.GetOptions{})
+		deployment, annotation := loginDeployment(area)
+		dep, err := typed.AppsV1().Deployments(ns).Get(ctx, deployment, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			continue // First install.
 		}
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("checking the database login generation on Deployment %s/%s failed (%v); re-run dcctl upgrade", ns, area, err))
+			notes = append(notes, fmt.Sprintf("checking the database login generation on Deployment %s/%s failed (%v); re-run dcctl upgrade", ns, deployment, err))
 			continue
 		}
 		gen := gens[area]
@@ -303,8 +311,12 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 			}
 			gen = secret.Annotations[areaDatabaseGenerationAnnotation]
 		}
-		if gen == "" || dep.Spec.Template.Annotations[areaDatabaseGenerationAnnotation] == gen {
+		have, used := dep.Spec.Template.Annotations[annotation]
+		if gen == "" || have == gen {
 			continue
+		}
+		if area == tenantPurgeLogin && !used {
+			continue // A release from before this login: its pods do not hold it.
 		}
 		if secret != nil {
 			login, err := existingAreaDatabaseLogin(st, areaLimit{Area: area}, secret)
@@ -316,19 +328,19 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 				continue
 			}
 		}
-		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, areaDatabaseGenerationAnnotation, gen)
-		if err := stillHoldsTheCluster(ctx, st, "restarting "+area+" after the failed release"); err != nil {
+		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, annotation, gen)
+		if err := stillHoldsTheCluster(ctx, st, "restarting "+deployment+" after the failed release"); err != nil {
 			releaseErr = errors.Join(releaseErr, err)
 			break
 		}
-		_, err = typed.AppsV1().Deployments(ns).Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
+		_, err = typed.AppsV1().Deployments(ns).Patch(ctx, deployment, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
 		switch {
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
 			notes = append(notes, fmt.Sprintf("area %s's database login generation changed, and patching its "+
 				"Deployment to restart its pods failed (%v); restart them "+
-				"(kubectl -n %s rollout restart deployment/%s)", area, err, ns, area))
+				"(kubectl -n %s rollout restart deployment/%s)", area, err, ns, deployment))
 		default:
 			// Says what dcctl did, and no more: the patch was accepted, which starts a rollout; whether
 			// the new pods come up, and whether the login takes the password they bring, is not
@@ -336,7 +348,7 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 			notes = append(notes, fmt.Sprintf("area %s's database login generation changed, so dcctl "+
 				"patched its Deployment's pod template (%s=%s) to restart its pods "+
 				"onto it, and did not wait for them; follow it with kubectl -n %s rollout status deployment/%s",
-				area, areaDatabaseGenerationAnnotation, gen, ns, area))
+				area, annotation, gen, ns, deployment))
 		}
 	}
 	if len(notes) == 0 {

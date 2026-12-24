@@ -20,7 +20,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -119,7 +120,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -195,7 +197,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -272,7 +275,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -349,7 +353,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -425,7 +430,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -524,7 +530,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
@@ -600,7 +607,8 @@
       },
       "instance": {
         "areaDatabaseSecrets": {
-          "automation": "dci-dctest-rdb-automation"
+          "automation": "dci-dctest-rdb-automation",
+          "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
           "infrastructure": {
