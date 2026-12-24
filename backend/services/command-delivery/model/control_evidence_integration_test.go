@@ -906,8 +906,14 @@ func TestPostgresBusyFloorsCannotStarveATenant(t *testing.T) {
 	}
 	var scan controlFloorScan
 	passes := 0
-	for ; passes < 5 && !served(healthy); passes++ {
+	// A pass moves the round on by at least one tenant, so the healthy tenant has its turn within
+	// one pass per tenant however slowly the reads run. The loop counts passes that made progress
+	// and fails the pass that did not, so a slow runner needs more passes but a scan that stands
+	// still, which is starvation, fails at once.
+	for ; passes < n && !served(healthy); passes++ {
+		before := scan.enforcing
 		_ = api.syncEnforcingFloors(t.Context(), 0, &scan)
+		require.NotEqual(t, before, scan.enforcing, "pass %d did not move the round on", passes+1)
 	}
 	require.True(t, served(healthy), "the healthy tenant was never served")
 	require.Greater(t, passes, 1, "one pass served the healthy tenant, so the test did not exercise rotation")
