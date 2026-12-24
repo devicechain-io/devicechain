@@ -176,7 +176,11 @@ func (s *DispatchStore) locked(ctx context.Context, b h.Binding, fn func(*gorm.D
 }
 
 func unresolved(tx *gorm.DB, tenant string) *gorm.DB {
-	return tx.Model(&dispatchReservation{}).Where("tenant_id = ? AND state IN ?", tenant, []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
+	return unresolvedStates(tx.Model(&dispatchReservation{}).Where("tenant_id = ?", tenant))
+}
+
+func unresolvedStates(tx *gorm.DB) *gorm.DB {
+	return tx.Where("state IN ?", []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
 }
 
 // outstandingCommand matches a command that its current attempt still governs:

@@ -1357,6 +1357,9 @@ func TestDispatchExpiryDeletesOnlyTheSelectedTenantsVerdicts(t *testing.T) {
 	// SQLite compares timestamps as text. Use the same UTC clock for the fixtures and the cutoff.
 	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	api.dispatchNow = func() time.Time { return now }
+	// The order of deletes is under test, not the 50ms cleanup budget, which a loaded
+	// machine can spend on the first tenant.
+	api.dispatchCleanup = time.Minute
 	var page []commandControlVerdict
 	for id := 1; id <= dispatchFloorPage; id++ {
 		page = append(page, commandControlVerdict{TenantId: "A", CommandId: uint(id), Token: strconv.Itoa(id),

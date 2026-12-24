@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/blob"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/prometheus/client_golang/prometheus"
@@ -224,7 +225,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var hardDeadline time.Time
 	if admission != nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, model.IssuerDownloadWindow)
+		ctx, cancel = context.WithTimeout(ctx, cj.IssuerDownloadWindow)
 		defer cancel()
 		hardDeadline, _ = ctx.Deadline()
 	}

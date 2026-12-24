@@ -45,21 +45,13 @@ func NewDispatchFloorMetrics(ms *core.Microservice) *DispatchFloorMetrics {
 func (api *Api) StartDispatchEvidence(ctx context.Context, metrics *DispatchFloorMetrics) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	for group, db := range api.RDB.EvidenceStores() {
+	for group := range api.RDB.EvidenceStores() {
 		gauge := metrics.age.WithLabelValues(strconv.Itoa(group))
 		workers.Go(func() { api.runControlFloorSync(ctx, group, gauge, metrics.pending) })
 		workers.Go(func() {
 			var scan dispatchScan
 			runDispatchTicks(ctx, func() { api.syncDispatchEvidence(ctx, group, &scan) })
 		})
-		if recovery := api.DispatchRecovery; control.Enforced && recovery != nil && recovery.Authority != nil && recovery.Evidence != nil {
-			workers.Go(func() {
-				store := DispatchStore{API: api, Authority: recovery.Authority}
-				discovery := rdb.RdbManager{Database: db}
-				var after string
-				runDispatchTicks(ctx, func() { store.recoverDispatchTurn(ctx, &discovery, recovery.Evidence, &after) })
-			})
-		}
 	}
 	return func() {
 		cancel()
@@ -116,16 +108,17 @@ type controlFloorScan struct {
 // Each shard retains at most one unfinished ID page. Its ENFORCE cursor
 // is independent of both that page and the enforcing floor worker.
 type dispatchScan struct {
-	after     uint
-	upper     uint // Fixed for the sweep, even while new commands arrive.
-	through   uint // Upper bound of this page, reduced on discovery errors.
-	retrying  bool
-	page      []controljournal.DispatchCommandLocator
-	next      int
-	enforcing string
-	cut       bool // The first turn of the page was cut short once already.
-	questions failedTurns
-	verdicts  controljournal.DispatchVerdictCursor
+	finishAfter string
+	after       uint
+	upper       uint // Fixed for the sweep, even while new commands arrive.
+	through     uint // Upper bound of this page, reduced on discovery errors.
+	retrying    bool
+	page        []controljournal.DispatchCommandLocator
+	next        int
+	enforcing   string
+	cut         bool // The first turn of the page was cut short once already.
+	questions   failedTurns
+	verdicts    controljournal.DispatchVerdictCursor
 }
 
 // dispatchTenants preserves discovery order for both tenants and commands.
@@ -245,6 +238,17 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, scan *dispa
 		cleanup, stop := context.WithTimeout(ctx, cmp.Or(api.dispatchCleanup, dispatchFloorWriteTime))
 		defer stop()
 		api.expireDispatchVerdicts(cleanup, group, started)
+	}
+	api.finishTurn(ctx, group, &scan.finishAfter)
+}
+
+// Only spend the remainder of this shard's tick. A busy sender defers
+// its batch until a later turn, with a fresh read and drain.
+func (api *Api) finishTurn(ctx context.Context, group int, after *string) {
+	if control.Enforced && ctx.Err() == nil {
+		if db := api.RDB.EvidenceStores()[group]; db != nil {
+			_ = api.finishShard(ctx, group, db, after)
+		}
 	}
 }
 
