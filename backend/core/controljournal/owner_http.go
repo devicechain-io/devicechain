@@ -169,6 +169,11 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 		purpose, shape, answer = PurposeFloorChallenge, canonicalRequest[FloorChallenge], t.api.AnswerControlFloor
 	case ownerPrefix + "operation":
 		shape, answer = canonicalRequest[OwnerOperation], t.api.AnswerControlOperation
+	case ownerPrefix + "route-operation":
+		if t.RouteOperation == nil {
+			return nil, 404
+		}
+		shape, answer = canonicalRequest[RouteOperation], t.RouteOperation
 	case ownerPrefix + "delivery":
 		shape, answer = canonicalRequest[DeliveryOperation], t.api.AnswerDelivery
 	case ownerPrefix + "registered":
@@ -225,7 +230,7 @@ func CallOwner(ctx context.Context, ip string, boot OwnerBoot, keys CollectorKey
 func callOwner(ctx context.Context, address string, boot OwnerBoot, keys CollectorKeys, action string, request []byte) ([]byte, OwnerBoot, error) {
 	var peer OwnerBoot
 	switch action {
-	case "identify", "renew", "registered", "operation", "delivery", "floor":
+	case "identify", "renew", "registered", "operation", "route-operation", "delivery", "floor":
 	default:
 		return nil, peer, ErrOwnerProof
 	}
@@ -291,6 +296,16 @@ func verifyWireReply(peer OwnerBoot, keys CollectorKeys, conn *tls.ConnectionSta
 		} else {
 			_, err = op.VerifyReceipt(request, answer, keys, now)
 		}
+		return err
+	case "route-operation":
+		// This proves the peer signed an answer to this request. Only the
+		// collector holds the pin, so it must still run VerifyReceipt.
+		var q RouteOperation
+		data, err := VerifyActivationEvidence(PurposeActivationBinding, request, keys.Live)
+		if err != nil || decodeOwner(data, &q) != nil || q.Operation.Boot != peer {
+			return ErrOwnerProof
+		}
+		_, err = q.Operation.verifyAnswer(request, answer, keys, now)
 		return err
 	case "delivery":
 		op, err := openDelivery(request, peer, keys.Live, now)

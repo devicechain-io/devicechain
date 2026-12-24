@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -502,7 +503,7 @@ func TestPublisherBrokerBinding(t *testing.T) {
 	require.NoError(t, err)
 	b := cj.OwnerBoot{Namespace: "ns", PodName: "cd", PodUID: "cd-uid", KeyID: cj.ActivationKeyID(pub), ContainerID: "cd"}
 	h := cj.PublisherHello{OwnerHello: cj.OwnerHello{Area: cj.CommandDelivery, PublicKey: pub, PodName: b.PodName, PodUID: b.PodUID}, ContainerID: b.ContainerID, ProcessStartedAt: time.Now().UTC()}
-	for _, fault := range []string{"legacy", "stable", "restart during scan", "changed before bind", "missing observer", "replayed bind reply"} {
+	for _, fault := range []string{"legacy", "stable", "restart during scan", "changed before bind", "missing observer", "blind pod first", "replayed bind reply"} {
 		t.Run(fault, func(t *testing.T) {
 			e := newEnrolment(untouchedIssuer{t}, anyOwner, nil)
 			e.publisher = func(context.Context, string, cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
@@ -514,6 +515,8 @@ func TestPublisherBrokerBinding(t *testing.T) {
 			dm.Metadata.Namespace, dm.Spec.ServiceAccountName = "ns", "dm-sa"
 			status := &dm.Status.ContainerStatuses[0]
 			status.ContainerID, status.State.Running.StartedAt = "dm-container", time.Now().UTC()
+			blind := releasePod(catalogue, "blind", cj.DeviceManagement)
+			blind.Metadata.Namespace, blind.Spec, blind.Status = "ns", dm.Spec, dm.Status
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				set, broker := stableBrokers()
 				switch r.URL.Path {
@@ -521,6 +524,8 @@ func TestPublisherBrokerBinding(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(set)
 				case "/api/v1/namespaces/ns/pods/dm":
 					_ = json.NewEncoder(w).Encode(dm)
+				case "/api/v1/namespaces/ns/pods/blind":
+					_ = json.NewEncoder(w).Encode(blind)
 				case "/api/v1/namespaces/ns/serviceaccounts/dm-sa":
 					_, _ = w.Write([]byte(`{"metadata":{"namespace":"ns","name":"dm-sa","uid":"account-uid"}}`))
 				default:
@@ -537,11 +542,18 @@ func TestPublisherBrokerBinding(t *testing.T) {
 			require.NoError(t, err)
 			issuer := testOwnerIssuer{key: key}
 			var replay []byte
+			var blindCalls atomic.Int32
 			owners := &OwnerClient{open: func() (ownerReviewer, error) { return r, nil }, sign: issuer.Sign,
 				keys: func(context.Context) cj.CollectorKeys {
 					return cj.CollectorKeys{Live: func(string) (ed25519.PublicKey, error) { return pub, nil }}
 				},
 				call: func(ctx context.Context, _ string, boot cj.OwnerBoot, keys cj.CollectorKeys, _ string, raw []byte) ([]byte, cj.OwnerBoot, error) {
+					if boot.PodName == blind.Metadata.Name {
+						if blindCalls.Add(1)%2 == 0 {
+							return nil, boot, fmt.Errorf("post: %w", context.DeadlineExceeded) // stalled
+						}
+						return nil, boot, cj.ErrStoreUnavailable
+					}
 					n := scans.Add(1)
 					if fault == "missing observer" {
 						return nil, boot, cj.ErrStoreUnavailable
@@ -591,8 +603,17 @@ func TestPublisherBrokerBinding(t *testing.T) {
 				}}
 			if fault != "legacy" {
 				inventory := func(context.Context) (map[string][]Writer, error) {
-					return map[string][]Writer{cj.DeviceManagement: {{Name: dm.Metadata.Name, UID: dm.Metadata.UID,
-						IP: dm.Status.PodIP, ContainerID: status.ContainerID, ExpectedArea: true, Trusted: true}}}, nil
+					w := Writer{Name: dm.Metadata.Name, UID: dm.Metadata.UID,
+						IP: dm.Status.PodIP, ContainerID: status.ContainerID, ExpectedArea: true, Trusted: true}
+					if fault != "blind pod first" {
+						return map[string][]Writer{cj.DeviceManagement: {w}}, nil
+					}
+					// Two blind pods: a single retry would not reach the one that can see.
+					first := w
+					first.Name, first.UID = blind.Metadata.Name, blind.Metadata.UID
+					untrusted := w
+					untrusted.Trusted = false
+					return map[string][]Writer{cj.DeviceManagement: {untrusted, first, first, w}}, nil
 				}
 				e.brokers = func(ctx context.Context, boot cj.OwnerBoot) (cj.BrokerPin, error) {
 					return owners.publisherBrokers(ctx, inventory, boot)
@@ -650,6 +671,9 @@ func TestPublisherBrokerBinding(t *testing.T) {
 				require.Zero(t, scans.Load())
 			} else {
 				require.Equal(t, int32(2), scans.Load())
+			}
+			if fault == "blind pod first" {
+				require.Equal(t, int32(4), blindCalls.Load(), "challenge and bind each pass both blind pods")
 			}
 		})
 	}

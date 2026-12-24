@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -698,14 +697,11 @@ func registerAdminHandler() {
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})
-		// The owner transport exists only in a build that enforces, and even then it carries no
-		// Collect yet, so the coordinator is not armed: a tenant that would need an owner is
-		// reported as RECOVERY_REQUIRED, exactly as with no transport.
+		// The owner transport exists only in a build that enforces. Without it the coordinator is
+		// not armed: a tenant that would need an owner is reported as RECOVERY_REQUIRED.
 		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
 		owners := claimreadiness.NewOwners(
-			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, func(ctx context.Context) controljournal.CollectorKeys {
-				return controljournal.CollectorKeys{Live: func(kid string) (ed25519.PublicKey, error) { return ControlActivationSigner.ActiveKey(ctx, kid) }}
-			}),
+			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys),
 			claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
 		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
 	}

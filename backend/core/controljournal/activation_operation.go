@@ -191,6 +191,10 @@ func (p *OwnerProcess) Answer(authorization []byte, apply func(OwnerOperation) (
 	}
 	o.opened = sha256.Sum256(data)
 	observed, err := apply(o)
+	return p.signOperationAnswer(authorization, o, observed, err)
+}
+
+func (p *OwnerProcess) signOperationAnswer(authorization []byte, o OwnerOperation, observed time.Time, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
