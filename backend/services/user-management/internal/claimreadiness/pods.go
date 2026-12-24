@@ -137,6 +137,20 @@ func clusterClient(ca []byte) (*http.Client, error) {
 
 // InClusterInventory lists the namespace with user-management's dedicated projected credential.
 func InClusterInventory(instance string) Inventory {
+	return clusterInventory(instance, classifyPods)
+}
+
+// InClusterIssuerInventory attests running images before readiness, including
+// command-delivery while it is waiting to register its publisher.
+func InClusterIssuerInventory(instance string) Inventory {
+	return clusterInventory(instance, classifyIssuerPods)
+}
+
+func classifyIssuerPods(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod) map[string][]Writer {
+	return classifyWriters(instance, configSecret, self, catalogue, pods, false)
+}
+
+func clusterInventory(instance string, classify func(string, string, string, *releasecatalogue.Catalogue, []pod) map[string][]Writer) Inventory {
 	return func(ctx context.Context) (map[string][]Writer, error) {
 		configSecret := os.Getenv("DC_CLAIM_READINESS_CONFIG_SECRET")
 		if instance == "" || configSecret == "" {
@@ -156,7 +170,7 @@ func InClusterInventory(instance string) Inventory {
 		if err != nil {
 			return nil, err
 		}
-		return classifyPods(instance, configSecret, os.Getenv("DC_POD_UID"), loadCatalogue(censusMount), pods), nil
+		return classify(instance, configSecret, os.Getenv("DC_POD_UID"), loadCatalogue(censusMount), pods), nil
 	}
 }
 
@@ -218,13 +232,17 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 // user-management is listed too, for Census.IssuerBlockers. It is never probed. Its Trusted
 // means attested by the catalogue, so without one no user-management pod is trusted.
 func classifyPods(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod) map[string][]Writer {
+	return classifyWriters(instance, configSecret, self, catalogue, pods, true)
+}
+
+func classifyWriters(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod, requireReady bool) map[string][]Writer {
 	type assessed struct {
 		origins  map[string]bool
 		attested bool
 	}
 	assessments := make([]assessed, len(pods))
 	for i, p := range pods {
-		assessments[i].origins, assessments[i].attested = attestPod(catalogue, p)
+		assessments[i].origins, assessments[i].attested = attestContainers(catalogue, p, requireReady)
 	}
 	if catalogue != nil {
 		i := slices.IndexFunc(pods, func(p pod) bool { return self != "" && p.Metadata.UID == self })

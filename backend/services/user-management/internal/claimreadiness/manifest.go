@@ -102,7 +102,7 @@ func attestPod(c *releasecatalogue.Catalogue, p pod) (origins map[string]bool, a
 	return attestContainers(c, p, true)
 }
 
-// Only the publisher startup challenge may inspect a not-yet-ready pod.
+// The publisher challenge and signer bootstrap can attest a running pod before readiness.
 func attestContainers(c *releasecatalogue.Catalogue, p pod, requireReady bool) (origins map[string]bool, attested bool) {
 	origins = make(map[string]bool)
 	if c == nil {
