@@ -25,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
@@ -1905,6 +1906,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	// Both kick transports must be installed before the first pass can run.
 	if err := SessionKickDrain.Start(ctx); err != nil {
 		return err
+	}
+	if control.Enforced && CalloutResponder != nil {
+		ownerTransport.PublisherBrokers = CalloutResponder.ObservePublisherBrokers
 	}
 	ownerTransport.Start(ctx, NatsManager)
 	return nil

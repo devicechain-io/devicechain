@@ -145,8 +145,7 @@ func (e *enrolment) finish(ctx context.Context, token string, a cj.OwnerAnswer) 
 	return result, nil
 }
 
-// The dedicated observer transport is not wired. Both reviews must
-// independently obtain the same generation before a bound answer is issued.
+// Both reviews independently obtain the same generation before issuing the bind.
 func (e *enrolment) reviewStart(ctx context.Context, token string, q cj.OwnerHello) (cj.PublisherChallenge, time.Time, error) {
 	c, expiry, err := e.publisher(ctx, token, q)
 	if err != nil {
