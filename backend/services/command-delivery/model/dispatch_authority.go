@@ -5,12 +5,15 @@ package model
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/handoff/identity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -53,12 +56,125 @@ type DispatchExpected struct {
 // ProveSettlement must exclude further sender capability for terminal reports.
 // ProveReconciliation must judge both records of a reconciliation: what became
 // of the winning nonce, and that its holder can no longer deliver it.
-// All of them run under the gate lock, so none may perform RPC.
+// These methods may run under the gate lock and must use local evidence.
 type DispatchAuthority interface {
 	Verify(ctx context.Context, op h.Operation, envelope any, want DispatchExpected, now time.Time) (h.Digest, error)
-	Sign(ctx context.Context, op h.Operation, to h.Producer, envelope any) (h.Digest, error)
+	Sign(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, envelope any) (h.Digest, error)
 	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
-	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.AttemptState) error
+	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Digest, h.AttemptState) error
+}
+
+// DispatchEvidence supplies independently trusted lifecycle, boot and transport
+// evidence. All methods use local evidence only. Trust must check the binding,
+// operation, and registered producer at now and resolve keyID from trusted UM
+// keys. A replay may use a historical boot and key; the saved digest still has
+// to match and the current tenant lifecycle must still permit the operation.
+// ProveReconciliation must match delivery and quiescence to the original boot,
+// nonce and signed begin digest, including all members of an HTTP response.
+type DispatchEvidence interface {
+	Trust(ctx context.Context, b h.Binding, op h.Operation, by h.Producer, keyID string, replay bool, now time.Time) (string, *rsa.PublicKey, error)
+	SigningKey(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, now time.Time) (h.Certification, ed25519.PrivateKey, error)
+	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
+	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Digest, h.AttemptState) error
+}
+
+type signedDispatchAuthority struct{ DispatchEvidence }
+
+// NewSignedDispatchAuthority adapts the shared handoff protocol to the local
+// dispatch store. The caller supplies evidence from the serving boot.
+func NewSignedDispatchAuthority(evidence DispatchEvidence) DispatchAuthority {
+	if evidence == nil {
+		return nil
+	}
+	return signedDispatchAuthority{evidence}
+}
+
+type dispatchRequest interface {
+	h.Intent | h.Decision | h.ReserveRequest | h.Send | h.Settlement | h.Binding |
+		h.AttemptQuery | h.ListUnresolvedRequest | h.Reconciliation
+}
+
+func verifyDispatch[T dispatchRequest](ctx context.Context, a signedDispatchAuthority, op h.Operation, in h.Envelope[T], want DispatchExpected, now time.Time) (h.Digest, error) {
+	cert := in.Certificate
+	by := cert.Producer
+	if cert.Operation != op || by.Workload != want.Workload || want.Producer != (h.Producer{}) && by != want.Producer {
+		return h.Digest{}, errControlDeferred
+	}
+	issuer, key, err := a.Trust(ctx, want.Binding, op, by, cert.IssuerKeyID, want.Prior != nil, now)
+	if err != nil {
+		return h.Digest{}, err
+	}
+	digest, err := identity.Verify(ctx, in, identity.Expected{
+		Issuer: issuer, Key: key, Producer: by, Audience: "command-delivery", Binding: want.Binding,
+		Attempts: want.Attempts, Intent: want.Intent, SealHash: want.SealHash, DrainedHash: want.DrainedHash, SendHash: want.SendHash,
+	}, now, want.Prior)
+	if want.Prior != nil && errors.Is(err, identity.ErrReplay) {
+		return *want.Prior, nil
+	}
+	return digest, err
+}
+
+func (a signedDispatchAuthority) Verify(ctx context.Context, op h.Operation, envelope any, want DispatchExpected, now time.Time) (h.Digest, error) {
+	switch in := envelope.(type) {
+	case h.Envelope[h.Intent]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.Decision]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.ReserveRequest]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.Send]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.Settlement]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.Binding]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.AttemptQuery]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.ListUnresolvedRequest]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	case h.Envelope[h.Reconciliation]:
+		return verifyDispatch(ctx, a, op, in, want, now)
+	default:
+		return h.Digest{}, errControlDeferred
+	}
+}
+
+type dispatchReply interface {
+	h.Drained | h.Reservation | h.Authorization | h.Status | h.BeginReview | h.ListUnresolvedReply
+}
+
+func signDispatch[T dispatchReply](out *h.Envelope[T], cert h.Certification, key ed25519.PrivateKey, now time.Time) (h.Digest, error) {
+	signed, err := identity.Sign(key, cert, out.Body, now, cert.ValidUntil)
+	if err != nil {
+		return h.Digest{}, err
+	}
+	*out = signed
+	return identity.Digest(signed)
+}
+
+func (a signedDispatchAuthority) Sign(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, envelope any) (h.Digest, error) {
+	now := time.Now().UTC()
+	cert, key, err := a.SigningKey(ctx, b, op, to, now)
+	if err != nil || cert.Operation != op || cert.Audience != to.Workload || cert.Producer.Workload != "command-delivery" ||
+		cert.Tenant != b.Activation.Tenant || cert.Incarnation != b.Incarnation {
+		return h.Digest{}, errors.Join(errControlDeferred, err)
+	}
+	switch out := envelope.(type) {
+	case *h.Envelope[h.Drained]:
+		return signDispatch(out, cert, key, now)
+	case *h.Envelope[h.Reservation]:
+		return signDispatch(out, cert, key, now)
+	case *h.Envelope[h.Authorization]:
+		return signDispatch(out, cert, key, now)
+	case *h.Envelope[h.Status]:
+		return signDispatch(out, cert, key, now)
+	case *h.Envelope[h.BeginReview]:
+		return signDispatch(out, cert, key, now)
+	case *h.Envelope[h.ListUnresolvedReply]:
+		return signDispatch(out, cert, key, now)
+	default:
+		return h.Digest{}, errControlDeferred
+	}
 }
 
 // siteWorkload is the one workload that may hold an attempt for a site.

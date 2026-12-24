@@ -108,7 +108,7 @@ func (s *DispatchStore) ListUnresolvedAttempts(ctx context.Context, in h.Envelop
 		if !out.Body.Answers(q) {
 			return errControlDeferred
 		}
-		_, err := s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		_, err := s.Authority.Sign(ctx, q.Binding, h.OpStatus, in.Certificate.Producer, &out)
 		return err
 	})
 	if err != nil {
@@ -136,7 +136,7 @@ func (s *DispatchStore) InspectAttempt(ctx context.Context, in h.Envelope[h.Atte
 		}
 		out.Body = attemptStatus(r)
 		out.Body.Nonce = q.Nonce
-		_, err = s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		_, err = s.Authority.Sign(ctx, q.Binding, h.OpStatus, in.Certificate.Producer, &out)
 		return err
 	})
 	if err != nil {
@@ -162,31 +162,39 @@ func (s *DispatchStore) ReviewBegin(ctx context.Context, in h.Envelope[h.Attempt
 			DispatchExpected{Workload: h.WorkloadReconciler, Binding: r.Attempt.Request.Binding}); err != nil {
 			return err
 		}
-		begin, err := receiptAt(tx, q.Binding, string(h.OpBegin))
+		send, digest, err := storedBegin(tx, r)
 		if err != nil {
-			return errors.Join(errControlDeferred, err)
+			return err
 		}
-		var send h.Envelope[h.Send]
-		if err := json.Unmarshal([]byte(begin.Envelope), &send); err != nil {
-			return errors.Join(errControlDeferred, err)
-		}
-		// The row and the receipt were written together. If they differ, neither
-		// is evidence.
-		covered := slices.ContainsFunc(send.Body.Attempts, func(a h.Attempt) bool { return sameAttempt(a, r.Attempt) })
-		if len(r.SendHash) != len(h.Digest{}) || !bytes.Equal(begin.Digest, r.SendHash) || !covered {
-			return errControlDeferred
-		}
-		out.Body = h.BeginReview{Query: q, SendHash: h.Digest(begin.Digest), WireHash: send.Body.WireHash, Attempts: send.Body.Attempts}
+		out.Body = h.BeginReview{Query: q, SendHash: digest, WireHash: send.WireHash, Attempts: send.Attempts}
 		if !out.Body.Answers(q) {
 			return errControlDeferred
 		}
-		_, err = s.Authority.Sign(ctx, h.OpStatus, in.Certificate.Producer, &out)
+		_, err = s.Authority.Sign(ctx, q.Binding, h.OpStatus, in.Certificate.Producer, &out)
 		return err
 	})
 	if err != nil {
 		return h.Envelope[h.BeginReview]{}, err
 	}
 	return out, nil
+}
+
+// storedBegin pins recovery to the recorded right to send, including the
+// signed order and membership of a batch. It proves no transmission.
+func storedBegin(tx *gorm.DB, r dispatchReservation) (h.Send, h.Digest, error) {
+	begin, err := receiptAt(tx, r.Attempt.Request.Binding, string(h.OpBegin))
+	var send h.Envelope[h.Send]
+	if err != nil {
+		return send.Body, h.Digest{}, errors.Join(errControlDeferred, err)
+	}
+	if err := json.Unmarshal([]byte(begin.Envelope), &send); err != nil {
+		return send.Body, h.Digest{}, errors.Join(errControlDeferred, err)
+	}
+	covered := slices.ContainsFunc(send.Body.Attempts, func(a h.Attempt) bool { return sameAttempt(a, r.Attempt) })
+	if !bytes.Equal(begin.Digest, r.SendHash) || !covered {
+		return h.Send{}, h.Digest{}, errControlDeferred
+	}
+	return send.Body, h.Digest(begin.Digest), nil
 }
 
 // ReconcileAttempt resolves an attempt whose holder can no longer report it.
@@ -204,12 +212,13 @@ func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Re
 		return out, fmt.Errorf("%w: this build does not accept an operator decision", errControlDeferred)
 	}
 	next := report.FinalState()
-	err := s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+	b := report.Attempt.Request.Binding
+	err := s.locked(ctx, b, func(tx *gorm.DB, _ dispatchGate) error {
 		r, err := storedAttempt(tx, report.Attempt.Request.Binding)
 		if err != nil || !sameAttempt(r.Attempt, report.Attempt) {
 			return errors.Join(errControlDeferred, err)
 		}
-		b, phase := r.Attempt.Request.Binding, string(h.OpReconcile)
+		phase := string(h.OpReconcile)
 		digest, err := s.verify(tx, h.OpReconcile, phase, in,
 			DispatchExpected{Workload: h.WorkloadReconciler, Binding: b, Attempts: []h.Attempt{r.Attempt}})
 		if err != nil {
@@ -218,12 +227,19 @@ func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Re
 		_, err = receiptAt(tx, b, phase)
 		switch {
 		case err == nil: // An exact replay, which verify matched.
+			if r.State != next || r.Rejected != report.Rejected {
+				return errControlDeferred
+			}
 		case !errors.Is(err, gorm.ErrRecordNotFound):
 			return err
 		case r.State != h.InFlight && r.State != h.Unknown:
 			return errControlDeferred
 		default:
-			if err := s.Authority.ProveReconciliation(ctx, in, r.State); err != nil {
+			_, begin, err := storedBegin(tx, r)
+			if err != nil {
+				return err
+			}
+			if err := s.Authority.ProveReconciliation(ctx, in, begin, r.State); err != nil {
 				return errors.Join(errControlDeferred, err)
 			}
 			if err := saveReceipt(tx, b, phase, by, in, digest); err != nil {
@@ -236,10 +252,14 @@ func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Re
 		}
 		// The nonce belongs to a read, so this reply has none.
 		out.Body = attemptStatus(r)
-		_, err = s.Authority.Sign(ctx, h.OpStatus, by, &out)
-		return err
+		return nil
 	})
 	if err != nil {
+		return h.Envelope[h.Status]{}, err
+	}
+	// Commit the decision before preparing its reply. A signer failure leaves
+	// the resolution and its receipt available for an exact replay.
+	if _, err := s.Authority.Sign(ctx, b, h.OpStatus, by, &out); err != nil {
 		return h.Envelope[h.Status]{}, err
 	}
 	return out, nil

@@ -77,7 +77,7 @@ func (f *dispatchFixture) wanted(t *testing.T, op h.Operation) DispatchExpected 
 	require.True(t, ok, "%s was never verified", op)
 	return want.(DispatchExpected)
 }
-func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer, env any) (h.Digest, error) {
+func (f *dispatchFixture) Sign(_ context.Context, _ h.Binding, op h.Operation, to h.Producer, env any) (h.Digest, error) {
 	if f.failSign {
 		return h.Digest{}, errControlDeferred
 	}
@@ -107,7 +107,7 @@ func (f *dispatchFixture) Sign(_ context.Context, op h.Operation, to h.Producer,
 func (f *dispatchFixture) ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error {
 	return f.proof
 }
-func (f *dispatchFixture) ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.AttemptState) error {
+func (f *dispatchFixture) ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Digest, h.AttemptState) error {
 	return f.proof
 }
 

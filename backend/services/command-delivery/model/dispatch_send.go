@@ -121,7 +121,7 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			return errors.Join(errControlDeferred, err)
 		}
 		reply.Body = h.Authorization{SendHash: hash, Holder: first.Holder, Remaining: deadline.Sub(now)}
-		digest, err := s.Authority.Sign(ctx, h.OpAuthorize, first.Holder, &reply)
+		digest, err := s.Authority.Sign(ctx, b, h.OpAuthorize, first.Holder, &reply)
 		if err != nil {
 			return err
 		}
@@ -251,7 +251,7 @@ func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.
 			return err
 		}
 		out.Body = attemptStatus(r)
-		_, err = s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, &out)
+		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, &out)
 		return err
 	})
 	if err != nil {
@@ -327,7 +327,7 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 			return nil
 		}
 		out.Body = attemptStatus(r)
-		_, err = s.Authority.Sign(ctx, h.OpStatus, r.Attempt.Holder, out)
+		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, out)
 		return err
 	})
 }
