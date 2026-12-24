@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -424,6 +426,61 @@ func TestClaimsV20CDRouteFenceUnderActivationPostgres(t *testing.T) {
 	require.Equal(t, "7s", timeout, "the session that took the refusal keeps its own lock_timeout")
 	require.NoError(t, maintenance.Rollback().Error)
 	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "s2"))
+}
+
+// Command-delivery checks its own closures before each renewal, any number in a row. This build
+// cannot prove an adapter clear, so those three stay open.
+func TestReleaseCheckReadsTheCommandClosuresPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsrelease")
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	open := func(ctx context.Context, want string) {
+		t.Helper()
+		err := api.CheckRelease(ctx)
+		require.ErrorIs(t, err, controljournal.ErrOwnerProof)
+		require.True(t, strings.HasSuffix(err.Error(), "not excluded: "+want), "%v", err)
+	}
+	const all = "CONFIRM_COMMAND_DISPATCH HTTP_PULL LORAWAN LWM2M MARK_COMMAND_SENT SPARKPLUG"
+	open(ctx, all)
+	routes := []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull}
+	for _, route := range routes {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+	}
+	open(ctx, all)
+	for _, route := range routes {
+		_, err := api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	open(ctx, "LORAWAN LWM2M SPARKPLUG")
+	// Two user-management pods renew at once, each one tenant at a time.
+	const passes = 250
+	started := time.Now()
+	var pods sync.WaitGroup
+	for range 2 {
+		pods.Go(func() {
+			for range passes {
+				if err := api.CheckRelease(ctx); errors.Is(err, controljournal.ErrStoreUnavailable) {
+					t.Errorf("a renewal waited out its budget: %v", err)
+				}
+			}
+		})
+	}
+	pods.Wait()
+	t.Logf("%s of the evidence connection per check", time.Since(started)/(2*passes))
+	open(core.WithTenant(t.Context(), "other"), all)
+	_, err := api.ReopenCommandRoute(ctx, RouteConfirmCommandDispatch, "ops", "return")
+	require.NoError(t, err)
+	open(ctx, "CONFIRM_COMMAND_DISPATCH LORAWAN LWM2M SPARKPLUG")
+	// A table the closures live in is inspected with the guard, at most a second behind.
+	const rename = `ALTER TABLE "command-delivery".control_route_exclusions RENAME CONSTRAINT %s TO %s`
+	require.NoError(t, sys.Exec(fmt.Sprintf(rename, "control_route_exclusion_closed", "changed")).Error)
+	defer func() {
+		require.NoError(t, sys.Exec(fmt.Sprintf(rename, "changed", "control_route_exclusion_closed")).Error)
+	}()
+	require.Eventually(t, func() bool {
+		err := api.CheckRelease(ctx)
+		return err != nil && strings.HasSuffix(err.Error(), "guard INCORRECT")
+	}, 5*time.Second, 100*time.Millisecond)
 }
 
 // The store reports each part it can prove, and never the HTTP responses it cannot.
