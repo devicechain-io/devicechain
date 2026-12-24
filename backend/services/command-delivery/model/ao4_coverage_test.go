@@ -179,6 +179,8 @@ func ao4SourceReferences(t *testing.T, root string) map[string]map[string]bool {
 var ao4CommandEntries = map[string]ao4Entry{
 	"model/api.go:Api.CreateCommand":                                                        {via: "controlEvidenceFor"},
 	"graphql/mutations.go:SchemaResolver.CreateCommand":                                     {via: "CreateCommand"},
+	"model/api_reissue.go:Api.ReissueCommand":                                               {via: "CreateCommand"},
+	"graphql/mutations.go:SchemaResolver.ReissueCommand":                                    {via: "ReissueCommand"},
 	"model/api_batch.go:Api.CreateCommandBatch":                                             {via: "decideCommandBatch"},
 	"model/api_batch.go:Api.decideCommandBatch":                                             {via: "controlEvidenceFor"},
 	"model/api_batch.go:.insertBatchCommands":                                               {via: "stampControlEvidence"},

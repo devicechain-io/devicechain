@@ -1003,6 +1003,7 @@ CREATE TABLE "command-delivery".command_units (
  closure_reason character varying(32),
  closing_operation character varying(36),
  scope_anchors text[],
+ reissued_from_id bigint,
  CONSTRAINT command_units_unit_generation_check CHECK ((unit_generation >= 0))
 );
 CREATE TABLE "command-delivery".commands (

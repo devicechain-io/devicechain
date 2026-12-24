@@ -9,6 +9,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 // BrokerBinding addresses a new local MQTT reservation. ReserveDispatch
@@ -38,7 +39,21 @@ func (o BrokerSettlementOutbox) Save(ctx context.Context, in h.Envelope[h.Settle
 	if req.Site != h.SiteMQTT || req.Transport != h.MQTT || in.Body.Rejected {
 		return errControlDeferred
 	}
-	return o.Store.settle(ctx, in, nil)
+	// Retain the exact signed receipt across transient failures, including a
+	// lost commit reply. The caller supplies the settlement deadline.
+	var result error
+	retryErr := core.RetryInfraConnect(ctx, "broker dispatch settlement", func(ctx context.Context) error {
+		result = o.Store.settle(ctx, in, nil)
+		if rdb.IsConnectionFailure(result) || rdb.IsLockContention(result) ||
+			rdb.IsStatementCanceled(result) || rdb.IsStoreRefusingWrites(result) {
+			return result
+		}
+		return nil
+	})
+	if retryErr != nil {
+		return retryErr
+	}
+	return result
 }
 
 // Complete leaves the receipt in the owner's history for exact replay.

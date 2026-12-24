@@ -267,7 +267,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		}
 		return c.resumeAbort(ctx, row, generation, census, set)
 	}
-	census := c.census(ctx, row.TenantId, revision)
+	census := c.census(ctx, row.TenantId, revision).ForIncarnation(row.Incarnation)
 	if row.committedEnforce() && !held {
 		if reason := deliveryLoss(census, row.TenantId); reason != "" {
 			err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, _ time.Time) error {

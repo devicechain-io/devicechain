@@ -12,8 +12,10 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,11 +75,12 @@ func TestAreaMintSecretIsMintedOnceAndNeverReplaced(t *testing.T) {
 		}
 	}
 
-	// Only the area-bound area gets one.
+	// Only the two installed mint subjects get a Secret.
 	list, _ := c.CoreV1().Secrets("").List(ctx, metav1.ListOptions{})
 	for _, s := range list.Items {
-		if strings.Contains(s.Name, "-mint-") && s.Name != areaMintSecretName(st.Instance, "automation") {
-			t.Errorf("a mint Secret was written for a non-area-bound area: %s", s.Name)
+		if strings.Contains(s.Name, "-mint-") && s.Name != areaMintSecretName(st.Instance, "automation") &&
+			s.Name != areaMintSecretName(st.Instance, auth.FleetOTACaller) {
+			t.Errorf("a mint Secret was written for an unexpected caller: %s", s.Name)
 		}
 	}
 
@@ -143,14 +146,12 @@ func TestAreaMintSecretFailsClosed(t *testing.T) {
 	})
 }
 
-// Only a run that deploys an area-bound area writes a mint Secret: full deploys automation and writes
-// exactly its one; the profiles that do not deploy it write none; and enabling it on a default
-// instance writes it.
-func TestOnlyARunDeployingAutomationWritesItsMintSecret(t *testing.T) {
+func TestMintSecretsFollowInstalledAreas(t *testing.T) {
 	ctx := context.Background()
 	for profile, want := range map[string][]string{
-		"default": nil, "telemetry": nil, "ingest-only": nil,
-		"full": {areaMintSecretName("acme", "automation")},
+		"default":   {areaMintSecretName("acme", auth.FleetOTACaller)},
+		"telemetry": nil, "ingest-only": nil,
+		"full": {areaMintSecretName("acme", "automation"), areaMintSecretName("acme", auth.FleetOTACaller)},
 	} {
 		st := mintState(t)
 		st.Profile = profile
@@ -177,6 +178,61 @@ func TestOnlyARunDeployingAutomationWritesItsMintSecret(t *testing.T) {
 	}
 	if _, err := c.CoreV1().Secrets(InstanceNamespace(st.Instance)).Get(ctx, areaMintSecretName(st.Instance, "automation"), metav1.GetOptions{}); err != nil {
 		t.Fatalf("enabling automation wrote no mint Secret: %v", err)
+	}
+}
+
+func TestFleetOTACredentialRendersOnlyForItsTwoRecipients(t *testing.T) {
+	st := withComposeBasics(mintState(t))
+	const subject = auth.FleetOTACaller
+	const stamp = "credential-revision"
+	for _, profile := range []string{"default", "telemetry"} {
+		t.Run(profile, func(t *testing.T) {
+			st.Profile = profile
+			vals := helmValues(st)
+			vals["service"] = map[string]interface{}{"port": 8091}
+			withAreaMintCredentialStamps(vals, map[string]string{subject: stamp})
+			seen := map[string]bool{}
+			for _, doc := range renderChartDocsAndHooks(t, shippedChart(t), vals) {
+				raw, err := json.Marshal(doc)
+				require.NoError(t, err)
+				if doc["kind"] != "Deployment" {
+					require.NotContains(t, string(raw), subject)
+					continue
+				}
+				var d appsv1.Deployment
+				require.NoError(t, json.Unmarshal(raw, &d))
+				wantMount := profile == "default" && (d.Name == "device-management" || d.Name == "user-management")
+				require.Equal(t, wantMount, strings.Contains(string(raw), subject), d.Name)
+				if wantMount {
+					seen[d.Name] = true
+					require.Equal(t, stamp, d.Spec.Template.Annotations[areaMintStampAnnotationPrefix+subject])
+					mounts, volumes := mintVolumes(doc)
+					require.Len(t, mounts, 1)
+					require.Len(t, volumes, 1)
+					require.Equal(t, auth.AreaMintCredentialDir+"/"+subject, mounts[0]["mountPath"])
+					require.Equal(t, true, mounts[0]["readOnly"])
+					require.Equal(t, map[string]interface{}{
+						"secretName": areaMintSecretName(st.Instance, subject), "optional": true,
+						"items": []interface{}{map[string]interface{}{"key": areaMintCredentialKey, "path": areaMintCredentialKey}},
+					}, volumes[0]["secret"])
+				}
+				var endpoints []string
+				for _, c := range d.Spec.Template.Spec.Containers {
+					for _, env := range c.Env {
+						if env.Name == "DC_FLEET_OTA_PEER_URL" {
+							endpoints = append(endpoints, env.Value)
+						}
+					}
+				}
+				if profile == "default" && d.Name == "device-management" {
+					require.Equal(t, []string{"http://update-management:8091/graphql"}, endpoints)
+				} else {
+					require.Empty(t, endpoints, d.Name)
+				}
+			}
+			require.Equal(t, profile == "default", seen["device-management"])
+			require.Equal(t, profile == "default", seen["user-management"])
+		})
 	}
 }
 

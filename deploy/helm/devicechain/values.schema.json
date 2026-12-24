@@ -119,7 +119,7 @@
         },
         "areaMintSecrets": {
           "type": "object",
-          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included.",
+          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included. With update-management installed, the fleet-ota entry names the credential mounted only by device-management and user-management when its stamp is set.",
           "additionalProperties": {
             "type": "string"
           }
@@ -150,7 +150,7 @@
         },
         "areaMintCredentialStamps": {
           "type": "object",
-          "description": "Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is written onto the pod template of every Deployment that mounts the credential (user-management and the area) as checksum/area-mint-<area>, so a new credential rolls the pods still holding the old one. dcctl sets it from the Secret's identity and version.",
+          "description": "Stamp of each bound mint credential Secret: a map of mint subject to a non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is written onto the pod template of every Deployment that mounts the credential (user-management and the caller) as checksum/area-mint-<subject>, so a new credential rolls the pods still holding the old one. dcctl sets it from the Secret's identity and version.",
           "additionalProperties": {
             "type": "string"
           }

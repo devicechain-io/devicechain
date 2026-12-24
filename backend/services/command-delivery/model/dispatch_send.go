@@ -5,8 +5,10 @@ package model
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -59,6 +61,8 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	if first.Holder != in.Certificate.Producer || len(list) > 1 && first.Request.Site != h.SiteHTTPPull {
 		return nil, errControlDeferred
 	}
+	var original Command
+	stored := make([]h.Attempt, len(list))
 	var reply h.Envelope[h.Authorization]
 	var releaseUntil time.Time
 	err := s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
@@ -69,7 +73,6 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			return errControlDeferred
 		}
 		rows := make([]dispatchReservation, len(list))
-		stored := make([]h.Attempt, len(list))
 		for n, a := range list {
 			// A reservation from another build cannot authorize an excluded route.
 			if !s.API.validSite(a.Request) || a.Request.Binding != g.binding(a.Request.Binding.RequestID) {
@@ -81,6 +84,7 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			}
 			stored[n] = rows[n].Attempt
 		}
+		original = rows[0].Original
 		hash, err := s.verify(tx, h.OpBegin, "", in, expectHolder(stored...))
 		if err != nil {
 			return err
@@ -155,6 +159,7 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	// granted, never a duration re-based later: a sender paused after this
 	// check, or anywhere below it, finds that instant passed and does not
 	// start. The instant bounds the START of the write, not its end.
+	slices.SortFunc(stored, func(a, b h.Attempt) int { return cmp.Compare(a.CommandID, b.CommandID) })
 	return &sendRight{reply: reply, deliver: func(send func(startBy time.Time) error) error {
 		// One absolute budget covers pool checkout, the shared advisory
 		// fence, gate and policy, including cumulative waits. Keep the
@@ -164,6 +169,11 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 		}
 		check, cancel := context.WithDeadline(ctx, until)
 		defer cancel()
+		// The deletion fact can be behind DM. Read the pinned device on its
+		// primary before taking local locks, then recheck the local command.
+		if err := s.checkDeviceAtSend(check, first, original); err != nil {
+			return err
+		}
 		db := s.API.RDB.DB(check)
 		err := db.Transaction(func(tx *gorm.DB) error {
 			g, err := s.lockGate(tx, b)
@@ -172,10 +182,20 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 			}
 			// Every member, on every site: a hold or a settlement can have moved any
 			// one of them since the right was granted.
-			for _, a := range list {
+			for _, a := range stored {
 				r, err := storedAttempt(tx, a.Request.Binding)
 				if err != nil || r.State != h.InFlight || !sameAttempt(r.Attempt, a) || !bytes.Equal(r.SendHash, reply.Body.SendHash[:]) {
 					return errors.Join(errControlDeferred, err)
+				}
+				if _, err := s.checkSendCandidate(tx, r); err != nil {
+					return err
+				}
+				if a.Request.Site == h.SiteMQTT {
+					// A crash can leave this row without a receipt, even
+					// if the broker accepted the send.
+					if err := transitionAttempt(tx, r, h.Unknown, map[string]any{}); err != nil {
+						return err
+					}
 				}
 			}
 			window, err := s.deliveryWindow(tx, g)
@@ -212,20 +232,44 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	}}, nil
 }
 
-func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {
+func (s *DispatchStore) checkDeviceAtSend(ctx context.Context, a h.Attempt, original Command) error {
+	if s.Primary == nil {
+		return errControlDeferred
+	}
+	current, err := s.Primary.ReadDispatch(ctx, a.Request, original)
+	device := current.Decision.DeviceCoverage
+	if err != nil || !current.Clear || current.Binding != a.Request.Binding || device == nil || device.Device != a.DeviceID {
+		return errors.Join(errControlDeferred, err)
+	}
+	return nil
+}
+
+func (s *DispatchStore) checkSendCandidate(tx *gorm.DB, r dispatchReservation) (Command, error) {
 	a := r.Attempt
 	var c Command
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status = ? AND dispatch_nonce = ? AND delivered_time IS NULL", a.CommandID, CommandSent.String(), a.WinningNonce).Take(&c).Error; err != nil || !sameCommand(c, r.Original) || a.PayloadHash != payloadHash(c) {
-		return errors.Join(errControlDeferred, err)
+		return c, errors.Join(errControlDeferred, err)
 	}
 	now, err := rdb.WallNow(tx, time.Now)
 	if err != nil || !a.StartBefore.After(now) {
-		return errors.Join(errControlDeferred, err)
+		return c, errors.Join(errControlDeferred, err)
 	}
 	var eligible int64
-	if err := s.API.dispatchCandidate(tx, c, now).Where("(batch_id IS NULL OR EXISTS (?))", s.API.liveBatch(tx.Statement.Context)).Count(&eligible).Error; err != nil || eligible != 1 {
-		return errors.Join(errControlDeferred, err)
+	if err := s.API.dispatchCandidate(tx, c, now).
+		Where("(batch_id IS NULL OR EXISTS (?))", s.API.liveBatch(tx.Statement.Context)).
+		Where("NOT EXISTS (?)", replacementBlocksSend(tx, a.DeviceID, c)).
+		Count(&eligible).Error; err != nil || eligible != 1 {
+		return c, errors.Join(errControlDeferred, err)
 	}
+	return c, nil
+}
+
+func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {
+	c, err := s.checkSendCandidate(tx, r)
+	if err != nil {
+		return err
+	}
+	a := r.Attempt
 	active := control.Activation{PolicyStamp: a.Request.Binding.Activation, Mode: control.ModeEnforce, Verified: true}
 	row, err := s.API.dispatchAdmission(tx, &r.Original, active, &c)
 	if err != nil {
@@ -262,8 +306,8 @@ func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.
 	return out, nil
 }
 
-// SettleDispatch records the holder's own report. An UNKNOWN attempt, or one
-// whose holder is gone, needs the reconciler.
+// SettleDispatch records the holder's own report. Once an indeterminate
+// report is recorded or the holder is gone, recovery needs the reconciler.
 func (s *DispatchStore) SettleDispatch(ctx context.Context, in h.Envelope[h.Settlement]) (h.Envelope[h.Status], error) {
 	var out h.Envelope[h.Status]
 	if err := s.settle(ctx, in, &out); err != nil {
@@ -305,6 +349,14 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 				if len(r.SendHash) != 0 || next != h.NotSent || report.SendHash != (h.Digest{}) {
 					return errControlDeferred
 				}
+			case h.Unknown:
+				if report.Attempt.Request.Site != h.SiteMQTT {
+					return errControlDeferred
+				}
+				if _, err := receiptAt(tx, b, string(h.OpSettle)+"/"+string(h.Unknown)); !errors.Is(err, gorm.ErrRecordNotFound) {
+					return errors.Join(errControlDeferred, err)
+				}
+				fallthrough
 			case h.InFlight:
 				if !bytes.Equal(r.SendHash, report.SendHash[:]) {
 					return errControlDeferred

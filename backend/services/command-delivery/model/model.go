@@ -400,6 +400,7 @@ type CommandCreateRequest struct {
 	// resolver refuses it from anyone else before anything else runs); nil for a person's command.
 	Cause      *CommandCauseInput
 	SourceUnit *CommandSourceUnitInput
+	reissue    *commandReissue
 }
 
 // CommandSourceUnitInput carries the decimal row ID and generation frozen by DETECT.

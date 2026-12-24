@@ -66,7 +66,7 @@ func TestTheOperationSetIsExactlyTheCatalogue(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	require.Equal(t, []string{"artifact", "artifactSigner", "artifactSigners", "artifacts", "otaAssignmentEligibility", "otaFleetReceipt", "updateAssignment", "updateAssignments", "updateManagementInfo", "updateRollout", "updateRolloutTargets", "updateRollouts"}, names(got.Schema.QueryType.Fields))
+	require.Equal(t, []string{"artifact", "artifactSigner", "artifactSigners", "artifacts", "otaAssignmentEligibility", "otaFleetAttemptStatus", "otaFleetReceipt", "updateAssignment", "updateAssignments", "updateManagementInfo", "updateRollout", "updateRolloutTargets", "updateRollouts"}, names(got.Schema.QueryType.Fields))
 	require.Equal(t, []string{"abandonUnknownUpdate", "abortUpdateRollout", "addArtifactSignature", "assignArtifact", "cancelUpdate", "createArtifact", "createUpdateRollout", "otaFleetHandoff", "pauseUpdateRollout", "promoteUpdateRollout", "registerArtifactSigner", "resumeHaltedUpdateRollout", "resumeUpdateRollout", "retireArtifact", "revokeArtifactSigner", "startUpdateRollout"}, names(got.Schema.MutationType.Fields))
 	require.Nil(t, got.Schema.SubscriptionType)
 }

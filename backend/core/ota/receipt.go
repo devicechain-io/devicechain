@@ -26,3 +26,11 @@ type FleetReceipt struct {
 	AssignmentToken, AttemptToken string
 	RefusalCode, RefusalDetail    string
 }
+
+// FleetAttemptStatus is the reducer evidence for one receipt's original attempt.
+type FleetAttemptStatus struct {
+	State         State
+	Version       int64 `json:"version,string"`
+	FailureCode   string
+	FailureDetail string
+}
