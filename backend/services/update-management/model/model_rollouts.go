@@ -121,6 +121,7 @@ type UpdateRolloutTarget struct {
 	// DeviceIncarnation freezes device-management's row id; NULL uses the legacy time fence.
 	DeviceIncarnation sql.NullInt64 `gorm:"type:bigint"`
 	Cohort            int           `gorm:"not null;default:0"`
+	UnitGeneration    sql.NullInt64 `gorm:"type:bigint;<-:create"`
 }
 
 // AuditLabel names the row in the audit journal.

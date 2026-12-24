@@ -19,6 +19,10 @@ func (c *Coordinator) Status(ctx context.Context, tenant string) (*ControlStatus
 }
 
 func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatus, error) {
+	return c.liveStatus(ctx, key, nil)
+}
+
+func (c *Coordinator) liveStatus(ctx context.Context, key journalKey, census *cr.Census) (*ControlStatus, error) {
 	var release journalRequest
 	out, err := c.storedStatus(ctx, key, &release)
 	if err != nil || out == nil || !out.Active {
@@ -29,7 +33,20 @@ func (c *Coordinator) status(ctx context.Context, key journalKey) (*ControlStatu
 	if InSnapshot(ctx) {
 		return nil, ErrOutsideSnapshot
 	}
-	reason := deliveryLoss(c.census(ctx, release.TenantId, release.Revision), release.TenantId)
+	v := c.census(ctx, release.TenantId, release.Revision)
+	reason := deliveryLoss(v, release.TenantId)
+	// Only the background renewal records a loss. A read reports it.
+	if census != nil {
+		*census = v
+		if reason, err = c.backgroundDeliveryLoss(ctx, v, release.TenantId); err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			if err := c.fenceRelease(ctx, release, reason); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// A return, purge or concurrent fence may have won during discovery.
 	var current journalRequest
 	out, err = c.storedStatus(ctx, key, &current)
@@ -63,7 +80,7 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 		}()
 		db := c.store.sys(ctx)
 		var recovery *ControlStatus
-		if !c.armed() {
+		if !c.recoveryArmed() {
 			recovery, err = c.recoveryStatus(ctx, db, t)
 			if err != nil || recovery != nil && key.id == "" {
 				out = recovery
@@ -147,6 +164,10 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 		if held {
 			stopped = append(stopped, deliveryRecoveryBlocker)
 		}
+		effective := control.ModeShadow
+		if held && source.Phase == completeActivation && source.Target == control.ModeEnforce && policy.Requested == control.ModeEnforce {
+			effective = control.ModeEnforce
+		}
 		// The tenant view must expose an outstanding decision. A retry of
 		// the queued ID still returns its own status.
 		showQueue := key.id == "" && !aborting || key.id != "" && row.RequestID != key.id
@@ -165,7 +186,7 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 					}
 					base = policy.InstanceRevision + policy.Revision
 				}
-				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: control.ModeShadow, Phase: "QUEUED", Revision: base + 1, RevisionProvisional: true, Fenced: true, Blockers: stopped}
+				out = &ControlStatus{Tenant: key.tenant, RequestID: pending.RequestID, Target: control.ModeShadow, Effective: effective, Phase: "QUEUED", Revision: base + 1, RevisionProvisional: true, Fenced: true, Blockers: stopped}
 				if recovery != nil {
 					out.Phase, out.Blockers = recoveryRequired, recovery.Blockers
 				}
@@ -182,7 +203,7 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 			return nil
 		}
 		status := &ControlStatus{Tenant: key.tenant, RequestID: row.RequestID, Phase: row.Phase, Target: row.Target,
-			Epoch: row.Epoch, Revision: row.Revision, Effective: control.ModeShadow, Fenced: row.Phase != completeActivation, Blockers: stopped}
+			Epoch: row.Epoch, Revision: row.Revision, Effective: effective, Fenced: row.Phase != completeActivation, Blockers: stopped}
 		out = status
 		if aborting {
 			if row.FinishedAt == nil {
@@ -211,7 +232,7 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 			}
 		}
 		status.Fenced = true
-		if held || !c.armed() || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
+		if held || !c.recoveryArmed() || row.FinishedAt == nil || !t.Enabled || policy.Requested != control.ModeEnforce ||
 			policy.Revision != row.ExpectedRevision+1 || policy.InstanceRevision != row.Revision-policy.Revision ||
 			!set.complete(commitActivation, cr.Census{}) || !set.has(cj.UserManagement, cj.ReceiptRelease) ||
 			!set.complete(releaseActivation, cr.Census{}) {

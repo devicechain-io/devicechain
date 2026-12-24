@@ -164,6 +164,43 @@ func (r *CommandControlEvidenceResolver) FloorCoverageEpoch() *string {
 	return &epoch
 }
 
+func (r *CommandControlEvidenceResolver) dispatch() *model.DispatchFacts {
+	if r.M == nil {
+		return nil
+	}
+	return r.M.Dispatch
+}
+
+func (r *CommandControlEvidenceResolver) DispatchClear() *bool {
+	if d := r.dispatch(); d != nil {
+		return d.Clear
+	}
+	return nil
+}
+
+func (r *CommandControlEvidenceResolver) DispatchFloor() *CommandControlFloorResolver {
+	if d := r.dispatch(); d != nil && d.Floor != nil {
+		return &CommandControlFloorResolver{floor: *d.Floor}
+	}
+	return nil
+}
+
+type CommandControlActivationResolver struct{ stamp control.PolicyStamp }
+
+func (r *CommandControlActivationResolver) Epoch() string {
+	return strconv.FormatInt(r.stamp.Epoch, 10)
+}
+func (r *CommandControlActivationResolver) Revision() string {
+	return strconv.FormatInt(r.stamp.Revision, 10)
+}
+
+func (r *CommandControlEvidenceResolver) DispatchActivation() *CommandControlActivationResolver {
+	if d := r.dispatch(); d != nil && d.Activation != nil {
+		return &CommandControlActivationResolver{stamp: *d.Activation}
+	}
+	return nil
+}
+
 func (r *CommandControlEvidenceResolver) Entries() *[]*ControlAdmissionEntryResolver {
 	if r.M == nil {
 		return nil

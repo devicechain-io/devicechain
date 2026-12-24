@@ -35,6 +35,7 @@ type dispatchFixture struct {
 	request                 h.Envelope[h.ReserveRequest]
 	seal                    h.Envelope[h.Intent]
 	pending, deny, failSign bool
+	primaryGeneration       int64
 	reads                   atomic.Int64
 	duringRead              func()
 	// proof is the authority's verdict on any evidence. wants and signedTo
@@ -132,6 +133,7 @@ func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, 
 	}
 	v := commandControlVerdict{ReadAt: now, RefreshAfter: now.Add(2 * time.Second), Generation: 7, CoverageEpoch: 4, Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
 	stampReadinessDecision(&v)
+	v.Decision.DeviceCoverage.Generation = f.primaryGeneration
 	if f.primaryDeviceID != 0 {
 		v.Decision.DeviceCoverage.Device = f.primaryDeviceID
 	}
@@ -1118,7 +1120,7 @@ func TestBrokerSettlementRetriesExactReceiptAfterWriteFailure(t *testing.T) {
 }
 
 func TestConsumeRefusesChangedDevice(t *testing.T) {
-	for _, change := range []string{"primary deletion", "reused device token", "deletion floor", "unit closure", "replacement gate"} {
+	for _, change := range []string{"primary deletion", "generation changed", "reused device token", "deletion floor", "unit closure", "replacement gate"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDispatchFixture(t)
 			send := f.reserve(t)
@@ -1126,6 +1128,8 @@ func TestConsumeRefusesChangedDevice(t *testing.T) {
 			right, err := f.BeginSend(f.ctx, send)
 			require.NoError(t, err)
 			switch change {
+			case "generation changed":
+				f.primaryGeneration++
 			case "primary deletion":
 				f.pending = true
 			case "reused device token":

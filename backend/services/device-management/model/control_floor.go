@@ -52,10 +52,25 @@ func (api *Api) floorObservation(ctx context.Context, placement rdb.EvidencePlac
 		return floor, errors.New("claim floor requires a routed tenant")
 	}
 	floor.Tenant, floor.Group, floor.Placement = tenant, placement.Group, placement.Generation
-	read := func(tx *gorm.DB) error {
-		now, err := fleetDBNow(tx)
-		if err != nil {
-			return err
+	read := api.floorReader(ctx, placement, readiness, tenant, &floor, time.Time{})
+	err = api.commandEvidence.withSlot(func() error { return api.controlReadOnPlacement(ctx, placement, read) })
+	if err == nil && (api.RDB.EvidencePlacementOf(ctx) != placement || !floor.Valid()) {
+		err = errors.New("claim floor placement or version is unavailable")
+	}
+	return floor, err
+}
+
+// floorReader reads the floor inside the caller's transaction. The command evidence read runs it
+// in its own snapshot, so it serves the SAME floor commandControlFloor does. A non-zero at is the
+// instant that snapshot already carries.
+func (api *Api) floorReader(ctx context.Context, placement rdb.EvidencePlacement, readiness bool, tenant string, floor *control.ClaimFloor, at time.Time) func(*gorm.DB) error {
+	return func(tx *gorm.DB) error {
+		now := at
+		if now.IsZero() {
+			var err error
+			if now, err = fleetDBNow(tx); err != nil {
+				return err
+			}
 		}
 		incarnation, err := controljournal.EvidenceIncarnation(tx, tenant, now)
 		if err != nil {
@@ -93,11 +108,6 @@ func (api *Api) floorObservation(ctx context.Context, placement rdb.EvidencePlac
 		}
 		return nil
 	}
-	err = api.commandEvidence.withSlot(func() error { return api.controlReadOnPlacement(ctx, placement, read) })
-	if err == nil && (api.RDB.EvidencePlacementOf(ctx) != placement || !floor.Valid()) {
-		err = errors.New("claim floor placement or version is unavailable")
-	}
-	return floor, err
 }
 
 const controlFloorRelayPage = 64

@@ -152,44 +152,58 @@ func (set receipts) expired(now time.Time) bool {
 
 // Resume just one barrier per tenant. No RPC holds a transaction open.
 // Every replica can run this pass. A lost lease only delays the next pass.
-// No service runs it yet: it needs the owner endpoints, and refuses without them.
 func (c *Coordinator) Resume(ctx context.Context) error {
-	if !c.armed() || strings.TrimSpace(c.worker) == "" {
+	if !c.recoveryArmed() || strings.TrimSpace(c.worker) == "" {
 		return errActivationFenced
 	}
-	var tenants []string
-	db := c.store.sys(ctx)
-	now, err := rdb.WallNow(db, time.Now)
+	tenants, err := c.pendingRecoveryTenants(ctx)
 	if err != nil {
 		return err
 	}
-	// A completed release cannot take a lease. Schedule outstanding
-	// holds and unpromoted returns only while that release governs.
-	// Aborted returns leave the earlier ENFORCE in force.
-	latest := func() *gorm.DB {
-		return db.Model(&journalRequest{}).Select("tenant_id, incarnation, MAX(epoch)").Group("tenant_id, incarnation")
-	}
-	queued := db.Model(&pendingReturn{}).Select("tenant_id, incarnation").
-		Where("(tenant_id, incarnation, after_epoch) IN (?)", latest())
-	outstanding := db.Model(&deliveryRecovery{}).Select("tenant_id, incarnation, epoch").
-		Where("COALESCE(LENGTH(device_hold_ack), 0) = 0 OR COALESCE(LENGTH(command_hold_ack), 0) = 0 OR (tenant_id, incarnation) IN (?)", queued)
-	governing := latest().Where("phase <> ?", abortedActivation)
-	if err := db.Model(&journalRequest{}).
-		Where("finished_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)", now).
-		Or(`phase = ? AND target = ? AND (tenant_id, incarnation, epoch) IN (?)
-			AND (tenant_id, incarnation, epoch) IN (?)`, completeActivation, control.ModeEnforce, outstanding, governing).
-		Order("updated_at,tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
-		return err
-	}
+	db := c.store.sys(ctx)
 	_, err = core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		readCtx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
 		var row journalRequest
-		if err := db.WithContext(ctx).Where("tenant_id = ? AND phase <> ?", tenant, abortedActivation).
-			Order("epoch DESC").Take(&row).Error; err != nil {
+		err := db.WithContext(readCtx).Where("tenant_id = ? AND phase <> ?", tenant, abortedActivation).
+			Order("epoch DESC").Take(&row).Error
+		cancel()
+		if err != nil {
 			return err
 		}
 		return c.resume(ctx, row)
 	})
 	return err
+}
+
+const resumeTimeout = 20 * time.Second
+
+func latestJournalEpochs(db *gorm.DB) *gorm.DB {
+	return db.Model(&journalRequest{}).Select("tenant_id, incarnation, MAX(epoch)").Group("tenant_id, incarnation")
+}
+
+func (c *Coordinator) pendingRecoveryTenants(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
+	defer cancel()
+	var tenants []string
+	db := c.store.sys(ctx)
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	// A completed release cannot take a lease. Schedule outstanding
+	// holds and unpromoted returns only while that release governs.
+	// Aborted returns leave the earlier ENFORCE in force.
+	queued := db.Model(&pendingReturn{}).Select("tenant_id, incarnation").
+		Where("(tenant_id, incarnation, after_epoch) IN (?)", latestJournalEpochs(db))
+	outstanding := db.Model(&deliveryRecovery{}).Select("tenant_id, incarnation, epoch").
+		Where("COALESCE(LENGTH(device_hold_ack), 0) = 0 OR COALESCE(LENGTH(command_hold_ack), 0) = 0 OR (tenant_id, incarnation) IN (?)", queued)
+	governing := latestJournalEpochs(db).Where("phase <> ?", abortedActivation)
+	err = db.Model(&journalRequest{}).
+		Where("finished_at IS NULL AND (lease_until IS NULL OR lease_until <= ?)", now).
+		Or(`phase = ? AND target = ? AND (tenant_id, incarnation, epoch) IN (?)
+			AND (tenant_id, incarnation, epoch) IN (?)`, completeActivation, control.ModeEnforce, outstanding, governing).
+		Order("updated_at,tenant_id").Pluck("tenant_id", &tenants).Error
+	return tenants, err
 }
 
 func (r journalRequest) beforeCommit() bool {
@@ -210,7 +224,7 @@ func (r journalRequest) onPolicy(p ControlAdmissionPolicyRevision) bool {
 }
 
 func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, resumeTimeout)
 	defer cancel()
 	db := c.store.sys(ctx)
 	if row.Phase == completeActivation {
@@ -269,7 +283,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	}
 	census := c.census(ctx, row.TenantId, revision).ForIncarnation(row.Incarnation)
 	if row.committedEnforce() && !held {
-		if reason := deliveryLoss(census, row.TenantId); reason != "" {
+		reason, err := c.backgroundDeliveryLoss(ctx, census, row.TenantId)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
 			err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, _ ControlAdmissionPolicyRevision, _ time.Time) error {
 				return c.recordDeliveryLoss(tx, row, reason)
 			})
@@ -278,6 +296,9 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			}
 			return errActivationFenced
 		}
+	}
+	if !c.armed() {
+		return errActivationFenced
 	}
 	// A takeover, SHADOW return and post-COMMIT release all need current
 	// writers, even with a key and every receipt already on disk. An abort
@@ -598,7 +619,7 @@ func (c *Coordinator) withLeasedPlacement(ctx context.Context, row journalReques
 			return err
 		}
 		if locked.LeaseUntil == nil || !locked.LeaseUntil.After(now) || locked.Epoch != row.Epoch || locked.Target != row.Target || locked.Revision != row.Revision ||
-			!c.armed() {
+			!c.recoveryArmed() {
 			return errActivationFenced
 		}
 		if ok, err := row.continuous(tx, place); err != nil || !ok {

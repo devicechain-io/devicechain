@@ -1099,3 +1099,13 @@ func TestDispatchGatePostgresUncertainLoRaWANCannotChangeTransport(t *testing.T)
 	require.NoError(t, err)
 	f.reserve(t) // The same HTTP request wins once non-delivery is proven.
 }
+
+func TestBrokerProofsPostgres(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchproofs", "mqtt")
+	f.duringRead = func() {
+		tx := sys.Begin()
+		defer tx.Rollback()
+		require.NoError(t, tx.Exec("SELECT 1 FROM command_dispatch_gates FOR UPDATE NOWAIT").Error)
+	}
+	exerciseBrokerProofs(t, f, requests[0].Body)
+}

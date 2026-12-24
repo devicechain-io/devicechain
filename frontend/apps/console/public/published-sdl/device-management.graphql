@@ -7426,6 +7426,20 @@ type CommandControlEvidence {
     observedAt: String
     """One evidence entry per requested device when the snapshot is available."""
     entries: [CommandControlEvidenceEntry!]
+    """Set only when the query asked for `dispatch: true`. True only when this tenant has no hold that is pending or committed and not yet delivered, read in the same snapshot as the entries. Null when that cannot be known (claims not enforced in this build, or the tenant is in SHADOW or has no signed route yet): never true by default."""
+    dispatchClear: Boolean
+    """Set only when the query asked for `dispatch: true`. The claim floor commandControlFloor serves, read in the same snapshot as the entries, so its observedAt equals this answer's observedAt. Null when it cannot be known (claims not enforced in this build, or the tenant is in SHADOW or has no signed route yet)."""
+    dispatchFloor: CommandControlFloor
+    """Set only when the query asked for `dispatch: true`. This service's own enforced activation stamp for the tenant, from the same snapshot. Null when it has none, or when claims are not enforced in this build, or the tenant is in SHADOW or has no signed route yet."""
+    dispatchActivation: CommandControlActivation
+}
+
+"""The activation stamp device-management holds for a tenant."""
+type CommandControlActivation {
+    """The decimal activation epoch."""
+    epoch: String!
+    """The decimal policy revision."""
+    revision: String!
 }
 
 """A service-only observation of the claim store for the tenant's current placement."""

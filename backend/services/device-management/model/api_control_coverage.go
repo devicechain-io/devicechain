@@ -244,6 +244,12 @@ func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) 
 // statement of one snapshot. The left joins give an authoritative observation even when neither
 // a device nor a head exists. Held tenants read claims and group membership in the same snapshot.
 func (api *Api) commandControlCoverage(ctx context.Context, tokens []string, versioned ...bool) (map[string]uint, *ControlCoverage, error) {
+	return api.commandControlCoverageWith(ctx, tokens, nil, versioned...)
+}
+
+// commandControlCoverageWith also reads the dispatch facts, in the same transaction and so the same
+// snapshot, when asked. A nil request adds no statement.
+func (api *Api) commandControlCoverageWith(ctx context.Context, tokens []string, facts *DispatchFacts, versioned ...bool) (map[string]uint, *ControlCoverage, error) {
 	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return nil, nil, errors.New("command control coverage requires a tenant")
 	}
@@ -300,10 +306,13 @@ func (api *Api) commandControlCoverage(ctx context.Context, tokens []string, ver
 		}
 		var err error
 		coverage, err = controlCoverageForHead(tx, deviceIDs, now, claimHead)
-		if err != nil || len(versioned) == 0 || !versioned[0] {
+		if err == nil && len(versioned) != 0 && versioned[0] {
+			err = commandMembershipVersions(tx, coverage, deviceIDs)
+		}
+		if err != nil || facts == nil {
 			return err
 		}
-		return commandMembershipVersions(tx, coverage, deviceIDs)
+		return api.readDispatchFacts(ctx, tx, now, facts)
 	})
 	return ids, coverage, err
 }
