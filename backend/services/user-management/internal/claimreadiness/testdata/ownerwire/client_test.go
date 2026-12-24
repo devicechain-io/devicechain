@@ -122,7 +122,10 @@ func TestOwnerTLS(t *testing.T) {
 	op.Continuity = o.Statement(t, proof, &j.ErasureFloors{}, until)
 	data, err := j.VerifyActivationEvidence(j.PurposeContinuity, op.Continuity, o.Live)
 	require.NoError(t, err)
-	require.NoError(t, client.Renew(ctx, b.Area, w, o.Sign(t, j.PurposeReleasedContinuity, data)), "renew")
+	// A pass does not report a refused tenant. The owner side of the test reads what was installed.
+	pass := client.OpenPass(ctx, map[string][]cr.Writer{b.Area: {w}}, 1)
+	pass.Send(o.Sign(t, j.PurposeReleasedContinuity, data))
+	require.NoError(t, pass.Close(), "renew")
 
 	send := func(step j.OwnerOperation) ([]byte, error) {
 		raw, err := step.Encode()

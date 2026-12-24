@@ -6,6 +6,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -370,16 +371,36 @@ func TestClaimsV20CDCreationAcceptsThePlacementTableGeneration(t *testing.T) {
 	checkAdapters(t, db, key, true, true)
 }
 
+// releasingOwner is the real owner. Only the adapter routes, which this build cannot prove
+// clear, are excused.
+type releasingOwner struct{ *Api }
+
+func (o releasingOwner) CheckRelease(ctx context.Context) error {
+	return ownerqual.ExceptOpen(o.Api.CheckRelease(ctx), "LORAWAN LWM2M SPARKPLUG")
+}
+
 func TestClaimsV20CDOwnerTLS(t *testing.T) {
 	api := newPostgresApiOn(t, "dcclaimsownertls")
+	enableRouteExclusion(t, true)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
 		return control.ActionDefer
 	}
 	db := api.RDB.DB(core.WithSystemContext(t.Context()))
-	require.NoError(t, db.Exec(`TRUNCATE command_shadow_publishers, command_shadow_boots, control_activation_identities, control_activation_stages, control_activation_undo, control_delivery_holds`).Error)
+	require.NoError(t, db.Exec(`TRUNCATE command_shadow_publishers, command_shadow_boots, control_activation_identities, control_activation_stages, control_activation_undo, control_delivery_holds, control_route_exclusions, control_http_pull_exclusions, control_activation_releases, control_admission_policies, purged_tenants`).Error)
 	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC())
-	api.OwnerTransport = ownerqual.WireOwner(t, &op, api)
+	api.OwnerTransport = ownerqual.WireOwner(t, &op, releasingOwner{api})
 	api.PlacementMirror = api.OwnerTransport.Mirror
+	ctx := core.WithTenant(t.Context(), op.TenantId)
+	routes := []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull}
+	for _, route := range routes {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+	}
+	for _, route := range routes {
+		_, err := api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
 	registered := registerTestBoot(t, api, "publisher", "v2")
 	ownerqual.CheckTLS(t, op, api.OwnerTransport, db, registered)
 }

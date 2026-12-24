@@ -6,6 +6,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -210,11 +211,29 @@ func TestClaimsV20DMRecoveryPostgres(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// releasingOwner is the real owner. Only OTA, which cannot be closed yet, is excused.
+type releasingOwner struct{ *Api }
+
+func (o releasingOwner) CheckRelease(ctx context.Context) error {
+	return ownerqual.ExceptOpen(o.Api.CheckRelease(ctx), "OTA")
+}
+
 func TestClaimsV20DMOwnerTLS(t *testing.T) {
-	api, ctx, tenant := controlPG(t)
+	api, ctx, tenant, sys, _ := routeExclusionPG(t)
 	forceClaimsWriter(t, tenant)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
 	op := ownerFixture(ctx, 18, 4, control.ModeEnforce)
-	api.OwnerTransport = ownerqual.WireOwner(t, &op, api)
+	api.OwnerTransport = ownerqual.WireOwner(t, &op, releasingOwner{api})
 	api.PlacementMirror = api.OwnerTransport.Mirror
+	routes := []string{RouteHTTPPull, RouteMQTT5, RouteDesiredConfiguration}
+	for _, route := range routes {
+		_, err := api.CloseDeviceRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+	}
+	require.NoError(t, sys.Exec(`UPDATE "device-management".control_route_exclusions SET closing_at = closing_at - interval '1 hour' WHERE tenant_id = ?`, tenant).Error)
+	for _, route := range routes {
+		_, err := api.SettleDeviceRoute(ctx, route)
+		require.NoError(t, err)
+	}
 	ownerqual.CheckTLS(t, op, api.OwnerTransport, api.RDB.DB(ctx))
 }
