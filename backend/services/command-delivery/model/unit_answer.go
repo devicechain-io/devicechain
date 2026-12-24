@@ -29,7 +29,8 @@ func (api *Api) AnswerUnit(ctx context.Context, step, self string, payload []byt
 	if d.Decode(&in) != nil {
 		return nil, controljournal.ErrUnitRequest
 	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) || (step == "close") != (in.Generation == 0) {
+	if _, err := d.Token(); !errors.Is(err, io.EOF) || (step == "release") != (in.Generation != 0) ||
+		(step == "settle") != (in.Epoch > 0 && in.Revision > 0) || step != "settle" && (in.Epoch != 0 || in.Revision != 0) {
 		return nil, controljournal.ErrUnitRequest
 	}
 	now := time.Now()
@@ -37,6 +38,13 @@ func (api *Api) AnswerUnit(ctx context.Context, step, self string, payload []byt
 		return nil, unitswap.ErrBlocked
 	}
 	ctx = core.WithTenant(ctx, in.Tenant)
+	if step == "settle" {
+		settled, err := api.settleReplacement(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(settled)
+	}
 	owner := api.ReplacementCommandOwner()
 	var receipt unitswap.Receipt
 	var err error

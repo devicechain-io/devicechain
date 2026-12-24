@@ -199,7 +199,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	if err := api.checkPreparedUnit(ctx, op.binding()); err != nil {
 		return nil, err
 	}
-	if err := api.Replacement.Drain(ctx, op.binding()); err != nil {
+	if err := api.Replacement.Drain(ctx, op.binding(), op.activation); err != nil {
 		return nil, err
 	}
 
@@ -295,7 +295,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	initialCredential, initialReplacement := *credential, *replacement
 	err = api.installClearedUnit(ctx, op.binding(), device.Token, func(tx *gorm.DB) error {
 		*credential, *replacement = initialCredential, initialReplacement
-		if err := api.qualifyUnit(tx, op.binding()); err != nil {
+		if err := api.qualifyUnit(tx, op.binding(), op.activation); err != nil {
 			return err
 		}
 		if err := boundedUnitWrite(tx, func() error { return writeReplacement(tx) }); err != nil {

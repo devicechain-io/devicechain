@@ -191,12 +191,12 @@ type deletingBoundary struct {
 	qualified bool
 }
 
-func (b *deletingBoundary) Drain(context.Context, unitswap.Binding) error {
+func (b *deletingBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error {
 	b.onDrain()
 	return nil
 }
 
-func (b *deletingBoundary) Qualify(*gorm.DB, unitswap.Binding) error {
+func (b *deletingBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error {
 	b.qualified = true
 	return nil
 }
