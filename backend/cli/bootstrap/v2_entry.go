@@ -132,6 +132,9 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 	}
 	targetImages := releaseInventory(target)
 	if publishedV2 {
+		if st.pause != nil {
+			return nil, fmt.Errorf("unexpected v2 release during pause preparation")
+		}
 		// A fresh v2 installation has no beta storage to rewrite. The deployed
 		// chart and live v2 inventory establish that this is already a v2 instance.
 		source, err := releasemanifest.Decode(rel.Chart.Metadata.Annotations[chartReleaseManifest], rel.Chart.Metadata.AppVersion)
@@ -177,6 +180,17 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		recorded = nil
 	} else if err != nil {
 		return nil, fmt.Errorf("reading the v2 entry attempt for Instance %q: %w", st.Instance, err)
+	}
+	if st.pause != nil {
+		// Preparing still has the complete bridge. Repeat its normal checks
+		// (including the check under the claim) against the accepted plan.
+		if recorded == nil || recorded.UID != st.pause.entry.UID || recorded.ResourceVersion != st.pause.entry.ResourceVersion {
+			return nil, fmt.Errorf("v2 pause entry changed during preparation")
+		}
+		delete(recorded.Data, v2PauseKey)
+		if !maps.Equal(recorded.Data, attempt.Data) {
+			return nil, fmt.Errorf("v2 pause source or target changed during preparation")
+		}
 	}
 	if recorded != nil && recorded.Data[v2PauseKey] != "" {
 		return nil, fmt.Errorf("Instance %q has an unfinished v2 pause", st.Instance)
@@ -442,7 +456,7 @@ func precheckCutoverBeforeInstallClaim(ctx context.Context, kubeContext string) 
 		return err
 	}
 	for _, instance := range instances {
-		if err := checkInstallCutover(ctx, dyn, typed, cfg, instance); err != nil {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, kubeContext, instance); err != nil {
 			return err
 		}
 	}
@@ -500,7 +514,7 @@ func precheckV2Install(ctx context.Context, dyn dynamic.Interface, typed kuberne
 		if _, err := checkV2Entry(ctx, typed, st.OperatorNamespace, cfg, crd, storage, source, areas, true); err != nil {
 			return err
 		}
-		if err := checkInstallCutover(ctx, dyn, typed, cfg, inst.Name); err != nil {
+		if err := checkInstallCutover(ctx, dyn, typed, cfg, st.KubeContext, inst.Name); err != nil {
 			return err
 		}
 		checked[inst.Name] = true

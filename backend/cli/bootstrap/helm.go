@@ -193,6 +193,15 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
+	if st.pause != nil {
+		counts, err := renderedPauseReplicas(ctx, ch, vals)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(counts, st.pauseTarget.Replicas) {
+			return fmt.Errorf("the Helm render differs from the pinned v2 pause replica counts")
+		}
+	}
 
 	// Check the instance config the chart is about to be handed BEFORE handing it to
 	// the cluster. Everything below waits on workload readiness, so a config a
@@ -413,9 +422,11 @@ func precheckPendingRelease(st *State) error {
 	}
 	st.livePublisherCensus = st.livePublisherCensus || censusEnabled(last.Config)
 	st.livePublisherOwners = st.livePublisherOwners || censusOwnersEnabled(last.Config)
-	return refusePendingRevision(kubeContext, name, last, "the dcctl command you ran (upgrade, enable-area or disable-area) "+
-		"with the same arguments and flags. Nothing has been changed")
+	return refusePendingRevision(kubeContext, name, last, rerunPendingCommand)
 }
+
+const rerunPendingCommand = "the dcctl command you ran (upgrade, enable-area or disable-area) " +
+	"with the same arguments and flags. Nothing has been changed"
 
 // Install targets the whole cluster. A first pending revision
 // need not have a declaration or a deployed predecessor. Read Helm's own
@@ -1633,10 +1644,25 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	if err := stillHoldsTheCluster(ctx, st, "submitting the release"); err != nil {
 		return err
 	}
+	replay := st.pause != nil && st.pause.replay && len(changedAreaMintStamps(previous, mintStamps)) == 0
+	if st.pause != nil && !replay {
+		if err := st.pause.beforeSubmit(ctx); err != nil {
+			return err
+		}
+	}
 	started := time.Now()
-	releaseErr := submit(ctx, vals)
+	var releaseErr error
+	if !replay {
+		releaseErr = submit(ctx, vals)
+	}
 	if releaseErr == nil {
-		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changedAreaMintStamps(previous, mintStamps), started.Add(helmTimeout))
+		mintBaseline := previous
+		if st.pause != nil {
+			// The previous revision can already carry these stamps after an
+			// interruption. Read the rollout before finishing the Secret work.
+			mintBaseline = nil
+		}
+		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changedAreaMintStamps(mintBaseline, mintStamps), started.Add(helmTimeout))
 	}
 	if releaseErr == nil && calloutPost.run != nil {
 		releaseErr = awaitCredentialRollouts(ctx, typed, st, []string{"device-management"},
@@ -1650,7 +1676,9 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	if ferr := stillHoldsTheCluster(ctx, st, "restarting areas on their new database logins"); ferr != nil {
 		return errors.Join(releaseErr, ferr)
 	}
-	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
+	if st.pause == nil {
+		releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
+	}
 	releaseErr = fenceBeforePrune(ctx, st, releaseErr)
 	return finishOwnedSecrets(ctx, st, releaseErr, []postReleaseStep{spPost, lwPost, calloutPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })

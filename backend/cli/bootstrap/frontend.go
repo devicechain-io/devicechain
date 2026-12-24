@@ -378,7 +378,7 @@ func frontEndFactsFrom(classes []networkingv1.IngressClass, ings []networkingv1.
 
 // checkInstallCutover keeps the v1.18 operator available while an instance still
 // needs it to add a Gateway. Once both fronts exist, v2 can check and finish the drop.
-func checkInstallCutover(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, cfg *action.Configuration, instance string) error {
+func checkInstallCutover(ctx context.Context, dyn dynamic.Interface, typed kubernetes.Interface, cfg *action.Configuration, kubeContext, instance string) error {
 	ns := InstanceNamespace(instance)
 	gw, err := getGatewayAPIObject(ctx, dyn, gatewayGVR, ns, instanceGatewayName)
 	if err != nil {
@@ -394,7 +394,7 @@ func checkInstallCutover(ctx context.Context, dyn dynamic.Interface, typed kuber
 	if len(live.Items) == 0 {
 		return nil
 	}
-	rel, err := upgradeBaseRelease(cfg, helmReleaseNameFor(instance))
+	rel, err := upgradeBaseRelease(cfg, kubeContext, helmReleaseNameFor(instance))
 	if err != nil {
 		return fmt.Errorf("checking the deployed release for instance %q: %w", instance, err)
 	}
@@ -465,7 +465,7 @@ var deployedIngressNames = func(ctx context.Context, kubeContext, instance strin
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
-	rel, err := upgradeBaseRelease(cfg, helmReleaseNameFor(instance))
+	rel, err := upgradeBaseRelease(cfg, kubeContext, helmReleaseNameFor(instance))
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
@@ -477,11 +477,11 @@ var deployedIngressNames = func(ctx context.Context, kubeContext, instance strin
 
 // upgradeBaseRelease is the revision Helm upgrades FROM, and so the one whose manifest it prunes against:
 // the latest revision when it is deployed, else the last deployed one, else (nothing deployed, the
-// latest failed or superseded) the latest. A pending latest revision is refused, as Helm refuses it.
+// latest failed or superseded) the latest. A pending latest revision is refused, as Helm refuses it, with the step that clears it.
 // nil when the release does not exist. It follows action.Upgrade's own selection, because the latest
 // revision alone is a failed one after an upgrade that did not finish and can omit a route that the
 // deployed revision still tracks.
-func upgradeBaseRelease(cfg *action.Configuration, name string) (*release.Release, error) {
+func upgradeBaseRelease(cfg *action.Configuration, kubeContext, name string) (*release.Release, error) {
 	last, err := cfg.Releases.Last(name)
 	if errors.Is(err, driver.ErrReleaseNotFound) {
 		return nil, nil
@@ -489,9 +489,9 @@ func upgradeBaseRelease(cfg *action.Configuration, name string) (*release.Releas
 	if err != nil {
 		return nil, err
 	}
-	if last.Info.Status.IsPending() {
-		return nil, fmt.Errorf("revision %d of release %s is %s: another operation is in progress or was interrupted, "+
-			"so which revision an upgrade would prune from is not settled", last.Version, name, last.Info.Status)
+	// This read comes before the upgrade's own check of the release, so it names the recovery step too.
+	if err := refusePendingRevision(kubeContext, name, last, rerunPendingCommand); err != nil {
+		return nil, err
 	}
 	if last.Info.Status == release.StatusDeployed {
 		return last, nil
@@ -515,7 +515,7 @@ var deployedChartRouteNames = func(ctx context.Context, kubeContext, instance st
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
-	rel, err := upgradeBaseRelease(cfg, helmReleaseNameFor(instance))
+	rel, err := upgradeBaseRelease(cfg, kubeContext, helmReleaseNameFor(instance))
 	if err != nil {
 		return nil, fmt.Errorf("reading the instance's deployed release: %w", err)
 	}
