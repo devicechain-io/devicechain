@@ -1304,9 +1304,11 @@ func (api *Api) CurrentUpdates(ctx context.Context, deviceToken string) ([]Updat
 	if err != nil || !found {
 		return nil, err
 	}
-	// Match assignmentIsForDevice, including the creation-time fence on legacy rows.
+	// Match assignmentIsForDevice, including the creation-time fence on legacy rows. A row with no
+	// generation is the original unit's, so it matches only generation 0; that holds for a row with
+	// no incarnation too, since the generation test is applied to both branches below.
 	if facts.Unit != nil {
-		current = current.Where("update_assignments.unit_generation = ?", facts.Unit.Generation)
+		current = current.Where("COALESCE(update_assignments.unit_generation, 0) = ?", facts.Unit.Generation)
 	}
 	var owned []UpdateAssignment
 	if err := current.Select("update_assignments.*").

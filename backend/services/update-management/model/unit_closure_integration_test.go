@@ -263,3 +263,45 @@ func TestPhysicalUnitCloseRefusesAnotherClosurePostgres(t *testing.T) {
 		}
 	}
 }
+
+// An update opened before units were stamped has a NULL generation and belongs to the original
+// unit. With the mode on it is told to the device on generation 0 and to no replacement, and the
+// closure of that unit ends it.
+func TestPhysicalUnitLegacyAssignmentSyncsAndClosesPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+	defer cancel()
+	const token, id = "dev-0", 11
+	e.devices.incarnations = map[string]uint64{e.tenant + "/dev-0": id}
+	devices := &rolloutUnitLookup{syncDevices: e.devices}
+	api := e.replica()
+	api.Devices = devices
+	e.groups.set(e.tenant, "fleet", token)
+	e.start(t, api, "legacy", 1) // the mode is off: the assignment is written with no generation
+	var row UpdateAssignment
+	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", token).Take(&row).Error)
+	require.False(t, row.UnitGeneration.Valid, "written before units were stamped")
+	api.PhysicalUnits = true
+	sync := func(generation uint) int {
+		t.Helper()
+		devices.generation.Store(uint64(generation))
+		views, err := api.CurrentUpdates(ctx, token)
+		require.NoError(t, err)
+		return len(views)
+	}
+	require.Equal(t, 1, sync(0), "told to the device on its original unit")
+	require.Equal(t, 0, sync(7), "never told to a replacement unit")
+
+	now := time.Now()
+	require.NoError(t, api.RDB.DB(ctx).Create(&unitswap.Gate{TenantId: e.tenant, DeviceID: id, Generation: 7, Expected: 0, ClosedAt: &now}).Error)
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		got, err := api.CloseUnit(tx, id, 0)
+		require.Equal(t, UnitClosed, got)
+		return err
+	}))
+	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", token).Take(&row).Error)
+	require.True(t, row.SupersededAt.Valid, "the closure retired the legacy assignment")
+	var att UpdateAttempt
+	require.NoError(t, api.RDB.DB(ctx).Where("assignment_id = ?", row.ID).Take(&att).Error)
+	require.Equal(t, CodeDeviceReplaced, att.FailureCode)
+}
