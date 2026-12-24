@@ -743,6 +743,20 @@ func TestAbortRestoresEnforce(t *testing.T) {
 	require.Equal(t, control.ModeEnforce, got.Effective)
 	require.True(t, got.Active)
 	require.False(t, got.Fenced)
+	// The release from before the cancelled return is the one in force, so it is renewed.
+	pass := renewOnce(t, c)
+	require.Len(t, pass.sent, 1)
+	single, err := c.ReleasedContinuity(ctx, in.Tenant)
+	require.NoError(t, err)
+	for _, raw := range [][]byte{pass.sent[0], single} {
+		data, err := c.keys.Verify(c.store.sys(ctx), cj.PurposeReleasedContinuity, raw)
+		require.NoError(t, err)
+		var s cj.Continuity
+		require.NoError(t, json.Unmarshal(data, &s))
+		require.EqualValues(t, 1, s.Epoch)
+	}
+	_, err = c.releasedStatement(ctx, releasedTenant{in.Tenant, got.Incarnation, got.Epoch})
+	require.ErrorIs(t, err, errActivationFenced, "the cancelled epoch is no release")
 	replayed, err := c.Request(ctx, requested(in.Tenant))
 	require.NoError(t, err)
 	require.True(t, replayed.Active)

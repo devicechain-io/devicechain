@@ -247,8 +247,10 @@ type dispatchScopes struct {
 	prepared map[h.Operation]bool
 }
 
-func (d dispatchScopes) Prepare(_ context.Context, s controljournal.DispatchScope) error {
-	d.prepared[s.Operation] = true
+func (d dispatchScopes) Prepare(_ context.Context, _ controljournal.DispatchTenant, ops ...h.Operation) error {
+	for _, op := range ops {
+		d.prepared[op] = true
+	}
 	return nil
 }
 
@@ -795,8 +797,10 @@ type renewingScopes struct {
 	prepared     map[h.Operation]int
 }
 
-func (r *renewingScopes) Prepare(_ context.Context, s controljournal.DispatchScope) error {
-	r.prepared[s.Operation]++
+func (r *renewingScopes) Prepare(_ context.Context, _ controljournal.DispatchTenant, ops ...h.Operation) error {
+	for _, op := range ops {
+		r.prepared[op]++
+	}
 	return nil
 }
 

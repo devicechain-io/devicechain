@@ -1065,7 +1065,7 @@ only busy still answers the capability probe, so that is a retry too.
 A writer that stays silent while others answer may be a pod that is starting. Its
 silence is a loss only when the same pod was silent in two reviews of that tenant
 at least five minutes apart, with no answer and no other pod in its place between
-them. An area that lists no pod counts in the same way. The times are in memory,
+them. A renewed release is such an answer. An area that lists no pod counts in the same way. The times are in memory,
 so a restart of user-management only delays the record. A writer that answers with
 its guard off, an old release and an unqualified pod are recorded at once.
 
