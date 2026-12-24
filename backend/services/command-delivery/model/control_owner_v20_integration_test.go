@@ -920,11 +920,17 @@ func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
 			require.NoError(t, db.Exec(tc.plant).Error)
 		}
 		got, err := read()
+		refused := api.CheckRelease(ctx)
 		if tc.restore != "" {
 			require.NoError(t, db.Exec(tc.restore).Error)
 		}
 		require.NoError(t, err, tc.plant)
 		require.Equal(t, tc.want, got.Guard, tc.plant)
+		if tc.want == controljournal.GuardArmed {
+			require.ErrorContains(t, refused, "not excluded: ", "an armed guard goes on to the routes")
+		} else {
+			require.ErrorContains(t, refused, "guard "+tc.want, tc.plant)
+		}
 		require.True(t, got.VerdictsCurrent, "the evidence read after the guard is kept")
 	}
 

@@ -66,7 +66,7 @@ func TestReleasedContinuityKeepsPin(t *testing.T) {
 	proof := f.op.ActivationProof
 	proof.ErasureEpoch = nil
 	ctx := core.WithTenant(t.Context(), proof.TenantId)
-	tr := NewOwnerTransport(f.p, nil)
+	tr := NewOwnerTransport(f.p, &wireAPI{})
 	table := partition.NewTable(2)
 	table.Generation = 2
 	tr.snapshot.Store(&placementSnapshot{table, func() bool { return true }})
@@ -133,7 +133,7 @@ func TestReleasedContinuityKeepsPin(t *testing.T) {
 
 func (f *operationFixture) renewalFixture(t *testing.T, lifetime time.Duration) (*OwnerTransport, []byte) {
 	f.op.PlacementGroup = 0
-	tr := NewOwnerTransport(f.p, nil)
+	tr := NewOwnerTransport(f.p, &wireAPI{})
 	table := partition.NewTable(1)
 	table.Generation = 2
 	tr.snapshot.Store(&placementSnapshot{table, func() bool { return true }})

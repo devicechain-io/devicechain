@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -325,6 +326,15 @@ func (m *Manager) admitTenant(ctx context.Context, sid auth.SessionID, id *iam.I
 func (m *Manager) admitTenantRecord(ctx context.Context, rec *sessionRecord, id *iam.Identity, tenant string, su bool) (*signIn, error) {
 	if rec == nil || rec.Email != id.Email {
 		return nil, errSessionEnded
+	}
+	if control.Enforced {
+		_, pending, err := m.iam.TenantForTraffic(ctx, tenant)
+		if errors.Is(err, gorm.ErrRecordNotFound) || pending {
+			return nil, errTenantAccessDenied
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if rec.Method != SessionMethodSso {
 		if err := m.admitPasswordSession(ctx, rec, id, tenant, su); err != nil {
