@@ -174,7 +174,22 @@ const (
 	connzGaps    = 64 // per server, so steady churn ends in a refusal
 )
 
-// observeShadowServer reads every open connection of one server. A connection that stays open
+type connzConnection struct {
+	CID        uint64
+	Name       string
+	MQTTClient string `json:"mqtt_client"`
+}
+
+func observeShadowServer(ctx context.Context, request connzRequest, id, target string) (string, cj.ShadowServerObservation, error) {
+	found := false
+	name, result, err := scanOpenConnections(ctx, request, id, "", func(c connzConnection) {
+		found = found || c.Name == target
+	})
+	result.Absent = err == nil && !found
+	return name, result, err
+}
+
+// scanOpenConnections reads every open connection in the selected account (or all accounts). A connection that stays open
 // for the whole walk cannot be missed, whatever else connects or leaves.
 //
 // Each answer is one snapshot sorted by connection ID, and IDs only grow. When an earlier
@@ -183,12 +198,12 @@ const (
 // the highest ID already covered; then it holds every open connection from there to its own
 // last one. Otherwise step back and read again. The walk ends with a page that reaches the end
 // of its own snapshot. This says nothing about messages the server has already accepted.
-func observeShadowServer(ctx context.Context, request connzRequest, id, target string) (string, cj.ShadowServerObservation, error) {
+func scanOpenConnections(ctx context.Context, request connzRequest, id, account string, visit func(connzConnection)) (string, cj.ShadowServerObservation, error) {
 	var name string
 	var covered uint64
-	result := cj.ShadowServerObservation{ID: id, Absent: true}
+	result := cj.ShadowServerObservation{ID: id}
 	for offset, gaps := 0, 0; ; {
-		body := fmt.Appendf(nil, `{"offset":%d,"limit":%d,"sort":"cid"}`, offset, connzPage)
+		body := fmt.Appendf(nil, `{"offset":%d,"limit":%d,"sort":"cid","acc":%q}`, offset, connzPage, account)
 		msg, err := request(ctx, "$SYS.REQ.SERVER."+id+".CONNZ", body)
 		if err != nil {
 			return "", cj.ShadowServerObservation{}, err
@@ -203,10 +218,7 @@ func observeShadowServer(ctx context.Context, request connzRequest, id, target s
 				ID                   string `json:"server_id"`
 				Total, Offset, Limit *int
 				Count                *int `json:"num_connections"`
-				Connections          []struct {
-					CID  uint64
-					Name string
-				}
+				Connections          []connzConnection
 			}
 		}
 		if msg == nil || json.Unmarshal(msg.Data, &r) != nil || r.Error != nil ||
@@ -235,9 +247,7 @@ func observeShadowServer(ctx context.Context, request connzRequest, id, target s
 				return "", cj.ShadowServerObservation{}, errors.New("connection page repeated or out of order")
 			}
 			last = conn.CID
-			if conn.Name == target {
-				result.Absent = false
-			}
+			visit(conn)
 		}
 		if offset > 0 && (len(d.Connections) == 0 || d.Connections[0].CID > covered) {
 			if gaps++; gaps > connzGaps {

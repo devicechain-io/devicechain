@@ -146,6 +146,7 @@ func TestShadowBrokerPages(t *testing.T) {
 type churningServer struct {
 	open  []uint64 // ascending
 	next  uint64
+	mqtt  map[uint64]string
 	calls int
 	step  func(s *churningServer, call int) // what changes after each answer
 }
@@ -167,7 +168,7 @@ func (s *churningServer) request(id string, target uint64) connzRequest {
 		from := min(q.Offset, len(s.open))
 		rows := []map[string]any{}
 		for _, cid := range s.open[from:min(from+q.Limit, len(s.open))] {
-			row := map[string]any{"cid": cid}
+			row := map[string]any{"cid": cid, "mqtt_client": s.mqtt[cid]}
 			if cid == target {
 				row["name"] = "command-delivery/boot"
 			}
