@@ -439,8 +439,13 @@ func testReplacementMQTTClearance(t *testing.T, opts fixtureOpts) {
 	fault = ""
 	looks = 0
 	if db.Dialector.Name() == "postgres" {
+		// Another replica has its own pool, so only the database lock can refuse it.
+		peer := opts.newApi(t, r.srv)
+		peer.DeviceSecretKey, peer.Replacement = api.DeviceSecretKey, boundary
 		competing = func() {
 			_, err := resume()
+			require.ErrorIs(t, err, model.ErrReplacementBusy)
+			_, err = peer.ResumeReplacement(ctx, req, "tech", time.Now(), binding)
 			require.ErrorContains(t, err, "is being cleared")
 		}
 	}

@@ -532,6 +532,14 @@ func TestReplacementClosurePostgres(t *testing.T) {
 	require.True(t, claimed)
 	finished, err = api.MarkResponse(ctx, finished.Token, "dev", finishedNonce, true, ReachAnswered, nil, nil)
 	require.NoError(t, err)
+	parked := create("parked")
+	parkedNonce, claimed, err := api.MarkSent(ctx, parked.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	status, retired, err = api.ParkClaim(ctx, parked.Token, parkedNonce)
+	require.NoError(t, err)
+	require.True(t, retired)
+	require.Equal(t, CommandParked, status)
 	// Legacy command with a pinned device ID and no unit companion.
 	legacy := pgCommand(t, api, ctx, "legacy", "dev", CommandHeld, time.Time{}, time.Time{}, "")
 	require.NoError(t, api.RDB.DB(ctx).Model(legacy).Update("device_incarnation", b.DeviceID).Error)
@@ -548,7 +556,7 @@ func TestReplacementClosurePostgres(t *testing.T) {
 			outcome CommandOutcome
 		}{
 			{waiting.Token, OutcomeNotDelivered}, {legacy.Token, OutcomeNotDelivered},
-			{inflight.Token, OutcomeUnknown}, {requeued.Token, OutcomeUnknown},
+			{inflight.Token, OutcomeUnknown}, {requeued.Token, OutcomeUnknown}, {parked.Token, OutcomeUnknown},
 		} {
 			row := commandRow(t, api, ctx, want.token)
 			require.Equal(t, CommandFailed.String(), row.Status)
@@ -588,5 +596,20 @@ func TestReplacementClosurePostgres(t *testing.T) {
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", output)
 		require.Equal(t, before, commandRow(t, api, ctx, waiting.Token))
+	})
+	t.Run("parked after release", func(t *testing.T) {
+		before := commandRow(t, api, ctx, parked.Token)
+		_, err := owner.Release(ctx, b, b.Next)
+		require.NoError(t, err)
+		_, err = api.MarkResponse(ctx, parked.Token, "dev", parkedNonce, true, ReachAnswered, nil, nil)
+		require.ErrorIs(t, err, ErrCommandNotAnswerable)
+		v.Generation = b.Next
+		api.Replacement = v
+		fresh := create("fresh")
+		rows, err := api.PullCommands(WithPullUnit(ctx, v.ResolvedUnit), "dev", 10)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, fresh.ID, rows[0].Command.ID)
+		require.Equal(t, before, commandRow(t, api, ctx, parked.Token))
 	})
 }
