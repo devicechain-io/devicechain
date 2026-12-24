@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/bulkevidence"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -99,6 +100,19 @@ func (api *Api) FleetEvidenceStatus(ctx context.Context, token string) (string, 
 	return op.Evidence, fleetEvidenceEligibility(*op, time.Now())
 }
 
+// FleetEvidenceExtraAuthorities names what a firmware change's evidence asks of the caller's live
+// standing beyond the export's own two: it names the artifact the change installs.
+func (api *Api) FleetEvidenceExtraAuthorities(ctx context.Context, token string) ([]string, error) {
+	op, err := api.FleetOperationByToken(ctx, token)
+	if err != nil || op == nil {
+		return nil, err
+	}
+	if op.Kind == FleetKindOTAAssign {
+		return []string{string(auth.ArtifactRead)}, nil
+	}
+	return nil, nil
+}
+
 func fleetEvidenceEligibility(op FleetOperation, capturedAt time.Time) error {
 	if op.LinesPurgedAt.Valid || op.PurgedLineCount != 0 || op.PauseReason == fleetRetentionExpired {
 		return ErrFleetEvidencePurged
@@ -125,7 +139,7 @@ func fleetEvidenceEligibility(op FleetOperation, capturedAt time.Time) error {
 	default:
 		return ErrFleetEvidenceUnavailable
 	}
-	if !fleetUsesDeviceReports(&op) {
+	if !fleetUsesDeviceReports(&op) && !fleetOTAExplicit(&op) {
 		return ErrFleetEvidenceUnavailable
 	}
 	if op.TargetCount > bulkevidence.MaxTargets {
@@ -143,17 +157,24 @@ func (s fleetEvidenceSnapshot) write(dst io.Writer, issuerID string, capturedAt 
 	if err := fleetEvidenceEligibility(op, capturedAt); err != nil {
 		return bulkevidence.BodySummary{}, err
 	}
-	intent, err := fleetIntentFrom(op.Intent)
-	if err != nil {
-		return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+	intent := json.RawMessage(op.Intent)
+	if !fleetOTAExplicit(&op) {
+		config, err := fleetIntentFrom(op.Intent)
+		if err != nil {
+			return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+		}
+		intent, err = ledger.Canonical(bulkevidence.Intent{
+			Key: config.Key, ValueType: fleetEvidenceOptionalString(config.ValueType), Value: config.Value,
+			Unset: config.Unset, Reverse: config.Reverse, OverrideAll: config.OverrideAll,
+		})
+		if err != nil {
+			return bulkevidence.BodySummary{}, ErrFleetEvidenceUnavailable
+		}
 	}
 	header := bulkevidence.Header{
 		Type: "header", IssuerID: issuerID, TenantID: s.tenant, ChangeToken: op.Token,
 		CapturedAt: fleetEvidenceTimestamp(capturedAt), Name: op.Name, Kind: op.Kind,
-		Intent: bulkevidence.Intent{
-			Key: intent.Key, ValueType: fleetEvidenceOptionalString(intent.ValueType), Value: intent.Value,
-			Unset: intent.Unset, Reverse: intent.Reverse, OverrideAll: intent.OverrideAll,
-		},
+		Intent:        intent,
 		RequestDigest: op.RequestDigest, PlanDigest: op.PlanDigest,
 		ContractVersion: int64(op.ContractVersion), ContractDigest: op.ContractDigest,
 		DriverProtocol: int64(op.DriverProtocol), TargetKind: op.TargetKind, TargetCount: int64(op.TargetCount),
@@ -305,13 +326,18 @@ type fleetEvidenceLine struct {
 func (s fleetEvidenceSnapshot) targets(refs map[int64]int64, yield func(any) error) (map[int64]fleetEvidenceLine, error) {
 	lines := make(map[int64]fleetEvidenceLine)
 	after := int64(math.MinInt64)
-	var posted bool
+	isOTA := fleetOTAExplicit(&s.operation)
+	columns := `id, ordinal, target_key, target_id, refused_at_plan, posting,
+		settlement, code, attempts, last_error_code, posted_revision, posted_at, settle_by, settled_at,
+		evidence_basis, evidence_revision, evidence_flag, override_changed,
+		resolution_id, resolved_by, resolved_at, redacted_at`
+	if isOTA {
+		columns += ", detail, ota_assignment_token, ota_attempt_token"
+	}
+	var hasEvidence bool
 	for {
 		var page []FleetOperationLine
-		if err := s.tx.Model(&FleetOperationLine{}).Select(`id, ordinal, target_key, target_id, refused_at_plan, posting,
-			settlement, code, attempts, last_error_code, posted_revision, posted_at, settle_by, settled_at,
-			evidence_basis, evidence_revision, evidence_flag, override_changed,
-			resolution_id, resolved_by, resolved_at, redacted_at`).
+		if err := s.tx.Model(&FleetOperationLine{}).Select(columns).
 			Where("operation_id = ? AND ordinal > CAST(? AS BIGINT)", s.operation.ID, after).
 			Order("ordinal").Limit(fleetEvidencePage).Find(&page).Error; err != nil {
 			return nil, err
@@ -333,7 +359,16 @@ func (s fleetEvidenceSnapshot) targets(refs map[int64]int64, yield func(any) err
 			if err != nil {
 				return nil, err
 			}
-			posted = posted || row.Posting == "POSTED"
+			if isOTA {
+				if redacted {
+					projected.EvidenceRevision = nil
+				} else {
+					projected.OTAAssignmentToken = fleetEvidenceNull(row.OTAAssignmentToken.Valid, row.OTAAssignmentToken.String)
+					projected.OTAAttemptToken = fleetEvidenceNull(row.OTAAttemptToken.Valid, row.OTAAttemptToken.String)
+					projected.OTAReason = fleetEvidenceOptionalString(row.Detail)
+				}
+			}
+			hasEvidence = hasEvidence || row.Posting == FleetPostingPosted || (isOTA && row.Posting == fleetOTAPending)
 			lines[int64(row.ID)] = line
 			if err := yield(projected); err != nil {
 				return nil, err
@@ -346,7 +381,7 @@ func (s fleetEvidenceSnapshot) targets(refs map[int64]int64, yield func(any) err
 	if len(lines) != int(s.operation.TargetCount) {
 		return nil, ErrFleetEvidencePurged
 	}
-	if s.operation.Dispatch == FleetDispatchAborted && s.operation.PostedLineCount == 0 && !posted {
+	if s.operation.Dispatch == FleetDispatchAborted && s.operation.PostedLineCount == 0 && !hasEvidence {
 		return nil, ErrFleetEvidencePurged
 	}
 	return lines, nil

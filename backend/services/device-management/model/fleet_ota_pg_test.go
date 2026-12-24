@@ -6,19 +6,101 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/bulkevidence"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 )
+
+func TestFleetPGOTASignedEvidence(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t, true)
+	db := api.RDB.DB(ctx)
+	approved, err := api.FleetOperationContractBody(ctx, op)
+	require.NoError(t, err)
+	_, err = api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	op, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
+	require.NoError(t, err)
+	replica := NewApi(api.RDB)
+	replica.OTAHandoff = peer
+	tenant, _ := core.TenantFromContext(ctx)
+	capture := func() fleetEvidenceTestBody {
+		t.Helper()
+		var raw bytes.Buffer
+		summary, err := replica.WriteFleetEvidenceBody(ctx, op.Token, fleetEvidenceTestIssuer, &raw)
+		require.NoError(t, err)
+		verifyFleetEvidenceTestBody(t, raw.Bytes(), summary, tenant)
+		return decodeFleetEvidenceTestBody(t, raw.Bytes())
+	}
+	rejectClosed := func() {
+		t.Helper()
+		require.NoError(t, db.Model(op).Updates(map[string]any{"evidence": "CLOSED", "closed_at": time.Now()}).Error)
+		_, err := replica.WriteFleetEvidenceBody(ctx, op.Token, fleetEvidenceTestIssuer, io.Discard)
+		require.ErrorIs(t, err, bulkevidence.ErrSchema)
+		require.NoError(t, db.Model(op).Update("evidence", "OPEN").Error)
+	}
+	pending := capture()
+	require.True(t, pending.header.Unsettled)
+	require.Equal(t, "DISPATCHING", pending.targets[0].Posting)
+	require.Nil(t, pending.targets[0].OTAAttemptToken)
+	require.Equal(t, "CANCELLED", pending.targets[1].Posting)
+	rejectClosed()
+
+	_, err = replica.sendFleetOTA(ctx, op, lines[0].ID)
+	require.NoError(t, err)
+	require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
+	require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateUnknown, Version: 7}))
+	unknown := capture()
+	require.Equal(t, sptr("UNKNOWN"), unknown.targets[0].ReasonCode)
+	rejectClosed()
+
+	require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateCancelled, Version: 8, FailureDetail: "operator cancelled"}))
+	require.NoError(t, replica.settleFleetOTA(ctx, op))
+	closed := capture()
+	require.False(t, closed.header.Unsettled)
+	target := closed.targets[0]
+	require.Equal(t, sptr(peer.receipt.AssignmentToken), target.OTAAssignmentToken)
+	require.Equal(t, sptr(peer.receipt.AttemptToken), target.OTAAttemptToken)
+	version := int64(8)
+	require.Equal(t, &version, target.EvidenceRevision)
+	require.Equal(t, sptr("CANCELLED"), target.ReasonCode)
+	require.Equal(t, sptr("operator cancelled"), target.OTAReason)
+	require.Equal(t, op.ContractDigest, closed.header.ContractDigest)
+	require.Len(t, closed.contracts, 1)
+	canonical, err := ledger.Canonical(closed.contracts[0].Body)
+	require.NoError(t, err)
+	require.Equal(t, approved, string(canonical))
+	require.Equal(t, closed.contracts[0].Body.Intent, closed.header.Intent)
+	intent := string(closed.header.Intent)
+	changedSigner := strings.Replace(intent, `"signerToken":"signer"`, `"signerToken":"different"`, 1)
+	require.NotEqual(t, intent, changedSigner)
+	require.NoError(t, db.Model(op).Update("intent", changedSigner).Error)
+	_, err = replica.WriteFleetEvidenceBody(ctx, op.Token, fleetEvidenceTestIssuer, io.Discard)
+	require.ErrorIs(t, err, bulkevidence.ErrIntegrity)
+	require.NoError(t, db.Model(op).Update("intent", intent).Error)
+
+	require.NoError(t, db.Model(&lines[0]).Update("redacted_at", time.Now()).Error)
+	redacted := capture().targets[0]
+	require.True(t, redacted.Redacted)
+	require.Nil(t, redacted.TargetToken)
+	require.Nil(t, redacted.OTAAssignmentToken)
+	require.Nil(t, redacted.OTAAttemptToken)
+	require.Nil(t, redacted.EvidenceRevision)
+	require.Nil(t, redacted.OTAReason)
+}
 
 func TestFleetPGOTALostCreateReply(t *testing.T) {
 	api, ctx := newF6SPostgres(t)

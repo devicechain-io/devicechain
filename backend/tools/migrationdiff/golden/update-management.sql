@@ -402,7 +402,8 @@ CREATE TABLE "update-management".update_rollout_targets (
  skip_code character varying(64) NOT NULL,
  skip_detail character varying(512) NOT NULL,
  device_incarnation bigint,
- cohort bigint DEFAULT 0 NOT NULL
+ cohort bigint DEFAULT 0 NOT NULL,
+ unit_generation bigint
 );
 CREATE TABLE "update-management".update_rollouts (
  id bigint NOT NULL,

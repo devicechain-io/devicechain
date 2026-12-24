@@ -119,7 +119,9 @@ func TestProductionEvidenceRefusesActiveTenantWithPurgeFence(t *testing.T) {
 	require.EqualValues(t, 1, evidenceReads.Swap(0))
 	// The SQLite fixture can do the lookup. Snapshot capture itself requires PostgreSQL.
 	s.get(route, bearer)
-	require.EqualValues(t, 1, evidenceReads.Swap(0))
+	// The download reads the operation twice: once for what the caller must be allowed to read besides the
+	// export (a firmware change names its artifact), once to stage the evidence.
+	require.EqualValues(t, 2, evidenceReads.Swap(0))
 
 	fence := &rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now}
 	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).Create(fence).Error)
