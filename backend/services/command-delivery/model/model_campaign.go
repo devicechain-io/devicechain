@@ -30,7 +30,7 @@ const (
 	ElementRefused CampaignElementStatus = "REFUSED"
 	// ElementSkipped: the device was never commanded, and Reason says why (NO_SITE,
 	// POLAR_DAY, POLAR_NIGHT, MISSED, CANCELLED, PREDATES_CAMPAIGN, DISABLED, SUPERSEDED,
-	// NOT_IN_GROUP).
+	// NOT_IN_GROUP, DEVICE_REPLACED).
 	ElementSkipped CampaignElementStatus = "SKIPPED"
 )
 
@@ -140,6 +140,10 @@ type CampaignElement struct {
 	Step        int
 	DeviceToken string
 	DueAt       time.Time
+
+	// Together these pin the planned physical unit. NULL represents an unknown target.
+	PlannedDeviceID       sql.NullInt64 `gorm:"<-:create"`
+	PlannedUnitGeneration sql.NullInt64 `gorm:"<-:create"`
 
 	Status string
 	Reason sql.NullString
