@@ -82,6 +82,11 @@ type UnitReplacement struct {
 	activation control.PolicyStamp
 }
 
+// AuditLabel names the device and operation in the audit journal.
+func (op UnitReplacement) AuditLabel() string {
+	return fmt.Sprintf("device #%d replacement %s", op.DeviceID, op.Operation)
+}
+
 func (op UnitReplacement) binding() unitswap.Binding {
 	b := unitswap.Binding{Tenant: op.TenantId, DeviceID: op.DeviceID, Expected: op.Expected, Next: op.NextGeneration, Operation: op.Operation}
 	if op.TenantEpoch != nil {
@@ -682,14 +687,21 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 			return err
 		}
 		if resume != nil {
+			if actor == "" {
+				return errors.New("a replacement can only be resumed by a named operator")
+			}
 			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
 				return unitswap.ErrBlocked
 			}
 			if err := operationRow(tx, *resume).Take(&op).Error; err != nil {
 				return err
 			}
-			if actor == "" || op.Actor != actor {
-				return errors.New("only the operator who prepared this replacement can resume it")
+			// Any operator with the device permission may resume, so a device is
+			// never left blocked by the absence of the one who prepared it. The
+			// row keeps the preparer. This unchanged write gives the audit journal
+			// the resumer, in this transaction, before any owner or broker is called.
+			if err := tx.WithContext(rdb.WithAuditActor(ctx, actor)).Model(&op).UpdateColumn("actor", op.Actor).Error; err != nil {
+				return err
 			}
 			if op.Generation != nil {
 				return nil
