@@ -348,6 +348,46 @@ func TestPublisherExchange(t *testing.T) {
 	}
 }
 
+// The list is the answer of this very request, or there is none.
+func TestLookBrokersNeverReturnsAnEarlierList(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	p := &OwnerProcess{hello: OwnerHello{Area: DeviceManagement, PodName: "dm", PodUID: "uid", PublicKey: pub}}
+	raw, err := ownerBytes(BrokerGeneration{StatefulSetUID: "s", Generation: 1, Revision: "r",
+		Ordinals: []BrokerOrdinal{{PodUID: "p", ContainerID: "c", ServerID: "N1", ContainerStartedAt: time.Now().UTC()}}})
+	require.NoError(t, err)
+	answer := func(pin BrokerPin) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { data, _ := ownerBytes(BrokerAnswer{pin}); _, _ = w.Write(data) }
+	}
+	status := func(code int) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { w.WriteHeader(code) }
+	}
+	calls := 0
+	answers := []func(http.ResponseWriter){answer(BrokerPin(raw)), status(403), status(404), status(429), status(503), answer(""), answer("{}")}
+	var path, auth string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth = r.URL.Path, r.Header.Get("Authorization")
+		calls++
+		answers[calls-1](w)
+	}))
+	defer srv.Close()
+	for i := range answers {
+		got, err := p.lookBrokers(t.Context(), srv.Client(), srv.URL, "token")
+		require.Equal(t, i+1, calls)
+		require.Equal(t, BrokersPath, path)
+		require.Equal(t, "Bearer token", auth)
+		if i == 0 {
+			require.NoError(t, err)
+			require.Equal(t, BrokerPin(raw), got)
+			continue
+		}
+		require.Error(t, err, i)
+		require.Empty(t, got, i)
+	}
+	_, err = p.LookBrokers(t.Context())
+	require.ErrorIs(t, err, ErrOwnerProof, "enforcement is compiled off")
+}
+
 func TestPublisherStartWaitsForItsReviewer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		calls := 0
