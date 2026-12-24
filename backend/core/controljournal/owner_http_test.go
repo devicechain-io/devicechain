@@ -313,6 +313,49 @@ func serveWire(t *testing.T, tr *OwnerTransport, override http.Handler) string {
 	return l.Addr().String()
 }
 
+func TestRouteOperationTLS(t *testing.T) {
+	f := newOperationFixture(t)
+	m := manifestFixture()
+	q := routeRequest(t, f, m)
+	payload, err := q.Encode(m.RoutePin, f.keys().Live, f.now)
+	require.NoError(t, err)
+	request := signed(t, PurposeActivationBinding, f.issuer, payload)
+	tr := NewOwnerTransport(f.p, &wireAPI{observed: f.now})
+	closed := serveWire(t, tr, nil)
+	_, _, err = callOwner(t.Context(), closed, q.Operation.Boot, f.keys(), "route-operation", request)
+	require.ErrorIs(t, err, ErrOwnerProof, "the route has no production manifest handler")
+
+	tr = NewOwnerTransport(f.p, nil)
+	tr.RouteOperation = func(_ context.Context, p *OwnerProcess, raw []byte) ([]byte, error) {
+		return p.AnswerRouteOperation(raw, m.RoutePin, q.ManifestHash, func(got RouteOperation, _ RouteContinuity) (time.Time, error) {
+			if got.Operation.Authenticated() {
+				return time.Time{}, ErrOwnerProof
+			}
+			return f.now, nil
+		})
+	}
+	addr := serveWire(t, tr, nil)
+	answer, peer, err := callOwner(t.Context(), addr, q.Operation.Boot, f.keys(), "route-operation", request)
+	require.NoError(t, err)
+	require.Equal(t, q.Operation.Boot, peer)
+	_, err = q.VerifyReceipt(request, answer, f.keys(), m.RoutePin, f.now)
+	require.NoError(t, err)
+
+	// A new key on the same pod cannot take over the original boot's slot.
+	f.p = NewOwner(nil, q.Operation.Owner)
+	boot := q.Operation.Boot
+	boot.KeyID = f.p.KeyID()
+	f.enrol(t, boot, f.issuer)
+	var reached atomic.Bool
+	addr = serveWire(t, NewOwnerTransport(f.p, nil), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Store(true)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	_, _, err = callOwner(t.Context(), addr, q.Operation.Boot, f.keys(), "route-operation", request)
+	require.Error(t, err)
+	require.False(t, reached.Load(), "a restart under the same pod was accepted by TLS")
+}
+
 func TestOwnerPublisherBrokerLook(t *testing.T) {
 	f := newOperationFixture(t)
 	tr := NewOwnerTransport(f.p, nil)

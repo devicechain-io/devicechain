@@ -157,7 +157,7 @@ type AbortTransport interface {
 	Send(context.Context, cj.OwnerBoot, []byte) ([]byte, error)
 }
 
-// Owners is the still-unwired owner transport. Registered reads CD's
+// Owners is the coordinator's owner transport. Registered reads CD's
 // registry under a WRITERS_IDLE read-back of the supplied proof.
 type Owners struct {
 	Capabilities Capabilities
@@ -202,8 +202,8 @@ func (c Census) ClearedBoots() []string {
 	return ids
 }
 
-// Collect asks one owner for one receipt. No implementation ships yet: the owner documents
-// arrive with the endpoints that serve them.
+// Collect asks one owner for one receipt. Production collection stays closed
+// until the coordinator supplies independently pinned routes.
 type Collect func(context.Context, Census, cj.ActivationProof, Requirement, *cj.ActivationReceipt) (cj.ActivationReceipt, error)
 
 // A clean advisory result alone is insufficient. The activation path also

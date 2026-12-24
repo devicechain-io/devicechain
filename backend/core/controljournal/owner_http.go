@@ -165,6 +165,11 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 		purpose, shape, answer = PurposeFloorChallenge, canonicalRequest[FloorChallenge], t.api.AnswerControlFloor
 	case ownerPrefix + "operation":
 		shape, answer = canonicalRequest[OwnerOperation], t.api.AnswerControlOperation
+	case ownerPrefix + "route-operation":
+		if t.RouteOperation == nil {
+			return nil, 404
+		}
+		shape, answer = canonicalRequest[RouteOperation], t.RouteOperation
 	case ownerPrefix + "delivery":
 		shape, answer = canonicalRequest[DeliveryOperation], t.api.AnswerDelivery
 	case ownerPrefix + "registered":
@@ -221,7 +226,7 @@ func CallOwner(ctx context.Context, ip string, boot OwnerBoot, keys CollectorKey
 func callOwner(ctx context.Context, address string, boot OwnerBoot, keys CollectorKeys, action string, request []byte) ([]byte, OwnerBoot, error) {
 	var peer OwnerBoot
 	switch action {
-	case "identify", "renew", "registered", "operation", "delivery", "floor":
+	case "identify", "renew", "registered", "operation", "route-operation", "delivery", "floor":
 	default:
 		return nil, peer, ErrOwnerProof
 	}
@@ -254,6 +259,11 @@ func callOwner(ctx context.Context, address string, boot OwnerBoot, keys Collect
 	}
 	if err != nil || len(raw) <= activationEvidenceHeader {
 		return nil, peer, ErrOwnerProof
+	}
+	// The route collector must verify against its outstanding RouteOperation
+	// and independent pin after the final Kubernetes read.
+	if action == "route-operation" && ctx.Err() == nil {
+		return raw, peer, nil
 	}
 	if err = verifyWireReply(peer, keys, resp.TLS, action, request, raw, time.Now()); err != nil || ctx.Err() != nil {
 		return nil, peer, ErrOwnerProof
