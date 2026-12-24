@@ -113,9 +113,11 @@ func TestLoRaWANDormantProofDoesNotReadEvenWithClosures(t *testing.T) {
 	var queries []string
 	api.RDB.Database.Logger = sqlRecorder{captured: &queries}
 	out := adapterEvidence(key, true)
-	require.NoError(t, adapterRouteEvidence(api.RDB.DB(ctx), &out, key, map[string]bool{
-		RouteMarkCommandSent: true, RouteConfirmCommandDispatch: true,
-	}))
+	clean, err := adapterRouteEvidence(api.RDB.DB(ctx), &out, key, map[string]CommandRouteExclusion{
+		RouteMarkCommandSent: {}, RouteConfirmCommandDispatch: {},
+	})
+	require.NoError(t, err)
+	require.Empty(t, clean)
 	require.Contains(t, out.Routes, controljournal.RouteEvidence{Route: "LORAWAN", Excluded: false})
 	require.Empty(t, queries)
 }

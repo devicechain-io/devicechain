@@ -50,6 +50,19 @@ func TestRouteSubjectCountsWithoutReadingAWholeFleet(t *testing.T) {
 	require.Error(t, err, "an unreadable store must not read as no route")
 }
 
+// The area is formatted into the statement, so only the two owners may name one.
+func TestProveComponentsAcceptsOnlyTheOwners(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	part := RouteComponentEvidence{Route: "HTTP_PULL", Part: "TYPES_CLOSED"}
+	for _, area := range []string{DeviceManagement, CommandDelivery} {
+		require.NoError(t, new(ReadinessEvidence).ProveComponents(db, area, part))
+	}
+	for _, area := range []string{"", UserManagement, UpdateManagement, `device-management".x; --`} {
+		require.ErrorContains(t, new(ReadinessEvidence).ProveComponents(db, area, part), "unknown owner", area)
+	}
+}
+
 func TestWriterCapabilities(t *testing.T) {
 	t.Setenv("DC_POD_UID", "pod")
 	probe := ReadinessProbe("acme")
