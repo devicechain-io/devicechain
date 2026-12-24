@@ -8,9 +8,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"gorm.io/gorm"
@@ -47,7 +50,7 @@ func (c *Coordinator) issueContinuity(ctx context.Context, purpose cj.Activation
 }
 
 func (c *Coordinator) continuity(ctx context.Context, row journalRequest, lease int64, proof cj.ActivationProof, floors *cj.ErasureFloors) ([]byte, error) {
-	if !c.armed() || proof.ActivationBinding != row.proof(nil).ActivationBinding || proof.ProofRound != row.ProofRound {
+	if !c.recoveryArmed() || proof.ActivationBinding != row.proof(nil).ActivationBinding || proof.ProofRound != row.ProofRound {
 		return nil, errActivationFenced
 	}
 	return c.issueContinuity(ctx, cj.PurposeContinuity, func(sign signPayload) error {
@@ -84,10 +87,50 @@ func (c *Coordinator) continuityPayload(tx *gorm.DB, place activationPlace, proo
 // Qualify outside the transaction. Recheck status, including any ABORTED
 // returns, under the tenant, policy and placement locks used by fenceRelease.
 func (c *Coordinator) ReleasedContinuity(ctx context.Context, tenant string) ([]byte, error) {
-	if !c.armed() || InSnapshot(ctx) {
+	return c.releasedContinuity(ctx, tenant, nil)
+}
+
+// RenewReleased refreshes all live writers of the governing releases. A
+// durable hold or an unqualified release cannot produce a renewal statement.
+func (c *Coordinator) RenewReleased(ctx context.Context, renew func(context.Context, string, cr.Writer, []byte) error) error {
+	if !c.recoveryArmed() || renew == nil || InSnapshot(ctx) {
+		return errOwnersNeeded
+	}
+	readCtx, cancel := context.WithTimeout(ctx, ReadSnapshotTimeout)
+	db := c.store.sys(readCtx)
+	var tenants []string
+	err := db.Model(&journalRequest{}).Distinct("tenant_id").
+		Where("phase = ? AND target = ? AND (tenant_id, incarnation, epoch) IN (?)", completeActivation, control.ModeEnforce,
+			latestJournalEpochs(db).Where("phase <> ?", abortedActivation)).
+		Order("tenant_id").Pluck("tenant_id", &tenants).Error
+	cancel()
+	if err != nil {
+		return err
+	}
+	_, err = core.ForEachTenantN(ctx, tenants, 4, func(ctx context.Context, tenant string) error {
+		ctx, cancel := context.WithTimeout(ctx, resumeTimeout)
+		defer cancel()
+		var census cr.Census
+		statement, err := c.releasedContinuity(ctx, tenant, &census)
+		if err != nil {
+			return err
+		}
+		var pending error
+		for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+			for _, writer := range census.Writers[area] {
+				pending = errors.Join(pending, renew(ctx, area, writer, statement))
+			}
+		}
+		return pending
+	})
+	return err
+}
+
+func (c *Coordinator) releasedContinuity(ctx context.Context, tenant string, census *cr.Census) ([]byte, error) {
+	if !c.recoveryArmed() || InSnapshot(ctx) {
 		return nil, errOwnersNeeded
 	}
-	qualified, err := c.Status(ctx, tenant)
+	qualified, err := c.liveStatus(ctx, journalKey{tenant: tenant}, census)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +192,7 @@ func (o observation) verify(db *gorm.DB, keys cr.Keys, p cj.ActivationProof, now
 
 func (c *Coordinator) resolveOwner(ctx context.Context, v cr.Census, p cj.ActivationProof, area string) (observation, error) {
 	var o observation
-	if !c.canEnforce || c.discovery == nil || c.keys == nil || !v.HasOwnerInventory(area) {
+	if !c.recoveryArmed() || !v.HasOwnerInventory(area) {
 		return o, errOwnersNeeded
 	}
 	target, err := c.discovery.Resolve(ctx, v, p, area)
