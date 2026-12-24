@@ -262,6 +262,13 @@ func checkV2Pods(ctx context.Context, typed kubernetes.Interface, instance strin
 				return bridgeEntryRefusal(instance, fmt.Errorf("Deployment %s in area %q must pin an approved multi-platform index digest; image is %q", deploy.Name, area, image))
 			}
 		}
+		// A paused Deployment makes no new ReplicaSet, so the pause would scale it back up from zero
+		// into the bridge's own ReplicaSet while the stores have moved to v2. Helm does not render
+		// spec.paused, so the field survives the crossing and is refused before anything stops.
+		if converged && deploy.Spec.Paused {
+			return fmt.Errorf("the %s Deployment is paused, so a new template could not roll out after the pause. Resume it with: kubectl -n %s rollout resume deployment/%s",
+				area, deploy.Namespace, deploy.Name)
+		}
 		replicas := int32(1)
 		if deploy.Spec.Replicas != nil && (area == deviceWriterArea || *deploy.Spec.Replicas > replicas) {
 			replicas = *deploy.Spec.Replicas

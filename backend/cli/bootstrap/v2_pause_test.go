@@ -176,57 +176,6 @@ func TestV2PauseRestoresTheCountsAtTheStop(t *testing.T) {
 	})
 }
 
-// A Deployment someone left with spec.paused=true takes a scale like any other: pausing stops
-// rollouts of the template, not a change of replicas, so the pause stops it and the restore starts
-// it again, leaving the field as it found it.
-func TestV2PauseStopsAndRestoresAPausedDeployment(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, ns := t.Context(), InstanceNamespace(testInstance)
-		held := pauseDeployment("device-management", 2)
-		held.Spec.Paused = true
-		p, _, run := pauseFixture(t, held)
-		old := pauseStores
-		t.Cleanup(func() { pauseStores = old })
-		scheduled := true
-		sql := func(_ context.Context, queries ...string) (string, error) {
-			q, prefix := queries[len(queries)-1], ""
-			if len(queries) > 1 {
-				prefix = "db\n"
-			}
-			switch {
-			case q == pauseIdentitySQL:
-				return "db", nil
-			case strings.Contains(q, "alter_job"):
-				scheduled = strings.Contains(q, "scheduled => true")
-			case strings.Contains(q, "json_build_object"):
-				return fmt.Sprintf(`%s{"Jobs":{"1":%t}}`, prefix, scheduled), nil
-			}
-			return prefix, nil
-		}
-		pauseStores = func(v2Pause, context.Context, string, string) (pauseDatabases, error) {
-			return pauseDatabases{sql, sql}, nil
-		}
-		live := func() (replicas int64, paused bool) {
-			obj, err := p.dynamic.(*dynamicfake.FakeDynamicClient).Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), ns, held.Name)
-			require.NoError(t, err)
-			u := obj.(*unstructured.Unstructured)
-			replicas, _, err = unstructured.NestedInt64(u.Object, "spec", "replicas")
-			require.NoError(t, err)
-			paused, _, err = unstructured.NestedBool(u.Object, "spec", "paused")
-			require.NoError(t, err)
-			return replicas, paused
-		}
-		require.NoError(t, run(ctx, false))
-		replicas, paused := live()
-		require.Zero(t, replicas, "the paused Deployment was stopped")
-		require.True(t, paused)
-		require.NoError(t, run(ctx, true))
-		replicas, paused = live()
-		require.EqualValues(t, 2, replicas, "the paused Deployment was restarted at its count")
-		require.True(t, paused, "the field is left as it was found")
-	})
-}
-
 // A Recreate Deployment between its old and new pods has none, yet its
 // controller is about to create one.
 func TestV2PauseWaitsForTheDeploymentController(t *testing.T) {

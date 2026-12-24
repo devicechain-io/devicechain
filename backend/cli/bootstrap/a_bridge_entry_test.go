@@ -1285,6 +1285,38 @@ func TestCompletedStorageProofSurvivesARotatedReceipt(t *testing.T) {
 	}
 }
 
+// A Deployment left with spec.paused=true makes no ReplicaSet for a new template, so after the pause it
+// would scale up from zero into the bridge's own ReplicaSet against migrated stores. Helm does not render
+// the field, so the pause is refused for every area before it starts, with the command that resumes it.
+func TestV2EntryRefusesAPausedDeployment(t *testing.T) {
+	areas, err := functionalarea.ResolveProfileAreas(bridgeTestProfile, nil)
+	require.NoError(t, err)
+	deployments := func(paused string) []runtime.Object {
+		var out []runtime.Object
+		for _, area := range areas {
+			one := int32(1)
+			out = append(out, &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: area, Namespace: InstanceNamespace("i"), Labels: map[string]string{areaLabel: area}},
+				Spec:       appsv1.DeploymentSpec{Replicas: &one, Paused: area == paused},
+				Status:     appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+			})
+		}
+		return out
+	}
+	for _, paused := range append([]string{""}, areas...) {
+		dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD(), deployments(paused)...)
+		runBridgeUpgradeToEntry(t, dyn, typed, st)
+		plan, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+		if paused == "" {
+			require.NoError(t, err, "no paused Deployment: the pause is admitted")
+			require.NotNil(t, plan)
+			continue
+		}
+		require.ErrorContains(t, err, "kubectl -n "+InstanceNamespace("i")+" rollout resume deployment/"+paused, paused)
+		require.Nil(t, plan, paused)
+	}
+}
+
 // A new pause can replace an unused attempt while every Pod still runs the approved bridge.
 func TestV2EntryReplacesAnUnusedAttempt(t *testing.T) {
 	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
