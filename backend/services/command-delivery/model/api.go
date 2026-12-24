@@ -2214,13 +2214,14 @@ func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, re
 		Scopes(func(q *gorm.DB) *gorm.DB { return api.withAgentDispatchFence(ctx, q) })
 	capture.row = append([]any{where}, args...)
 	capture.settle = func(tx *gorm.DB) (bool, error) { return api.settleRefusedConfirm(tx, where, args) }
-	won, err := api.applyDispatch(claim, map[string]any{
+	updates := map[string]any{
 		"dispatch_nonce": sql.NullString{String: next, Valid: true},
-	}, capture)
+	}
+	won, err := api.applyDispatch(claim, updates, capture)
 	if err != nil || !won {
 		return "", false, err
 	}
-	return next, true, nil
+	return updates["dispatch_nonce"].(sql.NullString).String, true, nil
 }
 
 // MarkResponse records a device response against a command, looked up by its token.

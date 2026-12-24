@@ -126,8 +126,8 @@ func (api *Api) applyTenantCreation(ctx context.Context, op controljournal.Owner
 	return observed, err
 }
 
-// recordExternalGrant participates in the winning UPDATE's transaction. The
-// fence callback on that UPDATE supplied the epoch. No lookup after the fact
+// recordExternalGrant participates in the winning grant's transaction. The
+// caller supplies the fenced epoch. No lookup after the fact
 // can safely assign this grant to another incarnation.
 func (api *Api) recordExternalGrant(tx *gorm.DB, capture *dispatchCapture) error {
 	ctx := tx.Statement.Context

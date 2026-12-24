@@ -5,9 +5,11 @@ package host
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog/log"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
 )
@@ -76,7 +79,8 @@ func (e *BeforeWireError) Unwrap() error { return e.Err }
 // CommandWire describes one command exactly as it goes on the wire: what the operator and the
 // confirmation need to see, without parsing the protobuf again.
 type CommandWire struct {
-	Topic string
+	session int64
+	Topic   string
 	// Alias is set when the BIRTH aliased the metric, and then Name is empty: an NCMD/DCMD carries
 	// the alias only, never both.
 	Alias    *uint64
@@ -252,6 +256,44 @@ func (c *Client) SetRepairBegin(begin func(context.Context, CommandWire) (Comman
 	c.repairBegin = begin
 }
 
+type repairPermit struct {
+	used     atomic.Bool
+	ctx      context.Context
+	deadline time.Time
+}
+
+func (p *repairPermit) Consume(send func(time.Time) error) error {
+	if p.used.Swap(true) || p.ctx.Err() != nil || !time.Now().Before(p.deadline) {
+		return ErrCommandAuthorization
+	}
+	return send(p.deadline)
+}
+
+// RepairIssuer asks once, after encoding and pinning the connection. The
+// send budget includes the RPC and the wait for the session lock.
+func (c *Client) RepairIssuer(cd cmddownlink.Querier, url string) func(context.Context, CommandWire) (CommandPermit, error) {
+	return func(ctx context.Context, w CommandWire) (CommandPermit, error) {
+		if w.session == 0 || w.Name != nodeControlRebirthMetric || w.Value != true {
+			return nil, ErrCommandAuthorization
+		}
+		r := cmddownlink.SparkplugRepair{Tenant: c.tenant, Source: c.SourceID(), Topic: w.Topic,
+			Session: fmt.Sprintf("%d/%d", w.session, w.Gen), PayloadHash: w.SHA256, Challenge: rand.Text()}
+		rpc, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		deadline, _ := rpc.Deadline()
+		var reply struct {
+			Grant string `json:"authorizeSparkplugRepair"`
+		}
+		if err := cd.Query(rpc, url, c.tenant, cmddownlink.RepairMutation, map[string]any{"repair": r}, &reply); err != nil {
+			return nil, err
+		}
+		if reply.Grant != r.Binding() {
+			return nil, ErrCommandAuthorization
+		}
+		return &repairPermit{ctx: ctx, deadline: deadline}, nil
+	}
+}
+
 // SetTokenResolver binds the resolver that builds the reverse index. Set at wiring time before
 // Connect. A client with no resolver keeps no index, and every command to it reads as not located.
 func (c *Client) SetTokenResolver(r TokenResolver) { c.resolver = r }
@@ -401,7 +443,9 @@ func (c *Client) putOnWire(ctx context.Context, target CommandTarget, ref *Metri
 	// name has no table reference that could detect a replacement session.
 	var client mqtt.Client
 	if guarded {
-		client = c.commandClient()
+		c.mu.Lock()
+		client, wire.session = c.mc, c.sessionTs
+		c.mu.Unlock()
 	}
 	if beforeWire != nil {
 		if err := beforeWire(wire); err != nil {

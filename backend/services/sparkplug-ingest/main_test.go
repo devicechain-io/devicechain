@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
 	"github.com/devicechain-io/dc-sparkplug-ingest/host"
 )
@@ -79,6 +82,17 @@ func TestIngestEndpointFailsClosed(t *testing.T) {
 	noDM.DeviceManagement = mscfg.DeviceManagementConfiguration{}
 	_, err = ingestEndpoint(noDM)
 	require.Error(t, err, "no device-management coordinate must fail closed")
+}
+
+// Automatic rebirth grants are not a startup requirement: a source with no commands enabled
+// keeps ingesting when command-delivery cannot be reached, and its rebirths are refused.
+func TestRebirthGrantsAreOptionalAtStartup(t *testing.T) {
+	assert.False(t, wireRepairIssuers(mscfg.InfrastructureConfiguration{}, nil, nil))
+	full := mscfg.InfrastructureConfiguration{
+		ServiceAuth:     mscfg.ServiceAuthConfiguration{Secret: "s3cret"},
+		CommandDelivery: mscfg.CommandDeliveryConfiguration{Hostname: "command-delivery", Port: 8080},
+	}
+	assert.True(t, wireRepairIssuers(full, svcclient.NewPeers(full, "sparkplug-ingest"), nil))
 }
 
 // TestDeviceStateEndpointFailsClosed pins that failover reconciliation refuses to come
@@ -162,6 +176,15 @@ func TestResolveBrokerClientIdIsUniquePerSource(t *testing.T) {
 	b1, err := resolveBroker(src("tcp://shared:1883"), "inst", 1)
 	require.NoError(t, err)
 	assert.NotEqual(t, b0.ClientID, b1.ClientID, "each source needs a unique client id")
+}
+
+func TestAutomaticRepairWiredBeforeConnect(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	require.NoError(t, err)
+	init, _, _ := strings.Cut(string(source), "Manager = host.NewManager(clients)")
+	require.Contains(t, init, "if control.Enforced && len(clients) > 0")
+	require.Contains(t, init, "wireRepairIssuers(infra, peers, clients)")
+	require.Contains(t, string(source), "c.SetRepairBegin(c.RepairIssuer(claims, url))")
 }
 
 // TestResolveSourcesBuildsOnePerSource pins that the whole config lowers to one

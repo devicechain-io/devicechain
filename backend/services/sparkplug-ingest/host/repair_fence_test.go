@@ -5,6 +5,9 @@ package host
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -14,9 +17,76 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 )
+
+type repairCD struct {
+	request cmddownlink.SparkplugRepair
+	defect  string
+}
+
+func (cd *repairCD) Query(_ context.Context, url, tenant, query string, vars map[string]any, out any) error {
+	a := vars["repair"].(cmddownlink.SparkplugRepair)
+	cd.request = a
+	switch cd.defect {
+	case "offline":
+		return context.DeadlineExceeded
+	case "refused":
+		return nil
+	case "bytes":
+		a.PayloadHash = ""
+	case "source":
+		a.Source += "2"
+	case "session":
+		a.Session += "2"
+	case "tenant":
+		a.Tenant += "2"
+	case "replay":
+		a.Challenge += "2"
+	case "node":
+		a.Topic += "2"
+	}
+	return json.Unmarshal([]byte(`{"authorizeSparkplugRepair":"`+a.Binding()+`"}`), out)
+}
+
+func TestRepairRetriesAfterRefusal(t *testing.T) {
+	c, broker, _ := bornClient(t, enabledCommands())
+	c.runCtx = t.Context()
+	c.setRepairFence(true)
+	cd := new(repairCD)
+	c.SetRepairBegin(c.RepairIssuer(cd, "cd"))
+	key := nodeKey{wireNodeT.Group, wireNode}
+	s := c.sessions.sessions[key]
+	require.True(t, c.sessions.wantRebirth(s))
+	for _, cd.defect = range []string{"offline", "refused", "bytes", "source", "session", "tenant", "replay", "node"} {
+		require.False(t, c.publishRebirth(key.group, key.node), cd.defect)
+		require.False(t, s.rebirthPending)
+	}
+	require.Empty(t, broker.sentTo(wireNodeT.Topic()))
+	require.False(t, c.sessions.wantRebirth(s), "backoff")
+	cd.defect = ""
+	require.True(t, c.rebirthPub(key.group, key.node))
+	require.True(t, s.rebirthPending)
+	sent := broker.sentTo(wireNodeT.Topic())
+	require.Len(t, sent, 1)
+	sum := sha256.Sum256(sent[0].payload)
+	require.Equal(t, hex.EncodeToString(sum[:]), cd.request.PayloadHash)
+	require.Equal(t, c.SourceID(), cd.request.Source)
+	require.Equal(t, c.Tenant(), cd.request.Tenant)
+	require.Equal(t, wireNodeT.Topic(), cd.request.Topic)
+	require.Contains(t, cd.request.Session, "1000/")
+	permit, err := c.repairBegin(c.runCtx, CommandWire{session: 1000, Topic: wireNodeT.Topic(), Name: nodeControlRebirthMetric, Value: true, SHA256: cd.request.PayloadHash})
+	require.NoError(t, err)
+	consume := func(time.Time) error { return nil }
+	require.NoError(t, permit.Consume(consume))
+	require.Error(t, permit.Consume(consume))
+	c.setRepairFence(false)
+	cd.defect = "offline"
+	require.True(t, c.publishRebirth(key.group, key.node))
+	require.Len(t, broker.sentTo(wireNodeT.Topic()), 2)
+}
 
 // Even a source without command downlink can publish NCMD. Exercise all
 // three automatic callers on the broker. A refused probe cannot declare

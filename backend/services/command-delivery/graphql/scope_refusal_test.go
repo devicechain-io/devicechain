@@ -20,6 +20,7 @@ var scopedOptIns = []string{"commands", "commandsById", "commandsByToken", "crea
 
 // scopedRefusals is every other operation, with a well-formed call to each.
 var scopedRefusals = map[string]string{
+	"authorizeSparkplugRepair":          `mutation { authorizeSparkplugRepair(repair: {tenant:"t",source:"s",session:"x",topic:"g",payloadHash:"h",challenge:"c"}) }`,
 	"controlAdmissionReadinessEvidence": `query { controlAdmissionReadinessEvidence(probeOnly: true) { tenant } }`,
 
 	"proposeCommand":         proposalOperations["propose"],
