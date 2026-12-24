@@ -4,9 +4,12 @@
 package frontend
 
 import (
+	"context"
+	"crypto/ed25519"
 	"errors"
 	"time"
 
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/eclipse/paho.golang/packets"
@@ -108,4 +111,50 @@ func (c *conn) finishDrainWork() {
 	s.mu.Lock()
 	delete(s.drainWork, c)
 	s.mu.Unlock()
+}
+
+// drainProbeTimeout bounds the policy question a drain answer asks.
+const drainProbeTimeout = 3 * time.Second
+
+// DrainBoot is the public identity of this boot, to be qualified independently at enrolment.
+// It is empty until ServeSessionControl has given the boot its member.
+func (s *Server) DrainBoot() cj.MQTT5Boot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drainKey == nil || s.member == "" {
+		return cj.MQTT5Boot{}
+	}
+	return cj.MQTT5Boot{Member: s.member, PublicKey: [ed25519.PublicKeySize]byte(s.drainKey.Public().(ed25519.PublicKey))}
+}
+
+// AnswerMQTT5Drain answers one signed challenge for this exact boot: it drains the tenant (the
+// challenge is the activation coordinator's word that the durable closure was read back), asks one
+// policy question through the deployed policy door once drained, and signs what it found. live must
+// resolve only the instance's activation issuer, never a key sent with the request. A build that
+// cannot drain, a challenge for another boot or instance, and any failure return an error and no
+// report, which the collector reads as silence.
+func (s *Server) AnswerMQTT5Drain(ctx context.Context, raw []byte, live cj.KeyLookup) ([]byte, error) {
+	q, err := cj.OpenMQTT5Challenge(raw, live, time.Now())
+	boot := s.DrainBoot()
+	if err != nil || boot == (cj.MQTT5Boot{}) || q.Boot != boot || q.Closure.Instance != s.cfg.Instance {
+		return nil, cj.ErrOwnerProof
+	}
+	var report cj.MQTT5Report
+	switch err := s.DrainTenant(q.Closure.Tenant); {
+	case err == nil:
+		report.Drained = true
+	case !errors.Is(err, ErrTenantDrainPending):
+		return nil, err
+	}
+	if report.Drained {
+		ctx, cancel := context.WithTimeout(ctx, drainProbeTimeout)
+		_, err = s.downlinkModes.read(ctx, q.Closure.Tenant)
+		cancel()
+		report.PolicyAnswered = err == nil
+	}
+	report.ObservedAt = time.Now()
+	if !report.ObservedAt.Before(q.Deadline) {
+		return nil, cj.ErrOwnerProof
+	}
+	return cj.SignMQTT5Report(raw, s.drainKey, report)
 }

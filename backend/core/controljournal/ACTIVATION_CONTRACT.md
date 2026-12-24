@@ -100,6 +100,8 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
 | `placement-continuity` | user-management | protected interval, original proof, instance, route, current generation and optional floor pair |
 | `released-continuity` | user-management | the same proof and both floors, issued only after verifying the durable RELEASE and both RELEASED receipts in the placement snapshot |
+| `mqtt5-drain-challenge-v1` | user-management | exact CLOSED MQTT 5 binding, listener member and process key, fresh nonce and deadline |
+| `mqtt5-drain-report-v1` | the listener boot's process key | digest of the exact signed challenge, observation time, whether the boot drained, whether the policy door answered |
 | `floor-challenge` | user-management | fresh nonce, exact boot, signed continuity and any pending ABORT |
 | `floor-response` | an owner's per-boot key | digest of the exact challenge, database time, primary floor, absence of erasure, catalog and undo checks |
 | `identify`, `renew` | user-management | workload, nonce and deadline, with process key and released continuity required for renewal |
@@ -1048,6 +1050,22 @@ Three things this record cannot see, all owed before enforcement:
 * **The bound is conditional on the database clock.** Settling compares two readings of the PostgreSQL wall clock, while the lease runs on the listener's monotonic clock. A constant offset between them cancels out, but a forward step of the database clock during the wait, or a rate difference beyond the allowance, satisfies `ClosingAt` plus the wait while a listener can still write. `MQTT5DoorClockSkew` bounds request deadlines between listener and responder; it says nothing about elapsed time. Before CLOSED counts as proof, either demonstrate the bound for the deployment (a database clock that is slewed, never stepped, and checked) or replace it with listener drain acknowledgements bound to the closure's generation.
 * A listener that does not recheck writes downlinks without asking: one from v1.18, or one from a build with enforcement compiled off. The closure proves a drain only once every listener replica is one that rechecks, which needs listener admission like the writer admission below.
 * A device-management pod that does not fence answers the question without reading the record. A v1.18 pod does not answer it (it drops the question); a v2.0 pod from a build that cannot enforce answers SHADOW. Writer admission must cover the answering pods too.
+
+### MQTT 5 listener reports
+
+`MQTT5Challenge` names one closed tenant (instance, tenant, user-management's row ID, closure generation,
+placement and erasure coordinates, digest) and one listener boot (its session-control member and process
+public key), with a nonce and a deadline of at most ten seconds. A listener opens it only with the
+instance's activation issuer key, drains the tenant with its local fence, asks one policy question through
+the deployed policy door once drained, and signs an `MQTT5Report` over the digest of the exact challenge.
+`Drained` is false while the SHADOW lease the seal waits out has not elapsed or any local work remains.
+`PolicyAnswered` is false when the policy door did not answer, which is how a broker that lacks the
+listener's policy grant shows even though CONNECT health answers. A listener that cannot drain (a build
+with enforcement compiled off), a challenge for another boot or instance, and any failure give no report.
+A v1.18 listener never answers. Silence is the blocker.
+
+The listener answers through `AnswerMQTT5Drain`; no transport carries a challenge to it yet, so nothing
+asks. The seal outlives the observation: a sealed tenant stays refused by that boot until it restarts.
 
 Two known limits:
 
