@@ -289,7 +289,7 @@ func (s *DispatchStore) Seal(ctx context.Context, in h.Envelope[h.Intent]) (h.En
 			return err
 		}
 		out.Body = h.Drained{Intent: i, SealHash: hash, State: g.State}
-		d, err := s.Authority.Sign(ctx, h.OpDrained, in.Certificate.Producer, &out)
+		d, err := s.Authority.Sign(ctx, b, h.OpDrained, in.Certificate.Producer, &out)
 		if err != nil {
 			return err
 		}
