@@ -6,7 +6,9 @@
 package graphql
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/stretchr/testify/require"
@@ -20,7 +22,14 @@ func newAdmissionPG(t *testing.T) (admissionRig, controlHoldPG) {
 	t.Helper()
 	f := newControlHoldPG(t)
 	t.Cleanup(func() { require.NoError(t, f.api.CloseCommandEvidence()) })
-	return admissionRig{api: f.api, tenant: f.tenant}, f
+	// The evidence reader dials on its first read, inside that read's short deadline. Connect it here,
+	// so that no test's first answer depends on how long authentication took. The trace goes in
+	// first: the reader's pool takes its logger when it is opened.
+	trace := traceAdmissionSQL(f.api)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	require.NoError(t, f.api.OpenCommandEvidenceForTest(ctx))
+	return admissionRig{api: f.api, tenant: f.tenant, trace: trace}, f
 }
 
 func TestControlAdmissionAnswersEveryKindOnPostgres(t *testing.T) {

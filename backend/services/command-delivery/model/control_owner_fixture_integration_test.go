@@ -369,3 +369,17 @@ func TestClaimsV20CDCreationAcceptsThePlacementTableGeneration(t *testing.T) {
 	require.NoError(t, err)
 	checkAdapters(t, db, key, true, true)
 }
+
+func TestClaimsV20CDOwnerTLS(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimsownertls")
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionDefer
+	}
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE command_shadow_publishers, command_shadow_boots, control_activation_identities, control_activation_stages, control_activation_undo, control_delivery_holds`).Error)
+	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC())
+	api.OwnerTransport = ownerqual.WireOwner(t, &op, api)
+	api.PlacementMirror = api.OwnerTransport.Mirror
+	registered := registerTestBoot(t, api, "publisher", "v2")
+	ownerqual.CheckTLS(t, op, api.OwnerTransport, db, registered)
+}

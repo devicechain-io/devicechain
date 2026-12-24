@@ -209,3 +209,12 @@ func TestClaimsV20DMRecoveryPostgres(t *testing.T) {
 	_, err = ownerqual.Apply(t, api, ctx, abortRequest(t, op, "new"))
 	require.NoError(t, err)
 }
+
+func TestClaimsV20DMOwnerTLS(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	forceClaimsWriter(t, tenant)
+	op := ownerFixture(ctx, 18, 4, control.ModeEnforce)
+	api.OwnerTransport = ownerqual.WireOwner(t, &op, api)
+	api.PlacementMirror = api.OwnerTransport.Mirror
+	ownerqual.CheckTLS(t, op, api.OwnerTransport, api.RDB.DB(ctx))
+}
