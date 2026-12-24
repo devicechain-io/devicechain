@@ -22,6 +22,8 @@ func bcReached(c bcChange, until string) (bool, error) {
 			c.Token, strOr(c.PauseReason), strOr(c.HoldCode), strOr(c.LastErrorCode))
 	}
 	switch until {
+	case "tenth-posted":
+		return c.TargetCount > 0 && c.Progress.Posted*10 >= c.TargetCount, nil
 	case "half-posted":
 		return c.TargetCount > 0 && c.Progress.Posted*2 >= c.TargetCount, nil
 	case "dispatched":
@@ -40,7 +42,7 @@ func bcWaitCmd(ctx context.Context, argv []string, stdout io.Writer) error {
 	var timeout, every time.Duration
 	bindSession(fs, &receipt, &url)
 	fs.StringVar(&token, "token", "", "token of the bulk change (required)")
-	fs.StringVar(&until, "until", "", "half-posted | dispatched | closed (required)")
+	fs.StringVar(&until, "until", "", "tenth-posted | half-posted | dispatched | closed (required)")
 	fs.DurationVar(&timeout, "timeout", 20*time.Minute, "give up after this long")
 	fs.DurationVar(&every, "every", 3*time.Second, "poll interval")
 	if err := fs.Parse(argv); err != nil {

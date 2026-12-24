@@ -200,7 +200,7 @@ func checkV2Entry(ctx context.Context, typed kubernetes.Interface, ns string, cf
 		return nil, fmt.Errorf("Instance %q must complete its v2 upgrade before changing areas", st.Instance)
 	}
 	images := []v2ReleaseImages{releaseInventory(bridge)}
-	paused := selectsMajorPause(majorPauseUpgradeEnabled, !installing)
+	paused := selectsMajorPause(majorPauseAvailable(), !installing)
 	if resume && !paused {
 		images = append(images, targetImages)
 	}

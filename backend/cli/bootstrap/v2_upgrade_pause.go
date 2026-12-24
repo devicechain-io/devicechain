@@ -29,7 +29,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-const majorPauseUpgradeEnabled = false
+const majorPauseUpgradeEnabled = true
 
 var majorPauseAvailable = func() bool { return majorPauseUpgradeEnabled }
 

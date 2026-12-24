@@ -594,7 +594,7 @@ connect_registry() { docker network connect kind kind-registry >/dev/null 2>&1 |
 
 cmd_v2_upgrade() {
   say "v2.0 candidate: dcctl upgrade $INST"
-  dc v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --yes
+  dc v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --accept-major-pause --yes
   for d in $(k -n "$NS" get deploy -o name); do k -n "$NS" rollout status "$d" --timeout=600s >/dev/null; done
 }
 
@@ -743,7 +743,7 @@ cmd_c4b() {
   sleep 5
   dc c4b-drop "$V118" upgrade local "$INST" --kube-context "$CTX" --drop-legacy-ingress --yes
   dc c4b-v2-install "$V2" install local --cluster "$C" --compact --no-tls=false --yes --registry "$V2_REGISTRY" --version "$V2_TAG"
-  dc c4b-v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --yes
+  dc c4b-v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --accept-major-pause --yes
   nginx_after=$(k -n ingress-nginx get pods -o jsonpath='{.items[*].metadata.uid}')
   [[ "$nginx_before" == "$nginx_after" ]] && echo "foreign ingress-nginx pods unchanged (uid $nginx_after)" | tee -a "$EV/c4b-result.txt" ||
     fail "the foreign ingress-nginx pods changed"
@@ -826,7 +826,7 @@ cmd_c5b() {
   wait_old_pods_gone user-management
   rc=0; dc c5b-v2-install "$V2" install local --cluster "$C" --compact --no-tls=false --yes --registry "$V2_REGISTRY" --version "$V2_TAG" || rc=$?
   echo "v2.0 install rc=$rc" | tee -a "$EV/c5b-result.txt"
-  rc=0; dc c5b-v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --yes || rc=$?
+  rc=0; dc c5b-v2-upgrade "$V2" upgrade local "$INST" --kube-context "$CTX" --registry "$V2_REGISTRY" --version "$V2_TAG" --accept-major-pause --yes || rc=$?
   echo "v2.0 upgrade rc=$rc" | tee -a "$EV/c5b-result.txt"
   rc=0; dc c5b-v2-remove-legacy "$V2" install local --cluster "$C" --compact --no-tls=false --yes --registry "$V2_REGISTRY" --version "$V2_TAG" --remove-legacy-ingress || rc=$?
   echo "v2.0 install --remove-legacy-ingress rc=$rc" | tee -a "$EV/c5b-result.txt"

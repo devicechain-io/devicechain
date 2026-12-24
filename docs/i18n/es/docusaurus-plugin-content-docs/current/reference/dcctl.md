@@ -6232,6 +6232,7 @@ dcctl upgrade <provider> <instance> [flags]
 ### Options
 
 ```
+      --accept-major-pause[=true|false]           accept the planned service pause when upgrading from v1.18 to v2.0
       --alert-config string                       use this Alertmanager configuration file as it is, for receivers beyond webhook and email (Slack, PagerDuty, OpsGenie, Teams...). It replaces what --alert-webhook and --alert-email would build, so route the Watchdog alert inside it; dcctl checks that it parses and that every route names a receiver it defines
       --alert-email strings                       send alerts to this address (repeatable). Needs --alert-smtp-host and --alert-smtp-from
       --alert-smtp-from string                    sender address for --alert-email
