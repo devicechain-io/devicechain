@@ -284,6 +284,7 @@ var knownRefusalCodes = map[string]bool{
 	"TARGET_REJECTED":                                  true,
 	"TARGET_TOO_LARGE":                                 true,
 	"TENANT_ARTIFACT_QUOTA_EXCEEDED":                   true,
+	"TENANT_CREATION_HISTORY_UNAVAILABLE":              true,
 	"TENANT_DELETED":                                   true,
 	"TENANT_UNDELIVERED_LIMIT":                         true,
 	"THRESHOLD_STILL_EXCEEDED":                         true,

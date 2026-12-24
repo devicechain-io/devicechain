@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -616,7 +617,12 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		AiExternalEnabled: in.AiExternalEnabled,
 	}
 	in.applyTo(t)
-	if err := s.iam.CreateTenant(ctx, t); err != nil {
+	if control.Enforced {
+		err = s.iam.ProvisionTenant(ctx, t, s.initializeTenant)
+	} else {
+		err = s.iam.CreateTenant(ctx, t)
+	}
+	if err != nil {
 		if rdb.SQLState(err) == schema.TenantTokenRetiredState {
 			return nil, ErrTenantTokenReserved
 		}

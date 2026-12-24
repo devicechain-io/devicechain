@@ -1133,7 +1133,9 @@ CREATE TABLE "user-management".iam_tenants (
  provisioning_registrations_per_second numeric,
  provisioning_burst bigint,
  mfa_required boolean DEFAULT false NOT NULL,
- revision bigint DEFAULT 1 NOT NULL
+ revision bigint DEFAULT 1 NOT NULL,
+ control_creation_pending boolean,
+ CONSTRAINT chk_iam_tenants_creation_restricted CHECK (((NOT control_creation_pending) OR (NOT enabled)))
 );
 CREATE TABLE "user-management".iam_vpartition_assignments (
  vpartition bigint NOT NULL,
