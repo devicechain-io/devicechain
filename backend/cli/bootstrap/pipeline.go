@@ -300,11 +300,12 @@ type State struct {
 	// switched on. Both are read for the downgrade precheck (envelopedowngrade.go).
 	FromImageVersion    string
 	EnvelopesResolvedOn bool
-	// Set by the live Helm bridge check, including on an admitted retry.
-	bridgeWriters *bridgeWriterCheck
-	pause         *upgradePause
-	pauseTarget   pauseTarget
-	majorPause    bool // The deployed release passed the v1.18 bridge check for a v2.0 target.
+
+	// v1.18 bridge admission for the planned pause.
+	checkPauseWriterIsolation bool // Device-management is enabled on the admitted bridge.
+	pause                     *upgradePause
+	pauseTarget               pauseTarget
+	majorPause                bool
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
 	// EnvelopesEnabledAt and EnvelopesOffMarks are the Instance's envelope annotations.
