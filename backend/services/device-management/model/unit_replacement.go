@@ -687,7 +687,7 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 				return err
 			}
 			if !qualified {
-				return errors.New("this device was replaced before unit records were kept. Reconcile its replacement history before swapping it again")
+				return errors.New("this device was replaced before unit records were kept, so it cannot be replaced again yet")
 			}
 		}
 		if resume != nil {

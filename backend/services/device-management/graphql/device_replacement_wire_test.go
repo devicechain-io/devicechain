@@ -522,7 +522,7 @@ func TestReplaceDeviceRefusesPreUnitHistory(t *testing.T) {
 
 	run := serve(t, ctx, replaceDeviceMutation, map[string]any{"request": map[string]any{"deviceToken": device.Token}})
 	require.Len(t, run.errs, 1)
-	require.Contains(t, run.errs[0].Message, "Reconcile its replacement history")
+	require.Contains(t, run.errs[0].Message, "cannot be replaced again yet")
 	var count int64
 	require.NoError(t, db.Model(&model.UnitReplacement{}).Count(&count).Error)
 	require.Zero(t, count)
