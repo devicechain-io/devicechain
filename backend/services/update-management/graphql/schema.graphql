@@ -657,8 +657,53 @@ type OtaAssignmentEligibility {
     compatibleProfiles: [String!]!
 }
 
+"""The immutable source, tenant epoch, device and approved artifact of an OTA reservation."""
+input OtaFleetRequest {
+    """Local source instance."""
+    sourceInstance: String!
+    """Decimal fleet operation ID."""
+    operationId: String!
+    """Decimal fleet line ID."""
+    lineId: String!
+    """Captured tenant purge epoch in RFC 3339, including the explicit zero for a first incarnation."""
+    tenantEpoch: String!
+    """Frozen device token."""
+    deviceToken: String!
+    """Decimal logical device incarnation."""
+    deviceIncarnation: String!
+    """Decimal artifact row ID."""
+    artifactId: String!
+    """Sealed artifact token."""
+    artifactToken: String!
+    """Approved content digest."""
+    digest: String!
+    """Approved device component."""
+    component: String!
+    """Approved minimum trust."""
+    minimumTrust: String!
+    """Approved signer token, or empty for an unsigned artifact."""
+    signerToken: String!
+}
+
+"""Durable decision for one reserved OTA line."""
+type OtaFleetDecision {
+    """Assignment token, or empty for a refusal."""
+    assignmentToken: String!
+    """Attempt token, or empty for a refusal."""
+    attemptToken: String!
+    """Machine-readable refusal, or empty for an assignment."""
+    refusalCode: String!
+    """Refusal detail, or empty for an assignment."""
+    refusalDetail: String!
+}
+
 """The update-management read operations."""
 type Query {
+    """Bound OTA peer only. Read a receipt without assigning an update."""
+    otaFleetReceipt(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+    ): OtaFleetDecision
     """Preview. Read-only assignment eligibility for device-management only."""
     otaAssignmentEligibility(
         """Token of the artifact to check."""
@@ -737,6 +782,11 @@ type Query {
 
 """The update-management write operations."""
 type Mutation {
+    """Bound OTA peer only. Record or replay the decision for a committed reservation."""
+    otaFleetHandoff(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+    ): OtaFleetDecision!
     """
     Declare an artifact in the UPLOADING state. Requires artifact:write. The compatible
     profiles are checked against device-management, and the size against the artifact and

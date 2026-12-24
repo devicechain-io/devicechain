@@ -122,6 +122,8 @@ const (
 	CommandReconcile Authority = "command:reconcile"
 	// OTAEligibilityRead is reserved for device-management's read-only assignment preview.
 	OTAEligibilityRead Authority = "ota:eligibility-read"
+	// OTAFleetHandoff authorizes the fleet receipt operations and exact-attempt reads.
+	OTAFleetHandoff Authority = "ota:fleet-handoff"
 
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
@@ -649,7 +651,7 @@ func ValidAuthority(s string) bool {
 
 // reservedServiceAuthorities are known only to service tokens: no role grants them, and the
 // mint ceiling limits which caller may name each one.
-var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead}
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead, OTAFleetHandoff}
 
 // ReservedServiceAuthorities returns the authorities reserved to service tokens.
 func ReservedServiceAuthorities() []string {

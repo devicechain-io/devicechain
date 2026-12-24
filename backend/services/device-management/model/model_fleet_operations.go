@@ -176,6 +176,7 @@ type FleetOperationLine struct {
 	LastErrorAt      sql.NullTime
 	LastErrorAttempt sql.NullInt32 // Attempt that wrote LastErrorAt. Older writers only increment Attempts.
 
+	OTATenantEpoch     sql.NullTime
 	OTASourceInstance  sql.NullString `gorm:"size:128"`
 	OTAAssignmentToken sql.NullString `gorm:"size:128"`
 	OTAAttemptToken    sql.NullString `gorm:"size:128"`

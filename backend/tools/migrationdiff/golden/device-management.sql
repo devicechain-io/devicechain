@@ -3180,6 +3180,7 @@ CREATE TABLE "device-management".fleet_operation_lines (
  ota_source_instance character varying(128),
  ota_assignment_token character varying(128),
  ota_attempt_token character varying(128),
+ ota_tenant_epoch timestamp with time zone,
  CONSTRAINT chk_fleet_operation_lines_posting CHECK (((posting)::text = ANY ((ARRAY['PLANNED'::character varying, 'POSTED'::character varying, 'REFUSED'::character varying, 'SKIPPED'::character varying, 'CANCELLED'::character varying, 'DISPATCHING'::character varying, 'POSTING_UNKNOWN'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operation_lines_prior CHECK (((prior IS NULL) OR ((posting)::text = 'POSTED'::text))),
  CONSTRAINT chk_fleet_operation_lines_settlement CHECK (((settlement IS NULL) OR (((posting)::text = 'POSTED'::text) AND ((settlement)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'FAILED'::character varying, 'SUPERSEDED'::character varying, 'AMBIGUOUS'::character varying, 'RESOLVED_CONFIRMED'::character varying, 'RESOLVED_FAILED'::character varying, 'SERVER_APPLIED'::character varying])::text[])))))

@@ -12,7 +12,7 @@ import (
 // reconciler is listed before the deployment that will mount its credential, so that the shared
 // secret can never mint it.
 func TestBoundServiceCallersAreExactlyTheListed(t *testing.T) {
-	want := []string{DispatchReconcilerCaller, FleetManagerCaller}
+	want := []string{DispatchReconcilerCaller, FleetManagerCaller, FleetOTACaller}
 	if got := BoundServiceCallerNames(); !slices.Equal(got, want) {
 		t.Fatalf("BoundServiceCallerNames() = %v, want %v", got, want)
 	}

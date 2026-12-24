@@ -19,19 +19,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The tenant-bearing claims below exercise the staged policy in isolation.
-// IssueService does not mint such claims. See TestOTAEligibilityServiceHTTP.
 func TestOTAEligibilityPeer(t *testing.T) {
 	p, out := updatePlane(t, false)
 	p.available("fw", []byte("image"))
 	const query = `{ otaAssignmentEligibility(artifactToken:"fw"){ artifactId artifactToken digest component minimumTrust compatibleProfiles } }`
 	ctx := p.ctx("acme", auth.OTAEligibilityRead)
 	require.Equal(t, auth.ErrForbidden.Error(), code(p.exec(ctx, query, nil)))
-	c := &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeService, Authorities: []string{string(auth.OTAEligibilityRead)}}
+	c := &auth.Claims{TokenType: auth.TokenTypeService, Authorities: []string{string(auth.OTAEligibilityRead)}}
 	c.Subject = "other"
 	ctx = auth.WithClaims(ctx, c)
 	require.Equal(t, auth.ErrForbidden.Error(), code(p.exec(ctx, query, nil)))
-	c.Subject = "device-management"
+	c.Subject = auth.FleetOTACaller
 	for _, grant := range []auth.Authority{auth.ArtifactRead, auth.AuthorityAll} {
 		c.Authorities = []string{string(grant)}
 		require.Equal(t, auth.ErrForbidden.Error(), code(p.exec(ctx, query, nil)))
@@ -48,7 +46,7 @@ func TestOTAEligibilityPeer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.CodeArtifactNotAvailable, code(p.exec(ctx, query, nil)))
 	c.Tenant = "globex"
-	require.Equal(t, model.CodeArtifactNotAvailable, code(p.exec(auth.WithClaims(p.ctx("globex"), c), query, nil)))
+	require.Equal(t, auth.ErrForbidden.Error(), code(p.exec(ctx, query, nil)))
 	require.Zero(t, out.n)
 }
 
@@ -72,7 +70,7 @@ func TestOTAEligibilityServiceHTTP(t *testing.T) {
 	require.NoError(t, err)
 	iss := auth.NewIssuer(key, "test", time.Minute, time.Hour)
 	// Bypass only the mint endpoint's refusal of this reserved grant.
-	token, err := iss.IssueService("device-management", []string{string(auth.OTAEligibilityRead)}, "eligibility")
+	token, err := iss.IssueService(auth.FleetOTACaller, []string{string(auth.OTAEligibilityRead)}, "eligibility")
 	require.NoError(t, err)
 	gate := core.NewReadinessGate()
 	gate.MarkReady(auth.NewValidator(&key.PublicKey))
@@ -94,15 +92,10 @@ func TestOTAEligibilityServiceHTTP(t *testing.T) {
 	rec := send("acme")
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.NotNil(t, probe.claims)
-	require.Equal(t, "device-management", probe.claims.Subject)
+	require.Equal(t, auth.FleetOTACaller, probe.claims.Subject)
 	require.Empty(t, probe.claims.Tenant)
 	require.Equal(t, "acme", probe.tenant)
 	require.NoError(t, auth.AuthorizeService(auth.WithClaims(context.Background(), probe.claims), auth.OTAEligibilityRead))
-	var resp struct {
-		Errors []struct{ Extensions map[string]any }
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	require.Len(t, resp.Errors, 1)
-	require.Equal(t, gqlcore.CodeForbidden, resp.Errors[0].Extensions["code"])
-	require.NotContains(t, rec.Body.String(), "sha256:")
+	require.Contains(t, rec.Body.String(), "sha256:")
+	require.NotContains(t, send("globex").Body.String(), "sha256:")
 }
