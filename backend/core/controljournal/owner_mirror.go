@@ -5,6 +5,7 @@ package controljournal
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -32,8 +33,11 @@ type OwnerTransport struct {
 	mu       sync.RWMutex
 	releases map[string]renewal
 	server   *http.Server
+	requests sync.RWMutex // read-held by each owner request, taken by Stop
 	cancel   context.CancelFunc
-	done     chan struct{}
+	// The placement watch outlives the listener. See StopPlacement.
+	stopWatch context.CancelFunc
+	done      chan struct{}
 }
 
 type placementSnapshot struct {
@@ -70,6 +74,9 @@ func (t *OwnerTransport) start(ctx context.Context, source PlacementSource, list
 		log.Warn().Err(err).Msg("Claims owner listener unavailable")
 		return
 	}
+	// Shutdown cancels ctx first. The writers it is still draining need the mirror.
+	watchCtx, stopWatch := context.WithCancel(context.WithoutCancel(ctx))
+	t.stopWatch = stopWatch
 	ctx, t.cancel = context.WithCancel(ctx)
 	t.server = t.newServer(ctx)
 	t.done = make(chan struct{})
@@ -77,10 +84,10 @@ func (t *OwnerTransport) start(ctx context.Context, source PlacementSource, list
 	go func() {
 		defer close(t.done)
 		router := partition.NewRouter(t.process.instance)
-		for ctx.Err() == nil {
-			t.watch(ctx, source, router)
+		for watchCtx.Err() == nil {
+			t.watch(watchCtx, source, router)
 			select {
-			case <-ctx.Done():
+			case <-watchCtx.Done():
 				return
 			case <-time.After(time.Second):
 			}
@@ -88,22 +95,61 @@ func (t *OwnerTransport) start(ctx context.Context, source PlacementSource, list
 	}()
 }
 
+// Stop closes the listener and joins the owner requests it accepted, which use the
+// database. An error means one is still running, so the caller must not close the database.
+// The placement mirror stays up: the service's own writers still read it (StopPlacement).
 func (t *OwnerTransport) Stop(ctx context.Context) error {
 	if t == nil || t.cancel == nil {
 		return nil
 	}
 	t.cancel()
-	err := t.server.Shutdown(ctx)
-	if err != nil {
-		_ = t.server.Close()
+	t.cancel = nil
+	graceful, done := teardownShare(ctx)
+	defer done()
+	if t.server.Shutdown(graceful) != nil {
+		_ = t.server.Close() // ends the connections, not the requests
 	}
-	// The manager can still be opening a store without a context.
+	joined := make(chan struct{})
+	go func() {
+		t.requests.Lock() // held from here on: a late request is refused
+		close(joined)
+	}()
+	select {
+	case <-joined:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("claims: an owner request is still running: %w", ctx.Err())
+	}
+}
+
+// StopPlacement ends the placement watch. Call it once every writer, send and final
+// observation has finished, and before the broker connection closes.
+func (t *OwnerTransport) StopPlacement(ctx context.Context) {
+	if t == nil || t.stopWatch == nil {
+		return
+	}
+	t.stopWatch()
+	t.stopWatch = nil
+	ctx, cancel := teardownShare(ctx)
+	defer cancel()
+	// The manager can still be opening a store, which takes no context. It writes nothing.
 	select {
 	case <-t.done:
-		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		log.Warn().Msg("Claims placement watch did not end in time")
 	}
+}
+
+// Serving reports whether this process runs the owner listener and the placement watch.
+func (t *OwnerTransport) Serving() bool { return t != nil && t.stopWatch != nil }
+
+// teardownShare leaves most of the service teardown deadline to the rest of the service.
+func teardownShare(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := 2 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 // A fast disconnect/reconnect must invalidate even an already published

@@ -816,6 +816,7 @@ func afterMicroserviceStarted(ctx context.Context) (err error) {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	// An owner request still running would use the boot row and the database closed below.
 	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
 		return err
 	}
@@ -879,8 +880,12 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// GraphQL and pull requests can still be claiming until the server has joined them, so the
 	// registration goes after that and before the broker connection and the database close.
 	var remains error
-	Svc.OnGraphQLStopped(func(ctx context.Context) { remains = retireShadowBoot(ctx) })
+	Svc.OnGraphQLStopped(func(ctx context.Context) {
+		remains = retireShadowBoot(ctx)
+		ownerTransport.StopPlacement(ctx)
+	})
 	err = errors.Join(Svc.Stop(ctx), remains)
+	ownerTransport.StopPlacement(ctx) // when the GraphQL server failed to stop
 	if Api != nil {
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()

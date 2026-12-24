@@ -240,16 +240,63 @@ func TestOwnerStopBoundsWatchSetup(t *testing.T) {
 	})
 	require.NotNil(t, tr.server)
 	<-source.entered
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	stopped := make(chan error, 1)
-	go func() { stopped <- tr.Stop(ctx) }()
+	require.NoError(t, tr.Stop(ctx), "the listener does not wait for the placement watch")
+	tr.StopPlacement(ctx)
+	require.NoError(t, ctx.Err(), "owner shutdown consumed the service teardown budget")
+}
+
+// Stop must not report success while a request can still use the database, even when the
+// request ignores its cancelled context and its connection is already closed.
+func TestOwnerStopJoinsRequests(t *testing.T) {
+	tr := NewOwnerTransport(newOperationFixture(t).p, nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	tr.start(t.Context(), noBroker{}, func(string, string) (net.Listener, error) {
+		return net.Listen("tcp", "127.0.0.1:0")
+	})
+	tr.requests.RLock()
+	go func() { close(entered); <-release; tr.requests.RUnlock() }()
+	<-entered
+	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	server := tr.server
+	require.ErrorIs(t, tr.Stop(short), context.DeadlineExceeded)
+	w := httptest.NewRecorder()
+	server.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, ownerRenewPath, nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "a request was accepted during the stop")
+	close(release)
+	require.Eventually(t, func() bool { return !tr.requests.TryRLock() }, time.Second, time.Millisecond)
+	tr.StopPlacement(t.Context())
+}
+
+type noBroker struct{ PlacementSource }
+
+func (noBroker) Conn() *nats.Conn { return nil }
+
+// Shutdown cancels the context the transport was started with, then stops the listener. The
+// writers it is still draining read the mirror until StopPlacement.
+func TestPlacementOutlivesTheListener(t *testing.T) {
+	tr := NewOwnerTransport(newOperationFixture(t).p, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	tr.start(ctx, noBroker{}, func(string, string) (net.Listener, error) {
+		return net.Listen("tcp", "127.0.0.1:0")
+	})
+	require.True(t, tr.Serving())
+	cancel()
+	require.NoError(t, tr.Stop(t.Context()))
 	select {
-	case err := <-stopped:
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop waited past its context for placement setup")
+	case <-tr.done:
+		t.Fatal("the placement watch ended with the listener")
+	case <-time.After(50 * time.Millisecond):
 	}
+	tr.StopPlacement(t.Context())
+	select {
+	case <-tr.done:
+	default:
+		t.Fatal("StopPlacement returned with the watch running")
+	}
+	require.False(t, tr.Serving())
 }
 
 func serveWire(t *testing.T, tr *OwnerTransport, override http.Handler) string {
