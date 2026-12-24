@@ -274,6 +274,18 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 	return blockers
 }
 
+// Unanswered reports that this pod learned nothing about either owner. An old
+// release does answer, without evidence, and an inventory that shows a replica
+// nobody qualified is knowledge too.
+func (c Census) Unanswered() bool {
+	for _, writers := range c.Writers {
+		if slices.ContainsFunc(writers, func(w Writer) bool { return !w.Trusted }) {
+			return false
+		}
+	}
+	return len(c.Evidence) == 0 && !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
+}
+
 // Include every replica, even when only one returned full store evidence.
 // Order changes in a Kubernetes list do not constitute a new round.
 func (c Census) Hash() []byte {

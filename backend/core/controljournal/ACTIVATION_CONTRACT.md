@@ -1012,6 +1012,11 @@ writers and its original proof and RELEASE. A queued SHADOW return then
 runs under the same placement fence. Both SHADOW releases and both verified
 lifts are required to clear it.
 
+Only an answer can show such a loss. While a user-management replica hears from
+neither owner, it records nothing and tries again: it may be the one that is cut
+off. Its releases are not renewed meanwhile, so they expire. A replica that is
+only busy still answers the capability probe, so that is a retry too.
+
 The MQTT 5 listener asks device-management for the tenant's mode before it
 writes a downlink. It may use one answer for `MQTT5DownlinkPolicyLease`.
 A staged tenant gets no SHADOW answer, and a socket write ends with the
