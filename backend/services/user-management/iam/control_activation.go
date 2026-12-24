@@ -251,7 +251,7 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return in.recovery(latest.Blockers), nil
 			}
 		}
-		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
+		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).ForIncarnation(key.incarnation)
 		blockers := census.ActivationBlockers(in.Tenant)
 		if c.canEnforce {
 			pending, err := tenantCreationPending(c.store.sys(ctx), key.incarnation)

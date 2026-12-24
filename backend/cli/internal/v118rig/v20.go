@@ -162,10 +162,18 @@ func checkAutomationCarry(e automationCarry) string {
 		oldID == "" || newID == "" || oldID == newID {
 		return "AUTOMATION_ROLL_NOT_OBSERVED"
 	}
+	// The planned pause stops the area once. It may be down between its last old pod and its first
+	// new one, and at no other time, and both releases never serve together.
+	stopped, moved := false, false
 	for _, d := range e.Deployments {
-		if !d.Enabled || d.UID == "" || d.UID != first.UID || len(d.Ready) == 0 || (d.Image != first.Image && d.Image != last.Image) {
+		if !d.Enabled || d.UID == "" || d.UID != first.UID || (d.Image != first.Image && d.Image != last.Image) {
 			return "AUTOMATION_NOT_CONTINUOUSLY_READY"
 		}
+		before, after := readyImage(d, e.Baseline) != "", readyImage(d, e.Target) != ""
+		if (before && (after || stopped)) || (!before && !after && moved) {
+			return "AUTOMATION_NOT_CONTINUOUSLY_READY"
+		}
+		stopped, moved = stopped || !before, moved || after
 	}
 	if !e.Before.Login || !e.Before.DBLogin || !e.After.Login || !e.After.DBLogin {
 		return "AUTOMATION_LOGIN_LOST"

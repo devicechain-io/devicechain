@@ -63,7 +63,7 @@ func judgeLostOTAReply(t *testing.T, ctx context.Context, req OTAAssignmentReque
 	}
 	status, err := b.ReadOTAAttemptStatus(ctx, req.OTAReceiptKey, first.AssignmentToken, first.AttemptToken)
 	require.NoError(t, err)
-	require.Equal(t, &OTAAttemptStatus{
+	require.Equal(t, &ota.FleetAttemptStatus{
 		State: ota.StateCancelled, Version: terminal.Attempt.Version, FailureCode: terminal.Attempt.FailureCode,
 	}, status)
 	return first

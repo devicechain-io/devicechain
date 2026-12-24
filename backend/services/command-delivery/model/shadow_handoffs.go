@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -154,6 +155,10 @@ type shadowClaimKey struct{}
 // refuses new ones, and excluding those routes is a condition for switching enforcement on
 // (ACTIVATION_CONTRACT.md).
 func (api *Api) EnterShadowSend(ctx context.Context) (context.Context, func(), error) {
+	return api.enterShadowSend(ctx, control.Enforced)
+}
+
+func (api *Api) enterShadowSend(ctx context.Context, track bool) (context.Context, func(), error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	s := api.shadow
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || s == nil {
@@ -168,6 +173,9 @@ func (api *Api) EnterShadowSend(ctx context.Context) (context.Context, func(), e
 	c.mu.Lock()
 	c.open++
 	c.mu.Unlock()
+	if track {
+		ctx = context.WithValue(ctx, shadowDispatchKey{}, shadowDispatch{api, s.boot})
+	}
 	return context.WithValue(ctx, shadowClaimKey{}, c), c.leave, nil
 }
 
@@ -255,6 +263,10 @@ const shadowRemovalAttempt = time.Second
 // Close entry before inspecting any count. A send that stays unproven after a second leaves
 // the whole row, which is right. Otherwise the row must go, and that is tried until ctx ends.
 func (api *Api) StopShadowSends(ctx context.Context) error {
+	return api.stopShadowSends(ctx, control.Enforced)
+}
+
+func (api *Api) stopShadowSends(ctx context.Context, track bool) error {
 	s := api.shadow
 	if s == nil {
 		return nil
@@ -280,7 +292,14 @@ func (api *Api) StopShadowSends(ctx context.Context) error {
 	}
 	for {
 		attempt, cancel := context.WithTimeout(ctx, shadowRemovalAttempt)
-		err = deleteShadowBoot(api.RDB.Database.WithContext(attempt), s.boot.BootID)
+		db := api.RDB.Database.WithContext(attempt)
+		if track {
+			if blocked := checkShadowDispatches(db, s.boot.BootID); blocked != nil {
+				cancel()
+				return blocked
+			}
+		}
+		err = deleteShadowBoot(db, s.boot.BootID)
 		cancel()
 		if err == nil {
 			return nil

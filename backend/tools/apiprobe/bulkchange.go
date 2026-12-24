@@ -41,7 +41,7 @@ import (
 //   apiprobe bulkchange priors   --rows rows.tsv --key K [--expect correct|wrong]
 //   apiprobe bulkchange report   (bulkchange_report.go)
 //   apiprobe bulkchange lockkey  --name N   the advisory-lock key a singleton pass of that name takes
-//   apiprobe bulkchange wait     --receipt R --url DM --token T --until half-posted|dispatched|closed [--timeout D]
+//   apiprobe bulkchange wait     --receipt R --url DM --token T --until tenth-posted|half-posted|dispatched|closed [--timeout D]
 //   apiprobe bulkchange redaction --receipt R --url DM --token T --ordinals 3,1998 --within D
 //                                [--expect redacted|unredacted] --out lines.json
 //   apiprobe bulkchange attrload (bulkchange_report.go: the P-1 interactive load)

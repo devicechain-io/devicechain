@@ -148,8 +148,9 @@ func TestAPendingReleaseRefusesTheUpgradeBeforeItTouchesAnything(t *testing.T) {
 			if a := typed.Actions(); len(a) != 0 {
 				t.Errorf("the refused upgrade made %d typed-client calls first, e.g. %s %s", len(a), a[0].GetVerb(), a[0].GetResource().Resource)
 			}
-			if a := dyn.Actions(); len(a) != 0 {
-				t.Errorf("the refused upgrade made %d dynamic-client calls first, e.g. %s %s", len(a), a[0].GetVerb(), a[0].GetResource().Resource)
+			// Looking for an unfinished v2 pause reads the Instance.
+			if a := dyn.Actions(); len(a) != 1 || !a[0].Matches("get", "instances") {
+				t.Errorf("the refused upgrade made other dynamic-client calls first: %v", a)
 			}
 			if after := filesUnder(t, home); !reflect.DeepEqual(before, after) {
 				t.Errorf("the refused upgrade wrote under the state home:\nbefore %v\nafter  %v", before, after)
@@ -713,7 +714,7 @@ func testPendingDuringTheUpgradeLock(t *testing.T, planned bool,
 	typed.ClearActions()
 	err = Upgrade(t.Context(), localProvider{}, UpgradeOptions{
 		Options:      Options{Instance: st.Instance, KubeContext: testKubeContext, ImageVersion: st.ImageVersion},
-		DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: !planned,
+		DcctlVersion: "2.0.0", AllowSkippedMinor: true, SkipInfrastructure: !planned, AcceptMajorPause: true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "Recover forward") || !strings.Contains(err.Error(), "at revision 8") {
 		t.Fatalf("upgrade over a release that went pending during the lock = %v, want the forward-recovery refusal", err)

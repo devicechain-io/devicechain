@@ -49,7 +49,6 @@ func (w *DesiredConfigurationWriter) PublishDesiredConfiguration(ctx context.Con
 		return model.DesiredPublishResult{Outcome: model.DesiredNotSent}
 	}
 	// The writer owns the turn, the connection wait and the request.
-	// Clearance probes still run outside the shared route fence.
 	barrier, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, messaging.Message{Value: body})
 	if !w.track {
 		barrier = messaging.PublishBarrier{}

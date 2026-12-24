@@ -372,7 +372,6 @@ func init() {
 	upgradeCmd.Flags().StringVar(&upgradeVersion, "version", "", "release version to upgrade to; must be this dcctl's own release (default: the version the instance is declared at)")
 	upgradeCmd.Flags().BoolVar(&upgradeDryRun, "dry-run", false, "print what would happen without changing anything")
 	upgradeCmd.Flags().BoolVar(&upgradeAcceptMajorPause, "accept-major-pause", false, "accept the planned service pause when upgrading from v1.18 to v2.0")
-	_ = upgradeCmd.Flags().MarkHidden("accept-major-pause")
 	upgradeCmd.Flags().BoolVarP(&upgradeAssumeYes, "yes", "y", false, "assume yes for prompts (an upgrade asks none, so this changes nothing; it is accepted so a script can pass the same flag to install, bootstrap and upgrade)")
 	upgradeCmd.Flags().StringVar(&upgradeEscrowFile, "escrow-file", "", "where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The upgrade checks it still protects the key the instance is running on")
 	upgradeCmd.Flags().BoolVar(&upgradeSkipInfra, "skip-infrastructure", false, "move only the services: leave this instance's message broker and event store on the configuration they were built with")

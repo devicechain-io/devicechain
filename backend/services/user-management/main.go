@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -697,9 +698,16 @@ func registerAdminHandler() {
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})
-		// No owner is wired: enforcement is off in this build and the owners serve no endpoint
-		// for it. A tenant that would need one is reported as RECOVERY_REQUIRED.
-		coordinator := newIAMStore().Coordinator(scan, nil, ControlActivationSigner, "")
+		// The owner transport exists only in a build that enforces, and even then it carries no
+		// Collect yet, so the coordinator is not armed: a tenant that would need an owner is
+		// reported as RECOVERY_REQUIRED, exactly as with no transport.
+		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
+		owners := claimreadiness.NewOwners(
+			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, func(ctx context.Context) controljournal.CollectorKeys {
+				return controljournal.CollectorKeys{Live: func(kid string) (ed25519.PublicKey, error) { return ControlActivationSigner.ActiveKey(ctx, kid) }}
+			}),
+			claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
+		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
 		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
 		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
 		// ProvisionTenant refuses an unwired initializer before its first commit.

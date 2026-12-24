@@ -246,6 +246,11 @@ func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.Own
 		if err := s.drained(ctx, s.count(op.TenantId)); err != nil {
 			return time.Time{}, err
 		}
+		if control.Enforced {
+			if err := checkShadowDispatches(api.RDB.Database.WithContext(ctx), op.Subject); err != nil {
+				return time.Time{}, err
+			}
+		}
 		// Date the answer and recheck the same stage after any PONG.
 	case controljournal.ReceiptAck:
 		command.Phase = controljournal.OwnerCommitted

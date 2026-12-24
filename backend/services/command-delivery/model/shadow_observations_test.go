@@ -46,7 +46,7 @@ func cleanShadowLook(look cj.ShadowLook) cj.ShadowCensusObservation {
 	return e
 }
 
-func registerReviewBoot(t *testing.T, db *gorm.DB, pod string) shadowBoot {
+func registerReviewBoot(t *testing.T, db *gorm.DB, pod string, serverIDs ...string) shadowBoot {
 	t.Helper()
 	id := rand.Text()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -55,6 +55,12 @@ func registerReviewBoot(t *testing.T, db *gorm.DB, pod string) shadowBoot {
 	pin := cj.PublisherIdentity{NodeUID: "node-uid", ContainerID: "old", ContainerStartedAt: at, ProcessStartedAt: at}
 	look := cj.ShadowLook{ShadowBoot: b.ShadowBoot, Registered: pin, LookID: rand.Text()}
 	e := cleanShadowLook(look)
+	for i, id := range serverIDs {
+		name := fmt.Sprintf("dc-nats-%d", i)
+		server := e.Broker.Servers[name]
+		server.ID = id
+		e.Broker.Servers[name] = server
+	}
 	generation := cj.BrokerGeneration{StatefulSetUID: e.StatefulSetUID, Generation: 1, Revision: "rev"}
 	for i := range e.Replicas {
 		name := fmt.Sprintf("dc-nats-%d", i)

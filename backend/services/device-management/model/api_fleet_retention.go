@@ -77,7 +77,7 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 					return err
 				}
 				tx = fleetOperationAudit(tx, op.Kind)
-				if !fleetOperationMaintainable(&op) && !fleetRetainSnapshot(&op) {
+				if !fleetOperationMaintainable(&op) && !fleetRetainSnapshot(&op) && !fleetOTAExplicit(&op) {
 					// A dropped snapshot plan holds no lines and no charge; only its tombstone ages out.
 					if fleetDroppedSnapshotPlan(&op) && !now.Before(op.LinesPurgedAt.Time.Add(fleetTombstoneRetention)) {
 						return fleetDeleteTombstone(tx, &op, counts)
@@ -117,6 +117,15 @@ func (api *Api) RetainFleetOperations(ctx context.Context, now time.Time) error 
 					}
 				}
 				var posted int64
+				if fleetOTAExplicit(&op) {
+					var unresolved int64
+					if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID).Count(&unresolved).Error; err != nil {
+						return err
+					}
+					if unresolved != 0 {
+						return flush()
+					}
+				}
 				if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = 'POSTED'", op.ID).Count(&posted).Error; err != nil {
 					return err
 				}
@@ -293,7 +302,7 @@ func fleetRetainSnapshot(op *FleetOperation) bool {
 }
 
 func fleetRetentionProtocol(db *gorm.DB) *gorm.DB {
-	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetSnapshotV2SQL+" AND dispatch IN ('RUNNING','PAUSED','DISPATCHED','ABORTED')) OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
+	return db.Where("("+fleetMaintenanceSQL()+") OR ("+fleetOTASQL+") OR ("+fleetSnapshotV2SQL+" AND dispatch IN ('RUNNING','PAUSED','DISPATCHED','ABORTED')) OR ("+fleetSnapshotPlanSQL+" AND dispatch = ? AND lines_purged_at IS NOT NULL)", FleetDispatchAborted)
 }
 
 func fleetDroppedSnapshotPlan(op *FleetOperation) bool {

@@ -1065,6 +1065,16 @@ listener's policy grant shows even though CONNECT health answers. A listener tha
 with enforcement compiled off), a challenge for another boot or instance, and any failure give no report.
 A v1.18 listener never answers. Silence is the blocker.
 
+user-management's `Census.CollectMQTT5Drain` is the preflight collector. Each attempt resolves the closure and
+the complete qualified roster (retiring listeners included) from an inventory independent of the answers,
+challenges every boot, then resolves both again and requires them identical. It accepts only when each boot's
+report verifies under its inventoried key and says `Drained` and `PolicyAnswered`, before the earliest expiry
+(ten seconds overall, three per listener). `ReadinessBlockers` keeps the `MQTT5_EXCLUSION_UNPROVEN` blocker
+for any tenant without a current observation for its own row ID (`ForIncarnation`). `RouteBlockers` does not
+apply it, so a committed round never reads an old preflight as a lost exclusion. No inventory provider or
+transport is wired, so no tenant is observed in this build; a v1.18 listener, an empty roster, an incomplete
+roster, a stale lease and a failed policy probe each leave the blocker.
+
 The listener answers through `AnswerMQTT5Drain`; no transport carries a challenge to it yet, so nothing
 asks. The seal outlives the observation: a sealed tenant stays refused by that boot until it restarts.
 

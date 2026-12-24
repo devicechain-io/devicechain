@@ -64,3 +64,5 @@ backend/services/command-delivery postgres TestClaimsV20CDGrantWithoutAKeyBlocks
 backend/services/command-delivery postgres TestClaimsV20CDObservedClearance
 backend/services/command-delivery postgres TestClaimsV20CDRecoveryPostgres
 backend/services/command-delivery postgres TestClaimsV20CDPublisherInstallMeetsOldWriters
+backend/services/command-delivery postgres TestShadowClearanceSeesCommittedBeginPG
+backend/services/command-delivery postgres TestShadowPublishSurvivesTakeoverPG

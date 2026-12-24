@@ -11,6 +11,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 type countingDesiredPublisher struct{ n int }
@@ -29,8 +31,12 @@ func BenchmarkDMDesiredPublishNoClosure(b *testing.B) {
 	api := NewApi(postgresRdbManagerWithMigrations(b, "dcroutebench", schema.Migrations))
 	publisher := &countingDesiredPublisher{}
 	api.DeviceDesiredPublisher = publisher
-	ctx := core.WithTenant(context.Background(), "bench")
-	rev := &DeviceConfigurationRevision{Revision: 1}
+	ctx := core.WithTenant(context.Background(), uuid.NewString())
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
+	require.NoError(b, err)
+	_, err = api.CreateDevice(ctx, &DeviceCreateRequest{Token: "device", DeviceTypeToken: "sensor"})
+	require.NoError(b, err)
+	rev := desiredRouteRevision(b, api, ctx, "device")
 	for _, enforcing := range []bool{false, true} {
 		name := "dormant"
 		if enforcing {

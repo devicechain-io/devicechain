@@ -5,103 +5,95 @@ package model
 
 import (
 	"context"
-	"maps"
-	"sync"
+	"errors"
 
-	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// One owner for the lifetime of the process, including across writer or
-// Api replacement. An empty successor cannot answer for this boot. Durable
-// registration and collecting answers from every boot are still required
-// before activation can rely on a settled route.
-var processDesiredPublishes desiredPublishBoot
+var desiredPublisherBootID = uuid.NewString()
 
-type desiredPublishBoot struct {
-	mu      sync.Mutex
-	tenants map[string]*desiredPublishes
-}
-
-type desiredPublishes struct {
-	open     int
-	sequence uint64
-	pending  map[messaging.PublishBarrier]uint64
-}
-
-// Enter before taking the fence. Even if the transaction times out under
-// a stalled writer, the local count still covers the entire handoff.
-func (b *desiredPublishBoot) enter(tenant string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.tenants == nil {
-		b.tenants = make(map[string]*desiredPublishes)
-	}
-	if b.tenants[tenant] == nil {
-		b.tenants[tenant] = &desiredPublishes{}
-	}
-	b.tenants[tenant].open++
-}
-
-func (b *desiredPublishBoot) finish(tenant string, result DesiredPublishResult) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	p := b.tenants[tenant]
-	p.open--
-	switch result.Outcome {
-	case DesiredNotSent, DesiredSentAndFlushed:
-		if p.open == 0 && len(p.pending) == 0 {
-			delete(b.tenants, tenant)
-		}
-	default:
-		// Coalesce by socket, including the permanently unknown zero
-		// barrier. A later success cannot discharge an earlier failure.
-		if p.pending == nil {
-			p.pending = make(map[messaging.PublishBarrier]uint64)
-		}
-		p.sequence++
-		p.pending[result.Barrier] = p.sequence
-	}
-}
-
-// checkDesiredSettlement is the local veto under the exclusive route
-// lock. No broker call, including a flush, belongs in that transaction.
-func (api *Api) checkDesiredSettlement(tenant string) error {
-	b := api.desiredPublishes
-	if b == nil {
+func (api *Api) sendObligatedDesired(txCtx, publishCtx context.Context, token string, rev *DeviceConfigurationRevision) error {
+	tenant, ok := core.TenantFromContext(txCtx)
+	if !ok || tenant == "" || core.IsSystemContext(txCtx) || rev == nil {
 		return errControlDeferred
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.tenants[tenant] != nil {
+	placement := api.RDB.EvidencePlacementOf(txCtx)
+	db := api.RDB.DB(controlFactContext(txCtx))
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested || !routeFenced(db) {
 		return errControlDeferred
 	}
-	return nil
-}
-
-// probe runs separately, outside SQL and off the publish path. A PONG
-// covers only the writes that preceded its PING. Never discard another
-// failure on the same socket recorded while the probe was in progress.
-func (b *desiredPublishBoot) probe(ctx context.Context, tenant string) {
-	b.mu.Lock()
-	p := b.tenants[tenant]
-	if p == nil || p.open != 0 {
-		b.mu.Unlock()
-		return
-	}
-	pending := maps.Clone(p.pending)
-	b.mu.Unlock()
-
-	for barrier, sequence := range pending {
-		if ctx.Err() != nil || !barrier.Clear(ctx) {
-			continue
+	row := desiredPublishObligation{TenantId: tenant, AttemptID: uuid.NewString(), BootID: desiredPublisherBootID,
+		PlacementGroup: int64(placement.Group), PlacementEpoch: int64(placement.Generation),
+		DeviceToken: token, Revision: rev.Revision, Digest: rev.Digest}
+	opts := routeTxOptions(db)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		b, err := api.desiredHandoffBinding(tx, tenant, placement)
+		if err != nil {
+			return err
 		}
-		b.mu.Lock()
-		if b.tenants[tenant] == p && p.pending[barrier] == sequence {
-			delete(p.pending, barrier)
-			if p.open == 0 && len(p.pending) == 0 {
-				delete(b.tenants, tenant)
+		row.ErasureEpoch = b.epoch
+		if err := checkDesiredTarget(tx, token, rev, tenant); err != nil {
+			return err
+		}
+		return recordDesiredPublishObligation(tx, row)
+	}, opts...); err != nil {
+		return err // An unknown commit must never authorize publication.
+	}
+
+	outcome := DesiredNotSent
+	err := db.Transaction(func(tx *gorm.DB) error {
+		b, err := api.desiredHandoffBinding(tx, tenant, placement)
+		if err != nil || b.epoch != row.ErasureEpoch {
+			return errors.Join(errControlDeferred, err)
+		}
+		if attributeClaimsEnabled {
+			if err := api.requireShadowRoute(tx); err != nil {
+				return err
 			}
 		}
-		b.mu.Unlock()
+		if err := checkDesiredTarget(tx.Clauses(clause.Locking{Strength: "SHARE"}), token, rev, tenant); err != nil {
+			return err
+		}
+		outcome = api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev).Outcome
+		return nil
+	}, opts...)
+	if outcome == DesiredNotSent || outcome == DesiredSentAndFlushed {
+		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(db.Statement.Context), desiredHandoffMargin)
+		defer cancel()
+		_, clearErr := clearDesiredPublishObligation(db.WithContext(clearCtx), row, outcome)
+		return errors.Join(err, clearErr)
 	}
+	return err
+}
+
+func (api *Api) desiredHandoffBinding(tx *gorm.DB, tenant string, placement rdb.EvidencePlacement) (routeBinding, error) {
+	if err := fenceDeviceRoute(tx, RouteDesiredConfiguration); err != nil {
+		return routeBinding{}, err
+	}
+	if err := controljournal.LockCaptureFence(tx); err != nil {
+		return routeBinding{}, err
+	}
+	now, err := controlClaimNow(tx)
+	if err != nil {
+		return routeBinding{}, err
+	}
+	b, err := readRouteBinding(tx, tenant, placement, now)
+	if err == nil && (!b.known || api.RDB.EvidencePlacementOf(tx.Statement.Context) != placement) {
+		err = errControlDeferred
+	}
+	return b, err
+}
+
+func checkDesiredTarget(tx *gorm.DB, token string, rev *DeviceConfigurationRevision, tenant string) error {
+	var device Device
+	revision := tx.Session(&gorm.Session{NewDB: true}).Model(&DeviceConfigurationRevision{}).Select("1").
+		Where("tenant_id = ? AND id = ? AND device_id = ? AND revision = ? AND digest = ?",
+			tenant, rev.ID, rev.DeviceId, rev.Revision, rev.Digest)
+	return tx.Select("id").Where("tenant_id = ? AND id = ? AND token = ? AND disabled_at IS NULL", tenant, rev.DeviceId, token).
+		Where("EXISTS (?)", revision).Take(&device).Error
 }
