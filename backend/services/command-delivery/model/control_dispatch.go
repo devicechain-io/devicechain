@@ -418,11 +418,14 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil {
 		return api.claimRow(q, updates, capture)
 	}
+	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
+	if participant == nil && api.checksControl() {
+		q = q.Where("NOT " + unitClosedToCommand)
+	}
 	opts := api.activationTx(q)
 	if fenced && opts == nil && q.Dialector.Name() == "postgres" {
 		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
-	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
 	var won bool
 	err := q.Transaction(func(claim *gorm.DB) error {
 		tx := claim.Session(&gorm.Session{NewDB: true})

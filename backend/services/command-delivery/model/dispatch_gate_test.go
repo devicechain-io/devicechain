@@ -150,7 +150,6 @@ func newDispatchFixture(t *testing.T) *dispatchFixture {
 	c := enqueueFor(t, api, ctx, "command", "pump")
 	f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: h.GateOpen}}
 	f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
-	require.NoError(t, f.db.AutoMigrate(&CommandUnit{}, &unitswap.Gate{}))
 	require.NoError(t, f.db.Create(&f.gate).Error)
 	f.lapse = func(t *testing.T, id uint) {
 		t.Helper()
