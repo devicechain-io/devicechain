@@ -341,6 +341,33 @@ func TestRouteOperationTLS(t *testing.T) {
 	_, err = q.VerifyReceipt(request, answer, f.keys(), m.RoutePin, f.now)
 	require.NoError(t, err)
 
+	// The same peer replays its answer to an earlier request.
+	next := routeRequest(t, f, m)
+	payload, err = next.Encode(m.RoutePin, f.keys().Live, f.now)
+	require.NoError(t, err)
+	replay := serveWire(t, tr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ownerMedia)
+		_, _ = w.Write(answer)
+	}))
+	_, _, err = callOwner(t.Context(), replay, q.Operation.Boot, f.keys(), "route-operation", signed(t, PurposeActivationBinding, f.issuer, payload))
+	require.ErrorIs(t, err, ErrOwnerProof, "an answer to another request left the transport")
+
+	// The owner applies nothing for a manifest it does not hold, and signs
+	// nothing when apply fails or commits too late.
+	applied := 0
+	answerWith := func(hash []byte, at time.Time, failure error) error {
+		_, err := f.p.AnswerRouteOperation(request, m.RoutePin, hash, func(RouteOperation, RouteContinuity) (time.Time, error) {
+			applied++
+			return at, failure
+		})
+		return err
+	}
+	require.ErrorIs(t, answerWith(make([]byte, 32), f.now, nil), ErrOwnerProof)
+	require.Zero(t, applied)
+	require.ErrorIs(t, answerWith(q.ManifestHash, f.now, ErrStoreUnavailable), ErrStoreUnavailable)
+	require.ErrorIs(t, answerWith(q.ManifestHash, q.Operation.Deadline, nil), ErrOwnerProof)
+	require.Equal(t, 2, applied)
+
 	// A new key on the same pod cannot take over the original boot's slot.
 	f.p = NewOwner(nil, q.Operation.Owner)
 	boot := q.Operation.Boot

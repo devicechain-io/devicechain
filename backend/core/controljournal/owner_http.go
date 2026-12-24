@@ -260,11 +260,6 @@ func callOwner(ctx context.Context, address string, boot OwnerBoot, keys Collect
 	if err != nil || len(raw) <= activationEvidenceHeader {
 		return nil, peer, ErrOwnerProof
 	}
-	// The route collector must verify against its outstanding RouteOperation
-	// and independent pin after the final Kubernetes read.
-	if action == "route-operation" && ctx.Err() == nil {
-		return raw, peer, nil
-	}
 	if err = verifyWireReply(peer, keys, resp.TLS, action, request, raw, time.Now()); err != nil || ctx.Err() != nil {
 		return nil, peer, ErrOwnerProof
 	}
@@ -297,6 +292,16 @@ func verifyWireReply(peer OwnerBoot, keys CollectorKeys, conn *tls.ConnectionSta
 		} else {
 			_, err = op.VerifyReceipt(request, answer, keys, now)
 		}
+		return err
+	case "route-operation":
+		// This proves the peer signed an answer to this request. Only the
+		// collector holds the pin, so it must still run VerifyReceipt.
+		var q RouteOperation
+		data, err := VerifyActivationEvidence(PurposeActivationBinding, request, keys.Live)
+		if err != nil || decodeOwner(data, &q) != nil || q.Operation.Boot != peer {
+			return ErrOwnerProof
+		}
+		_, err = q.Operation.verifyAnswer(request, answer, keys, now)
 		return err
 	case "delivery":
 		op, err := openDelivery(request, peer, keys.Live, now)

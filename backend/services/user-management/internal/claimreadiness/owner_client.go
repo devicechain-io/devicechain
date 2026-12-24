@@ -131,9 +131,11 @@ func (c *OwnerClient) publisherBrokers(ctx context.Context, inventory Inventory,
 	}})
 }
 
+// retryOwner reports a refusal worth another try in the caller's own time,
+// including a pod that used up only its share of it.
 func retryOwner(ctx context.Context, err error) bool {
 	var dial *net.OpError
-	return ctx.Err() == nil && (errors.Is(err, cj.ErrStoreUnavailable) || errors.As(err, &dial))
+	return ctx.Err() == nil && (errors.Is(err, cj.ErrStoreUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &dial))
 }
 
 // Collect returns a verified receipt for the coordinator's existing locked

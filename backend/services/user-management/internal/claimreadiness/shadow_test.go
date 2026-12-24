@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -548,7 +549,9 @@ func TestPublisherBrokerBinding(t *testing.T) {
 				},
 				call: func(ctx context.Context, _ string, boot cj.OwnerBoot, keys cj.CollectorKeys, _ string, raw []byte) ([]byte, cj.OwnerBoot, error) {
 					if boot.PodName == blind.Metadata.Name {
-						blindCalls.Add(1)
+						if blindCalls.Add(1)%2 == 0 {
+							return nil, boot, fmt.Errorf("post: %w", context.DeadlineExceeded) // stalled
+						}
 						return nil, boot, cj.ErrStoreUnavailable
 					}
 					n := scans.Add(1)
@@ -608,7 +611,9 @@ func TestPublisherBrokerBinding(t *testing.T) {
 					// Two blind pods: a single retry would not reach the one that can see.
 					first := w
 					first.Name, first.UID = blind.Metadata.Name, blind.Metadata.UID
-					return map[string][]Writer{cj.DeviceManagement: {first, first, w}}, nil
+					untrusted := w
+					untrusted.Trusted = false
+					return map[string][]Writer{cj.DeviceManagement: {untrusted, first, first, w}}, nil
 				}
 				e.brokers = func(ctx context.Context, boot cj.OwnerBoot) (cj.BrokerPin, error) {
 					return owners.publisherBrokers(ctx, inventory, boot)

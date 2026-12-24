@@ -27,7 +27,8 @@ type ownerRoundTrip func(*http.Request) (*http.Response, error)
 func (f ownerRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCollectHandoffReceiptSlot(t *testing.T) {
-	for _, scenario := range []string{"valid", "retry", "no-manifest", "replayed", "substituted", "expired", "stale-boot", "changed-inventory"} {
+	for _, scenario := range []string{"valid", "retry", "no-manifest", "replayed", "substituted", "expired", "stale-boot", "changed-inventory",
+		"stalled", "other-peer", "container-changed", "address-changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { testCollectHandoff(t, scenario) })
 		})
@@ -47,6 +48,12 @@ func testCollectHandoff(t *testing.T, scenario string) {
 	podJSON, err := json.Marshal(p)
 	require.NoError(t, err)
 	w := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, IP: p.Status.PodIP, ContainerID: "cd-container", ExpectedArea: true, Trusted: true}
+	switch scenario { // the census read the pod before it was replaced
+	case "container-changed":
+		w.ContainerID = "previous"
+	case "address-changed":
+		w.IP = "10.9.9.9"
+	}
 	census.Writers[area] = []Writer{w}
 	census.RoutePin = &manifest.RoutePin
 	census.Routes, err = census.BindRoutes(manifest)
@@ -62,9 +69,13 @@ func testCollectHandoff(t *testing.T, scenario string) {
 	bootID := cj.ActivationKeyID(owner)
 	// The registry can still contain a predecessor of the live boot.
 	census.Boots = []cj.ShadowBoot{{BootID: cj.ActivationKeyID(other), PodUID: w.UID, PodName: w.Name}, {BootID: bootID, PodUID: w.UID, PodName: w.Name}}
+	lifetime := time.Second
+	if scenario == "stalled" {
+		lifetime = 2 * cj.OwnerRPCTimeout
+	}
 	s := cj.RouteContinuity{Placement: cj.Continuity{ActivationProof: slot.ActivationProof, Instance: manifest.Instance,
 		FirstEpoch: 1, FromGeneration: 1, Generation: 2, VPartition: manifest.VPartition,
-		IssuedAt: now, Deadline: now.Add(time.Second), Floors: &manifest.Floors}, Routes: census.Routes}
+		IssuedAt: now, Deadline: now.Add(lifetime), Floors: &manifest.Floors}, Routes: census.Routes}
 	payload, err := s.Encode(manifest.RoutePin)
 	require.NoError(t, err)
 	census.Continuity, err = cj.SignActivationEvidence(cj.PurposeContinuity, issuerKey, payload)
@@ -92,7 +103,7 @@ func testCollectHandoff(t *testing.T, scenario string) {
 			}
 			return census.Writers, nil
 		},
-		call: func(_ context.Context, ip string, boot cj.OwnerBoot, _ cj.CollectorKeys, action string, request []byte) ([]byte, cj.OwnerBoot, error) {
+		call: func(ctx context.Context, ip string, boot cj.OwnerBoot, _ cj.CollectorKeys, action string, request []byte) ([]byte, cj.OwnerBoot, error) {
 			calls++
 			require.Equal(t, "route-operation", action)
 			require.Equal(t, w.IP, ip)
@@ -107,6 +118,10 @@ func testCollectHandoff(t *testing.T, scenario string) {
 			}
 			if scenario == "retry" && calls == 1 {
 				return nil, boot, cj.ErrStoreUnavailable
+			}
+			if scenario == "stalled" && calls == 1 {
+				<-ctx.Done()
+				return nil, boot, ctx.Err()
 			}
 			if scenario == "replayed" && calls > 1 {
 				return priorAnswer, boot, nil
@@ -133,6 +148,9 @@ func testCollectHandoff(t *testing.T, scenario string) {
 			if scenario == "expired" {
 				time.Sleep(time.Until(s.Placement.Deadline))
 			}
+			if scenario == "other-peer" {
+				boot.KeyID = cj.ActivationKeyID(other)
+			}
 			return priorAnswer, boot, err
 		},
 	}
@@ -145,7 +163,7 @@ func testCollectHandoff(t *testing.T, scenario string) {
 		require.NoError(t, err, "first attempt supplies a real signed reply")
 	}
 	got, err := c.Collect(t.Context(), census, slot.ActivationProof, need, nil)
-	if scenario == "valid" || scenario == "retry" {
+	if scenario == "valid" || scenario == "retry" || scenario == "stalled" {
 		require.NoError(t, err)
 		require.Equal(t, need, Requirement{got.Owner, got.Kind, got.Subject})
 		require.Equal(t, slot.CensusHash, got.CensusHash)
@@ -154,7 +172,8 @@ func testCollectHandoff(t *testing.T, scenario string) {
 	}
 	require.ErrorIs(t, err, cj.ErrOwnerProof)
 	require.Empty(t, got, "refused evidence must leave the receipt slot empty")
-	if scenario == "no-manifest" {
+	switch scenario {
+	case "no-manifest", "container-changed", "address-changed":
 		require.Zero(t, calls)
 	}
 }
