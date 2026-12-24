@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -27,51 +29,50 @@ var (
 // and erasure floor. A retry must verify the same result or refuse if it has been lost.
 type TenantCreationInitializer func(ctx context.Context, tenant string, incarnation uint) (rdb.EvidencePlacement, error)
 
-// ProvisionTenant records the restriction and birth in one commit, then opens traffic
-// only after Command Delivery acknowledges it. No transaction spans the handoff.
-// A supplied token can only name a birth already recorded by this server.
-func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, retry bool, initialize TenantCreationInitializer) error {
+type tenantBirth struct {
+	Tenant
+	ControlCreationPending *bool
+}
+
+func (b *tenantBirth) pending() bool {
+	return b.ControlCreationPending != nil && *b.ControlCreationPending
+}
+
+// PurgeCreationPending is a wire lifecycle state. The persisted purge state
+// stays active so administrators can manage or delete the restricted tenant.
+const PurgeCreationPending PurgeState = "creation_pending"
+
+// TenantForTraffic reads the tenant, tier and lifecycle from one row snapshot.
+func (s *Store) TenantForTraffic(ctx context.Context, token string) (*Tenant, bool, error) {
+	if !control.Enforced {
+		t, err := s.TenantByToken(ctx, token)
+		return t, false, err
+	}
+	var birth tenantBirth
+	if err := s.sys(ctx).Joins("Tier").Where("iam_tenants.token = ?", token).First(&birth).Error; err != nil {
+		return nil, false, err
+	}
+	return &birth.Tenant, birth.pending(), nil
+}
+
+// ProvisionTenant commits a restricted birth before the handoff. A non-nil
+// match resumes only an issued birth whose stored settings match the request.
+func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, match func(*Tenant) bool, initialize TenantCreationInitializer) (err error) {
 	if InSnapshot(ctx) {
 		return ErrOutsideSnapshot
 	}
-	if initialize == nil {
+	if initialize == nil && match == nil {
 		// Refuse before the first commit: an unwired build must not leave a disabled
 		// row and a retired token behind.
 		return fmt.Errorf("tenant %q: %w", tenant.Token, ErrTenantCreationPending)
 	}
 	db := s.sys(ctx)
-	create := !retry
-	if retry {
-		var issued struct {
-			ID                     uint
-			ControlCreationPending bool
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("tenant ID %q: %w", tenant.Token, err)
 		}
-		result := db.Select("id", "control_creation_pending").Where("token = ? AND purge_state = ? AND control_creation_pending IS NOT NULL",
-			tenant.Token, PurgeActive).Limit(1).Model(&Tenant{}).Find(&issued)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 1 {
-			tenant.ID = issued.ID
-			if !issued.ControlCreationPending {
-				return nil // the reply to a completed birth may have been lost
-			}
-		} else {
-			// A token that names a row that cannot be resumed (purging, or created
-			// before the restriction) gets the same duplicate-key answer a plain
-			// create gives, as before; only a token this server never issued is
-			// refused as such.
-			var taken int64
-			if err := db.Model(&Tenant{}).Where("token = ?", tenant.Token).Count(&taken).Error; err != nil {
-				return err
-			}
-			if taken == 0 {
-				return ErrTenantCreationToken
-			}
-			create = true
-		}
-	}
-	if create {
+	}()
+	if match == nil {
 		tenant.Enabled = false
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(tenant).Error; err != nil {
@@ -86,40 +87,91 @@ func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, retry bool,
 			return err
 		}
 	}
+
+	var birth tenantBirth
+	// Wait for a purge already cutting this row. The coordinator checks
+	// again under the journal lock before signing, outside this statement.
+	read := db.Clauses(clause.Locking{Strength: "SHARE"}).Where("token = ?", tenant.Token)
+	if match == nil {
+		read = read.Where("id = ?", tenant.ID)
+	}
+	err = read.Take(&birth).Error
+	if match != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+		// The purge ledger survives the row; a token with neither was never issued here.
+		var purge TenantPurge
+		purged := db.Select("id").Where("token = ?", tenant.Token).Limit(1).Find(&purge)
+		if purged.Error != nil {
+			return purged.Error
+		}
+		if purged.RowsAffected == 0 {
+			return ErrTenantCreationToken
+		}
+	}
+	if err := creationRowError(&birth, err); err != nil {
+		return err
+	}
+	if birth.ControlCreationPending == nil {
+		return ErrTenantCreationToken
+	}
+	if match != nil && !match(&birth.Tenant) {
+		return conflict.New("tenant ID already exists with different creation settings")
+	}
+	tenant.ID = birth.ID
+	if !birth.pending() {
+		return nil // the reply to a completed birth may have been lost
+	}
+	if initialize == nil {
+		return ErrTenantCreationPending
+	}
 	placement, err := initialize(ctx, tenant.Token, tenant.ID)
 	if err != nil {
-		return fmt.Errorf("initialize history for tenant %q: %w", tenant.Token, err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			var current tenantBirth
+			check := db.Select("purge_state").First(&current, birth.ID).Error
+			if err := creationRowError(&current, check); err != nil {
+				return err
+			}
+		}
+		return err
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
-		current, err := rdb.LockPinned[Tenant](tx, tenant.ID, "UPDATE")
+		// Same order as SetTenantEnabledAndBumpGeneration. The initial
+		// restriction has generation zero. A newer fence stays closed.
+		head, err := lockAgentPolicyHead(tx, tenant.Token)
 		if err != nil {
 			return err
 		}
-		if current.PurgeState.Deleted() {
-			return ErrTenantPurging
-		}
-		pending, err := tenantCreationPending(tx, current.ID)
-		if err != nil {
+		current, err := rdb.LockPinned[tenantBirth](tx, tenant.ID, "UPDATE")
+		if err := creationRowError(current, err); err != nil {
 			return err
 		}
-		if pending == nil {
+		if current.ControlCreationPending == nil {
 			return ErrTenantCreationPending
 		}
-		if !*pending {
+		if !current.pending() {
 			return nil // a concurrent retry already finished this birth
 		}
 		place, err := s.activationPlacement(ctx, tx, current.Token)
 		if err != nil || !placement.Known || place.EvidencePlacement != placement {
 			return errors.Join(ErrTenantCreationPending, err)
 		}
-		return updateCatalogFields(tx, current, map[string]any{"enabled": true, "control_creation_pending": false})
+		return updateCatalogFields(tx, &current.Tenant, map[string]any{
+			"enabled": head.ActuationGeneration == 0, "control_creation_pending": false,
+		})
 	})
+}
+
+func creationRowError(row *tenantBirth, err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && row.PurgeState.Deleted()) {
+		return ErrTenantPurging
+	}
+	return err
 }
 
 // NULL denotes unknown history, including tenants inserted by older binaries.
 func tenantCreationPending(db *gorm.DB, id uint) (*bool, error) {
-	var row struct{ ControlCreationPending *bool }
+	var row tenantBirth
 	err := db.Model(&Tenant{}).Select("control_creation_pending").Where("id = ?", id).Take(&row).Error
 	return row.ControlCreationPending, err
 }

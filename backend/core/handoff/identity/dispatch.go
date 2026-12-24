@@ -28,18 +28,18 @@ type dispatchEntry struct {
 }
 
 // DispatchClient belongs to one owner process. Only Prepare can use the network.
-// The key lookup must use trusted instance keys already in memory.
+// Prepare can refresh trusted instance keys. Local never calls the key follower.
 type DispatchClient struct {
 	boot   func(time.Time) (cj.OwnerBoot, ed25519.PublicKey, error)
-	issuer string
+	issuer func() string // the trusted key holder's own name, "" until it is known
 	key    func(string) *rsa.PublicKey
 	fetch  func(context.Context, cj.DispatchScope, h.Producer) (h.Certification, error)
 	mu     sync.Mutex
 	scopes map[cj.DispatchScope]*dispatchEntry
 }
 
-func NewDispatchClient(owner *cj.OwnerProcess, issuer string, key func(string) *rsa.PublicKey) *DispatchClient {
-	if !control.Enforced || owner == nil || issuer == "" || key == nil {
+func NewDispatchClient(owner *cj.OwnerProcess, issuer func() string, key func(string) *rsa.PublicKey) *DispatchClient {
+	if !control.Enforced || owner == nil || issuer == nil || key == nil {
 		return nil
 	}
 	return &DispatchClient{boot: owner.DispatchBoot, issuer: issuer, key: key, fetch: owner.RequestDispatch, scopes: make(map[cj.DispatchScope]*dispatchEntry)}
@@ -68,8 +68,8 @@ func (d *DispatchClient) usable(c h.Certification, now time.Time) bool {
 func (d *DispatchClient) Prepare(ctx context.Context, s cj.DispatchScope) error {
 	boot, pub, err := d.boot(time.Now())
 	want := s.Expected(OwnerProducer(boot, pub))
-	want.Issuer = d.issuer
-	if err != nil || !OwnerScope(want) {
+	want.Issuer = d.issuer()
+	if err != nil || want.Issuer == "" || !OwnerScope(want) {
 		return cj.ErrOwnerProof
 	}
 	d.mu.Lock()

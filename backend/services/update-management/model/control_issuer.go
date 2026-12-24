@@ -10,6 +10,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -23,6 +24,9 @@ import (
 type issuerStore struct {
 	db      *rdb.RdbManager
 	enabled bool
+
+	// Nil uses the process witness. Tests can model a fresh process.
+	downloadWaits *sync.Map
 }
 
 func (api *Api) issuers() issuerStore {
@@ -246,6 +250,14 @@ func (s issuerStore) admitInTx(tx *gorm.DB, boot issuerBoot, k issuerScope) erro
 	if _, err := s.locked(tx, k, false); err != nil {
 		return err
 	}
+	if err := s.admitLocked(tx, boot, k.TenantId); err != nil {
+		return err
+	}
+	return tx.Exec("SELECT set_config('lock_timeout', ?, true)", prior).Error
+}
+
+// admitLocked requires the registry, tenant and purge locks from locked.
+func (s issuerStore) admitLocked(tx *gorm.DB, boot issuerBoot, tenant string) error {
 	var n int64
 	if err := tx.Model(&issuerRegistration{}).Where("pod_uid = ? AND boot_id = ? AND NOT retired", boot.PodUID, boot.BootID).Count(&n).Error; err != nil {
 		return err
@@ -253,13 +265,13 @@ func (s issuerStore) admitInTx(tx *gorm.DB, boot issuerBoot, k issuerScope) erro
 	if n != 1 {
 		return errUpdateDeferred
 	}
-	if err := tx.Model(&issuerFence{}).Where("tenant_id = ?", k.TenantId).Count(&n).Error; err != nil {
+	if err := tx.Model(&issuerFence{}).Where("tenant_id = ?", tenant).Count(&n).Error; err != nil {
 		return err
 	}
 	if n != 0 {
 		return errUpdateDeferred
 	}
-	return tx.Exec("SELECT set_config('lock_timeout', ?, true)", prior).Error
+	return nil
 }
 
 type issuerWork struct {
@@ -295,8 +307,11 @@ func (s issuerStore) beginWork(ctx context.Context, boot issuerBoot, k issuerSco
 	return w, nil
 }
 
-// finish removes an issued ticket after definitive completion. Absence under
-// the same scope means the ticket was already settled, including after reply loss.
+// finish removes an exact ticket after definitive completion or proof the effect
+// could never leave the issuer. The original issuer may settle even after retirement.
+// A replacement needs independently verified evidence naming this exact work and
+// scope. Retirement, timeout, and absence of an acknowledgement prove neither.
+// Absence under the same scope also makes retry after a lost finish reply safe.
 func (s issuerStore) finish(ctx context.Context, w issuerWork) error {
 	if !s.enabled {
 		return nil

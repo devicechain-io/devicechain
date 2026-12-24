@@ -74,6 +74,12 @@ type FleetGroupsMembershipInput struct {
 	Action     string
 }
 
+type FleetOTAAssignInput struct {
+	ArtifactToken string
+	MaxInFlight   int32
+	CanaryFirst   *bool
+}
+
 type FleetOperationCreateSafetyInput struct {
 	MaxPostsPerSecond     *int32
 	FailureThreshold      *int32
@@ -98,7 +104,7 @@ type FleetOperationCreateRequestInput struct {
 	FacetsSet         *FleetFacetsSetInput
 	DevicesSetEnabled *FleetDevicesSetEnabledInput
 	GroupsMembership  *FleetGroupsMembershipInput
-	OTAAssign         *model.FleetOTAAssignIntent
+	OTAAssign         *FleetOTAAssignInput
 	DeviceTokens      []string
 	Safety            *FleetOperationCreateSafetyInput
 }
@@ -119,7 +125,11 @@ func (in FleetConfigSetInput) intent() model.FleetConfigSetIntent {
 }
 
 func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreateRequest {
-	req := &model.FleetOperationCreateRequest{Token: in.Token, Name: in.Name, Kind: in.Kind, DeviceTokens: in.DeviceTokens, OTAAssign: in.OTAAssign}
+	req := &model.FleetOperationCreateRequest{Token: in.Token, Name: in.Name, Kind: in.Kind, DeviceTokens: in.DeviceTokens}
+	if ota := in.OTAAssign; ota != nil {
+		req.OTAAssign = &model.FleetOTAAssignIntent{ArtifactToken: ota.ArtifactToken, MaxInFlight: ota.MaxInFlight,
+			CanaryFirst: ota.CanaryFirst != nil && *ota.CanaryFirst}
+	}
 	if in.ConfigSet != nil {
 		cs := in.ConfigSet.intent()
 		req.ConfigSet = &cs
@@ -689,6 +699,7 @@ func (r *FleetEvidenceCapabilityResolver) Note() string {
 type FleetOperationProgressResolver struct{ M model.FleetOperationProgress }
 
 func (r *FleetOperationProgressResolver) Planned() int32          { return r.M.Planned }
+func (r *FleetOperationProgressResolver) Dispatching() int32      { return r.M.Dispatching }
 func (r *FleetOperationProgressResolver) Posted() int32           { return r.M.Posted }
 func (r *FleetOperationProgressResolver) Refused() int32          { return r.M.Refused }
 func (r *FleetOperationProgressResolver) Skipped() int32          { return r.M.Skipped }
@@ -774,7 +785,19 @@ func (r *FleetOperationLineResolver) Settlement() *string {
 }
 func (r *FleetOperationLineResolver) Code() *string   { return fleetStr(r.M.Code) }
 func (r *FleetOperationLineResolver) Detail() *string { return fleetStr(r.M.Detail) }
-func (r *FleetOperationLineResolver) Prior() *string  { return util.NullStr(r.M.Prior) }
+func (r *FleetOperationLineResolver) OTAAssignmentToken() *string {
+	if r.Redacted() {
+		return nil
+	}
+	return util.NullStr(r.M.OTAAssignmentToken)
+}
+func (r *FleetOperationLineResolver) OTAAttemptToken() *string {
+	if r.Redacted() {
+		return nil
+	}
+	return util.NullStr(r.M.OTAAttemptToken)
+}
+func (r *FleetOperationLineResolver) Prior() *string { return util.NullStr(r.M.Prior) }
 func (r *FleetOperationLineResolver) PostedValue() *string {
 	return util.NullStr(r.M.PostedValue)
 }
@@ -782,7 +805,8 @@ func (r *FleetOperationLineResolver) PostedRevision() *int32 {
 	return nullable32(r.M.PostedRevision.Valid, clampInt32(r.M.PostedRevision.Int64))
 }
 func (r *FleetOperationLineResolver) PostedAt() *string {
-	return fleetTime(r.M.PostedAt.Valid, r.M.PostedAt.Time)
+	// An OTA reservation stamps posted_at to age it out; it was not posted until the line says so.
+	return fleetTime(r.M.PostedAt.Valid && r.M.Posting == "POSTED", r.M.PostedAt.Time)
 }
 func (r *FleetOperationLineResolver) SettleBy() *string {
 	return fleetTime(r.M.SettleBy.Valid, r.M.SettleBy.Time)

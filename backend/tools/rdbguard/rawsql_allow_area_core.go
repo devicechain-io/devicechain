@@ -8,6 +8,12 @@ var rawAllowCore = rawAreaAllowList{
 		// Existing migration lock sites. Pin their counts
 		// so a second statement cannot inherit a reviewed exception.
 		{"backend/core/controljournal/migration_guard_arm_v118.go", "ArmGuardV118", 1, "frozen v1.18.0 trigger callback shared by both owners"},
+		{
+			Path: "backend/core/controljournal/readiness.go", Func: "ReadinessEvidence.ProveComponents", Count: 1,
+			Why: "reads the generation of the owner's writer floor, one row for the whole instance. In both owners the table " +
+				"has a singleton primary key and CHECK (tenant_id IS NULL), so no tenant row can exist. The schema name is " +
+				"formatted in and is refused unless it is one of the two owner constants",
+		},
 
 		// --- isolated PostgreSQL writer admission fixtures (integration only) ---
 		{

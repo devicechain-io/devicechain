@@ -276,8 +276,9 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 	}
 	// The topic a hardware replacement adds (token~replacementId) is the device's own: only a
 	// session of the unit that replacement put in the field is granted it.
-	if device, _, ok := messaging.ParseDeviceReportSegment(token); ok {
-		token = device
+	generation := uint(0)
+	if device, id, ok := messaging.ParseDeviceReportSegment(token); ok {
+		token, generation = device, id
 	}
 
 	rep, err := ota.DecodeDeviceReport(msg.Value)
@@ -294,7 +295,7 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 	case rep.Update != nil:
 		var verdict ota.Verdict
 		err := rc.held(msgctx, msg, func(c context.Context) (e error) {
-			verdict, e = rc.Api.ApplyReport(model.WithObservedAt(c, msg.AppendTime), token, *rep.Update)
+			verdict, e = rc.Api.ApplyReport(model.WithReportUnit(model.WithObservedAt(c, msg.AppendTime), generation), token, *rep.Update)
 			return e
 		})
 		if err != nil {

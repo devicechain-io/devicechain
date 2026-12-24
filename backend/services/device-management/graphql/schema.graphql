@@ -7394,6 +7394,20 @@ type CommandControlEvidence {
     observedAt: String
     """One evidence entry per requested device when the snapshot is available."""
     entries: [CommandControlEvidenceEntry!]
+    """Set only when the query asked for `dispatch: true`. True only when this tenant has no hold that is pending or committed and not yet delivered, read in the same snapshot as the entries. Null when that cannot be known (claims not enforced in this build, or the tenant is in SHADOW or has no signed route yet): never true by default."""
+    dispatchClear: Boolean
+    """Set only when the query asked for `dispatch: true`. The claim floor commandControlFloor serves, read in the same snapshot as the entries, so its observedAt equals this answer's observedAt. Null when it cannot be known (claims not enforced in this build, or the tenant is in SHADOW or has no signed route yet)."""
+    dispatchFloor: CommandControlFloor
+    """Set only when the query asked for `dispatch: true`. This service's own enforced activation stamp for the tenant, from the same snapshot. Null when it has none, or when claims are not enforced in this build, or the tenant is in SHADOW or has no signed route yet."""
+    dispatchActivation: CommandControlActivation
+}
+
+"""The activation stamp device-management holds for a tenant."""
+type CommandControlActivation {
+    """The decimal activation epoch."""
+    epoch: String!
+    """The decimal policy revision."""
+    revision: String!
 }
 
 """A service-only observation of the claim store for the tenant's current placement."""
@@ -9096,10 +9110,26 @@ type ControlRouteEvidence {
     excluded: Boolean!
 }
 
+"""Proof of one part of a closed route, reported only while the closure stands."""
+type ControlRouteComponent {
+    """Route the part belongs to."""
+    route: String!
+    """Part of the route this store proves closed or clear."""
+    part: String!
+    """Generation of the closure or history record, as a decimal number."""
+    generation: String!
+    """SHA-256 digest of that record, base64 encoded."""
+    digest: String!
+    """Generation of the writer floor that keeps older releases out, as a decimal number."""
+    admissionGeneration: String!
+}
+
 """Evidence for the platform's observe-only control admission readiness check."""
 type ControlAdmissionReadinessEvidence {
     """Durable route observations from the full read. Empty on a capability probe."""
     routes: [ControlRouteEvidence!]!
+    """Proven parts of closed routes, from the same read. Empty on a capability probe."""
+    routeComponents: [ControlRouteComponent!]!
     """Tenant whose store was examined."""
     tenant: String!
     """Identity of the probed Kubernetes pod, when available."""
@@ -11441,6 +11471,8 @@ type BulkChangeProgress {
   planned: Int!
   """Planned lines that have a retry scheduled after an error."""
   retrying: Int!
+  """OTA lines with a committed reservation awaiting a handoff decision."""
+  dispatching: Int!
   """Lines applied."""
   posted: Int!
   """Lines refused."""
@@ -11553,10 +11585,14 @@ type BulkChangeLine {
   posting: BulkChangeLinePosting!
   """The device's answer, once there is one."""
   settlement: BulkChangeLineSettlement
-  """Why the line was refused or skipped."""
+  """The line outcome code, including the exact OTA attempt state once observed."""
   code: String
-  """Detail for the code."""
+  """Detail for the code, including an OTA attempt's recorded reason."""
   detail: String
+  """The assignment created by this OTA handoff. Null before posting and after redaction."""
+  otaAssignmentToken: String
+  """The exact attempt created by this OTA handoff. Null before posting and after redaction."""
+  otaAttemptToken: String
   """The value the device held before, as JSON. Null until the line is applied."""
   prior: String
   """The value that was applied, as JSON."""
@@ -11571,7 +11607,7 @@ type BulkChangeLine {
   settledAt: String
   """What decided the settlement."""
   evidenceBasis: BulkChangeEvidenceBasis
-  """The revision of the report that decided it."""
+  """The report revision or the version of the exact OTA attempt."""
   evidenceRevision: Int
   """Set when a later report contradicts a person's verdict."""
   evidenceFlag: String
@@ -11701,6 +11737,8 @@ input BulkChangeOtaAssignInput {
   artifactToken: String!
   """Preview. Maximum concurrent assignments in this operation, from 1 to 1000."""
   maxInFlight: Int!
+  """Preview. Require the first listed device to update successfully before the others can reserve."""
+  canaryFirst: Boolean
 }
 
 """A request to plan or create a bulk change."""

@@ -191,6 +191,8 @@ var knownRefusalCodes = map[string]bool{
 	"OPERATION_TOO_LARGE":                              true,
 	"OPERATOR_ABANDONED":                               true,
 	"ORIGINAL_STILL_DISPATCHING":                       true,
+	"OTA_HANDOFF_UNANSWERED":                           true,
+	"OTA_STATUS_UNREADABLE":                            true,
 	"OUTSIDE_ENVELOPE":                                 true,
 	"OVERLAPPING_INTENT":                               true,
 	"OWNER_NOT_QUALIFIED":                              true,

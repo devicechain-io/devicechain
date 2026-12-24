@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -65,6 +66,25 @@ func (api *Api) observedAt(ctx context.Context) time.Time {
 	return api.now()
 }
 
+type reportUnitKey struct{}
+
+// WithReportUnit carries the generation authenticated by the report subject.
+func WithReportUnit(ctx context.Context, generation uint) context.Context {
+	return context.WithValue(ctx, reportUnitKey{}, generation)
+}
+
+func (api *Api) recordDeviceInstalled(ctx context.Context, token string, facts DeviceFacts, component, version, digest string, observed time.Time, source string) error {
+	if facts.Unit == nil {
+		return api.recordInstalled(ctx, token, facts.Incarnation, component, version, digest, observed, source)
+	}
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := unitswap.AdmitResolved(tx, *facts.Unit); err != nil {
+			return err
+		}
+		return writeInstalled(tx, token, facts.Incarnation, component, version, digest, observed, source)
+	})
+}
+
 // recordInstalled stores what a device reported running. The newer observation wins, so a report that
 // arrives late cannot move the version back; an equal timestamp keeps the row as it is. A replaced
 // device (another incarnation) has its own rows and starts with none.
@@ -75,9 +95,13 @@ func (api *Api) recordInstalled(ctx context.Context, deviceToken string, incarna
 	if _, ok := core.TenantFromContext(ctx); !ok {
 		return errors.New("an installed version needs a tenant")
 	}
+	return writeInstalled(api.RDB.DB(ctx), deviceToken, incarnation, component, version, digest, observed, source)
+}
+
+func writeInstalled(db *gorm.DB, deviceToken string, incarnation uint64, component, version, digest string, observed time.Time, source string) error {
 	row := &DeviceInstalledComponent{DeviceToken: deviceToken, DeviceIncarnation: int64(incarnation), Component: component,
 		Version: version, Digest: digest, ObservedAt: observed, Source: source}
-	return api.RDB.DB(ctx).Clauses(clause.OnConflict{
+	return db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}, {Name: "device_incarnation"}, {Name: "component"}},
 		DoUpdates: clause.AssignmentColumns([]string{"version", "digest", "observed_at", "source", "updated_at"}),
 		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "device_installed_components.observed_at < excluded.observed_at"}}},

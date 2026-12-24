@@ -5,7 +5,7 @@ package model
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -54,6 +54,7 @@ type DispatchExpected struct {
 // under the gate lock. Sign fills only the envelope metadata. Both return the
 // canonical signed digest.
 // ProveSettlement must exclude further sender capability for terminal reports.
+// SettlementCommitted releases the proof after the transaction succeeds.
 // ProveReconciliation receives the recorded send (every member and its wire hash) and
 // must judge both records of a reconciliation: what became
 // of the winning nonce, and that its holder can no longer deliver it.
@@ -62,6 +63,7 @@ type DispatchAuthority interface {
 	Verify(ctx context.Context, op h.Operation, envelope any, want DispatchExpected, now time.Time) (h.Digest, error)
 	Sign(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, envelope any) (h.Digest, error)
 	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
+	SettlementCommitted(h.Settlement)
 	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Send, h.Digest, h.AttemptState) error
 }
 
@@ -74,8 +76,9 @@ type DispatchAuthority interface {
 // nonce and signed begin digest, including all members of an HTTP response.
 type DispatchEvidence interface {
 	Trust(ctx context.Context, b h.Binding, op h.Operation, by h.Producer, keyID string, replay bool, now time.Time) (string, *rsa.PublicKey, error)
-	SigningKey(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, now time.Time) (h.Certification, ed25519.PrivateKey, error)
+	SigningKey(ctx context.Context, b h.Binding, op h.Operation, to h.Producer, now time.Time) (h.Certification, crypto.Signer, error)
 	ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error
+	SettlementCommitted(h.Settlement)
 	ProveReconciliation(context.Context, h.Envelope[h.Reconciliation], h.Send, h.Digest, h.AttemptState) error
 }
 
@@ -144,7 +147,7 @@ type dispatchReply interface {
 	h.Drained | h.Reservation | h.Authorization | h.Status | h.BeginReview | h.ListUnresolvedReply
 }
 
-func signDispatch[T dispatchReply](out *h.Envelope[T], cert h.Certification, key ed25519.PrivateKey, now time.Time) (h.Digest, error) {
+func signDispatch[T dispatchReply](out *h.Envelope[T], cert h.Certification, key crypto.Signer, now time.Time) (h.Digest, error) {
 	signed, err := identity.Sign(key, cert, out.Body, now, cert.ValidUntil)
 	if err != nil {
 		return h.Digest{}, err

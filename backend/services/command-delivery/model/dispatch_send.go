@@ -232,13 +232,20 @@ func (s *DispatchStore) BeginSend(ctx context.Context, in h.Envelope[h.Send]) (h
 	}}, nil
 }
 
+func sameAdmission(d control.Decision, a h.Admission) bool {
+	return d.Generation != nil && *d.Generation == a.Generation && d.FloorCoverageEpoch != nil && *d.FloorCoverageEpoch == a.FloorCoverageEpoch &&
+		d.DeviceCoverage != nil && *d.DeviceCoverage == a.DeviceCoverage && d.CoverageEpoch == a.CoverageEpoch &&
+		d.Result == a.Result && d.ClaimToken == a.ClaimToken && d.ObservedAt != nil && d.ObservedAt.UnixMicro() >= a.ObservedAt.UnixMicro()
+}
+
 func (s *DispatchStore) checkDeviceAtSend(ctx context.Context, a h.Attempt, original Command) error {
 	if s.Primary == nil {
 		return errControlDeferred
 	}
 	current, err := s.Primary.ReadDispatch(ctx, a.Request, original)
-	device := current.Decision.DeviceCoverage
-	if err != nil || !current.Clear || current.Binding != a.Request.Binding || device == nil || device.Device != a.DeviceID {
+	d := current.Decision
+	if err != nil || !current.Clear || current.Binding != a.Request.Binding || d.DeviceCoverage == nil || d.DeviceCoverage.Device != a.DeviceID ||
+		!sameAdmission(d, a.Admission) || d.ValidUntil == nil || d.ValidUntil.Before(a.StartBefore) {
 		return errors.Join(errControlDeferred, err)
 	}
 	return nil
@@ -276,10 +283,7 @@ func (s *DispatchStore) checkBegin(tx *gorm.DB, r dispatchReservation) error {
 		return err
 	}
 	d := row.Decision
-	if *d.Generation != a.Admission.Generation || *d.FloorCoverageEpoch != a.Admission.FloorCoverageEpoch ||
-		*d.DeviceCoverage != a.Admission.DeviceCoverage || d.CoverageEpoch != a.Admission.CoverageEpoch ||
-		d.Result != a.Admission.Result || d.ClaimToken != a.Admission.ClaimToken || d.ObservedAt.UnixMicro() < a.Admission.ObservedAt.UnixMicro() ||
-		d.ValidUntil.Before(a.StartBefore) {
+	if !sameAdmission(d, a.Admission) || d.ValidUntil.Before(a.StartBefore) {
 		return errControlDeferred
 	}
 	return nil
@@ -296,7 +300,10 @@ func (s *DispatchStore) GetDispatchAttempt(ctx context.Context, in h.Envelope[h.
 		if _, err := s.verify(tx, h.OpGetAttempt, "", in, expectHolder(r.Attempt)); err != nil {
 			return err
 		}
-		out.Body = attemptStatus(r)
+		out.Body, err = attemptStatus(tx, r)
+		if err != nil {
+			return err
+		}
 		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, &out)
 		return err
 	})
@@ -324,7 +331,7 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 		return errControlDeferred
 	}
 	next := h.AttemptState(report.Outcome)
-	return s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
+	err := s.locked(ctx, report.Attempt.Request.Binding, func(tx *gorm.DB, _ dispatchGate) error {
 		r, err := storedAttempt(tx, report.Attempt.Request.Binding)
 		if err != nil || !sameAttempt(r.Attempt, report.Attempt) || in.Certificate.Producer != r.Attempt.Holder {
 			return errors.Join(errControlDeferred, err)
@@ -380,10 +387,17 @@ func (s *DispatchStore) settle(ctx context.Context, in h.Envelope[h.Settlement],
 		if out == nil {
 			return nil
 		}
-		out.Body = attemptStatus(r)
+		out.Body, err = attemptStatus(tx, r)
+		if err != nil {
+			return err
+		}
 		_, err = s.Authority.Sign(ctx, b, h.OpStatus, r.Attempt.Holder, out)
 		return err
 	})
+	if err == nil {
+		s.Authority.SettlementCommitted(report)
+	}
+	return err
 }
 
 // discharge ends an attempt, or leaves it UNKNOWN. Only a send that never

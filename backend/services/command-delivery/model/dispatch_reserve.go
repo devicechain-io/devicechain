@@ -219,7 +219,11 @@ func (p *reservationClaim) lock(tx *gorm.DB) error {
 	if p.before.Status == CommandSent.String() && req.Site != h.SiteHTTPPull {
 		var broker dispatchReservation
 		err := tx.Where("tenant_id = ? AND incarnation = ? AND command_id = ? AND winning_nonce = ? AND state = ?", g.TenantId, g.Incarnation, p.before.ID, req.PreviousNonce, h.HandedOff).Take(&broker).Error
-		if err != nil || broker.Attempt.Request.Site != h.SiteMQTT {
+		if err != nil {
+			return errors.Join(errControlDeferred, err)
+		}
+		status, err := attemptStatus(tx, broker)
+		if err != nil || broker.Attempt.Request.Site != h.SiteMQTT || !status.MayFollow() {
 			return errors.Join(errControlDeferred, err)
 		}
 	}

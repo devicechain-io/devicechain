@@ -42,6 +42,7 @@ import (
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/devicechain-io/dc-user-management/settings"
 	"github.com/devicechain-io/dc-user-management/settingsdefs"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 )
@@ -58,6 +59,8 @@ var (
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
 	OwnerSignerBootstrap    *core.PeriodicTask
+	// These three are set together, only in a build that enforces.
+	ClaimsResume, ClaimsRenewal, ClaimsPublisherRecovery *core.PeriodicTask
 	// OwnerServer is the owner enrolment listener, nil unless the chart turned it on.
 	OwnerServer     *claimreadiness.OwnerServer
 	SettingsService *settings.Service
@@ -405,15 +408,14 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if control.Enforced {
 		inventory := claimreadiness.InClusterIssuerInventory(Microservice.InstanceId)
 		bootstrapped := false
-		const name = "claims_signer_bootstrap"
-		OwnerSignerBootstrap = core.NewPeriodicTask(Microservice.FunctionalArea, name, 5*time.Second, func(ctx context.Context) error {
+		OwnerSignerBootstrap = claimsTask("claims_signer_bootstrap", func(ctx context.Context) error {
 			if bootstrapped {
 				return nil
 			}
 			err := claimreadiness.BootstrapSigner(ctx, inventory, ControlActivationSigner.Mint)
 			bootstrapped = err == nil
 			return err
-		}, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
+		})
 		if err := OwnerSignerBootstrap.Initialize(ctx); err != nil {
 			return err
 		}
@@ -481,6 +483,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// system authority. Registered here, before the GraphQL server starts in
 	// afterMicroserviceStarted.
 	registerAdminHandler()
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Initialize(ctx), ClaimsRenewal.Initialize(ctx), ClaimsPublisherRecovery.Initialize(ctx)); err != nil {
+			return err
+		}
+	}
 
 	// Instance-scoped settings API (ADR-042 P2), served at /settings/graphql on the
 	// same identity-token / system-context lane as the admin API. Its store is a
@@ -693,25 +700,36 @@ func registerAdminHandler() {
 		infra := Microservice.InstanceConfiguration.Infrastructure
 		client := svcclient.NewExplicitToken(auth.ReadinessCaller)
 		dm, cd := infra.DeviceManagement.Endpoint(), infra.CommandDelivery.Endpoint()
-		scan := claimreadiness.NewScanner(client, IdentityManager.IssueReadinessEvidenceToken, claimreadiness.InClusterInventory(Microservice.InstanceId), dm, cd)
+		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
+		scan := claimreadiness.NewScanner(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd)
 		adminProviders[graphql.ContextClaimsReadinessKey] = claimreadiness.Check(func(ctx context.Context, tenant, revision string) []controljournal.ReadinessBlocker {
 			return scan(ctx, tenant, revision).ReadinessBlockers(tenant)
 		})
 		// The owner transport exists only in a build that enforces. Without it the coordinator is
 		// not armed: a tenant that would need an owner is reported as RECOVERY_REQUIRED.
-		inventory := claimreadiness.InClusterInventory(Microservice.InstanceId)
-		owners := claimreadiness.NewOwners(
-			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys),
-			claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
-		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
+		owner := claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys)
+		owners := claimreadiness.NewOwners(owner, claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
+		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, uuid.NewString())
 		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
 		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
 		// ProvisionTenant refuses an unwired initializer before its first commit.
-		if AdminService != nil {
+		if control.Enforced && AdminService != nil {
 			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
+		}
+		if control.Enforced {
+			ClaimsResume = claimsTask("claims_resume", coordinator.Resume)
+			ClaimsRenewal = claimsTask("claims_renewal", func(ctx context.Context) error {
+				return coordinator.RenewReleased(ctx, owner.Renew)
+			})
+			ClaimsPublisherRecovery = claimsTask("claims_publisher_recovery", claimreadiness.NewPublisherRecovery(owner).Run)
 		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
+}
+
+func claimsTask(name string, run func(context.Context) error) *core.PeriodicTask {
+	return core.NewPeriodicTask(Microservice.FunctionalArea, name, 5*time.Second, run,
+		core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
 }
 
 // registerSettingsHandler parses the settings schema and registers its
@@ -1003,7 +1021,14 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 	if OwnerSignerBootstrap != nil {
-		return OwnerSignerBootstrap.Start(ctx)
+		if err := OwnerSignerBootstrap.Start(ctx); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Start(ctx), ClaimsRenewal.Start(ctx), ClaimsPublisherRecovery.Start(ctx)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1012,6 +1037,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 func beforeMicroserviceStopped(ctx context.Context) error {
 	if OwnerSignerBootstrap != nil {
 		if err := OwnerSignerBootstrap.Stop(ctx); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Stop(ctx), ClaimsRenewal.Stop(ctx), ClaimsPublisherRecovery.Stop(ctx)); err != nil {
 			return err
 		}
 	}
@@ -1076,6 +1106,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 func beforeMicroserviceTerminated(ctx context.Context) error {
 	if OwnerSignerBootstrap != nil {
 		if err := OwnerSignerBootstrap.Terminate(ctx); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Terminate(ctx), ClaimsRenewal.Terminate(ctx), ClaimsPublisherRecovery.Terminate(ctx)); err != nil {
 			return err
 		}
 	}

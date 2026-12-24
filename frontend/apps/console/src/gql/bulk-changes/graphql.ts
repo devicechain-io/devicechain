@@ -173,6 +173,8 @@ export type BulkChangeLineSettlement =
 export type BulkChangeOtaAssignInput = {
   /** Preview. Token of an available artifact in this tenant. */
   artifactToken: string;
+  /** Preview. Require the first listed device to update successfully before the others can reserve. */
+  canaryFirst?: boolean | null | undefined;
   /** Preview. Maximum concurrent assignments in this operation, from 1 to 1000. */
   maxInFlight: number;
 };

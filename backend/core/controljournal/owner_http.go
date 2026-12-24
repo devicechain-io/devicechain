@@ -40,6 +40,9 @@ type OwnerAPI interface {
 	AnswerControlFloor(context.Context, *OwnerProcess, []byte) ([]byte, error)
 	AnswerControlOperation(context.Context, *OwnerProcess, []byte) ([]byte, error)
 	AnswerDelivery(context.Context, *OwnerProcess, []byte) ([]byte, error)
+	// CheckRelease refuses a renewal this owner can see is no longer earned.
+	// The context carries the tenant and the verified release.
+	CheckRelease(context.Context) error
 }
 type registryAPI interface {
 	AnswerRegistered(context.Context, *OwnerProcess, []byte) ([]byte, error)
@@ -153,6 +156,9 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 	}
 	if err != nil || len(raw) <= activationEvidenceHeader {
 		return nil, 400
+	}
+	if strings.HasPrefix(r.URL.Path, unitPrefix) {
+		return t.handleUnit(ctx, r.URL.Path, raw)
 	}
 	if strings.HasPrefix(r.URL.Path, gatePrefix) {
 		return t.handleGate(ctx, r.URL.Path, raw)

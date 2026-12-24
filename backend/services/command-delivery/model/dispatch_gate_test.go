@@ -35,6 +35,7 @@ type dispatchFixture struct {
 	request                 h.Envelope[h.ReserveRequest]
 	seal                    h.Envelope[h.Intent]
 	pending, deny, failSign bool
+	primaryGeneration       int64
 	reads                   atomic.Int64
 	duringRead              func()
 	// proof is the authority's verdict on any evidence. wants and signedTo
@@ -108,6 +109,8 @@ func (f *dispatchFixture) Sign(_ context.Context, _ h.Binding, op h.Operation, t
 	}
 	return testDigest(env), nil
 }
+func (*dispatchFixture) SettlementCommitted(h.Settlement) {}
+
 func (f *dispatchFixture) ProveSettlement(context.Context, h.Envelope[h.Settlement], h.AttemptState) error {
 	return f.proof
 }
@@ -132,6 +135,7 @@ func (f *dispatchFixture) ReadDispatch(ctx context.Context, r h.ReserveRequest, 
 	}
 	v := commandControlVerdict{ReadAt: now, RefreshAfter: now.Add(2 * time.Second), Generation: 7, CoverageEpoch: 4, Decision: control.Decision{Result: control.OutcomeAdmitted, Reason: control.ReasonNone}}
 	stampReadinessDecision(&v)
+	v.Decision.DeviceCoverage.Generation = f.primaryGeneration
 	if f.primaryDeviceID != 0 {
 		v.Decision.DeviceCoverage.Device = f.primaryDeviceID
 	}
@@ -234,6 +238,19 @@ func TestDispatchGateSerializesAndRevokes(t *testing.T) {
 	require.NoError(t, f.db.Take(&g).Error)
 	require.EqualValues(t, 3, g.Sequence)
 	require.EqualValues(t, 9, g.Generation)
+}
+
+// Isolate the in-process right from the store's independent state check.
+func TestBrokerRightClosesBeforePublish(t *testing.T) {
+	right := &sendRight{deliver: func(send func(time.Time) error) error { return send(time.Now()) }}
+	calls := 0
+	publish := func(time.Time) error { calls++; return nil }
+	require.NoError(t, right.Consume(func(start time.Time) error {
+		require.Error(t, right.Consume(publish))
+		return publish(start)
+	}))
+	require.Error(t, right.Consume(publish))
+	require.Equal(t, 1, calls)
 }
 
 func TestDispatchLostBeginSurvivesExpiryAndCancellation(t *testing.T) {
@@ -1118,7 +1135,7 @@ func TestBrokerSettlementRetriesExactReceiptAfterWriteFailure(t *testing.T) {
 }
 
 func TestConsumeRefusesChangedDevice(t *testing.T) {
-	for _, change := range []string{"primary deletion", "reused device token", "deletion floor", "unit closure", "replacement gate"} {
+	for _, change := range []string{"primary deletion", "generation changed", "reused device token", "deletion floor", "unit closure", "replacement gate"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDispatchFixture(t)
 			send := f.reserve(t)
@@ -1126,6 +1143,8 @@ func TestConsumeRefusesChangedDevice(t *testing.T) {
 			right, err := f.BeginSend(f.ctx, send)
 			require.NoError(t, err)
 			switch change {
+			case "generation changed":
+				f.primaryGeneration++
 			case "primary deletion":
 				f.pending = true
 			case "reused device token":

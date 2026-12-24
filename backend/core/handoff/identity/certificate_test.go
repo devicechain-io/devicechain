@@ -193,7 +193,7 @@ func TestDispatchClient(t *testing.T) {
 	f := setup(t)
 	g, _ := f.grant(t, cd, cd, h.OpReserve)
 	lookup := func(string) *rsa.PublicKey { return &f.issuer.Key.PublicKey }
-	require.Nil(t, NewDispatchClient(&controljournal.OwnerProcess{}, "um", lookup))
+	require.Nil(t, NewDispatchClient(&controljournal.OwnerProcess{}, func() string { return "um" }, lookup))
 	synctest.Test(t, func(t *testing.T) {
 		b := controljournal.OwnerBoot{Area: cd, PodUID: g.Producer.PodUID, Release: g.Producer.Release, KeyID: g.Producer.BootID}
 		s := controljournal.DispatchScope{Tenant: g.Tenant, Incarnation: g.Incarnation, Operation: g.Operation, Audience: g.Audience}
@@ -204,7 +204,7 @@ func TestDispatchClient(t *testing.T) {
 			return c
 		}
 		c := issue()
-		d := &DispatchClient{issuer: f.issuer.Issuer, key: lookup, scopes: make(map[controljournal.DispatchScope]*dispatchEntry),
+		d := &DispatchClient{issuer: func() string { return f.issuer.Issuer }, key: lookup, scopes: make(map[controljournal.DispatchScope]*dispatchEntry),
 			boot: func(time.Time) (controljournal.OwnerBoot, ed25519.PublicKey, error) { return b, g.PublicKey, nil }}
 		var calls atomic.Int32
 		release := make(chan struct{})
@@ -270,4 +270,18 @@ func TestDispatchClient(t *testing.T) {
 		_, err = d.Local(next, time.Now())
 		require.Error(t, err)
 	})
+}
+
+// The issuer is read when it is needed: unknown means refuse, and a later answer is used.
+func TestDispatchClientPrepareNeedsAKnownIssuer(t *testing.T) {
+	var name string
+	d := &DispatchClient{issuer: func() string { return name }, scopes: make(map[controljournal.DispatchScope]*dispatchEntry),
+		boot: func(time.Time) (controljournal.OwnerBoot, ed25519.PublicKey, error) {
+			return controljournal.OwnerBoot{Area: cd}, make(ed25519.PublicKey, ed25519.PublicKeySize), nil
+		},
+		fetch: func(context.Context, controljournal.DispatchScope, h.Producer) (h.Certification, error) {
+			t.Fatal("fetched without a known issuer")
+			return h.Certification{}, nil
+		}}
+	require.ErrorIs(t, d.Prepare(t.Context(), controljournal.DispatchScope{Tenant: "t"}), controljournal.ErrOwnerProof)
 }

@@ -241,7 +241,7 @@ func TestReplayWorkers(t *testing.T) {
 		{"skipped claims signer subtest", "claims-signer-subtest", "--- SKIP: TestClaimsV20ActivationSignerOldPodPostgres/planted"},
 		{"missing named witness", "storage", "missing protocol-2 storage PostgreSQL pass for TestFleetExecutionV2PostgresOldPurgePlannerRace"},
 		{"missing FleetPG pass", "count", "14 top-level TestFleetPGBulkChange* test(s) passed"},
-		{"missing OTA race pass", "ota-count", "8 top-level TestFleetPGOTA* test(s) passed"},
+		{"missing OTA race pass", "ota-count", "12 top-level TestFleetPGOTA* test(s) passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -257,7 +257,7 @@ func TestReplayWorkers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("clean run failed: %v\n%s", err, log)
 				}
-				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15 fleet_ota=9\n"
+				const want = "replay=replay bulk_change claims_journal effect_permit protocol_storage\nreplay-count=bulk_change=15 fleet_ota=13\n"
 				if data, err := os.ReadFile(output); err != nil || string(data) != want {
 					t.Fatalf("completion = %q, %v; want %q", data, err, want)
 				}
@@ -583,8 +583,8 @@ witness_test() {
       done
       ;;
     *'^TestFleetPGOTA'*)
-      count=9
-      if [[ "$WORKER_PLANT" == ota-count ]]; then count=8; fi
+      count=13
+      if [[ "$WORKER_PLANT" == ota-count ]]; then count=12; fi
       for (( n = 1; n <= count; n++ )); do
         printf '{"Action":"pass","Test":"TestFleetPGOTA%d"}\n' "$n"
       done

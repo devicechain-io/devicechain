@@ -59,6 +59,25 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	return api.finishControlReadiness(ctx, out, placement, incarnation)
 }
 
+// CheckRelease proves this store's part of a release before it is renewed.
+func (api *Api) CheckRelease(ctx context.Context) error {
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	return api.ControlJournal.CheckRelease(ctx, controljournal.DeviceManagement, deviceGuardTriggers, schema.CheckReleaseCatalog,
+		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			tx = tx.WithContext(schema.WithCheckedCatalog(tx.Statement.Context))
+			out.CanEnforce = control.Enforced
+			incarnation, err := controljournal.EvidenceIncarnation(tx, out.Tenant, now)
+			if err != nil {
+				return err
+			}
+			b := bindingOf(out.Tenant, placement, incarnation)
+			if _, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, out.Tenant, b.epoch, placement, now); err != nil {
+				return err
+			}
+			return deviceRouteEvidence(tx, out, b)
+		})
+}
+
 func (api *Api) finishControlReadiness(ctx context.Context, out controljournal.ReadinessEvidence,
 	placement rdb.EvidencePlacement, incarnation rdb.TenantIncarnation,
 ) (controljournal.ReadinessEvidence, error) {
@@ -139,19 +158,24 @@ func matchesReadinessFloor(f control.ClaimFloor, tenant string, p rdb.EvidencePl
 // while nothing in this same read opens it: a write by a pod that ignores the record shows here.
 func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, b routeBinding) error {
 	tenant := out.Tenant
-	excluded := map[string]bool{}
+	var excluded map[string]DeviceRouteExclusion
 	if b.known && b.tenant == tenant {
 		var err error
 		if excluded, err = excludedDeviceRoutes(tx, b); err != nil {
 			return err
 		}
 	}
+	closed := func(route string) bool { _, ok := excluded[route]; return ok }
+	var proven []controljournal.RouteComponentEvidence
 	report := func(route, subject string) {
 		switch {
 		case subject != "":
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: route, Subject: subject})
-		case excluded[route]:
+		case closed(route):
 			out.Routes = append(out.Routes, controljournal.RouteEvidence{Route: route, Excluded: true})
+			if part := deviceRouteParts[route]; part != "" {
+				proven = append(proven, excluded[route].component(part))
+			}
 		}
 	}
 	for _, route := range []struct{ route, setting string }{
@@ -166,8 +190,17 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, b r
 		report(route.route, subject)
 	}
 	// Every delivery of a stored revision passes the fence, so a closed route needs no count.
-	if excluded[RouteDesiredConfiguration] {
+	if closed(RouteDesiredConfiguration) {
 		report(RouteDesiredConfiguration, "")
+		// Settling needed no unfinished publish. One recorded since, by a pod that
+		// ignores the closure, takes the clearance away again.
+		pending, err := listPendingDesiredPublishObligations(tx, tenant, "", 1)
+		if err != nil {
+			return err
+		}
+		if len(pending) == 0 {
+			proven = append(proven, excluded[RouteDesiredConfiguration].component("PUBLISHERS_CLEAR"))
+		}
 	} else {
 		revisions := tx.Model(&DeviceConfigurationRevision{}).Select("device_id").Where("tenant_id = ?", tenant)
 		subject, err := controljournal.RouteSubject("devices with stored desired configuration",
@@ -209,9 +242,19 @@ func deviceRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, b r
 			controljournal.RouteEvidence{Route: RouteOTA, Subject: "OTA assignments and download grants possible for " + devices})
 	}
 	mqtt5 := ""
-	if devices != "" && !excluded[RouteMQTT5] {
+	if devices != "" && !closed(RouteMQTT5) {
 		mqtt5 = "MQTT 5 sessions and queued downlinks not excluded for " + devices
 	}
 	report(RouteMQTT5, mqtt5)
-	return nil
+	return out.ProveComponents(tx, controljournal.DeviceManagement, proven...)
+}
+
+// deviceRouteParts names the manifest part each closed route establishes by itself.
+var deviceRouteParts = map[string]string{
+	RouteDesiredConfiguration: "CLOSED", RouteHTTPPull: "TYPES_CLOSED", RouteMQTT5: "LEASE_CLOSED",
+}
+
+// component identifies the closure by its generation and digest. Callers verified it.
+func (e DeviceRouteExclusion) component(part string) controljournal.RouteComponentEvidence {
+	return controljournal.RouteComponentEvidence{Route: e.Route, Part: part, Generation: e.Generation, Digest: e.EvidenceDigest}
 }

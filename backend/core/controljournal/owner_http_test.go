@@ -30,6 +30,18 @@ type wireAPI struct {
 	writes   atomic.Int32
 	observed time.Time
 	resume   <-chan struct{}
+	refuse   error
+	checked  []string
+}
+
+func (a *wireAPI) CheckRelease(ctx context.Context) error {
+	tenant, _ := core.TenantFromContext(ctx)
+	check, _ := ctx.Value(placementKey{}).(placementCheck)
+	if !check.released {
+		return ErrOwnerProof
+	}
+	a.checked = append(a.checked, tenant)
+	return a.refuse
 }
 
 func (a *wireAPI) AnswerControlOperation(ctx context.Context, p *OwnerProcess, request []byte) ([]byte, error) {
@@ -60,6 +72,15 @@ func (a *wireAPI) AnswerDelivery(ctx context.Context, p *OwnerProcess, raw []byt
 
 func (a *wireAPI) AnswerRegistered(ctx context.Context, p *OwnerProcess, raw []byte) ([]byte, error) {
 	return p.AnswerRegistered(raw, func(OwnerOperation) ([]ShadowBoot, time.Time, error) { return a.boots, a.observed, nil })
+}
+
+type reviewAPI struct {
+	*wireAPI
+	review func(PublisherReview) (PublisherReviewed, error)
+}
+
+func (a reviewAPI) ReviewPublisher(_ context.Context, q PublisherReview) (PublisherReviewed, error) {
+	return a.review(q)
 }
 
 func ownerStatus(h http.Handler, source int, action string, body io.Reader) int {
@@ -124,8 +145,18 @@ func TestOwnerRenewalWorkerBounds(t *testing.T) {
 		}
 		synctest.Wait()
 		require.Empty(t, done)
-		require.Equal(t, 429, ownerStatus(h, 5, "renew", nil), "global worker limit")
+		// An unsigned flood is refused before it is read, so it costs no signature check.
+		for source := 5; source <= 200; source++ {
+			require.Equal(t, 429, ownerStatus(h, source, "renew", untouchedBody{t}), "global worker limit")
+		}
 	})
+}
+
+type untouchedBody struct{ t *testing.T }
+
+func (b untouchedBody) Read([]byte) (int, error) {
+	b.t.Error("a refused request was read")
+	return 0, io.EOF
 }
 
 func TestOwnerRenewalRateReserve(t *testing.T) {
@@ -421,6 +452,75 @@ func TestOwnerPublisherBrokerLook(t *testing.T) {
 	}))
 	_, _, err = callOwner(t.Context(), replay, b, f.keys(), "identify", request())
 	require.ErrorIs(t, err, ErrOwnerProof, "the same look still requires a fresh signed challenge")
+}
+
+func TestOwnerPublisherReview(t *testing.T) {
+	f := newOperationFixture(t)
+	b := f.op.Boot
+	b.Area = CommandDelivery
+	f.enrol(t, b, f.issuer)
+	seen := ShadowCensusObservation{ShadowLook: ShadowLook{ShadowBoot: ShadowBoot{BootID: "b", PodName: "cd", PodUID: "u"}, LookID: "look"}}
+	list, begin, finish := PublisherReview{After: "a"}, PublisherReview{Begin: "b"}, PublisherReview{Finish: &seen}
+	boots := PublisherReviewed{Boots: []ShadowBoot{seen.ShadowBoot}}
+	look := PublisherReviewed{Look: &seen.ShadowLook}
+	other := PublisherReviewed{Look: &ShadowLook{ShadowBoot: ShadowBoot{BootID: "peer"}, LookID: "look"}}
+	call := func(q PublisherReview, reply PublisherReviewed) (PublisherReviewed, error) {
+		addr := serveWire(t, NewOwnerTransport(f.p, reviewAPI{&wireAPI{}, func(got PublisherReview) (PublisherReviewed, error) {
+			require.Equal(t, q, got)
+			return reply, nil
+		}}), nil)
+		data, err := NewPublisherReviewChallenge(b, time.Now().UTC().Add(time.Second), q)
+		require.NoError(t, err)
+		request := signed(t, PurposeIdentify, f.issuer, data)
+		answer, peer, err := callOwner(t.Context(), addr, b, f.keys(), "identify", request)
+		if err != nil {
+			return PublisherReviewed{}, err
+		}
+		return VerifyPublisherReview(peer, request, answer, f.keys().Live, time.Now())
+	}
+	for name, c := range map[string]struct {
+		q     PublisherReview
+		reply PublisherReviewed
+		ok    bool
+	}{
+		"list":                    {list, boots, true},
+		"empty list":              {list, PublisherReviewed{}, true},
+		"list from before cursor": {PublisherReview{After: "b"}, boots, false},
+		"list with a look":        {list, look, false},
+		"begin":                   {begin, look, true},
+		"begin of a cleared boot": {begin, PublisherReviewed{}, true},
+		"look at another boot":    {begin, other, false},
+		"begin with boots":        {begin, boots, false},
+		"finish":                  {finish, PublisherReviewed{}, true},
+		"finish with a look":      {finish, look, false},
+		"two steps":               {PublisherReview{Begin: "b", Finish: &seen}, PublisherReviewed{}, false},
+		"finish without a look":   {PublisherReview{Finish: &ShadowCensusObservation{}}, PublisherReviewed{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := call(c.q, c.reply)
+			if !c.ok {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, c.reply, got)
+		})
+	}
+
+	// An ordinary identify cannot be read as the answer to a review.
+	data, err := NewOwnerChallenge(b, time.Now().UTC().Add(time.Second), nil)
+	require.NoError(t, err)
+	request := signed(t, PurposeIdentify, f.issuer, data)
+	answer, peer, err := callOwner(t.Context(), serveWire(t, NewOwnerTransport(f.p, &wireAPI{}), nil), b, f.keys(), "identify", request)
+	require.NoError(t, err)
+	_, err = VerifyPublisherReview(peer, request, answer, f.keys().Live, time.Now())
+	require.ErrorIs(t, err, ErrOwnerProof)
+
+	// Device-management never answers one, even when the request is signed.
+	b.Area = DeviceManagement
+	f.enrol(t, b, f.issuer)
+	_, err = call(finish, PublisherReviewed{})
+	require.Error(t, err)
 }
 
 func TestOwnerTLS(t *testing.T) {

@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -424,4 +426,108 @@ func TestClaimsV20CDRouteFenceUnderActivationPostgres(t *testing.T) {
 	require.Equal(t, "7s", timeout, "the session that took the refusal keeps its own lock_timeout")
 	require.NoError(t, maintenance.Rollback().Error)
 	require.Equal(t, CommandQueued.String(), commandStatus(t, sys, "s2"))
+}
+
+// Command-delivery checks its own closures before each renewal, any number in a row. This build
+// cannot prove an adapter clear, so those three stay open.
+func TestReleaseCheckReadsTheCommandClosuresPostgres(t *testing.T) {
+	api, ctx, sys := routeExclusionApi(t, "dcclaimsrelease")
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	open := func(ctx context.Context, want string) {
+		t.Helper()
+		err := api.CheckRelease(ctx)
+		require.ErrorIs(t, err, controljournal.ErrOwnerProof)
+		require.True(t, strings.HasSuffix(err.Error(), "not excluded: "+want), "%v", err)
+	}
+	const all = "CONFIRM_COMMAND_DISPATCH HTTP_PULL LORAWAN LWM2M MARK_COMMAND_SENT SPARKPLUG"
+	open(ctx, all)
+	routes := []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull}
+	for _, route := range routes {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+	}
+	open(ctx, all)
+	for _, route := range routes {
+		_, err := api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	open(ctx, "LORAWAN LWM2M SPARKPLUG")
+	// Two user-management pods renew at once, each one tenant at a time.
+	const passes = 250
+	started := time.Now()
+	var pods sync.WaitGroup
+	for range 2 {
+		pods.Go(func() {
+			for range passes {
+				if err := api.CheckRelease(ctx); errors.Is(err, controljournal.ErrStoreUnavailable) {
+					t.Errorf("a renewal waited out its budget: %v", err)
+				}
+			}
+		})
+	}
+	pods.Wait()
+	t.Logf("%s of the evidence connection per check", time.Since(started)/(2*passes))
+	open(core.WithTenant(t.Context(), "other"), all)
+	_, err := api.ReopenCommandRoute(ctx, RouteConfirmCommandDispatch, "ops", "return")
+	require.NoError(t, err)
+	open(ctx, "CONFIRM_COMMAND_DISPATCH LORAWAN LWM2M SPARKPLUG")
+	// A table the closures live in is inspected with the guard, at most a second behind.
+	const rename = `ALTER TABLE "command-delivery".control_route_exclusions RENAME CONSTRAINT %s TO %s`
+	require.NoError(t, sys.Exec(fmt.Sprintf(rename, "control_route_exclusion_closed", "changed")).Error)
+	defer func() {
+		require.NoError(t, sys.Exec(fmt.Sprintf(rename, "changed", "control_route_exclusion_closed")).Error)
+	}()
+	require.Eventually(t, func() bool {
+		err := api.CheckRelease(ctx)
+		return err != nil && strings.HasSuffix(err.Error(), "guard INCORRECT")
+	}, 5*time.Second, 100*time.Millisecond)
+}
+
+// The store reports each part it can prove, and never the HTTP responses it cannot.
+func TestClaimsV20CDRouteComponentsPostgres(t *testing.T) {
+	api, ctx, sys := historyPostgres(t, "dcclaimscomponents")
+	key := historyKey(t, api, ctx)
+	require.NoError(t, initializeCleanHistory(api.RDB.DB(ctx), key))
+	closed := map[string]CommandRouteExclusion{}
+	for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull} {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+		closed[route], err = api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	parts := func(tx *gorm.DB) []controljournal.RouteComponentEvidence {
+		t.Helper()
+		out := adapterEvidence(key, true)
+		require.NoError(t, commandRouteEvidence(tx, &out, key))
+		return out.RouteComponents
+	}
+	require.Empty(t, parts(sys), "an older login can still write past the closure")
+
+	tx := sys.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
+	require.NoError(t, tx.Exec(`UPDATE "command-delivery".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error)
+	var admission int64
+	require.NoError(t, tx.Raw(`SELECT generation FROM "command-delivery".control_writer_admission`).Scan(&admission).Error)
+	part := func(route, name string) controljournal.RouteComponentEvidence {
+		return controljournal.RouteComponentEvidence{Route: route, Part: name, Generation: closed[route].Generation,
+			Digest: closed[route].EvidenceDigest, AdmissionGeneration: admission}
+	}
+	claims := []controljournal.RouteComponentEvidence{part(RouteMarkCommandSent, "CLOSED"),
+		part(RouteConfirmCommandDispatch, "CLOSED"), part(RouteHTTPPull, "CLAIMS_CLOSED")}
+	clean := func(generation int64) (out []controljournal.RouteComponentEvidence) {
+		row := key.historyRow(externalClean)
+		row.Generation = generation
+		for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
+			c, err := row.cleanComponent(route)
+			require.NoError(t, err)
+			c.AdmissionGeneration = admission
+			out = append(out, c)
+		}
+		return out
+	}
+	require.ElementsMatch(t, append(clean(1), claims...), parts(tx))
+
+	require.NoError(t, tx.Exec(`UPDATE control_external_route_history SET state = 'EXPOSED', generation = 2`).Error)
+	require.ElementsMatch(t, claims, parts(tx), "an exposed history clears no adapter")
 }

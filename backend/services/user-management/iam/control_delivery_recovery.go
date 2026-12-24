@@ -54,6 +54,28 @@ func deliveryLoss(v cr.Census, tenant string) string {
 	return ""
 }
 
+// An owner process answers one full read at a time, so a background scan often
+// finds a replica busy. Unless a store itself reports its guard off, ask for
+// the capabilities before recording that participation was lost, and retry while
+// all of them still answer. Silence from both owners can mean that only this pod
+// is cut off, so that is a retry too: a recorded loss needs an operator to undo,
+// and without renewal each release expires anyway.
+func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, tenant string) (string, error) {
+	reason := deliveryLoss(v, tenant)
+	disarmed := false
+	for _, e := range v.Evidence {
+		disarmed = disarmed || e.Guard != cj.GuardArmed
+	}
+	if reason == "PARTICIPATION_LOST" && !disarmed {
+		areas := []string{cj.DeviceManagement, cj.CommandDelivery}
+		probe := c.capable(ctx, tenant, areas...)
+		if probe.Capable(tenant, areas...) || v.Unanswered() && probe.Unanswered() {
+			return "", errActivationFenced
+		}
+	}
+	return reason, ctx.Err()
+}
+
 func (r journalRequest) deliveryFenced(db *gorm.DB) (bool, error) {
 	if !r.committedEnforce() {
 		return false, nil
@@ -67,7 +89,7 @@ func (r journalRequest) deliveryFenced(db *gorm.DB) (bool, error) {
 // the frozen proof, never the replacement census, and require the matching
 // global decision. Commit this transaction before returning a refusal.
 func (c *Coordinator) recordDeliveryLoss(tx *gorm.DB, r journalRequest, reason string) error {
-	if !r.committedEnforce() || !c.armed() {
+	if !r.committedEnforce() || !c.recoveryArmed() {
 		return errActivationFenced
 	}
 	if held, err := r.deliveryFenced(tx); err != nil || held {
@@ -224,7 +246,7 @@ func (c *Coordinator) withHoldPlacement(ctx context.Context, row journalRequest,
 		if err != nil {
 			return err
 		}
-		if !c.armed() || r.Phase != completeActivation || r.FinishedAt == nil || !r.onPolicy(p) ||
+		if !c.recoveryArmed() || r.Phase != completeActivation || r.FinishedAt == nil || !r.onPolicy(p) ||
 			r.proof(nil).ActivationBinding != row.proof(nil).ActivationBinding || r.ProofRound != row.ProofRound ||
 			r.Actor != row.Actor || r.Reason != row.Reason || !place.Routed {
 			return errActivationFenced
@@ -259,6 +281,9 @@ func (c *Coordinator) requireHolds(tx *gorm.DB, row journalRequest, p ControlAdm
 func (c *Coordinator) resumeCompletedRecovery(ctx context.Context, row journalRequest) error {
 	if err := c.resumeHolds(ctx, row, 0); err != nil {
 		return err
+	}
+	if !c.armed() {
+		return errActivationFenced
 	}
 	v := c.census(ctx, row.TenantId, row.Revision)
 	if !qualifiedRecovery(v, row.TenantId) {

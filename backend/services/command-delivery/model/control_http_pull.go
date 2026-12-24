@@ -88,28 +88,29 @@ func outstandingPullAttempts(tx *gorm.DB, tenant string) (int64, error) {
 
 // This is a local claim fence only. In particular a terminal command
 // can still be in an HTTP response. Without response receipts no state,
-// even a verified CLOSED, can set Excluded.
-func httpPullEvidence(tx *gorm.DB, key dispatchTenantEpoch) (controljournal.RouteEvidence, error) {
+// even a verified CLOSED, can set Excluded. The closure is returned once it is
+// settled with nothing outstanding: it proves the claims part alone.
+func httpPullEvidence(tx *gorm.DB, key dispatchTenantEpoch) (controljournal.RouteEvidence, *CommandRouteExclusion, error) {
 	out := controljournal.RouteEvidence{Route: RouteHTTPPull, Subject: "UNKNOWN"}
 	if !key.historyKnown() {
-		return out, nil
+		return out, nil, nil
 	}
 	if tx.Dialector.Name() == "postgres" {
 		if err := checkHTTPPullExclusions(tx); err != nil {
-			return out, err
+			return out, nil, err
 		}
 	}
 	var row CommandRouteExclusion
 	res := routeRecords(tx, RouteHTTPPull).Where("tenant_id = ?", key.tenant).Limit(1).Find(&row)
 	if res.Error != nil {
-		return out, res.Error
+		return out, nil, res.Error
 	}
 	if res.RowsAffected == 0 {
 		out.Subject = RouteOpen
-		return out, nil
+		return out, nil, nil
 	}
 	if row.Route != RouteHTTPPull || row.Generation <= 0 || !row.boundTo(key) {
-		return out, nil
+		return out, nil, nil
 	}
 	switch row.State {
 	case RouteOpen:
@@ -117,16 +118,17 @@ func httpPullEvidence(tx *gorm.DB, key dispatchTenantEpoch) (controljournal.Rout
 	case RouteClosing, RouteClosed:
 		n, err := outstandingPullAttempts(tx, key.tenant)
 		if err != nil {
-			return out, err
+			return out, nil, err
 		}
 		if row.State == RouteClosed && row.verifyClosed() != nil {
-			return out, nil
+			return out, nil, nil
 		}
 		if row.State == RouteClosed && n == 0 {
 			out.Subject = RouteClosed
+			return out, &row, nil
 		} else {
 			out.Subject = fmt.Sprintf("CLOSING (%d outstanding attempts)", n)
 		}
 	}
-	return out, nil
+	return out, nil, nil
 }

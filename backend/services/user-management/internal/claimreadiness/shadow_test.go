@@ -383,19 +383,14 @@ func TestRawPublisherCensus(t *testing.T) {
 }
 
 func TestPublisherRestart(t *testing.T) {
-	issuer, key, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	for _, fault := range []string{"", "same container", "old start", "before the process", "no restart", "waiting", "not ready", "sidecar", "account", "image", "old key", "no endorsement", "wrong issuer", "previous container", "replayed", "missing challenge", "wrong purpose", "gone", "missing source"} {
+	for _, fault := range []string{"", "same container", "old start", "before the process", "no restart", "waiting", "old key", "no key", "other area", "other pod", "previous container", "other live start", "gone", "missing source"} {
 		t.Run(fault, func(t *testing.T) {
 			l := publisherLook()
-			c := testCatalogue("v2.0.0")
-			p := releasePod(c, "cd", cj.CommandDelivery)
-			p.Metadata.Namespace, p.Spec.NodeName, p.Spec.ServiceAccountName = "ns", "node", "cd"
+			p := releasePod(testCatalogue("v2.0.0"), "cd", cj.CommandDelivery)
+			p.Metadata.Namespace, p.Spec.NodeName = "ns", "node"
 			s := &p.Status.ContainerStatuses[0]
-			now := time.Now().UTC()
-			s.ContainerID, s.RestartCount, s.State.Running.StartedAt = "new", 1, now.Add(-time.Minute)
+			s.ContainerID, s.RestartCount, s.State.Running.StartedAt = "new", 1, time.Now().UTC().Add(-time.Minute)
+			b := cj.OwnerBoot{Area: cj.CommandDelivery, PodName: "cd", PodUID: l.PodUID, KeyID: "next"}
 			switch fault {
 			case "same container":
 				s.ContainerID = "old"
@@ -407,62 +402,33 @@ func TestPublisherRestart(t *testing.T) {
 				s.RestartCount = 0
 			case "waiting":
 				s.State.Waiting = &struct{}{}
-			case "not ready":
-				p.Status.Conditions = nil
-			case "sidecar":
-				p.Spec.Containers = append(p.Spec.Containers, container{Name: "extra"})
-			case "account":
-				p.Spec.ServiceAccountName = "other"
-			case "image":
-				s.ImageID = "unknown"
 			case "old key":
-				l.BootID = cj.ActivationKeyID(pub)
+				b.KeyID = l.BootID
+			case "no key":
+				b.KeyID = ""
+			case "other area":
+				b.Area = cj.DeviceManagement
+			case "other pod":
+				b.PodUID = "peer"
 			}
-			_, digest := splitRef(s.ImageID)
-			b := cj.OwnerBoot{Instance: "acme", Namespace: "ns", ServiceAccount: p.Spec.ServiceAccountName, AccountUID: "sa", PodName: "cd", PodUID: l.PodUID, Area: cj.CommandDelivery, Release: c.Release, ImageDigest: digest, ContainerID: s.ContainerID, StartedAt: s.State.Running.StartedAt, KeyID: cj.ActivationKeyID(pub)}
-			if fault == "previous container" {
+			b.ContainerID, b.StartedAt = s.ContainerID, s.State.Running.StartedAt
+			switch fault {
+			case "previous container":
 				b.ContainerID = "old"
+			case "other live start":
+				b.StartedAt = b.StartedAt.Add(time.Second)
 			}
-			if fault == "image" {
-				b.ImageDigest = "other"
-			}
-			raw, err := cj.EndorseOwner(b, pub, now, now.Add(time.Minute))
-			require.NoError(t, err)
-			endorsement, err := cj.SignActivationEvidence(cj.PurposeKeyEndorsement, key, raw)
-			require.NoError(t, err)
-			if fault == "no endorsement" {
-				endorsement = nil
-			}
-			src := ShadowSources{
-				Keys: func(string) (ed25519.PublicKey, error) {
-					if fault == "wrong issuer" {
-						return pub, nil
-					}
-					return issuer, nil
-				},
-				Successor: func(context.Context, string) (string, string, []byte, error) { return b.KeyID, "sa", endorsement, nil },
-				Challenge: func(_ context.Context, _ string, q cj.PublisherRestart) ([]byte, error) {
-					if fault == "gone" {
-						return nil, errReview
-					}
-					if fault == "replayed" {
-						q.Nonce = "old"
-					}
-					purpose := cj.PurposePublisherRestart
-					if fault == "wrong purpose" {
-						purpose = cj.PurposePublisherStart
-					}
-					payload, err := json.Marshal(q)
-					require.NoError(t, err)
-					return cj.SignActivationEvidence(purpose, priv, payload)
-				}}
-			if fault == "missing challenge" {
-				src.Challenge = nil
-			}
+			src := ShadowSources{Live: func(_ context.Context, got pod) (cj.OwnerBoot, error) {
+				require.Equal(t, p, got)
+				if fault == "gone" {
+					return b, errReview
+				}
+				return b, nil
+			}}
 			if fault == "missing source" {
-				src.Successor = nil
+				src.Live = nil
 			}
-			r := ownerReviewer{namespace: "ns", instance: "acme", catalogue: c, accounts: map[string]string{cj.CommandDelivery: "cd"}}
+			r := ownerReviewer{namespace: "ns"}
 			out, err := r.publisherState(t.Context(), l, []pod{p}, src)
 			if fault != "" {
 				require.Error(t, err)

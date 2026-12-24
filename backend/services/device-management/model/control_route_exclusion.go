@@ -661,8 +661,8 @@ func validRouteNote(s string, limit int) bool {
 
 // excludedDeviceRoutes reads the CLOSED records bound to b. Only these can clear a route in
 // readiness; CLOSING and stale records leave its blocker in place.
-func excludedDeviceRoutes(tx *gorm.DB, b routeBinding) (map[string]bool, error) {
-	out := map[string]bool{}
+func excludedDeviceRoutes(tx *gorm.DB, b routeBinding) (map[string]DeviceRouteExclusion, error) {
+	out := map[string]DeviceRouteExclusion{}
 	// A build that cannot close a route has no record to read.
 	if !routeExclusionEnabled || (tx.Dialector.Name() != "postgres" && !tx.Migrator().HasTable(&DeviceRouteExclusion{})) {
 		return out, nil
@@ -675,7 +675,7 @@ func excludedDeviceRoutes(tx *gorm.DB, b routeBinding) (map[string]bool, error) 
 		if !closableRoute(r.Route) || !r.boundTo(b) || r.verifyClosed() != nil {
 			continue
 		}
-		out[r.Route] = true
+		out[r.Route] = r
 	}
 	if len(out) != 0 && tx.Dialector.Name() == "postgres" {
 		if err := schema.CheckControlRouteExclusions(tx); err != nil {

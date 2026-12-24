@@ -119,7 +119,14 @@ func (in ControlRequest) current(p ControlAdmissionPolicyRevision) bool {
 // armed reports whether this build may open or drive an operation that needs the owners. A
 // build whose switch is on but which wires no owner could open an epoch and never finish it.
 func (c *Coordinator) armed() bool {
-	return c.canEnforce && c.capable != nil && c.discovery != nil && c.owners != nil && c.registered != nil && c.keys != nil
+	return c.recoveryArmed() && c.owners != nil && c.registered != nil
+}
+
+func (c *Coordinator) recoveryArmed() bool {
+	// Recovery alone requires a deliberately wired owner adapter. The full
+	// collector can also supply discovery without supporting decided ABORT.
+	return c.canEnforce && c.capable != nil && c.discovery != nil && c.keys != nil &&
+		(c.abort != nil || c.owners != nil && c.registered != nil)
 }
 
 func (r journalRequest) key() journalKey { return journalKey{r.TenantId, r.Incarnation, r.RequestID} }

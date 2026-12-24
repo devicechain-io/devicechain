@@ -920,11 +920,17 @@ func TestClaimsV20CDReadinessNamesTheGuard(t *testing.T) {
 			require.NoError(t, db.Exec(tc.plant).Error)
 		}
 		got, err := read()
+		refused := api.CheckRelease(ctx)
 		if tc.restore != "" {
 			require.NoError(t, db.Exec(tc.restore).Error)
 		}
 		require.NoError(t, err, tc.plant)
 		require.Equal(t, tc.want, got.Guard, tc.plant)
+		if tc.want == controljournal.GuardArmed {
+			require.ErrorContains(t, refused, "not excluded: ", "an armed guard goes on to the routes")
+		} else {
+			require.ErrorContains(t, refused, "guard "+tc.want, tc.plant)
+		}
 		require.True(t, got.VerdictsCurrent, "the evidence read after the guard is kept")
 	}
 
@@ -1098,4 +1104,29 @@ func TestDispatchGatePostgresUncertainLoRaWANCannotChangeTransport(t *testing.T)
 	_, err = f.ReconcileAttempt(f.ctx, report)
 	require.NoError(t, err)
 	f.reserve(t) // The same HTTP request wins once non-delivery is proven.
+}
+
+func TestBrokerProofsPostgres(t *testing.T) {
+	f, sys, requests := pgDispatchFixture(t, "dcdispatchproofs", "mqtt")
+	f.duringRead = func() {
+		tx := sys.Begin()
+		defer tx.Rollback()
+		require.NoError(t, tx.Exec("SELECT 1 FROM command_dispatch_gates FOR UPDATE NOWAIT").Error)
+	}
+	exerciseBrokerProofs(t, f, requests[0].Body)
+}
+
+func TestBrokerSettlementProofPostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchsettle", "mqtt")
+	exerciseBrokerSettlement(t, f, requests[0].Body, h.ConfirmedHandoff)
+}
+
+func TestBrokerStoppedBeforeWirePostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchstopped", "mqtt")
+	exerciseBrokerStoppedBeforeWire(t, f, requests[0].Body)
+}
+
+func TestBrokerRefusedAuthorizationPostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcdispatchrefused", "mqtt")
+	exerciseBrokerRefusedAuthorization(t, f, requests[0].Body)
 }

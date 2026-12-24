@@ -63,8 +63,43 @@ func RouteSubject(setting string, query *gorm.DB) (string, error) {
 	return fmt.Sprintf("%s: %d", setting, len(ids)), nil
 }
 
+// RouteComponentEvidence is one owner's positive evidence for one part of the
+// route manifest, read in the same snapshot as its RouteEvidence. The owner
+// reports a component only while its closure stands. The collector adds the
+// roster it qualified itself: an owner cannot vouch for its own replicas.
+type RouteComponentEvidence struct {
+	Route               string
+	Part                string
+	Generation          int64 `json:"generation,string"`
+	Digest              []byte
+	AdmissionGeneration int64 `json:"admissionGeneration,string"`
+}
+
+// ProveComponents appends the parts a verified closure establishes. Until the
+// area's writer floor is raised to this protocol, an older login can still
+// write past the closure, so nothing is reported.
+func (e *ReadinessEvidence) ProveComponents(tx *gorm.DB, area string, parts ...RouteComponentEvidence) error {
+	if area != DeviceManagement && area != CommandDelivery {
+		return errors.New("control writer floor: unknown owner " + strconv.Quote(area))
+	}
+	if len(parts) == 0 || tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	var admission []int64
+	if err := tx.Raw(`SELECT generation FROM "`+area+`".control_writer_admission WHERE singleton AND minimum_protocol >= ?`,
+		WriterProtocol).Scan(&admission).Error; err != nil || len(admission) != 1 {
+		return err
+	}
+	for _, p := range parts {
+		p.AdmissionGeneration = admission[0]
+		e.RouteComponents = append(e.RouteComponents, p)
+	}
+	return nil
+}
+
 type ReadinessEvidence struct {
 	Routes          []RouteEvidence
+	RouteComponents []RouteComponentEvidence
 	Tenant          string
 	WriterUID       string
 	WriterProtocol  int32

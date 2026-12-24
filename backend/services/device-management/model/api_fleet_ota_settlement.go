@@ -35,6 +35,9 @@ func fleetOTACanary(db *gorm.DB, op *FleetOperation) (*FleetOperationLine, error
 	return &line, nil
 }
 
+// fleetOTACanaryAmbiguous pauses an operation whose first line is ambiguous.
+const fleetOTACanaryAmbiguous = "OTA_CANARY_AMBIGUOUS"
+
 func fleetOTACanaryFailure(line *FleetOperationLine) string {
 	switch {
 	case line == nil:
@@ -43,6 +46,10 @@ func fleetOTACanaryFailure(line *FleetOperationLine) string {
 		return "OTA_CANARY_ERASED"
 	case line.Posting == FleetPostingRefused || line.Posting == string(ledger.PostingSkipped):
 		return "OTA_CANARY_REFUSED"
+	case line.Settlement.String == string(ledger.SettlementAmbiguous):
+		// The first line decides whether the rest go out, and nobody knows what it did: hold the
+		// operation for a person, who resolves the line (or aborts) before it can resume.
+		return fleetOTACanaryAmbiguous
 	case line.Settlement.String == string(ledger.SettlementFailed),
 		line.Settlement.String == string(ledger.SettlementSuperseded):
 		return "OTA_CANARY_" + line.Code
@@ -68,7 +75,7 @@ func (p FleetOTAPeer) FleetOTAAttemptStatus(ctx context.Context, req ota.FleetHa
 func (api *Api) settleFleetOTA(ctx context.Context, op *FleetOperation) error {
 	db := api.RDB.DB(ctx)
 	var lines []FleetOperationLine
-	if err := db.Where("operation_id = ? AND "+fleetOTAPostedUnresolved, op.ID).
+	if err := db.Where("operation_id = ? AND "+fleetOTAPostedUnresolved+" AND ota_attempt_token IS NOT NULL", op.ID).
 		Where("next_attempt_at IS NULL OR next_attempt_at <= ?", fleetTimestamp(db)).
 		Order("next_attempt_at NULLS FIRST, id").Limit(FleetDriverWorkers).Find(&lines).Error; err != nil {
 		return err
@@ -82,14 +89,18 @@ func (api *Api) settleFleetOTA(ctx context.Context, op *FleetOperation) error {
 			status, err = api.OTAHandoff.FleetOTAAttemptStatus(ask, req, line.OTAAssignmentToken.String, line.OTAAttemptToken.String)
 			cancel()
 		}
+		unreadable := err == nil && status == nil // an authenticated null answer, not a failed call
 		if err != nil {
 			status = nil
+		}
+		if unreadable {
+			err = markFleetOTAUnreadable(db, &line)
 		}
 		failures = errors.Join(failures, err, applyFleetOTAStatus(db, &line, status))
 	}
 	if op.Dispatch == FleetDispatchDispatched || op.Dispatch == FleetDispatchAborted {
 		remaining := db.Model(&FleetOperationLine{}).Select("1").Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID)
-		err := db.Model(&FleetOperation{}).Where("id = ? AND "+fleetOTASQL, op.ID).
+		err := fleetOperationAudit(db, op.Kind).Model(&FleetOperation{}).Where("id = ? AND "+fleetOTASQL, op.ID).
 			Where("evidence = 'OPEN' AND dispatch IN ('DISPATCHED','ABORTED') AND NOT EXISTS (?)", remaining).
 			UpdateColumns(map[string]any{"evidence": fleetEvidenceClosedText, "closed_at": fleetTimestamp(db)}).Error
 		failures = errors.Join(failures, err)
@@ -105,6 +116,26 @@ func fleetOTAPollDelay(posted sql.NullTime, now time.Time) time.Duration {
 		return time.Second
 	}
 	return min(max(now.Sub(posted.Time)/20, time.Second), 5*time.Minute)
+}
+
+// FleetOTAUnreadableCode is the reason code of a posted line that never produced a readable status.
+const FleetOTAUnreadableCode = "OTA_STATUS_UNREADABLE"
+
+// fleetOTAUnreadableAfter is how long a posted line may go without any readable status before it is
+// handed to a person as ambiguous.
+const fleetOTAUnreadableAfter = 7 * 24 * time.Hour
+
+// markFleetOTAUnreadable hands a posted line that has never had a readable status to a person: seven
+// days after posting, by the database clock, the update-management side still answers (authenticated)
+// that it knows no such attempt, so the line becomes AMBIGUOUS and the ordinary resolve applies. It is
+// not closed on its own. Real evidence that arrives later still wins while nobody has resolved the line,
+// because applyFleetOTAStatus overwrites any unresolved line with a newer version.
+func markFleetOTAUnreadable(db *gorm.DB, line *FleetOperationLine) error {
+	return db.Model(&FleetOperationLine{}).
+		Where("id = ? AND tenant_id = ? AND operation_id = ? AND "+fleetOTAPostedUnresolved, line.ID, line.TenantId, line.OperationId).
+		Where("settlement IS NULL AND evidence_revision IS NULL AND posted_at < ?", fleetTimestampAfter(db, -fleetOTAUnreadableAfter, time.Time{})).
+		UpdateColumns(map[string]any{"settlement": ledger.SettlementAmbiguous, "settled_at": fleetTimestamp(db),
+			"code": FleetOTAUnreadableCode, "detail": "no readable attempt status since the line was posted"}).Error
 }
 
 func applyFleetOTAStatus(db *gorm.DB, line *FleetOperationLine, status *ota.FleetAttemptStatus) error {

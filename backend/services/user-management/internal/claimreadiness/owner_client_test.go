@@ -250,6 +250,30 @@ func TestIdentifyRejectsContainerReplacementDuringRPC(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, cj.ActivationKeyID(ownerPub), proof.Boot.KeyID)
 
+	t.Run("renew against the identified boot", func(t *testing.T) {
+		call := c.call
+		defer func() { c.call = call }()
+		statement := []byte("released continuity")
+		c.call = func(ctx context.Context, ip string, boot cj.OwnerBoot, keys cj.CollectorKeys, action string, request []byte) ([]byte, cj.OwnerBoot, error) {
+			if action != "renew" {
+				return call(ctx, ip, boot, keys, action, request)
+			}
+			require.Equal(t, proof.Boot, boot)
+			require.Equal(t, w.IP, ip)
+			data, err := cj.VerifyActivationEvidence(cj.PurposeRenew, request, keys.Live)
+			require.NoError(t, err)
+			var challenge cj.OwnerChallengeRequest
+			require.NoError(t, json.Unmarshal(data, &challenge))
+			require.Equal(t, boot, challenge.Boot)
+			require.Equal(t, statement, challenge.Continuity)
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.True(t, challenge.Deadline.Equal(deadline))
+			return []byte("verified"), boot, nil
+		}
+		require.NoError(t, c.Renew(t.Context(), area, w, statement))
+	})
+
 	replaceOnAnswer = true
 	_, err = c.Identify(t.Context(), area, w)
 	require.ErrorIs(t, err, cj.ErrOwnerProof, "the answer came from the previous container")

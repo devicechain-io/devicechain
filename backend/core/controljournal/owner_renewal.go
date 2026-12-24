@@ -26,12 +26,49 @@ type OwnerChallengeRequest struct {
 	Deadline   time.Time
 	Continuity []byte
 	BrokerLook *PublisherBrokerLook `json:",omitempty"`
+	Review     *PublisherReview     `json:",omitempty"`
 }
 
-// PublisherBrokerLook asks DM for topology only, even if the publisher is connected.
+// PublisherBrokerLook asks DM for topology only, even if the publisher is
+// connected. With Absent, DM also refuses unless no server holds its connection.
 type PublisherBrokerLook struct {
-	Look ShadowLook
-	Pods map[string]string
+	Look   ShadowLook
+	Pods   map[string]string
+	Absent bool `json:",omitempty"`
+}
+
+// PublisherReview drives CD's review of one stopped publisher. Begin opens a
+// look at a boot and Finish returns what the census saw. With neither, CD lists
+// the registered boots that sort after After. Only CD judges the evidence.
+type PublisherReview struct {
+	After  string                   `json:",omitempty"`
+	Begin  string                   `json:",omitempty"`
+	Finish *ShadowCensusObservation `json:",omitempty"`
+}
+
+func (q PublisherReview) valid() bool {
+	if q.Finish != nil {
+		return q.After == "" && q.Begin == "" && q.Finish.BootID != "" && q.Finish.LookID != ""
+	}
+	return q.After == "" || q.Begin == ""
+}
+
+// PublisherReviewed answers a list with Boots and a begin with Look. A begin
+// without a Look, and an answered finish, mean that CD cleared the boot.
+type PublisherReviewed struct {
+	Boots []ShadowBoot `json:",omitempty"`
+	Look  *ShadowLook  `json:",omitempty"`
+}
+
+func (r PublisherReviewed) answers(q PublisherReview) bool {
+	if q.Begin != "" || q.Finish != nil {
+		return len(r.Boots) == 0 && (r.Look == nil || q.Begin != "" && r.Look.BootID == q.Begin && r.Look.LookID != "")
+	}
+	return r.Look == nil && (len(r.Boots) == 0 || orderedBoots(r.Boots) && r.Boots[0].BootID > q.After)
+}
+
+type publisherReviewer interface {
+	ReviewPublisher(context.Context, PublisherReview) (PublisherReviewed, error)
 }
 
 func NewOwnerChallenge(boot OwnerBoot, deadline time.Time, statement []byte) ([]byte, error) {
@@ -40,6 +77,10 @@ func NewOwnerChallenge(boot OwnerBoot, deadline time.Time, statement []byte) ([]
 
 func NewPublisherBrokerChallenge(boot OwnerBoot, deadline time.Time, look PublisherBrokerLook) ([]byte, error) {
 	return newOwnerChallenge(OwnerChallengeRequest{Boot: boot, Deadline: deadline, BrokerLook: &look})
+}
+
+func NewPublisherReviewChallenge(boot OwnerBoot, deadline time.Time, review PublisherReview) ([]byte, error) {
+	return newOwnerChallenge(OwnerChallengeRequest{Boot: boot, Deadline: deadline, Review: &review})
 }
 
 func newOwnerChallenge(q OwnerChallengeRequest) ([]byte, error) {
@@ -52,6 +93,7 @@ type ownerAcknowledgement struct {
 	Endorsement []byte
 	Protocol    int32
 	Brokers     *ShadowBrokerObservation `json:",omitempty"`
+	Review      *PublisherReviewed       `json:",omitempty"`
 }
 
 func challengePurposes(renew bool) (ActivationPurpose, ActivationPurpose) {
@@ -82,6 +124,9 @@ func openOwnerChallenge(raw []byte, boot OwnerBoot, renew bool, live KeyLookup, 
 		l.Look.BootID == "" || l.Look.PodName == "" || l.Look.PodUID == "" || l.Look.LookID == "") {
 		return q, ErrOwnerProof
 	}
+	if q.Review != nil && (renew || boot.Area != CommandDelivery || q.BrokerLook != nil || !q.Review.valid()) {
+		return q, ErrOwnerProof
+	}
 	return q, nil
 }
 
@@ -100,6 +145,14 @@ func VerifyPublisherBrokerLook(boot OwnerBoot, request, answer []byte, live KeyL
 	return *a.Brokers, nil
 }
 
+func VerifyPublisherReview(boot OwnerBoot, request, answer []byte, live KeyLookup, now time.Time) (PublisherReviewed, error) {
+	a, err := verifyOwnerChallenge(boot, false, request, answer, live, now)
+	if err != nil || a.Review == nil {
+		return PublisherReviewed{}, ErrOwnerProof
+	}
+	return *a.Review, nil
+}
+
 func verifyOwnerChallenge(boot OwnerBoot, renew bool, request, answer []byte, live KeyLookup, now time.Time) (ownerAcknowledgement, error) {
 	var none ownerAcknowledgement
 	q, err := openOwnerChallenge(request, boot, renew, live, now)
@@ -114,7 +167,8 @@ func verifyOwnerChallenge(boot OwnerBoot, renew bool, request, answer []byte, li
 	}
 	var a ownerAcknowledgement
 	if len(answer) <= activationEvidenceHeader || decodeOwner(answer[activationEvidenceHeader:], &a) != nil ||
-		a.Protocol != WriterProtocol || a.Request != sha256.Sum256(request) || (a.Brokers != nil) != (q.BrokerLook != nil) {
+		a.Protocol != WriterProtocol || a.Request != sha256.Sum256(request) || (a.Brokers != nil) != (q.BrokerLook != nil) ||
+		(a.Review != nil) != (q.Review != nil) || a.Review != nil && !a.Review.answers(*q.Review) {
 		return none, ErrOwnerProof
 	}
 	c, err := VerifyOwnerEndorsement(boot, a.Endorsement, live, now)
@@ -148,7 +202,13 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 		if err != nil || s.Target != control.ModeEnforce || s.Floors == nil {
 			return nil, ErrOwnerProof
 		}
-		if _, err = t.process.OwnerContext(ctx, b, t.Mirror, q.Continuity, s.TenantId); err != nil {
+		if bound, err = t.process.OwnerContext(ctx, b, t.Mirror, q.Continuity, s.TenantId); err != nil {
+			return nil, err
+		}
+		if t.api == nil {
+			return nil, ErrStoreUnavailable
+		}
+		if err = t.api.CheckRelease(context.WithValue(bound, placementKey{}, check)); err != nil {
 			return nil, err
 		}
 		if err = t.install(ctx, check, q.Deadline); err != nil {
@@ -165,6 +225,17 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 			return nil, err
 		}
 		a.Brokers = &o
+	}
+	if q.Review != nil {
+		cd, ok := t.api.(publisherReviewer)
+		if !ok {
+			return nil, ErrStoreUnavailable
+		}
+		r, err := cd.ReviewPublisher(ctx, *q.Review)
+		if err != nil {
+			return nil, err
+		}
+		a.Review = &r
 	}
 	_, purpose := challengePurposes(renew)
 	data, err := ownerBytes(a)

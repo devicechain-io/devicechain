@@ -57,6 +57,12 @@ func NewReservationClient(reservations handoff.Reservations, proofs ReservationP
 	return &ReservationClient{reservations: reservations, proofs: proofs, outbox: outbox}, nil
 }
 
+// Publication can only carry a nonzero result from the one-shot transport
+// callback. Signing a caller-supplied settlement produces no such observation.
+type Publication struct{ result handoff.Settlement }
+
+func (p Publication) Result() handoff.Settlement { return p.result }
+
 // ReservedDispatch holds a verified reservation and the sender's monotonic
 // start deadline. Once a begin or cancellation is attempted, recovery only
 // reads status or replays the original settlement.
@@ -150,19 +156,23 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 		err = errors.New("cmddownlink: dispatch authorization answers another begin")
 	}
 	if err != nil {
-		// The right is always unused when it is returned and stays unused here.
-		return errors.Join(err, r.client.settle(ctx, handoff.Settlement{
+		// The right is unused and stays unused: it is a local of this call, which
+		// returns below, so nothing can consume it later. This boot can therefore
+		// record "never sent", and CD moves the attempt off IN_FLIGHT, after which
+		// its store refuses the right as well.
+		report := handoff.Settlement{
 			Attempt: r.attempt, SendHash: sendHash, Outcome: handoff.DefinitiveNoSend,
 			EvidenceHash: sha256.Sum256([]byte("dispatch authorization refused before use")),
-		}))
+		}
+		r.client.observe(report)
+		return errors.Join(err, r.client.settle(ctx, report))
 	}
 
 	// idle becomes publishing for the one send, or closed if Consume returned
 	// without one. Closed also stops a late callback, so "never sent" holds.
 	const idle, publishing, closed = 0, 1, 2
 	var phase atomic.Int32
-	var observation handoff.Outcome
-	var evidence handoff.Digest
+	report := handoff.Settlement{Attempt: r.attempt, SendHash: sendHash}
 	err = grant.Consume(func(startBy time.Time) error {
 		if r.deadline.Before(startBy) {
 			startBy = r.deadline
@@ -173,31 +183,55 @@ func (r *ReservedDispatch) Send(ctx context.Context, wireHash handoff.Digest,
 		if !phase.CompareAndSwap(idle, publishing) {
 			return errors.New("cmddownlink: dispatch authorization already consumed")
 		}
-		var err error
-		observation, evidence, err = publish(startBy)
-		if err != nil && observation == handoff.ConfirmedHandoff {
-			observation = handoff.Indeterminate // a failed send confirms nothing
+		if o, ok := r.client.proofs.(interface{ PublicationStarted(handoff.Attempt) }); ok {
+			o.PublicationStarted(r.attempt)
 		}
+		// A panic leaves nothing known. Say so, or the attempt stays marked
+		// running and this boot could never settle it, even as Indeterminate.
+		returned := false
+		defer func() {
+			if !returned {
+				r.client.observe(handoff.Settlement{Attempt: r.attempt, SendHash: sendHash,
+					Outcome: handoff.Indeterminate, EvidenceHash: sha256.Sum256([]byte("dispatch publish panicked"))})
+			}
+		}()
+		var err error
+		report.Outcome, report.EvidenceHash, err = publish(startBy)
+		returned = true
+		if err != nil && report.Outcome == handoff.ConfirmedHandoff {
+			report.Outcome = handoff.Indeterminate // a failed send confirms nothing
+		}
+		r.client.observe(report)
 		return err
 	})
 	if phase.CompareAndSwap(idle, closed) {
-		observation = handoff.DefinitiveNoSend
-		evidence = sha256.Sum256([]byte("dispatch authorization never reached the transport"))
+		// Begin was granted and the right is spent or refused, yet nothing was
+		// published and nothing can be: a hold sealed the gate, the device or
+		// coverage changed, or the budget ran out. Only this boot knows that, so
+		// it records it here, from the same place that closes the phase.
+		report.Outcome = handoff.DefinitiveNoSend
+		report.EvidenceHash = sha256.Sum256([]byte("dispatch authorization never reached the transport"))
+		r.client.observe(report)
 	}
-	if evidence == (handoff.Digest{}) ||
-		(observation != handoff.ConfirmedHandoff && observation != handoff.DefinitiveNoSend) {
-		observation = handoff.Indeterminate
+	if report.EvidenceHash == (handoff.Digest{}) ||
+		(report.Outcome != handoff.ConfirmedHandoff && report.Outcome != handoff.DefinitiveNoSend) {
+		report.Outcome = handoff.Indeterminate
 	}
-	if evidence == (handoff.Digest{}) {
-		evidence = sha256.Sum256([]byte("no definitive dispatch observation"))
+	if report.EvidenceHash == (handoff.Digest{}) {
+		report.EvidenceHash = sha256.Sum256([]byte("no definitive dispatch observation"))
 	}
-	if observation != handoff.ConfirmedHandoff && err == nil {
-		err = fmt.Errorf("cmddownlink: dispatch outcome %s", observation)
+	if report.Outcome != handoff.ConfirmedHandoff && err == nil {
+		err = fmt.Errorf("cmddownlink: dispatch outcome %s", report.Outcome)
 	}
-	settleErr := r.client.settle(ctx, handoff.Settlement{
-		Attempt: r.attempt, SendHash: sendHash, Outcome: observation, EvidenceHash: evidence,
-	})
+	settleErr := r.client.settle(ctx, report)
 	return errors.Join(err, settleErr)
+}
+
+// observe tells proofs that can use it what this boot's transport did.
+func (c *ReservationClient) observe(s handoff.Settlement) {
+	if o, ok := c.proofs.(interface{ RecordPublication(Publication) }); ok {
+		o.RecordPublication(Publication{s})
+	}
 }
 
 // GetAttempt is a recovery read. The result carries no authorization.

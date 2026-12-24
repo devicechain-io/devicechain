@@ -57,6 +57,16 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CommandReissueDetails": {
+		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
+		Symbol: "REISSUE_UNSERVED",
+		Why:    "An older pod refuses the whole document because it does not serve canReissue or reissuedFromId. getCommandReissueDetails recognises exactly that refusal and returns no details, so the history and deep links (which use their own queries) work as before and no reissue action or original-command link is offered until the upgrade completes. Any other failure is rethrown.",
+	},
+	"frontend/apps/console/src/gql/command-delivery/graphql.ts#ReissueCommand": {
+		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
+		Symbol: "REISSUE_UNSERVED",
+		Why:    "An older pod does not serve reissueCommand. The only sender is the reissue dialog, which is rendered only when the details query answers canReissue true, a field an older pod cannot answer, so the mutation is never sent to a pod that lacks it.",
+	},
 	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CreateCommand": {
 		Probe:          "frontend/apps/console/src/lib/api/command-delivery.ts",
 		Symbol:         "createCommand",

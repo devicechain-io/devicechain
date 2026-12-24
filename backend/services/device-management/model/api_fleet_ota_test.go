@@ -352,3 +352,19 @@ func TestFleetOTADeleteBeforeSeal(t *testing.T) {
 	require.NoError(t, db.Model(&FleetOperation{}).Count(&count).Error)
 	require.Zero(t, count)
 }
+
+// The driver finds ordinary operations with exactly the predicate it had before firmware existed, and
+// firmware ones by a query of their own, so an ordinary pass never pays for a firmware term over every
+// retained header.
+func TestFleetDriverOrdinaryScopeIsUnchangedByFirmware(t *testing.T) {
+	api, ctx := otaFixture(t)
+	sql := func(scope func(*gorm.DB) *gorm.DB) string {
+		return api.RDB.DB(ctx).Session(&gorm.Session{DryRun: true}).Model(&FleetOperation{}).Scopes(scope).Find(&[]FleetOperation{}).Statement.SQL.String()
+	}
+	api.OTAHandoff = nil
+	before := sql(api.fleetDriverScope)
+	api.OTAHandoff = FleetOTAPeer{}
+	require.Equal(t, before, sql(api.fleetOrdinaryDriverScope), "the ordinary candidate query must not change when firmware is wired")
+	require.Contains(t, sql(api.fleetOTAOnlyDriverScope), fleetOTASQL)
+	require.NotContains(t, sql(api.fleetOrdinaryDriverScope), FleetKindOTAAssign)
+}

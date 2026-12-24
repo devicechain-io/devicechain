@@ -149,6 +149,9 @@ const recoveryTableCatalog = `WITH rel AS (
 SELECT coalesce(encode(sha256(convert_to(string_agg(v,E'\n' ORDER BY v COLLATE "C"),'UTF8')),'hex'),'') FROM facts`
 
 func checkControlTable(tx *gorm.DB, table, want string) error {
+	if checked, _ := tx.Statement.Context.Value(checkedCatalogKey{}).(bool); checked {
+		return nil
+	}
 	var digest string
 	query := recoveryTableCatalog
 	if table != "control_writer_admission" && table != "control_writer_generations" {
@@ -166,3 +169,7 @@ func checkControlTable(tx *gorm.DB, table, want string) error {
 	}
 	return nil
 }
+
+// checkedCatalogKey marks a read whose tables a release check inspected within the last second
+// (Journal.CheckRelease). Everything else inspects the catalog in its own snapshot.
+type checkedCatalogKey struct{}
