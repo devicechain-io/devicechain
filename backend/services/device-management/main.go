@@ -1539,6 +1539,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
+			Api.OpenCommandEvidence()
+			Api.ControlJournal.OpenStores()
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
 			}

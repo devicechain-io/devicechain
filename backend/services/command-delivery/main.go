@@ -638,6 +638,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// dispatch evidence workers reuses them.
 			DispatchFloorMetrics = model.NewDispatchFloorMetrics(Microservice)
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
+			Api.ControlJournal.OpenStores()
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in
