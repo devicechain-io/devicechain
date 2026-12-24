@@ -166,7 +166,7 @@ func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error
 			return nil
 		}
 	case fleetEventExpire:
-		if fleetOperationMaintainable(op) {
+		if fleetOperationMaintainable(op) || fleetOTAExplicit(op) {
 			return nil
 		}
 	default:
@@ -535,11 +535,18 @@ func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
 		Where("(id = ? OR dispatch IN ?)", candidate, []string{FleetDispatchRunning, FleetDispatchPaused}).
 		Where("kind NOT IN ?", []string{FleetKindFacetsSet, FleetKindDevicesSetEnabled, FleetKindGroupsMembership})
 	pending := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
-		Where("operation_id IN (?) AND posting IN ?", active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
+		Where("operation_id IN (?) AND posting IN ? AND NOT ("+fleetOTAExposurePending+")",
+			active, []string{FleetPostingPlanned, string(ledger.PostingDispatching), string(ledger.PostingUnknown)})
 	open := fleetOpenEvidenceLines(tx).Select("COUNT(*)")
 	var n int64
-	err := tx.Raw("SELECT (?) + (?)", open, pending).Scan(&n).Error
+	err := tx.Raw("SELECT (?) + (?) + (?)", open, pending, fleetOTAExposure(tx)).Scan(&n).Error
 	return n, err
+}
+
+const fleetOTAExposurePending = fleetOTAPendingSQL + " AND ota_source_instance IS NOT NULL"
+
+func fleetOTAExposure(tx *gorm.DB) *gorm.DB {
+	return tx.Model(&FleetOperationLine{}).Select("COUNT(*)").Where("(" + fleetOTAExposurePending + ")")
 }
 
 func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
@@ -552,25 +559,18 @@ func fleetOpenEvidenceLines(tx *gorm.DB) *gorm.DB {
 // only for a kind that waits for a device's report: a facets.set or devices.setEnabled line is settled by the server
 // in the same write that posts it (SERVER_APPLIED), so it never holds evidence open.
 //
-// Two counts, of disjoint sets (POSTED, and the candidate's PLANNED), each written so an index
-// answers it: the open lines are exactly the predicate of the partial index
-// ix_fleet_operation_lines_evidence_open (keyed by tenant), and the candidate's plans are its
-// (operation_id) range. As one OR'd predicate no index served the AMBIGUOUS arm, so the count read
-// every retained line under the admission locks. The literals are the index's predicate, spelled
-// as it is, so the planner can prove the index applies.
+// Count posted evidence, OTA reservations and the candidate's plans in one statement so
+// a concurrent receipt cannot move between counts. Keep each predicate separate for the
+// evidence-open, pending-handoff and planned indexes.
 func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 	if op.TargetKind == fleetTargetKindSnapshot {
 		return fleetSnapshotExposure(tx, op.ID)
 	}
-	var open, planned int64
-	if err := fleetOpenEvidenceLines(tx).Count(&open).Error; err != nil {
-		return 0, err
-	}
-	if fleetServerAppliedKind(op.Kind) {
-		return open, nil
-	}
-	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
-	return open + planned, err
+	planned := tx.Model(&FleetOperationLine{}).Select("COUNT(*)").
+		Where("? AND operation_id = ? AND "+fleetPlannedPredicate, !fleetServerAppliedKind(op.Kind), op.ID)
+	var n int64
+	err := tx.Raw("SELECT (?) + (?) + (?)", fleetOpenEvidenceLines(tx).Select("COUNT(*)"), planned, fleetOTAExposure(tx)).Scan(&n).Error
+	return n, err
 }
 
 // PauseFleetOperation stops new reservations. An OTA reservation that already
@@ -893,6 +893,15 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		}
 		if op.Dispatch != FleetDispatchPaused {
 			return nil, nil, illegal(op, "resumed")
+		}
+		if fleetOTAExplicit(op) {
+			canary, err := fleetOTACanary(tx.Clauses(clause.Locking{Strength: "SHARE"}), op)
+			if err != nil {
+				return nil, nil, err
+			}
+			if reason := fleetOTACanaryFailure(canary); reason != "" {
+				return nil, nil, fleetErr(FleetCodeIllegalTransition, "%s requires a new operation and approval", reason)
+			}
 		}
 		if contractDigest != op.ContractDigest {
 			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")

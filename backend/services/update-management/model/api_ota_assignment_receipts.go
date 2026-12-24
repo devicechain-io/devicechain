@@ -328,20 +328,13 @@ func (api *Api) OTAAssignmentEligibility(ctx context.Context, artifactToken stri
 	}, profiles, nil
 }
 
-// OTAAttemptStatus is the exact attempt's reducer evidence at one observed version.
-type OTAAttemptStatus struct {
-	State       ota.State
-	Version     int64
-	FailureCode string
-}
-
 // ReadOTAAttemptStatus returns nil when the receipt and the two references do not identify a
 // readable attempt. Superseded assignments still resolve to their original attempt.
-func (api *Api) ReadOTAAttemptStatus(ctx context.Context, key OTAReceiptKey, assignmentToken, attemptToken string) (*OTAAttemptStatus, error) {
-	var rows []OTAAttemptStatus
+func (api *Api) ReadOTAAttemptStatus(ctx context.Context, key OTAReceiptKey, assignmentToken, attemptToken string) (*ota.FleetAttemptStatus, error) {
+	var rows []ota.FleetAttemptStatus
 	err := api.otaReceiptTx(ctx, key, func(tx *gorm.DB) error {
 		return key.query(tx).
-			Select("at.state, at.version, at.failure_code").
+			Select("at.state, at.version, at.failure_code, at.failure_detail").
 			Joins("JOIN update_assignments a ON a.tenant_id = ota_assignment_receipts.tenant_id AND a.token = ota_assignment_receipts.assignment_token").
 			Joins("JOIN update_attempts at ON at.tenant_id = a.tenant_id AND at.assignment_id = a.id AND at.token = ota_assignment_receipts.attempt_token").
 			Where("a.token = ? AND at.token = ?", assignmentToken, attemptToken).Limit(1).Find(&rows).Error

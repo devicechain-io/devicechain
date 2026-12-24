@@ -28,6 +28,7 @@ import (
 type FleetOTAAssignIntent struct {
 	ArtifactToken string `json:"artifactToken"`
 	MaxInFlight   int32  `json:"maxInFlight"`
+	CanaryFirst   bool   `json:"canaryFirst,omitempty"`
 }
 
 type FleetOTAArtifact struct {
@@ -42,6 +43,7 @@ type FleetOTAArtifact struct {
 type fleetOTAContractIntent struct {
 	FleetOTAArtifact
 	MaxInFlight int32 `json:"maxInFlight"`
+	CanaryFirst bool  `json:"canaryFirst,omitempty"`
 }
 
 func normalizeFleetOTA(in FleetOTAAssignIntent) (FleetOTAAssignIntent, error) {
@@ -141,13 +143,17 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 		return nil, err
 	}
 	sealed := *n
-	sealed.intent = fleetOTAContractIntent{artifact, in.MaxInFlight}
+	sealed.intent = fleetOTAContractIntent{artifact, in.MaxInFlight, in.CanaryFirst}
 	body, err := ledger.Canonical(sealed.intent)
 	if err != nil {
 		return nil, err
 	}
 	sealed.intentJSON = string(body)
-	return buildFleetPlanWithDecisions(&sealed, ids, refusals)
+	plan, err := buildFleetPlanWithDecisions(&sealed, ids, refusals)
+	if err == nil && in.CanaryFirst && plan.Lines[0].TargetId == nil {
+		return nil, fleetErr(FleetCodeInvalidRequest, "the first OTA device must be admitted for a canary")
+	}
+	return plan, err
 }
 
 // DeleteDevice locks the device FOR UPDATE before redacting existing lines.

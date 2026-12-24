@@ -20,6 +20,7 @@ import (
 
 type fleetOTAPeer interface {
 	FleetOTAHandoff(ctx context.Context, request ota.FleetHandoff, send bool) (*ota.FleetReceipt, error)
+	FleetOTAAttemptStatus(ctx context.Context, request ota.FleetHandoff, assignment, attempt string) (*ota.FleetAttemptStatus, error)
 }
 
 func (p FleetOTAPeer) FleetOTAHandoff(ctx context.Context, req ota.FleetHandoff, send bool) (*ota.FleetReceipt, error) {
@@ -39,6 +40,8 @@ func (p FleetOTAPeer) FleetOTAHandoff(ctx context.Context, req ota.FleetHandoff,
 
 const fleetOTAPending = string(ledger.PostingDispatching)
 const fleetOTAPendingSQL = "posting = '" + fleetOTAPending + "' AND redacted_at IS NULL"
+const fleetOTAPostedUnresolved = "posting = 'POSTED' AND redacted_at IS NULL AND (settlement IS NULL OR settlement = 'AMBIGUOUS')"
+const fleetOTAUnresolved = "((" + fleetOTAPendingSQL + ") OR (" + fleetOTAPostedUnresolved + "))"
 
 func fleetOTAPendingLines(db *gorm.DB, op uint) *gorm.DB {
 	return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetOTAPendingSQL, op)
@@ -59,9 +62,17 @@ func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOper
 		(intent.MinimumTrust == ota.TrustSigned && core.ValidateToken(intent.SignerToken) != nil) {
 		return "", errors.New("invalid sealed OTA capacity or signer")
 	}
+	if intent.CanaryFirst && line.Ordinal != 1 {
+		var canary FleetOperationLine
+		if err := fleetOTACanaryLine(tx, op.ID, &canary); err != nil {
+			return "", err
+		}
+		if canary.Settlement.String != string(ledger.SettlementConfirmed) {
+			return FleetPostCapacity, nil
+		}
+	}
 	var occupied int64
-	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND ("+fleetOTAPendingSQL+
-		" OR (posting = 'POSTED' AND redacted_at IS NULL AND (settlement IS NULL OR settlement = 'AMBIGUOUS')))", op.ID).
+	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID).
 		Count(&occupied).Error; err != nil {
 		return "", err
 	}
@@ -105,23 +116,9 @@ func (api *Api) sendFleetOTA(ctx context.Context, op *FleetOperation, lineID uin
 		}
 		return FleetPostResult{}, err
 	}
-	var intent fleetOTAContractIntent
-	if err := json.Unmarshal([]byte(op.Intent), &intent); err != nil {
-		return FleetPostResult{}, err
-	}
-	artifactID, err := strconv.ParseUint(intent.ArtifactID, 10, strconv.IntSize)
+	req, err := fleetOTARequest(op, &line)
 	if err != nil {
 		return FleetPostResult{}, err
-	}
-	if !line.OTATenantEpoch.Valid {
-		return FleetPostResult{}, errors.New("OTA reservation is missing its tenant epoch")
-	}
-	req := ota.FleetHandoff{
-		TenantEpoch:    line.OTATenantEpoch.Time.UTC(),
-		SourceInstance: line.OTASourceInstance.String, OperationID: line.OperationId, LineID: int64(line.ID),
-		DeviceToken: line.TargetKey, DeviceIncarnation: line.TargetIncarnation.Int64,
-		ArtifactID: uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
-		Component: intent.Component, MinimumTrust: intent.MinimumTrust, SignerToken: intent.SignerToken,
 	}
 	receipt, err := api.OTAHandoff.FleetOTAHandoff(ctx, req, false)
 	if err == nil && receipt == nil {
@@ -140,7 +137,7 @@ func (api *Api) sendFleetOTA(ctx context.Context, op *FleetOperation, lineID uin
 		changes["posting"], changes["code"], changes["detail"] = FleetPostingRefused, receipt.RefusalCode, receipt.RefusalDetail
 	case receipt.RefusalCode == "" && core.ValidateToken(receipt.AssignmentToken) == nil && core.ValidateToken(receipt.AttemptToken) == nil:
 		result = FleetPostResult{Outcome: FleetPosted}
-		changes["posting"], changes["posted_at"] = FleetPostingPosted, fleetTimestamp(db)
+		changes["posting"], changes["posted_at"], changes["next_attempt_at"] = FleetPostingPosted, fleetTimestamp(db), nil
 		changes["ota_assignment_token"], changes["ota_attempt_token"] = receipt.AssignmentToken, receipt.AttemptToken
 	default:
 		return FleetPostResult{}, errors.New("invalid OTA assignment receipt")
@@ -150,6 +147,27 @@ func (api *Api) sendFleetOTA(ctx context.Context, op *FleetOperation, lineID uin
 		result.Outcome = FleetPostLostRace
 	}
 	return result, write.Error
+}
+
+func fleetOTARequest(op *FleetOperation, line *FleetOperationLine) (ota.FleetHandoff, error) {
+	var intent fleetOTAContractIntent
+	if err := json.Unmarshal([]byte(op.Intent), &intent); err != nil {
+		return ota.FleetHandoff{}, err
+	}
+	artifactID, err := strconv.ParseUint(intent.ArtifactID, 10, strconv.IntSize)
+	if err != nil {
+		return ota.FleetHandoff{}, err
+	}
+	if !line.OTATenantEpoch.Valid {
+		return ota.FleetHandoff{}, errors.New("OTA reservation is missing its tenant epoch")
+	}
+	return ota.FleetHandoff{
+		TenantEpoch:    line.OTATenantEpoch.Time.UTC(),
+		SourceInstance: line.OTASourceInstance.String, OperationID: line.OperationId, LineID: int64(line.ID),
+		DeviceToken: line.TargetKey, DeviceIncarnation: line.TargetIncarnation.Int64,
+		ArtifactID: uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
+		Component: intent.Component, MinimumTrust: intent.MinimumTrust, SignerToken: intent.SignerToken,
+	}, nil
 }
 
 // Recover committed reservations even after pause or abort.
