@@ -73,14 +73,14 @@ func (r *SchemaResolver) CreateCommand(ctx context.Context, args struct {
 	// forged cause is refused even for a token that already exists. No new authority: a new
 	// event-processing asking an old user-management for one would have its whole service token
 	// refused during a rolling upgrade.
-	if args.Request.Cause != nil {
+	if args.Request.Cause != nil || args.Request.SourceUnit != nil {
 		if err := auth.AuthorizeService(ctx, auth.CommandWrite); err != nil {
 			return nil, err
 		}
 	}
 
 	api := r.GetApi(ctx)
-	created, err := api.CreateCommandFromCaller(ctx, &args.Request)
+	created, err := api.CreateCommand(ctx, &args.Request)
 	return r.commandEnqueueResult(ctx, created, err)
 }
 

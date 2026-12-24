@@ -91,6 +91,7 @@ type Receipt struct {
 // CEL predicate (set by the predicate layer in the real service; set directly in tests).
 // For Absence, any event is a heartbeat and Match is ignored.
 type Event struct {
+	Unit  *SourceUnit `json:",omitempty"`
 	Seq   uint64
 	Key   SeriesKey
 	Time  time.Time
@@ -112,6 +113,19 @@ type Event struct {
 	// idx is the event's position in its message, set by the sharded engine so a detection can be
 	// ordered among the message's others (ord.go). Unset, and unused, for the single engine.
 	idx int32
+}
+
+// SourceUnit is the physical source, with zero generation naming the original hardware.
+type SourceUnit struct {
+	DeviceID   uint64 `json:"deviceId"`
+	Generation uint64 `json:"generation"`
+}
+
+func sharedUnit(a, b *SourceUnit) *SourceUnit {
+	if a != nil && b != nil && *a == *b {
+		return a
+	}
+	return nil
 }
 
 // PresenceEdge is the payload of a Connectivity Event: the transition's session epoch (the
@@ -227,6 +241,7 @@ type Detection struct {
 	ord      emitOrd
 	Value    float64
 	HasValue bool
+	Unit     *SourceUnit `json:",omitempty"`
 }
 
 // Engine is the single-writer detection core for one partition. It is fed Events (and
@@ -1357,7 +1372,7 @@ func (e *Engine) applyConnectivity(ev Event, r Rule) {
 		e.resolveLatched(r, ev.Key, ev.Time)
 	} else {
 		// Went offline → raise the offline alarm (idempotent via the latch: a re-raise is a no-op).
-		e.emit(r, ev.Key, ev.Time)
+		e.emitDetection(r, ev.Key, ev.Time, 0, false, ev.Unit)
 	}
 }
 
@@ -1392,7 +1407,7 @@ func (e *Engine) fire(key SeriesKey, deadline time.Time) {
 		// opens a fresh session (re-arms the wheel).
 		if pa, ok := e.session[key]; ok {
 			if cmp(r.Op, pa.value(r.Agg), r.Thresh) {
-				e.emitValue(r, key, deadline, pa.value(r.Agg))
+				e.emitValue(r, key, deadline, pa.value(r.Agg), pa.unit)
 			} else {
 				e.resolve(r, key, deadline)
 			}
@@ -1491,23 +1506,19 @@ func (e *Engine) raiseInput(key SeriesKey) time.Time {
 // a sustained breach is one alarm, not a flood. The falling edge (resolve) emits the matching
 // Resolved.
 func (e *Engine) emit(r Rule, key SeriesKey, at time.Time) {
-	var ok bool
-	at, ok = e.latch(key, at)
-	if !ok {
-		return
-	}
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at}))
+	e.emitDetection(r, key, at, 0, false, nil)
 }
 
 // emitValue raises a detection carrying a COMPUTED scalar the fire is about (the delta/rate, or a
 // window/session aggregate) — always present, so HasValue is true. Latched exactly like emit.
-func (e *Engine) emitValue(r Rule, key SeriesKey, at time.Time, value float64) {
-	var ok bool
-	at, ok = e.latch(key, at)
-	if !ok {
-		return
+func (e *Engine) emitValue(r Rule, key SeriesKey, at time.Time, value float64, unit *SourceUnit) {
+	e.emitDetection(r, key, at, value, true, unit)
+}
+
+func (e *Engine) emitDetection(r Rule, key SeriesKey, at time.Time, value float64, hasValue bool, unit *SourceUnit) {
+	if at, ok := e.latch(key, at); ok {
+		e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Value: value, HasValue: hasValue, Unit: unit}))
 	}
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Value: value, HasValue: true}))
 }
 
 // emitSample raises a detection carrying the triggering EVENT's own sample value (Threshold,
@@ -1527,16 +1538,11 @@ func (e *Engine) emitSample(r Rule, ev Event) { e.emitSampleAt(r, ev, ev.Time) }
 // Repeating run completed by a late sample raises at the series' newest instant (trailingWindow),
 // still carrying the sample that completed it.
 func (e *Engine) emitSampleAt(r Rule, ev Event, at time.Time) {
-	var ok bool
-	at, ok = e.latch(ev.Key, at)
-	if !ok {
-		return
-	}
 	value, hasValue := ev.Value, ev.HasValue
 	if hasValue && (math.IsNaN(value) || math.IsInf(value, 0)) {
 		value, hasValue = 0, false
 	}
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: ev.Key.Series, Kind: r.Kind, At: at, Value: value, HasValue: hasValue}))
+	e.emitDetection(r, ev.Key, at, value, hasValue, ev.Unit)
 }
 
 // resolve emits a Resolved detection (ADR-057 falling edge) for a series that is currently raised,

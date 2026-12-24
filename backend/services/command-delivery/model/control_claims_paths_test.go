@@ -98,8 +98,7 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
 	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
-	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommandFromCaller", "", nil},
-	{claimsCD + "model/cause.go", "Api.CreateCommandFromCaller", "CreateCommand", "", nil},
+	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
 	{claimsCD + "graphql/mutations.go", "SchemaResolver.ReissueCommand", "ReissueCommand", "", nil},
 	{claimsCD + "model/api_reissue.go", "Api.ReissueCommand", "CreateCommand", "", nil},
 	{claimsCD + "model/unit_closure.go", "closeReplacedCommands", "write Command", "",

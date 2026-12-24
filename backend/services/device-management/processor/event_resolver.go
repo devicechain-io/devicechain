@@ -1327,7 +1327,7 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 			return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated), perr
 		}
 		if presented != nil {
-			device, err := rez.Api.AuthenticateDevice(ctx, presented, time.Now())
+			device, err := rez.Api.AuthenticateDevice(model.WithEventSourceUnit(ctx), presented, time.Now())
 			switch {
 			case err == nil:
 			case errors.Is(err, model.ErrCredentialReadInvalidated):
@@ -1552,6 +1552,10 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 		if result.Resolved != nil {
 			result.Resolved.SenderPrincipalKind = &kind
 			result.Resolved.SenderPrincipalId = principalId
+			if kind == resolvedevent.PrincipalKind_DEVICE_DIRECT && device.ConnectUnit.Bound {
+				generation := uint64(device.ConnectUnit.Generation)
+				result.Resolved.UnitGeneration = &generation
+			}
 			if disabled {
 				result.Resolved.SourceDeviceDisabled = true
 			}

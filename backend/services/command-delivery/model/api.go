@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -487,6 +488,20 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 	}
 
+	// An instance-wide service presents the tenant in the authenticated request context.
+	// Bind its claims before the unitswap gate checks that tenant under the write lock.
+	automation := false
+	if api.Replacement != nil {
+		claims, _ := auth.ClaimsFromContext(ctx)
+		service := claims != nil && claims.TokenType == auth.TokenTypeService
+		automation = request.SourceUnit != nil || request.Cause != nil || service && claims.Username == "event-processing"
+		if automation && service && claims.Tenant == "" {
+			bound := *claims
+			bound.Tenant, _ = core.TenantFromContext(ctx)
+			ctx = auth.WithClaims(ctx, &bound)
+		}
+	}
+
 	// Reject a malformed JSON payload here, with a code, rather than letting it reach the
 	// column helper — which would deliver a command stripped of its arguments. Same for the
 	// metadata blob. This guard predates rdb.JSONInputOf returning an error and is no longer
@@ -576,6 +591,13 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		isVerdict := errors.As(err, &verdict)
 		if (err == nil || isVerdict) && !inScope(scope, anchors) {
 			return nil, rejected(RejectDeviceNotFound, "cannot enqueue command: device %q does not exist", request.DeviceToken)
+		}
+		if automation && (err == nil || isVerdict && unit.DeviceID != 0) {
+			source := request.SourceUnit
+			if source == nil || source.DeviceID != strconv.FormatUint(uint64(unit.DeviceID), 10) ||
+				source.Generation != strconv.FormatUint(uint64(unit.Generation), 10) {
+				return nil, rejected(RejectDeviceReplaced, "the automation is not bound to the current physical unit")
+			}
 		}
 		switch {
 		case isVerdict:

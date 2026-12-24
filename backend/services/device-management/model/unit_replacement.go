@@ -129,6 +129,7 @@ type ConnectUnit struct {
 	Prior      bool
 	Pending    bool
 	Checked    bool
+	Bound      bool // credential proves this exact generation
 }
 
 // CheckConnectUnit is called only after proof of the password or token. MQTT
@@ -178,7 +179,9 @@ func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
 	if row.Qualified && !currentCredential(&row.DeviceCredential, row.UnitGeneration) {
 		return 0, ErrCredentialNotResolved
 	}
-	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true}
+	d.ConnectUnit = ConnectUnit{Generation: row.UnitGeneration, Prior: row.PriorUnit, Pending: row.Pending, Checked: true,
+		Bound: !row.Pending && (currentCredential(&row.DeviceCredential, row.UnitGeneration) ||
+			row.UnitGeneration == 0 && !row.PriorUnit && row.ReplacementGeneration == nil)}
 	return row.UnitGeneration, nil
 }
 
