@@ -7,11 +7,13 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -22,19 +24,21 @@ func dispatchRequest(dispatch bool) *ControlAdmissionRequest {
 }
 
 type dispatchRig struct {
-	api *Api
-	ctx context.Context
-	db  *gorm.DB
+	api      *Api
+	ctx      context.Context
+	db       *gorm.DB
+	replaced *bool // set to withdraw the route's verification key: the route is then refused
 }
 
 func newDispatchRig(t *testing.T) dispatchRig {
 	api, ctx, _ := controlFixture(t)
-	ctx = signedFloorContext(t, ctx, enableLogicalFloors(t))
+	replaced := new(bool)
+	ctx = signedFloorContextFor(t, ctx, enableLogicalFloors(t), 0, replaced)
 	tenant, _ := core.TenantFromContext(ctx)
 	ctx = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Tenant: tenant, Authorities: []string{"device:read"}})
 	db := api.RDB.DB(ctx)
 	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&holdIntent{}, &controlProjection{}))
-	return dispatchRig{api, ctx, db}
+	return dispatchRig{api, ctx, db, replaced}
 }
 
 func (r dispatchRig) facts(t *testing.T) *ControlAdmissionEvidence {
@@ -100,4 +104,59 @@ func TestNoDispatchNoDispatchQueries(t *testing.T) {
 	require.Zero(t, offHolds)
 	require.Equal(t, 1, onHolds)
 	require.Equal(t, off+3, on)
+}
+
+func countStatements(t *testing.T, r dispatchRig, req *ControlAdmissionRequest) (int, *ControlAdmissionEvidence, error) {
+	n := 0
+	require.NoError(t, r.api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:count-all", func(*gorm.DB) { n++ }))
+	defer r.api.RDB.Database.Callback().Query().Remove("test:count-all")
+	got, err := r.api.ControlAdmissionEvidenceFor(r.ctx, req)
+	return n, got, err
+}
+
+// With claims off a dispatch read is an ordinary evidence read: no fact is told, no statement is
+// added, and a tenant whose purge fence stands (which the floor read would refuse) is answered as
+// before.
+func TestDispatchFactsAreNullAndFreeWithClaimsOff(t *testing.T) {
+	r := newDispatchRig(t)
+	attributeClaimsEnabled = false
+	off, _, err := countStatements(t, r, dispatchRequest(false))
+	require.NoError(t, err)
+	on, got, err := countStatements(t, r, dispatchRequest(true))
+	require.NoError(t, err)
+	require.Equal(t, off, on, "a dispatch read added statements with claims off")
+	require.NotNil(t, got.Dispatch)
+	require.Nil(t, got.Dispatch.Clear)
+	require.Nil(t, got.Dispatch.Floor)
+	require.Nil(t, got.Dispatch.Activation)
+
+	tenant, _ := core.TenantFromContext(r.ctx)
+	sys := r.api.RDB.Database.WithContext(core.WithSystemContext(r.ctx))
+	require.NoError(t, sys.AutoMigrate(&rdb.PurgedTenant{}))
+	require.NoError(t, sys.Create(&rdb.PurgedTenant{Token: tenant, Epoch: got.At.Add(-time.Hour), PlantedAt: got.At.Add(-time.Hour)}).Error)
+	purged, err := r.api.ControlAdmissionEvidenceFor(r.ctx, dispatchRequest(true))
+	require.NoError(t, err, "a standing purge fence failed an evidence read with claims off")
+	require.Equal(t, got.Entries, purged.Entries)
+	require.Nil(t, purged.Dispatch.Floor)
+}
+
+// A route refusal (SHADOW, or no signed route yet) leaves the facts unknown and keeps the entries;
+// a database error still fails the read.
+func TestDispatchRouteRefusalKeepsEntriesAndDatabaseErrorFails(t *testing.T) {
+	r := newDispatchRig(t)
+	whole := r.facts(t)
+	require.NotNil(t, whole.Dispatch.Floor)
+	*r.replaced = true
+	got, err := r.api.ControlAdmissionEvidenceFor(r.ctx, dispatchRequest(true))
+	require.NoError(t, err, "a refused route failed the whole answer")
+	require.Equal(t, whole.Entries, got.Entries)
+	require.Nil(t, got.Dispatch.Floor)
+	require.Nil(t, got.Dispatch.Clear, "a clearance was told beside an unknown floor")
+	require.Nil(t, got.Dispatch.Activation)
+
+	*r.replaced = false
+	sys := r.api.RDB.Database.WithContext(core.WithSystemContext(r.ctx))
+	require.NoError(t, sys.Migrator().DropTable(&holdIntent{}))
+	_, err = r.api.ControlAdmissionEvidenceFor(r.ctx, dispatchRequest(true))
+	require.Error(t, err, "a database error was swallowed")
 }

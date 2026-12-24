@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -127,18 +128,24 @@ type DispatchFacts struct {
 }
 
 // readDispatchFacts runs inside the coverage transaction, after its last coverage statement.
+// With claims off it reads nothing and leaves every fact unknown, so an evidence read costs the
+// same with and without dispatch. A route refusal (a tenant still in SHADOW, or with no signed
+// route yet) also leaves every fact unknown and keeps the entries; a database error fails the read.
 func (api *Api) readDispatchFacts(ctx context.Context, tx *gorm.DB, at time.Time, out *DispatchFacts) error {
+	if !attributeClaimsEnabled {
+		return nil
+	}
 	tenant, _ := core.TenantFromContext(ctx)
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	floor := control.ClaimFloor{Tenant: tenant, Group: placement.Group, Placement: placement.Generation}
 	if err := api.floorReader(ctx, placement, false, tenant, &floor, at)(tx); err != nil {
+		if errors.Is(err, controljournal.ErrOwnerProof) {
+			return nil
+		}
 		return err
 	}
 	if floor.Valid() {
 		out.Floor = &floor
-	}
-	if !attributeClaimsEnabled {
-		return nil
 	}
 	hold, err := outstandingHold(tx)
 	if err != nil {
