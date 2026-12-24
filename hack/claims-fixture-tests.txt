@@ -69,3 +69,5 @@ backend/services/command-delivery postgres TestShadowPublishSurvivesTakeoverPG
 backend/services/command-delivery postgres TestClaimsV20CDRouteOperationPostgres
 backend/services/device-management postgres TestClaimsV20DMRouteOperationPostgres
 backend/services/device-management postgres TestClaimsV20DMRouteAbortPostgres
+backend/services/command-delivery postgres TestPublisherDecisionRecordPG
+backend/services/command-delivery postgres TestPublisherDecisionEndsSendsPG

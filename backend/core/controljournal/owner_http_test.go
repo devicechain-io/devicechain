@@ -471,6 +471,7 @@ func TestOwnerPublisherReview(t *testing.T) {
 	other := PublisherReviewed{Look: &ShadowLook{ShadowBoot: ShadowBoot{BootID: "peer"}, LookID: "look"}}
 	call := func(q PublisherReview, reply PublisherReviewed) (PublisherReviewed, error) {
 		addr := serveWire(t, NewOwnerTransport(f.p, reviewAPI{&wireAPI{}, func(got PublisherReview) (PublisherReviewed, error) {
+			q.Instance = b.Instance
 			require.Equal(t, q, got)
 			return reply, nil
 		}}), nil)
@@ -500,6 +501,10 @@ func TestOwnerPublisherReview(t *testing.T) {
 		"finish with a look":      {finish, look, false},
 		"two steps":               {PublisherReview{Begin: "b", Finish: &seen}, PublisherReviewed{}, false},
 		"finish without a look":   {PublisherReview{Finish: &ShadowCensusObservation{}}, PublisherReviewed{}, false},
+		"inspect":                 {PublisherReview{Inspect: "b"}, PublisherReviewed{Blocked: &BlockedPublisher{ShadowBoot: seen.ShadowBoot}}, true},
+		"inspect of another boot": {PublisherReview{Inspect: "a"}, PublisherReviewed{Blocked: &BlockedPublisher{ShadowBoot: seen.ShadowBoot}}, false},
+		"inspect with a list":     {PublisherReview{Inspect: "b"}, boots, false},
+		"inspect and begin":       {PublisherReview{Inspect: "b", Begin: "b"}, PublisherReviewed{}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := call(c.q, c.reply)

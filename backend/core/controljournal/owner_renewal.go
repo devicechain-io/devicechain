@@ -40,13 +40,24 @@ type PublisherBrokerLook struct {
 // PublisherReview drives CD's review of one stopped publisher. Begin opens a
 // look at a boot and Finish returns what the census saw. With neither, CD lists
 // the registered boots that sort after After. Only CD judges the evidence.
+// Inspect reads one boot and what it holds. Decide carries a signed
+// PublisherDecision, which the transport opens into Decided.
 type PublisherReview struct {
-	After  string                   `json:",omitempty"`
-	Begin  string                   `json:",omitempty"`
-	Finish *ShadowCensusObservation `json:",omitempty"`
+	After   string                   `json:",omitempty"`
+	Begin   string                   `json:",omitempty"`
+	Finish  *ShadowCensusObservation `json:",omitempty"`
+	Inspect string                   `json:",omitempty"`
+	Decide  []byte                   `json:",omitempty"`
+
+	// Set by the transport, never read from a request.
+	Decided  *PublisherDecision `json:"-"`
+	Instance string             `json:"-"`
 }
 
 func (q PublisherReview) valid() bool {
+	if q.Inspect != "" || q.Decide != nil {
+		return q.After == "" && q.Begin == "" && q.Finish == nil && (q.Inspect == "") != (q.Decide == nil)
+	}
 	if q.Finish != nil {
 		return q.After == "" && q.Begin == "" && q.Finish.BootID != "" && q.Finish.LookID != ""
 	}
@@ -55,12 +66,21 @@ func (q PublisherReview) valid() bool {
 
 // PublisherReviewed answers a list with Boots and a begin with Look. A begin
 // without a Look, and an answered finish, mean that CD cleared the boot.
+// Blocked is empty for a boot that is no longer registered.
 type PublisherReviewed struct {
-	Boots []ShadowBoot `json:",omitempty"`
-	Look  *ShadowLook  `json:",omitempty"`
+	Boots   []ShadowBoot      `json:",omitempty"`
+	Look    *ShadowLook       `json:",omitempty"`
+	Blocked *BlockedPublisher `json:",omitempty"`
+	Decided *DecidedPublisher `json:",omitempty"`
 }
 
 func (r PublisherReviewed) answers(q PublisherReview) bool {
+	if (r.Decided != nil) != (q.Decide != nil) || r.Blocked != nil && r.Blocked.BootID != q.Inspect {
+		return false
+	}
+	if q.Inspect != "" || q.Decide != nil {
+		return len(r.Boots) == 0 && r.Look == nil && (r.Decided == nil || r.Decided.State != "")
+	}
 	if q.Begin != "" || q.Finish != nil {
 		return len(r.Boots) == 0 && (r.Look == nil || q.Begin != "" && r.Look.BootID == q.Begin && r.Look.LookID != "")
 	}
@@ -230,6 +250,12 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 		cd, ok := t.api.(publisherReviewer)
 		if !ok {
 			return nil, ErrStoreUnavailable
+		}
+		q.Review.Instance = b.Instance
+		if q.Review.Decide != nil {
+			if q.Review.Decided, err = openPublisherDecision(q.Review.Decide, b, func(string) (ed25519.PublicKey, error) { return key, nil }); err != nil {
+				return nil, err
+			}
 		}
 		r, err := cd.ReviewPublisher(ctx, *q.Review)
 		if err != nil {

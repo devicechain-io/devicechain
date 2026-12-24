@@ -21,7 +21,7 @@ func TestActivationEvidenceVerifiesOnlyForItsPurpose(t *testing.T) {
 		return public, nil
 	}
 	payload := []byte("{ \"exact\": true }\n")
-	purposes := []ActivationPurpose{PurposePublisherStart, PurposeMQTT5Challenge, PurposeMQTT5Report,
+	purposes := []ActivationPurpose{PurposePublisherStart, PurposePublisherDecision, PurposeMQTT5Challenge, PurposeMQTT5Report,
 		PurposeContinuity, PurposeReleasedContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeIdentify, PurposeIdentified, PurposeRegistered, PurposeRenew, PurposeRenewed,
 		PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
 		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization,

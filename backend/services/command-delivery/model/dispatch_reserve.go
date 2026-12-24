@@ -187,6 +187,11 @@ func (p *reservationClaim) lock(tx *gorm.DB) error {
 	if err != nil || g.Sequence != b.GateSequence || g.State != h.ReserveRequires {
 		return errors.Join(errControlDeferred, err)
 	}
+	if req.Site == h.SiteMQTT {
+		if err := checkUndecided(tx, p.in.Certificate.Producer.BootID); err != nil {
+			return err
+		}
+	}
 	if control.Enforced {
 		if err := p.store.deliveryOpen(tx, g); err != nil {
 			return err
