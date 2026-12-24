@@ -294,8 +294,13 @@ func (api *Api) checkDevice(ctx context.Context, deviceToken string, cached bool
 // a NULL-incarnation row after delete and re-create, newer than the new device. This window
 // closes when the last v1.6 update-management pod is replaced.
 func assignmentIsForDevice(asg UpdateAssignment, facts DeviceFacts) bool {
-	if asg.UnitGeneration != facts.unitGeneration() {
-		return false
+	if live := facts.unitGeneration(); asg.UnitGeneration != live {
+		// A row written before units were stamped has no generation and belongs to the original
+		// unit: it matches only while the device is still on generation 0, so it can never be
+		// credited to a replacement. A stamped row never matches a device that reports no unit.
+		if asg.UnitGeneration.Valid || !live.Valid || live.Int64 != 0 {
+			return false
+		}
 	}
 	if asg.DeviceIncarnation.Valid {
 		return asg.DeviceIncarnation.Int64 > 0 && uint64(asg.DeviceIncarnation.Int64) == facts.Incarnation
@@ -827,6 +832,9 @@ func (api *Api) selectSignature(tx *gorm.DB, artifact *Artifact, lock bool) (*Si
 // saveAttempt writes the columns a reducer step decided, only if nobody changed the row since it
 // was read. It reports whether it won; a loser re-reads and tries again.
 func (api *Api) saveAttempt(db *gorm.DB, row UpdateAttempt, next ota.Attempt, guards ...clause.Expression) (bool, error) {
+	if row.closedForReplacement() {
+		return false, nil
+	}
 	if api.beforeSave != nil {
 		api.beforeSave(row)
 	}
@@ -896,6 +904,9 @@ func (api *Api) cancelAssignment(ctx context.Context, asg UpdateAssignment, publ
 		if view == nil {
 			return nil, refuse(CodeAssignmentNotFound, "no update assignment with token %q", assignmentToken)
 		}
+		if view.Attempt.closedForReplacement() {
+			return nil, refuse(CodeAttemptTerminal, "update %q was superseded by replacement", assignmentToken)
+		}
 		cur := view.Attempt.ToOTA(view.Assignment.Token)
 		next, err := ota.Cancel(cur, api.now())
 		switch {
@@ -951,6 +962,9 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 		}
 		if view == nil {
 			return nil, refuse(CodeAssignmentNotFound, "no update assignment with token %q", assignmentToken)
+		}
+		if view.Attempt.closedForReplacement() {
+			return nil, refuse(CodeAttemptTerminal, "update %q was superseded by replacement", assignmentToken)
 		}
 		next, err := ota.Abandon(view.Attempt.ToOTA(view.Assignment.Token), reason)
 		switch {
@@ -1130,6 +1144,12 @@ func (api *Api) ApplyReport(ctx context.Context, deviceToken string, rep ota.Rep
 	if !found {
 		return VerdictUnknownAssignment, nil
 	}
+	if api.PhysicalUnits {
+		generation, stamped := ctx.Value(reportUnitKey{}).(uint)
+		if stamped && generation != facts.Unit.Generation || !stamped && rep.Kind == ota.KindInventory {
+			return VerdictStaleIncarnation, nil
+		}
+	}
 	if rep.Kind == ota.KindInventory {
 		return api.applyInventory(ctx, deviceToken, rep, facts)
 	}
@@ -1138,7 +1158,7 @@ func (api *Api) ApplyReport(ctx context.Context, deviceToken string, rep ota.Rep
 		if err != nil {
 			return "", err
 		}
-		if asg == nil || !assignmentIsForDevice(*asg, facts) {
+		if asg == nil || !assignmentIsForDevice(*asg, facts) || api.PhysicalUnits && asg.SupersededAt.Valid {
 			return VerdictUnknownAssignment, nil
 		}
 		row, err := api.attemptOf(ctx, asg.ID)
@@ -1204,7 +1224,7 @@ func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.
 	// the installed version is an observation in its own right.
 	observed := api.observedAt(ctx)
 	if rep.Running != nil && rep.Running.Version != "" {
-		if err := api.recordInstalled(ctx, deviceToken, facts.Incarnation, rep.Component, rep.Running.Version, rep.Running.Digest,
+		if err := api.recordDeviceInstalled(ctx, deviceToken, facts, rep.Component, rep.Running.Version, rep.Running.Digest,
 			observed, InstalledSourceInventory); err != nil {
 			return "", err
 		}
@@ -1624,6 +1644,10 @@ func (api *Api) SweepDeadlines(ctx context.Context, limit int) (SweepResult, err
 		args = append(args, g.states, now.Add(-g.after))
 	}
 	due := "(" + strings.Join(clauses, " OR ") + ")"
+	if api.PhysicalUnits {
+		due += " AND NOT (failure_platform AND failure_code = ?)"
+		args = append(args, CodeDeviceReplaced)
+	}
 
 	// System scope discovers only tenant IDs with due rows. All attempt reads and writes below
 	// run with the tenant predicate enabled.
@@ -1719,6 +1743,9 @@ func (api *Api) tickOne(ctx context.Context, attemptID uint, now time.Time) (ota
 			return "", nil
 		}
 		row := rows[0]
+		if row.closedForReplacement() {
+			return "", nil
+		}
 		var asg []UpdateAssignment
 		if err := rdb.FindByKeys(api.RDB.DB(ctx), &asg, "id", []uint{row.AssignmentId}); err != nil {
 			return "", err
@@ -1764,5 +1791,5 @@ func (api *Api) recordUpdated(ctx context.Context, deviceToken string, facts Dev
 	if err := api.RDB.DB(ctx).First(&artifact, asg.ArtifactId).Error; err != nil {
 		return err
 	}
-	return api.recordInstalled(ctx, deviceToken, facts.Incarnation, asg.Component, artifact.Version, row.TargetDigest, api.observedAt(ctx), InstalledSourceUpdated)
+	return api.recordDeviceInstalled(ctx, deviceToken, facts, asg.Component, artifact.Version, row.TargetDigest, api.observedAt(ctx), InstalledSourceUpdated)
 }
