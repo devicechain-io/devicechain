@@ -182,6 +182,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		DeviceCommandsWriter, core.NewNoOpLifecycleCallbacks(), Api,
 		tenantLifecycleGate(servicePeers, safetyGates),
 		withPullChannels(presenceGate), deadLetters, DeliveryMetrics)
+	if err := wireBrokerDispatch(); err != nil {
+		return err
+	}
 	// What switched the presence gate off, if anything: the processor counts and re-warns every
 	// dispatch made without it, so the off state is not one WARN line at startup.
 	CommandDeliveryProcessor.PresenceGateOff = presenceMissing
@@ -937,4 +940,24 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	// thing that moved is a no-op, and NATS still terminates before Rdb — which is the pair
 	// that actually closes handles, and which the write-back above still precedes.
 	return Svc.Terminate(ctx)
+}
+
+func wireBrokerDispatch() error {
+	if !control.Enforced {
+		return nil
+	}
+	if servicePeers == nil {
+		return controljournal.ErrOwnerProof
+	}
+	proofs := model.NewBrokerProofs(Microservice, ownerProcess, servicePeers.Client(auth.DeviceRead, auth.TenantRead))
+	primary, ok := Api.ControlEvidence.(model.DispatchPrimary)
+	if proofs == nil || !ok {
+		return controljournal.ErrOwnerProof
+	}
+	store := &model.DispatchStore{API: Api, Authority: model.NewSignedDispatchAuthority(proofs), Primary: primary}
+	broker, err := processor.NewBrokerHandoff(store, proofs)
+	if err == nil {
+		CommandDeliveryProcessor.BrokerHandoff = broker
+	}
+	return err
 }

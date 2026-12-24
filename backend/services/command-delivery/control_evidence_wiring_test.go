@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-command-delivery/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -97,4 +98,13 @@ func TestControlEvidenceIsNotWiredWithoutTheGates(t *testing.T) {
 	Api = &model.Api{}
 	wireDeviceManagementGates(noEndpoint, svcclient.NewPeers(noEndpoint, "command-delivery"))
 	require.Nil(t, Api.ControlEvidence)
+}
+
+func TestBrokerWiringOff(t *testing.T) {
+	require.False(t, control.Enforced)
+	before, beforeApi := CommandDeliveryProcessor, Api
+	t.Cleanup(func() { CommandDeliveryProcessor, Api = before, beforeApi })
+	CommandDeliveryProcessor, Api = &processor.CommandDeliveryProcessor{}, &model.Api{}
+	require.NoError(t, wireBrokerDispatch(), "no dependencies installed")
+	require.Nil(t, CommandDeliveryProcessor.BrokerHandoff, "with enforcement off nothing is built or installed")
 }

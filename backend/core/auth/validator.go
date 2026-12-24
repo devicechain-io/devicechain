@@ -208,13 +208,26 @@ func (v *Validator) keyfunc(t *jwt.Token) (interface{}, error) {
 		return nil, fmt.Errorf("auth: unexpected signing method %q", t.Header["alg"])
 	}
 	kid, _ := t.Header["kid"].(string)
-	if key := v.lookup(kid); key != nil {
-		return key, nil
-	}
-	if key := v.tryRefresh(kid); key != nil {
+	if key := v.VerificationKey(kid); key != nil {
 		return key, nil
 	}
 	return nil, fmt.Errorf("auth: no verification key for kid %q", kid)
+}
+
+// VerificationKey follows rotation on a miss. Only call outside transactions.
+func (v *Validator) VerificationKey(kid string) *rsa.PublicKey {
+	if key := v.lookup(kid); key != nil {
+		return key
+	}
+	return v.tryRefresh(kid)
+}
+
+// CachedKey returns a trusted verification key by exact ID without network I/O.
+func (v *Validator) CachedKey(kid string) *rsa.PublicKey {
+	if v == nil || kid == "" {
+		return nil
+	}
+	return v.lookup(kid)
 }
 
 // lookup returns the public key for a kid, or nil. A token with no kid is only

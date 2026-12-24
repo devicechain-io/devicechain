@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/handoff/identity"
 	"github.com/golang-jwt/jwt/v5"
@@ -76,7 +78,7 @@ func (e *signedDispatchEvidence) Trust(_ context.Context, _ h.Binding, _ h.Opera
 	return e.issuer.Issuer, &e.issuer.Key.PublicKey, nil
 }
 
-func (e *signedDispatchEvidence) SigningKey(_ context.Context, _ h.Binding, op h.Operation, to h.Producer, _ time.Time) (h.Certification, ed25519.PrivateKey, error) {
+func (e *signedDispatchEvidence) SigningKey(_ context.Context, _ h.Binding, op h.Operation, to h.Producer, _ time.Time) (h.Certification, crypto.Signer, error) {
 	if e.lostReply {
 		return h.Certification{}, nil, errControlDeferred
 	}
@@ -232,4 +234,229 @@ func TestRetiredBootIsRefusedOnAFreshRequest(t *testing.T) {
 	evidence.registered[by] = false
 	_, err = authority.Verify(f.ctx, h.OpReserve, in, want, time.Now())
 	require.ErrorIs(t, err, errControlDeferred, "a retired boot cannot begin anything new")
+}
+
+// Only Prepare can go to the network. Each scope must be ready on entry.
+type dispatchScopes struct {
+	dispatchBoot
+	prepared map[h.Operation]bool
+}
+
+func (d dispatchScopes) Prepare(_ context.Context, s controljournal.DispatchScope) error {
+	if d.prepared[s.Operation] {
+		panic("credential preparation repeated inside store")
+	}
+	d.prepared[s.Operation] = true
+	return nil
+}
+
+func (d dispatchScopes) Local(s controljournal.DispatchScope, _ time.Time) (h.Certification, error) {
+	if !d.prepared[s.Operation] {
+		return h.Certification{}, controljournal.ErrOwnerProof
+	}
+	return d.certs[s.Operation], nil
+}
+
+func TestBrokerProofs(t *testing.T) {
+	f := newDispatchFixture(t)
+	exerciseBrokerProofs(t, f, f.request.Body)
+}
+
+func exerciseBrokerProofs(t *testing.T, f *dispatchFixture, r h.ReserveRequest) {
+	b := r.Binding
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	issuer := identity.Certifier{Issuer: "um", Key: key, ClusterIssuer: "cluster", ClusterKey: &key.PublicKey}
+	const cd = controljournal.CommandDelivery
+	boot := certifyDispatchBoot(t, issuer, b, cd, cd, "holder", h.OpReserve, h.OpReserved, h.OpBegin, h.OpAuthorize, h.OpSettle, h.OpStatus)
+	d := dispatchScopes{boot, map[h.Operation]bool{}}
+	keys := auth.NewValidator(&key.PublicKey)
+	p := &BrokerProofs{client: d, signer: boot.key, issuer: func() string { return issuer.Issuer }, key: keys.CachedKey}
+	f.Authority = NewSignedDispatchAuthority(p)
+	_, err = p.local(b, h.OpReserve, time.Now())
+	require.Error(t, err)
+	for _, site := range []h.Site{h.SiteHTTPPull, h.SiteLPWAN, h.SiteLwM2MLive, h.SiteSparkplugLive, h.SiteSparkplugWake, h.SiteLwM2MWake} {
+		other := r
+		other.Site = site
+		_, err = p.SignReserve(f.ctx, other)
+		require.Error(t, err)
+	}
+	require.Empty(t, d.prepared, "excluded site requested credentials")
+	in, err := p.SignReserve(f.ctx, r)
+	require.NoError(t, err)
+	require.Len(t, d.prepared, 6)
+	clear(d.prepared)
+	_, err = f.ReserveDispatch(f.ctx, in)
+	require.Error(t, err)
+	require.Empty(t, d.prepared)
+	in, err = p.SignReserve(f.ctx, r)
+	require.NoError(t, err)
+	_, err = p.local(b, h.OpReserve, in.Certificate.ValidUntil)
+	require.Error(t, err)
+	next := b
+	next.Incarnation++
+	_, err = p.local(next, h.OpReserve, time.Now())
+	require.Error(t, err)
+	keys.SetKeys(map[string]*rsa.PublicKey{"unrelated": &key.PublicKey})
+	_, err = p.local(b, h.OpReserve, time.Now())
+	require.Error(t, err)
+	_, err = f.ReserveDispatch(f.ctx, in)
+	require.Error(t, err)
+	keys.SetKeys(map[string]*rsa.PublicKey{in.Certificate.IssuerKeyID: &key.PublicKey})
+	out, err := f.ReserveDispatch(f.ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, p.VerifyReservation(f.ctx, out, in))
+	require.Error(t, p.ProveReconciliation(f.ctx, h.Envelope[h.Reconciliation]{}, h.Send{}, h.Digest{}, h.Unknown))
+	attempt := out.Body.Attempt
+	send, _, err := p.SignBegin(f.ctx, h.Send{Attempts: []h.Attempt{attempt}, WireHash: h.Digest{1}})
+	require.NoError(t, err)
+	right, err := f.BeginSend(f.ctx, send)
+	require.NoError(t, err)
+	require.NoError(t, p.VerifyAuthorization(f.ctx, right.Authorization(), send))
+	report := h.Settlement{Attempt: attempt, Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}, SendHash: right.Authorization().Body.SendHash}
+	require.Error(t, p.ProveSettlement(f.ctx, h.Envelope[h.Settlement]{Body: report, Certificate: in.Certificate}, h.Unknown))
+	f.primaryGeneration++
+	require.Error(t, right.Consume(func(time.Time) error { t.Fatal("changed generation reached wire"); return nil }))
+}
+
+// newBrokerProofsForIssuer certifies ops. Those in ready are already prepared.
+func newBrokerProofsForIssuer(t *testing.T, f *dispatchFixture, name string, ready []h.Operation, ops ...h.Operation) (*BrokerProofs, dispatchBoot, *string) {
+	t.Helper()
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	issuer := identity.Certifier{Issuer: name, Key: key, ClusterIssuer: "cluster", ClusterKey: &key.PublicKey}
+	const cd = controljournal.CommandDelivery
+	boot := certifyDispatchBoot(t, issuer, f.request.Body.Binding, cd, cd, "holder", ops...)
+	prepared := map[h.Operation]bool{}
+	for _, op := range ready {
+		prepared[op] = true
+	}
+	trusted := name
+	keys := auth.NewValidator(&key.PublicKey)
+	return &BrokerProofs{client: dispatchScopes{boot, prepared}, signer: boot.key, issuer: func() string { return trusted }, key: keys.CachedKey}, boot, &trusted
+}
+
+// With auth.issuerUrl set, user-management signs with that URL, not the instance
+// default. The trusted name is what the server itself signs with, so a
+// certificate naming any other issuer is refused, and so is not knowing the name.
+func TestBrokerProofsFollowTheServersIssuerName(t *testing.T) {
+	f := newDispatchFixture(t)
+	b := f.request.Body.Binding
+	const url = "https://um.example/api/user-management"
+	p, boot, trusted := newBrokerProofsForIssuer(t, f, url, []h.Operation{h.OpReserve}, h.OpReserve)
+	c, err := p.local(b, h.OpReserve, time.Now())
+	require.NoError(t, err, "an OAuth instance's issuer URL is accepted")
+	by := c.Producer
+	issuer, _, err := p.Trust(f.ctx, b, h.OpReserve, by, c.IssuerKeyID, false, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, url, issuer)
+	_, _, err = p.SigningKey(f.ctx, b, h.OpReserve, by, time.Now())
+	require.NoError(t, err)
+
+	for _, other := range []string{"", "dc-user-management:instance"} {
+		*trusted = other
+		_, err = p.local(b, h.OpReserve, time.Now())
+		require.ErrorIs(t, err, controljournal.ErrOwnerProof, "trusted issuer %q", other)
+		issuer, _, err = p.Trust(f.ctx, b, h.OpReserve, by, c.IssuerKeyID, true, time.Now())
+		if other == "" {
+			require.ErrorIs(t, err, controljournal.ErrOwnerProof, "a replay with no trusted issuer")
+		} else {
+			require.NotEqual(t, c.Issuer, issuer, "the certificate's own claim is never what is trusted")
+		}
+		_, _, err = p.SigningKey(f.ctx, b, h.OpReserve, by, time.Now())
+		require.ErrorIs(t, err, controljournal.ErrOwnerProof)
+	}
+	require.NotEmpty(t, boot.certs)
+}
+
+// Trust and SigningKey refuse what they were not issued for.
+func TestBrokerProofsRefuseAnotherProducerOperationAndKey(t *testing.T) {
+	f := newDispatchFixture(t)
+	b := f.request.Body.Binding
+	p, _, _ := newBrokerProofsForIssuer(t, f, "um", []h.Operation{h.OpReserve}, h.OpReserve)
+	c, err := p.local(b, h.OpReserve, time.Now())
+	require.NoError(t, err)
+	_, _, err = p.Trust(f.ctx, b, h.OpReserve, c.Producer, c.IssuerKeyID, false, time.Now())
+	require.NoError(t, err)
+	other := c.Producer
+	other.PodUID = "another pod"
+	for name, call := range map[string]func() error{
+		"another producer": func() error {
+			_, _, err := p.Trust(f.ctx, b, h.OpReserve, other, c.IssuerKeyID, false, time.Now())
+			return err
+		},
+		"another operation": func() error {
+			_, _, err := p.Trust(f.ctx, b, h.OpSettle, c.Producer, c.IssuerKeyID, false, time.Now())
+			return err
+		},
+		"an unknown key": func() error {
+			_, _, err := p.Trust(f.ctx, b, h.OpReserve, c.Producer, "unknown", false, time.Now())
+			return err
+		},
+		"no key": func() error {
+			_, _, err := p.Trust(f.ctx, b, h.OpReserve, c.Producer, "", true, time.Now())
+			return err
+		},
+		"a non-CD workload": func() error {
+			w := c.Producer
+			w.Workload = "device-management"
+			_, _, err := p.Trust(f.ctx, b, h.OpReserve, w, c.IssuerKeyID, true, time.Now())
+			return err
+		},
+		"signing for another": func() error { _, _, err := p.SigningKey(f.ctx, b, h.OpReserve, other, time.Now()); return err },
+		"signing, no scope":   func() error { _, _, err := p.SigningKey(f.ctx, b, h.OpSettle, c.Producer, time.Now()); return err },
+		"after the cert ends": func() error { _, _, err := p.SigningKey(f.ctx, b, h.OpReserve, c.Producer, c.ValidUntil); return err },
+	} {
+		require.ErrorIs(t, call(), controljournal.ErrOwnerProof, name)
+	}
+}
+
+type fakeServiceTokens struct{ token string }
+
+func (f *fakeServiceTokens) CachedToken() string        { return f.token }
+func (f *fakeServiceTokens) Warm(context.Context) error { return nil }
+
+// The expected issuer is the issuer of command-delivery's own current service
+// token, verified against the trusted keys: a caller's older token naming the
+// previous issuer cannot move it, it moves once when the service token renews,
+// and an unusable or unverifiable token means empty, which every check refuses.
+func TestServiceIssuerFollowsTheOwnServiceToken(t *testing.T) {
+	key, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	other, err := auth.GenerateKeyPair()
+	require.NoError(t, err)
+	validator := auth.NewValidator(&key.PublicKey)
+	mint := func(k *rsa.PrivateKey, issuer, jti string) string {
+		tok, err := auth.NewIssuer(k, issuer, time.Minute, time.Hour).IssueService("command-delivery", []string{"tenant:read"}, jti)
+		require.NoError(t, err)
+		return tok.Token
+	}
+	const old, current = "dc-user-management:instance", "https://um.example/api/user-management"
+	svc := &fakeServiceTokens{}
+	issuer := serviceIssuer(svc, func() *auth.Validator { return validator })
+	require.Empty(t, issuer(), "no service token yet: unknown")
+
+	svc.token = mint(key, old, "j1")
+	require.Equal(t, old, issuer())
+	// A user's still-valid token with another issuer is checked by the same
+	// validator, and changes nothing.
+	caller, err := auth.NewIssuer(key, current, time.Minute, time.Hour).IssueAccess("tenant-a", "alice", nil, nil, "j2")
+	require.NoError(t, err)
+	_, err = validator.Validate(caller.Token)
+	require.NoError(t, err)
+	require.Equal(t, old, issuer(), "a caller's token does not move the expected issuer")
+
+	svc.token = mint(key, current, "j3")
+	require.Equal(t, current, issuer(), "the service token renewed under the new issuer")
+	older, err := auth.NewIssuer(key, old, time.Minute, time.Hour).IssueAccess("tenant-a", "bob", nil, nil, "j4")
+	require.NoError(t, err)
+	_, err = validator.Validate(older.Token)
+	require.NoError(t, err)
+	require.Equal(t, current, issuer(), "and an old token does not move it back")
+
+	svc.token = mint(other, "https://evil.example", "j5")
+	require.Empty(t, issuer(), "a token the trusted keys did not sign names nothing")
+	svc.token = "not a token"
+	require.Empty(t, issuer())
+	require.Empty(t, serviceIssuer(svc, func() *auth.Validator { return nil })(), "no trusted keys yet")
 }

@@ -5,11 +5,14 @@ package identity
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -103,20 +106,37 @@ func validWindow[T message](e h.Envelope[T], now time.Time) bool {
 		!now.Before(e.IssuedAt) && now.Before(e.ValidUntil) && !e.ValidUntil.After(c.ValidUntil)
 }
 
+// unusableSigner is a nil interface or a nil pointer inside one: calling it would panic.
+func unusableSigner(key crypto.Signer) bool {
+	if key == nil {
+		return true
+	}
+	v := reflect.ValueOf(key)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
 // Sign uses only the certified boot key. The owner must authorize the body
 // against its own durable state before calling this local operation.
-func Sign[T message](key ed25519.PrivateKey, c h.Certification, body T, now, until time.Time) (h.Envelope[T], error) {
+func Sign[T message](key crypto.Signer, c h.Certification, body T, now, until time.Time) (h.Envelope[T], error) {
 	e := h.Envelope[T]{Certificate: c, IssuedAt: now.UTC(), ValidUntil: until.UTC(), Body: body}
-	if len(key) != ed25519.PrivateKeySize || !validScope(c) || c.Signature == "" ||
+	if k, ok := key.(ed25519.PrivateKey); unusableSigner(key) || ok && len(k) != ed25519.PrivateKeySize {
+		return h.Envelope[T]{}, ErrEnvelope
+	}
+	pub, ok := key.Public().(ed25519.PublicKey)
+	if !ok || !validScope(c) || c.Signature == "" ||
 		!validWindow(e, now) || !matchesOperation(c, body) ||
-		c.PublicKey != base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)) {
+		c.PublicKey != base64.RawURLEncoding.EncodeToString(pub) {
 		return h.Envelope[T]{}, ErrEnvelope
 	}
 	input, err := signingInput(e)
 	if err != nil {
 		return h.Envelope[T]{}, err
 	}
-	e.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, input))
+	sig, err := key.Sign(rand.Reader, input, crypto.Hash(0))
+	if err != nil {
+		return h.Envelope[T]{}, err
+	}
+	e.Signature = base64.RawURLEncoding.EncodeToString(sig)
 	return e, nil
 }
 
