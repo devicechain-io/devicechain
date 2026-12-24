@@ -56,14 +56,18 @@ func New(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd c
 // Census binds the assessed evidence to the very same inventory. A second
 // enumeration could drop an unverified replica between the two calls.
 type Census struct {
-	// Set together only from the independently pinned production manifest.
+	// Set together by PinRoutes, only from the round's signed CENSUS.
 	RoutePin *controljournal.RoutePin
 	Routes   controljournal.RouteProof
-	mqtt5    mqtt5Observation
-	// The collector forwards Continuity with every owner operation, using
-	// the pinned local floor and (for the CD gate) the independent DM floor.
-	Continuity []byte
-	Floors     controljournal.ErasureFloors
+	// IssuerFloor is update-management's verified erasure floor, zero included.
+	// Nothing supplies it yet, and nil never reads as zero.
+	IssuerFloor *int64
+	mqtt5       mqtt5Observation
+	// Continuity is the plain placement statement: the registry read-back and
+	// delivery operations carry it. RouteContinuity is the route-bound one that
+	// Collect needs. Neither reader accepts the other's document.
+	Continuity, RouteContinuity []byte
+	Floors                      controljournal.ErasureFloors
 	// Populated only after the command owner has read back the stage.
 	Boots    []controljournal.ShadowBoot
 	Writers  map[string][]Writer
@@ -228,7 +232,7 @@ func readEvidence(ctx context.Context, client querier, url, tenant, token string
 	// writer supplying full evidence may describe its durable routes.
 	query := evidenceQuery
 	if !probe {
-		query = strings.Replace(query, "guard paths", "routes { route subject excluded } guard paths", 1)
+		query = strings.Replace(query, "guard paths", "routes { route subject excluded } routeComponents { route part generation digest admissionGeneration } guard paths", 1)
 	}
 	err := client.QueryWithServiceToken(ctx, url, tenant, query, map[string]any{"probe": probe}, &answer, token)
 	if err != nil {

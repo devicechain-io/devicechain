@@ -283,7 +283,13 @@ func (c Census) Unanswered() bool {
 			return false
 		}
 	}
-	return len(c.Evidence) == 0 && !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
+	// Another area's evidence says nothing about the owners.
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		if _, ok := c.Evidence[area]; ok {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
 }
 
 // Include every replica, even when only one returned full store evidence.
@@ -344,22 +350,61 @@ func Statement(r cj.ActivationReceipt) []byte {
 	return data
 }
 
-// BindRoutes fixes the same complete writer inventory as Hash together
-// with the qualified route evidence. The coordinator must first verify
-// every component and its roster. A legacy readiness scan cannot supply it.
+// RouteProof builds the production manifest for one tenant from this census
+// alone, and fixes the same complete writer inventory as Hash with it. A
+// missing part is an error that names it. Nothing here fills one in.
+func (c Census) RouteProof(pin cj.RoutePin) (cj.RouteProof, error) {
+	parts, missing := c.routeComponents(pin.TenantId)
+	if len(missing) != 0 {
+		return cj.RouteProof{}, fmt.Errorf("%w: %s: %s", cj.ErrOwnerProof, missing[0].Code, missing[0].Subject)
+	}
+	// The other two floors are compared in owner transactions. Only this one
+	// has no owner answering in the round, so a purge there must show here.
+	if *c.IssuerFloor != pin.IssuerFloor {
+		return cj.RouteProof{}, fmt.Errorf("%w: update-management was purged", cj.ErrOwnerProof)
+	}
+	return c.BindRoutes(cj.RouteManifest{Version: 1, RoutePin: pin, Components: parts})
+}
+
 func (c Census) BindRoutes(m cj.RouteManifest) (cj.RouteProof, error) {
 	return m.Bind(c.routeWriterHash())
 }
 
 func (c Census) routeWriterHash() []byte {
-	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+	return c.rosterHash(cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery)
+}
+
+// rosterHash also needs every container's identity: a restart in place keeps
+// the pod's UID and address.
+func (c Census) rosterHash(areas ...string) []byte {
+	for _, area := range areas {
 		for _, w := range c.Writers[area] {
 			if w.ContainerID == "" || !utf8.ValidString(w.UID) || !utf8.ValidString(w.ContainerID) {
 				return nil
 			}
 		}
 	}
-	return c.Hash()
+	return c.writerHash(areas...)
+}
+
+// PinRoutes sets the round's pin and manifest together from its signed CENSUS.
+func (c *Census) PinRoutes(pin cj.RoutePin, routes cj.RouteProof) {
+	c.RoutePin, c.Routes, c.Floors = &pin, routes, pin.Floors
+}
+
+// RoundHash is the census hash this census would give the round it is pinned
+// to, or nil when a part of the manifest no longer stands. A round without
+// routes keeps the writer-only hash.
+func (c Census) RoundHash() []byte {
+	if c.RoutePin == nil {
+		return c.Hash()
+	}
+	routes, err := c.RouteProof(*c.RoutePin)
+	if err != nil {
+		return nil
+	}
+	hash, _ := routes.CensusHash()
+	return hash
 }
 
 // The stored receipt contains the original sorted manifest, so takeover
@@ -396,23 +441,30 @@ func routeCensusBytes(r cj.ActivationReceipt, pin cj.RoutePin, routes cj.RoutePr
 }
 
 // PinnedRoutes authenticates a stored route CENSUS against its immutable
-// columns and original pin. Never fall back to PinnedFloors or Authenticate
-// on failure. Verify current participation separately before advancing.
-func PinnedRoutes(db *gorm.DB, keys Keys, r cj.ActivationReceipt, pin cj.RoutePin) (cj.RouteProof, error) {
+// columns and returns the pin and manifest that signature fixed. This is
+// where the pin lives: a takeover reads it here and never rebuilds it.
+// Never fall back to PinnedFloors or Authenticate on failure. Verify
+// current participation separately before advancing.
+func PinnedRoutes(db *gorm.DB, keys Keys, r cj.ActivationReceipt, instance string) (cj.RoutePin, cj.RouteProof, error) {
+	fail := func(err error) (cj.RoutePin, cj.RouteProof, error) { return cj.RoutePin{}, cj.RouteProof{}, err }
 	if !r.ValidShape() {
-		return cj.RouteProof{}, cj.ErrOwnerProof
+		return fail(cj.ErrOwnerProof)
 	}
 	data, err := keys.Verify(db, cj.PurposeStoredReceipt, r.Evidence)
 	if err != nil {
-		return cj.RouteProof{}, err
+		return fail(err)
 	}
 	var s routeCensusStatement
 	if len(data) > cj.MaxOwnerBytes || json.Unmarshal(data, &s) != nil {
-		return cj.RouteProof{}, cj.ErrOwnerProof
+		return fail(cj.ErrOwnerProof)
 	}
-	want, err := routeCensusBytes(r, pin, s.Routes)
+	m, err := cj.DecodeRouteManifest(s.Routes.Manifest)
+	if err != nil || m.Instance != instance {
+		return fail(cj.ErrOwnerProof)
+	}
+	want, err := routeCensusBytes(r, m.RoutePin, s.Routes)
 	if err != nil || !bytes.Equal(data, want) {
-		return cj.RouteProof{}, cj.ErrOwnerProof
+		return fail(cj.ErrOwnerProof)
 	}
-	return s.Routes, nil
+	return m.RoutePin, s.Routes, nil
 }

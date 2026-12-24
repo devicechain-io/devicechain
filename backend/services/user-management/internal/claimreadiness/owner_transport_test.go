@@ -9,13 +9,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,6 +41,11 @@ type wiring struct {
 	calls  *[]ownerCall
 	// answer replaces what a non-identify call returns.
 	answer *[]byte
+	// sign makes an answer with the owner's own key; receipt is its signed OwnerReceipt.
+	sign    func(cj.ActivationPurpose, []byte) []byte
+	receipt func(request []byte, boot cj.OwnerBoot) []byte
+	reply   *func(request []byte, boot cj.OwnerBoot) []byte
+	writers *map[string][]Writer // what a later enumeration of the pods returns
 }
 
 func newWiring(t *testing.T) wiring {
@@ -68,8 +77,26 @@ func newWiring(t *testing.T) wiring {
 	require.NoError(t, err)
 	var calls []ownerCall
 	var answer []byte
+	var reply func([]byte, cj.OwnerBoot) []byte
+	var writers map[string][]Writer
+	sign := func(p cj.ActivationPurpose, data []byte) []byte {
+		out, err := cj.SignActivationEvidence(p, ownerKey, data)
+		require.NoError(t, err)
+		return out
+	}
+	receipt := func(request []byte, boot cj.OwnerBoot) []byte {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		claim, err := cj.EndorseOwner(boot, ownerPub, now, now.Add(time.Minute))
+		require.NoError(t, err)
+		endorsement, err := cj.SignActivationEvidence(cj.PurposeKeyEndorsement, issuer, claim)
+		require.NoError(t, err)
+		data, err := workload.Canonical(cj.OwnerReceipt{Operation: hashOf(request), Endorsement: endorsement, ObservedAt: now})
+		require.NoError(t, err)
+		return sign(cj.PurposeOwnerOperation, data)
+	}
 	client := &OwnerClient{
-		sign: (testOwnerIssuer{key: issuer}).Sign,
+		inventory: func(context.Context) (map[string][]Writer, error) { return writers, nil },
+		sign:      (testOwnerIssuer{key: issuer}).Sign,
 		keys: func(context.Context) cj.CollectorKeys {
 			return cj.CollectorKeys{Live: func(string) (ed25519.PublicKey, error) { return issuer.Public().(ed25519.PublicKey), nil }}
 		},
@@ -77,6 +104,9 @@ func newWiring(t *testing.T) wiring {
 		call: func(_ context.Context, _ string, boot cj.OwnerBoot, _ cj.CollectorKeys, action string, request []byte) ([]byte, cj.OwnerBoot, error) {
 			if action != "identify" {
 				calls = append(calls, ownerCall{action, request, boot})
+				if reply != nil {
+					return reply(request, boot), boot, nil
+				}
 				return answer, boot, nil
 			}
 			boot.KeyID = cj.ActivationKeyID(ownerPub)
@@ -101,7 +131,101 @@ func newWiring(t *testing.T) wiring {
 		Epoch: 4, Revision: 5, RequestID: "req", Target: control.ModeEnforce}, ProofRound: 6, CensusHash: make([]byte, sha256.Size)}
 	census := Census{Continuity: []byte("signed continuity"), Floors: cj.ErasureFloors{Device: 7, Command: 9},
 		Writers: map[string][]Writer{area: {{Name: "cd", UID: "cd-uid", IP: "10.0.0.1", ContainerID: "containerd://first", ExpectedArea: true, Trusted: true}}}}
-	return wiring{owners, client, census, proof, issuer, &calls, &answer}
+	return wiring{owners, client, census, proof, issuer, &calls, &answer, sign, receipt, &reply, &writers}
+}
+
+func hashOf(b []byte) []byte { sum := sha256.Sum256(b); return sum[:] }
+
+// complete adds the two areas the wiring leaves out, so the census has a whole inventory.
+func (w wiring) complete() Census {
+	c := w.census
+	c.Writers = map[string][]Writer{cj.CommandDelivery: c.Writers[cj.CommandDelivery]}
+	for i, area := range []string{cj.UserManagement, cj.DeviceManagement} {
+		c.Writers[area] = []Writer{{Name: area, UID: area, IP: fmt.Sprintf("10.0.1.%d", i+1), ContainerID: "c", ExpectedArea: true, Trusted: true}}
+	}
+	return c
+}
+
+// replaced is the same inventory with one area's container restarted in place.
+func replaced(writers map[string][]Writer, area string) map[string][]Writer {
+	out := maps.Clone(writers)
+	out[area] = slices.Clone(out[area])
+	out[area][0].ContainerID = "restarted"
+	return out
+}
+
+func TestRegisteredNeedsAFreshAnswerAndAStillInventory(t *testing.T) {
+	w := newWiring(t)
+	census := w.complete()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	statement, err := cj.Continuity{ActivationProof: w.proof, Instance: "acme", FirstEpoch: 1, FromGeneration: 1, Generation: 2,
+		VPartition: 4, IssuedAt: now, Deadline: now.Add(cj.ContinuityLifetime), Floors: &census.Floors}.Encode()
+	require.NoError(t, err)
+	census.Continuity, err = cj.SignActivationEvidence(cj.PurposeContinuity, w.issuer, statement)
+	require.NoError(t, err)
+	boots := []cj.ShadowBoot{{BootID: "boot", PodName: "cd", PodUID: "cd-uid"}}
+	var first []byte
+	answer := func(request []byte, boot cj.OwnerBoot) []byte {
+		data, err := workload.Canonical(struct {
+			Request [32]byte
+			Receipt []byte
+			Boots   []cj.ShadowBoot
+		}{sha256.Sum256(request), w.receipt(request, boot), boots})
+		require.NoError(t, err)
+		first = w.sign(cj.PurposeRegistered, data)
+		return first
+	}
+	*w.reply, *w.writers = answer, census.Writers
+	got, err := w.owners.Registered(t.Context(), census, w.proof)
+	require.NoError(t, err, "control: a fresh answer over a still inventory")
+	require.Equal(t, boots, got)
+
+	*w.reply = func([]byte, cj.OwnerBoot) []byte { return first }
+	_, err = w.owners.Registered(t.Context(), census, w.proof)
+	require.ErrorIs(t, err, cj.ErrOwnerProof, "an earlier answer to the same question")
+
+	*w.reply = answer
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+		*w.writers = replaced(census.Writers, area)
+		_, err = w.owners.Registered(t.Context(), census, w.proof)
+		require.ErrorIs(t, err, cj.ErrOwnerProof, "%s restarted while the registry was read", area)
+	}
+}
+
+// Before COMMIT a restarted pod needs a new round. After it there are no more rounds, and the
+// acknowledgement must still be collectable from the writers that run now.
+func TestCollectAfterCommitSurvivesAReplacedPod(t *testing.T) {
+	w := newWiring(t)
+	_, m, _, _ := routeCensusFixture(t)
+	census := w.complete()
+	routes, err := census.BindRoutes(m)
+	require.NoError(t, err)
+	census.PinRoutes(m.RoutePin, routes)
+	proof := w.proof
+	proof.CensusHash, err = routes.CensusHash()
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	statement, err := cj.RouteContinuity{Placement: cj.Continuity{ActivationProof: proof, Instance: m.Instance, FirstEpoch: 1, FromGeneration: 1,
+		Generation: 2, VPartition: m.VPartition, IssuedAt: now, Deadline: now.Add(cj.ContinuityLifetime), Floors: &m.Floors}, Routes: routes}.Encode(m.RoutePin)
+	require.NoError(t, err)
+	census.RouteContinuity, err = cj.SignActivationEvidence(cj.PurposeContinuity, w.issuer, statement)
+	require.NoError(t, err)
+	*w.reply, *w.writers = w.receipt, census.Writers
+	collect := func(c Census, kind cj.ReceiptKind) error {
+		*w.calls = nil
+		_, err := w.owners.Collect(t.Context(), c, proof, Requirement{cj.CommandDelivery, kind, cj.StoreSubject}, nil)
+		return err
+	}
+	require.NoError(t, collect(census, cj.ReceiptStaged), "control: the frozen writers")
+
+	rolled := census
+	rolled.Writers = replaced(census.Writers, cj.UserManagement)
+	*w.writers = rolled.Writers
+	require.ErrorIs(t, collect(rolled, cj.ReceiptStaged), cj.ErrOwnerProof)
+	require.Empty(t, *w.calls, "no owner is asked for a round that is over")
+	require.NoError(t, collect(rolled, cj.ReceiptAck))
+	*w.writers = census.Writers
+	require.ErrorIs(t, collect(rolled, cj.ReceiptAck), cj.ErrOwnerProof, "a writer changed during the call")
 }
 
 // Each coordinator step reaches the owner on the action its handler serves, with the caller's

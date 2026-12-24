@@ -68,9 +68,12 @@ func TestRouteCensusVersions(t *testing.T) {
 	require.Equal(t, "a12e0c09c42cce725d34d056d84ccd2ea66f42554d40ca8cb29d654c720ef0dd", fmt.Sprintf("%x", sha256.Sum256(raw)))
 	row := store(raw)
 	row.ObservedAt = row.ObservedAt.In(time.FixedZone("db", 3600))
-	got, err := PinnedRoutes(nil, keys, row, m.RoutePin)
+	pin, got, err := PinnedRoutes(nil, keys, row, "acme")
 	require.NoError(t, err)
 	require.Equal(t, p, got)
+	require.Equal(t, m.RoutePin, pin)
+	_, _, err = PinnedRoutes(nil, keys, row, "another")
+	require.ErrorIs(t, err, cj.ErrOwnerProof, "a manifest of another instance")
 	require.Error(t, Authenticate(nil, keys, row))
 	_, err = PinnedFloors(nil, keys, row)
 	require.Error(t, err)
@@ -89,7 +92,7 @@ func TestRouteCensusVersions(t *testing.T) {
 		bytes.Replace(raw, []byte(`"Generation":11`), []byte(`"Generation":12`), 1),
 		bytes.Replace(raw, []byte(`"ProofRound":6`), []byte(`"ProofRound":5`), 1),
 	} {
-		_, err := PinnedRoutes(nil, keys, store(bad), m.RoutePin)
+		_, _, err := PinnedRoutes(nil, keys, store(bad), "acme")
 		require.ErrorIs(t, err, cj.ErrOwnerProof)
 	}
 	earlier := store(Statement(r))
@@ -97,7 +100,7 @@ func TestRouteCensusVersions(t *testing.T) {
 	_, err = PinnedFloors(nil, keys, earlier)
 	require.Error(t, err)
 	row.Evidence[len(row.Evidence)-1] ^= 1
-	_, err = PinnedRoutes(nil, keys, row, m.RoutePin)
+	_, _, err = PinnedRoutes(nil, keys, row, "acme")
 	require.ErrorIs(t, err, cj.ErrActivationEvidence)
 }
 

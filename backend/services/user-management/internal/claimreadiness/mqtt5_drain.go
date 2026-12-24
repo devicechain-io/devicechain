@@ -5,6 +5,8 @@ package claimreadiness
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"maps"
 	"time"
 
@@ -24,6 +26,9 @@ type MQTT5Inventory struct {
 	Listeners  map[string]MQTT5Listener // by pod name
 	NoListener bool
 	ValidUntil time.Time
+	// AdmissionGeneration identifies the admission that kept every other listener
+	// out while this roster was read. Without one the listener parts stay unproven.
+	AdmissionGeneration int64
 }
 
 type MQTT5Listener struct {
@@ -42,8 +47,10 @@ type MQTT5Collector struct {
 }
 
 type mqtt5Observation struct {
-	closure cj.MQTT5Closure
-	until   time.Time
+	closure   cj.MQTT5Closure
+	until     time.Time
+	admission int64
+	roster    []byte // digest of the qualified listeners
 }
 
 // mqtt5PerListener bounds one listener's answer.
@@ -75,6 +82,9 @@ func (c *Census) CollectMQTT5Drain(ctx context.Context, expected cj.MQTT5Closure
 	}
 	// Freeze the first read even if discovery reuses its map.
 	roster := maps.Clone(before.Listeners)
+	if roster == nil {
+		roster = map[string]MQTT5Listener{} // no listener has one digest
+	}
 	seenMember, seenKey, seenContainer := map[string]bool{}, map[[32]byte]bool{}, map[string]bool{}
 	type exchange struct {
 		q              cj.MQTT5Challenge
@@ -110,7 +120,8 @@ func (c *Census) CollectMQTT5Drain(ctx context.Context, expected cj.MQTT5Closure
 		responses = append(responses, exchange{q, raw, reply})
 	}
 	after, err := m.Resolve(ctx, expected.Tenant)
-	if err != nil || after.Closure != expected || after.NoListener != before.NoListener || !maps.Equal(roster, after.Listeners) {
+	if err != nil || after.Closure != expected || after.NoListener != before.NoListener ||
+		after.AdmissionGeneration != before.AdmissionGeneration || !maps.Equal(roster, after.Listeners) {
 		return false
 	}
 	if after.ValidUntil.Before(until) {
@@ -125,7 +136,12 @@ func (c *Census) CollectMQTT5Drain(ctx context.Context, expected cj.MQTT5Closure
 	if ctx.Err() != nil || !time.Now().Before(until) {
 		return false
 	}
-	c.mqtt5 = mqtt5Observation{expected, until}
+	members, err := json.Marshal(roster)
+	if err != nil {
+		return false
+	}
+	digest := sha256.Sum256(members)
+	c.mqtt5 = mqtt5Observation{expected, until, before.AdmissionGeneration, digest[:]}
 	return true
 }
 

@@ -4,6 +4,7 @@
 package claimreadiness
 
 import (
+	"bytes"
 	"maps"
 	"slices"
 
@@ -28,6 +29,10 @@ var excludedRoutes = []struct{ route, owner, area, setting string }{
 // command-delivery can attest an adapter exclusion. Never accept a positive
 // assertion or an empty report from the former owner as a diagnostic.
 func adapterDiagnostic(owner string, v cj.RouteEvidence) bool {
+	if owner == cj.CommandDelivery && v.Route == "HTTP_PULL" {
+		// Its claim fence, reported in words. Only the manifest parts can clear it.
+		return !v.Excluded
+	}
 	return owner == cj.DeviceManagement && !v.Excluded && v.Subject != "" &&
 		(v.Route == "LORAWAN" || v.Route == "LWM2M" || v.Route == "SPARKPLUG")
 }
@@ -83,20 +88,75 @@ func (c Census) unrecognizedRoutes() []cj.ReadinessBlocker {
 	return out
 }
 
-// ReadinessBlockers adds what only an activation needs. A route owner's exclusion of MQTT 5 accounts
-// for the database and the policy lease, not for a listener's sockets, queued packets and cached
-// answers, so a tenant whose listeners have not all drained it keeps the MQTT 5 blocker. That is
-// not a loss to detect once a decision is committed, so RouteBlockers leaves it out.
+// ReadinessBlockers adds what only an activation needs: every part of the route manifest, proven
+// for this tenant. An owner's exclusion of MQTT 5, for one, accounts for the database and the
+// policy lease, not for a listener's sockets, queued packets and cached answers. Without the
+// complete manifest no owner can be asked for a receipt, so an activation must not open. Losing a
+// part is not a loss to detect once a decision is committed, so RouteBlockers leaves it out.
 func (c Census) ReadinessBlockers(tenant string) []cj.ReadinessBlocker {
 	out := append(slices.Clone(c.Blockers), c.RouteBlockers(tenant)...)
-	const code = "MQTT5_EXCLUSION_UNPROVEN"
-	if c.mqtt5Drained(tenant) || slices.ContainsFunc(out, func(b cj.ReadinessBlocker) bool { return b.Code == code }) {
-		return out
-	}
-	for _, r := range excludedRoutes {
-		if r.route == "MQTT5" {
-			out = append(out, cj.ReadinessBlocker{Area: r.area, Code: code, Subject: r.setting})
+	_, missing := c.routeComponents(tenant)
+	for _, b := range missing {
+		if !slices.ContainsFunc(out, func(o cj.ReadinessBlocker) bool { return o.Code == b.Code }) {
+			out = append(out, b)
 		}
 	}
 	return out
 }
+
+// routeComponents assembles the manifest's parts from this census, or names each one missing.
+func (c Census) routeComponents(tenant string) (parts []cj.RouteComponent, missing []cj.ReadinessBlocker) {
+	for _, need := range cj.RouteRequirements() {
+		part, ok := c.routeComponent(tenant, need)
+		if !ok {
+			missing = append(missing, cj.ReadinessBlocker{Area: need.Owner, Code: need.Route + "_EXCLUSION_UNPROVEN",
+				Subject: need.Part + " evidence from " + need.Owner})
+		}
+		parts = append(parts, part)
+	}
+	// Parts that contradict each other fit no manifest under any pin, so the
+	// activation must not open either.
+	probe := cj.RouteManifest{Version: 1, RoutePin: cj.RoutePin{Instance: "-", TenantId: "-", Incarnation: 1}, Components: parts}
+	if _, err := probe.Encode(); len(missing) == 0 && err != nil {
+		missing = append(missing, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "READINESS_EVIDENCE_UNAVAILABLE", Subject: "route evidence disagrees"})
+	}
+	return parts, missing
+}
+
+func (c Census) routeComponent(tenant string, need cj.RouteRequirement) (cj.RouteComponent, bool) {
+	out := cj.RouteComponent{RouteRequirement: need}
+	reported := func(owner, part string) (cj.RouteComponentEvidence, bool) {
+		var found []cj.RouteComponentEvidence
+		if e := c.Evidence[owner]; tenant != "" && e.Tenant == tenant {
+			for _, v := range e.RouteComponents {
+				if v.Route == need.Route && v.Part == part {
+					found = append(found, v)
+				}
+			}
+		}
+		if len(found) != 1 {
+			return cj.RouteComponentEvidence{}, false
+		}
+		return found[0], true
+	}
+	if need.Owner == mqtt5Owner {
+		// The listeners answered for one closure. It must be the one that still stands.
+		lease, ok := reported(cj.DeviceManagement, "LEASE_CLOSED")
+		closure := c.mqtt5.closure
+		if !ok || !c.mqtt5Drained(tenant) || lease.Generation != closure.Generation || !bytes.Equal(lease.Digest, closure.Digest[:]) {
+			return out, false
+		}
+		out.Generation, out.Digest = closure.Generation, lease.Digest
+		out.AdmissionGeneration, out.QualifiedRosterDigest = c.mqtt5.admission, c.mqtt5.roster
+	} else {
+		v, ok := reported(need.Owner, need.Part)
+		if !ok || need.Owner == cj.UpdateManagement && c.IssuerFloor == nil {
+			return out, false
+		}
+		out.Generation, out.Digest, out.AdmissionGeneration = v.Generation, v.Digest, v.AdmissionGeneration
+		out.QualifiedRosterDigest = c.rosterHash(need.Owner)
+	}
+	return out, out.Valid()
+}
+
+const mqtt5Owner = "event-sources"
