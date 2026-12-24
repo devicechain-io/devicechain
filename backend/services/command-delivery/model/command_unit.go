@@ -18,7 +18,8 @@ type CommandUnit struct {
 	CommandID                       uint          `gorm:"primaryKey;autoIncrement:false"`
 	UnitGeneration                  sql.NullInt64 `gorm:"<-:create"`
 	ClosureReason, ClosingOperation sql.NullString
-	ScopeAnchors                    rdb.Anchors `gorm:"type:text[]"`
+	ScopeAnchors                    rdb.Anchors   `gorm:"type:text[]"`
+	ReissuedFromID                  sql.NullInt64 `gorm:"<-:create"`
 }
 
 // A zero generation is valid only when it was explicitly recorded.
@@ -64,6 +65,7 @@ func (api *Api) bindCommandUnits(tx *gorm.DB, targets []enqueueTarget) error {
 		rows = append(rows, CommandUnit{
 			TenantId: target.unit.Tenant, CommandID: target.ID, ScopeAnchors: target.ScopeAnchors,
 			UnitGeneration: sql.NullInt64{Int64: int64(target.unit.Generation), Valid: true},
+			ReissuedFromID: target.reissuedFrom,
 		})
 	}
 	return rdb.CreateChunked(tx, &rows).Error

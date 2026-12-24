@@ -73,6 +73,10 @@ states in status until it settles; it is never fire-and-forget.
 """
 # A persisted, lifecycle-tracked command to a device.
 type Command implements Model & TokenReference & MetadataEntity {
+    """Whether this finished command can be reissued to the current physical unit."""
+    canReissue: Boolean
+    """Immutable ID of the predecessor when this command was reissued to a replacement unit."""
+    reissuedFromId: ID
     """
     Server-assigned numeric identifier, serialized as a string. Look entities up by token where
     one exists.
@@ -1441,6 +1445,19 @@ type Mutation {
         """The command to issue."""
         request: CommandCreateRequest!
     ): CreateCommandResult!
+    """
+    Reissues a finished command from a retired physical unit to the current unit of the same device.
+    Supply the predecessor's ID and a fresh idempotency token. Requires command:write.
+    Set includeUnknown to acknowledge that a command with an unknown outcome may already have run.
+    """
+    reissueCommand(
+        """The finished command to send again."""
+        of: ID
+        """A fresh idempotency key for the new command; replaying it returns the same command."""
+        token: String
+        """True to acknowledge that a command with an unknown outcome may already have run."""
+        includeUnknown: Boolean
+    ): CreateCommandResult
     """
     Issues one command to many devices, named explicitly or resolved from an entity group, as a
     single recorded and cancellable operation. Returns the batch or a typed rejection; a GraphQL
