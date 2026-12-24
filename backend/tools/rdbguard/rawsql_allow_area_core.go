@@ -182,6 +182,12 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "CREATE UNIQUE INDEX DDL built from a caller-supplied table and index name; touches no rows",
 		},
 		{
+			Path: "backend/core/controljournal/shadow_tenant.go", Func: "shadowTenant", Count: 1,
+			Why: "one snapshot over an owner's policy, stage, identity, release and hold tables. Each of the five subqueries " +
+				"binds the caller's tenant, and the answer is two scalars. The text is assembled from constants only: " +
+				"the row lock, the hold clause and the isolation expression",
+		},
+		{
 			Path: "backend/core/controljournal/journal.go", Func: "Journal.ControlFloorTenants", Count: 1,
 			Why: "the claim floor sync's cross-tenant candidate read on one evidence shard, under the system " +
 				"context declared in core/test/systemcontext_repo_test.go: a UNION of " +

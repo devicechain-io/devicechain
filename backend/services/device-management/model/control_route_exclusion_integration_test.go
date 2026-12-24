@@ -61,6 +61,65 @@ func enableRouteExclusion(t *testing.T, on bool) {
 	t.Cleanup(func() { routeExclusionEnabled = old })
 }
 
+func enableAttributeClaims(t *testing.T, on bool) {
+	t.Helper()
+	old := attributeClaimsEnabled
+	attributeClaimsEnabled = on
+	t.Cleanup(func() { attributeClaimsEnabled = old })
+}
+
+// The fence's bound applies to the wait for the record too, and the transaction gets its
+// own setting back whether or not the tenant has a record.
+func TestClaimsV20DMRouteFenceBoundPostgres(t *testing.T) {
+	api, ctx, tenant, sys, _ := routeExclusionPG(t)
+	fence := func() (after string, err error) {
+		// Waiting under the caller's bound would end at this deadline, not as a busy route.
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		tx := api.RDB.DB(ctx).Begin()
+		defer tx.Rollback()
+		require.NoError(t, tx.Exec("SET LOCAL lock_timeout = '1min'").Error)
+		if err = fenceDeviceRoute(tx, RouteMQTT5); err == nil {
+			require.NoError(t, tx.Raw("SELECT current_setting('lock_timeout')").Row().Scan(&after))
+		}
+		return after, err
+	}
+	after, err := fence()
+	require.NoError(t, err)
+	require.Equal(t, "1min", after, "no record")
+	_, err = api.CloseDeviceRoute(ctx, RouteMQTT5, "ops", "retire MQTT 5 downlinks")
+	require.NoError(t, err)
+	_, err = api.ReopenDeviceRoute(ctx, RouteMQTT5, "ops", "restore")
+	require.NoError(t, err)
+	after, err = fence()
+	require.NoError(t, err)
+	require.Equal(t, "1min", after, "an open record")
+	row := sys.Begin()
+	defer row.Rollback()
+	require.NoError(t, deviceRouteForLock(row, tenant, RouteMQTT5, "UPDATE").Take(&DeviceRouteExclusion{}).Error)
+	_, err = fence()
+	require.ErrorIs(t, err, ErrDeviceRouteBusy, "waited under the caller's bound, not the fence's")
+}
+
+// A hold written behind the owner fence stops a SHADOW tenant's MQTT 5 session: while the
+// fence is held the check defers, and after the commit it reads the hold.
+func TestClaimsV20DMShadowHoldBehindTheFencePostgres(t *testing.T) {
+	api, ctx, tenant, sys, _ := routeExclusionPG(t)
+	enableAttributeClaims(t, true)
+	require.NoError(t, sys.Create(&controljournal.Policy{TenantId: tenant, Requested: control.ModeInherit,
+		Effective: control.ModeShadow, SyncedAt: time.Now()}).Error)
+	require.NoError(t, api.CheckMQTT5Session(ctx))
+	owner := sys.Begin()
+	defer owner.Rollback()
+	require.NoError(t, owner.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", tenant).Error)
+	require.NoError(t, owner.Exec(`INSERT INTO control_delivery_holds VALUES (?, 1, 1, sha256('b'), NULL)`, tenant).Error)
+	require.ErrorIs(t, api.CheckMQTT5Session(ctx), errControlDeferred, "the fence is held")
+	require.NoError(t, owner.Commit().Error)
+	require.ErrorIs(t, api.CheckMQTT5Session(ctx), errControlDeferred, "the hold is committed")
+	require.NoError(t, sys.Exec("UPDATE control_delivery_holds SET returned_epoch = 2 WHERE tenant_id = ?", tenant).Error)
+	require.NoError(t, api.CheckMQTT5Session(ctx))
+}
+
 // deviceRoutes reads the routes as the readiness snapshot does.
 func deviceRoutes(t *testing.T, api *Api, ctx context.Context) map[string]controljournal.RouteEvidence {
 	t.Helper()

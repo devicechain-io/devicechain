@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -98,6 +100,9 @@ func TestClaimsV20DMRouteEligibilityPeerPostgres(t *testing.T) {
 	peer := attributeTestTenant(tenant + "-peer")
 	type countKey struct{}
 	counted := context.WithValue(peer, countKey{}, true)
+	require.NoError(t, api.RDB.DB(peer).Create(&controljournal.Policy{TenantId: tenant + "-peer",
+		Requested: control.ModeInherit, Effective: control.ModeShadow, SyncedAt: time.Now()}).Error)
+	enableAttributeClaims(t, false)
 	statements := 0
 	count := func(tx *gorm.DB) {
 		if tx.Statement.Context.Value(countKey{}) != nil {
@@ -114,9 +119,14 @@ func TestClaimsV20DMRouteEligibilityPeerPostgres(t *testing.T) {
 		_ = c.Raw().Remove("test:eligibility_raw")
 	})
 	require.NoError(t, api.CheckMQTT5Session(counted))
-	require.Equal(t, 5, statements, "the existing timeout read/set/restore, advisory key and one route read")
+	require.Equal(t, 3, statements, "the timeout read and set, advisory key, and one route read that restores the timeout")
+	enableAttributeClaims(t, true)
+	statements = 0
+	require.NoError(t, api.CheckMQTT5Session(counted))
+	require.Equal(t, 5, statements, "with claims: the same route fence, then the owner fence and one policy read")
 	require.NoError(t, pullType(api, peer, "peer-pull"))
 	enableRouteExclusion(t, false)
+	enableAttributeClaims(t, false)
 	statements = 0
 	require.NoError(t, api.CheckMQTT5Session(counted))
 	require.Zero(t, statements, "the dormant CONNECT still issues no statement")
