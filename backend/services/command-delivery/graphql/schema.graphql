@@ -1440,7 +1440,21 @@ input CommandPullUnitInput {
     """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
 }
 
+"""One automatic node rebirth on an authenticated Sparkplug source."""
+input SparkplugRepairInput {
+    """Tenant of the connection.""" tenant: String!
+    """Configured source identity.""" source: String!
+    """Host connection and BIRTH generation.""" session: String!
+    """Exact group and node NCMD topic.""" topic: String!
+    """Hex SHA-256 of the encoded rebirth payload.""" payloadHash: String!
+    """Fresh identifier for this publish attempt.""" challenge: String!
+}
+
 type Mutation {
+    """Authorize one automatic rebirth for sparkplug-ingest and return the digest of the granted request."""
+    authorizeSparkplugRepair(
+        """Exact rebirth to authorize.""" repair: SparkplugRepairInput!
+    ): String!
     """(Preview: may change in a minor release.) Propose one command under an agent's command:propose grant."""
     proposeCommand("""(Preview: may change in a minor release.) Addressed command intent.""" input: AgentCommandProposalInput!): AgentCommandProposalOutcome!
     """(Preview: may change in a minor release.) Approve the displayed digest under a person's command:write grant."""

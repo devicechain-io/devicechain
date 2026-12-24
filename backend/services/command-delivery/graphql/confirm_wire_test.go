@@ -5,14 +5,32 @@ package graphql
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 )
+
+func TestRepairRequiresSparkplug(t *testing.T) {
+	ctx, _ := newWireTestCtx(t)
+	claims, _ := auth.ClaimsFromContext(ctx)
+	for _, subject := range []string{"lwm2m-ingest", "sparkplug-ingest"} {
+		claims.Subject = subject
+		for _, tenant := range []string{"A", "B"} {
+			r := map[string]any{"tenant": tenant, "source": "s", "session": "1/2", "topic": "spBv1.0/g/NCMD/node", "payloadHash": strings.Repeat("a", 64), "challenge": "c"}
+			schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+			result := schema.Exec(ctx, cmddownlink.RepairMutation, "", map[string]any{"repair": r})
+			require.Len(t, result.Errors, 1)
+			require.Equal(t, subject != "sparkplug-ingest" || tenant != "A", errors.Is(result.Errors[0].ResolverError, auth.ErrForbidden))
+		}
+	}
+}
 
 // confirmMutation is the document the LwM2M transport sends, field and argument names
 // included; lwm2m-ingest/downlink/claimer.go pins the same text on its side.

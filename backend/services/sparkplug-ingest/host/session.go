@@ -142,8 +142,9 @@ type nodeSession struct {
 // without a broker and the callback runs OUTSIDE the tracker lock (an MQTT
 // publish must never be held under the state mutex).
 type SessionTracker struct {
-	mu       sync.Mutex
-	sessions map[nodeKey]*nodeSession
+	deferRepairMark bool // guarded repairs mark in sendCommand, after authorization
+	mu              sync.Mutex
+	sessions        map[nodeKey]*nodeSession
 
 	placeholders int
 	nonOnline    int
@@ -669,6 +670,9 @@ func (tr *SessionTracker) wantRebirth(s *nodeSession) bool {
 		return false // within the backoff window — collapse the storm
 	}
 	s.lastRebirth = now
+	if tr.deferRepairMark {
+		return true
+	}
 	// We are about to command a rebirth: expect a same-bdSeq NBIRTH (seq reset to 0)
 	// answering it, and mark it so onNBirth re-adopts the seq baseline rather than
 	// skipping it as a redelivery (the livelock fix).

@@ -139,6 +139,7 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "wire.exchange", "", nil},
 	{claimsOC + "lpwan/reservation.go", "Adapter.enqueueReserved", "once.Consume", "BeginSend", nil},
 	{claimsSP + "host/commands.go", "Client.putOnWire", "permit.Consume", "", nil},
+	{claimsSP + "host/commands.go", "repairPermit.Consume", "send", "used.Swap", nil},
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "SendOnce.Consume", "", nil},
 	// Only MQTT qualifies. Adapter sites are refused at reserve AND begin,
 	// including reservations surviving from a more permissive build.
@@ -213,11 +214,11 @@ var claimsPaths = []claimsPath{
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "executeAndReport", "claimLive", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "executeAndReport", "claim", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.executeAndReport", "exec.Execute", "", nil},
-	// In a fence-capable build the live claim covers one NON datagram.
-	// Wake and every later exchange rotate the nonce through CD again.
+	// SHADOW covers a whole exchange. Other confirmations cover one NON datagram.
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.dispatch", "sendFenced", "", nil},
 	{claimsLW + "downlink/dispatcher.go", "Dispatcher.drain", "sendFenced", "claim", nil},
 	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "transport.WriteMessage", "confirmed.Send", nil},
+	{claimsLW + "downlink/route_fence.go", "Dispatcher.sendFenced", "executeAndReport", "confirmed.Send", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.live", "send", "claimLive", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.drain", "send", "claimWake", nil},
 	{claimsSP + "downlink/dispatcher.go", "Dispatcher.send", "PublishMetric", "", nil},

@@ -9,9 +9,12 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -153,6 +156,74 @@ func TestClaimsV20CDExternalPurgePostgres(t *testing.T) {
 	require.Equal(t, "EXPOSED", state)
 	require.NoError(t, db.Model(&externalRouteHistory{}).Count(&left).Error)
 	require.EqualValues(t, 2, left)
+}
+
+func TestSparkplugRepairPostgres(t *testing.T) {
+	api, ctx, sys := historyPostgres(t, "dcshadowrepair")
+	db := api.RDB.DB(ctx)
+	require.NoError(t, initializeCleanHistory(db, historyKey(t, api, ctx)))
+	require.NoError(t, api.AuthorizeSparkplugRepair(ctx))
+	checkExposure(t, db, 2)
+	routeCommand(t, api, ctx, "read")
+	mark, won, err := api.MarkSentByToken(ctx, "read")
+	require.NoError(t, err)
+	require.True(t, won)
+	service := serviceClaims()
+	service.Subject = "lwm2m-ingest"
+	permit, won, err := api.ConfirmDispatch(auth.WithClaims(ctx, service), "read", mark)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.True(t, strings.HasPrefix(permit, cmddownlink.ShadowDispatchPrefix))
+	checkExposure(t, db, 4)
+	// A failed COMMIT must withhold the authorization even after a successful upsert.
+	require.NoError(t, sys.Exec(`CREATE OR REPLACE FUNCTION refuse_grant() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'grant_commit'; END $$;
+		CREATE CONSTRAINT TRIGGER refuse_grant AFTER UPDATE ON control_external_route_history
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_grant()`).Error)
+	require.ErrorContains(t, api.AuthorizeSparkplugRepair(ctx), "grant_commit")
+	require.NoError(t, sys.Exec("DROP FUNCTION refuse_grant() CASCADE").Error)
+	checkExposure(t, db, 4)
+	for _, fence := range []string{
+		`INSERT INTO control_activation_stages (tenant_id, prepared_epoch, prepared_revision) VALUES ('acme', 2, 2)`,
+		`INSERT INTO control_delivery_holds VALUES ('acme', 1, 1, sha256('binding'), NULL)`,
+		`INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, activation_epoch) VALUES ('acme', 'ENFORCE', 'ENFORCE', 2, 2)`,
+		`INSERT INTO control_activation_identities (tenant_id, incarnation, placement_group, placement_epoch, erasure_epoch,
+			epoch, revision, request_id, target, binding_hash, state, prepared_at)
+			VALUES ('acme', 1, 0, 0, 0, 2, 2, 'open', 'SHADOW', sha256('b'), 'PREPARED', now())`,
+	} {
+		require.NoError(t, sys.Exec(fence).Error)
+		require.Error(t, api.AuthorizeSparkplugRepair(ctx), fence)
+		require.NoError(t, sys.Exec("TRUNCATE control_activation_stages, control_delivery_holds, control_admission_policies, control_activation_identities").Error)
+	}
+	require.NoError(t, sys.Exec("ALTER TABLE control_external_route_history ADD CONSTRAINT fail_repair CHECK (generation <= 4)").Error)
+	defer sys.Exec("ALTER TABLE control_external_route_history DROP CONSTRAINT fail_repair")
+	require.ErrorContains(t, api.AuthorizeSparkplugRepair(ctx), "fail_repair")
+	_, err = api.CloseCommandRoute(ctx, RouteConfirmCommandDispatch, "ops", "retire")
+	require.NoError(t, err)
+	require.ErrorIs(t, api.AuthorizeSparkplugRepair(ctx), ErrCommandRouteExcluded)
+	checkExposure(t, db, 4)
+}
+
+// The SHADOW tag asks the LwM2M adapter for its ordinary exchange. No other transport's
+// confirmation carries it.
+func TestOnlyLwM2MConfirmationsAreTaggedPostgres(t *testing.T) {
+	api, ctx, _ := historyPostgres(t, "dcshadowtag")
+	require.NoError(t, initializeCleanHistory(api.RDB.DB(ctx), historyKey(t, api, ctx)))
+	for _, tc := range []struct {
+		subject string
+		tagged  bool
+	}{{"sparkplug-ingest", false}, {"outbound-connectors", false}, {"lwm2m-ingest", true}} {
+		routeCommand(t, api, ctx, tc.subject)
+		mark, won, err := api.MarkSentByToken(ctx, tc.subject)
+		require.NoError(t, err)
+		require.True(t, won)
+		service := serviceClaims()
+		service.Subject = tc.subject
+		permit, won, err := api.ConfirmDispatch(auth.WithClaims(ctx, service), tc.subject, mark)
+		require.NoError(t, err)
+		require.True(t, won)
+		require.Equal(t, tc.tagged, strings.HasPrefix(permit, cmddownlink.ShadowDispatchPrefix), tc.subject)
+	}
 }
 
 func TestClaimsV20CDExternalRollbackPostgres(t *testing.T) {

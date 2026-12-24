@@ -6,6 +6,7 @@ package cmddownlink
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 
 	"github.com/devicechain-io/dc-microservice/handoff"
@@ -58,6 +59,14 @@ func ConfirmOnce(ctx context.Context, c DispatchConfirmer, ref DispatchRef) (*Co
 
 // Nonce identifies the winning dispatch for all retries of its outcome.
 func (d *ConfirmedDispatch) Nonce() string { return d.nonce }
+
+// ShadowDispatchPrefix is the explicit mode field of a tagged confirmation.
+// Keep the entire opaque nonce for settlement. Old grants carry no mode.
+const ShadowDispatchPrefix = "SHADOW:"
+
+func (d *ConfirmedDispatch) Shadow() bool {
+	return strings.HasPrefix(d.nonce, ShadowDispatchPrefix) && len(d.nonce) > len(ShadowDispatchPrefix)
+}
 
 // Send consumes the confirmation before entering the transport. The callback
 // checks its session and deadline and makes at most one wire attempt.

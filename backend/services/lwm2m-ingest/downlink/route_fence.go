@@ -17,7 +17,7 @@ import (
 )
 
 // sendFenced returns whether the command's fate is sealed. Prepare before
-// claiming, then consume one confirmation per datagram on this term's
+// claiming, then consume the confirmation on this term's
 // session. CD must exclude previously exposed tenants from activation:
 // no RPC can recall a final grant already in flight when CD closes.
 func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, device, token, name string,
@@ -35,6 +35,22 @@ func (d *Dispatcher) sendFenced(ctx context.Context, conn mux.Conn, tenant, devi
 	confirmed := first()
 	if confirmed == nil || ctx.Err() != nil {
 		return false
+	}
+	// SHADOW covers the full CoAP exchange. Without an ExpectReply
+	// entry RouteReplies delegates to the normal go-coap handler.
+	if confirmed.Shadow() {
+		started := false
+		_, err = confirmed.Send(ctx, func(ctx context.Context) (handoff.Outcome, error) {
+			current, reach := d.conns.Lookup(tenant, device)
+			deadline, bounded := ctx.Deadline()
+			if ctx.Err() != nil || bounded && !time.Now().Before(deadline) || reach != ReachLive || current != conn {
+				return handoff.DefinitiveNoSend, errors.New("LwM2M session changed or expired")
+			}
+			started = true
+			d.executeAndReport(ctx, conn, tenant, device, name, token, confirmed.Nonce(), payload)
+			return handoff.Indeterminate, nil
+		})
+		return started && err == nil
 	}
 	if refusal.Err != nil {
 		d.reportResult(tenant, device, token, confirmed.Nonce(), refusal)

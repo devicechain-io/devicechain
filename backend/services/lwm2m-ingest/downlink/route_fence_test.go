@@ -14,14 +14,17 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
 	"github.com/plgd-dev/go-coap/v3/options"
 	"github.com/plgd-dev/go-coap/v3/udp"
+	"github.com/plgd-dev/go-coap/v3/udp/client"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -88,6 +91,10 @@ func (cd *routeCD) Query(_ context.Context, target, tenant, query string, vars m
 		}
 	} else if cd.status == "SENT" && previous == cd.nonce && previous != "" {
 		switch cd.confirm {
+		case "shadow":
+			next = cmddownlink.ShadowDispatchPrefix + next
+		case "enforce":
+			next = "ENFORCE:" + next
 		case "echo":
 			out.(*confirmDispatchResponse).DispatchNonce = &previous
 			return nil
@@ -173,6 +180,13 @@ func (dev *routeDevice) newPod(cd *routeCD, fenced bool) *Dispatcher {
 	if fenced {
 		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))
 	}
+	if cd.confirm == "shadow" {
+		var lost atomic.Bool
+		opts = append(opts, options.WithTransmission(1, 100*time.Millisecond, 3),
+			options.WithRequestMonitor(func(_ *client.Conn, m *pool.Message) (bool, error) {
+				return m.Code() == codes.Content && lost.CompareAndSwap(false, true), nil
+			}))
+	}
 	conn, err := udp.Dial(dev.addr, opts...)
 	require.NoError(cd.t, err)
 	cd.t.Cleanup(func() { _ = conn.Close() })
@@ -223,6 +237,7 @@ func TestUnknownOutcomeFence(t *testing.T) {
 	cd := &routeCD{t: t, status: "SENT", nonce: "broker", name: CommandWrite, payload: `{"path":"/5/0/1","value":7}`}
 	dev := newRouteDevice(t, handoffqual.LwM2MWake, nil)
 	d := dev.pod(cd)
+	cd.confirm = "enforce"
 	dev.silent.Store(true)
 	d.opTimeout = time.Second
 	d.dispatch(t.Context(), cd.live("broker"))
