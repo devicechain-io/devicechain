@@ -113,6 +113,41 @@ func (p *OwnerProcess) PinPublisher(ctx context.Context, ms *core.Microservice, 
 	return pin, err
 }
 
+// BrokersPath serves device-management alone.
+const BrokersPath = "/brokers"
+
+// BrokerAnswer names the brokers' pods, containers and server IDs. It carries no credential.
+type BrokerAnswer struct{ Brokers BrokerPin }
+
+// LookBrokers has user-management read the brokers now. It keeps no earlier answer: after a failure
+// the caller has no list, and must not go on with one from an enrolment or an earlier call.
+func (p *OwnerProcess) LookBrokers(ctx context.Context) (BrokerPin, error) {
+	if !control.Enforced || p == nil || p.task == nil || p.hello.Area != DeviceManagement {
+		return "", ErrOwnerProof
+	}
+	var pin BrokerPin
+	err := ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) (err error) {
+		pin, err = p.lookBrokers(ctx, client, base, token)
+		return err
+	})
+	return pin, err
+}
+
+func (p *OwnerProcess) lookBrokers(ctx context.Context, client *http.Client, base, token string) (BrokerPin, error) {
+	body, err := ownerBytes(p.hello)
+	if err != nil {
+		return "", err
+	}
+	var a BrokerAnswer
+	if err := postOwner(ctx, client, base+BrokersPath, token, body, &a); err != nil {
+		return "", err
+	}
+	if !a.Brokers.Valid() {
+		return "", ErrOwnerProof
+	}
+	return a.Brokers, nil
+}
+
 // The chart's startup probe allows 150 seconds. A reviewer source may send ten
 // requests in ten seconds, and one attempt sends two.
 const (

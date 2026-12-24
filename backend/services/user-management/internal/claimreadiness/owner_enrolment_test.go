@@ -172,19 +172,25 @@ func TestOwnerReview(t *testing.T) {
 				boot, expires, err = f.r.review(ctx, token, q)
 				return boot, expires, err
 			})
-			post := func() int {
+			send := func(path string, body any) int {
 				w := httptest.NewRecorder()
-				req := enrolmentRequest(t, cj.DispatchPath, cj.DispatchRequest{OwnerHello: f.hello})
+				req := enrolmentRequest(t, path, body)
 				req.Header.Set("Authorization", "Bearer "+f.token)
 				e.ServeHTTP(w, req)
 				return w.Code
 			}
+			post := func() int { return send(cj.DispatchPath, cj.DispatchRequest{OwnerHello: f.hello}) }
 			e.registerDispatch(testDispatch{})
+			require.Equal(t, 404, send(cj.BrokersPath, f.hello), "no broker source")
 			require.Equal(t, 404, post())
 			require.Zero(t, calls)
 			e.dispatch = testDispatch{}
 			require.Equal(t, name == "eligible", post() == 200)
 			require.Equal(t, wantCalls, calls > 0, "asked Kubernetes")
+			calls = 0
+			e.brokers = func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error) { return brokerPin(t, "c-1"), nil }
+			require.Equal(t, name == "eligible", send(cj.BrokersPath, f.hello) == 200)
+			require.Equal(t, wantCalls, calls > 0, "asked Kubernetes about the brokers' reader")
 			if name != "eligible" {
 				require.ErrorIs(t, err, errReview)
 				return
@@ -202,6 +208,79 @@ func TestOwnerReview(t *testing.T) {
 	for name, change := range unasked {
 		run(name, change, false)
 	}
+}
+
+func brokerPin(t *testing.T, container string) cj.BrokerPin {
+	t.Helper()
+	look := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "boot"}, LookID: "look"}
+	o := cj.ShadowBrokerObservation{BootID: "boot", LookID: "look", Direct: true,
+		Servers: map[string]cj.ShadowServerObservation{"dc-nats-0": {ID: "N1", PodUID: "p-0"}}}
+	pin, err := o.Pin(look, cj.BrokerGeneration{StatefulSetUID: "s", Generation: 1, Revision: "r",
+		Ordinals: []cj.BrokerOrdinal{{PodUID: "p-0", ContainerID: container, ContainerStartedAt: time.Now().UTC()}}})
+	require.NoError(t, err)
+	return pin
+}
+
+// Only device-management gets the list, every request reads it again, and a failure has no answer.
+func TestBrokerLookIsFreshAndForDeviceManagementAlone(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	reads, reviews := 0, 0
+	e := newEnrolment(untouchedIssuer{t}, anyOwner, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+		reviews++
+		return cj.OwnerBoot{}, time.Now().Add(time.Minute), nil
+	})
+	pins := []cj.BrokerPin{brokerPin(t, "c-1"), brokerPin(t, "c-2"), "", "not a pin"}
+	e.brokers = func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error) {
+		reads++
+		if pins[reads-1] == "" {
+			return "", errInconclusive
+		}
+		return pins[reads-1], nil
+	}
+	source := "10.0.0.1:1"
+	look := func(area string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := enrolmentRequest(t, cj.BrokersPath, cj.OwnerHello{Area: area, PodName: "p", PodUID: "u", PublicKey: pub})
+		r.RemoteAddr = source
+		e.ServeHTTP(w, r)
+		return w
+	}
+	require.Equal(t, 403, look(cj.CommandDelivery).Code)
+	require.Zero(t, reviews+reads)
+	source = "10.0.0.2:1"
+	for i, want := range pins {
+		w := look(cj.DeviceManagement)
+		if i > 1 {
+			require.Equal(t, 403, w.Code, "a failed look answered")
+			require.Empty(t, w.Body.String())
+			continue
+		}
+		var got cj.BrokerAnswer
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		require.Equal(t, want, got.Brokers, "an earlier list")
+	}
+	require.Equal(t, 4, reviews)
+
+	e.brokers = func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error) { return pins[0], nil }
+	require.Equal(t, 429, look(cj.DeviceManagement).Code, "the four looks above are this source's share")
+	require.Equal(t, 4, reviews, "a refused look reached Kubernetes")
+	source = "10.0.0.3:1"
+	require.Equal(t, 200, look(cj.DeviceManagement).Code, "one source used up another's share")
+
+	// Looks that fill their window and every place leave a renewal from the same source alone.
+	source = "10.0.0.2:1"
+	e.issuer = testOwnerIssuer{}
+	for range brokerLooksConcurrent {
+		e.looks.slots <- struct{}{}
+	}
+	for e.looks.working.Take("10.0.0.2", time.Now()) {
+	}
+	w := httptest.NewRecorder()
+	r := enrolmentRequest(t, "/challenge", cj.OwnerHello{Area: cj.DeviceManagement, PodName: "p", PodUID: "u", PublicKey: pub})
+	r.RemoteAddr = source
+	e.ServeHTTP(w, r)
+	require.Equal(t, 200, w.Code)
 }
 
 func TestOwnerPodNameStaysOnePathSegment(t *testing.T) {
