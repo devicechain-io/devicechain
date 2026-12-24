@@ -76,19 +76,23 @@ var errBusyTableLate = errors.New("out of time for this lock attempt")
 type busyTableHolding struct{ Busy, Stuck, Unknown bool }
 
 func readBusyTable(db *gorm.DB, probe, table string, began, ended, long float64) (h busyTableHolding, err error) {
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if tx.Name() == "postgres" { // Not the SQLite of the unit tests.
-			// Resolved first: the login itself may have no USAGE on the schema. A regclass also reads
-			// as its number.
-			if err := tx.Raw("SELECT CAST(CAST(CAST(? AS pg_catalog.regclass) AS pg_catalog.oid) AS text)", table).Scan(&table).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec("SET LOCAL ROLE NONE").Error; err != nil {
-				return err
-			}
+	tx := db.Begin()
+	if tx.Error != nil {
+		return h, tx.Error
+	}
+	// It only reads. A COMMIT here would look like one of the migration's own.
+	defer tx.Rollback()
+	if tx.Name() == "postgres" { // Not the SQLite of the unit tests.
+		// Resolved first: the login itself may have no USAGE on the schema. A regclass also reads
+		// as its number.
+		if err := tx.Raw("SELECT CAST(CAST(CAST(? AS pg_catalog.regclass) AS pg_catalog.oid) AS text)", table).Scan(&table).Error; err != nil {
+			return h, err
 		}
-		return tx.Raw(probe, began, ended, long, table).Scan(&h).Error
-	})
+		if err := tx.Exec("SET LOCAL ROLE NONE").Error; err != nil {
+			return h, err
+		}
+	}
+	err = tx.Raw(probe, began, ended, long, table).Scan(&h).Error
 	return h, err
 }
 
