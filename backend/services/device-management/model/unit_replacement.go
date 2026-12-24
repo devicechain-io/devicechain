@@ -112,14 +112,20 @@ func refuseQualifiedUnit(tx *gorm.DB, deviceID, generation uint) error {
 	if generation == 0 {
 		return nil
 	}
-	var governed int64
-	if err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND generation = ?", deviceID, generation).Count(&governed).Error; err != nil {
+	qualified, err := hasQualifiedUnit(tx, deviceID, generation)
+	if err != nil {
 		return err
 	}
-	if governed != 0 {
+	if qualified {
 		return unitswap.ErrBlocked
 	}
 	return nil
+}
+
+func hasQualifiedUnit(tx *gorm.DB, deviceID, generation uint) (bool, error) {
+	var governed int64
+	err := tx.Model(&UnitReplacement{}).Where("device_id = ? AND generation = ?", deviceID, generation).Count(&governed).Error
+	return governed != 0, err
 }
 
 // ConnectUnit is the transient admission snapshot carried on a connect's credential copy.
@@ -597,6 +603,26 @@ func requireReleased(tx *gorm.DB, id uint) error {
 	return nil
 }
 
+// DeviceReplacementOperation reads the latest operation, or the named operation
+// if supplied, for the current device. A reused device token cannot find old work.
+func (api *Api) DeviceReplacementOperation(ctx context.Context, deviceToken, operation string) (*UnitReplacement, error) {
+	if _, ok := core.TenantFromContext(ctx); api.Replacement == nil || !ok || core.IsSystemContext(ctx) {
+		return nil, unitswap.ErrUnavailable
+	}
+	db := api.RDB.DB(ctx)
+	device := db.Model(&Device{}).Select("id").Where("token = ?", deviceToken)
+	query := db.Where("device_id IN (?)", device)
+	if operation != "" {
+		query = query.Where("operation = ?", operation)
+	}
+	var op UnitReplacement
+	err := query.Order("expected DESC").Take(&op).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	return &op, err
+}
+
 func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume *unitswap.Binding) (UnitReplacement, error) {
 	var op UnitReplacement
 	if api.Replacement == nil {
@@ -619,15 +645,32 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 			return err
 		}
 		if resume != nil {
-			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || resume.Expected != gen || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
+			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
 				return unitswap.ErrBlocked
 			}
 			if err := operationRow(tx, *resume).Take(&op).Error; err != nil {
 				return err
 			}
-			if op.Actor != actor || op.Generation != nil {
+			if actor == "" || op.Actor != actor {
+				return errors.New("only the operator who prepared this replacement can resume it")
+			}
+			if op.Generation != nil {
+				return nil
+			}
+			if op.Expected != gen {
 				return unitswap.ErrBlocked
 			}
+		}
+		if gen != 0 {
+			qualified, err := hasQualifiedUnit(tx, d.ID, gen)
+			if err != nil {
+				return err
+			}
+			if !qualified {
+				return errors.New("this device was replaced before unit records were kept. Reconcile its replacement history before swapping it again")
+			}
+		}
+		if resume != nil {
 			return nil
 		}
 		if err := requireReleased(tx, d.ID); err != nil {

@@ -57,6 +57,16 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
+		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
+		Symbol: "getDeviceReplacementOperation",
+		Why:    "An older pod refuses the whole document because it does not serve deviceReplacementOperation. getDeviceReplacementOperation recognises that refusal and reads as no unfinished swap until the upgrade completes.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ResumeDeviceReplacement": {
+		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
+		Symbol: "resumeDeviceReplacement",
+		Why:    "An older pod refuses the whole document because it does not serve resumeDeviceReplacement. resumeDeviceReplacement recognises that refusal and reports that the service is still upgrading; nothing runs on the old pod, so a retry after the upgrade resumes the swap once.",
+	},
 	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/dashboard/src/queries.ts",
 		Symbol: "readMembershipNames",

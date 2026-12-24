@@ -3730,6 +3730,21 @@ export type ReplaceDevicePreviousMutationVariables = Exact<{
 
 export type ReplaceDevicePreviousMutation = { replaceDevice: { retiredCredentialTokens: Array<string>, device: { id: string, token: string }, replacement: { id: string, occurredTime: string, actor: string, reason: string | null, unitIdentifier: string | null }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } } };
 
+export type DeviceReplacementOperationQueryVariables = Exact<{
+  deviceToken: string;
+}>;
+
+
+export type DeviceReplacementOperationQuery = { deviceReplacementOperation: { operation: string, actor: string, committed: boolean, reason: string } | null };
+
+export type ResumeDeviceReplacementMutationVariables = Exact<{
+  operation: string;
+  request: DeviceReplaceRequest;
+}>;
+
+
+export type ResumeDeviceReplacementMutation = { resumeDeviceReplacement: { replacement: { id: string, newCredentialToken: string, retiredCredentialTokens: Array<string> }, newCredential: { id: string, token: string, credentialType: string, credentialId: string } | null } };
+
 export type DeviceTrustAnchorsQueryVariables = Exact<{
   criteria: DeviceTrustAnchorSearchCriteria;
 }>;
@@ -7095,6 +7110,33 @@ export const ReplaceDevicePreviousDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ReplaceDevicePreviousMutation, ReplaceDevicePreviousMutationVariables>;
+export const DeviceReplacementOperationDocument = new TypedDocumentString(`
+    query DeviceReplacementOperation($deviceToken: String!) {
+  deviceReplacementOperation(deviceToken: $deviceToken) {
+    operation
+    actor
+    committed
+    reason
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceReplacementOperationQuery, DeviceReplacementOperationQueryVariables>;
+export const ResumeDeviceReplacementDocument = new TypedDocumentString(`
+    mutation ResumeDeviceReplacement($operation: String!, $request: DeviceReplaceRequest!) {
+  resumeDeviceReplacement(operation: $operation, request: $request) {
+    replacement {
+      id
+      newCredentialToken
+      retiredCredentialTokens
+    }
+    newCredential {
+      id
+      token
+      credentialType
+      credentialId
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<ResumeDeviceReplacementMutation, ResumeDeviceReplacementMutationVariables>;
 export const DeviceTrustAnchorsDocument = new TypedDocumentString(`
     query DeviceTrustAnchors($criteria: DeviceTrustAnchorSearchCriteria!) {
   deviceTrustAnchors(criteria: $criteria) {

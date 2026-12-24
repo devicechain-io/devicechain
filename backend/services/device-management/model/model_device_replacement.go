@@ -177,9 +177,9 @@ type DeviceReplaceRequest struct {
 type DeviceReplaceResult struct {
 	// Device is the surviving identity, unchanged.
 	Device *Device
-	// Replacement is the append-only record this call wrote.
+	// Replacement is the append-only record for this operation.
 	Replacement *DeviceReplacement
-	// NewCredential is the credential minted for the incoming unit.
+	// NewCredential is issued on commit and is nil on replay.
 	NewCredential *DeviceCredential
 	// RetiredCredentials are the credential rows this call disabled, in the order
 	// they were retired. Empty is a legitimate outcome, not an error: a device may
