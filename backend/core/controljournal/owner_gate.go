@@ -40,8 +40,13 @@ func (t *OwnerTransport) handleGate(ctx context.Context, path string, raw []byte
 		return nil, 404
 	}
 	out, err := answer(ctx, raw)
+	return ownerAnswer(ctx, out, err, ErrGateRequest)
+}
+
+// ownerAnswer maps a gate or unit answer to its status; badRequest is the API's refusal of the body.
+func ownerAnswer(ctx context.Context, out []byte, err, badRequest error) ([]byte, int) {
 	switch {
-	case errors.Is(err, ErrGateRequest):
+	case errors.Is(err, badRequest):
 		return nil, 400
 	case errors.Is(err, ErrStoreUnavailable) || ctx.Err() != nil:
 		return nil, 503

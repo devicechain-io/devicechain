@@ -136,8 +136,14 @@ func (api *Api) ResolveAmbiguousFleetLines(ctx context.Context, req FleetAmbigui
 		if err := tx.First(&op, head.ID).Error; err != nil {
 			return err
 		}
-		if !fleetUsesDeviceReports(&op) {
+		if !fleetUsesDeviceReports(&op) && !fleetOTAExplicit(&op) {
 			return fleetErr(FleetCodeNewerThanServer, "this bulk change was created by a newer release; retry, or pause it")
+		}
+		if fleetOTAExplicit(&op) {
+			// A verdict on a firmware line speaks for the artifact it installs.
+			if err := auth.Authorize(ctx, auth.ArtifactWrite); err != nil {
+				return err
+			}
 		}
 		// Sample again after any wait. Event and resolution timestamps are
 		// database time, and waiting cannot extend a factor's freshness.

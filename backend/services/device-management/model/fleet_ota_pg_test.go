@@ -17,12 +17,15 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/bulkevidence"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestFleetPGOTASignedEvidence(t *testing.T) {
@@ -494,4 +497,123 @@ func TestFleetPGOTAHandoffTenantDeletion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, FleetPostLostRace, result.Outcome, "purged handoff was still eligible")
 	require.Equal(t, 1, peer.reads, "purged handoff reached the peer")
+}
+
+// A posted line that never gets a readable status is handed to a person after seven days, and only on an
+// authenticated null answer: a failed call, or a line younger than a week, changes nothing; later evidence
+// still wins until a person resolves it.
+func TestFleetPGOTAUnreadableStatusBecomesAmbiguous(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t)
+	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	age := func(days int) {
+		t.Helper()
+		require.NoError(t, db.Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).Updates(map[string]any{
+			"posted_at":       gorm.Expr("clock_timestamp() - ? * interval '1 day'", days),
+			"next_attempt_at": nil}).Error)
+	}
+	settle := func() FleetOperationLine {
+		t.Helper()
+		_ = api.settleFleetOTA(ctx, op)
+		var got FleetOperationLine
+		require.NoError(t, db.First(&got, lines[0].ID).Error)
+		return got
+	}
+
+	peer.status = nil // the update-management side answers null
+	age(6)
+	require.False(t, settle().Settlement.Valid, "a line younger than a week was handed over")
+
+	age(8)
+	receipt := peer.receipt
+	peer.receipt = nil // the status call fails; that is not an answer
+	require.False(t, settle().Settlement.Valid, "a failed call counted as no status")
+	peer.receipt = receipt
+	age(8) // the failed call pushed the next poll out; the line is due again
+
+	got := settle()
+	require.Equal(t, "AMBIGUOUS", got.Settlement.String)
+	require.Equal(t, FleetOTAUnreadableCode, got.Code)
+	require.False(t, got.EvidenceRevision.Valid)
+
+	age(8)
+	peer.status = &ota.FleetAttemptStatus{State: ota.StateUpdated, Version: 2}
+	got = settle()
+	require.Equal(t, "CONFIRMED", got.Settlement.String, "real evidence must still win over the handover")
+	require.Equal(t, int64(2), got.EvidenceRevision.Int64)
+}
+
+// A reservation the update service never answered for becomes, after a week by the database clock, a
+// posted ambiguous line (never "not sent"), and a person with artifact:write can resolve it.
+func TestFleetPGOTAUnansweredReservationBecomesAmbiguousAndResolvable(t *testing.T) {
+	api, ctx, op, lines, lease, _ := runningOTAHandoff(t)
+	_, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease) // reserved; the handoff is never sent
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	age := func(days int) {
+		t.Helper()
+		require.NoError(t, db.Model(&FleetOperationLine{}).Where("id = ?", lines[0].ID).
+			Update("posted_at", gorm.Expr("clock_timestamp() - ? * interval '1 day'", days)).Error)
+	}
+	line := func() FleetOperationLine {
+		t.Helper()
+		var got FleetOperationLine
+		require.NoError(t, db.First(&got, lines[0].ID).Error)
+		return got
+	}
+	require.Equal(t, fleetOTAPending, line().Posting)
+	age(6)
+	require.NoError(t, ageOutFleetOTAReservations(db, op))
+	require.Equal(t, fleetOTAPending, line().Posting, "a reservation younger than a week was handed over")
+
+	age(8)
+	require.NoError(t, ageOutFleetOTAReservations(db, op))
+	got := line()
+	require.Equal(t, FleetPostingPosted, got.Posting)
+	require.Equal(t, "AMBIGUOUS", got.Settlement.String)
+	require.Equal(t, FleetOTAUnansweredCode, got.Code)
+	var pending int64
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("id = ? AND ("+fleetOTAExposurePending+")", got.ID).Count(&pending).Error)
+	require.Zero(t, pending, "the handed-over line is no longer a pending reservation")
+
+	person := func(extra ...string) context.Context {
+		authorities := append([]string{string(auth.DeviceWrite), string(auth.FleetOperate)}, extra...)
+		return auth.WithClaims(ctx, &auth.Claims{Username: "resolver", TokenType: auth.TokenTypeAccess, Authorities: authorities,
+			Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now()),
+			RegisteredClaims: jwt.RegisteredClaims{IssuedAt: jwt.NewNumericDate(time.Now())}})
+	}
+	req := FleetAmbiguityResolution{Token: op.Token, AllAmbiguous: true, Verdict: "FAILED", Note: "checked with the device owner"}
+	_, err = api.ResolveAmbiguousFleetLines(person(), req)
+	require.ErrorIs(t, err, auth.ErrForbidden, "a firmware verdict needs artifact:write")
+	_, err = api.ResolveAmbiguousFleetLines(person(string(auth.ArtifactWrite)), req)
+	require.NoError(t, err)
+	require.Equal(t, "RESOLVED_FAILED", line().Settlement.String)
+}
+
+// A canary no one can read the outcome of holds the operation for a person; and a resumer learns the
+// canary's state only after presenting the contract's current digest.
+func TestFleetPGOTAAmbiguousCanaryPausesAndResumeChecksTheDigestFirst(t *testing.T) {
+	api, ctx, op, lines, lease, peer := runningOTAHandoff(t, true)
+	outcome, err := api.PostFleetLine(ctx, op.ID, lines[0].ID, lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPostReserved, outcome.Outcome)
+	_, err = api.sendFleetOTA(ctx, op, lines[0].ID)
+	require.NoError(t, err)
+	attempt := ota.Attempt{State: ota.StateUpdating, Target: ota.Target{Version: "2", RequiresReboot: true},
+		Component: "firmware", InstallBootID: "before"}
+	policy := ota.Policy{Acknowledge: time.Second, Download: time.Second, Verify: time.Second, Install: time.Second, Confirm: time.Second}
+	attempt, _, err = ota.Tick(attempt, policy, time.Now())
+	require.NoError(t, err)
+	peer.status = &ota.FleetAttemptStatus{State: attempt.State, Version: 4} // UNKNOWN after the install
+	require.NoError(t, api.RunFleetDriver(ctx))
+	require.NoError(t, api.RDB.DB(ctx).First(op, op.ID).Error)
+	require.Equal(t, FleetDispatchPaused, op.Dispatch)
+	require.Equal(t, fleetOTACanaryAmbiguous, op.PauseReason)
+	_, err = api.ResumeFleetOperation(ctx, op.Token, "sha256:"+strings.Repeat("0", 64), nil, alice)
+	requireFleetCode(t, err, FleetCodeContractDigestMismatch)
+	_, err = api.ResumeFleetOperation(ctx, op.Token, op.ContractDigest, nil, alice)
+	require.ErrorContains(t, err, "resolve it before resuming")
 }

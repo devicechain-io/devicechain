@@ -54,13 +54,22 @@ func deliveryLoss(v cr.Census, tenant string) string {
 	return ""
 }
 
-// Background scans can contend with each other or an unsettled send. Treat
-// an unavailable full read as a retry while both owners still prove capability.
+// An owner process answers one full read at a time, so a background scan often
+// finds a replica busy. Unless a store itself reports its guard off, ask for
+// the capabilities before recording that participation was lost, and retry while
+// all of them still answer. Silence from both owners can mean that only this pod
+// is cut off, so that is a retry too: a recorded loss needs an operator to undo,
+// and without renewal each release expires anyway.
 func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, tenant string) (string, error) {
 	reason := deliveryLoss(v, tenant)
-	if reason != "" && (v.Evidence[cj.DeviceManagement].Tenant != tenant || v.Evidence[cj.CommandDelivery].Tenant != tenant) {
+	disarmed := false
+	for _, e := range v.Evidence {
+		disarmed = disarmed || e.Guard != cj.GuardArmed
+	}
+	if reason == "PARTICIPATION_LOST" && !disarmed {
 		areas := []string{cj.DeviceManagement, cj.CommandDelivery}
-		if c.capable(ctx, tenant, areas...).Capable(tenant, areas...) {
+		probe := c.capable(ctx, tenant, areas...)
+		if probe.Capable(tenant, areas...) || v.Unanswered() && probe.Unanswered() {
 			return "", errActivationFenced
 		}
 	}

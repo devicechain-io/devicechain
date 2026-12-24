@@ -404,6 +404,11 @@ func TestClaimsV20RestartWithCommandDeliveryDown(t *testing.T) {
 				next.capable = scannedCapabilities(c)
 				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
 				require.ErrorIs(t, db.Take(&deliveryRecovery{}).Error, gorm.ErrRecordNotFound)
+				// Nor does silence from both owners, whether they are down or
+				// this pod is cut off. The release expires without renewal.
+				next.capable = func(context.Context, string, ...string) cr.Census { return cr.Census{} }
+				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
+				require.ErrorIs(t, db.Take(&deliveryRecovery{}).Error, gorm.ErrRecordNotFound)
 				next.scan, next.capable = f.census, scannedCapabilities(next)
 			}
 			f.missing = controljournal.CommandDelivery
