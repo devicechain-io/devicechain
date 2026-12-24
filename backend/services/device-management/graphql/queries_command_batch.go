@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/unitswap"
@@ -53,6 +54,13 @@ func (r *commandTargetUnitResolver) Generation() string {
 	return strconv.FormatUint(uint64(r.unit.Generation), 10)
 }
 func (r *commandTargetUnitResolver) Anchors() []string { return r.unit.Anchors }
+func (r *commandTargetUnitResolver) Since() *string {
+	if r.unit.Since.IsZero() {
+		return nil
+	}
+	since := r.unit.Since.UTC().Format(time.RFC3339Nano)
+	return &since
+}
 
 // ValidateCommandEnqueueBatch decides, for many devices at once, whether one command with
 // one payload may be enqueued to each — the fan-out counterpart of validateCommandEnqueue,

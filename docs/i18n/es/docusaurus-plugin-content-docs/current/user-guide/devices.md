@@ -551,6 +551,9 @@ destinados a la unidad anterior todavía pueden llegar a la nueva, y el inventar
 anterior permanece en el dispositivo. Para aislar una unidad averiada o perdida, deshabilita sus
 credenciales en la pestaña **Credenciales**. Eso le impide conectarse y no hace nada más.
 
+Tras una sustitución, una lectura que la unidad anterior envió con QoS 2, o que tu propio broker
+retuvo, todavía puede activar una regla para la unidad nueva.
+
 <GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un aviso indica que la sustitución de la unidad física no está disponible en esta versión, sobre un botón Sustituir unidad deshabilitado. Debajo, el historial indica que no hay sustituciones registradas." />
 
 La tabla enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y cuántas

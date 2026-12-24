@@ -95,6 +95,7 @@ func (op UnitReplacement) binding() unitswap.Binding {
 type unitDevice struct {
 	Device
 	UnitGeneration uint
+	UnitSince      *time.Time `gorm:"->"`
 }
 
 type unitCredential struct {
@@ -206,6 +207,23 @@ func unitGenerationQuery(db *gorm.DB, owner string) *gorm.DB {
 		Select("COALESCE(MAX(id), 0)").Where("device_id = " + owner)
 }
 
+// unitServiceMargin is added to the release time of the swap that put a unit in service. A
+// detection with no source unit is bound to that unit only if it was triggered after the sum: the
+// trigger time is a broker's clock and the release time a database's, and a reading the old unit
+// sent can reach the broker as the swap releases.
+const unitServiceMargin = time.Minute
+
+// unitSinceQuery reads when the swap that put the unit at the journal head in service released
+// command delivery, or NULL when that is not known: the original unit, a release not yet
+// recorded, or a later replacement still pending.
+func unitSinceQuery(db *gorm.DB, owner string) *gorm.DB {
+	return db.Model(&UnitReplacement{}).Select("commands_released").
+		Where("device_id = "+owner).
+		Where("generation = (?)", unitGenerationQuery(db, owner)).
+		Where("NOT EXISTS (?)", db.Model(&UnitReplacement{}).Select("1").
+			Where("device_id = "+owner+" AND generation IS NULL"))
+}
+
 type CommandUnitVerdict struct {
 	DeviceToken string
 	CommandEnqueueVerdict
@@ -231,8 +249,8 @@ func (api *Api) unitTargets(ctx context.Context, tokens []string, key *string, p
 	out := make([]CommandUnitVerdict, 0, min(len(tokens), rdb.MaxLookupKeys))
 	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
 		var devices []unitDevice
-		query := tx.Model(&Device{}).Select("devices.id, devices.tenant_id, devices.token, devices.device_type_id, devices.disabled_at, (?) AS unit_generation",
-			unitGenerationQuery(tx, "devices.id"))
+		query := tx.Model(&Device{}).Select("devices.id, devices.tenant_id, devices.token, devices.device_type_id, devices.disabled_at, (?) AS unit_generation, (?) AS unit_since",
+			unitGenerationQuery(tx, "devices.id"), unitSinceQuery(tx, "devices.id"))
 		if err := rdb.FindByKeys(query, &devices, "token", tokens); err != nil {
 			return err
 		}
@@ -271,6 +289,9 @@ func (api *Api) unitTargets(ctx context.Context, tokens []string, key *string, p
 				row.CommandEnqueueVerdict = *rejectedVerdict(RejectDeviceNotFound, "%s", deviceNotFoundReason(token))
 			} else {
 				row.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: device.ID, Generation: device.UnitGeneration, Anchors: anchors[token]}
+				if device.UnitSince != nil {
+					row.Unit.Since = device.UnitSince.Add(unitServiceMargin)
+				}
 				if key == nil {
 					out = append(out, row)
 					continue

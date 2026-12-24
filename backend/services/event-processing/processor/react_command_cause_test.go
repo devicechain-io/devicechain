@@ -11,15 +11,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/react"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 )
 
 // These tests put a REAL graphql-go schema behind the sink, because the rolling-upgrade fallback
@@ -66,6 +69,12 @@ type cdCause struct {
 	Value           *float64
 	AlarmKey        *string
 	PositionDerived bool
+	TriggeredAt     *string
+}
+
+type cdSourceUnit struct {
+	DeviceId   string
+	Generation string
 }
 
 type cdRequest struct {
@@ -76,6 +85,7 @@ type cdRequest struct {
 	ExpiresAt   *string
 	Metadata    *string
 	Cause       *cdCause
+	SourceUnit  *cdSourceUnit
 }
 
 // cdResolver records every request that reached it and refuses a cause when told to.
@@ -207,6 +217,80 @@ func TestAnOlderCommandDeliveryGetsTheCommandWithoutItsCause(t *testing.T) {
 	if len(*omitted) != 1 || (*omitted)[0] != CauseOmittedPeerLacksCause {
 		t.Fatalf("omitted = %v, want one %s", *omitted, CauseOmittedPeerLacksCause)
 	}
+}
+
+func unitRequest() react.CommandRequest {
+	req := causedRequest()
+	req.Unit = &core.SourceUnit{}
+	req.Cause.TriggeredAt = time.Date(2026, 11, 20, 9, 15, 31, 5, time.UTC)
+	return req
+}
+
+// unitSDL is a command-delivery that declares the source unit and the trigger time.
+func unitSDL() string {
+	sdl := strings.Replace(cdSDL(true), "  cause: CommandCauseInput", "  cause: CommandCauseInput\n  sourceUnit: SourceUnitInput", 1)
+	return strings.Replace(sdl, "  positionDerived: Boolean!\n", "  positionDerived: Boolean!\n  triggeredAt: String\n", 1) +
+		"\ninput SourceUnitInput { deviceId: String! generation: String! }"
+}
+
+// A detection with no single known unit sends the zero-device marker and the platform time.
+func TestTheSinkSendsTheUnknownUnitAndTriggerTime(t *testing.T) {
+	cd := &cdResolver{}
+	sink, _ := causeSink(t, unitSDL(), cd)
+	require.NoError(t, sink.Send(context.Background(), unitRequest()))
+	require.Len(t, cd.got, 1)
+	require.Equal(t, &cdSourceUnit{DeviceId: "0", Generation: "0"}, cd.got[0].SourceUnit)
+	require.Equal(t, "2026-11-20T09:15:31.000000005Z", *cd.got[0].Cause.TriggeredAt)
+}
+
+// The fields are stripped only for the validator's own unknown-input-field line, naming exactly
+// that field of that input. A decided refusal is never such an error, so a command refused as
+// DEVICE_REPLACED is not resent without what it was judged on.
+func TestOnlyAnUnknownInputFieldStripsTheUnit(t *testing.T) {
+	line := `Field "sourceUnit" is not defined by type "CommandCreateRequest".`
+	gqlErr := func(message string) error { return &svcclient.GraphQLError{Messages: []string{message}} }
+	require.True(t, peerLacksField(gqlErr("other\n"+line), "sourceUnit", "CommandCreateRequest"))
+	for _, err := range []error{
+		errors.New(line),
+		gqlErr("DEVICE_REPLACED: " + line),
+		gqlErr(line + " Did you mean something else?"),
+		gqlErr(`Field "sourceUnit" is not defined by type "CommandBatchCreateRequest".`),
+		gqlErr(`Field "sourceUnitX" is not defined by type "CommandCreateRequest".`),
+		gqlErr("the automation is not bound to the current physical unit"),
+	} {
+		require.False(t, peerLacksField(err, "sourceUnit", "CommandCreateRequest"), "%v", err)
+	}
+
+	cd := &cdResolver{rejectAlways: "DEVICE_REPLACED"}
+	sink, omitted := causeSink(t, unitSDL(), cd)
+	err := sink.Send(context.Background(), unitRequest())
+	require.Error(t, err)
+	require.Len(t, cd.got, 1, "a decided refusal is not resent")
+	require.NotNil(t, cd.got[0].SourceUnit)
+	require.Empty(t, *omitted)
+}
+
+// A refused cause is resent without it but WITH the marker, which command-delivery refuses
+// without a cause once it checks units, so the resend cannot turn into an acceptance.
+func TestARefusedCauseKeepsTheUnitOnTheResend(t *testing.T) {
+	cd := &cdResolver{refuseCause: true}
+	sink, _ := causeSink(t, unitSDL(), cd)
+	require.NoError(t, sink.Send(context.Background(), unitRequest()))
+	require.Len(t, cd.got, 2)
+	require.Nil(t, cd.got[1].Cause)
+	require.Equal(t, &cdSourceUnit{DeviceId: "0", Generation: "0"}, cd.got[1].SourceUnit)
+}
+
+// An older command-delivery declares neither field and checks no unit, so the command is sent
+// without them and keeps its cause.
+func TestAnOlderCommandDeliveryGetsTheCommandWithoutTheUnit(t *testing.T) {
+	cd := &cdResolver{}
+	sink, omitted := causeSink(t, cdSDL(true), cd)
+	require.NoError(t, sink.Send(context.Background(), unitRequest()))
+	require.Len(t, cd.got, 1)
+	require.NotNil(t, cd.got[0].Cause)
+	require.Nil(t, cd.got[0].Cause.TriggeredAt)
+	require.Empty(t, *omitted)
 }
 
 // An omission is counted only when the resend is accepted: an older peer that refuses the cause and

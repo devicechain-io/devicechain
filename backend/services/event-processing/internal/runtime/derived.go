@@ -110,6 +110,12 @@ type DerivedEvent struct {
 	// Zero on an event published before it existed; REACT then falls back to the derived event's
 	// own broker time.
 	TriggeredAt time.Time `json:"triggeredAt,omitzero"`
+	// StampedAt is TriggeredAt as DETECT stamped it, set by the REACT consumer before it
+	// substitutes a metering time for a missing or implausible stamp. It is not on the wire.
+	StampedAt time.Time `json:"-"`
+	// ArmedAt is set when core.Detection.Armed is: a command from such an absence is dated by it,
+	// the zero time meaning no date. NOT part of the dedup identity.
+	ArmedAt *time.Time `json:"armedAt,omitempty"`
 	// CAVEAT (dynamic thresholds): the dedup identity does NOT include the resolved threshold. For a
 	// rule whose bound comes from a device attribute (slice 4c-3), replay resolves against the CURRENT
 	// attribute value, not the value at original event time (see startAttributeView's non-determinism
@@ -320,6 +326,10 @@ func (p *Publisher) Prepare(det core.Detection, triggeredAt time.Time, replayed 
 	if det.HasValue && det.Edge == core.EdgeRaised {
 		v := det.Value // copy the loop-local before taking its address
 		de.Value = &v
+	}
+	if det.Armed {
+		at := det.ArmedAt
+		de.ArmedAt = &at
 	}
 	payload, err := json.Marshal(de)
 	if err != nil {

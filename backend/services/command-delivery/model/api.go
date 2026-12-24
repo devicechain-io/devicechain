@@ -594,8 +594,14 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		}
 		if automation && (err == nil || isVerdict && unit.DeviceID != 0) {
 			source := request.SourceUnit
-			if source == nil || source.DeviceID != strconv.FormatUint(uint64(unit.DeviceID), 10) ||
-				source.Generation != strconv.FormatUint(uint64(unit.Generation), 10) {
+			bound := source != nil && source.DeviceID == strconv.FormatUint(uint64(unit.DeviceID), 10) &&
+				source.Generation == strconv.FormatUint(uint64(unit.Generation), 10)
+			if source != nil && source.DeviceID == unknownSourceUnit {
+				claims, _ := auth.ClaimsFromContext(ctx)
+				bound = claims != nil && claims.TokenType == auth.TokenTypeService &&
+					claims.Username == "event-processing" && request.Cause != nil && unknownUnitMayBind(unit, request.Cause)
+			}
+			if !bound {
 				return nil, rejected(RejectDeviceReplaced, "the automation is not bound to the current physical unit")
 			}
 		}

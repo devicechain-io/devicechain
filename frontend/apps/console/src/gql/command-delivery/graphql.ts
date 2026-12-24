@@ -169,6 +169,12 @@ export type CommandCauseInput = {
   positionDerived: boolean;
   /** Runtime id of the rule that fired; it must name a rule of the caller's tenant. */
   ruleId: string;
+  /**
+   * Platform time of the input that made the detection fire, as an RFC 3339 timestamp. It is
+   * not stored. It decides whether a detection with no single source unit may bind to a
+   * replaced device's current unit.
+   */
+  triggeredAt?: string | null | undefined;
   /** The value that triggered the detection, when there is one. */
   value?: number | null | undefined;
 };

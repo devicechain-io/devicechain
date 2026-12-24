@@ -422,6 +422,7 @@ func restoreSharded(k int, salt uint32, rules []Rule, allowedLateness time.Durat
 	splitBy(snap.Slides, k, salt, func(x snapSlide) (string, string) { return x.Rule, x.Series }, func(i int, x snapSlide) { parts[i].Slides = append(parts[i].Slides, x) })
 	splitBy(snap.Corr, k, salt, func(x snapCorr) (string, string) { return x.Rule, x.Series }, func(i int, x snapCorr) { parts[i].Corr = append(parts[i].Corr, x) })
 	splitBy(snap.Expected, k, salt, func(x snapExpected) (string, string) { return x.Rule, x.Series }, func(i int, x snapExpected) { parts[i].Expected = append(parts[i].Expected, x) })
+	splitBy(snap.AbsUnits, k, salt, func(x snapAbsUnit) (string, string) { return x.Rule, x.Series }, func(i int, x snapAbsUnit) { parts[i].AbsUnits = append(parts[i].AbsUnits, x) })
 	splitBy(snap.Raised, k, salt, func(x snapRaised) (string, string) { return x.Rule, x.Series }, func(i int, x snapRaised) { parts[i].Raised = append(parts[i].Raised, x) })
 	splitBy(snap.Fell, k, salt, func(x snapFell) (string, string) { return x.Rule, x.Series }, func(i int, x snapFell) { parts[i].Fell = append(parts[i].Fell, x) })
 	splitBy(snap.LastFall, k, salt, func(x snapLastFall) (string, string) { return x.Rule, x.Series }, func(i int, x snapLastFall) { parts[i].LastFall = append(parts[i].LastFall, x) })

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -50,7 +51,8 @@ const previousReleaseDir = "testdata/previous-release"
 // Symbol an identifier it defines or uses that does the probing or the fallback.
 type previousReleaseExemption struct {
 	Probe, Symbol, Why string
-	// When set, the exemption covers only this single input-field difference.
+	// When set, the exemption covers only these input-field differences, space separated
+	// and in the order the failure lists them (alphabetical).
 	OnlyInputField string
 }
 
@@ -80,14 +82,14 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CreateCommand": {
 		Probe:          "frontend/apps/console/src/lib/api/command-delivery.ts",
 		Symbol:         "createCommand",
-		Why:            "CommandCreateRequest gained the optional sourceUnit, which only a platform service sends; the console never sets it, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
-		OnlyInputField: "CommandCreateRequest.sourceUnit",
+		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
+		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
 	},
 	"frontend/packages/dashboards/src/internal/command-doc.ts#DashboardCreateCommand": {
 		Probe:          "frontend/packages/dashboards/src/internal/command-doc.ts",
 		Symbol:         "CREATE_COMMAND",
-		Why:            "CommandCreateRequest gained the optional sourceUnit, which only a platform service sends; the console never sets it, so an older pod is never sent it and this document is refused by the check only because the input type grew a field.",
-		OnlyInputField: "CommandCreateRequest.sourceUnit",
+		Why:            "CommandCreateRequest gained the optional sourceUnit and CommandCauseInput the optional triggeredAt, which only a platform service sends; the console never sets either, so an older pod is never sent them and this document is refused by the check only because the input types grew fields.",
+		OnlyInputField: "CommandCauseInput.triggeredAt CommandCreateRequest.sourceUnit",
 	},
 	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/dashboard/src/queries.ts",
@@ -201,6 +203,15 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            otaAssignSkew,
 		OnlyInputField: "BulkChangeCreateRequest.otaAssign",
 	},
+}
+
+// undefinedInputFields is what the check reports for a release that lacks exactly fields.
+func undefinedInputFields(fields string) []string {
+	var out []string
+	for _, f := range strings.Fields(fields) {
+		out = append(out, "input field "+f+" is not defined")
+	}
+	return out
 }
 
 const otaAssignSkew = "The console's only caller (routes/bulk-changes/StartChange.tsx) builds config.set requests and never sends otaAssign, so its request also works on older device-management pods. The document shares the request input type the new field was added to, which is all the gate sees."
@@ -387,7 +398,7 @@ func judgeSkew(docs []skewDocument, cur, prev skewSchemas, exemptions map[string
 		}
 		if e, listed := exemptions[d.key()]; listed {
 			needed[d.key()] = true
-			if e.OnlyInputField != "" && (len(fewest) != 1 || fewest[0] != "input field "+e.OnlyInputField+" is not defined") {
+			if e.OnlyInputField != "" && !slices.Equal(fewest, undefinedInputFields(e.OnlyInputField)) {
 				failures = append(failures, fmt.Sprintf("%s exempts only %s, got: %s", d.key(), e.OnlyInputField, strings.Join(fewest, ", ")))
 				continue
 			}

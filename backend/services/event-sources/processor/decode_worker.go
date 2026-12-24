@@ -43,8 +43,11 @@ type rawMessage struct {
 	// builds it because only the source knows which stream, and which incarnation of it,
 	// the sequence belongs to.
 	dedupID string
-	// receivedAt is the broker time the capture stream stored the message: when the
-	// platform received it. It becomes the event's ProcessedTime, and the OccurredTime
+	// appendedAt is when the message was written to the stream it was read from, which the
+	// per-device allowance meters by, as the message stage does. Set by the gateway source only.
+	appendedAt time.Time
+	// receivedAt is the broker time the capture stream stored the message (or the earlier time
+	// a forwarder states, see receiptTime): when the platform received it. It becomes the event's ProcessedTime, and the OccurredTime
 	// of an event that reports none, and it is identical on every redelivery. Zero for
 	// a transport with none (the external-broker MQTT source), read as now.
 	receivedAt time.Time
@@ -355,5 +358,9 @@ func (raw rawMessage) chargeDeviceReadings(readings int) bool {
 	if raw.redelivery {
 		return true
 	}
-	return raw.shares.allowReadings(raw.tenant, raw.assertion.gateway, raw.device, raw.stream, raw.receivedAt, readings)
+	at := raw.appendedAt
+	if at.IsZero() {
+		at = raw.receivedAt
+	}
+	return raw.shares.allowReadings(raw.tenant, raw.assertion.gateway, raw.device, raw.stream, at, readings)
 }

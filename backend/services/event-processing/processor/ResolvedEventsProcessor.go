@@ -1626,6 +1626,10 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("fold the stored fall floors into the snapshot for partition %q: %w", rp.partitionID(), err)
 	}
+	payload, err = detectcore.UndateAbsences(rp.registry.Cores(), payload)
+	if err != nil {
+		return fmt.Errorf("mark the undated absences in the snapshot for partition %q: %w", rp.partitionID(), err)
+	}
 	engine, err := rp.restoreDetector(payload)
 	if err != nil {
 		return fmt.Errorf("restore engine from snapshot for partition %q: %w", rp.partitionID(), err)

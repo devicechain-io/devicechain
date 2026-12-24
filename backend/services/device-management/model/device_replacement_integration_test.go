@@ -715,6 +715,27 @@ func TestCommandUnitSnapshotAcrossReplacementPostgres(t *testing.T) {
 	require.Equal(t, unitswap.ResolvedUnit{Tenant: f.tenant, DeviceID: d.ID, Anchors: []string{"customer:old"}}, *before[0].Unit)
 	after, err := f.api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
 	require.NoError(t, err)
+	var op UnitReplacement
+	require.NoError(t, f.mgr.DB(ctx).Where("generation = ?", generation).Take(&op).Error)
+	require.NotNil(t, op.CommandsReleased)
+	require.True(t, op.CommandsReleased.Add(time.Minute).Equal(after[0].Unit.Since),
+		"the unit's service time is its release plus the margin, got %s for %s", after[0].Unit.Since, op.CommandsReleased)
+	since := func() time.Time {
+		t.Helper()
+		units, err := f.api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
+		require.NoError(t, err)
+		return units[0].Unit.Since
+	}
+	row := f.mgr.DB(ctx).Model(&UnitReplacement{}).Where("operation = ?", op.Operation)
+	require.NoError(t, row.Session(&gorm.Session{}).Update("commands_released", nil).Error)
+	require.Zero(t, since(), "a release that is not recorded is unknown")
+	require.NoError(t, row.Session(&gorm.Session{}).Update("commands_released", op.CommandsReleased).Error)
+	require.NotZero(t, since())
+	require.NoError(t, f.mgr.DB(ctx).Create(&UnitReplacement{Operation: "00000000-0000-4000-8000-000000000001",
+		DeviceID: d.ID, Expected: generation, Actor: "operator", PreparedAt: time.Now()}).Error)
+	require.Zero(t, since(), "a later replacement still pending is unknown")
+	require.NoError(t, f.mgr.DB(ctx).Where("operation = ?", "00000000-0000-4000-8000-000000000001").Delete(&UnitReplacement{}).Error)
+	after[0].Unit.Since = time.Time{}
 	require.Equal(t, unitswap.ResolvedUnit{Tenant: f.tenant, DeviceID: d.ID, Generation: generation, Anchors: []string{"customer:new"}}, *after[0].Unit)
 }
 

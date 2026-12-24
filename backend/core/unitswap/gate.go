@@ -146,6 +146,10 @@ type ResolvedUnit struct {
 	Tenant               string
 	DeviceID, Generation uint
 	Anchors              []string
+	// Since is the earliest trigger time a detection with no source unit may have to be bound to
+	// the unit at Generation: a margin past when its swap released command delivery. Zero means
+	// unknown, and always is for the original unit.
+	Since time.Time
 }
 
 // AdmitResolved holds one authorized unit's gate through the caller's write.

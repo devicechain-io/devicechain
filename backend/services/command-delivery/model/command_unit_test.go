@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -105,6 +106,76 @@ func TestDirectUnitAdmissionRollsBackWithInsert(t *testing.T) {
 	require.Zero(t, n)
 	require.NoError(t, db.Model(&Command{}).Count(&n).Error)
 	require.Zero(t, n)
+}
+
+// A detection with no single known unit binds to the unit in service only when nothing from a
+// replaced unit can be what fired it.
+func TestUnknownSourceUnitAdmission(t *testing.T) {
+	api := newTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&unitswap.Gate{}))
+	react := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
+	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	text := func(at time.Time) *string { s := at.Format(time.RFC3339Nano); return &s }
+	n := 0
+	kind := "correlation"
+	send := func(ctx context.Context, generation uint, unitSince time.Time, cause bool, triggered *string) error {
+		n++
+		device := uint(100 + n)
+		api.Replacement = resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "acme", DeviceID: device, Generation: generation, Since: unitSince}}
+		require.NoError(t, api.RDB.DB(ctx).Create(&unitswap.Gate{TenantId: "acme", DeviceID: device, Generation: generation}).Error)
+		req := &CommandCreateRequest{Token: fmt.Sprint("c", n), DeviceToken: "dev", Name: "reboot",
+			SourceUnit: &CommandSourceUnitInput{DeviceID: "0", Generation: "0"}}
+		if cause {
+			req.Cause = &CommandCauseInput{Kind: CauseKindRule, RuleId: "acme/p@1/r1", DetectionKind: kind,
+				DetectedAt: *text(since), TriggeredAt: triggered}
+		}
+		_, err := api.CreateCommand(ctx, req)
+		return err
+	}
+	later := text(since.Add(time.Nanosecond))
+	require.NoError(t, send(react, 0, time.Time{}, true, nil), "a device never replaced")
+	require.NoError(t, send(react, 7, since, true, later), "fired after the unit went into service")
+	// An ordinary MQTT threshold rule carries no unit either: it sends for the original unit,
+	// and for a replacement an hour in service.
+	// None of these events names a unit. command-delivery is not told the transport, so what
+	// matters for each is that a device never replaced takes the command.
+	for name, detection := range map[string]string{
+		"broker-authenticated MQTT": "threshold",
+		"LwM2M":                     "threshold",
+		"Sparkplug":                 "threshold",
+		"gateway child":             "threshold",
+		"webhook":                   "threshold",
+		"connect event":             "connectivity",
+		"disconnect event":          "connectivity",
+	} {
+		kind = detection
+		require.NoError(t, send(react, 0, time.Time{}, true, text(since)), name)
+	}
+	kind = "threshold"
+	require.NoError(t, send(react, 0, time.Time{}, true, text(since)), "threshold, original unit")
+	require.NoError(t, send(react, 7, since, true, text(since.Add(time.Hour))), "threshold, replaced an hour ago")
+	for name, err := range map[string]error{
+		"equal time": send(react, 7, since, true, text(since)),
+		"before":     send(react, 7, since, true, text(since.Add(-time.Second))),
+		// Read before the swap and processed two minutes later: the trigger time is when the
+		// platform received it, not when the rule ran.
+		"read before the swap": send(react, 7, since, true, text(since.Add(-2*time.Minute))),
+		"no trigger time":      send(react, 7, since, true, nil),
+		"no service time":      send(react, 7, time.Time{}, true, later),
+		"no cause":             send(react, 0, time.Time{}, false, nil),
+		"not the processor":    send(ctx, 0, time.Time{}, true, later),
+	} {
+		var refusal *EnqueueRejected
+		require.ErrorAs(t, err, &refusal, name)
+		require.Equal(t, RejectDeviceReplaced, refusal.Code, name)
+	}
+
+	// With replacement not installed the marker changes nothing.
+	api.Replacement = nil
+	_, err := api.CreateCommand(react, &CommandCreateRequest{Token: "off", DeviceToken: "dev", Name: "reboot",
+		SourceUnit: &CommandSourceUnitInput{DeviceID: "0", Generation: "0"}})
+	require.NoError(t, err)
 }
 
 func TestReactActionUnitAdmission(t *testing.T) {

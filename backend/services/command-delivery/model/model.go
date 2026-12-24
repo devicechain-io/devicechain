@@ -418,6 +418,8 @@ type CommandCauseInput struct {
 	Value           *float64
 	AlarmKey        *string
 	PositionDerived bool
+	// TriggeredAt is platform time, never device time; see UnknownUnitMayBind.
+	TriggeredAt *string
 }
 
 // CommandSearchCriteria is the search criteria for locating commands.

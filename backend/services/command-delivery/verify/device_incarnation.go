@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/unitswap"
@@ -46,6 +47,7 @@ type commandTargetUnit struct {
 	DeviceID   string
 	Generation string
 	Anchors    []string
+	Since      *string
 }
 
 func (u *commandTargetUnit) resolve(tenant string) (unitswap.ResolvedUnit, error) {
@@ -60,5 +62,11 @@ func (u *commandTargetUnit) resolve(tenant string) (unitswap.ResolvedUnit, error
 	if err != nil || uint64(uint(id)) != id {
 		return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
 	}
-	return unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: u.Anchors}, nil
+	out := unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: u.Anchors}
+	if u.Since != nil {
+		if out.Since, err = time.Parse(time.RFC3339Nano, *u.Since); err != nil {
+			return unitswap.ResolvedUnit{}, unitswap.ErrUnavailable
+		}
+	}
+	return out, nil
 }
