@@ -431,7 +431,10 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&next).Error; err != nil {
 				return err
 			}
-			return tx.Model(&i).Updates(map[string]any{"state": controljournal.OwnerCommitted, "committed_at": now}).Error
+			if err := tx.Model(&i).Updates(map[string]any{"state": controljournal.OwnerCommitted, "committed_at": now}).Error; err != nil || !routePinned(tx, step, b.Target, probe != nil) {
+				return err
+			}
+			return releaseRoutePins(tx, tenant)
 		case controljournal.ReceiptAck, controljournal.ReceiptReleased:
 			if i.State != controljournal.OwnerCommitted || i.CommittedAt == nil || !p.matches(i) || p.Revision != b.Revision {
 				return errControlDeferred
