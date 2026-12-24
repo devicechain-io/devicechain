@@ -50,56 +50,61 @@ func NewOwnerClient(instance string, sign func(context.Context, cj.ActivationPur
 
 // Identify proves ownership of a process key for a writer chosen from the census.
 func (c *OwnerClient) Identify(ctx context.Context, area string, w Writer) (AbortTarget, error) {
-	target, _, err := c.identify(ctx, area, w, nil)
-	return target, err
+	var out AbortTarget
+	err := c.ask(ctx, area, w, ownerRequestTimeout, func(b cj.OwnerBoot, end time.Time) ([]byte, error) {
+		return cj.NewOwnerChallenge(b, end, nil)
+	}, func(peer cj.OwnerBoot, request, answer []byte, live cj.KeyLookup) (err error) {
+		out.Boot = peer
+		out.Endorsement, err = cj.VerifyOwnerChallenge(peer, false, request, answer, live, time.Now())
+		return err
+	})
+	if err != nil {
+		return AbortTarget{}, err
+	}
+	return out, nil
 }
 
-func (c *OwnerClient) identify(ctx context.Context, area string, w Writer, look *cj.PublisherBrokerLook) (AbortTarget, cj.ShadowBrokerObservation, error) {
-	var none cj.ShadowBrokerObservation
+// review sends command-delivery one step of the review of a stopped publisher.
+func (c *OwnerClient) review(ctx context.Context, w Writer, q cj.PublisherReview) (out cj.PublisherReviewed, err error) {
+	err = c.ask(ctx, cj.CommandDelivery, w, cj.OwnerRPCTimeout, func(b cj.OwnerBoot, end time.Time) ([]byte, error) {
+		return cj.NewPublisherReviewChallenge(b, end, q)
+	}, func(peer cj.OwnerBoot, request, answer []byte, live cj.KeyLookup) (err error) {
+		out, err = cj.VerifyPublisherReview(peer, request, answer, live, time.Now())
+		return err
+	})
+	return out, err
+}
+
+// ask signs one identify challenge for the exact container behind a census writer.
+func (c *OwnerClient) ask(ctx context.Context, area string, w Writer, budget time.Duration, challenge func(cj.OwnerBoot, time.Time) ([]byte, error),
+	verify func(cj.OwnerBoot, []byte, []byte, cj.KeyLookup) error) error {
 	if c == nil || !w.ExpectedArea || !w.Trusted {
-		return AbortTarget{}, none, cj.ErrOwnerProof
-	}
-	budget := ownerRequestTimeout
-	if look != nil {
-		budget = cj.OwnerRPCTimeout
+		return cj.ErrOwnerProof
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	boot, ip, err := c.resolve(ctx, area, w.Name, w.UID)
 	if err != nil || ip != w.IP || boot.ContainerID != w.ContainerID {
-		return AbortTarget{}, none, cj.ErrOwnerProof
+		return cj.ErrOwnerProof
 	}
 	deadline, _ := ctx.Deadline()
-	var payload []byte
-	if look == nil {
-		payload, err = cj.NewOwnerChallenge(boot, deadline.UTC(), nil)
-	} else {
-		payload, err = cj.NewPublisherBrokerChallenge(boot, deadline.UTC(), *look)
-	}
+	payload, err := challenge(boot, deadline.UTC())
 	if err != nil {
-		return AbortTarget{}, none, err
+		return err
 	}
 	request, err := c.sign(ctx, cj.PurposeIdentify, payload)
 	if err != nil {
-		return AbortTarget{}, none, err
+		return err
 	}
 	keys := c.keys(ctx)
 	answer, peer, err := c.exchange(ctx, ip, boot, keys, "identify", request)
 	if err != nil {
-		return AbortTarget{}, none, err
+		return err
 	}
-	if look != nil {
-		got, err := cj.VerifyPublisherBrokerLook(peer, request, answer, keys.Live, time.Now())
-		if ctx.Err() != nil {
-			return AbortTarget{}, none, cj.ErrOwnerProof
-		}
-		return AbortTarget{}, got, err
+	if verify(peer, request, answer, keys.Live) != nil || ctx.Err() != nil {
+		return cj.ErrOwnerProof
 	}
-	endorsement, err := cj.VerifyOwnerChallenge(peer, false, request, answer, keys.Live, time.Now())
-	if err != nil || ctx.Err() != nil {
-		return AbortTarget{}, none, cj.ErrOwnerProof
-	}
-	return AbortTarget{Boot: peer, Endorsement: endorsement}, none, nil
+	return nil
 }
 
 func (c *OwnerClient) publisherBrokers(ctx context.Context, inventory Inventory, b cj.OwnerBoot) (cj.BrokerPin, error) {
@@ -107,28 +112,38 @@ func (c *OwnerClient) publisherBrokers(ctx context.Context, inventory Inventory,
 	if err != nil {
 		return "", err
 	}
-	return r.registrationBrokers(ctx, b, ShadowSources{Brokers: func(ctx context.Context, look cj.ShadowLook, pods map[string]string) (cj.ShadowBrokerObservation, error) {
+	return r.registrationBrokers(ctx, b, ShadowSources{Brokers: c.brokerLook(inventory, false)})
+}
+
+// brokerLook asks device-management for the broker topology. With absent, the
+// answer must also show that no server still holds the publisher's connection.
+func (c *OwnerClient) brokerLook(inventory Inventory, absent bool) func(context.Context, cj.ShadowLook, map[string]string) (cj.ShadowBrokerObservation, error) {
+	return func(ctx context.Context, look cj.ShadowLook, pods map[string]string) (got cj.ShadowBrokerObservation, err error) {
 		writers, err := inventory(ctx)
 		if err != nil {
-			return cj.ShadowBrokerObservation{}, err
+			return got, err
 		}
 		dm := slices.DeleteFunc(slices.Clone(writers[cj.DeviceManagement]), func(w Writer) bool {
 			return !w.ExpectedArea || !w.Trusted || net.ParseIP(w.IP) == nil
 		})
 		if len(dm) == 0 {
-			return cj.ShadowBrokerObservation{}, cj.ErrOwnerProof
+			return got, cj.ErrOwnerProof
 		}
-		q := cj.PublisherBrokerLook{Look: look, Pods: pods}
 		// A pod without a connected observer stays unavailable, so ask every
 		// pod before giving up. A single pod gets one retry.
-		var got cj.ShadowBrokerObservation
 		for i := range max(2, len(dm)) {
-			if _, got, err = c.identify(ctx, cj.DeviceManagement, dm[i%len(dm)], &q); !retryOwner(ctx, err) {
+			err = c.ask(ctx, cj.DeviceManagement, dm[i%len(dm)], cj.OwnerRPCTimeout, func(b cj.OwnerBoot, end time.Time) ([]byte, error) {
+				return cj.NewPublisherBrokerChallenge(b, end, cj.PublisherBrokerLook{Look: look, Pods: pods, Absent: absent})
+			}, func(peer cj.OwnerBoot, request, answer []byte, live cj.KeyLookup) (err error) {
+				got, err = cj.VerifyPublisherBrokerLook(peer, request, answer, live, time.Now())
+				return err
+			})
+			if !retryOwner(ctx, err) {
 				break
 			}
 		}
 		return got, err
-	}})
+	}
 }
 
 // retryOwner reports a refusal worth another try in the caller's own time,

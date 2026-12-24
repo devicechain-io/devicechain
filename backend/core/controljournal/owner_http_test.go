@@ -62,6 +62,15 @@ func (a *wireAPI) AnswerRegistered(ctx context.Context, p *OwnerProcess, raw []b
 	return p.AnswerRegistered(raw, func(OwnerOperation) ([]ShadowBoot, time.Time, error) { return a.boots, a.observed, nil })
 }
 
+type reviewAPI struct {
+	*wireAPI
+	review func(PublisherReview) (PublisherReviewed, error)
+}
+
+func (a reviewAPI) ReviewPublisher(_ context.Context, q PublisherReview) (PublisherReviewed, error) {
+	return a.review(q)
+}
+
 func ownerStatus(h http.Handler, source int, action string, body io.Reader) int {
 	r := httptest.NewRequest(http.MethodPost, ownerPrefix+action, body)
 	r.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", source)
@@ -421,6 +430,75 @@ func TestOwnerPublisherBrokerLook(t *testing.T) {
 	}))
 	_, _, err = callOwner(t.Context(), replay, b, f.keys(), "identify", request())
 	require.ErrorIs(t, err, ErrOwnerProof, "the same look still requires a fresh signed challenge")
+}
+
+func TestOwnerPublisherReview(t *testing.T) {
+	f := newOperationFixture(t)
+	b := f.op.Boot
+	b.Area = CommandDelivery
+	f.enrol(t, b, f.issuer)
+	seen := ShadowCensusObservation{ShadowLook: ShadowLook{ShadowBoot: ShadowBoot{BootID: "b", PodName: "cd", PodUID: "u"}, LookID: "look"}}
+	list, begin, finish := PublisherReview{After: "a"}, PublisherReview{Begin: "b"}, PublisherReview{Finish: &seen}
+	boots := PublisherReviewed{Boots: []ShadowBoot{seen.ShadowBoot}}
+	look := PublisherReviewed{Look: &seen.ShadowLook}
+	other := PublisherReviewed{Look: &ShadowLook{ShadowBoot: ShadowBoot{BootID: "peer"}, LookID: "look"}}
+	call := func(q PublisherReview, reply PublisherReviewed) (PublisherReviewed, error) {
+		addr := serveWire(t, NewOwnerTransport(f.p, reviewAPI{&wireAPI{}, func(got PublisherReview) (PublisherReviewed, error) {
+			require.Equal(t, q, got)
+			return reply, nil
+		}}), nil)
+		data, err := NewPublisherReviewChallenge(b, time.Now().UTC().Add(time.Second), q)
+		require.NoError(t, err)
+		request := signed(t, PurposeIdentify, f.issuer, data)
+		answer, peer, err := callOwner(t.Context(), addr, b, f.keys(), "identify", request)
+		if err != nil {
+			return PublisherReviewed{}, err
+		}
+		return VerifyPublisherReview(peer, request, answer, f.keys().Live, time.Now())
+	}
+	for name, c := range map[string]struct {
+		q     PublisherReview
+		reply PublisherReviewed
+		ok    bool
+	}{
+		"list":                    {list, boots, true},
+		"empty list":              {list, PublisherReviewed{}, true},
+		"list from before cursor": {PublisherReview{After: "b"}, boots, false},
+		"list with a look":        {list, look, false},
+		"begin":                   {begin, look, true},
+		"begin of a cleared boot": {begin, PublisherReviewed{}, true},
+		"look at another boot":    {begin, other, false},
+		"begin with boots":        {begin, boots, false},
+		"finish":                  {finish, PublisherReviewed{}, true},
+		"finish with a look":      {finish, look, false},
+		"two steps":               {PublisherReview{Begin: "b", Finish: &seen}, PublisherReviewed{}, false},
+		"finish without a look":   {PublisherReview{Finish: &ShadowCensusObservation{}}, PublisherReviewed{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := call(c.q, c.reply)
+			if !c.ok {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, c.reply, got)
+		})
+	}
+
+	// An ordinary identify cannot be read as the answer to a review.
+	data, err := NewOwnerChallenge(b, time.Now().UTC().Add(time.Second), nil)
+	require.NoError(t, err)
+	request := signed(t, PurposeIdentify, f.issuer, data)
+	answer, peer, err := callOwner(t.Context(), serveWire(t, NewOwnerTransport(f.p, &wireAPI{}), nil), b, f.keys(), "identify", request)
+	require.NoError(t, err)
+	_, err = VerifyPublisherReview(peer, request, answer, f.keys().Live, time.Now())
+	require.ErrorIs(t, err, ErrOwnerProof)
+
+	// Device-management never answers one, even when the request is signed.
+	b.Area = DeviceManagement
+	f.enrol(t, b, f.issuer)
+	_, err = call(finish, PublisherReviewed{})
+	require.Error(t, err)
 }
 
 func TestOwnerTLS(t *testing.T) {
