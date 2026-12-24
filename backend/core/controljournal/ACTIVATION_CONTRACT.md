@@ -1074,6 +1074,14 @@ apply it, so a committed round never reads an old preflight as a lost exclusion.
 transport is wired, so no tenant is observed in this build; a v1.18 listener, an empty roster, an incomplete
 roster, a stale lease and a failed policy probe each leave the blocker.
 
+An empty roster is accepted only with the inventory's positive no-listener proof (`MQTT5Absence`), which must
+hold on both reads and expires with the drain lifetime. It is derived anew from the namespace's pods and the
+qualified manifest: a manifest and a device-management pod must be present, no non-terminal pod may be
+listener-named or carry a listener variable or Secret, and device-management's policy door (without which no
+listener can open a session) must not be switched on or sourced from anything unreadable. The broker's own
+login configuration is the better fact but user-management cannot read it; a hand-provisioned login with
+the door enabled outside the pod spec stays uncovered. Nothing supplies the inventory yet.
+
 The listener answers through `AnswerMQTT5Drain`; no transport carries a challenge to it yet, so nothing
 asks. The seal outlives the observation: a sealed tenant stays refused by that boot until it restarts.
 

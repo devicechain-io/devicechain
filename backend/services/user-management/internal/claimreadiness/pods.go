@@ -88,13 +88,14 @@ type container struct {
 	Image   string
 	Command []string
 	Env     []struct {
-		Name      string
-		ValueFrom struct {
+		Name, Value string
+		ValueFrom   struct {
 			SecretKeyRef struct{ Name string }
 		}
 	}
 	EnvFrom []struct {
-		SecretRef struct{ Name string }
+		SecretRef    struct{ Name string }
+		ConfigMapRef struct{ Name string }
 	}
 }
 
@@ -156,22 +157,27 @@ func clusterInventory(instance string, classify func(string, string, string, *re
 		if instance == "" || configSecret == "" {
 			return nil, errors.New("in-cluster claim writer inventory unavailable")
 		}
-		access, err := readCluster(censusMount)
-		if err != nil {
-			return nil, err
-		}
-		client, err := clusterClient(access.ca)
-		if err != nil {
-			return nil, err
-		}
-		defer client.CloseIdleConnections()
-		endpoint := access.base + "/api/v1/namespaces/" + url.PathEscape(access.namespace) + "/pods"
-		pods, err := listPods(ctx, client, endpoint, access.token)
+		pods, err := listClusterPods(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return classify(instance, configSecret, os.Getenv("DC_POD_UID"), loadCatalogue(censusMount), pods), nil
 	}
+}
+
+// listClusterPods lists the namespace's pods with user-management's projected census credential.
+func listClusterPods(ctx context.Context) ([]pod, error) {
+	access, err := readCluster(censusMount)
+	if err != nil {
+		return nil, err
+	}
+	client, err := clusterClient(access.ca)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
+	endpoint := access.base + "/api/v1/namespaces/" + url.PathEscape(access.namespace) + "/pods"
+	return listPods(ctx, client, endpoint, access.token)
 }
 
 func listPods(ctx context.Context, client *http.Client, endpoint, token string) ([]pod, error) {

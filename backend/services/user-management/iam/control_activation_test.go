@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,9 +116,24 @@ func (k fixtureKeys) Verify(_ *gorm.DB, purpose cj.ActivationPurpose, evidence [
 
 func cleanCensus() cr.Census { return cleanCensusFor("acme", 1) }
 
+// censusRows remembers each fixture tenant's row ID. A scan can run while a coordinator pass holds
+// the fixture's one SQLite connection, and a read then opens a second connection, which for
+// ":memory:" is a second, empty database that the pass would later pick up.
+var censusRows sync.Map // censusRowKey -> uint
+
+type censusRowKey struct {
+	store  *Store
+	tenant string
+}
+
 // currentCensus is cleanCensus for the tenant row a scan would read now.
 func currentCensus(ctx context.Context, s *Store, tenant string) cr.Census {
+	key := censusRowKey{s, tenant}
+	if id, ok := censusRows.Load(key); ok {
+		return cleanCensusFor(tenant, id.(uint))
+	}
 	if row, err := s.TenantByToken(ctx, tenant); err == nil {
+		censusRows.Store(key, row.ID)
 		return cleanCensusFor(tenant, row.ID)
 	}
 	return cleanCensusFor(tenant, 1) // a scan of a tenant with no row yet
@@ -1301,6 +1317,7 @@ func TestMQTT5DrainDoesNotFollowReusedToken(t *testing.T) {
 	fresh := Tenant{Token: in.Tenant, Enabled: true}
 	require.NoError(t, db.Create(&fresh).Error)
 	require.NotEqual(t, old.ID, fresh.ID)
+	censusRows.Store(censusRowKey{c.store, in.Tenant}, fresh.ID)
 	// Give the new row a creation record, so only the listener observation can block it.
 	require.NoError(t, db.Model(&Tenant{}).Where("id = ?", fresh.ID).UpdateColumn("control_creation_pending", false).Error)
 	scan := c.scan

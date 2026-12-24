@@ -26,6 +26,7 @@ type drainRig struct {
 	valid    time.Time
 	answer   func(name string, raw []byte, key ed25519.PrivateKey) ([]byte, error)
 	resolved int
+	none     func(read int) bool                                            // the inventory's no-listener proof on each read
 	after    func(roster map[string]MQTT5Listener) map[string]MQTT5Listener // the second read
 }
 
@@ -62,7 +63,7 @@ func (r *drainRig) collector() MQTT5Collector {
 			if r.served != nil {
 				closure = *r.served
 			}
-			return MQTT5Inventory{Closure: closure, Listeners: l, ValidUntil: r.valid}, nil
+			return MQTT5Inventory{Closure: closure, Listeners: l, NoListener: r.none != nil && r.none(r.resolved), ValidUntil: r.valid}, nil
 		},
 		Sign: func(_ context.Context, p cj.ActivationPurpose, payload []byte) ([]byte, error) {
 			return cj.SignActivationEvidence(p, r.issuer, payload)
