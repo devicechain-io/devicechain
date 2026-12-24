@@ -98,6 +98,15 @@ var renderProfiles = []renderProfile{
 	{name: "--ha --profile telemetry", st: profileState(true, false, "telemetry")},
 	{name: "--ha --profile ingest-only", st: profileState(true, false, "ingest-only")},
 	{
+		name: "claim readiness with a release catalogue",
+		st:   profileState(false, false, "default"),
+		overrides: func() map[string]interface{} {
+			return map[string]interface{}{"claimReadinessCensus": map[string]interface{}{
+				"enabled": true, "release": "fixture",
+			}}
+		},
+	},
+	{
 		name:      "--ha, every area at replicas 2",
 		st:        profileState(true, false, "default"),
 		overrides: func() map[string]interface{} { return map[string]interface{}{"replicas": 2} },

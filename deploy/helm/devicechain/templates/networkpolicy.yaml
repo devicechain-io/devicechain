@@ -1,8 +1,9 @@
-{{- if .Values.networkPolicy.enabled }}
 {{- $root := . -}}
 {{- $np := .Values.networkPolicy -}}
 {{- $infra := $root.Values.instance.config.infrastructure -}}
 {{- $areas := splitList "," (include "devicechain.enabledAreas" .) -}}
+{{- $enrol := include "devicechain.claimReadinessReleaseName" . -}}
+{{- if $np.enabled }}
 {{- $boundOn := list -}}
 {{- range $b := splitList "," (include "devicechain.areaBoundAreas" .) -}}
 {{- if has $b $areas -}}{{- $boundOn = append $boundOn $b -}}{{- end -}}
@@ -371,6 +372,11 @@ spec:
         {{- end }}
     {{- end }}
 {{- end }}
+{{- end }}
+{{- if or $np.enabled $enrol }}
+{{- if and $enrol (eq (int $root.Values.service.port) 8444) }}
+{{- fail "service.port conflicts with the private claims enrolment port 8444" }}
+{{- end }}
 {{- /*
   The internal auth listener: who may reach it.
 
@@ -410,35 +416,52 @@ spec:
       ports:
         - protocol: TCP
           port: {{ include "devicechain.authInternalPort" $root }}
-    {{- if include "devicechain.claimReadinessReleaseName" $root }}
+    {{- if $enrol }}
     - from:
         {{- range $area := list "device-management" "command-delivery" }}
+        {{- if has $area $areas }}
         - podSelector:
             matchLabels:
               {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 14 }}
+        {{- end }}
         {{- end }}
       ports:
         - protocol: TCP
           port: 8444
     {{- end }}
+{{- end }}
 {{- /*
-  The share-link readers: who may reach them.
-
-  device-management and event-management serve the readers a public dashboard share link reads
-  through on a port no route targets (internal-share, 8082). That keeps them off every ingress.
-  This is the second layer, as for user-management's internal listener above: only pods in THIS
-  namespace may connect to that port. The public and ops ports, and any extraPorts entry, stay
-  open to every source, as they are without a policy, because selecting the pods for Ingress
-  makes every port not listed here default-deny.
+  Keep the share-reader and owner rules for a pod in one ingress policy. Policies
+  union, so an unrestricted rule from either could expose the other's port.
 */}}
-{{- range $area := list "device-management" "event-management" }}
-{{- if has $area $areas }}
+{{- range $area := list "device-management" "event-management" "command-delivery" }}
+{{- $share := ne $area "command-delivery" }}
+{{- $owner := and $enrol (ne $area "event-management") }}
+{{- if and (has $area $areas) (or $owner (and $share $np.enabled)) }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
+{{- $ownerPort := include "devicechain.ownerRPCPort" $root | int }}
+{{- $publicPort := $root.Values.service.port | int }}
+{{- $profiler := "" }}
+{{- if $owner }}
+{{- if eq $ownerPort $publicPort }}
+{{- fail (printf "service.port conflicts with the private claims owner port %d" $ownerPort) }}
+{{- end }}
+{{- $profiler = include "devicechain.profilerAddress" (dict "root" $root "area" $area "areaCfg" $areaCfg) }}
+{{- range $env := get $areaCfg "extraEnv" | default list }}
+{{- if eq $env.name "DC_PROFILER_ADDRESS" }}
+{{- if $env.valueFrom }}{{ fail "claims owner isolation requires a literal DC_PROFILER_ADDRESS" }}{{ end }}
+{{- $profiler = $env.value | default "" }}
+{{- end }}
+{{- end }}
+{{- if eq (regexFind "[0-9]+$" $profiler | atoi) $ownerPort }}
+{{- fail (printf "%s profiler conflicts with the private claims owner port %d" $area $ownerPort) }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ $root.Values.instance.id }}-{{ $area }}-internal-share
+  name: {{ $root.Values.instance.id }}-{{ $area }}-{{ ternary "internal-share" "owner-rpc" $share }}
   namespace: {{ include "devicechain.instanceNamespace" $root }}
   labels:
     {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 4 }}
@@ -454,15 +477,36 @@ spec:
           port: {{ $root.Values.service.port }}
         - protocol: TCP
           port: {{ include "devicechain.opsPort" $root }}
+        {{- if and $owner (ne $publicPort 8080) }}
+        - protocol: TCP
+          port: 8080 # the HTTP listener itself
+        {{- end }}
+        {{- if and $owner (not $share) $profiler (regexMatch ":[1-9][0-9]*$" $profiler) (not (hasPrefix "127." $profiler)) (not (hasPrefix "[::1]:" $profiler)) }}
+        - protocol: TCP
+          port: {{ regexFind "[0-9]+$" $profiler | atoi }}
+        {{- end }}
         {{- range $port := get $areaCfg "extraPorts" | default list }}
+        {{- if and $owner (or (eq $port.name "owner-rpc") (and (eq (upper ($port.protocol | default "TCP")) "TCP") (eq (int $port.port) $ownerPort))) }}
+        {{- fail (printf "%s extraPorts conflicts with the private claims owner port %d" $area $ownerPort) }}
+        {{- end }}
         - protocol: {{ $port.protocol | default "TCP" }}
           port: {{ $port.port }}
         {{- end }}
+    {{- if $share }}
     - from:
         - podSelector: {}
       ports:
         - protocol: TCP
           port: 8082 # sharelink.InternalPort
-{{- end }}
+    {{- end }}
+    {{- if $owner }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "devicechain.areaLabels" (dict "root" $root "area" "user-management") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $ownerPort }}
+    {{- end }}
 {{- end }}
 {{- end }}

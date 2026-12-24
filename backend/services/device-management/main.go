@@ -1912,6 +1912,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	// An owner request still running would use the boot row and the database closed below.
 	if err := errors.Join(ownerTransport.Stop(ctx), ownerProcess.Stop(ctx)); err != nil {
 		return err
 	}
@@ -2062,6 +2063,14 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if replayBroker != nil {
 		replayBroker.Close()
 	}
+	if ownerTransport.Serving() {
+		// The observer's last flush reads the placement mirror, which ends with the broker
+		// connection, so it runs before that closes. The call below then does nothing.
+		Svc.OnGraphQLStopped(func(ctx context.Context) {
+			Api.StopControlObservation(ctx)
+			ownerTransport.StopPlacement(ctx)
+		})
+	}
 	err = Svc.Stop(ctx)
 	// 🔴 THE CONTROL OBSERVER STOPS LAST OF ALL THAT COMMITS, AND BEFORE THE DATABASE CLOSES.
 	// Everything that commits a device effect has stopped by this line: the bulk-change driver,
@@ -2072,6 +2081,7 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
 	if Api != nil {
 		Api.StopControlObservation(ctx)
+		ownerTransport.StopPlacement(ctx) // when the GraphQL server failed to stop
 		if closeErr := Api.CloseCommandEvidence(); closeErr != nil {
 			log.Warn().Err(closeErr).Msg("Closing the command evidence pools")
 		}

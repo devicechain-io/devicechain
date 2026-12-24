@@ -98,6 +98,11 @@ func (t *OwnerTransport) newServer(ctx context.Context) *http.Server {
 	return &http.Server{BaseContext: func(net.Listener) context.Context { return ctx }, ReadTimeout: 2 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0), TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: t.process.certificate, SessionTicketsDisabled: true, NextProtos: []string{"http/1.1"}},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !t.requests.TryRLock() {
+				w.WriteHeader(http.StatusServiceUnavailable) // stopping
+				return
+			}
+			defer t.requests.RUnlock()
 			source, now := OwnerSource(r.RemoteAddr), time.Now()
 			take := func(limit *OwnerLimit, reserve, perSource int) bool {
 				if r.Method == http.MethodPost && r.RequestURI == ownerRenewPath {
