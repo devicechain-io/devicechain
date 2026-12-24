@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
@@ -37,7 +36,7 @@ type DeviceDesiredPublisher interface {
 	PublishDesiredConfiguration(ctx context.Context, deviceToken string, rev *DeviceConfigurationRevision) DesiredPublishResult
 }
 
-// DesiredPublishOutcome describes wire exit, never delivery to the device.
+// DesiredPublishOutcome reports a pre-request refusal, a PubAck, or an unknown result.
 type DesiredPublishOutcome uint8
 
 const (
@@ -46,8 +45,7 @@ const (
 	DesiredSentAndFlushed
 )
 
-// DesiredPublishResult carries the original socket for later clearance of
-// an uncertain write. The zero value has no proof of wire exit.
+// DesiredPublishResult reports the outcome of this attempt. The zero value is unknown.
 type DesiredPublishResult struct {
 	Outcome DesiredPublishOutcome
 	Barrier messaging.PublishBarrier
@@ -109,53 +107,26 @@ const SystemActorDeviceSync = "system:device-sync"
 // stage fence through publication. Unknown or staged policies, a refused route and a standing
 // delivery hold all defer delivery; the caller decides whether that is logged or returned.
 //
-// A build that closes routes holds DESIRED_CONFIGURATION's shared fence through publication
-// too. The transaction alone cannot rule out a write still in the reconnect buffer.
-//
-// 🔴 THE FENCE MUST OUTLIVE THE PUBLISH. The broker writer ignores its caller's cancellation and
-// keeps only a deadline, so a publish can start after the request that asked for it was
-// cancelled. database/sql rolls a transaction back the moment its context is cancelled, and
-// that releases the fence: a closure could then return, and settle, while the document is still
-// on its way. So the transaction runs on a context no caller can cancel, and the publish gets a
-// deadline that ends desiredHandoffMargin before the transaction's.
+// The handoff transaction ignores caller cancellation so it can hold the fence
+// until the detached writer returns. The publish deadline precedes the transaction's.
 func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
 	if !attributeClaimsEnabled && !routeExclusionEnabled {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	}
-	// A refused fence never reached the writer. After entry to the
-	// publisher, require positive evidence even on panic or rollback.
-	result := DesiredPublishResult{Outcome: DesiredNotSent}
-	if routeExclusionEnabled {
-		tenant, ok := core.TenantFromContext(ctx)
-		boot := api.desiredPublishes
-		if !ok || tenant == "" || core.IsSystemContext(ctx) || boot == nil {
-			return errControlDeferred
-		}
-		boot.enter(tenant)
-		defer func() { boot.finish(tenant, result) }()
-	}
 	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
 	defer cancel()
+	if routeExclusionEnabled {
+		return api.sendObligatedDesired(txCtx, publishCtx, token, rev)
+	}
 	db := api.RDB.DB(txCtx)
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := fenceDeviceRoute(tx, RouteDesiredConfiguration); err != nil {
+		if err := api.requireShadowRoute(tx); err != nil {
 			return err
 		}
-		if attributeClaimsEnabled {
-			if err := api.requireShadowRoute(tx); err != nil {
-				return err
-			}
-		}
-		result = DesiredPublishResult{}
-		result = api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
-		// publishCtx deliberately ignores the caller's cancellation. Keep
-		// the original barrier even if the detached call returned success.
-		if result.Outcome == DesiredSentAndFlushed && (ctx.Err() != nil || publishCtx.Err() != nil) {
-			result.Outcome = DesiredPublishUnknown
-		}
+		api.DeviceDesiredPublisher.PublishDesiredConfiguration(publishCtx, token, rev)
 		return nil
-	}, fencedTxOptions(db, attributeClaimsEnabled)...)
+	}, fencedTxOptions(db, true)...)
 }
 
 // A fenced delivery's publish gets at most desiredHandoffWindow (the broker writer's own

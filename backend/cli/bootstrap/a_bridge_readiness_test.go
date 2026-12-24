@@ -146,8 +146,8 @@ func TestReadinessUpgrade(t *testing.T) {
 				if strings.Count(log.String(), readinessPrefix) != len(tc.want) {
 					t.Errorf("unexpected warnings: %s", log.String())
 				}
-				if len(dyn.Actions()) != 1 || !dyn.Actions()[0].Matches("get", "customresourcedefinitions") {
-					t.Errorf("expected only the original CRD preflight: %v", dyn.Actions())
+				if a := dyn.Actions(); len(a) != 2 || !a[0].Matches("get", "instances") || !a[1].Matches("get", "customresourcedefinitions") {
+					t.Errorf("expected only the pause lookup and the CRD preflight: %v", a)
 				}
 				assertV2EntryReadOnly(t, typed.Actions())
 			})

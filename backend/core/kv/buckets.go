@@ -369,7 +369,7 @@ var All = []Bucket{
 		MaxBytes: 4 << 20,
 		TTL:      24 * time.Hour, // user-management rewrites it every few minutes; this only bounds a table nobody keeps alive
 		Writers:  []string{"user-management"},
-		Readers:  []string{"user-management", "event-sources", "device-management", "event-management", "event-processing", "device-state", "sparkplug-ingest", "lwm2m-ingest"},
+		Readers:  []string{"user-management", "event-sources", "device-management", "event-management", "event-processing", "device-state", "sparkplug-ingest", "lwm2m-ingest", "command-delivery"},
 
 		BackupClass:   durability.BackupRebuildable,
 		Durability:    durability.Rebuildable,
@@ -379,6 +379,7 @@ var All = []Bucket{
 			"database to route. It holds 64 group numbers and the tenants pinned by hand, " +
 			"capped at 4096, so it does not scale with fleet size or with tenants. " +
 			"Ingest and persistence services read this mirror when stream sharding is enabled. " +
+			"command-delivery reads it only for the claim-owner transport, which is compiled off. " +
 			"A full bucket refuses the write and the mirror goes stale, " +
 			"which with S = 1 changes nothing, since there is one shard group.",
 	},

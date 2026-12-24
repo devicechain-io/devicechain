@@ -37,7 +37,7 @@
 #                                 explicit list for v1.17.x to v1.18.0-rc.N (pull images)
 #                                 or the v1.18.x to v2.0.0-rc.N candidate drill, where it defaults on.
 #                                 On the v2.0 drill the baseline copy writes and is retired
-#                                 before `dcctl upgrade`, whose drain admits no v1.18 writer;
+#                                 before `dcctl upgrade`, whose planned pause admits no other writer;
 #                                 DC_UPGRADE_RIG_DRAIN_CONTROL=1 plants it there instead (N02:
 #                                 the upgrade must refuse; the run ends with exit 3).
 #                                 Use selftest bulkroll for the offline overlap checks.
@@ -560,8 +560,8 @@ case "$bulkroll" in
 0 | 1) ;;
 *) echo "DC_UPGRADE_RIG_BULKROLL must be 0 or 1" >&2; exit 2 ;;
 esac
-# N02, the writer-drain control: on a v1.18 to v2.0 candidate drill, leave the bulk-change roll's baseline copy
-# running into `dcctl upgrade`, which must refuse to migrate. The run ends there (exit 3), never as a pass.
+# N02, the unknown-writer control: on a v1.18 to v2.0 candidate drill, leave the bulk-change roll's baseline copy
+# running into `dcctl upgrade`, which must refuse to stop the instance. The run ends there (exit 3), never as a pass.
 drain_control="${DC_UPGRADE_RIG_DRAIN_CONTROL:-0}"
 case "$drain_control" in
 0 | 1) ;;
@@ -1960,11 +1960,14 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
     ;;
   *) fail "DC_UPGRADE_ALLOW_SKIPPED_MINOR is '${DC_UPGRADE_ALLOW_SKIPPED_MINOR}'; it must be empty, 0 or 1" ;;
   esac
-  # 🔴 FROM v1.18 TO v2.0 NO v1.18 WRITER MAY OUTLIVE THE DRAIN. `dcctl upgrade` restarts device-management
-  # and waits for every pod carrying its area label to be a restarted one before it migrates, because a
-  # v1.18 session keeps the isolation default it connected with. The roll's baseline copy carries that
-  # label, so it is retired here, after the old side has written and been read, and the drain then runs
-  # over the instance's own pods only. Minor-to-minor runs keep the copy across the upgrade.
+  # The v1.18 to v2.0 crossing stops the instance and asks first. The rig accepts it as a script does.
+  local accept_pause=()
+  if [[ "$baseline_tag" == v1.18.* && "$("$target_dcctl" upgrade --help 2>&1)" == *--accept-major-pause* ]]; then
+    accept_pause=(--accept-major-pause)
+  fi
+  # 🔴 FROM v1.18 TO v2.0 `dcctl upgrade` STOPS THE INSTANCE, and refuses to start when the namespace holds a
+  # workload the release does not know. The roll's baseline copy is one, so it is retired here, after the old
+  # side has written and been read. Minor-to-minor runs keep the copy across the upgrade.
   local v2_roll=0
   if [[ "$bulkroll" == 1 && "${br_mode:-}" == check-v2 ]]; then v2_roll=1; fi
   [[ "$drain_control" == 0 || "$v2_roll" == 1 ]] ||
@@ -1977,12 +1980,12 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
   fi
   say "dcctl upgrade → instance configuration and services to $target_tag"
   if [[ "$v20_mode" == interrupt ]]; then
-    v20_interrupt "$target_dcctl" upgrade local "$instance" \
+    v20_interrupt "$target_dcctl" upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
       ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
       --registry "$target_registry" --version "$target_tag"
   else
     if [[ "$v20_mode" == continuity ]]; then v20_held_before; fi
-    "$target_dcctl" upgrade local "$instance" \
+    "$target_dcctl" upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
       ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
       --registry "$target_registry" --version "$target_tag" ||
       fail "the upgrade itself FAILED. This is a finding: an operator on $baseline_tag
@@ -5073,7 +5076,7 @@ bc_old_copy() {
   }
 }
 
-# bc_wait <token> <half-posted|dispatched|closed> <timeout> waits, through the upgraded pod and in one
+# bc_wait <token> <tenth-posted|half-posted|dispatched|closed> <timeout> waits, through the upgraded pod and in one
 # apiprobe process (one sign-in for the whole wait), until the change reaches that point. A change that
 # PAUSES fails at once: nothing in this drill should trip a threshold or a dependency.
 bc_wait() {
@@ -5612,9 +5615,11 @@ bulkroll_snapshot() {
 }
 
 bulkroll_begin() {
-  local i pods pod mode broker
+  local i pods pod mode broker br_rate=10 br_point=half-posted
   br_mode="$(bulkroll_check_mode)" ||
     fail "BULKROLL needs the v1.17.x to v1.18.0-rc.N pull rehearsal or the v1.18.x to v2.0 candidate drill"
+  # The planned pause comes about two minutes into the upgrade. Leave at least six minutes of posting.
+  if [[ "$br_mode" == check-v2 ]]; then br_rate=5 br_point=tenth-posted; fi
   mkdir -p "$bc_dir"
   rm -f "$bc_dir"/*
   (cd "$repo_root/backend/tools/drdrill" && go build -o "$br_judge" ./cmd/bulkroll)
@@ -5660,10 +5665,10 @@ bulkroll_begin() {
     WHERE d.tenant_id='$bc_tenant' AND d.token LIKE '$bc_prefix-%' AND d.deleted_at IS NULL"
   bc_sql "SET search_path TO \"device-management\"; SELECT json_agg(state ORDER BY token) FROM ($br_devices) seed" >"$bc_dir/seed.json"
   bulkroll_request start --url "$bc_old_url" --bulk "$bc_dir/bulk.json" \
-    --value "bulk-$br_token" --rate 10 --settle-deadline 3600 >"$bc_dir/start.json"
+    --value "bulk-$br_token" --rate "$br_rate" --settle-deadline 3600 >"$bc_dir/start.json"
   jq -e --arg t "$br_token" --argjson n "$bc_spec_count" '.token==$t and .targetCount==$n' "$bc_dir/start.json" >/dev/null ||
     fail "BULKROLL wrong start receipt"
-  bulkroll_request wait half-posted 15m
+  bulkroll_request wait "$br_point" 15m
   br_id="$(bc_sql "SELECT id FROM \"device-management\".fleet_operations WHERE tenant_id='$bc_tenant' AND token='$br_token'")"
   [[ "$br_id" =~ ^[1-9][0-9]*$ ]] || fail "BULKROLL missing operation"
   br_key="$("$br_judge" key "$bc_tenant" "$br_id" | tr -d '\r')"
@@ -5690,9 +5695,9 @@ bulkroll_old_write() {
 }
 
 # v1.18 to v2.0 only. The old side proves what it holds (a write, the operation as it reads it, and the
-# fence still owned by the hold session), then the copy goes, so the drain in `dcctl upgrade` sees only the
-# instance's own pods. The fence is a separate database session, not the copy: it is recorded here and
-# required unchanged after the upgrade, which is what carries the judgement across the boundary.
+# fence still owned by the hold session), then the copy and the fence go: the planned pause admits neither
+# an unknown writer nor an unknown database session. v1.18 therefore goes on posting until the pause stops
+# it, and v2 has to post the rest. bulkroll_watch_stop records when the last v1.18 pod was gone.
 bulkroll_retire() {
   local pods
   pods="$(bulkroll_pods)"
@@ -5703,46 +5708,63 @@ bulkroll_retire() {
   printf '%s\n' "$br_owner" >"$bc_dir/retired-owner.json"
   kubectl --context "$kube_context" -n "$(instance_namespace)" delete deployment "$bc_copy" \
     --cascade=foreground --wait=true --timeout=180s >/dev/null ||
-    fail "the $baseline_tag device-management copy did not go before the drain"
+    fail "the $baseline_tag device-management copy did not go before the upgrade"
   bulkroll_pods >"$bc_dir/retired-pods.json"
   bulkroll_topology retired "$br_uid" "$br_image" <"$bc_dir/retired-pods.json" ||
-    fail "BULKROLL the copy is still there, or the instance's writers moved, before the drain"
+    fail "BULKROLL the copy is still there, or the instance's writers moved, before the upgrade"
   [[ "$(bulkroll_owner)" == "$br_owner" ]] || fail "BULKROLL the copy's exit released the operation fence"
-  note "BULKROLL copy retired before the v2.0 drain; fence held by $(jq -r '.pid' <<<"$br_owner" 2>/dev/null || echo '?')"
+  bc_release_hold "$bc_pg" || fail "BULKROLL could not release operation fence"
+  [[ -z "$(bulkroll_owner)" ]] || fail "BULKROLL the operation fence is still held"
+  note "BULKROLL copy retired and fence released before the v2.0 pause; $baseline_tag posts until it is stopped"
+  bulkroll_watch_stop &
+  bc_pids+=("$!")
 }
 
-# N02, planted: the copy is left running into `dcctl upgrade`. The upgrade must refuse before it migrates,
-# name the copy's pod and the ReplicaSet that owns it, and leave the writer on the bridge release. The run
+# The first moment no device-management pod is left is the stop. It is read from this host's clock, which is
+# the kind node's and so the database's: a query of its own could be the session that the pause refuses.
+bulkroll_watch_stop() {
+  local pods deadline=$((SECONDS + 1800))
+  while ((SECONDS < deadline)); do
+    if pods="$(kubectl --context "$kube_context" --request-timeout=5s -n "$(instance_namespace)" get pods \
+      -l devicechain.io/functional-area=device-management -o name 2>/dev/null)" && [[ -z "$pods" ]]; then
+      date +%s%6N >"$bc_dir/stopped.json"
+      return 0
+    fi
+    sleep 0.5
+  done
+}
+
+# N02, planted: the copy is left running into `dcctl upgrade`. The upgrade must refuse before it stops
+# anything, name the copy's Deployment, and leave the instance's writer running on the bridge release. The run
 # then ends with exit 3 whatever happened, so a control run can never be read as a drill.
 bulkroll_drain_control() {
-  local pod owner out="$bc_dir/drain-control.log" rc=0 image
-  pod="$(bulkroll_pods | jq -er --arg copy "$bc_copy" '.[]|select(.copy==$copy)|.name' | tr -d '\r')" ||
+  local out="$bc_dir/drain-control.log" rc=0 image
+  bulkroll_pods | jq -e --arg copy "$bc_copy" 'any(.[]; .copy==$copy)' >/dev/null ||
     fail "N02: the copy is not running, so there is nothing to plant"
-  owner="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get pod "$pod" \
-    -o jsonpath='{.metadata.ownerReferences[?(@.controller==true)].kind} {.metadata.ownerReferences[?(@.controller==true)].name}')"
-  say "N02 (planted): dcctl upgrade with the $baseline_tag copy $pod ($owner) still running; it must refuse"
-  "$target_dcctl" upgrade local "$instance" \
+  # The copy has to be the only thing left to refuse.
+  bc_release_hold "$bc_pg" || fail "N02: could not release the operation fence"
+  say "N02 (planted): dcctl upgrade with the $baseline_tag copy $bc_copy still running; it must refuse"
+  "$target_dcctl" upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
     ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
     --registry "$target_registry" --version "$target_tag" >"$out" 2>&1 || rc=$?
   cat "$out"
   image="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get deploy "$bc_dm_deploy" \
-    -o jsonpath='{.spec.template.spec.containers[0].image}')"
+    -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas}')"
   bc_cleanup
   trap - EXIT
-  if bulkroll_drain_refused "$rc" "$out" "$pod" "$owner" "$image" "$br_old_ref"; then
-    say "BULKROLL CONTROL N02 KILLED reason=WRITER_DRAIN: dcctl upgrade refused to migrate while $pod ran"
+  if bulkroll_drain_refused "$rc" "$out" "$bc_copy" "$image" "$br_old_ref"; then
+    say "BULKROLL CONTROL N02 KILLED reason=UNKNOWN_WRITER: dcctl upgrade refused to stop the instance while $bc_copy ran"
     echo "THIS WAS THE N02 CONTROL RUN. No upgrade was drilled; exit 3 is its expected end." >&2
     exit 3
   fi
-  fail "BULKROLL CONTROL N02 SURVIVED: dcctl upgrade (exit $rc) did not refuse at the drain while $pod ($owner) ran,
-or did not name it, or moved the writer off $br_old_ref (now $image). Output: $out"
+  fail "BULKROLL CONTROL N02 SURVIVED: dcctl upgrade (exit $rc) did not refuse while $bc_copy ran,
+or did not name it, or moved or stopped the writer on $br_old_ref (now $image). Output: $out"
 }
 
-# bulkroll_drain_refused <rc> <log> <pod> <"Kind name"> <writer image> <bridge image>: pure judge for N02.
+# bulkroll_drain_refused <rc> <log> <copy> <"writer image ready-pods"> <bridge image>: pure judge for N02.
 bulkroll_drain_refused() {
-  [[ "$1" != 0 && "$5" == "$6" ]] &&
-    grep -qF "draining old device-management connections before migration" "$2" &&
-    grep -qF "waiting for old pod $3 (owned by $4) to exit" "$2"
+  [[ "$1" != 0 && "$4" == "$5 "[1-9]* ]] &&
+    grep -qF "workload replicas/$3 is absent from the v2 target render" "$2"
 }
 
 bulkroll_finish() {
@@ -5754,11 +5776,11 @@ bulkroll_finish() {
   fi
   pods="$(bulkroll_pods)"
   if [[ "$br_mode" == check-v2 ]]; then
-    # The copy was retired before the drain (bulkroll_retire), so the old side has written already.
+    # The copy was retired before the pause (bulkroll_retire), so the old side has written already.
     printf '%s\n' "$pods" >"$bc_dir/candidate-pods.json"
     bulkroll_topology candidate "$br_uid" "$br_image" <<<"$pods" || fail "BULKROLL old pod remains"
-    [[ "$(bulkroll_owner)" == "$(<"$bc_dir/retired-owner.json")" ]] ||
-      fail "BULKROLL the fence recorded at retirement did not survive the upgrade"
+    [[ -s "$bc_dir/stopped.json" ]] || fail "BULKROLL never saw the instance without a device-management pod"
+    br_release="$(<"$bc_dir/stopped.json")"
   else
     printf '%s\n' "$pods" >"$bc_dir/mixed-pods.json"
     bulkroll_topology mixed "$br_uid" "$br_image" <<<"$pods" || fail "BULKROLL no Ready mixed-version pair"
@@ -5771,33 +5793,22 @@ bulkroll_finish() {
   if [[ "$br_mode" != check-v2 ]]; then bulkroll_old_write "$bc_old_url"; fi
   "$apiprobe" bulkchange seed "${bc_api[@]}" --url "$bc_new_url" --count 1 --prefix "${bc_prefix}new" \
     --out "$bc_dir/write-new.json" || fail "BULKROLL new overlap write failed"
-  bulkroll_snapshot new "$bc_new_url"
-  [[ "$(bulkroll_pods)" == "$pods" ]] || fail "BULKROLL pod changed during overlap writes"
   if [[ "$br_mode" != check-v2 ]]; then
+    bulkroll_snapshot new "$bc_new_url"
+    [[ "$(bulkroll_pods)" == "$pods" ]] || fail "BULKROLL pod changed during overlap writes"
     kubectl --context "$kube_context" -n "$(instance_namespace)" delete deployment "$bc_copy" \
       --cascade=foreground --wait=true --timeout=180s >/dev/null
     bulkroll_pods >"$bc_dir/candidate-pods.json"
     bulkroll_topology candidate "$br_uid" "$br_image" <"$bc_dir/candidate-pods.json" || fail "BULKROLL old pod remains"
-  fi
-  if [[ "$br_mode" == check-v2 ]]; then
-    bulkroll_snapshot held "$bc_new_url"
-    [[ "$(bulkroll_pods)" == "$(<"$bc_dir/candidate-pods.json")" ]] || fail "BULKROLL pod changed under fence"
-  fi
-  [[ "$(bulkroll_owner)" == "$br_owner" ]] || fail "BULKROLL lost operation fence during upgrade"
-  if [[ "$br_mode" == check-v2 ]]; then
-    # Sample the database clock immediately before releasing the fence.
-    br_release="$(bc_sql 'SELECT (extract(epoch FROM clock_timestamp())*1000000)::bigint')"
-    [[ "$br_release" =~ ^[1-9][0-9]*$ ]] || fail "BULKROLL missing release time"
-    printf '%s\n' "$br_release" >"$bc_dir/release.json"
-  fi
-  bc_release_hold "$bc_pg" || fail "BULKROLL could not release operation fence"
-  if [[ "$br_mode" == check-v2 ]]; then
+    [[ "$(bulkroll_owner)" == "$br_owner" ]] || fail "BULKROLL lost operation fence during upgrade"
+    bc_release_hold "$bc_pg" || fail "BULKROLL could not release operation fence"
+  else
     deadline=$((SECONDS + 60))
     while :; do
       bulkroll_journal first
       [[ -s "$bc_dir/first-journal.json" ]] || fail "BULKROLL missing continuation journal"
       if jq -e '.rows | length == 1' "$bc_dir/first-journal.json" >/dev/null; then break; fi
-      ((SECONDS < deadline)) || fail "BULKROLL no committed post within 60s of release"
+      ((SECONDS < deadline)) || fail "BULKROLL $target_tag posted nothing within 60s: the change did not go on, or $baseline_tag had finished it before the stop"
       sleep 1
     done
     "$br_judge" "$br_mode" "$bc_dir" first || fail "BULKROLL first post rejected"
@@ -5941,8 +5952,8 @@ selftest_bulkroll() (
     br_probe() {
       if [[ "$2" == status ]]; then sequence+=" $6"; fi
     }
-    bulkroll_owner() { echo fence; }
-    bc_sql() { echo 300; }
+    bulkroll_owner() { [[ "$sequence" == *release* ]] || echo fence; }
+    bulkroll_watch_stop() { echo 300 >"$bc_dir/stopped.json"; }
     bulkroll_journal() { echo '{"rows":[{}]}' >"$bc_dir/$1-journal.json"; }
     # shellcheck disable=SC2329 # called via br_judge
     br_verify() { sequence+=" $3"; }
@@ -5951,37 +5962,41 @@ selftest_bulkroll() (
     bc_nats_setup() { :; }
     bc_answer() { sequence+=" reports"; }
     bc_cleanup() { :; }
-    # The copy is retired before the drain: the old side writes and is read, then the copy goes.
+    # The copy is retired before the pause: the old side writes and is read, then the copy and the fence go.
     # shellcheck disable=SC2218 # the real bulkroll_retire, defined above
     bulkroll_retire >/dev/null
-    [[ "$sequence" == " old old delete" && "$(<"$bc_dir/retired-owner.json")" == fence ]] ||
+    wait
+    [[ "$sequence" == " old old delete release" && "$(<"$bc_dir/retired-owner.json")" == fence ]] ||
       fail "bulkroll retirement order: $sequence"
-    # PLANTED: a copy that does not go must stop the run before the drain.
-    if (kubectl() { sequence+=" delete"; }; converged=0; bulkroll_retire) >/dev/null 2>&1; then
+    # PLANTED: a copy that does not go, or a fence that stays held, must stop the run before the upgrade.
+    if (kubectl() { sequence+=" delete"; }; sequence="" converged=0; bulkroll_retire) >/dev/null 2>&1; then
       fail "bulkroll retirement accepted a copy that is still running"
+    fi
+    if (bc_release_hold() { :; }; sequence="" converged=0; bulkroll_retire) >/dev/null 2>&1; then
+      fail "bulkroll retirement accepted a fence that is still held"
     fi
     sequence="" converged=1
     # shellcheck disable=SC2218 # the real bulkroll_finish, defined above; the stub at the end of this function is for a later case
     bulkroll_finish >/dev/null
-    [[ "$sequence" == " $bc_new_url new $bc_new_url held release first dispatched reports closed https://ingress/api/device-management/graphql final" ]] ||
+    [[ "$sequence" == " first dispatched reports closed https://ingress/api/device-management/graphql final" ]] ||
       fail "bulkroll candidate order: $sequence"
-    # PLANTED: the session that held the fence at retirement is not the one holding it after the upgrade.
-    if (echo other >"$bc_dir/retired-owner.json"; bulkroll_finish) >/dev/null 2>&1; then
-      fail "bulkroll accepted a fence that changed across the upgrade"
+    # PLANTED: the instance was never seen without a writer.
+    if (rm "$bc_dir/stopped.json"; bulkroll_finish) >/dev/null 2>&1; then
+      fail "bulkroll accepted an upgrade that never stopped the writer"
     fi
   )
 
-  # N02's judge: the refusal must be the drain's, name the copy's pod and owner, and leave the bridge writer.
+  # N02's judge: the refusal must name the copy's Deployment and leave the bridge writer running.
   (
-    local log="$work/n02.log" pod=bulkroll-baseline-79f9f7bff8-gsshk owner="ReplicaSet bulkroll-baseline-79f9f7bff8"
-    printf 'Error: restarting device-management: draining old device-management connections before migration: not within 15m0s: waiting for old pod %s (owned by %s) to exit\n' "$pod" "$owner" >"$log"
-    bulkroll_drain_refused 1 "$log" "$pod" "$owner" bridge bridge || fail "N02 judge rejected the drain refusal"
-    if bulkroll_drain_refused 0 "$log" "$pod" "$owner" bridge bridge; then fail "N02 judge accepted a successful upgrade"; fi
-    if bulkroll_drain_refused 1 "$log" "$pod" "$owner" candidate bridge; then fail "N02 judge accepted a moved writer"; fi
-    if bulkroll_drain_refused 1 "$log" other "$owner" bridge bridge; then fail "N02 judge accepted another pod"; fi
-    if bulkroll_drain_refused 1 "$log" "$pod" "Deployment x" bridge bridge; then fail "N02 judge accepted another owner"; fi
+    local log="$work/n02.log" copy=bulkroll-baseline
+    printf 'Error: workload replicas/%s is absent from the v2 target render\n' "$copy" >"$log"
+    bulkroll_drain_refused 1 "$log" "$copy" "bridge 1" bridge || fail "N02 judge rejected the refusal"
+    if bulkroll_drain_refused 0 "$log" "$copy" "bridge 1" bridge; then fail "N02 judge accepted a successful upgrade"; fi
+    if bulkroll_drain_refused 1 "$log" "$copy" "candidate 1" bridge; then fail "N02 judge accepted a moved writer"; fi
+    if bulkroll_drain_refused 1 "$log" "$copy" "bridge " bridge; then fail "N02 judge accepted a stopped writer"; fi
+    if bulkroll_drain_refused 1 "$log" other "bridge 1" bridge; then fail "N02 judge accepted another Deployment"; fi
     printf 'Error: render failed\n' >"$log"
-    if bulkroll_drain_refused 1 "$log" "$pod" "$owner" bridge bridge; then fail "N02 judge accepted an unrelated failure"; fi
+    if bulkroll_drain_refused 1 "$log" "$copy" "bridge 1" bridge; then fail "N02 judge accepted an unrelated failure"; fi
   )
 
   # Exercise the real ordering and both sides of the opt-in without dcctl.
@@ -6025,7 +6040,7 @@ selftest_bulkroll() (
   [[ "$refusal" == *"$target_file"* ]] || fail "the refusal does not name the receipt it found: $refusal"
   [[ -z "$sequence" && "$(cat "$target_file" "$ran_file")" == "$before_refusal" ]] ||
     fail "a refused second upgrade still ran or deleted a receipt (sequence: $sequence)"
-  # From v1.18 to v2.0 the copy goes after the install and before the upgrade's drain.
+  # From v1.18 to v2.0 the copy goes after the install and before the upgrade's pause.
   rm -f "$ran_file" "$target_file"
   sequence=""
   FIXTURE_BR_MODE=check-v2 DC_V118_TARGET_DCCTL=/fixture/unused cmd_upgrade >/dev/null

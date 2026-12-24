@@ -602,8 +602,8 @@ def configure_and_run(args, stages, state, env, cluster_name, context, cli, rele
     write_json(args.evidence / "bridge-instance-storage.json",
                {"uid": crd["metadata"]["uid"], "storedVersions": crd["status"]["storedVersions"]})
     install(candidate, args.candidate)
-    run(candidate, "upgrade", "local", cluster.instance, "--kube-context", context, "--yes", "--version", args.candidate,
-        "--values", overlay, env=env, timeout=1800)
+    run(candidate, "upgrade", "local", cluster.instance, "--kube-context", context, "--yes", "--accept-major-pause",
+        "--version", args.candidate, "--values", overlay, env=env, timeout=1800)
     refs, indexes, manifest = releases[args.candidate]
     cluster.charts(args.candidate, refs, args.evidence)
     inventory = cluster.images(args.candidate, refs, indexes, args.evidence)

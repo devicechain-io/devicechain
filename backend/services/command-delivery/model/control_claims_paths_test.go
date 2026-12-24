@@ -93,6 +93,8 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "sendDesiredConfiguration", "", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "PublishDesiredConfiguration", "",
 		&claimsException{2, "One dormant fast path and one verified SHADOW delivery under the owner lock."}},
+	{claimsDM + "model/desired_publish.go", "Api.sendObligatedDesired", "PublishDesiredConfiguration", "",
+		&claimsException{1, "Publishes a committed revision after the attempt row is stored, under the same owner lock."}},
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
 	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
@@ -855,8 +857,10 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	// Desired configuration has an off path and a SHADOW transaction. OTA
 	// assignment/cancel and grant use the separate firmware writer.
 	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "desired.PublishDesiredConfiguration"}: {2, 0},
-	{claimsOTA + "model/api_updates.go", "Api.publish", "desired.PublishDesired"}:                                             {1, 0},
-	{claimsOTA + "model/api_updates.go", "Api.PublishGrant", "desired.PublishDesired"}:                                        {1, 0},
+	// The obligated path publishes inside its handoff transaction after the pending attempt is committed.
+	{claimsDM + "model/desired_publish.go", "Api.sendObligatedDesired", "desired.PublishDesiredConfiguration"}: {1, 0},
+	{claimsOTA + "model/api_updates.go", "Api.publish", "desired.PublishDesired"}:                              {1, 0},
+	{claimsOTA + "model/api_updates.go", "Api.PublishGrant", "desired.PublishDesired"}:                         {1, 0},
 	// Host state and integration MQTT; edge ingress and replay.
 	{claimsSP + "host/host.go", "Client.runLoop", "mqtt.Publish"}:                {1, 0},
 	{claimsSP + "host/host.go", "Client.onConnected", "mqtt.Publish"}:            {1, 0},

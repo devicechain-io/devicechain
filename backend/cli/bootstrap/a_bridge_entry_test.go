@@ -347,6 +347,7 @@ func stubWriterIsolation(t *testing.T) *error {
 }
 
 func TestV2DrainsBridgeWritersBeforeHelm(t *testing.T) {
+	rollingCrossing(t)
 	const area = deviceWriterArea
 	ns := InstanceNamespace("i")
 	d := writerDeployment()
@@ -648,6 +649,7 @@ func TestBridgeDrainNamesAPodWithoutAController(t *testing.T) {
 // A killed run can leave a surge pod that has not started. It has no digest to
 // compare, so a retry judges the image it asks for; a first run still refuses.
 func TestV2RetryAcceptsAnUnstartedApprovedPod(t *testing.T) {
+	rollingCrossing(t)
 	dyn, typed, st, ns, _ := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD(), writerDeployment())
 	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
 	require.NoError(t, err)
@@ -701,6 +703,7 @@ func TestBridgeZeroReplicas(t *testing.T) {
 }
 
 func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {
+	rollingCrossing(t)
 	crd := bridgeTestCRD()
 	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", crd)
 	entry, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
@@ -744,6 +747,7 @@ func TestV2EntryResumesOnlyAnAdmittedTarget(t *testing.T) {
 }
 
 func TestV2EntryChecksOAuthParityDuringMixedRollout(t *testing.T) {
+	rollingCrossing(t)
 	for _, tc := range []struct {
 		name string
 		env  []corev1.EnvVar
@@ -970,6 +974,7 @@ func TestRollingV2UpgradesSkipPausePreview(t *testing.T) {
 }
 
 func TestV2UpgradeRechecksAndRecordsItsAttemptUnderClaim(t *testing.T) {
+	rollingCrossing(t)
 	t.Run("isolation refused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "isolation refused") })
 	t.Run("strategy refused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "strategy refused") })
 	t.Run("paused", func(t *testing.T) { testLeaseHeldV2Upgrade(t, "paused") })
@@ -1581,6 +1586,7 @@ func TestCompletedStorageProofSurvivesARotatedReceipt(t *testing.T) {
 // unready is repaired by the upgrade that would repair it. A later v2.0 patch replaces an
 // attempt nothing moved under, and a Pod already on the old target still refuses.
 func TestV2EntryRetryRepairsAndReplacesItsAttempt(t *testing.T) {
+	rollingCrossing(t)
 	dyn, typed, st, ns, areas := bridgeEntryFixture(t, "v1.18.1", bridgeTestCRD())
 	runBridgeUpgradeToEntry(t, dyn, typed, st)
 	attempt, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)

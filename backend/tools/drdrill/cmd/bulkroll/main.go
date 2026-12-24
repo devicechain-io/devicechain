@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -92,6 +91,10 @@ type contract struct {
 	ApprovedAt, ActivatedAt, ExpiresAt  string
 }
 
+// candidateRate is the --rate the v2.0 drill starts with. It is slow enough that v1.18 is still posting
+// when the planned pause stops it.
+const candidateRate = 5
+
 // The direct list has one sealed contract. Rebuild the body the planner
 // approved, including the explicit null ceilings, using the ledger codec.
 func (db journal) approved(base journal, prefix string) bool {
@@ -102,7 +105,7 @@ func (db journal) approved(base journal, prefix string) bool {
 		return false
 	}
 	c := db.Contracts[0]
-	rate := int64(10)
+	rate := int64(candidateRate)
 	intent := map[string]any{"key": prefix + "-mode", "valueType": "STRING", "value": "bulk-" + id.Token, "unset": false}
 	v := ledger.ContractDigestInput{V: 1, Kind: "config.set", Intent: intent, PlanDigest: id.PlanDigest,
 		Safety:   ledger.Safety{MaxPostsPerSecond: &rate, SettleDeadlineSeconds: 3600},
@@ -116,7 +119,7 @@ func (db journal) approved(base journal, prefix string) bool {
 		return false
 	}
 	want, err := ledger.Canonical(intent)
-	return err == nil && a.Intent == string(want) && a.Rate == 10 && a.EffectiveRate == 10 && a.Deadline == 3600 &&
+	return err == nil && a.Intent == string(want) && a.Rate == candidateRate && a.EffectiveRate == candidateRate && a.Deadline == 3600 &&
 		a.ThresholdsUnset && c.ID > 0 && c.Version == 1 && c.PolicyVersion == 1 && c.ApprovalKind == "HUMAN_DIRECT" &&
 		c.ProposedBy == a.Initiator && c.ApprovedBy == a.Grantee && c.Authorities != "" &&
 		c.ApprovedAt == id.StartedAt && c.ActivatedAt == id.StartedAt && c.ExpiresAt != ""
@@ -184,6 +187,20 @@ func writes(prefix string, old, next fixture) bool {
 	return prefix != "" && old.Prefix == prefix+"old" && next.Prefix == prefix+"new" &&
 		len(old.Devices) == 1 && old.Devices[0] == old.Prefix+"-00001" &&
 		len(next.Devices) == 1 && next.Devices[0] == next.Prefix+"-00001"
+}
+
+func checkWrites(dir, prefix string, bad failures) error {
+	var old, next fixture
+	if err := read(dir, "write-old", &old); err != nil {
+		return err
+	}
+	if err := read(dir, "write-new", &next); err != nil {
+		return err
+	}
+	if !writes(prefix, old, next) {
+		bad["VERSION_WRITE"] = true
+	}
+	return nil
 }
 
 func key(tenant string, id int64) int64 {
@@ -357,25 +374,25 @@ func effect(row entry, seed device, token string) bool {
 }
 
 // During live posting a paged API read cannot share the journal's snapshot.
-// E5 is one committed row and its device head from a single statement.
+// E5 is one committed row and its device head from a single statement: the first
+// line posted after the old release's last pod was gone, so the new release posted it.
 // It must still be the same post when ingress reports closure.
-func continuation(f fixture, held, first journal, releaseUS int64, final *journal) failures {
-	bad := header(f, held, first, first.Dispatch == "DISPATCHED", true)
+func continuation(f fixture, base, first journal, stoppedUS int64, final *journal) failures {
+	bad := header(f, base, first, first.Dispatch == "DISPATCHED", true)
 	if first.Owner != (fence{}) || first.Evidence != "OPEN" || (first.Dispatch != "RUNNING" && first.Dispatch != "DISPATCHED") ||
-		len(first.Rows) != 1 || len(held.Rows) != len(f.Seed) {
+		len(first.Rows) != 1 || len(base.Rows) != len(f.Seed) {
 		bad["CONTINUATION"] = true
 		return bad
 	}
 	r := first.Rows[0]
 	i := r.Ordinal - 1
-	if i < 0 || i >= len(held.Rows) || held.Rows[i].Posting != "PLANNED" ||
-		r.TargetToken != held.Rows[i].TargetToken || r.Device.ID != f.Seed[i].ID || r.Device.Token != r.TargetToken ||
+	if i < 0 || i >= len(base.Rows) || base.Rows[i].Posting != "PLANNED" ||
+		r.TargetToken != base.Rows[i].TargetToken || r.Device.ID != f.Seed[i].ID || r.Device.Token != r.TargetToken ||
 		r.Posting != "POSTED" || r.PostedEpoch != 1 || r.Redacted || r.Code != "" ||
 		r.Settlement != "" || r.EvidenceBasis != "" || r.EvidenceRevision != 0 || !effect(r, f.Seed[i], first.Identity.Token) {
 		bad["CONTINUATION"] = true
 	}
-	if held.ObservedUS <= 0 || releaseUS < held.ObservedUS || r.PostedUS < releaseUS ||
-		first.ObservedUS < r.PostedUS || first.ObservedUS-releaseUS > time.Minute.Microseconds() {
+	if base.ObservedUS <= 0 || stoppedUS < base.ObservedUS || r.PostedUS < stoppedUS || first.ObservedUS < r.PostedUS {
 		bad["LIVENESS"] = true
 	}
 	if final != nil {
@@ -434,14 +451,14 @@ func check(dir, stage string, candidate bool) (failures, error) {
 	}
 	stages := []string{"base", "old", "new", "final"}
 	if candidate {
-		stages = []string{"base", "old", "new", "held", "first", "final"}
+		stages = []string{"base", "old", "first", "final"}
 	}
 	bad := failures{}
-	var base, held, first journal
-	var releaseUS int64
+	var base, first journal
+	var stoppedUS int64
 	for _, name := range stages {
 		if name == "first" {
-			if err := read(dir, "release", &releaseUS); err != nil {
+			if err := read(dir, "stopped", &stoppedUS); err != nil {
 				return nil, err
 			}
 			if err := read(dir, "first-journal", &first); err != nil {
@@ -451,15 +468,18 @@ func check(dir, stage string, candidate bool) (failures, error) {
 			if err != nil || len(strings.Fields(string(requests))) == 0 {
 				return nil, fmt.Errorf("missing or empty request transcript: %v", err)
 			}
-			want := "start wait status lines status lines status lines status lines"
+			want := "start wait status lines status lines"
 			if stage == "final" {
 				want += " wait wait status lines"
 			}
 			if strings.Join(strings.Fields(string(requests)), " ") != want {
 				bad["AUTOMATIC"] = true
 			}
+			if err := checkWrites(dir, f.Prefix, bad); err != nil {
+				return nil, err
+			}
 			if stage == name {
-				maps.Copy(bad, continuation(f, held, first, releaseUS, nil))
+				maps.Copy(bad, continuation(f, base, first, stoppedUS, nil))
 				return bad, nil
 			}
 			continue
@@ -474,21 +494,12 @@ func check(dir, stage string, candidate bool) (failures, error) {
 		case "base":
 			base = c.DB
 		case "new":
-			var old, next fixture
-			if err := read(dir, "write-old", &old); err != nil {
+			if err := checkWrites(dir, f.Prefix, bad); err != nil {
 				return nil, err
 			}
-			if err := read(dir, "write-new", &next); err != nil {
-				return nil, err
-			}
-			if !writes(f.Prefix, old, next) {
-				bad["OVERLAP_WRITE"] = true
-			}
-		case "held":
-			held = c.DB
 		case "final":
 			if candidate {
-				maps.Copy(bad, continuation(f, held, first, releaseUS, &c.DB))
+				maps.Copy(bad, continuation(f, base, first, stoppedUS, &c.DB))
 			}
 		}
 		maps.Copy(bad, judge(f, base, c, name == "final", candidate))
@@ -528,7 +539,7 @@ func main() {
 		return
 	}
 	if len(os.Args) != 4 || (os.Args[1] != "check" && os.Args[1] != "check-v2") {
-		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|held|first|final | check-snapshot|check-snapshot-roll BUNDLE EXPECTED")
+		fmt.Fprintln(os.Stderr, "usage: bulkroll key TENANT ID | check|check-v2 DIR base|old|new|first|final | check-snapshot|check-snapshot-roll BUNDLE EXPECTED")
 		os.Exit(2)
 	}
 	bad, err := check(os.Args[2], os.Args[3], os.Args[1] == "check-v2")

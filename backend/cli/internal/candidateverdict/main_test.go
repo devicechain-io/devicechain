@@ -211,7 +211,7 @@ func writeRaw(t *testing.T, dir, contents string) {
 }
 
 func TestV20CompatibilityReceipts(t *testing.T) {
-	for _, phase := range strings.Fields("snapshot-roll interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite claims-qualification") {
+	for _, phase := range strings.Fields("interrupted-upgrade held-replay signed-carry automation-carry instance-storage-rewrite claims-qualification") {
 		for _, fault := range []string{"missing", "stale commit", "duplicate", "failed"} {
 			t.Run(phase+"/"+fault, func(t *testing.T) {
 				dir := t.TempDir()
