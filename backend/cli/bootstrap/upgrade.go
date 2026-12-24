@@ -184,7 +184,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err != nil {
 		return fmt.Errorf("building kube clients: %w", err)
 	}
-	pause, err := findUpgradePause(ctx, dyn, typed, opts, majorPauseUpgradeEnabled)
+	pauseEnabled := majorPauseAvailable()
+	pause, err := findUpgradePause(ctx, dyn, typed, opts, pauseEnabled)
 	if err != nil {
 		return err
 	}
@@ -228,7 +229,17 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckPublisherCensusWith(ctx, typed, st); err != nil {
 		return err
 	}
+	st.pause = pause
 	if pause != nil {
+		if err := planPauseTarget(ctx, st); err != nil {
+			return err
+		}
+		target := pause.record.Target
+		if target.Settings != st.pauseTarget.Settings || !maps.Equal(target.Replicas, st.pauseTarget.Replicas) {
+			return fmt.Errorf("the target settings changed since the v2 pause was pinned. Restore the original values and rerun the same dcctl upgrade")
+		}
+	}
+	if pause != nil && pause.record.Phase != "preparing" {
 		if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 			return err
 		}
@@ -340,10 +351,15 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	if err := precheckCarriedRelease(ctx, typed, st); err != nil {
 		return err
 	}
-	paused := selectsMajorPause(majorPauseUpgradeEnabled, st.majorPause)
+	paused := selectsMajorPause(pauseEnabled, st.majorPause)
 	if paused {
-		if err := acceptMajorPausePlan(ctx, pausePlan, opts, confirm); err != nil {
-			return err
+		if pause == nil {
+			if err := planPauseTarget(ctx, st); err != nil {
+				return err
+			}
+			if err := acceptMajorPausePlan(ctx, pausePlan, opts, confirm); err != nil {
+				return err
+			}
 		}
 	} else {
 		previewMajorPause(ctx, typed, st)
@@ -408,13 +424,6 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		st.Claim = c
 		v2Attempt = attempt
 	}
-	if paused && !opts.DryRun {
-		defer giveBackUpgradeClaim(ctx, upgradeClaim)
-		if err := recordMajorPausePlan(ctx, typed, upgradeClaim, pausePlan, v2Attempt); err != nil {
-			return err
-		}
-		return pauseExecutionUnavailable("preparing")
-	}
 
 	// The bridge migrates on pod startup. Refuse before planning, provisioning,
 	// recording an attempt or touching the declaration or workloads.
@@ -447,6 +456,10 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 				}
 				err = infra.closeAfterUpgrade(ctx, err)
 			}()
+		}
+		if paused && xkeyPending(st) {
+			giveBackUpgradeClaim(ctx, upgradeClaim)
+			return fmt.Errorf("the broker needs a second apply for callout encryption. Run dcctl upgrade with v1.18 dcctl and infrastructure enabled first")
 		}
 		infra.say()
 	}
@@ -482,7 +495,19 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	beforeDeclaration = false
 	// The v2 entry attempt is recorded only once every refusal above has passed: a record left
 	// by a refusal would pin a retry to a target nothing has moved to.
-	if v2Attempt != nil {
+	if paused && !opts.DryRun {
+		if pause == nil {
+			if err := recordMajorPausePlan(ctx, typed, upgradeClaim, pausePlan, v2Attempt, st.pauseTarget); err != nil {
+				giveBackUpgradeClaim(ctx, upgradeClaim)
+				return err
+			}
+			st.pause, err = findUpgradePause(ctx, dyn, typed, opts, true)
+			if err != nil || st.pause == nil || st.pause.record.Phase != "preparing" {
+				giveBackUpgradeClaim(ctx, upgradeClaim)
+				return errors.Join(err, errors.New("cannot read back the accepted v2 pause"))
+			}
+		}
+	} else if v2Attempt != nil {
 		if err := upgradeClaim.ConfirmHeld(ctx); err != nil {
 			giveBackUpgradeClaim(ctx, upgradeClaim)
 			return fmt.Errorf("confirming the claim before recording the v2 entry attempt: %w", err)
@@ -673,6 +698,12 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// callout encryption, and only then the Gateway's certificate gate: see upgradeRollout.
 	if err := stillHoldsTheCluster(ctx, st, "applying the instance release"); err != nil {
 		return err
+	}
+	if paused {
+		if brokerRolled(brokerBefore, brokerPodUIDs(ctx, typed, InstanceNamespace(st.Instance))) {
+			runBrokerRebalance(ctx, st, typed)
+		}
+		return executeUpgradePause(ctx, dyn, typed, st)
 	}
 	if err := upgradeRollout(ctx, st, func() error {
 		if err := runStreamed("Upgrading the instance's services", "helm upgrade", func() error {
@@ -1291,7 +1322,10 @@ func finishUpgradePhase(ctx context.Context, dyn dynamic.Interface, instance str
 	if !st.DryRun {
 		// A crash may have left an earlier rotation pending. Even a retry
 		// that fails before Helm must reconcile it before releasing the Lease.
-		if runErr != nil && claim != nil && !errors.Is(runErr, ErrClaimLost) {
+		if st.pause != nil && st.pause.readyStamped {
+			return runErr // Ready was stamped before done.
+		}
+		if st.pause == nil && runErr != nil && claim != nil && !errors.Is(runErr, ErrClaimLost) {
 			runErr = restartAreasOnNewLogins(cleanup, claim.client, st, nil, runErr)
 		}
 		err = recordRunEnded(cleanup, dyn, "upgrade", instance, st, claim, runErr)

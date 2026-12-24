@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"helm.sh/helm/v3/pkg/action"
@@ -35,7 +36,7 @@ const (
 func TestUpgradeBaseIsTheDeployedRevisionWithHelmsFallback(t *testing.T) {
 	names := func(t *testing.T, s *storage.Storage) []string {
 		t.Helper()
-		rel, err := upgradeBaseRelease(&action.Configuration{Releases: s}, "dc-a")
+		rel, err := upgradeBaseRelease(&action.Configuration{Releases: s}, "kind-a", "dc-a")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,8 +63,10 @@ func TestUpgradeBaseIsTheDeployedRevisionWithHelmsFallback(t *testing.T) {
 	t.Run("nothing deployed and the latest pending: Helm refuses the upgrade, nothing is pruned from it", func(t *testing.T) {
 		s := storage.Init(driver.NewMemory())
 		baseRelease(t, s, 1, release.StatusPendingUpgrade, manifestWithIngress)
-		if _, err := upgradeBaseRelease(&action.Configuration{Releases: s}, "dc-a"); err == nil {
+		if _, err := upgradeBaseRelease(&action.Configuration{Releases: s}, "kind-a", "dc-a"); err == nil {
 			t.Error("a release with no deployed revision and a pending latest was given a base")
+		} else if step := "kubectl --context=kind-a -n " + helmReleaseNamespace + " delete secret sh.helm.release.v1.dc-a.v1"; !strings.Contains(err.Error(), step) {
+			t.Errorf("the refusal does not name %q: %v", step, err)
 		}
 	})
 	t.Run("no release at all: nothing to prune", func(t *testing.T) {

@@ -302,6 +302,8 @@ type State struct {
 	EnvelopesResolvedOn bool
 	// Set by the live Helm bridge check, including on an admitted retry.
 	bridgeWriters *bridgeWriterCheck
+	pause         *upgradePause
+	pauseTarget   pauseTarget
 	majorPause    bool // The deployed release passed the v1.18 bridge check for a v2.0 target.
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
