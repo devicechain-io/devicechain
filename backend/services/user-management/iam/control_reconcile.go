@@ -52,6 +52,7 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 	}
 	set := receipts{}
 	floors := map[string]int64{}
+	var pinned *cj.ErasureFloors
 	var hash []byte
 	for _, stored := range rows {
 		r := stored.ActivationReceipt
@@ -63,7 +64,14 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 		if !matchesReceipt(r, row.proof(hash), key) || !bytes.Equal(stored.EvidenceHash, digest[:]) || c.keys == nil {
 			return nil, nil, errActivationFenced
 		}
-		if err := cr.Authenticate(db, c.keys, r); err != nil {
+		// The census is authenticated below, by the reader for its own format.
+		if r.Kind == cj.ReceiptCensus && r.Owner == cj.UserManagement {
+			pair, err := c.pinnedFloors(db, r)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: census receipt: %w", errActivationFenced, err)
+			}
+			pinned = &pair
+		} else if err := cr.Authenticate(db, c.keys, r); err != nil {
 			return nil, nil, fmt.Errorf("%w: %s %s receipt: %w", errActivationFenced, r.Owner, r.Kind, err)
 		}
 		if r.ErasureEpoch != nil {
@@ -74,13 +82,9 @@ func (c *Coordinator) proofs(db *gorm.DB, row journalRequest) (receipts, []byte,
 		}
 		set[key] = r
 	}
-	if r, ok := set[storeProof(cj.UserManagement, cj.ReceiptCensus)]; ok {
-		pair, err := cr.PinnedFloors(db, c.keys, r)
-		if err != nil {
-			return nil, nil, err
-		}
+	if pinned != nil {
 		for area, floor := range floors {
-			if !pair.Matches(area, floor) {
+			if !pinned.Matches(area, floor) {
 				return nil, nil, errActivationFenced
 			}
 		}
@@ -244,6 +248,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 	// exit is the signed ABORT decided (or resumed) below.
 	abortable := c.abort != nil && row.beforeCommit()
 	var held bool
+	var vpartition int
 	if err := c.store.advanceActivation(ctx, row.key(), func(tx *gorm.DB, p ControlAdmissionPolicyRevision, place activationPlace) error {
 		if !row.onPolicy(p) && !abortable {
 			return ErrControlAdmissionPolicyRevision
@@ -256,6 +261,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		if ok, err := row.continuous(tx, place); err != nil || !ok {
 			return errors.Join(errActivationFenced, err)
 		}
+		vpartition = place.VPartition
 		return nil
 	}); err != nil {
 		return err
@@ -319,7 +325,13 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			return err
 		}
 	}
-	hash := census.Hash()
+	slot := storeProof(cj.UserManagement, cj.ReceiptCensus)
+	if pin, ok := set[slot]; ok {
+		if err := c.pinnedCensus(db, pin, &census); err != nil {
+			return err
+		}
+	}
+	hash := census.RoundHash()
 	now, err := rdb.WallNow(db, time.Now)
 	if err != nil {
 		return err
@@ -333,11 +345,18 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			return c.decideAbort(ctx, row, generation, census, cj.UserManagement, "POLICY_CHANGED", true)
 		}
 	}
-	changed := old != nil && !bytes.Equal(old, hash)
+	// A part that no longer stands gives no hash. It stops the round here
+	// without spending it, and one that came back changed starts a new one.
+	changed := old != nil && hash != nil && !bytes.Equal(old, hash)
 	if pre && (changed || set.expired(now)) {
 		return c.advance(ctx, row, generation, census, true)
 	}
-	if hash == nil || (pre && row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
+	if pre && row.Target == control.ModeEnforce {
+		if blockers := census.ActivationBlockers(row.TenantId); len(blockers) != 0 {
+			return fmt.Errorf("%w: %s: %s", errActivationFenced, blockers[0].Code, blockers[0].Subject)
+		}
+	}
+	if pre && hash == nil {
 		return errActivationFenced
 	}
 	// Pin both observations in one durable CENSUS before asking even the
@@ -355,22 +374,21 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			return err
 		}
 	}
-	slot := storeProof(cj.UserManagement, cj.ReceiptCensus)
-	if pin, ok := set[slot]; ok {
-		census.Floors, err = cr.PinnedFloors(db, c.keys, pin)
-	} else if row.Phase == prepareActivation {
-		census.Floors, err = c.pinPair(ctx, row, generation, census, proof)
-		if err == nil {
-			set, _, err = c.proofs(db, row)
+	if _, ok := set[slot]; !ok {
+		if row.Phase != prepareActivation {
+			return errActivationFenced
 		}
-	} else {
-		return errActivationFenced
-	}
-	if err != nil {
-		return err
-	}
-	if !set.has(cj.UserManagement, cj.ReceiptCensus) {
-		return errActivationFenced
+		if err := c.pinPair(ctx, row, generation, census, proof, vpartition); err != nil {
+			return err
+		}
+		if set, hash, err = c.proofs(db, row); err != nil {
+			return err
+		}
+		// Everything later uses what was stored, never what was just built.
+		if err := c.pinnedCensus(db, set[slot], &census); err != nil {
+			return err
+		}
+		proof = row.proof(hash)
 	}
 	census.Continuity, err = c.continuity(ctx, row, generation, proof, &census.Floors)
 	if err != nil {
@@ -429,6 +447,11 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 			// previous owner answered. Never dispatch the next operation.
 			if fenced, err := row.deliveryFenced(db); err != nil || fenced != held {
 				return errors.Join(errActivationFenced, err)
+			}
+			if census.RoutePin != nil {
+				if census.RouteContinuity, err = c.routeContinuity(ctx, row, generation, proof, census); err != nil {
+					return err
+				}
 			}
 			receipt, err = c.owners(ctx, census, proof, need, release)
 			if err != nil {
@@ -514,7 +537,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 		if set.has(cj.UserManagement, cj.ReceiptAbort) {
 			return errActivationFenced
 		}
-		if pre && (restart || set.expired(now) || !bytes.Equal(hash, census.Hash())) {
+		if pre && (restart || set.expired(now) || !bytes.Equal(hash, census.RoundHash())) {
 			if row.ProofRound == math.MaxInt64 {
 				return errActivationFenced
 			}

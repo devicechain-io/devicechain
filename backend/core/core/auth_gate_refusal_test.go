@@ -52,8 +52,8 @@ func TestStartAuthGateKeepsRetryingWhenTheGateRefuses(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ms.StartAuthGate(ctx, fetch)
+	ended := ms.StartAuthGate(ctx, fetch)
+	defer func() { cancel(); awaitAuthGateEnd(t, ended) }()
 
 	// Phase 1: while every fetch yields no validator, the gate must stay shut for as long
 	// as anyone looks — not merely be shut at one instant after the loop gave up.

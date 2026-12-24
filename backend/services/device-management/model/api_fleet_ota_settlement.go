@@ -29,10 +29,17 @@ func fleetOTACanary(db *gorm.DB, op *FleetOperation) (*FleetOperationLine, error
 	if err := fleetOTACanaryLine(db, op.ID, &line); err != nil {
 		return nil, err
 	}
-	if line.Settlement.String == string(ledger.SettlementConfirmed) {
+	if fleetOTACanaryPassed(&line) {
 		return nil, nil
 	}
 	return &line, nil
+}
+
+// fleetOTACanaryPassed reports whether the rest may be sent the update: the first line was confirmed
+// by the device, or by a person who resolved it.
+func fleetOTACanaryPassed(line *FleetOperationLine) bool {
+	return line.Settlement.String == string(ledger.SettlementConfirmed) ||
+		line.Settlement.String == string(ledger.SettlementResolvedConfirmed)
 }
 
 // fleetOTACanaryAmbiguous pauses an operation whose first line is ambiguous.
@@ -50,6 +57,9 @@ func fleetOTACanaryFailure(line *FleetOperationLine) string {
 		// The first line decides whether the rest go out, and nobody knows what it did: hold the
 		// operation for a person, who resolves the line (or aborts) before it can resume.
 		return fleetOTACanaryAmbiguous
+	case line.Settlement.String == string(ledger.SettlementResolvedFailed):
+		// A fixed reason: the line's code may still say why it was ambiguous.
+		return "OTA_CANARY_RESOLVED_FAILED"
 	case line.Settlement.String == string(ledger.SettlementFailed),
 		line.Settlement.String == string(ledger.SettlementSuperseded):
 		return "OTA_CANARY_" + line.Code
@@ -159,15 +169,20 @@ func applyFleetOTAStatus(db *gorm.DB, line *FleetOperationLine, status *ota.Flee
 	case ota.StateCancelled:
 		settlement = ledger.SettlementSuperseded
 	}
-	var verdict, at any
-	if settlement != "" {
-		verdict, at = settlement, fleetTimestamp(db)
-	}
 	detail := status.FailureDetail
 	if detail == "" {
 		detail = status.FailureCode
 	}
+	code := string(status.State)
+	// F7 closes the lifecycle while preserving the last reducer state.
+	if !status.State.Terminal() && status.FailureCode == ota.FleetDeviceReplaced {
+		settlement, code, detail = ledger.SettlementSuperseded, ota.FleetDeviceReplaced, string(ota.StateUnknown)
+	}
+	var verdict, at any
+	if settlement != "" {
+		verdict, at = settlement, fleetTimestamp(db)
+	}
 	return q.Where("evidence_revision IS NULL OR evidence_revision < ?", status.Version).
 		UpdateColumns(map[string]any{"settlement": verdict, "settled_at": at, "evidence_revision": status.Version,
-			"code": status.State, "detail": detail, "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
+			"code": code, "detail": detail, "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
 }

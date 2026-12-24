@@ -67,7 +67,7 @@ func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOper
 		if err := fleetOTACanaryLine(tx, op.ID, &canary); err != nil {
 			return "", err
 		}
-		if canary.Settlement.String != string(ledger.SettlementConfirmed) {
+		if !fleetOTACanaryPassed(&canary) {
 			return FleetPostCapacity, nil
 		}
 	}
@@ -163,21 +163,27 @@ func fleetOTARequest(op *FleetOperation, line *FleetOperationLine) (ota.FleetHan
 	if !line.OTATenantEpoch.Valid {
 		return ota.FleetHandoff{}, errors.New("OTA reservation is missing its tenant epoch")
 	}
+	var generation *int64
+	if line.PostedValue.Valid {
+		value, err := strconv.ParseInt(line.PostedValue.String, 10, 64)
+		if err != nil || value < 0 {
+			return ota.FleetHandoff{}, errors.New("invalid sealed OTA physical generation")
+		}
+		generation = &value
+	}
 	return ota.FleetHandoff{
 		TenantEpoch:    line.OTATenantEpoch.Time.UTC(),
 		SourceInstance: line.OTASourceInstance.String, OperationID: line.OperationId, LineID: int64(line.ID),
 		DeviceToken: line.TargetKey, DeviceIncarnation: line.TargetIncarnation.Int64,
-		ArtifactID: uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
+		UnitGeneration: generation,
+		ArtifactID:     uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
 		Component: intent.Component, MinimumTrust: intent.MinimumTrust, SignerToken: intent.SignerToken,
 	}, nil
 }
 
 // Recover committed reservations even after pause or abort.
-func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps FleetCaps, mode fleetScaleMode, res *FleetDriveResult) error {
+func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps FleetCaps, mode fleetScaleMode, res *FleetDriveResult) (retryErr error) {
 	db := api.RDB.DB(ctx)
-	if err := ageOutFleetOTAReservations(db, op); err != nil {
-		return err
-	}
 	var ids []uint
 	if err := fleetOTAPendingLines(db, op.ID).
 		Where("next_attempt_at IS NULL OR next_attempt_at <= ?", fleetTimestamp(db)).
@@ -196,7 +202,9 @@ func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps Flee
 	if err != nil {
 		return err
 	}
-	var retryErr error
+	// A reservation is handed to a person only after the retry this pass gave it went unanswered, so one
+	// that sat through an outage of this service is still tried first: the retry is safe (the receipt).
+	defer func() { retryErr = errors.Join(retryErr, ageOutFleetOTAReservations(db, op, ids[:granted])) }()
 	for _, id := range ids[:granted] {
 		result, err := api.sendFleetOTA(ctx, op, id)
 		switch {
@@ -216,14 +224,18 @@ func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps Flee
 // answered.
 const FleetOTAUnansweredCode = "OTA_HANDOFF_UNANSWERED"
 
-// ageOutFleetOTAReservations hands a reservation that has gone unanswered for seven days, by the
-// database clock, to a person. It is never treated as "not sent": the other service may have
-// accepted the handoff and lost the reply, so the line becomes a posted, ambiguous one that only a
-// verdict (or later real evidence) settles. Without this, a line the other service never answers
-// would hold the operation's evidence open for good.
-func ageOutFleetOTAReservations(db *gorm.DB, op *FleetOperation) error {
+// ageOutFleetOTAReservations hands those of the given reservations that are still pending after seven
+// days, by the database clock, to a person. It is never treated as "not sent": the other service may
+// have accepted the handoff and lost the reply, so the line becomes a posted, ambiguous one that only a
+// person's verdict settles (settlement reads evidence by attempt token, and a line never answered has
+// none). Without this, a line the other service never answers would hold the operation's evidence open
+// for good.
+func ageOutFleetOTAReservations(db *gorm.DB, op *FleetOperation, lineIDs []uint) error {
+	if len(lineIDs) == 0 {
+		return nil
+	}
 	return db.Model(&FleetOperationLine{}).
-		Where("operation_id = ? AND ("+fleetOTAExposurePending+") AND posted_at < ?", op.ID,
+		Where("operation_id = ? AND id IN ? AND ("+fleetOTAExposurePending+") AND posted_at < ?", op.ID, lineIDs,
 			fleetTimestampAfter(db, -fleetOTAUnreadableAfter, time.Time{})).
 		UpdateColumns(map[string]any{"posting": FleetPostingPosted, "settlement": ledger.SettlementAmbiguous,
 			"settled_at": fleetTimestamp(db), "code": FleetOTAUnansweredCode,

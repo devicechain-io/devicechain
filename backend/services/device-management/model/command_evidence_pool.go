@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -197,17 +198,34 @@ func (api *Api) controlReadOnPlacement(ctx context.Context, placement rdb.Eviden
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(controlFactContext(ctx), 250*time.Millisecond)
-	defer cancel()
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SET LOCAL lock_timeout = '40ms'").Error; err != nil {
-			return err
+	// Connecting comes before the budget: the 250 ms is for the read.
+	return rdb.ReadOnConnection(controlFactContext(ctx), db, rdb.AuxiliaryConnectLimit, 250*time.Millisecond, func(conn *gorm.DB) error {
+		return conn.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL lock_timeout = '40ms'").Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("SET LOCAL statement_timeout = '100ms'").Error; err != nil {
+				return err
+			}
+			return read(tx)
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	})
+}
+
+// OpenCommandEvidence opens the evidence pools at startup and starts their first connections,
+// without waiting for them.
+func (api *Api) OpenCommandEvidence() {
+	for group, base := range api.RDB.EvidenceStores() {
+		if base.Dialector.Name() != "postgres" {
+			continue
 		}
-		if err := tx.Exec("SET LOCAL statement_timeout = '100ms'").Error; err != nil {
-			return err
+		db, err := api.commandEvidence.store(group, base)
+		if err != nil {
+			log.Warn().Err(err).Int("group", group).Msg("Opening a command evidence pool")
+			continue
 		}
-		return read(tx)
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		rdb.ConnectInBackground(db)
+	}
 }
 
 // CloseCommandEvidence closes the replica's dedicated command evidence pools.

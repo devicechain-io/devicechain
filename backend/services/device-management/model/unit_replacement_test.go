@@ -9,13 +9,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
+var directMQTT = ReplacementProof{
+	DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
+	HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
+	LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
+}
+
 type testBoundary struct {
+	proof          *ReplacementProof
 	reply          func(unitswap.Receipt) (unitswap.Receipt, error)
 	clear          func(unitswap.Binding) error
 	drain, qualify error
@@ -28,14 +36,64 @@ func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Bindi
 	}
 	return ack, nil
 }
-func (f testBoundary) Drain(context.Context, unitswap.Binding) error { return f.drain }
+func (f testBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) { return control.PolicyStamp{}, nil }
+func (f testBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error {
+	return f.drain
+}
 func (f testBoundary) ClearMQTT(_ context.Context, b unitswap.Binding, _ string, _ func(context.Context) error) error {
 	if f.clear != nil {
 		return f.clear(b)
 	}
 	return nil
 }
-func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return f.qualify }
+func (f testBoundary) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) {
+	if f.proof != nil {
+		return *f.proof, nil
+	}
+	return directMQTT, nil
+}
+func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error {
+	return f.qualify
+}
+
+func TestReplacementOffSkipsRouteSQL(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "off")
+	api.Replacement = nil
+	stmts := countQueries(t, api)
+	_, err := api.prepareUnit(ctx, d, "operator", nil)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	require.Empty(t, stmts.taken())
+}
+
+// A gateway signs in with its own credential, so it is replaceable. Its children are
+// separate units and replacing it must not touch them.
+func TestReplacingGatewayLeavesChildUnits(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	api.Replacement = testBoundary{}
+	gw := seedReplacementDevice(t, api, ctx, "gateway")
+	child := seedReplacementDevice(t, api, ctx, "child")
+	seedCredential(t, api, ctx, gw.Token, "gw-old", "old-gateway-0123456789abcdefgh", true, nil)
+	kept := seedCredential(t, api, ctx, child.Token, "child-cred", "child-unit-0123456789abcdefgh", true, nil)
+	_, err := api.AssignDeviceGateway(ctx, child.Token, gw.Token)
+	require.NoError(t, err)
+
+	result, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: gw.Token}, "tech", time.Now())
+	require.NoError(t, err)
+	require.Equal(t, gw.ID, result.Replacement.DeviceId)
+
+	db := api.RDB.DB(ctx)
+	var generation uint
+	require.NoError(t, db.Unscoped().Model(&DeviceReplacement{}).Select("COALESCE(MAX(id), 0)").
+		Where("device_id = ?", child.ID).Scan(&generation).Error)
+	require.Zero(t, generation)
+	var saved Device
+	require.NoError(t, db.Take(&saved, child.ID).Error)
+	require.NotNil(t, saved.GatewayId)
+	require.Equal(t, gw.ID, *saved.GatewayId)
+	require.NoError(t, db.Take(&kept, kept.ID).Error)
+	require.True(t, kept.Enabled)
+}
 
 func TestReplacementRechecksFenceAfterMQTTClearance(t *testing.T) {
 	api, ctx := replacementTestApi(t)
@@ -63,8 +121,11 @@ func TestReplacementRechecksFenceAfterMQTTClearance(t *testing.T) {
 	_, err = api.ResumeReplacement(ctx, req, "tech", time.Now(), binding)
 	require.NoError(t, err)
 	require.Equal(t, 1, proofs)
-	_, err = api.ResumeReplacement(ctx, req, "tech", time.Now(), binding)
-	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	// A retry after commit returns the recorded swap and proves nothing again.
+	again, err := api.ResumeReplacement(ctx, req, "tech", time.Now(), binding)
+	require.NoError(t, err)
+	require.NotNil(t, again.Replacement)
+	require.Nil(t, again.NewCredential)
 	require.Equal(t, 1, proofs)
 }
 
@@ -115,7 +176,9 @@ func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
 		require.ErrorIs(t, err, unitswap.ErrBlocked)
 		require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
 	}
+	var releaseAttempts int
 	restarted.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		releaseAttempts++
 		require.Positive(t, r.Generation)
 		if r.Owner == unitswap.Commands {
 			return unitswap.Receipt{}, unitswap.ErrUnavailable
@@ -127,6 +190,11 @@ func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
 	gen := result.Replacement.ID
 	require.Positive(t, gen)
 	require.ErrorIs(t, admit(gen), unitswap.ErrBlocked)
+	replayed, err := retry()
+	require.NoError(t, err)
+	require.Equal(t, gen, replayed.Replacement.ID)
+	require.Nil(t, replayed.NewCredential)
+	require.Equal(t, 3, releaseAttempts, "replay must resend only the missing release")
 	restarted.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
 		require.Equal(t, unitswap.Commands, r.Owner)
 		require.Equal(t, gen, r.Generation)
@@ -135,8 +203,6 @@ func TestReplacementRecoveryAndAcknowledgements(t *testing.T) {
 	require.NoError(t, restarted.RecoverReplacements(ctx))
 	require.NoError(t, admit(gen))
 	require.ErrorIs(t, admit(0), unitswap.ErrBlocked)
-	_, err = retry()
-	require.ErrorIs(t, err, unitswap.ErrBlocked)
 
 	// During B -> C inject the actual durable reply from A -> B.
 	api.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
@@ -187,4 +253,34 @@ func TestCommandUnitSnapshot(t *testing.T) {
 	api.Replacement = nil
 	_, err = api.CommandUnits(ctx, []string{d.Token}, "reboot", nil)
 	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+}
+
+// A resume is only as good as the receipt it carries: a binding of another swap of the same
+// device, or of another tenant epoch, must not finish this one.
+func TestResumeRequiresTheReceiptBoundToThisSwap(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "grader")
+	req := &DeviceReplaceRequest{DeviceToken: d.Token}
+	var first unitswap.Receipt
+	api.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		if r.Owner == unitswap.Updates {
+			return unitswap.Receipt{}, unitswap.ErrUnavailable
+		}
+		first = r
+		return r, nil
+	}}
+	_, err := api.ReplaceDevice(ctx, req, "tech", time.Now())
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	api.Replacement = testBoundary{}
+	resume := func(b unitswap.Binding) error {
+		_, err := api.ResumeReplacement(ctx, req, "tech", time.Now(), b)
+		return err
+	}
+	wrongNext := first.Binding
+	wrongNext.Next++
+	require.Error(t, resume(wrongNext), "another swap's generation must not match this one")
+	wrongEpoch := first.Binding
+	wrongEpoch.Incarnation.Epoch = wrongEpoch.Incarnation.Epoch.Add(time.Second)
+	require.ErrorIs(t, resume(wrongEpoch), unitswap.ErrBlocked)
+	require.NoError(t, resume(first.Binding))
 }

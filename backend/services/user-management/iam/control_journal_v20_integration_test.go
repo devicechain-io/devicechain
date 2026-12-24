@@ -393,16 +393,21 @@ func TestClaimsV20RestartWithCommandDeliveryDown(t *testing.T) {
 			next.canEnforce, next.capable = true, scannedCapabilities(next)
 			f.coordinator = next
 			f.boot++
-			noRenew := func(context.Context, string, cr.Writer, []byte) error {
+			noRenew := func(context.Context, map[string][]cr.Writer, int) ReleasePass {
 				t.Error("renewed a release with incomplete participation evidence")
-				return nil
+				return &cr.ReleasePass{}
 			}
 			if scenario.phase == completeActivation {
 				// A busy readiness read must withhold a renewal without
 				// producing a durable loss decision if capabilities still answer.
 				next.scan = func(context.Context, string, string) cr.Census { return cr.Census{} }
 				next.capable = scannedCapabilities(c)
-				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
+				require.ErrorIs(t, next.ReviewReleased(ctx), errActivationFenced)
+				require.ErrorIs(t, db.Take(&deliveryRecovery{}).Error, gorm.ErrRecordNotFound)
+				// Nor does silence from both owners, whether they are down or
+				// this pod is cut off. The release expires without renewal.
+				next.capable = func(context.Context, string, ...string) cr.Census { return cr.Census{} }
+				require.ErrorIs(t, next.ReviewReleased(ctx), errActivationFenced)
 				require.ErrorIs(t, db.Take(&deliveryRecovery{}).Error, gorm.ErrRecordNotFound)
 				// Nor does silence from both owners, whether they are down or
 				// this pod is cut off. The release expires without renewal.
@@ -412,6 +417,8 @@ func TestClaimsV20RestartWithCommandDeliveryDown(t *testing.T) {
 				next.scan, next.capable = f.census, scannedCapabilities(next)
 			}
 			f.missing = controljournal.CommandDelivery
+			now := time.Now()
+			next.losses.clock = func() time.Time { return now }
 			capable := next.capable
 			next.capable = func(ctx context.Context, tenant string, areas ...string) cr.Census {
 				if len(areas) == 1 {
@@ -428,11 +435,21 @@ func TestClaimsV20RestartWithCommandDeliveryDown(t *testing.T) {
 					return controljournal.ApplyDelivery(tx, op)
 				})
 			}
+			review := next.Resume
 			if scenario.phase == completeActivation {
-				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
-			} else {
-				require.ErrorContains(t, next.Resume(ctx), errActivationFenced.Error())
+				review = next.ReviewReleased
 			}
+			// One silent look may be a pod that is starting.
+			require.ErrorContains(t, review(ctx), errActivationFenced.Error())
+			if scenario.phase == completeActivation {
+				// A pass that cannot renew leaves the loss to the full read.
+				require.ErrorIs(t, next.RenewReleased(ctx, noRenew), errActivationFenced)
+			}
+			require.ErrorIs(t, db.Take(&deliveryRecovery{}).Error, gorm.ErrRecordNotFound)
+			now = now.Add(silenceLasts)
+			ExpireLeaseForTest(t, next.store)
+			require.ErrorContains(t, review(ctx), errActivationFenced.Error())
+			require.NoError(t, db.Take(&deliveryRecovery{}).Error)
 			require.ErrorContains(t, next.Resume(ctx), "command-delivery delivery hold")
 			var recovery deliveryRecovery
 			require.NoError(t, db.Take(&recovery).Error)

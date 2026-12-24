@@ -4338,6 +4338,26 @@ input DeviceReplaceRequest {
     unitIdentifier: String
 }
 
+"""The durable progress of a device swap."""
+type DeviceReplacementOperation {
+    """The operation ID to supply when resuming."""
+    operation: String!
+    """The operator who prepared the swap."""
+    actor: String!
+    """Whether the swap and its credential have committed."""
+    committed: Boolean!
+    """The current progress or what the swap is waiting for."""
+    reason: String!
+}
+
+"""A resumed swap returns its journal entry, including on a retry after commit."""
+type DeviceReplacementResumeResult {
+    """The recorded swap."""
+    replacement: DeviceReplacement!
+    """Returned only when this call commits the swap."""
+    newCredential: DeviceCredential
+}
+
 """What replaceDevice returns."""
 type DeviceReplaceResult {
     """The surviving device identity, unchanged."""
@@ -8588,6 +8608,8 @@ type Query {
         """The facets the listed device replacements must match, and the page to return."""
         criteria: DeviceReplacementSearchCriteria!
     ): DeviceReplacementSearchResults!
+    """The latest swap operation for this device, if any. Requires device:read."""
+    deviceReplacementOperation("""The token of the logical device.""" deviceToken: String!): DeviceReplacementOperation
     """
     A device's configuration: its latest revision, its last report and whether they
     agree. Null when no device has this token. Reading mints nothing.
@@ -10038,6 +10060,18 @@ type Mutation {
         """The surviving device and the credential for the incoming unit."""
         request: DeviceReplaceRequest!
     ): DeviceReplaceResult!
+    """
+    Continues a prepared swap. Requires device:write, the original operator, and qualified replacement services.
+    Supply the incoming credential details again if the swap is still prepared. A swap that has already
+    committed returns its record without a credential; if the credential was never shown, issue a new one
+    for the device with createDeviceCredential.
+    """
+    resumeDeviceReplacement(
+        """The durable operation ID."""
+        operation: String!
+        """The logical device and, before commit, the incoming unit's credential details."""
+        request: DeviceReplaceRequest!
+    ): DeviceReplacementResumeResult!
     """
     Places an asset under a parent, replacing whatever parent it had, and returns the relationship
     edge. Refused when it would make an asset its own ancestor, give it a second parent, or push the
@@ -11607,7 +11641,7 @@ type BulkChangeLine {
   otaAttemptToken: String
   """The value the device held before, as JSON. Null until the line is applied."""
   prior: String
-  """The value that was applied, as JSON."""
+  """The value that was applied, as JSON. Null for a firmware update line, which applies no value."""
   postedValue: String
   """The configuration revision the application produced."""
   postedRevision: Int

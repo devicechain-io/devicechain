@@ -1536,9 +1536,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			ownerTransport.RouteOperation = Api.AnswerRouteOperation
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
+			Api.OpenCommandEvidence()
+			Api.ControlJournal.OpenStores()
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
 			}
@@ -1573,6 +1576,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			initBulkChangeMetrics()
+			if err = wireFleetOTA(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
+				return err
+			}
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}

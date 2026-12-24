@@ -530,6 +530,7 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 // reports is read from the configuration here, in one place a test can pin.
 func newSchemaResolver(cfg *config.UpdateManagementConfiguration, area string) *graphql.SchemaResolver {
 	return &graphql.SchemaResolver{
+		UnitExchange:             control.Enforced,
 		Area:                     area,
 		AllowUnverifiedArtifacts: cfg.Updates.AllowUnverifiedArtifacts,
 		DownloadsConfigured:      cfg.Updates.DownloadBaseURL != "",

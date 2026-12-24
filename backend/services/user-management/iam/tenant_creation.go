@@ -22,6 +22,11 @@ import (
 var (
 	ErrTenantCreationPending = errors.New("tenant creation awaits command delivery history")
 	ErrTenantCreationToken   = errors.New("tenant token was not issued for restricted creation")
+	// ErrTenantCreationUnfinished refuses enabling a tenant whose creation has not finished.
+	ErrTenantCreationUnfinished = fmt.Errorf("%w: let creation finish, or delete the tenant", ErrTenantCreationPending)
+	// errCreationWriters is what a creation meets while a writer is not yet on this release.
+	errCreationWriters = fmt.Errorf("%w: a user-management or command-delivery pod is not yet verified on this "+
+		"release; try again once the upgrade has finished", errActivationFenced)
 )
 
 // TenantCreationInitializer hands a committed, restricted birth to Command Delivery.
@@ -188,8 +193,8 @@ func (c *Coordinator) InitializeTenantCreation(ctx context.Context, tenant strin
 	defer cancel()
 	area := cj.CommandDelivery
 	census := c.capable(ctx, tenant, area)
-	if !census.Capable(tenant, area) {
-		return placement, errActivationFenced
+	if !census.CreationCapable(tenant) {
+		return placement, errCreationWriters
 	}
 	proof := cj.ActivationProof{ActivationBinding: cj.ActivationBinding{
 		TenantId: tenant, Incarnation: incarnation, RequestID: tenant, Epoch: 1, Revision: 1, Target: control.ModeShadow,
@@ -241,8 +246,8 @@ func (c *Coordinator) InitializeTenantCreation(ctx context.Context, tenant strin
 		return placement, err
 	}
 	fresh := c.capable(ctx, tenant, area)
-	if !fresh.Capable(tenant, area) || !bytes.Equal(fresh.CreationWriterHash(), census.CreationWriterHash()) {
-		return placement, errActivationFenced
+	if !fresh.CreationCapable(tenant) || !bytes.Equal(fresh.CreationWriterHash(), census.CreationWriterHash()) {
+		return placement, errCreationWriters
 	}
 	live, err := c.resolveOwner(ctx, fresh, proof, area)
 	if err != nil || live.Boot != target.Boot {

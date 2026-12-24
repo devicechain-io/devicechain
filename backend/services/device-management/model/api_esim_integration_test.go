@@ -531,6 +531,10 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 			require.NoError(t, ordinary())
 			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&DeviceESIM{}).Error)
 
+			// The legacy path is judged without the unit record; it is restored before the next swap,
+			// which refuses a device that was replaced before unit records were kept.
+			var unitRecords []UnitReplacement
+			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Find(&unitRecords).Error)
 			require.NoError(t, api.RDB.DB(ctx).Where("device_id = ?", a.ID).Delete(&UnitReplacement{}).Error)
 			c.enable(t, ctx, old)
 			require.Zero(t, connect(secret), "the outgoing unit was granted the incoming unit's topic")
@@ -552,6 +556,7 @@ func TestESIMReenabledCredentialIsNotTheIncomingUnitPostgres(t *testing.T) {
 			require.NoError(t, api.ApplyDeviceESIMReport(WithDeviceReportAppendTime(ctx, time.Now()),
 				messaging.DeviceReportSegment(a.Token, res.Replacement.ID), report))
 
+			require.NoError(t, api.RDB.DB(ctx).Create(&unitRecords).Error)
 			// Another swap starts clean, and a credential made for the unit in the field is its own.
 			next, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: a.Token}, "operator", time.Now())
 			require.NoError(t, err)

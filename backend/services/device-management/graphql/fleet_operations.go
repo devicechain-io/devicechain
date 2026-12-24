@@ -799,6 +799,11 @@ func (r *FleetOperationLineResolver) OTAAttemptToken() *string {
 }
 func (r *FleetOperationLineResolver) Prior() *string { return util.NullStr(r.M.Prior) }
 func (r *FleetOperationLineResolver) PostedValue() *string {
+	// An OTA line keeps the physical unit generation it was planned for in this column (only OTA
+	// lines carry a target incarnation). It is not a value that was applied, so it is not served.
+	if r.M.TargetIncarnation.Valid {
+		return nil
+	}
 	return util.NullStr(r.M.PostedValue)
 }
 func (r *FleetOperationLineResolver) PostedRevision() *int32 {

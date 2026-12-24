@@ -93,5 +93,14 @@ func (c *OwnerClient) registeredFrom(ctx context.Context, target AbortTarget, ce
 	if err != nil {
 		return nil, err
 	}
-	return op.VerifyRegistered(request, answer, c.keys(ctx), time.Now())
+	boots, err := op.VerifyRegistered(request, answer, c.keys(ctx), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	// QUIESCE collects nothing after this read, so no later step would notice a
+	// publisher that started while the registry was read.
+	if !c.sameWriters(ctx, census) {
+		return nil, cj.ErrOwnerProof
+	}
+	return boots, nil
 }

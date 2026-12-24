@@ -31,7 +31,7 @@ import (
 // Refusal codes of the assignment plane (extensions.code on the GraphQL plane).
 const (
 	CodeDeviceNotFound          = "DEVICE_NOT_FOUND"
-	CodeDeviceReplaced          = "DEVICE_REPLACED"
+	CodeDeviceReplaced          = ota.FleetDeviceReplaced
 	CodeIncompatibleProfile     = "INCOMPATIBLE_PROFILE"
 	CodeDeviceLookupUnavailable = "DEVICE_LOOKUP_UNAVAILABLE"
 	CodeDeviceChannelUnwired    = "DEVICE_CHANNEL_UNAVAILABLE"
@@ -1059,7 +1059,7 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		return nil
 	}
 	// A refused unit check sends nothing, so it settles the ticket it took.
-	started, err := api.runIssuerWork(ctx, scope, func() error {
+	started, err := api.runPublication(ctx, scope, v.Assignment, func() error {
 		if err := api.checkPublicationUnit(ctx, v.Assignment); err != nil {
 			return notIssued(err)
 		}
@@ -1082,7 +1082,14 @@ func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) 
 	if !found || !assignmentIsForDevice(asg, facts) {
 		return unitswap.ErrBlocked
 	}
-	return nil
+	if !api.PhysicalUnits {
+		return nil
+	}
+	// device-management names the old unit until the swap commits, so the local gate is asked too,
+	// after the ticket is committed. It waits for a close in progress.
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		return admitResolvedUnit(tx, *facts.Unit)
+	})
 }
 
 func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attemptToken string, scope issuerScope) error {
@@ -1091,7 +1098,7 @@ func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attempt
 		log.Error().Err(err).Str("assignment", asg.Token).Msg("An update cancel could not be framed; it is not delivered.")
 		return err
 	}
-	_, err = api.runIssuerWork(ctx, scope, func() error {
+	_, err = api.runPublication(ctx, scope, asg, func() error {
 		if api.Desired == nil {
 			return notIssued(refuse(CodeDeviceChannelUnwired, "the device channel is not available"))
 		}
@@ -1490,7 +1497,7 @@ func (api *Api) PublishGrant(ctx context.Context, deviceToken, assignmentToken s
 		}
 		return api.checkPublicationUnit(ctx, g.assignment)
 	}
-	_, err = api.runIssuerWork(ctx, g.issuerScope, func() error {
+	_, err = api.runPublication(ctx, g.issuerScope, g.assignment, func() error {
 		if err := unit(); err != nil {
 			return notIssued(err)
 		}

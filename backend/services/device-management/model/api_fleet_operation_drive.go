@@ -161,7 +161,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if finish && canary == nil {
 		return api.finishDriven(ctx, res, op)
 	}
-	if !post {
+	if !post || fleetOTAExplicit(op) && !api.FleetOTAActive() {
 		return res, nil
 	}
 	// A continuous POST_ERROR hold is the first failure time, on the database clock.

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"reflect"
 	"time"
 
@@ -133,12 +134,23 @@ func (api *Api) AnswerControlOperation(ctx context.Context, process *controljour
 		return nil, errControlDeferred
 	}
 	return process.Answer(request, func(op controljournal.OwnerOperation) (time.Time, error) {
+		if op.Target == control.ModeEnforce && op.Action != controljournal.ReceiptAborted {
+			return time.Time{}, errControlDeferred // only with its routes, see AnswerRouteOperation
+		}
 		bound, err := process.OwnerContext(ctx, op.Boot, api.PlacementMirror, op.Continuity, op.TenantId)
 		if err != nil {
 			return time.Time{}, err
 		}
 		return api.ApplyControlOperation(bound, op)
 	})
+}
+
+// AnswerRouteOperation is the only way an ENFORCE step but ABORT reaches this owner.
+func (api *Api) AnswerRouteOperation(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
+	if !attributeClaimsEnabled {
+		return nil, errControlDeferred
+	}
+	return process.AnswerRoute(ctx, request, api.PlacementMirror, api.RDB.DB, api.ApplyControlOperation)
 }
 
 func (api *Api) AnswerDelivery(ctx context.Context, process *controljournal.OwnerProcess, request []byte) ([]byte, error) {
@@ -166,7 +178,7 @@ func (api *Api) applyDelivery(ctx context.Context, o controljournal.DeliveryOper
 // changed since it was opened. UM's signature covers the tenant's lifecycle and incarnation,
 // the census round and the authority for the step, with both ACKs for RELEASED. No endpoint calls this yet, and it refuses while enforcement is compiled off.
 func (api *Api) ApplyControlOperation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
-	if !attributeClaimsEnabled || !op.Authenticated() || !op.CheckContinuity(ctx) {
+	if !attributeClaimsEnabled || !op.Bound(ctx) {
 		return time.Time{}, errControlDeferred
 	}
 	if op.Action == controljournal.ReceiptAck {
@@ -293,6 +305,15 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 		replayed, err := controljournal.CheckOwnerRecovery(tx, b, op.Abort, probe != nil || step == controljournal.ReceiptStaged && !same)
 		if err != nil || replayed {
 			return err
+		}
+		if err := controljournal.CheckRound(ctx, tx, controljournal.DeviceManagement, !same, func() ([]controljournal.RouteComponentEvidence, error) {
+			pinned := placement // the closures were bound before the live table advanced
+			pinned.Generation = uint64(b.PlacementEpoch)
+			own := controljournal.ReadinessEvidence{Tenant: tenant}
+			err := deviceRouteEvidence(tx, &own, routeBinding{tenant: tenant, placement: pinned, epoch: epoch, known: true})
+			return own.RouteComponents, err
+		}); err != nil {
+			return errors.Join(errControlDeferred, err)
 		}
 		if delivery != nil {
 			if !same {

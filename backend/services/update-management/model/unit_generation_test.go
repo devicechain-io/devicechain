@@ -95,10 +95,12 @@ func TestOTAWorkAcrossPhysicalReplacement(t *testing.T) {
 		require.ErrorAs(t, err, new(*GrantRefusal))
 	})
 	t.Run("receipt", func(t *testing.T) {
-		_, err := api.ReadOTAReceipt(ctx, req)
-		requireRefusal(t, err, CodeDeviceReplaced)
-		_, err = api.AssignWithOTAReceipt(ctx, req)
-		requireRefusal(t, err, CodeDeviceReplaced)
+		receipt, err := api.ReadOTAReceipt(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, &old, receipt)
+		reply, err := api.AssignWithOTAReceipt(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, old, reply)
 	})
 	t.Run("publication", func(t *testing.T) {
 		before := len(e.desired.sent)

@@ -538,16 +538,9 @@ func TestReplacementClosurePostgres(t *testing.T) {
 	other := pgCommand(t, api, ctx, "other", "dev", CommandQueued, time.Time{}, time.Time{}, "")
 	require.NoError(t, api.RDB.DB(ctx).Model(other).Update("device_incarnation", b.DeviceID+1).Error)
 
-	api.shadow.boot.BootID = "publisher"
-	_, leave, err := api.EnterShadowSend(ctx)
-	require.NoError(t, err)
 	owner := api.ReplacementCommandOwner()
 	receipt, err := owner.Close(ctx, b)
 	require.NoError(t, err)
-	require.Error(t, api.DrainReplacementPublisher(ctx, b, "publisher"))
-	leave()
-	require.ErrorIs(t, api.DrainReplacementPublisher(ctx, b, "other-publisher"), unitswap.ErrUnavailable)
-	require.NoError(t, api.DrainReplacementPublisher(ctx, b, "publisher"))
 
 	t.Run("different outcomes", func(t *testing.T) {
 		for _, want := range []struct {

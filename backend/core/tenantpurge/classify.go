@@ -228,6 +228,8 @@ type Plan struct {
 	// tenant being swept)
 	// transaction, after its precondition and before any deletion.
 	BeforeDelete func(tx *gorm.DB, tenant string) error `json:"-"`
+	// WitnessDownloadFence exercises the enforcing issuer's fence timing in tests.
+	WitnessDownloadFence bool `json:"-"`
 }
 
 // Actionable returns the entries the sweep deletes from, in delete order.

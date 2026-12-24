@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/google/uuid"
@@ -84,6 +85,13 @@ func TestTenantCreationStaysRestrictedUntilHandoff(t *testing.T) {
 	require.False(t, row.Enabled)
 	require.ErrorContains(t, restarted.SetTenantEnabled(ctx, &Tenant{Model: gorm.Model{ID: row.ID}}, true),
 		"chk_iam_tenants_creation_restricted")
+	_, err = restarted.SetTenantEnabledAndBumpGeneration(ctx, &Tenant{Model: row.Model, Token: token}, true)
+	if control.Enforced {
+		require.ErrorIs(t, err, ErrTenantCreationUnfinished)
+		require.ErrorContains(t, err, "delete the tenant")
+	} else {
+		require.ErrorContains(t, err, "chk_iam_tenants_creation_restricted")
+	}
 	require.ErrorIs(t, restarted.ProvisionTenant(ctx, &Tenant{Token: token}, acceptCreationSettings, func(context.Context, string, uint) (rdb.EvidencePlacement, error) {
 		return rdb.EvidencePlacement{Known: true, Generation: 1}, nil
 	}), ErrTenantCreationPending, "a CLEAN reply for a different placement cannot open traffic")

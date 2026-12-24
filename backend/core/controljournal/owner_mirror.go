@@ -28,8 +28,8 @@ type PlacementSource interface {
 type OwnerTransport struct {
 	// PublisherBrokers is set before starting the DM listener.
 	PublisherBrokers func(context.Context, PublisherBrokerLook) (ShadowBrokerObservation, error)
-	// RouteOperation stays nil until the owner can independently check the
-	// production manifest and apply the route-bound operation under lock.
+	// RouteOperation is the owner's AnswerRoute. The owner checks its own
+	// parts of the manifest and applies the operation under its lock.
 	RouteOperation func(context.Context, *OwnerProcess, []byte) ([]byte, error)
 
 	process  *OwnerProcess

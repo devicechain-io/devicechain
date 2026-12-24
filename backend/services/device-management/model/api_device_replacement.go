@@ -96,10 +96,29 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	return api.replaceUnit(ctx, request, actor, now, nil)
 }
 
-// ResumeReplacement requires the original actor and operation. The caller
-// resupplies the credential because it must never be stored in the outbox.
+// ResumeReplacement requires the original actor and operation. A prepared swap
+// needs fresh credential input. A committed swap returns its journal entry.
 func (api *Api) ResumeReplacement(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, binding unitswap.Binding) (*DeviceReplaceResult, error) {
 	return api.replaceUnit(ctx, request, actor, now, &binding)
+}
+
+// ResumeReplacementByOperation resolves the operator's operation to its pinned binding.
+func (api *Api) ResumeReplacementByOperation(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, operation string) (*DeviceReplaceResult, error) {
+	if operation == "" {
+		return nil, errors.New("a replacement operation ID is required")
+	}
+	// The read below answers with replacement off; resuming does not.
+	if api.Replacement == nil {
+		return nil, unitswap.ErrUnavailable
+	}
+	op, err := api.DeviceReplacementOperation(ctx, request.DeviceToken, operation)
+	if err != nil {
+		return nil, err
+	}
+	if op == nil {
+		return nil, errors.New("replacement operation was not found for this device")
+	}
+	return api.ResumeReplacement(ctx, request, actor, now, op.binding())
 }
 
 func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, resume *unitswap.Binding) (*DeviceReplaceResult, error) {
@@ -122,6 +141,24 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		return nil, fmt.Errorf("%w: device %q", gorm.ErrRecordNotFound, request.DeviceToken)
 	}
 	device := devices[0]
+
+	var op UnitReplacement
+	if pinned {
+		op, err = api.prepareUnit(ctx, device, actor, resume)
+		if err != nil {
+			return nil, err
+		}
+		if op.Generation != nil {
+			var recorded DeviceReplacement
+			db := api.RDB.DB(ctx)
+			if err := db.Unscoped().Where("device_id = ?", device.ID).Take(&recorded, *op.Generation).Error; err != nil {
+				return nil, err
+			}
+			recorded.Device = device
+			api.releaseReplacement(ctx, op)
+			return &DeviceReplaceResult{Device: device, Replacement: &recorded}, nil
+		}
+	}
 
 	credentialRequest, err := replacementCredentialRequest(request, device.Token)
 	if err != nil {
@@ -149,9 +186,11 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		NewCredentialType:  credential.CredentialType,
 	}
 
-	op, err := api.prepareUnit(ctx, device, actor, resume)
-	if err != nil {
-		return nil, err
+	if !pinned {
+		op, err = api.prepareUnit(ctx, device, actor, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	replacement.ID = op.NextGeneration
 	if err := api.exchangeUnit(ctx, op); err != nil {
@@ -160,7 +199,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	if err := api.checkPreparedUnit(ctx, op.binding()); err != nil {
 		return nil, err
 	}
-	if err := api.Replacement.Drain(ctx, op.binding()); err != nil {
+	if err := api.Replacement.Drain(ctx, op.binding(), op.activation); err != nil {
 		return nil, err
 	}
 
@@ -256,7 +295,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	initialCredential, initialReplacement := *credential, *replacement
 	err = api.installClearedUnit(ctx, op.binding(), device.Token, func(tx *gorm.DB) error {
 		*credential, *replacement = initialCredential, initialReplacement
-		if err := api.qualifyUnit(tx, op.binding()); err != nil {
+		if err := api.qualifyUnit(tx, op.binding(), op.activation); err != nil {
 			return err
 		}
 		if err := boundedUnitWrite(tx, func() error { return writeReplacement(tx) }); err != nil {
@@ -276,12 +315,8 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	// retired unit's inventory as the replacement's.
 	device.ESIM = ESIMInventory{}
 
-	// A release failure cannot undo the commit or lose the one-time bearer.
-	// Keep the unacknowledged outbox slots for recovery.
 	op.Generation = &replacement.ID
-	if err := api.exchangeUnit(ctx, op); err != nil {
-		log.Error().Err(err).Str("operation", op.Operation).Msg("committed replacement awaits owner release")
-	}
+	api.releaseReplacement(ctx, op)
 
 	// Attach the device the record points at, AFTER the transaction so no write can
 	// go through the association. The row is created with the association omitted —
@@ -300,6 +335,13 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		NewCredential:      credential,
 		RetiredCredentials: retired,
 	}, nil
+}
+
+// A release failure leaves the unacknowledged slots available for recovery.
+func (api *Api) releaseReplacement(ctx context.Context, op UnitReplacement) {
+	if err := api.exchangeUnit(ctx, op); err != nil {
+		log.Error().Err(err).Str("operation", op.Operation).Msg("committed replacement awaits owner release")
+	}
 }
 
 // replacementCredentialRequest folds the replacement's optional credential fields

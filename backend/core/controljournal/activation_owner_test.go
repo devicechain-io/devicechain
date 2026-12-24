@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -231,33 +232,17 @@ func TestOwnerStartsAndStopsWithoutItsProjection(t *testing.T) {
 	}
 }
 
-func TestPublisherContainer(t *testing.T) {
-	id := strings.Repeat("a", 64)
-	leaf := "/kubepods.slice/pod.slice/cri-containerd-" + id + ".scope"
-	for data, want := range map[string]string{
-		"0::" + leaf + "\n":                           "containerd://" + id,
-		"2:cpu:" + leaf + "\n1:memory:" + leaf + "\n": "containerd://" + id,
-		"0::/crio-" + id + ".scope":                   "cri-o://" + id,
-		"0::/docker-" + id + ".scope":                 "docker://" + id,
-		"":                                            "", "0::/": "", "0::" + leaf + "/child": "", "0::/docker-ab.scope": "",
-		"1:cpu:" + leaf + "\n2:memory:" + strings.Replace(leaf, id, strings.Repeat("b", 64), 1): "",
-	} {
-		got, err := publisherContainer(data)
-		require.Equal(t, want, got, data)
-		require.Equal(t, want == "", err != nil, data)
-	}
-}
-
 func TestPublisherExchange(t *testing.T) {
 	t.Setenv("DC_OWNER_POD_NAME", "")
-	for _, fault := range []string{"", "pinned", "pin missing", "pin unexpected", "pin unexpected at bind", "pin malformed", "pin changed", "wrong pod", "process start", "stale status", "identical stale reads", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
+	for _, fault := range []string{"", "pinned", "pin missing", "pin unexpected", "pin unexpected at bind", "pin malformed", "pin changed", "wrong pod", "process start", "stale status", "identical stale reads", "short container", "other runtime", "future status", "node", "node uid", "container", "start", "key", "namespace", "external", "changed", "refused", "nonce", "area", "instance"} {
 		t.Run(fault, func(t *testing.T) {
 			p := NewOwner(nil, CommandDelivery)
 			p.hello.PodName, p.hello.PodUID, p.instance = "writer", "uid", "acme"
+			p.previous = strings.Repeat("a", 64)
 			b := testOwnerBoot(p.hello.PublicKey, time.Now().UTC().Add(-time.Second))
-			b.Area = CommandDelivery
+			b.Area, b.ContainerID = CommandDelivery, "containerd://"+strings.Repeat("c", 64)
 			started := b.StartedAt.Add(time.Millisecond).Truncate(time.Microsecond)
-			c := PublisherChallenge{Nonce: "fresh", Boot: b, NodeName: "node", NodeUID: "uid", ProcessStartedAt: started}
+			c := PublisherChallenge{Nonce: "fresh", Boot: b, NodeName: "node", NodeUID: "uid", PreviousKeyID: p.previous, ProcessStartedAt: started}
 			host := "dc-nats.ns"
 			requireBrokers := fault == "pinned" || fault == "pin missing" || fault == "pin malformed" || fault == "pin changed"
 			switch fault {
@@ -272,7 +257,11 @@ func TestPublisherExchange(t *testing.T) {
 			case "process start":
 				c.ProcessStartedAt = started.Add(time.Second)
 			case "identical stale reads":
-				c.Boot.ContainerID = "predecessor"
+				c.PreviousKeyID = "" // a status from the pod's first container
+			case "short container":
+				c.Boot.ContainerID = "containerd://cc"
+			case "other runtime":
+				c.Boot.ContainerID = strings.Repeat("c", 64)
 			case "stale status":
 				c.Boot.StartedAt = b.StartedAt.Add(-time.Minute)
 			case "future status":
@@ -305,7 +294,7 @@ func TestPublisherExchange(t *testing.T) {
 				if r.URL.Path == "/publisher/challenge" {
 					body, _ := io.ReadAll(r.Body)
 					var h PublisherHello
-					if DecodeEnrolment(body, &h) != nil || !h.ProcessStartedAt.Equal(started) || h.PodUID != "uid" {
+					if DecodeEnrolment(body, &h) != nil || !h.ProcessStartedAt.Equal(started) || h.PreviousKeyID != p.previous || h.PodUID != "uid" {
 						w.WriteHeader(403)
 						return
 					}
@@ -329,7 +318,7 @@ func TestPublisherExchange(t *testing.T) {
 				_, _ = w.Write(raw)
 			}))
 			defer srv.Close()
-			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, b.ContainerID, started.Add(time.Nanosecond), requireBrokers)
+			pin, err := p.publisherExchange(t.Context(), srv.Client(), srv.URL, "token", "node", host, started.Add(time.Nanosecond), requireBrokers)
 			if fault != "" && fault != "pinned" {
 				require.Error(t, err)
 				if fault == "pin unexpected" || fault == "pin unexpected at bind" {
@@ -346,6 +335,46 @@ func TestPublisherExchange(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// The list is the answer of this very request, or there is none.
+func TestLookBrokersNeverReturnsAnEarlierList(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	p := &OwnerProcess{hello: OwnerHello{Area: DeviceManagement, PodName: "dm", PodUID: "uid", PublicKey: pub}}
+	raw, err := ownerBytes(BrokerGeneration{StatefulSetUID: "s", Generation: 1, Revision: "r",
+		Ordinals: []BrokerOrdinal{{PodUID: "p", ContainerID: "c", ServerID: "N1", ContainerStartedAt: time.Now().UTC()}}})
+	require.NoError(t, err)
+	answer := func(pin BrokerPin) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { data, _ := ownerBytes(BrokerAnswer{pin}); _, _ = w.Write(data) }
+	}
+	status := func(code int) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { w.WriteHeader(code) }
+	}
+	calls := 0
+	answers := []func(http.ResponseWriter){answer(BrokerPin(raw)), status(403), status(404), status(429), status(503), answer(""), answer("{}")}
+	var path, auth string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth = r.URL.Path, r.Header.Get("Authorization")
+		calls++
+		answers[calls-1](w)
+	}))
+	defer srv.Close()
+	for i := range answers {
+		got, err := p.lookBrokers(t.Context(), srv.Client(), srv.URL, "token")
+		require.Equal(t, i+1, calls)
+		require.Equal(t, BrokersPath, path)
+		require.Equal(t, "Bearer token", auth)
+		if i == 0 {
+			require.NoError(t, err)
+			require.Equal(t, BrokerPin(raw), got)
+			continue
+		}
+		require.Error(t, err, i)
+		require.Empty(t, got, i)
+	}
+	_, err = p.LookBrokers(t.Context())
+	require.ErrorIs(t, err, ErrOwnerProof, "enforcement is compiled off")
 }
 
 func TestPublisherStartWaitsForItsReviewer(t *testing.T) {
@@ -377,6 +406,9 @@ func TestPublisherStartWaitsForItsReviewer(t *testing.T) {
 func TestPublisherProjectionCannotFallBack(t *testing.T) {
 	t.Setenv("DC_OWNER_POD_NAME", "cd")
 	t.Setenv("DC_POD_UID", "uid")
+	kubelet := newPublisherPod(t)
+	kubelet.mount()
+	require.NoError(t, os.WriteFile(kubelet.messages, nil, 0o666))
 	p := NewOwner(&core.Microservice{FunctionalArea: CommandDelivery}, CommandDelivery)
 	for _, fault := range []string{"key", "area", "owner", "name", "uid", "node", "port", "missing projection"} {
 		t.Run(fault, func(t *testing.T) {

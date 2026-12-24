@@ -306,6 +306,9 @@ type State struct {
 	pause                     *upgradePause
 	pauseTarget               pauseTarget
 	majorPause                bool
+	// openFleetOTA is set by an upgrade that crosses the v2 pause after it submitted the release with
+	// OTA admission prepared; it opens admission once the pause has recorded done.
+	openFleetOTA func(context.Context) error
 	// EnvelopeSwitches names the envelope switches that are on (resolved, inbound).
 	EnvelopeSwitches []string
 	// EnvelopesEnabledAt and EnvelopesOffMarks are the Instance's envelope annotations.

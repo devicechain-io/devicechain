@@ -145,10 +145,38 @@ func TestOwnerRenewalWorkerBounds(t *testing.T) {
 		}
 		synctest.Wait()
 		require.Empty(t, done)
-		// An unsigned flood is refused before it is read, so it costs no signature check.
+		// The renewal window is far from full. Only the places hold back an unsigned flood.
 		for source := 5; source <= 200; source++ {
 			require.Equal(t, 429, ownerStatus(h, source, "renew", untouchedBody{t}), "global worker limit")
 		}
+	})
+}
+
+func TestOwnerRenewalsHaveTheirOwnWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr, renew := newOperationFixture(t).renewalFixture(t, 20*time.Second)
+		h := tr.newServer(t.Context()).Handler
+		// Empty requests reach validation (400) only when admitted.
+		spend := func(source, n int, action string) {
+			t.Helper()
+			for range n {
+				require.Equal(t, 400, ownerStatus(h, source, action, nil))
+			}
+		}
+		for source := 1; source <= 5; source++ {
+			spend(source, 60, "operation")
+			require.Equal(t, 429, ownerStatus(h, source, "operation", nil), "per-source rate limit")
+		}
+		require.Equal(t, 429, ownerStatus(h, 6, "floor", nil), "global rate limit")
+		for source := 1; source <= 3; source++ {
+			require.Equal(t, 200, ownerStatus(h, source, "renew", bytes.NewReader(renew)), "other routes spent the renewals")
+			spend(source, 999, "renew")
+			require.Equal(t, 429, ownerStatus(h, source, "renew", nil), "per-source renewal limit")
+		}
+		require.Equal(t, 429, ownerStatus(h, 4, "renew", nil), "global renewal limit")
+		time.Sleep(10 * time.Second)
+		spend(1, 1, "operation")
+		require.Equal(t, 200, ownerStatus(h, 1, "renew", bytes.NewReader(renew)), "rate refusals must return places")
 	})
 }
 
@@ -157,32 +185,6 @@ type untouchedBody struct{ t *testing.T }
 func (b untouchedBody) Read([]byte) (int, error) {
 	b.t.Error("a refused request was read")
 	return 0, io.EOF
-}
-
-func TestOwnerRenewalRateReserve(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		tr, renew := newOperationFixture(t).renewalFixture(t, 20*time.Second)
-		h := tr.newServer(t.Context()).Handler
-		// Empty requests reach validation (400) only when admitted.
-		for source := 1; source <= 5; source++ {
-			for range 48 {
-				require.Equal(t, 400, ownerStatus(h, source, "operation", nil))
-			}
-			require.Equal(t, 429, ownerStatus(h, source, "operation", nil))
-		}
-		require.Equal(t, 429, ownerStatus(h, 6, "floor", nil), "global rate reserve")
-		for source := 1; source <= 5; source++ {
-			require.Equal(t, 200, ownerStatus(h, source, "renew", bytes.NewReader(renew)))
-			for range 11 {
-				require.Equal(t, 400, ownerStatus(h, source, "renew", nil))
-			}
-			require.Equal(t, 429, ownerStatus(h, source, "renew", nil), "per-source rate limit")
-		}
-		require.Equal(t, 429, ownerStatus(h, 6, "renew", nil), "global rate limit")
-		time.Sleep(10 * time.Second)
-		require.Equal(t, 400, ownerStatus(h, 1, "operation", nil), "rate refusals must return workers")
-		require.Equal(t, 200, ownerStatus(h, 1, "renew", bytes.NewReader(renew)))
-	})
 }
 
 func TestRegisteredTLS(t *testing.T) {
@@ -336,7 +338,12 @@ func serveWire(t *testing.T, tr *OwnerTransport, override http.Handler) string {
 	require.NoError(t, err)
 	srv := tr.newServer(t.Context())
 	if override != nil {
-		srv.Handler = override
+		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// As the real handler does. Answering first can close the connection
+			// while the client still writes, which it reports as a broken pipe.
+			_, _ = io.Copy(io.Discard, r.Body)
+			override.ServeHTTP(w, r)
+		})
 	}
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(LimitOwnerConnections(l), "", "") }()
@@ -603,6 +610,7 @@ func TestOwnerTLS(t *testing.T) {
 	_, peer, err = callOwner(t.Context(), addr, bad, f.keys(), "operation", auth)
 	require.Error(t, err)
 	require.Zero(t, peer, "wrong container must fail during TLS, before the handler")
+	require.ErrorIs(t, err, ErrOwnerProof, "a renewal pass tells a replaced process by this")
 	require.EqualValues(t, 1, api.writes.Load())
 	topic := func(action string, raw []byte, status int) {
 		client := http.Client{Transport: &http.Transport{TLSClientConfig: ownerTLS(b, live, new(OwnerBoot)), DisableCompression: true, DisableKeepAlives: true}, Timeout: 3 * time.Second}
@@ -611,7 +619,12 @@ func TestOwnerTLS(t *testing.T) {
 		resp.Body.Close()
 		require.Equal(t, status, resp.StatusCode)
 	}
-	topic("operation?ignored", auth, 400)
+	// Refused before the body is read, so over a socket the close can reset the
+	// client before it reads the answer.
+	ignored := httptest.NewRequest(http.MethodPost, ownerPrefix+"operation?ignored", bytes.NewReader(auth))
+	ignored.Header.Set("Content-Type", ownerMedia)
+	_, status := tr.handle(t.Context(), httptest.NewRecorder(), ignored)
+	require.Equal(t, 400, status)
 	topic("operation", bytes.Replace(auth, []byte("STAGED"), []byte("ACK"), 1), 403)
 	topic("operation", signed(t, PurposeActivationBinding, f.issuer, append([]byte(`{"Action":"STAGED",`), auth[activationEvidenceHeader+1:]...)), 400)
 	topic("operation", make([]byte, MaxOwnerBytes+1), 413)

@@ -87,6 +87,13 @@ var fleetFenceWait = "15s"
 // transitions on a database that has no such guard (the SQLite fixtures) can stand in for it.
 var fleetActivationCheck = CheckFleetOperationActivation
 
+func fleetCheckWriterActivation(tx *gorm.DB, op *FleetOperation) error {
+	if fleetOTAExplicit(op) {
+		return nil
+	}
+	return fleetActivationCheck(tx)
+}
+
 // Fixed release budgets; tests may lower them to exercise upgrades and quota boundaries
 // without inserting a million lines. These are not operator configuration.
 var fleetAdmissionBudgets = struct {
@@ -148,9 +155,14 @@ type FleetResumeSafety struct {
 }
 
 func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error {
-	if fleetOTAExplicit(op) && fleetKindExecutable(op.Kind) {
+	if fleetOTAExplicit(op) {
 		switch transition {
-		case fleetEventStart, fleetEventResume, fleetEventAbort:
+		case fleetEventStart, fleetEventResume:
+			if !api.FleetOTAActive() {
+				return fleetErr(FleetCodeNotActivated, "OTA rollout admission is closed")
+			}
+			return nil
+		case fleetEventAbort, fleetEventExpire:
 			return nil
 		case fleetEventDispatched, fleetEventAutoPause:
 			if api.OTAHandoff != nil {
@@ -166,7 +178,7 @@ func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error
 			return nil
 		}
 	case fleetEventExpire:
-		if fleetOperationMaintainable(op) || fleetOTAExplicit(op) {
+		if fleetOperationMaintainable(op) {
 			return nil
 		}
 	default:
@@ -206,6 +218,11 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	}
 	if err := api.fleetControlRefusal(head, transition); err != nil {
 		return nil, err
+	}
+	if (transition == fleetEventStart || transition == fleetEventResume) && !fleetOTAExplicit(head) {
+		if err := api.fleetCheckOrphans(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if transition == fleetEventStart && fleetSnapshotV2(head) && head.Dispatch == FleetDispatchReady {
 		if len(startDigest) != 1 || startDigest[0] != head.ContractDigest {
@@ -356,9 +373,6 @@ func (api *Api) fleetBrokerFailClosed() bool {
 // becomes the grantee the engine runs on behalf of. Broker fail-closed is snapshotted as informational
 // evidence only; it does not affect admission, dispatch or settlement.
 func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest string, by FleetApprover) (*FleetOperation, error) {
-	if err := api.fleetCheckOrphans(ctx); err != nil {
-		return nil, err
-	}
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventStart, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if op.Kind == FleetKindOTAAssign {
@@ -376,7 +390,7 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		if err := checkFleetStartExpiry(op, now); err != nil {
 			return nil, nil, err
 		}
-		if err := fleetActivationCheck(tx); err != nil {
+		if err := fleetCheckWriterActivation(tx, op); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
 				return nil, nil, fleetErr(FleetCodeNotActivated, "%s", err.Error())
 			}
@@ -901,9 +915,6 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 // contract, because widening a contract is a new approval this release does not offer. A resumer who is
 // not the grantee must hold the authorities (the resolver checks them) and becomes the grantee.
 func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest string, in *FleetResumeSafety, by FleetApprover) (*FleetOperation, error) {
-	if err := api.fleetCheckOrphans(ctx); err != nil {
-		return nil, err
-	}
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventResume, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		if op.Kind == FleetKindOTAAssign {
@@ -938,7 +949,7 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		if !withinContract(op, rate, failure, ambiguity) {
 			return nil, nil, fleetErr(FleetCodeContractWidened, "that change is wider than the approved contract, and approving a wider contract is not available in this release")
 		}
-		if err := fleetActivationCheck(tx); err != nil {
+		if err := fleetCheckWriterActivation(tx, op); err != nil {
 			if errors.Is(err, ErrFleetOperationNotActivated) {
 				return nil, nil, fleetErr(FleetCodeNotActivated, "%s", err.Error())
 			}

@@ -155,6 +155,11 @@
             "type": "string"
           }
         },
+        "fleetOTAAdmission": {
+          "type": "string",
+          "enum": ["", "prepared", "open"],
+          "description": "dcctl records preparation and opens admission after compatible workloads roll out."
+        },
         "areaConfigChecksums": {
           "type": "object",
           "description": "Required under existingSecret for each enabled area-bound area (automation): a map of area name to the sha256 of the `instance` document in that area's own Secret, dci-<id>-config-<area>, as 64 lowercase hex characters. An area-bound area mounts that reduced document in place of the instance document, so its pods hold no shared credential; the chart cannot read the Secret, so this digest is what rolls the area's pods when it changes. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the reduced document and hashes it itself.",

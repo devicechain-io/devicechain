@@ -78,6 +78,32 @@ func TestShadowCommandBlocks(t *testing.T) {
 	require.Equal(t, [][]byte{[]byte("\x48\x01\xb13\x010\x010"), []byte("\x48\x01\xb13\x010\x010\xc1\x1e")}, packets)
 }
 
+func TestConfirmedShadowExchange(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		var count atomic.Int32
+		value := strings.Repeat("x", 1300)
+		dev := blockPeer(t, func(m *pool.Message) {
+			assert.Equal(t, message.Confirmable, m.Type())
+			count.Add(1)
+		}, func(w mux.ResponseWriter, _ *mux.Message) {
+			assert.NoError(t, w.SetResponse(codes.Content, message.TextPlain, strings.NewReader(value)))
+		})
+		cd := &routeCD{t: t, status: "SENT", nonce: "old", name: CommandRead, payload: `{"path":"/3/0/0"}`, confirm: "shadow"}
+		d := dev.pod(cd)
+		d.opTimeout = 5 * time.Second
+		if wake {
+			cd.status = statusParked
+			require.False(t, d.drain(t.Context(), drainJob{"t", "device"}).failed)
+			require.Equal(t, []string{"pending", "mark", "confirm n2"}, cd.calls)
+		} else {
+			d.dispatch(t.Context(), cd.live("old"))
+			require.Equal(t, []string{"confirm old"}, cd.calls)
+		}
+		require.Equal(t, []responseEnvelope{{CommandToken: "cmd", Success: true, Payload: &value, DispatchNonce: cd.nonce}}, d.responses.(*fakePublisher).responses())
+		require.Equal(t, int32(3), count.Load())
+	}
+}
+
 func TestCommandBlockConfirmations(t *testing.T) {
 	value := strings.Repeat("a", 1024) + strings.Repeat("b", 1024) + "tail"
 	for _, name := range []string{CommandRead, CommandWrite, CommandExecute} {

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -348,6 +349,43 @@ func (v commandControlVerdict) matchesActivation(active control.Activation) bool
 		v.PolicyRevision != nil && *v.PolicyRevision == active.Revision
 }
 
+// AuthorizeSparkplugRepair uses confirmation's route and owner fences. There
+// is no command row, so capture the purge epoch explicitly before exposure.
+func (api *Api) AuthorizeSparkplugRepair(ctx context.Context) error {
+	tenant, ok := core.TenantFromContext(ctx)
+	db := api.RDB.DB(ctx)
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested || !ok || tenant == "" || core.IsSystemContext(ctx) ||
+		!routeExclusionEnabled || !api.checksControl() || db.Dialector.Name() != "postgres" {
+		return errControlDeferred
+	}
+	_, capture := api.beginDispatchCapture(ctx, time.Now())
+	return db.Transaction(func(tx *gorm.DB) error {
+		var generation int64
+		if err := fenceLegacyRoute(tx, RouteConfirmCommandDispatch, &generation); err != nil {
+			return err
+		}
+		active, err := api.commandActivation(tx)
+		if err != nil {
+			return err
+		}
+		if active.Verified {
+			return errControlDeferred
+		}
+		if err := controljournal.LockCaptureFence(tx); err != nil {
+			return err
+		}
+		inc, err := controljournal.EvidenceIncarnation(tx, tenant, capture.at)
+		if err != nil {
+			return err
+		}
+		capture.incarnation = &inc
+		if !dispatchEpoch(tenant, capture.placement, inc).historyKnown() || api.RDB.EvidencePlacementOf(ctx) != capture.placement {
+			return errControlDeferred
+		}
+		return api.recordExternalGrant(tx, &capture)
+	}, api.activationTx(db)...)
+}
+
 // applyDispatch shares the original conditional UPDATE across broker claims,
 // transport confirmations and HTTP pulls. A legacy dispatcher can requeue
 // after cancellation, so check the batch again in the claim itself.
@@ -415,6 +453,13 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 			// private participant needed to claim under enforcement.
 			if (participant != nil) != active.Verified {
 				return errControlDeferred
+			}
+			// Only LwM2M populates previous. Tag the winning confirmation
+			// under both fences. A missing mode keeps old permits restricted.
+			if fenced && route == RouteConfirmCommandDispatch && !active.Verified && capture.previous != "" {
+				nonce := updates["dispatch_nonce"].(sql.NullString)
+				nonce.String = cmddownlink.ShadowDispatchPrefix + nonce.String
+				updates["dispatch_nonce"] = nonce
 			}
 		}
 		if capture.shadow != nil {

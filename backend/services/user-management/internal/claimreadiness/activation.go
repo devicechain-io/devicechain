@@ -274,6 +274,21 @@ func (c Census) IssuerBlockers() []cj.ReadinessBlocker {
 	return blockers
 }
 
+// Renewable reports whether a pass may renew releases on these writers. Each area
+// has a writer that proved its capabilities, and the only thing wrong with any other
+// is that it did not answer. The pass skips that one, and learns nothing from it.
+func (c Census) Renewable() bool {
+	if c.Hash() == nil || slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code != "WRITER_UNVERIFIED" }) {
+		return false
+	}
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		if e, ok := c.Evidence[area]; !ok || e.WriterBlocker(area) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // Unanswered reports that this pod learned nothing about either owner. An old
 // release does answer, without evidence, and an inventory that shows a replica
 // nobody qualified is knowledge too.
@@ -283,7 +298,67 @@ func (c Census) Unanswered() bool {
 			return false
 		}
 	}
-	return len(c.Evidence) == 0 && !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
+	// Another area's evidence says nothing about the owners.
+	for _, area := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		if _, ok := c.Evidence[area]; ok {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(c.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "LIVE_OLD_WRITER" })
+}
+
+// SilentWriter is a listed writer that gave no answer. Without a name or UID it stands for an
+// area that lists no writer at all.
+type SilentWriter struct{ Area, Name, UID string }
+
+// Silence names the writers that gave no usable answer, and reports whether the census shows
+// anything else against participation: an answer that disqualifies a writer, or a pod that
+// nobody qualified. Silence alone can be a pod that is starting, so the caller waits for it to
+// last. A census without an inventory names nobody.
+func (c Census) Silence() (silent []SilentWriter, other bool) {
+	add := func(w SilentWriter) {
+		if !slices.Contains(silent, w) {
+			silent = append(silent, w)
+		}
+	}
+	uids := map[string]bool{}
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+		if len(c.Writers) != 0 && len(c.Writers[area]) == 0 {
+			if area == cj.UserManagement {
+				other = true // this process is one
+			} else {
+				add(SilentWriter{Area: area})
+			}
+		}
+		for _, w := range c.Writers[area] {
+			if !w.Trusted || !w.ExpectedArea || w.UID == "" || uids[w.UID] {
+				other = true
+			} else if net.ParseIP(w.IP) == nil {
+				add(SilentWriter{area, w.Name, w.UID})
+			}
+			uids[w.UID] = true
+		}
+		if e, ok := c.Evidence[area]; ok && e.WriterBlocker(area) != "" {
+			other = true
+		}
+	}
+	for _, b := range c.Blockers {
+		switch b.Code {
+		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE",
+			"STORE_EVIDENCE_UNAVAILABLE", "WRITER_INVENTORY_UNAVAILABLE":
+			// Each follows from a silent writer, or says nothing about participation.
+		case "WRITER_UNVERIFIED":
+			i := slices.IndexFunc(c.Writers[b.Area], func(w Writer) bool { return w.Name == b.Subject })
+			if i < 0 {
+				other = true
+				continue
+			}
+			add(SilentWriter{b.Area, b.Subject, c.Writers[b.Area][i].UID})
+		default:
+			other = true
+		}
+	}
+	return silent, other
 }
 
 // Include every replica, even when only one returned full store evidence.
@@ -295,6 +370,23 @@ func (c Census) Hash() []byte {
 // CreationWriterHash binds the two authorities participating in tenant birth.
 func (c Census) CreationWriterHash() []byte {
 	return c.writerHash(cj.UserManagement, cj.CommandDelivery)
+}
+
+// CreationCapable reports whether a tenant can be born through these writers. A birth records
+// only shadow mode over an empty history, so it needs every writer of both areas verified on
+// this release, and not the enforcement or transport support that activation needs. Capable,
+// which recovery reads, still needs those.
+func (c Census) CreationCapable(tenant string) bool {
+	if len(c.IssuerBlockers()) != 0 || c.CreationWriterHash() == nil {
+		return false
+	}
+	for _, b := range c.Blockers {
+		if b.Code != "WRITER_ENFORCEMENT_UNAVAILABLE" && b.Code != "WRITER_TRANSPORT_UNSUPPORTED" {
+			return false
+		}
+	}
+	e := c.Evidence[cj.CommandDelivery]
+	return e.Tenant == tenant && e.WriterProtocol == cj.WriterProtocol
 }
 
 // HasOwnerInventory checks only the area still owing a durable readback.
@@ -344,22 +436,61 @@ func Statement(r cj.ActivationReceipt) []byte {
 	return data
 }
 
-// BindRoutes fixes the same complete writer inventory as Hash together
-// with the qualified route evidence. The coordinator must first verify
-// every component and its roster. A legacy readiness scan cannot supply it.
+// RouteProof builds the production manifest for one tenant from this census
+// alone, and fixes the same complete writer inventory as Hash with it. A
+// missing part is an error that names it. Nothing here fills one in.
+func (c Census) RouteProof(pin cj.RoutePin) (cj.RouteProof, error) {
+	parts, missing := c.routeComponents(pin.TenantId)
+	if len(missing) != 0 {
+		return cj.RouteProof{}, fmt.Errorf("%w: %s: %s", cj.ErrOwnerProof, missing[0].Code, missing[0].Subject)
+	}
+	// The other two floors are compared in owner transactions. Only this one
+	// has no owner answering in the round, so a purge there must show here.
+	if *c.IssuerFloor != pin.IssuerFloor {
+		return cj.RouteProof{}, fmt.Errorf("%w: update-management was purged", cj.ErrOwnerProof)
+	}
+	return c.BindRoutes(cj.RouteManifest{Version: 1, RoutePin: pin, Components: parts})
+}
+
 func (c Census) BindRoutes(m cj.RouteManifest) (cj.RouteProof, error) {
 	return m.Bind(c.routeWriterHash())
 }
 
 func (c Census) routeWriterHash() []byte {
-	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+	return c.rosterHash(cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery)
+}
+
+// rosterHash also needs every container's identity: a restart in place keeps
+// the pod's UID and address.
+func (c Census) rosterHash(areas ...string) []byte {
+	for _, area := range areas {
 		for _, w := range c.Writers[area] {
 			if w.ContainerID == "" || !utf8.ValidString(w.UID) || !utf8.ValidString(w.ContainerID) {
 				return nil
 			}
 		}
 	}
-	return c.Hash()
+	return c.writerHash(areas...)
+}
+
+// PinRoutes sets the round's pin and manifest together from its signed CENSUS.
+func (c *Census) PinRoutes(pin cj.RoutePin, routes cj.RouteProof) {
+	c.RoutePin, c.Routes, c.Floors = &pin, routes, pin.Floors
+}
+
+// RoundHash is the census hash this census would give the round it is pinned
+// to, or nil when a part of the manifest no longer stands. A round without
+// routes keeps the writer-only hash.
+func (c Census) RoundHash() []byte {
+	if c.RoutePin == nil {
+		return c.Hash()
+	}
+	routes, err := c.RouteProof(*c.RoutePin)
+	if err != nil {
+		return nil
+	}
+	hash, _ := routes.CensusHash()
+	return hash
 }
 
 // The stored receipt contains the original sorted manifest, so takeover
@@ -396,23 +527,30 @@ func routeCensusBytes(r cj.ActivationReceipt, pin cj.RoutePin, routes cj.RoutePr
 }
 
 // PinnedRoutes authenticates a stored route CENSUS against its immutable
-// columns and original pin. Never fall back to PinnedFloors or Authenticate
-// on failure. Verify current participation separately before advancing.
-func PinnedRoutes(db *gorm.DB, keys Keys, r cj.ActivationReceipt, pin cj.RoutePin) (cj.RouteProof, error) {
+// columns and returns the pin and manifest that signature fixed. This is
+// where the pin lives: a takeover reads it here and never rebuilds it.
+// Never fall back to PinnedFloors or Authenticate on failure. Verify
+// current participation separately before advancing.
+func PinnedRoutes(db *gorm.DB, keys Keys, r cj.ActivationReceipt, instance string) (cj.RoutePin, cj.RouteProof, error) {
+	fail := func(err error) (cj.RoutePin, cj.RouteProof, error) { return cj.RoutePin{}, cj.RouteProof{}, err }
 	if !r.ValidShape() {
-		return cj.RouteProof{}, cj.ErrOwnerProof
+		return fail(cj.ErrOwnerProof)
 	}
 	data, err := keys.Verify(db, cj.PurposeStoredReceipt, r.Evidence)
 	if err != nil {
-		return cj.RouteProof{}, err
+		return fail(err)
 	}
 	var s routeCensusStatement
 	if len(data) > cj.MaxOwnerBytes || json.Unmarshal(data, &s) != nil {
-		return cj.RouteProof{}, cj.ErrOwnerProof
+		return fail(cj.ErrOwnerProof)
 	}
-	want, err := routeCensusBytes(r, pin, s.Routes)
+	m, err := cj.DecodeRouteManifest(s.Routes.Manifest)
+	if err != nil || m.Instance != instance {
+		return fail(cj.ErrOwnerProof)
+	}
+	want, err := routeCensusBytes(r, m.RoutePin, s.Routes)
 	if err != nil || !bytes.Equal(data, want) {
-		return cj.RouteProof{}, cj.ErrOwnerProof
+		return fail(cj.ErrOwnerProof)
 	}
-	return s.Routes, nil
+	return m.RoutePin, s.Routes, nil
 }

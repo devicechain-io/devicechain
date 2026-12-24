@@ -453,8 +453,11 @@ func testReplacementMQTTClearance(t *testing.T, opts fixtureOpts) {
 	require.ErrorIs(t, err, io.EOF)
 	current, err := r.connect(id, r.tenant+":"+result.NewCredential.IssuedCredentialId, "")
 	require.NoError(t, err)
-	_, err = resume()
-	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	// A retry after commit returns the recorded swap, and no bearer ever comes back.
+	again, err := resume()
+	require.NoError(t, err)
+	require.Equal(t, result.Replacement.ID, again.Replacement.ID)
+	require.Nil(t, again.NewCredential)
 	require.True(t, current.IsConnectionOpen())
 	require.Equal(t, 2, looks, "a committed operation must never walk again")
 	var credentials int64

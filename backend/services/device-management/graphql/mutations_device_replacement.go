@@ -37,6 +37,21 @@ func (r *SchemaResolver) ReplaceDevice(ctx context.Context, args struct {
 
 	api := r.GetApi(ctx)
 	result, err := api.ReplaceDevice(ctx, &args.Request, publisher(ctx), time.Now())
+	return r.replacementResult(ctx, result, err)
+}
+
+func (r *SchemaResolver) ResumeDeviceReplacement(ctx context.Context, args struct {
+	Operation string
+	Request   model.DeviceReplaceRequest
+}) (*DeviceReplaceResultResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	result, err := r.GetApi(ctx).ResumeReplacementByOperation(ctx, &args.Request, publisher(ctx), time.Now(), args.Operation)
+	return r.replacementResult(ctx, result, err)
+}
+
+func (r *SchemaResolver) replacementResult(ctx context.Context, result *model.DeviceReplaceResult, err error) (*DeviceReplaceResultResolver, error) {
 	// The replacement is committed even when the outgoing unit's sessions could not be confirmed
 	// ended; that is the result's sessionsEnded, not a failed mutation. An error would null the
 	// result and lose the incoming unit's credential, which cannot be read again, leaving the

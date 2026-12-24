@@ -87,6 +87,17 @@ func TestPublisherRecoveryLeavesRunningBoots(t *testing.T) {
 	require.Equal(t, []string{"begin b", "clean b"}, f.steps, "its successor runs, so the row is stale")
 }
 
+func TestPublisherRecoveryLooksAtAnEndInLastState(t *testing.T) {
+	f := newRecovery("a", "b")
+	f.live = func(context.Context, pod) (cj.OwnerBoot, error) { return cj.OwnerBoot{}, errReview }
+	for i, key := range []string{"a", "other"} {
+		s := &f.fleet[i].Status.ContainerStatuses[0]
+		s.LastState.Terminated, s.State.Terminated, s.State.Waiting = &terminatedState{Message: key}, nil, &struct{}{}
+	}
+	require.NoError(t, f.Run(t.Context()))
+	require.Equal(t, []string{"begin a", "clean a"}, f.steps, "only the first names its own end")
+}
+
 func TestPublisherRecoveryNeedsThePod(t *testing.T) {
 	f := newRecovery("a")
 	f.fleet = nil

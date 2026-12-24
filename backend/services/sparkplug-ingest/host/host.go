@@ -512,11 +512,12 @@ func NewClient(source config.SparkplugSource, broker Broker, ingester SampleInge
 		c.sessions.EnableReports(source.Commands.WritableMetric)
 	}
 	c.rebirthPub = c.publishRebirth
-	c.requireRepairGrant = control.Enforced
-	if c.requireRepairGrant {
-		log.Warn().Str("tenant", c.tenant).Msg("Automatic Sparkplug rebirth is unavailable without a command-delivery grant.")
-	}
+	c.setRepairFence(control.Enforced)
 	return c
+}
+
+func (c *Client) setRepairFence(enabled bool) {
+	c.requireRepairGrant, c.sessions.deferRepairMark = enabled, enabled
 }
 
 // Metrics returns the metric set this client updates, so the SERVICE's own wiring can be
@@ -1770,6 +1771,7 @@ func (c *Client) rebirthWorker(ctx context.Context) {
 // must not be force-disconnected for staying silent).
 func (c *Client) publishRebirth(group, node string) bool {
 	if c.requireRepairGrant && c.repairBegin == nil {
+		// Said once, where the issuer is wired, not on every attempt.
 		return false
 	}
 	target := CommandTarget{Group: group, Node: node}

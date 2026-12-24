@@ -211,6 +211,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.control_writer_admission":      "the instance-wide writer floor singleton, with an enforced NULL tenant marker. The purge drill checks that it survives.",
 		"device-management.control_writer_generations":    "instance-wide writer login registrations with an enforced NULL tenant marker. Nothing registers one yet; the purge drill seeds one and checks that it survives.",
 		"device-management.control_activation_identities": "DM activation identity is written only by the unserved signed coordinator. Ordinary configuration writes cannot stage a tenant.",
+		"device-management.control_activation_rounds":     "STAGED records the manifest an activation was opened with. Activation is dormant and the purge drill seeds this table.",
 		"device-management.control_activation_undo":       "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
 		"device-management.control_activation_aborts":     "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
 		"device-management.control_delivery_holds":        "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",

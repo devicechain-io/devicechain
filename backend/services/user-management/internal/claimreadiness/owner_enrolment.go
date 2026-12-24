@@ -61,12 +61,33 @@ type enrolment struct {
 	requests  *cj.OwnerLimit
 	slots     chan struct{}
 	working   *cj.OwnerLimit
+	looks     ownerShare
 	mu        sync.Mutex
 	pending   map[string]pendingChallenge
 }
 
+// ownerShare bounds one kind of request: in a window, in work per source, and in work at once.
+type ownerShare struct {
+	requests, working *cj.OwnerLimit
+	slots             chan struct{}
+}
+
+// share keeps broker looks apart, so a slow or repeated one never delays or refuses an identity
+// renewal. A replacement looks twice, 35 seconds apart, and each look costs the API server and
+// every broker several reads.
+func (e *enrolment) share(path string) ownerShare {
+	if path == cj.BrokersPath {
+		return e.looks
+	}
+	return ownerShare{e.requests, e.working, e.slots}
+}
+
+const brokerLooksPerSource, brokerLooksConcurrent = 4, 2
+
 func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enrolment {
 	return &enrolment{issuer: issuer, check: check, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
+		looks: ownerShare{cj.NewOwnerLimit(ownerRequests, brokerLooksPerSource, ownerRequestWindow),
+			cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0), make(chan struct{}, brokerLooksConcurrent)},
 		working:  cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0),
 		requests: cj.NewOwnerLimit(ownerRequests, ownerRequestsPerSource, ownerRequestWindow)}
 }
@@ -168,16 +189,20 @@ func (e *enrolment) reviewStart(ctx context.Context, token string, q cj.OwnerHel
 // endorsement, use the activation registry, or relax the normal ready check.
 func (e *enrolment) startPublisher(ctx context.Context, token string, h cj.PublisherHello) (cj.PublisherChallenge, error) {
 	q := h.OwnerHello
-	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ContainerID == "" || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
+	if e.publisher == nil || q.Area != cj.CommandDelivery || h.ProcessStartedAt.IsZero() || e.check(token, q) != nil {
 		return cj.PublisherChallenge{}, errReview
 	}
 	c, _, err := e.reviewStart(ctx, token, q)
 	if err != nil {
 		return cj.PublisherChallenge{}, err
 	}
-	// This ID comes from the executing process. An identical stale review
-	// at bind time cannot repair a mismatch here.
-	if c.Boot.ContainerID != h.ContainerID {
+	// The executing process names the one before it. If the container that ended
+	// last in the status is another one, the status lags and the container ID in
+	// it is not this process's. An identical stale review at bind time cannot
+	// repair a mismatch here.
+	if c.PreviousKeyID != h.PreviousKeyID {
+		zlog.Info().Str("pod", q.PodName).Str("container", c.Boot.ContainerID).
+			Msg("The pod status does not show the previous command publisher as the last to end. Its container ID is not accepted for the new one. If this lasts, the container before it stopped before it recorded its key, and one more restart clears it.")
 		return cj.PublisherChallenge{}, errReview
 	}
 	c.ProcessStartedAt = h.ProcessStartedAt
@@ -202,6 +227,23 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 	return c, nil
 }
 
+// lookBrokers reads the brokers for a device-management pod that Kubernetes confirms now. Nothing
+// is kept: a failed look has no answer.
+func (e *enrolment) lookBrokers(ctx context.Context, token string, q cj.OwnerHello) (cj.BrokerAnswer, error) {
+	if q.Area != cj.DeviceManagement || len(q.PublicKey) != ed25519.PublicKeySize || e.check(token, q) != nil {
+		return cj.BrokerAnswer{}, errReview
+	}
+	boot, _, err := e.review(ctx, token, q)
+	if err != nil {
+		return cj.BrokerAnswer{}, errReview
+	}
+	pin, err := e.brokers(ctx, boot)
+	if err != nil || !pin.Valid() {
+		return cj.BrokerAnswer{}, errReview
+	}
+	return cj.BrokerAnswer{Brokers: pin}, nil
+}
+
 type DispatchIssuer interface {
 	IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) (handoff.Certification, error)
 }
@@ -209,7 +251,8 @@ type DispatchIssuer interface {
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	source := cj.OwnerSource(r.RemoteAddr)
-	if !e.requests.Take(source, time.Now()) {
+	share := e.share(r.URL.Path)
+	if !share.requests.Take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
@@ -218,7 +261,8 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dispatch := r.URL.Path == cj.DispatchPath && e.dispatch != nil
-	if !dispatch && r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
+	look := r.URL.Path == cj.BrokersPath && e.brokers != nil
+	if !dispatch && !look && r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -247,6 +291,10 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return cert, nil
 		}
+	} else if err == nil && look {
+		var q cj.OwnerHello
+		err = cj.DecodeEnrolment(body, &q)
+		work = func(ctx context.Context) (any, error) { return e.lookBrokers(ctx, token, q) }
 	} else if err == nil && (r.URL.Path == "/challenge" || r.URL.Path == "/publisher/challenge") {
 		var h cj.PublisherHello
 		if r.URL.Path == "/challenge" {
@@ -280,16 +328,16 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The place is held while the request waits for a slot too, so one source can neither
 	// hold the slots nor fill the queue for them.
-	if !e.working.Take(source, time.Now()) {
+	if !share.working.Take(source, time.Now()) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	defer e.working.Give(source)
+	defer share.working.Give(source)
 	ctx, cancel := context.WithTimeout(r.Context(), ownerRequestTimeout)
 	defer cancel()
 	select {
-	case e.slots <- struct{}{}:
-		defer func() { <-e.slots }()
+	case share.slots <- struct{}{}:
+		defer func() { <-share.slots }()
 	case <-ctx.Done():
 		w.WriteHeader(http.StatusTooManyRequests)
 		return

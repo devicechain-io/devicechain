@@ -98,7 +98,7 @@ func (r *SchemaResolver) OTAFleetAttemptStatus(ctx context.Context, args struct 
 	if err != nil {
 		return nil, err
 	}
-	status, err := api.ReadOTAAttemptStatus(ctx, req.OTAReceiptKey, args.AssignmentToken, args.AttemptToken)
+	status, err := api.ReadOTAAttemptStatus(ctx, req, args.AssignmentToken, args.AttemptToken)
 	if status == nil || err != nil {
 		return nil, err
 	}

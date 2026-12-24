@@ -33,7 +33,7 @@ func testRenewal(look cj.ShadowLook) time.Time {
 
 func cleanShadowLook(look cj.ShadowLook) cj.ShadowCensusObservation {
 	e := cj.ShadowCensusObservation{
-		ShadowLook: look, NodeUID: "node-uid", NodeReady: true, NodeRenewedAt: testRenewal(look), PodState: "POD_TERMINATED", ContainerID: look.Registered.ContainerID, ContainerStartedAt: look.Registered.ContainerStartedAt,
+		ShadowLook: look, NodeUID: "node-uid", NodeReady: true, NodeRenewedAt: testRenewal(look), PodState: "POD_TERMINATED", ContainerID: look.Registered.ContainerID, ContainerStartedAt: look.Registered.ContainerStartedAt, EndedKeyID: look.BootID,
 		ContainerFinishedAt: look.Registered.ProcessStartedAt.Add(time.Second), StatefulSetUID: "set",
 		Replicas: 3, BrokerPods: map[string]string{},
 		Broker: cj.ShadowBrokerObservation{Direct: true, BootID: look.BootID, LookID: look.LookID, Servers: map[string]cj.ShadowServerObservation{}},
@@ -120,6 +120,8 @@ func TestShadowObservationBlockers(t *testing.T) {
 		"no restart":                     func(e *evidence) { e.PodState, e.ContainerID, e.LiveKeyID = "RESTARTED", "container", "next" },
 		"force deleted":                  func(e *evidence) { e.PodState = "UID_ABSENT"; e.ContainerID = ""; e.ContainerStartedAt = time.Time{} },
 		"other termination":              func(e *evidence) { e.ContainerID = "peer" },
+		"no process key in the end":      func(e *evidence) { e.EndedKeyID = "" },
+		"end of another process":         func(e *evidence) { e.EndedKeyID = "peer" },
 		"no lease":                       func(e *evidence) { e.NodeRenewedAt = time.Time{} },
 		"no end":                         func(e *evidence) { e.ContainerFinishedAt = time.Time{} },
 		"end of the container before":    func(e *evidence) { e.ContainerFinishedAt = e.Registered.ProcessStartedAt.Add(-time.Second) },

@@ -316,7 +316,7 @@ func (s issuerStore) finish(ctx context.Context, w issuerWork) error {
 	if !s.enabled {
 		return nil
 	}
-	return s.transaction(ctx, func(tx *gorm.DB) error {
+	err := s.transaction(ctx, func(tx *gorm.DB) error {
 		if _, err := s.locked(tx, issuerScope{TenantId: w.TenantId, ErasureEpoch: w.ErasureEpoch, PlacementEpoch: w.PlacementEpoch}, false); err != nil {
 			return err
 		}
@@ -336,13 +336,30 @@ func (s issuerStore) finish(ctx context.Context, w issuerWork) error {
 		}
 		return nil
 	})
+	if errors.Is(err, rdb.ErrTenantPurged) && strings.HasPrefix(w.WorkID, cj.DownloadWorkPrefix) {
+		// An admitted handler owns this exact non-reused ticket. Settlement
+		// only removes evidence after its final write, including during erasure.
+		return s.db.DB(ctx).Exec(`DELETE FROM "update-management".control_issuer_work
+			WHERE tenant_id = ? AND work_id = ? AND boot_id = ? AND erasure_epoch = ?`,
+			w.TenantId, w.WorkID, w.BootID, w.ErasureEpoch).Error
+	}
+	return err
 }
 
 // A failed effect leaves its ticket outstanding. Retry settlement with the
 // same ticket if the first reply was lost, without repeating the effect.
 func (api *Api) runIssuerWork(ctx context.Context, scope issuerScope, effect func() error) (started bool, err error) {
+	return api.runTicketed(ctx, scope, "", effect)
+}
+
+// runPublication is runIssuerWork for a publication to a device, which the replacement close looks for.
+func (api *Api) runPublication(ctx context.Context, scope issuerScope, asg UpdateAssignment, effect func() error) (bool, error) {
+	return api.runTicketed(ctx, scope, unitWorkPrefix(uint(asg.DeviceIncarnation.Int64)), effect)
+}
+
+func (api *Api) runTicketed(ctx context.Context, scope issuerScope, prefix string, effect func() error) (started bool, err error) {
 	s := api.issuers()
-	work, err := s.begin(ctx, api.issuerBoot, scope)
+	work, err := s.beginWork(ctx, api.issuerBoot, scope, prefix)
 	if err != nil {
 		return false, err
 	}

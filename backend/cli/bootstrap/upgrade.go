@@ -682,7 +682,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		if brokerRolled(brokerBefore, brokerPodUIDs(ctx, typed, InstanceNamespace(st.Instance))) {
 			runBrokerRebalance(ctx, st, typed)
 		}
-		return executeUpgradePause(ctx, dyn, typed, st)
+		return finishFleetOTAAfterPause(ctx, st, executeUpgradePause(ctx, dyn, typed, st))
 	}
 	if err := upgradeRollout(ctx, st, func() error {
 		if err := runStreamed("Upgrading the instance's services", "helm upgrade", func() error {

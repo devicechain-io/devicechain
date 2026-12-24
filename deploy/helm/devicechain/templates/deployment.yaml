@@ -280,6 +280,9 @@ spec:
         an earlier release would refuse both, so dcctl installs the fence only once every live area
         Pod carries this mark (fenceReadyAnnotation in backend/cli/bootstrap). */}}
         devicechain.io/rollout-fence: "v1"
+        {{- if and $otaPeer (get $mintStamps "fleet-ota") $root.Values.instance.fleetOTAAdmission (has $area (list "device-management" "user-management" "update-management")) }}
+        devicechain.io/fleet-ota-protocol: "4"
+        {{- end }}
         {{- range $b := $mintAreas }}
         {{- with get $mintStamps $b }}
         {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret
@@ -355,6 +358,10 @@ spec:
             {{- if and $otaPeer (eq $area "device-management") }}
             - name: DC_FLEET_OTA_PEER_URL
               value: {{ printf "http://update-management:%v/graphql" $root.Values.service.port | quote }}
+            {{- if and (eq $root.Values.instance.fleetOTAAdmission "open") (get $mintStamps "fleet-ota") }}
+            - name: DC_FLEET_OTA_ADMISSION
+              value: "4"
+            {{- end }}
             {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
@@ -586,6 +593,9 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL")) }}
+            {{- fail "device-management extraEnv cannot replace the fleet OTA rollout wiring" }}
+            {{- end }}
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
             {{- end }}
@@ -760,7 +770,22 @@ spec:
             - name: evidence-spool
               mountPath: /var/run/dc-evidence-spool
             {{- end }}
+            {{- if and $owner (eq $area "command-delivery") }}
+            - name: publisher-key
+              mountPath: /var/run/devicechain/publisher
+            {{- end }}
+          {{- if and $owner (eq $area "command-delivery") }}
+          {{- /* The process leaves its key ID here for the census. FallbackToLogsOnError would
+          put log lines in its place. */}}
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          {{- end }}
       volumes:
+        {{- if and $owner (eq $area "command-delivery") }}
+        - name: publisher-key
+          emptyDir:
+            sizeLimit: 1Mi
+        {{- end }}
         {{- if $owner }}
         - name: owner-enrolment
           projected:

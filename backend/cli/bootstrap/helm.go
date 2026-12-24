@@ -312,7 +312,18 @@ func helmInstall(ctx context.Context, st *State) error {
 		_, err := newHelmUpgrade(actionConfig, releaseNamespace).RunWithContext(ctx, releaseName, ch, vals)
 		return releaseHookFailure(ctx, st, err)
 	}
-	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals, submit)
+	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals,
+		func(ctx context.Context, vals map[string]interface{}) error {
+			if !st.Evolving && fleetOTAStamp(vals) != "" {
+				// A bootstrap retry may already have submitted the opening release.
+				latest, err := previousReleaseValues(actionConfig, releaseName)
+				if err != nil {
+					return err
+				}
+				return submitFleetOTARelease(ctx, typed, st, latest, vals, submit)
+			}
+			return submitFleetOTARelease(ctx, typed, st, previous, vals, submit)
+		})
 }
 
 // carriedRelease is what an upgrade carries forward of previous, the release's own record (which

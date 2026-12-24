@@ -609,6 +609,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// supplies no explicit expiresAt (ADR-075 L4b).
 			Api = model.NewApi(RdbManager)
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			ownerTransport.RouteOperation = Api.AnswerRouteOperation
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			// Names the broker connection. The registry row itself waits for start.
@@ -638,6 +639,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// dispatch evidence workers reuses them.
 			DispatchFloorMetrics = model.NewDispatchFloorMetrics(Microservice)
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
+			Api.ControlJournal.OpenStores()
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in
@@ -957,6 +959,7 @@ func wireBrokerDispatch() error {
 	store := &model.DispatchStore{API: Api, Authority: model.NewSignedDispatchAuthority(proofs), Primary: primary}
 	broker, err := processor.NewBrokerHandoff(store, proofs)
 	if err == nil {
+		Api.Dispatch = store
 		CommandDeliveryProcessor.BrokerHandoff = broker
 	}
 	return err

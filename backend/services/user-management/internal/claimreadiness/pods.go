@@ -69,6 +69,7 @@ type runningState struct{ StartedAt time.Time }
 type terminatedState struct {
 	ExitCode              int32
 	ContainerID, Reason   string
+	Message               string // command-delivery leaves its process key ID here
 	StartedAt, FinishedAt time.Time
 }
 
@@ -81,6 +82,19 @@ type containerState struct {
 		Terminated *terminatedState
 		Waiting    *struct{}
 	}
+	LastState struct{ Terminated *terminatedState }
+}
+
+// ended is the newest container of this status that has stopped. The kubelet
+// moves it to LastState when it starts the next container.
+func (s containerState) ended() terminatedState {
+	if s.State.Terminated != nil {
+		return *s.State.Terminated
+	}
+	if s.LastState.Terminated != nil {
+		return *s.LastState.Terminated
+	}
+	return terminatedState{}
 }
 
 type container struct {

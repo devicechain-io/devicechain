@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -263,7 +264,7 @@ type unavailableReplacementDrain struct {
 	requester *messaging.SessionKickRequester
 }
 
-func (f *unavailableReplacementDrain) Drain(ctx context.Context, binding unitswap.Binding) error {
+func (f *unavailableReplacementDrain) Drain(ctx context.Context, binding unitswap.Binding, _ control.PolicyStamp) error {
 	return f.requester.KickDeviceSessions(ctx, binding.Tenant, messaging.SessionKickDeviceReplaced, []string{"dev"})
 }
 

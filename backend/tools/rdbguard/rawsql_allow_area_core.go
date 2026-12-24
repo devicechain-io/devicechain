@@ -14,6 +14,11 @@ var rawAllowCore = rawAreaAllowList{
 				"has a singleton primary key and CHECK (tenant_id IS NULL), so no tenant row can exist. The schema name is " +
 				"formatted in and is refused unless it is one of the two owner constants",
 		},
+		{
+			Path: "backend/core/test/ownerqual/route.go", Func: "RaiseWriterFloor", Count: 1,
+			Why: "a disposable owner database: registers the test server's logins and raises the instance floor, then undoes both. " +
+				"Both tables carry CHECK (tenant_id IS NULL), so no tenant row can exist",
+		},
 
 		// --- isolated PostgreSQL writer admission fixtures (integration only) ---
 		{
@@ -247,6 +252,10 @@ var rawAllowCore = rawAreaAllowList{
 		},
 
 		// --- erasure ---
+		{
+			Path: "backend/core/tenantpurge/hold.go", Func: "downloadHold", Count: 1,
+			Why: "checks outstanding work and the erasure fence for one tenant; the tenant and purge epoch are bound parameters",
+		},
 		{
 			Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 2,
 			Why: "writes the erasure fence row for the tenant being purged, under a system context; the " +

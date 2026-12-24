@@ -78,7 +78,7 @@ func testCollectHandoff(t *testing.T, scenario string) {
 		IssuedAt: now, Deadline: now.Add(lifetime), Floors: &manifest.Floors}, Routes: census.Routes}
 	payload, err := s.Encode(manifest.RoutePin)
 	require.NoError(t, err)
-	census.Continuity, err = cj.SignActivationEvidence(cj.PurposeContinuity, issuerKey, payload)
+	census.RouteContinuity, err = cj.SignActivationEvidence(cj.PurposeContinuity, issuerKey, payload)
 	require.NoError(t, err)
 	keys := cj.CollectorKeys{Live: func(string) (ed25519.PublicKey, error) { return issuer, nil }}
 	var calls int
@@ -253,7 +253,7 @@ func TestIdentifyRejectsContainerReplacementDuringRPC(t *testing.T) {
 	t.Run("renew against the identified boot", func(t *testing.T) {
 		call := c.call
 		defer func() { c.call = call }()
-		statement := []byte("released continuity")
+		statement, renewed := []byte("released continuity"), 0
 		c.call = func(ctx context.Context, ip string, boot cj.OwnerBoot, keys cj.CollectorKeys, action string, request []byte) ([]byte, cj.OwnerBoot, error) {
 			if action != "renew" {
 				return call(ctx, ip, boot, keys, action, request)
@@ -269,9 +269,13 @@ func TestIdentifyRejectsContainerReplacementDuringRPC(t *testing.T) {
 			deadline, ok := ctx.Deadline()
 			require.True(t, ok)
 			require.True(t, challenge.Deadline.Equal(deadline))
+			renewed++
 			return []byte("verified"), boot, nil
 		}
-		require.NoError(t, c.Renew(t.Context(), area, w, statement))
+		pass := c.OpenPass(t.Context(), map[string][]Writer{area: {w}}, 1)
+		pass.Send(statement)
+		require.NoError(t, pass.Close())
+		require.Equal(t, 1, renewed)
 	})
 
 	replaceOnAnswer = true

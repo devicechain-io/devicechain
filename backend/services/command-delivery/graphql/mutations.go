@@ -5,9 +5,13 @@ package graphql
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/core"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	gql "github.com/graph-gophers/graphql-go"
 
@@ -265,6 +269,27 @@ func (r *SchemaResolver) MarkCommandSent(ctx context.Context, args struct {
 		return nil, nil
 	}
 	return &nonce, nil
+}
+
+func (r *SchemaResolver) AuthorizeSparkplugRepair(ctx context.Context, args struct{ Repair cmddownlink.SparkplugRepair }) (string, error) {
+	if err := auth.AuthorizeService(ctx, auth.CommandClaim); err != nil {
+		return "", err
+	}
+	caller, _ := auth.ClaimsFromContext(ctx)
+	tenant, _ := core.TenantFromContext(ctx)
+	a := args.Repair
+	topic := strings.Split(a.Topic, "/")
+	hash, err := hex.DecodeString(a.PayloadHash)
+	if caller.Subject != "sparkplug-ingest" || tenant == "" || tenant != a.Tenant ||
+		a.Source == "" || a.Session == "" || a.Challenge == "" || err != nil || len(hash) != 32 ||
+		len(topic) != 4 || topic[0] != "spBv1.0" || topic[1] == "" || topic[2] != "NCMD" ||
+		topic[3] == "" || strings.ContainsAny(a.Topic, "+#\x00") {
+		return "", auth.ErrForbidden
+	}
+	if err := r.GetApi(ctx).AuthorizeSparkplugRepair(ctx); err != nil {
+		return "", err
+	}
+	return a.Binding(), nil
 }
 
 // ConfirmCommandDispatch is the LIVE-path claim: a transport that received a published
