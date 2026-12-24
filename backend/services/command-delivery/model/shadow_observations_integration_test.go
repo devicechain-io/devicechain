@@ -400,11 +400,11 @@ func TestShadowPublishSurvivesTakeoverPG(t *testing.T) {
 					require.Contains(t, string(ack.Data), `"stream":"COMMAND"`)
 				}
 			}
-			// In the lost case the publisher dies before recording any outcome.
-			if scenario != "lost" {
+			// In the lost cases the publisher dies before recording any outcome.
+			if !lost {
 				open, err := SettleShadowPublish(claim, cmd.ID, nonce, sendErr, scenario == "refused")
 				require.NoError(t, err)
-				require.Equal(t, lost, open)
+				require.False(t, open)
 			}
 			if scenario == "refused" {
 				require.NoError(t, api.DeferClaim(ctx, cmd.ID, nonce))
@@ -421,6 +421,7 @@ func TestShadowPublishSurvivesTakeoverPG(t *testing.T) {
 				// The persisted obligation survives even with no local sockets or sends.
 				stopped := NewApi(peer.RDB)
 				stopped.shadow.boot = boot
+				stopped.Dispatch = &DispatchStore{API: stopped}
 				require.ErrorContains(t, stopped.stopShadowSends(ctx, true), "unresolved SHADOW handoffs")
 				// Even a stale worker's release cannot return the open command.
 				_, moved, err := peer.ReleaseClaim(ctx, cmd.ID, nonce)
