@@ -60,6 +60,35 @@ func TestReplacementOffSkipsRouteSQL(t *testing.T) {
 	require.Empty(t, stmts.taken())
 }
 
+// A gateway signs in with its own credential, so it is replaceable. Its children are
+// separate units and replacing it must not touch them.
+func TestReplacingGatewayLeavesChildUnits(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	api.Replacement = testBoundary{}
+	gw := seedReplacementDevice(t, api, ctx, "gateway")
+	child := seedReplacementDevice(t, api, ctx, "child")
+	seedCredential(t, api, ctx, gw.Token, "gw-old", "old-gateway-0123456789abcdefgh", true, nil)
+	kept := seedCredential(t, api, ctx, child.Token, "child-cred", "child-unit-0123456789abcdefgh", true, nil)
+	_, err := api.AssignDeviceGateway(ctx, child.Token, gw.Token)
+	require.NoError(t, err)
+
+	result, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: gw.Token}, "tech", time.Now())
+	require.NoError(t, err)
+	require.Equal(t, gw.ID, result.Replacement.DeviceId)
+
+	db := api.RDB.DB(ctx)
+	var generation uint
+	require.NoError(t, db.Unscoped().Model(&DeviceReplacement{}).Select("COALESCE(MAX(id), 0)").
+		Where("device_id = ?", child.ID).Scan(&generation).Error)
+	require.Zero(t, generation)
+	var saved Device
+	require.NoError(t, db.Take(&saved, child.ID).Error)
+	require.NotNil(t, saved.GatewayId)
+	require.Equal(t, gw.ID, *saved.GatewayId)
+	require.NoError(t, db.Take(&kept, kept.ID).Error)
+	require.True(t, kept.Enabled)
+}
+
 func TestReplacementRechecksFenceAfterMQTTClearance(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	d := seedReplacementDevice(t, api, ctx, "dozer")
