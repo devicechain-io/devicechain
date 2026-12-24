@@ -165,6 +165,7 @@ function TenantDetail() {
         <div className="mb-6">
           <TenantSsoPanel
             tenant={tenant.token}
+            name={tenant.name}
             enforced={tenant.ssoEnforced}
             onChanged={reload}
           />
@@ -174,6 +175,7 @@ function TenantDetail() {
         <div className="mb-6">
           <TenantMfaPanel
             tenant={tenant.token}
+            name={tenant.name}
             required={tenant.mfaRequired}
             byTier={tenant.mfaRequiredByTier}
             onChanged={reload}
@@ -184,7 +186,7 @@ function TenantDetail() {
         tenant={tenant}
         onConflict={reload}
         onDone={() => {
-          toast(t('tenantUpdatedToast', { token: name }));
+          toast(t('tenantUpdatedToast', { name }));
           reload();
         }}
         effectiveSettingsPanel={<TenantSettingsPanel tenant={tenant} />}

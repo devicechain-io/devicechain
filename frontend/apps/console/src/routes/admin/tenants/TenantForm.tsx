@@ -4,6 +4,7 @@
 import { NumberField } from '@/components/ui/number-field';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { tenantName } from './TenantName';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
@@ -156,7 +157,7 @@ export function TenantForm({
           Object.entries(values).filter(([key, value]) => value !== saved[key as keyof typeof saved]),
         );
         accept(await updateTenant(tenant.token, { expectedRevision: record!.revision, ...changes }));
-        onDone(t('tenantUpdatedToast', { token: tenant.token }));
+        onDone(t('tenantUpdatedToast', { name: tenantName({ token: tenant.token, name: values.name }) }));
       } else {
         if (!attempt.firstSent) {
           const sent = { token, firstSent };
@@ -165,7 +166,7 @@ export function TenantForm({
         }
         await createTenant({ token, ...values });
         clearAttempt(key);
-        onDone(t('tenantCreatedToast', { token }));
+        onDone(t('tenantCreatedToast', { name: tenantName({ token, name: values.name }) }));
       }
     } catch (err) {
       if (editing && isEditConflict(err)) {
@@ -197,7 +198,7 @@ export function TenantForm({
       if (found?.purgeState === 'active' && sameValues(tenantValues(tenantFields(found)), firstSent)) {
         clearAttempt(key);
         if (latestValues.current && sameValues(latestValues.current, firstSent)) {
-          onDone(t('tenantCreatedToast', { token }));
+          onDone(t('tenantCreatedToast', { name: tenantName({ token, name: firstSent.name }) }));
         } else {
           setConfirmedName(found.name ?? token);
         }
