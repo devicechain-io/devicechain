@@ -43,22 +43,26 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 	pool.SetMaxOpenConns(25)
 	tx, waiting := holdDeviceRow(t, f.api, ctx, d.ID)
 	const writers = 20
-	errs := make(chan error, writers)
+	type attempt struct {
+		result *DeviceReplaceResult
+		err    error
+	}
+	attempts := make(chan attempt, writers)
 	for range writers {
 		go func() {
-			_, err := f.api.ResumeReplacement(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
-			errs <- err
+			result, err := f.api.ResumeReplacement(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
+			attempts <- attempt{result, err}
 		}()
 	}
 	waiting()
 	require.NoError(t, tx.Commit().Error)
 	wins := 0
 	for range writers {
-		err := <-errs
-		if err == nil {
+		got := <-attempts
+		if got.err != nil {
+			require.ErrorIs(t, got.err, unitswap.ErrBlocked)
+		} else if got.result.NewCredential != nil {
 			wins++
-		} else {
-			require.ErrorIs(t, err, unitswap.ErrBlocked)
 		}
 	}
 	require.Equal(t, 1, wins)

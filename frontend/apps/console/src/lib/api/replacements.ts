@@ -143,3 +143,47 @@ export async function replaceDevice(request: ReplaceDeviceRequest) {
     return { ...data.replaceDevice, sessionsEnded: true };
   }
 }
+
+const DEVICE_REPLACEMENT_OPERATION = graphql(`
+  query DeviceReplacementOperation($deviceToken: String!) {
+    deviceReplacementOperation(deviceToken: $deviceToken) {
+      operation
+      actor
+      committed
+      reason
+    }
+  }
+`);
+
+const RESUME_DEVICE_REPLACEMENT = graphql(`
+  mutation ResumeDeviceReplacement($operation: String!, $request: DeviceReplaceRequest!) {
+    resumeDeviceReplacement(operation: $operation, request: $request) {
+      replacement { id newCredentialToken retiredCredentialTokens }
+      newCredential { id token credentialType credentialId }
+    }
+  }
+`);
+
+// An older pod does not serve the operation or the resume: the query reads as "nothing to
+// resume" and the resume names why it cannot run, rather than failing as an unknown error.
+const RESUME_REFUSALS = [unservedField('Query', 'deviceReplacementOperation'), unservedField('Mutation', 'resumeDeviceReplacement')];
+
+export async function getDeviceReplacementOperation(deviceToken: string) {
+  try {
+    const data = await gql('device-management', DEVICE_REPLACEMENT_OPERATION, { deviceToken });
+    return data.deviceReplacementOperation;
+  } catch (err) {
+    if (!refusedAsUnserved(err, RESUME_REFUSALS)) throw err;
+    return null;
+  }
+}
+
+export async function resumeDeviceReplacement(operation: string, request: ReplaceDeviceRequest) {
+  try {
+    const data = await gql('device-management', RESUME_DEVICE_REPLACEMENT, { operation, request });
+    return data.resumeDeviceReplacement;
+  } catch (err) {
+    if (!refusedAsUnserved(err, RESUME_REFUSALS)) throw err;
+    throw new Error('This service is still upgrading and cannot resume a replacement yet. Try again shortly.');
+  }
+}

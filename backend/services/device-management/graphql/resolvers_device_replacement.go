@@ -154,8 +154,8 @@ type DeviceReplaceResultResolver struct {
 // itself and nil, and every SDL field here is non-null (`device: Device!`,
 // `replacement: DeviceReplacement!`, `newCredential: DeviceCredential!`).
 //
-// api.ReplaceDevice sets all three or returns an error, so none of these branches has
-// a caller today. They are written this way because a second construction path is
+// api.ReplaceDevice sets all three or returns an error. A committed resume can return
+// a nullable newCredential. The nil checks matter because a second construction path is
 // exactly what recreated the empty-token answer once already: a zero value renders as
 // a successful response full of blanks — an empty device token, a replacement with no
 // actor and no occurred time, a credential with an empty token — which reads as a swap
@@ -178,8 +178,7 @@ func (r *DeviceReplaceResultResolver) Replacement() *DeviceReplacementResolver {
 // NewCredential exposes the credential minted for the incoming unit — including its
 // credentialId, which for an ACCESS_TOKEN is the bearer the new unit will present.
 //
-// 🔴 THIS IS THE ONE FIELD OUTSIDE THE GATED CREDENTIAL QUERIES THAT RETURNS
-// CREDENTIAL MATERIAL, and it is only correct because replaceDevice is gated on
+// Both replacement payloads expose credential material. Both mutations are gated on
 // device:write — the same authority those queries and createDeviceCredential
 // require, so it confers nothing a caller could not already obtain. It carries an
 // entry in the allowlist of TestDeviceCredentialIsReachableOnlyThroughTheGatedQueries;

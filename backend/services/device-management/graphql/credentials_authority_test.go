@@ -269,7 +269,8 @@ func TestDeviceCredentialIsReachableOnlyThroughTheGatedQueries(t *testing.T) {
 		// three queries are: the mutation is gated on device:write, the authority
 		// createDeviceCredential already requires, so the holder could mint the same
 		// bearer through that door anyway.
-		"DeviceReplaceResult.newCredential": "payload of replaceDevice, gated on device:write",
+		"DeviceReplaceResult.newCredential":           "payload of replaceDevice, gated on device:write",
+		"DeviceReplacementResumeResult.newCredential": "payload of resumeDeviceReplacement, gated on device:write",
 	}
 
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
