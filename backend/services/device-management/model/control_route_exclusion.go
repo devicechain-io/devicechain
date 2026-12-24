@@ -427,50 +427,57 @@ func (api *Api) pinDeviceRoutesForEligibility(ctx context.Context, requestID str
 	if !validRouteNote(requestID, 128) {
 		return nil, errControlDeferred
 	}
-	routes := []string{RouteHTTPPull, RouteMQTT5}
 	var pinned []DeviceRouteExclusion
-	err := api.changeRoutes(ctx, routes, false, func(tx *gorm.DB, rows []DeviceRouteExclusion, _ time.Time, b routeBinding) error {
-		if b != expected {
-			return errControlDeferred
-		}
-		for _, row := range rows {
-			if !row.boundTo(b) || row.State != RouteClosed {
-				return errControlDeferred
-			}
-			if row.EligibilityRequestID != nil && *row.EligibilityRequestID != requestID {
-				return ErrDeviceRouteFenced
-			}
-			if err := row.verifyClosed(); err != nil {
-				return err
-			}
-		}
-		if err := checkHTTPPullTypes(tx, b.tenant); err != nil {
-			return err
-		}
-		httpPinned := rows[0].EligibilityRequestID != nil
-		mqttPinned := rows[1].EligibilityRequestID != nil
-		if httpPinned != mqttPinned {
-			return errControlDeferred
-		}
-		if httpPinned {
-			pinned = rows
-			return nil
-		}
-		result := tx.Model(&DeviceRouteExclusion{}).Where("tenant_id = ? AND route IN ?", b.tenant, routes).
-			Update("eligibility_request_id", requestID)
-		if result.Error != nil || result.RowsAffected != int64(len(routes)) {
-			return errors.Join(errControlDeferred, result.Error)
-		}
-		for i := range rows {
-			rows[i].EligibilityRequestID = &requestID
-		}
+	err := api.changeRoutes(ctx, pinRoutes, false, func(tx *gorm.DB, rows []DeviceRouteExclusion, _ time.Time, b routeBinding) error {
 		pinned = rows
-		return nil
+		return pinClosedRoutes(tx, rows, b, expected, requestID)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return pinned, nil
+}
+
+// pinRoutes are the routes an activation request pins, in lock order.
+var pinRoutes = []string{RouteHTTPPull, RouteMQTT5}
+
+// pinClosedRoutes pins both closed routes, rows read under their row lock, to the request, inside
+// the caller's transaction: a pin commits or rolls back with whatever the caller writes beside it.
+func pinClosedRoutes(tx *gorm.DB, rows []DeviceRouteExclusion, b, expected routeBinding, requestID string) error {
+	if b != expected {
+		return errControlDeferred
+	}
+	for _, row := range rows {
+		if !row.boundTo(b) || row.State != RouteClosed {
+			return errControlDeferred
+		}
+		if row.EligibilityRequestID != nil && *row.EligibilityRequestID != requestID {
+			return ErrDeviceRouteFenced
+		}
+		if err := row.verifyClosed(); err != nil {
+			return err
+		}
+	}
+	if err := checkHTTPPullTypes(tx, b.tenant); err != nil {
+		return err
+	}
+	httpPinned := rows[0].EligibilityRequestID != nil
+	mqttPinned := rows[1].EligibilityRequestID != nil
+	if httpPinned != mqttPinned {
+		return errControlDeferred
+	}
+	if httpPinned {
+		return nil
+	}
+	result := tx.Model(&DeviceRouteExclusion{}).Where("tenant_id = ? AND route IN ?", b.tenant, pinRoutes).
+		Update("eligibility_request_id", requestID)
+	if result.Error != nil || result.RowsAffected != int64(len(pinRoutes)) {
+		return errors.Join(errControlDeferred, result.Error)
+	}
+	for i := range rows {
+		rows[i].EligibilityRequestID = &requestID
+	}
+	return nil
 }
 
 // CloseDeviceRoute starts refusing the route for the context's tenant. When it returns, every

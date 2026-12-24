@@ -220,6 +220,11 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 		if err := fleetSetLockTimeout(tx, controlClaimLockTimeout); err != nil {
 			return err
 		}
+		if routePinned(tx, step, b.Target, probe != nil) {
+			if err := lockPinRoutes(tx, tenant); err != nil {
+				return err
+			}
+		}
 		if tx.Dialector.Name() == "postgres" {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", tenant).Error; err != nil {
 				return err
@@ -344,7 +349,10 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 			if probe != nil {
 				return controljournal.CheckUndo(tx, b, current, prepared, verify)
 			}
-			return controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, verify)
+			if err := controljournal.AbortPrepared(tx, b, op.Abort, current, prepared, verify); err != nil || !routePinned(tx, step, b.Target, false) {
+				return err
+			}
+			return clearRoutePins(tx, tenant, b.RequestID)
 		}
 		if step == controljournal.ReceiptStaged && !same {
 			if attributeClaimsEnabled {
@@ -385,7 +393,10 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 			if err := tx.Create(&controljournal.ActivationStage{TenantId: tenant, PreparedEpoch: b.Epoch, PreparedRevision: b.Revision}).Error; err != nil {
 				return err
 			}
-			return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&i).Error
+			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}}, UpdateAll: true}).Create(&i).Error; err != nil || !routePinned(tx, step, b.Target, false) {
+				return err
+			}
+			return pinRoutesForPrepare(tx, tenant, b.RequestID, placement, epoch, now)
 		}
 		if !same {
 			return errControlDeferred
