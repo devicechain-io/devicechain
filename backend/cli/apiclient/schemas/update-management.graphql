@@ -607,8 +607,29 @@ type OtaFleetDecision {
     refusalDetail: String!
 }
 
+"""Versioned reducer evidence for an exact OTA attempt."""
+type OtaFleetStatus {
+    """Current attempt state."""
+    state: String!
+    """Decimal evidence version."""
+    version: String!
+    """Receiver failure code, if present."""
+    failureCode: String!
+    """Receiver failure detail, if present."""
+    failureDetail: String!
+}
+
 """The update-management read operations."""
 type Query {
+    """Bound OTA peer only. Read the original attempt identified by a receipt."""
+    otaFleetAttemptStatus(
+        """The original sealed reservation."""
+        request: OtaFleetRequest!
+        """Assignment token from the receipt."""
+        assignmentToken: String!
+        """Attempt token from the receipt."""
+        attemptToken: String!
+    ): OtaFleetStatus
     """Bound OTA peer only. Read a receipt without assigning an update."""
     otaFleetReceipt(
         """The original sealed reservation."""

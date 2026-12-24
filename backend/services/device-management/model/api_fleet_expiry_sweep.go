@@ -29,7 +29,7 @@ type fleetExpiryCursor struct {
 }
 
 func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
-	return db.Where("("+fleetMaintenanceSQL()+")").
+	return db.Where("(("+fleetMaintenanceSQL()+") OR ("+fleetOTASQL+" AND dispatch = 'READY'))").
 		Where("(dispatch = ? AND expires_at IS NOT NULL AND expires_at <= ?) OR (dispatch = ? AND created_at <= ?)",
 			FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter))
 }

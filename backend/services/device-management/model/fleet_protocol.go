@@ -58,6 +58,10 @@ func fleetDrivableScope(db *gorm.DB) *gorm.DB {
 	return db.Where("(" + fleetDrivableSQL + ")")
 }
 
+func fleetErasureScope(db *gorm.DB) *gorm.DB {
+	return db.Where("((" + fleetDrivableSQL + ") OR (" + fleetOTASQL + "))")
+}
+
 func fleetConfigSettlementScope(db *gorm.DB) *gorm.DB {
 	return db.Where("(" + fleetConfigSettlementSQL + ")")
 }
@@ -137,8 +141,9 @@ func (api *Api) fleetDriverScope(db *gorm.DB) *gorm.DB {
 		return db.Where("dispatch = ?", FleetDispatchRunning)
 	}
 	lines := fleetSettlementTable(db, "FleetOperationLine")
-	return db.Where("(dispatch = ? OR (("+fleetOTASQL+") AND dispatch IN ('PAUSED','ABORTED') AND EXISTS (SELECT 1 FROM "+
-		lines+" l WHERE l.tenant_id = fleet_operations.tenant_id AND l.operation_id = fleet_operations.id AND "+fleetOTAPendingSQL+")))", FleetDispatchRunning)
+	return db.Where("(dispatch = ? OR (("+fleetOTASQL+") AND evidence = 'OPEN' AND (dispatch IN ('ABORTED','DISPATCHED') OR "+
+		"(dispatch = 'PAUSED' AND EXISTS (SELECT 1 FROM "+lines+
+		" l WHERE l.tenant_id = fleet_operations.tenant_id AND l.operation_id = fleet_operations.id AND "+fleetOTAUnresolved+")))))", FleetDispatchRunning)
 }
 
 // The snapshot planner can expire and remove its own config.set plans.
