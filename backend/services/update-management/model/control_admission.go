@@ -37,6 +37,7 @@ var errUpdateDeferred = updateDeferred{}
 // reader before serving. The policy endpoint can establish SHADOW. OTA's
 // enforcing route remains excluded and requires independent activation proof.
 func (api *Api) SetControlPolicySource(source controljournal.PolicySource) {
+	api.controlPolicy = source
 	api.updateControl = func(ctx context.Context, tenant, _, _ string) (updateAdmission, error) {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()

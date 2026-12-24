@@ -5,10 +5,11 @@ package main
 
 var tableSweepExemptionsUpdateManagement = tableSweepArea{
 	exemptions: map[string]string{
-		"update-management.control_issuer_boots":    "Instance-wide OTA boots have a NULL tenant marker. Only enforcing issuers register. The purge drill checks survival.",
-		"update-management.control_issuer_fences":   "Only the dormant OTA owner installs a fence. The purge drill seeds both tenants.",
-		"update-management.control_issuer_receipts": "Idle evidence requires a fenced OTA tenant and qualified boots. Activation is off. The purge drill covers both tenants.",
-		"update-management.control_issuer_work":     "Only enforcing publishers and downloads record outstanding work. The purge drill seeds both tenants.",
+		"update-management.control_firmware_closures": "Only closing firmware updates for an enforcing tenant writes it, and nothing serves that operation yet. The purge drill seeds both tenants.",
+		"update-management.control_issuer_boots":      "Instance-wide OTA boots have a NULL tenant marker. Only enforcing issuers register. The purge drill checks survival.",
+		"update-management.control_issuer_fences":     "Only the dormant OTA owner installs a fence. The purge drill seeds both tenants.",
+		"update-management.control_issuer_receipts":   "Idle evidence requires a fenced OTA tenant and qualified boots. Activation is off. The purge drill covers both tenants.",
+		"update-management.control_issuer_work":       "Only enforcing publishers and downloads record outstanding work. The purge drill seeds both tenants.",
 		// Remove this entry when F8 PR 2/3 makes the ota.assign fleet-operation kind executable.
 		"update-management.ota_assignment_receipts": "written only by AssignWithOTAReceipt " +
 			"(backend/services/update-management/model/api_ota_assignment_receipts.go), the receiver for an ota.assign " +
