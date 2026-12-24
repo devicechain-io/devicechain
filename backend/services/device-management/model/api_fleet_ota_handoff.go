@@ -100,6 +100,8 @@ func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOper
 	}
 	return FleetPostReserved, fleetClaimLineOnTx(tx, line.ID, map[string]any{
 		"posting": fleetOTAPending, "ota_source_instance": source, "ota_tenant_epoch": inc.Epoch.UTC(), "posted_epoch": op.ExecutionEpoch,
+		// The reservation's age, by the database clock: posting overwrites it with the real post time.
+		"posted_at": now,
 	}, line)
 }
 
@@ -173,6 +175,9 @@ func fleetOTARequest(op *FleetOperation, line *FleetOperationLine) (ota.FleetHan
 // Recover committed reservations even after pause or abort.
 func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps FleetCaps, mode fleetScaleMode, res *FleetDriveResult) error {
 	db := api.RDB.DB(ctx)
+	if err := ageOutFleetOTAReservations(db, op); err != nil {
+		return err
+	}
 	var ids []uint
 	if err := fleetOTAPendingLines(db, op.ID).
 		Where("next_attempt_at IS NULL OR next_attempt_at <= ?", fleetTimestamp(db)).
@@ -205,4 +210,22 @@ func (api *Api) retryFleetOTA(ctx context.Context, op *FleetOperation, caps Flee
 		}
 	}
 	return retryErr
+}
+
+// FleetOTAUnansweredCode is the reason code of a reservation the update-management side never
+// answered.
+const FleetOTAUnansweredCode = "OTA_HANDOFF_UNANSWERED"
+
+// ageOutFleetOTAReservations hands a reservation that has gone unanswered for seven days, by the
+// database clock, to a person. It is never treated as "not sent": the other service may have
+// accepted the handoff and lost the reply, so the line becomes a posted, ambiguous one that only a
+// verdict (or later real evidence) settles. Without this, a line the other service never answers
+// would hold the operation's evidence open for good.
+func ageOutFleetOTAReservations(db *gorm.DB, op *FleetOperation) error {
+	return db.Model(&FleetOperationLine{}).
+		Where("operation_id = ? AND ("+fleetOTAExposurePending+") AND posted_at < ?", op.ID,
+			fleetTimestampAfter(db, -fleetOTAUnreadableAfter, time.Time{})).
+		UpdateColumns(map[string]any{"posting": FleetPostingPosted, "settlement": ledger.SettlementAmbiguous,
+			"settled_at": fleetTimestamp(db), "code": FleetOTAUnansweredCode,
+			"detail": "the update service has not answered this handoff"}).Error
 }

@@ -214,7 +214,11 @@ func (s *bodyState) checkOTATarget(t Target) error {
 		return nil
 	}
 	posted := t.Posting == string(ledger.PostingPosted)
-	if posted {
+	// A reservation the update service never answered becomes a posted, ambiguous line with no
+	// attempt at all; only that reason may stand without references.
+	unanswered := posted && !hasRefs && t.EvidenceRevision == nil && t.ReasonCode != nil && *t.ReasonCode == "OTA_HANDOFF_UNANSWERED" &&
+		t.Settlement != nil && oneOf(*t.Settlement, "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED")
+	if posted && !unanswered {
 		if t.OTAAssignmentToken == nil || t.OTAAttemptToken == nil ||
 			core.ValidateToken(*t.OTAAssignmentToken) != nil || core.ValidateToken(*t.OTAAttemptToken) != nil {
 			return fmt.Errorf("%w: posted OTA target requires exact attempt references", ErrSchema)
@@ -226,8 +230,12 @@ func (s *bodyState) checkOTATarget(t Target) error {
 	if t.ReasonCode != nil {
 		state = ota.State(*t.ReasonCode)
 	}
+	// A posted line with no readable status for a week is handed to a person with no evidence revision at
+	// all; its reason code says why, and only an ambiguous or person-resolved line may carry it.
+	unreadable := t.EvidenceRevision == nil && t.ReasonCode != nil && *t.ReasonCode == "OTA_STATUS_UNREADABLE" &&
+		t.Settlement != nil && oneOf(*t.Settlement, "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED")
 	if (t.EvidenceRevision != nil && (*t.EvidenceRevision < 0 || !state.Valid())) ||
-		(t.Settlement != nil && t.EvidenceRevision == nil) {
+		(t.Settlement != nil && t.EvidenceRevision == nil && !unreadable && !unanswered) {
 		return fmt.Errorf("%w: invalid OTA attempt version or result", ErrSchema)
 	}
 	// A person's verdict on an ambiguous line (RESOLVED_*, with its resolution event) closes it while the

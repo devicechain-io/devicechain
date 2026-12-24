@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,4 +132,44 @@ func TestFleetEvidenceOpenCountIsTheCountItReplaced(t *testing.T) {
 		require.Equal(t, want, got)
 		require.Equal(t, int64(4+2), got, "two open lines in each operation, and the candidate's two plans (seeded and shaped)")
 	}
+}
+
+// A reserved OTA line becomes POSTED between the statements of the admission count, under no
+// admission lock. The count reads the earlier state first, so that line is counted twice and the
+// cap errs early; read the other way it would be in neither count.
+func TestFleetEvidenceOpenCountDoesNotLoseALineThatPostsBetweenItsStatements(t *testing.T) {
+	api, ctx := fleetFixture(t, 0)
+	op := seedExpiryOperation(t, api, ctx, "ota", FleetDispatchPaused, time.Now())
+	op.Kind, op.TargetKind = FleetKindOTAAssign, fleetTargetKindDeviceList
+	op.DriverProtocol = int32(fleetRequiredProtocol(FleetKindOTAAssign, fleetTargetKindDeviceList))
+	require.True(t, fleetOTAExplicit(op))
+	line := FleetOperationLine{OperationId: int64(op.ID), Ordinal: 90, Posting: fleetOTAPending,
+		OTASourceInstance: sql.NullString{String: "src", Valid: true}}
+	require.NoError(t, api.RDB.DB(ctx).Create(&line).Error)
+	db := api.RDB.DB(ctx)
+	base, err := fleetEvidenceOpenCount(db, op)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, base-planned(t, db, op), "the reservation is counted")
+
+	moved := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:post-after-first", func(tx *gorm.DB) {
+		if moved || tx.Statement == nil || !strings.Contains(tx.Statement.SQL.String(), "fleet_operation_lines") {
+			return
+		}
+		moved = true
+		require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Model(&FleetOperationLine{}).
+			Where("id = ?", line.ID).Update("posting", "POSTED").Error)
+	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove("test:post-after-first") })
+	got, err := fleetEvidenceOpenCount(db, op)
+	require.NoError(t, err)
+	require.True(t, moved, "the line moved between the statements")
+	require.GreaterOrEqual(t, got, base, "a line that posts between the statements is not lost from the count")
+}
+
+func planned(t *testing.T, db *gorm.DB, op *FleetOperation) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&n).Error)
+	return n
 }

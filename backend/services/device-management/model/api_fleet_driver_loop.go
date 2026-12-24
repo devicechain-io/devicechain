@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"gorm.io/gorm"
 )
 
 const (
@@ -86,6 +87,24 @@ type fleetDriverCandidate struct {
 	Token    string
 }
 
+// fleetDriverCandidatesQuery is the statement fleetDriverCandidates sends, built on db (system scope).
+func (api *Api) fleetDriverCandidatesQuery(db *gorm.DB, after string) *gorm.DB {
+	ranking := "row_number() OVER (PARTITION BY fleet_operations.tenant_id ORDER BY runtime.driver_seen_at NULLS FIRST, fleet_operations.id) AS tenant_rank"
+	running := db.Model(&FleetOperation{}).Scopes(api.fleetDriverScope).Select("fleet_operations.tenant_id, token, " + ranking).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
+	if api.OTAHandoff != nil {
+		// Firmware operations are found by a query of their own: one OR'd predicate over every
+		// kind would cost every ordinary pass a read of the retained headers.
+		pick := "fleet_operations.tenant_id, token, runtime.driver_seen_at, fleet_operations.id AS operation_id"
+		ordinary := db.Model(&FleetOperation{}).Scopes(api.fleetOrdinaryDriverScope).Select(pick).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
+		firmware := db.Model(&FleetOperation{}).Scopes(api.fleetOTAOnlyDriverScope).Select(pick).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
+		running = db.Raw("SELECT tenant_id, token, row_number() OVER (PARTITION BY tenant_id ORDER BY driver_seen_at NULLS FIRST, operation_id) AS tenant_rank FROM (? UNION ALL ?) AS picked",
+			ordinary, firmware)
+	}
+	// The outer query is literal SQL over the ranked subquery, which the model builds (and scopes).
+	return db.Raw("SELECT tenant_id, token FROM (?) AS runnable ORDER BY tenant_rank, CASE WHEN tenant_id > ? THEN 0 ELSE 1 END, tenant_id LIMIT ?",
+		running, after, fleetDriverOperationsPerPass)
+}
+
 // Rank each tenant's operations before ordering tenants after the cursor. A tenant with many
 // operations cannot fill the bounded list ahead of another tenant's first operation.
 // Only tenant/token hints cross the system scope (a declared isolation bypass, core/test
@@ -94,14 +113,8 @@ func (api *Api) fleetDriverCandidates(ctx context.Context) ([]fleetDriverCandida
 	state := &api.fleetDriver
 	state.Lock()
 	defer state.Unlock()
-	db := api.RDB.DB(core.WithSystemContext(ctx))
-	running := db.Model(&FleetOperation{}).Scopes(api.fleetDriverScope).
-		Select("fleet_operations.tenant_id, token, row_number() OVER (PARTITION BY fleet_operations.tenant_id ORDER BY runtime.driver_seen_at NULLS FIRST, fleet_operations.id) AS tenant_rank").
-		Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
 	var candidates []fleetDriverCandidate
-	// The outer query is literal SQL over the ranked subquery, which the model builds (and scopes).
-	err := db.Raw("SELECT tenant_id, token FROM (?) AS runnable ORDER BY tenant_rank, CASE WHEN tenant_id > ? THEN 0 ELSE 1 END, tenant_id LIMIT ?",
-		running, state.after, fleetDriverOperationsPerPass).Scan(&candidates).Error
+	err := api.fleetDriverCandidatesQuery(api.RDB.DB(core.WithSystemContext(ctx)), state.after).Scan(&candidates).Error
 	if err == nil && len(candidates) > 0 {
 		state.after = candidates[len(candidates)-1].TenantID
 	}
