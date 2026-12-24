@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-update-management/model"
 )
 
@@ -70,13 +72,24 @@ const deviceFacts = `query($tokens: [String!]!) {
   deviceScopeAnchors(deviceTokens: $tokens) { deviceToken anchors }
 }`
 
+var physicalDeviceFacts = strings.Replace(deviceFacts, "deviceTokens: $tokens) { deviceToken anchors }",
+	"deviceTokens: $tokens, physicalUnit: true) { deviceToken anchors unit { tenant deviceId generation } }", 1)
+
 // DeviceOf implements model.DeviceLookup: the token of the device-profile a device resolves
 // through (empty for a device whose type has none), whether an operator has disabled it, and
 // found=false for a device the tenant does not have, and its scope anchors. An error means the
 // answer could not be obtained; it is never reported as a device that does not exist or one
 // that is enabled — nor as a device nobody owns, which an answer missing the anchors would be
 // read as.
-func (c *Checker) DeviceOf(ctx context.Context, tenant, deviceToken string) (facts model.DeviceFacts, found bool, err error) {
+func (c *Checker) DeviceOf(ctx context.Context, tenant, deviceToken string) (model.DeviceFacts, bool, error) {
+	return c.deviceOf(ctx, tenant, deviceToken, false)
+}
+
+func (c *Checker) DeviceUnitOf(ctx context.Context, tenant, deviceToken string) (model.DeviceFacts, bool, error) {
+	return c.deviceOf(ctx, tenant, deviceToken, true)
+}
+
+func (c *Checker) deviceOf(ctx context.Context, tenant, deviceToken string, physical bool) (facts model.DeviceFacts, found bool, err error) {
 	var out struct {
 		DevicesByToken []struct {
 			Token      string `json:"token"`
@@ -92,9 +105,17 @@ func (c *Checker) DeviceOf(ctx context.Context, tenant, deviceToken string) (fac
 		DeviceScopeAnchors *[]struct {
 			DeviceToken string   `json:"deviceToken"`
 			Anchors     []string `json:"anchors"`
+			Unit        *struct {
+				Tenant, DeviceID string
+				Generation       *string
+			}
 		} `json:"deviceScopeAnchors"`
 	}
-	if err := c.client.Query(ctx, c.url, tenant, deviceFacts, map[string]any{"tokens": []string{deviceToken}}, &out); err != nil {
+	query := deviceFacts
+	if physical {
+		query = physicalDeviceFacts
+	}
+	if err := c.client.Query(ctx, c.url, tenant, query, map[string]any{"tokens": []string{deviceToken}}, &out); err != nil {
 		return model.DeviceFacts{}, false, fmt.Errorf("device-management device lookup: %w", err)
 	}
 	for _, d := range out.DevicesByToken {
@@ -125,7 +146,21 @@ func (c *Checker) DeviceOf(ctx context.Context, tenant, deviceToken string) (fac
 		for _, a := range *out.DeviceScopeAnchors {
 			if a.DeviceToken == deviceToken {
 				facts.Anchors = append(facts.Anchors, a.Anchors...)
+				if physical {
+					if facts.Unit != nil || a.Unit == nil || a.Unit.Generation == nil || a.Anchors == nil {
+						return model.DeviceFacts{}, false, unitswap.ErrUnavailable
+					}
+					id, idErr := deviceIncarnation(a.Unit.DeviceID)
+					generation, genErr := strconv.ParseUint(*a.Unit.Generation, 10, min(63, strconv.IntSize))
+					if idErr != nil || genErr != nil || id != facts.Incarnation || uint64(uint(id)) != id || a.Unit.Tenant != tenant {
+						return model.DeviceFacts{}, false, unitswap.ErrUnavailable
+					}
+					facts.Unit = &unitswap.ResolvedUnit{Tenant: tenant, DeviceID: uint(id), Generation: uint(generation), Anchors: facts.Anchors}
+				}
 			}
+		}
+		if physical && facts.Unit == nil {
+			return model.DeviceFacts{}, false, unitswap.ErrUnavailable
 		}
 		return facts, true, nil
 	}

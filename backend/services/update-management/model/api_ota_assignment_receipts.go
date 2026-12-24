@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -48,6 +49,7 @@ type OTAAssignmentRequest struct {
 	DeviceToken         string
 	DeviceIncarnation   int64
 	OTAArtifactIdentity `gorm:"embedded"`
+	UnitGeneration      sql.NullInt64 `gorm:"type:bigint"`
 }
 
 // OTAAssignmentDecision is a committed decision. A definitive refusal has a code and no references.
@@ -125,6 +127,9 @@ func (api *Api) ReadOTAReceipt(ctx context.Context, req OTAAssignmentRequest) (*
 	}
 	var decision *OTAAssignmentDecision
 	err := api.otaReceiptTx(ctx, req.OTAReceiptKey, func(tx *gorm.DB) error {
+		if _, err := api.admitOTAReceiptUnit(ctx, tx, req); err != nil {
+			return err
+		}
 		row, err := req.OTAReceiptKey.read(tx)
 		if err != nil || row == nil {
 			return err
@@ -138,7 +143,7 @@ func (api *Api) ReadOTAReceipt(ctx context.Context, req OTAAssignmentRequest) (*
 
 func (req OTAAssignmentRequest) validate() error {
 	if core.ValidateToken(req.DeviceToken) != nil || core.ValidateToken(req.ArtifactToken) != nil ||
-		req.DeviceIncarnation <= 0 || req.ArtifactID == 0 ||
+		req.DeviceIncarnation <= 0 || req.ArtifactID == 0 || req.UnitGeneration.Int64 < 0 ||
 		(req.MinimumTrust != TrustSigned && req.MinimumTrust != TrustUnverified) {
 		return refuse(CodeInvalidAssignment, "invalid frozen OTA assignment request")
 	}
@@ -167,6 +172,9 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		if prior, err := req.OTAReceiptKey.read(tx); err != nil {
 			return err
 		} else if prior != nil {
+			if _, err := api.admitOTAReceiptUnit(ctx, tx, req); err != nil {
+				return err
+			}
 			decision, err = prior.replay(req)
 			return err
 		}
@@ -180,10 +188,18 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 				return err
 			}
 		}
+		facts, err := api.admitOTAReceiptUnit(ctx, tx, req)
+		if err != nil {
+			return err
+		}
 		// The unique key arbitrates across replicas. A loser waits for the winner's
 		// commit and then reads its finalized decision in a new READ COMMITTED statement.
 		row := otaAssignmentReceipt{OTAAssignmentRequest: req}
-		res := tx.Clauses(clause.OnConflict{
+		insert := tx
+		if !req.UnitGeneration.Valid {
+			insert = tx.Omit("UnitGeneration")
+		}
+		res := insert.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "source_instance"}, {Name: "operation_id"}, {Name: "line_id"}},
 			DoNothing: true,
 		}).Create(&row)
@@ -207,9 +223,9 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		}
 		// A refusal can follow a supersede CAS, and a PostgreSQL conflict aborts
 		// its statement. Roll back the assignment work before recording either.
-		err := tx.Transaction(func(sp *gorm.DB) error {
+		err = tx.Transaction(func(sp *gorm.DB) error {
 			var err error
-			created, err = api.assignOTAInTx(ctx, sp, tenant, req)
+			created, err = api.assignOTAInTx(ctx, sp, tenant, req, facts)
 			return err
 		})
 		switch {
@@ -242,13 +258,35 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 	return decision, nil
 }
 
-func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, tenant string, req OTAAssignmentRequest) (*UpdateAssignmentView, error) {
-	facts, found, err := api.Devices.DeviceOf(ctx, tenant, req.DeviceToken)
-	if err != nil {
-		return nil, refuse(CodeDeviceLookupUnavailable, "reading fresh OTA device facts: %v", err)
+func (api *Api) admitOTAReceiptUnit(ctx context.Context, tx *gorm.DB, req OTAAssignmentRequest) (DeviceFacts, error) {
+	if !api.PhysicalUnits {
+		if req.UnitGeneration.Valid {
+			return DeviceFacts{}, unitswap.ErrUnavailable
+		}
+		return DeviceFacts{}, nil
 	}
-	if !found {
-		return nil, refuse(CodeDeviceNotFound, "no device with token %q", req.DeviceToken)
+	tenant, _ := core.TenantFromContext(ctx)
+	facts, found, err := api.deviceOf(ctx, tenant, req.DeviceToken)
+	if err != nil {
+		return DeviceFacts{}, refuse(CodeDeviceLookupUnavailable, "reading fresh OTA device facts: %v", err)
+	}
+	if !found || facts.Incarnation != uint64(req.DeviceIncarnation) || facts.unitGeneration() != req.UnitGeneration {
+		return DeviceFacts{}, refuse(CodeDeviceReplaced, "device %q does not have the approved physical unit", req.DeviceToken)
+	}
+	return facts, unitswap.AdmitResolved(tx, *facts.Unit)
+}
+
+func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, tenant string, req OTAAssignmentRequest, facts DeviceFacts) (*UpdateAssignmentView, error) {
+	if facts.Unit == nil {
+		var found bool
+		var err error
+		facts, found, err = api.Devices.DeviceOf(ctx, tenant, req.DeviceToken)
+		if err != nil {
+			return nil, refuse(CodeDeviceLookupUnavailable, "reading fresh OTA device facts: %v", err)
+		}
+		if !found {
+			return nil, refuse(CodeDeviceNotFound, "no device with token %q", req.DeviceToken)
+		}
 	}
 	if err := deviceidentity.ValidateID(facts.Incarnation); err != nil {
 		return nil, refuse(CodeDeviceLookupUnavailable, "device %q has no valid incarnation", req.DeviceToken)
