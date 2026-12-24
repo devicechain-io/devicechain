@@ -207,6 +207,8 @@ dcctl dead-letters list --server <host> --email <tu-correo> --password <secreto>
   --tenant acme --since 2026-09-04T00:00:00Z
 ```
 
+`--tenant` acepta el ID del inquilino o su nombre visible; un ID exacto tiene prioridad, y si dos inquilinos comparten nombre se listan sus ID para que elijas uno.
+
 También están en el endpoint GraphQL de administración de la instancia como `deadLetters`,
 protegido por la misma autoridad que el diario de auditoría. Los registros se conservan 30 días
 de forma predeterminada —más que el flujo de mensajes subyacente, que es la razón de

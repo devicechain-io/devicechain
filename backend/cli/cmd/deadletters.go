@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/deadletter"
+	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/apiclient"
 	"github.com/devicechain-io/dcctl/deadletters"
 	"github.com/devicechain-io/dcctl/sim"
@@ -70,7 +71,7 @@ func init() {
 	deadLettersCmd.PersistentFlags().StringVar(&dlPassword, "password", "", "password for the identity (required)")
 	deadLettersCmd.PersistentFlags().String("otp", "", otpFlagHelp)
 
-	deadLettersListCmd.Flags().StringVarP(&dlTenant, "tenant", "t", "", "only this tenant's records")
+	deadLettersListCmd.Flags().StringVarP(&dlTenant, "tenant", "t", "", "only this tenant's records (ID or visible name)")
 	// 🔑 THE VOCABULARY IS DERIVED, NOT TYPED OUT. This help used to carry its own copy of
 	// the kind list, which was already one short the moment a fourth kind was added — and
 	// the symptom is an operator being told a real filter value does not exist, on the one
@@ -120,6 +121,9 @@ func runDeadLettersList(cmd *cobra.Command, args []string) error {
 
 	endpoints := sim.ResolveEndpoints(server, "", "", tls)
 	session := apiclient.NewAdminSession(nil, endpoints.UserGraphQL, dlEmail, dlPassword, recordedEndpointVersions(cmd, opts.AdminURL)...).WithOTP(otpFunc(otpFlag(cmd)))
+	if opts.Tenant, err = resolveAdminTenant(cmd, session, opts.AdminURL, opts.Tenant); err != nil {
+		return err
+	}
 
 	// 🔴 NO SUPERUSER PRE-CHECK HERE, and an earlier version had one. The server gates
 	// this on audit:read, which is deliberately grantable on a non-superuser system role —
@@ -137,4 +141,25 @@ func runDeadLettersList(cmd *cobra.Command, args []string) error {
 	}
 	deadletters.Print(cmd.OutOrStdout(), opts, sum)
 	return nil
+}
+
+// resolveAdminTenant resolves the --tenant filter of a command that holds an instance-admin session and
+// no tenant: the registry comes from that session and the choice is the one chooseTenant makes, so a
+// name, an exact ID and a stale ID behave as they do everywhere else.
+func resolveAdminTenant(cmd *cobra.Command, session *userclient.AdminSession, adminURL, selection string) (string, error) {
+	if strings.TrimSpace(selection) == "" {
+		return selection, nil
+	}
+	var registry struct{ Tenants []userclient.Membership }
+	if err := session.Query(adminContext(cmd), adminURL, `{tenants{tenant:token tenantName:name}}`, nil, &registry); err != nil {
+		registry.Tenants = nil
+	}
+	return chooseTenant(cmd, selection, registry.Tenants, false)
+}
+
+func adminContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }

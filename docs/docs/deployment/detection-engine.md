@@ -187,6 +187,8 @@ dcctl dead-letters list --server <host> --email <you> --password <secret> \
   --tenant acme --since 2026-09-04T00:00:00Z
 ```
 
+`--tenant` takes a tenant ID or its visible name; an exact ID wins, and two tenants with the same name are listed by ID so you can choose.
+
 They are also on the instance's admin GraphQL endpoint as `deadLetters`, gated on the same
 authority as the audit journal. Records are kept for 30 days by default — longer than the
 underlying message stream, which is the point of storing them — and the retention is
