@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,15 +108,19 @@ func TestCommandTTLAfterDatabaseInitialization(t *testing.T) {
 			t.Run("failed start", func(t *testing.T) {
 				// The same process recovers once the insert is accepted, and then a later step fails.
 				inserted := 0
+				var once sync.Once
+				starting, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
 				require.NoError(t, RdbManager.Database.Callback().Create().After("gorm:create").Register("test:boot", func(tx *gorm.DB) {
 					if tx.Statement.Table == "command_shadow_boots" && tx.Error == nil {
 						inserted++
+						// The countdown starts once the insert is seen; cancelling here would not
+						// let it commit, so the timer fires after this callback returns.
+						once.Do(func() { time.AfterFunc(time.Second, cancel) })
 					}
 				}))
 				NatsManager.Conn().Close()
 				// Starting the broker retries until its context ends, which must not stop the cleanup.
-				starting, cancel := context.WithTimeout(t.Context(), time.Second)
-				defer cancel()
 				require.Error(t, afterMicroserviceStarted(starting))
 				require.Equal(t, 1, inserted)
 				require.Zero(t, registered(id))
