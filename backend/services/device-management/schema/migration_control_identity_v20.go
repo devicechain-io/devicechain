@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -160,7 +161,7 @@ const controlTableCatalog = `WITH rel AS (
 )
 SELECT coalesce(encode(sha256(convert_to(string_agg(v,E'\n' ORDER BY v COLLATE "C"),'UTF8')),'hex'),'') FROM facts`
 
-func checkControlTable(tx *gorm.DB, table, want string) error {
+func checkControlTable(tx *gorm.DB, table string, accepted ...string) error {
 	var digest string
 	query := controlTableCatalog
 	if table != "control_writer_admission" && table != "control_writer_generations" {
@@ -173,7 +174,7 @@ func checkControlTable(tx *gorm.DB, table, want string) error {
 	if err := tx.Raw(query, table).Scan(&digest).Error; err != nil {
 		return err
 	}
-	if digest != want {
+	if !slices.Contains(accepted, digest) {
 		return fmt.Errorf("unexpected device control catalog for %s (%s)", table, digest)
 	}
 	return nil
