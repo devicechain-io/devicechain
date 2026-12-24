@@ -97,6 +97,7 @@ type Api struct {
 	// Fixed before the serving process accepts work.
 	issuerBoot           issuerBoot
 	issuerEnabledForTest bool
+	unsettled            unsettled
 
 	// Undelivered counts assignments the platform declined to send because it could not stand
 	// behind their trust (a pin it cannot read, or an unsigned assignment while the instance
