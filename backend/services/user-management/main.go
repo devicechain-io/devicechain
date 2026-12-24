@@ -703,7 +703,13 @@ func registerAdminHandler() {
 		owners := claimreadiness.NewOwners(
 			claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys),
 			claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
-		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
+		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, "")
+		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
+		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
+		// ProvisionTenant refuses an unwired initializer before its first commit.
+		if AdminService != nil {
+			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
+		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }

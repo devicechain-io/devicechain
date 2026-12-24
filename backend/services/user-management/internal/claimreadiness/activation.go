@@ -280,6 +280,11 @@ func (c Census) Hash() []byte {
 	return c.writerHash(cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery)
 }
 
+// CreationWriterHash binds the two authorities participating in tenant birth.
+func (c Census) CreationWriterHash() []byte {
+	return c.writerHash(cj.UserManagement, cj.CommandDelivery)
+}
+
 // HasOwnerInventory checks only the area still owing a durable readback.
 // Never use a partial inventory to establish a new proof round.
 func (c Census) HasOwnerInventory(area string) bool {
