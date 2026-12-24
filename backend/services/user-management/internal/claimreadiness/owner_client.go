@@ -6,6 +6,8 @@ package claimreadiness
 import (
 	"context"
 	"errors"
+	"net"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -46,34 +48,81 @@ func NewOwnerClient(instance string, sign func(context.Context, cj.ActivationPur
 
 // Identify proves ownership of a process key for a writer chosen from the census.
 func (c *OwnerClient) Identify(ctx context.Context, area string, w Writer) (AbortTarget, error) {
+	target, _, err := c.identify(ctx, area, w, nil)
+	return target, err
+}
+
+func (c *OwnerClient) identify(ctx context.Context, area string, w Writer, look *cj.PublisherBrokerLook) (AbortTarget, cj.ShadowBrokerObservation, error) {
+	var none cj.ShadowBrokerObservation
 	if c == nil || !w.ExpectedArea || !w.Trusted {
-		return AbortTarget{}, cj.ErrOwnerProof
+		return AbortTarget{}, none, cj.ErrOwnerProof
 	}
-	ctx, cancel := context.WithTimeout(ctx, ownerRequestTimeout)
+	budget := ownerRequestTimeout
+	if look != nil {
+		budget = cj.OwnerRPCTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	boot, ip, err := c.resolve(ctx, area, w.Name, w.UID)
 	if err != nil || ip != w.IP || boot.ContainerID != w.ContainerID {
-		return AbortTarget{}, cj.ErrOwnerProof
+		return AbortTarget{}, none, cj.ErrOwnerProof
 	}
 	deadline, _ := ctx.Deadline()
-	payload, err := cj.NewOwnerChallenge(boot, deadline.UTC(), nil)
+	var payload []byte
+	if look == nil {
+		payload, err = cj.NewOwnerChallenge(boot, deadline.UTC(), nil)
+	} else {
+		payload, err = cj.NewPublisherBrokerChallenge(boot, deadline.UTC(), *look)
+	}
 	if err != nil {
-		return AbortTarget{}, err
+		return AbortTarget{}, none, err
 	}
 	request, err := c.sign(ctx, cj.PurposeIdentify, payload)
 	if err != nil {
-		return AbortTarget{}, err
+		return AbortTarget{}, none, err
 	}
 	keys := c.keys(ctx)
 	answer, peer, err := c.exchange(ctx, ip, boot, keys, "identify", request)
 	if err != nil {
-		return AbortTarget{}, err
+		return AbortTarget{}, none, err
+	}
+	if look != nil {
+		got, err := cj.VerifyPublisherBrokerLook(peer, request, answer, keys.Live, time.Now())
+		if ctx.Err() != nil {
+			return AbortTarget{}, none, cj.ErrOwnerProof
+		}
+		return AbortTarget{}, got, err
 	}
 	endorsement, err := cj.VerifyOwnerChallenge(peer, false, request, answer, keys.Live, time.Now())
 	if err != nil || ctx.Err() != nil {
-		return AbortTarget{}, cj.ErrOwnerProof
+		return AbortTarget{}, none, cj.ErrOwnerProof
 	}
-	return AbortTarget{Boot: peer, Endorsement: endorsement}, nil
+	return AbortTarget{Boot: peer, Endorsement: endorsement}, none, nil
+}
+
+func (c *OwnerClient) publisherBrokers(ctx context.Context, inventory Inventory, b cj.OwnerBoot) (cj.BrokerPin, error) {
+	r, err := c.open()
+	if err != nil {
+		return "", err
+	}
+	return r.registrationBrokers(ctx, b, ShadowSources{Brokers: func(ctx context.Context, look cj.ShadowLook, pods map[string]string) (cj.ShadowBrokerObservation, error) {
+		writers, err := inventory(ctx)
+		if err != nil {
+			return cj.ShadowBrokerObservation{}, err
+		}
+		dm := writers[cj.DeviceManagement]
+		i := slices.IndexFunc(dm, func(w Writer) bool { return w.ExpectedArea && w.Trusted && net.ParseIP(w.IP) != nil })
+		if i < 0 {
+			return cj.ShadowBrokerObservation{}, cj.ErrOwnerProof
+		}
+		q := cj.PublisherBrokerLook{Look: look, Pods: pods}
+		_, got, err := c.identify(ctx, cj.DeviceManagement, dm[i], &q)
+		var dial *net.OpError
+		if ctx.Err() == nil && (errors.Is(err, cj.ErrStoreUnavailable) || errors.As(err, &dial)) {
+			_, got, err = c.identify(ctx, cj.DeviceManagement, dm[i], &q)
+		}
+		return got, err
+	}})
 }
 
 // Call addresses an exact, previously identified boot using the existing signed routes.

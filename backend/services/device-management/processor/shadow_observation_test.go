@@ -35,6 +35,18 @@ func TestShadowBrokerReal(t *testing.T) {
 	conn, err := nats.Connect(f.srv.ClientURL(), nats.UserInfo(natsauth.ServiceUser, f.creds.ServicePassword), nats.Name("command-delivery/boot-long"))
 	require.NoError(t, err)
 	defer conn.Close()
+	q := cj.PublisherBrokerLook{
+		Look: cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: "boot-long"}, LookID: "enrolment"},
+		Pods: map[string]string{"dc-nats-0": "uid"},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), cj.OwnerRPCTimeout)
+	defer cancel()
+	topology, err := f.resp.ObservePublisherBrokers(ctx, q)
+	require.NoError(t, err, "enrolment allows a connected publisher")
+	require.Equal(t, cj.ShadowServerObservation{ID: f.srv.ID(), PodUID: "uid"}, topology.Servers[f.srv.Name()])
+	q.Pods["dc-nats-0"] = "replaced"
+	_, err = f.resp.ObservePublisherBrokers(ctx, q)
+	require.Error(t, err, "topology must independently agree with the expected broker pod UID")
 	for _, id := range []string{"boot", "boot-long"} {
 		look := cj.ShadowLook{ShadowBoot: cj.ShadowBoot{BootID: id}, LookID: "attempt"}
 		out, err := f.resp.ObserveShadowBoot(t.Context(), look, map[string]string{"dc-nats-0": "uid"})

@@ -313,6 +313,46 @@ func serveWire(t *testing.T, tr *OwnerTransport, override http.Handler) string {
 	return l.Addr().String()
 }
 
+func TestOwnerPublisherBrokerLook(t *testing.T) {
+	f := newOperationFixture(t)
+	tr := NewOwnerTransport(f.p, nil)
+	b := f.op.Boot
+	b.KeyID = ""
+	q := PublisherBrokerLook{Look: ShadowLook{ShadowBoot: ShadowBoot{BootID: "cd-key", PodName: "cd", PodUID: "cd-pod"}, LookID: "look"},
+		Pods: map[string]string{"dc-nats-0": "broker"}}
+	observed := ShadowBrokerObservation{BootID: q.Look.BootID, LookID: q.Look.LookID, Direct: true,
+		Servers: map[string]ShadowServerObservation{"dc-nats-0": {ID: "server", PodUID: q.Pods["dc-nats-0"]}}}
+	var calls atomic.Int32
+	tr.PublisherBrokers = func(ctx context.Context, got PublisherBrokerLook) (ShadowBrokerObservation, error) {
+		calls.Add(1)
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > time.Second || got.Look != q.Look || got.Pods["dc-nats-0"] != q.Pods["dc-nats-0"] {
+			return ShadowBrokerObservation{}, ErrOwnerProof
+		}
+		return observed, nil
+	}
+	addr := serveWire(t, tr, nil)
+	request := func() []byte {
+		data, err := NewPublisherBrokerChallenge(b, time.Now().UTC().Add(time.Second), q)
+		require.NoError(t, err)
+		return signed(t, PurposeIdentify, f.issuer, data)
+	}
+	first := request()
+	answer, peer, err := callOwner(t.Context(), addr, b, f.keys(), "identify", first)
+	require.NoError(t, err)
+	look, err := VerifyPublisherBrokerLook(peer, first, answer, f.keys().Live, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, observed, look)
+	require.EqualValues(t, 1, calls.Load())
+
+	replay := serveWire(t, tr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", ownerMedia)
+		_, _ = w.Write(answer)
+	}))
+	_, _, err = callOwner(t.Context(), replay, b, f.keys(), "identify", request())
+	require.ErrorIs(t, err, ErrOwnerProof, "the same look still requires a fresh signed challenge")
+}
+
 func TestOwnerTLS(t *testing.T) {
 	f := newOperationFixture(t)
 	b, live := f.op.Boot, f.keys().Live

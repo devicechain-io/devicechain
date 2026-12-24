@@ -24,10 +24,11 @@ import (
 )
 
 const (
-	OwnerRPCPort   = "8445"
-	ownerPrefix    = "/internal/claims/v2/"
-	ownerRenewPath = ownerPrefix + "renew"
-	ownerMedia     = "application/octet-stream"
+	OwnerRPCPort    = "8445"
+	OwnerRPCTimeout = 3 * time.Second
+	ownerPrefix     = "/internal/claims/v2/"
+	ownerRenewPath  = ownerPrefix + "renew"
+	ownerMedia      = "application/octet-stream"
 )
 
 var errOwnerResponseTooLarge = errors.New("claims: owner response exceeds the signed evidence limit")
@@ -121,7 +122,7 @@ func (t *OwnerTransport) newServer(ctx context.Context) *http.Server {
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
-			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(r.Context(), OwnerRPCTimeout)
 			defer cancel()
 			data, status := t.handle(ctx, w, r)
 			if status == 200 {
@@ -227,7 +228,7 @@ func callOwner(ctx context.Context, address string, boot OwnerBoot, keys Collect
 	if len(request) <= activationEvidenceHeader || len(request) > MaxOwnerBytes {
 		return nil, peer, ErrOwnerProof
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, OwnerRPCTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+address+ownerPrefix+action, bytes.NewReader(request))
 	if err != nil {
@@ -241,6 +242,9 @@ func callOwner(ctx context.Context, address string, boot OwnerBoot, keys Collect
 		return nil, OwnerBoot{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, peer, ErrStoreUnavailable
+	}
 	if resp.StatusCode != 200 || !ownerHeaders(resp.Header) {
 		return nil, peer, ErrOwnerProof
 	}
