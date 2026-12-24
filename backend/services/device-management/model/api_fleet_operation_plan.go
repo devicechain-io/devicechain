@@ -109,6 +109,7 @@ type FleetPlanLine struct {
 	Token             string
 	TargetId          *uint
 	TargetIncarnation int64
+	UnitGeneration    *int64
 	Code              string
 	// Posting is the state a refused line is stored in: REFUSED when empty, or SKIPPED for a reversal
 	// line whose original was never applied.
@@ -430,10 +431,10 @@ func planNormalizedOn(db *gorm.DB, n *fleetNormalized) (*FleetPlan, error) {
 // buildFleetPlan turns the resolved tokens into lines and digests. It is pure: ids maps a token to
 // the device it names, and a token missing from the map names none in this tenant.
 func buildFleetPlan(n *fleetNormalized, ids map[string]uint) (*FleetPlan, error) {
-	return buildFleetPlanWithDecisions(n, ids, nil)
+	return buildFleetPlanWithDecisions(n, ids, nil, nil)
 }
 
-func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusals map[string]string) (*FleetPlan, error) {
+func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusals map[string]string, generations map[uint]int64) (*FleetPlan, error) {
 	plan := &FleetPlan{Kind: n.kind, Intent: n.intentJSON, Safety: n.safety, RefusalCounts: map[string]int{}}
 	taken := make(map[uint]struct{}, len(ids))
 	digestLines := make([]ledger.PlanLine, 0, len(n.tokens))
@@ -454,6 +455,9 @@ func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusa
 				line.TargetId = &v
 				if n.kind == FleetKindOTAAssign {
 					line.TargetIncarnation = deviceIncarnationOf(id)
+					if generation, ok := generations[id]; ok {
+						line.UnitGeneration = &generation
+					}
 				}
 			}
 		}
@@ -489,9 +493,13 @@ func sealFleetPlan(plan *FleetPlan, n *fleetNormalized, digestLines []ledger.Pla
 	if n.kind == FleetKindOTAAssign {
 		// Bind each incarnation independently of the local primary key. All lines
 		// belong to the single implicit wave (zero). Refusals store no identifiers.
-		tuples := make([][5]any, len(digestLines))
+		tuples := make([][]any, len(digestLines))
 		for i, l := range digestLines {
-			tuples[i] = [5]any{l.Ordinal, l.TargetID, plan.Lines[i].TargetIncarnation, l.Admission, 0}
+			line := plan.Lines[i]
+			tuples[i] = []any{l.Ordinal, l.TargetID, line.TargetIncarnation, l.Admission, 0}
+			if line.UnitGeneration != nil {
+				tuples[i] = append(tuples[i], *line.UnitGeneration)
+			}
 		}
 		plan.PlanDigest, err = ledger.Digest(tuples)
 		// Match ContractDigest's normalization in the reviewable JSON too.
