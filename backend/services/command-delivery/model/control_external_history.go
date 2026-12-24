@@ -4,11 +4,14 @@
 package model
 
 import (
+	"context"
 	"math"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -47,11 +50,8 @@ func (k dispatchTenantEpoch) historyRow(state string) externalRouteHistory {
 	}
 }
 
-// initializeCleanHistory is reserved for a future tenant creation transaction
-// that proves qualified writers and no grants from the very first generation.
-// UM must guarantee monotonic purge epochs per token before that can ship.
-// Never call from claim, closure, settlement, migration or tenant discovery.
-// Insert only: a concurrent exposure wins in either order.
+// initializeCleanHistory is insert-only. Only an authenticated birth under
+// qualified writers may call it. An exposure must survive in either order.
 func initializeCleanHistory(tx *gorm.DB, key dispatchTenantEpoch) error {
 	if !routeExclusionEnabled {
 		return ErrCommandRouteClosureUnavailable
@@ -62,6 +62,66 @@ func initializeCleanHistory(tx *gorm.DB, key dispatchTenantEpoch) error {
 	}
 	row := key.historyRow(externalClean)
 	return tx.Create(&row).Error
+}
+
+// applyTenantCreation runs after the owner has authenticated UM's restricted
+// birth. Both closures and history commit together. The owner lock also joins
+// HTTP pull, so a grant already in flight is visible before history is read.
+func (api *Api) applyTenantCreation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
+	var observed time.Time
+	routes := []string{RouteMarkCommandSent, RouteConfirmCommandDispatch}
+	err := api.commandRouteTransaction(ctx, routes, true, func(tx *gorm.DB, now time.Time, key dispatchTenantEpoch) error {
+		if key.tenant != op.TenantId || key.epoch != 0 || !now.Before(op.Deadline) {
+			return errControlDeferred
+		}
+		// The placement generation is judged by CheckPlacement alone: on a single database the
+		// physical generation is always 0 while the signed statement carries the placement
+		// table's, and CheckPlacement already accepts that pair.
+		if err := api.currentBinding(tx, op.ActivationBinding, now); err != nil {
+			return err
+		}
+		if err := checkExternalHistory(tx); err != nil {
+			return err
+		}
+		var history []externalRouteHistory
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", key.tenant).Limit(2).Find(&history).Error; err != nil {
+			return err
+		}
+		if len(history) != 0 && (len(history) != 1 || history[0] != key.historyRow(externalClean)) {
+			return errControlDeferred
+		}
+		for _, route := range routes {
+			var row CommandRouteExclusion
+			if err := lockCommandRouteRecord(tx, key, route, &row); err != nil {
+				return err
+			}
+			if len(history) == 0 {
+				if err := closeCommandRoute(route, controljournal.UserManagement, "restricted tenant creation")(tx, &row, now, key); err != nil {
+					return err
+				}
+			} else if row.State != RouteClosed {
+				return errControlDeferred
+			}
+			if err := settleCommandRoute(route)(tx, &row, now, key); err != nil {
+				return err
+			}
+		}
+		if len(history) == 0 {
+			if err := initializeCleanHistory(tx, key); err != nil {
+				return err
+			}
+		}
+		at, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		observed = at.UTC().Truncate(time.Microsecond)
+		if !at.Before(op.Deadline) {
+			return errControlDeferred
+		}
+		return api.currentBinding(tx, op.ActivationBinding, at)
+	})
+	return observed, err
 }
 
 // recordExternalGrant participates in the winning UPDATE's transaction. The
@@ -79,10 +139,22 @@ func (api *Api) recordExternalGrant(tx *gorm.DB, capture *dispatchCapture) error
 	}
 	if !key.historyKnown() || api.RDB.EvidencePlacementOf(ctx) != capture.placement {
 		// A missing capture (e.g. a memoized fence read) must never mean
-		// epoch zero. Leave absence UNKNOWN and revoke any possible CLEAN
-		// proof on this store without ever weakening EXPOSED.
-		return tx.Model(&externalRouteHistory{}).Where("tenant_id = ? AND state = ?", tenant, externalClean).
-			Updates(map[string]any{"state": externalUnknown, "generation": gorm.Expr("generation + 1")}).Error
+		// epoch zero. Revoke any possible CLEAN proof on this store without
+		// ever weakening EXPOSED, and leave a row behind even when none exists
+		// yet: an empty history reads as never exposed, so a birth that
+		// follows would otherwise mark this tenant CLEAN.
+		if err := tx.Model(&externalRouteHistory{}).Where("tenant_id = ? AND state = ?", tenant, externalClean).
+			Updates(map[string]any{"state": externalUnknown, "generation": gorm.Expr("generation + 1")}).Error; err != nil {
+			return err
+		}
+		unknown := externalRouteHistory{TenantId: tenant, State: externalUnknown, Generation: 1}
+		return tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "tenant_id"}, {Name: "placement_group"}, {Name: "placement_epoch"}, {Name: "erasure_epoch"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"state":      gorm.Expr("CASE WHEN control_external_route_history.state = ? THEN ? ELSE ? END", externalExposed, externalExposed, externalUnknown),
+				"generation": gorm.Expr("control_external_route_history.generation + 1"),
+			}),
+		}).Create(&unknown).Error
 	}
 	row := key.historyRow(externalExposed)
 	result := tx.Clauses(clause.OnConflict{

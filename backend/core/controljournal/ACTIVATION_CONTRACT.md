@@ -678,9 +678,10 @@ epoch, and the completed local erasure epoch from the dispatch capture.
 A later signed activation must bind that floor to the user-management
 tenant row ID. Before anything may initialize CLEAN, user-management must
 guarantee monotonic purge epochs for each token. Only tenant creation with
-proof of qualified writers since the first generation may call
-`initializeCleanHistory`. No production caller exists. A migration or a
-move to a new placement cannot infer CLEAN from current commands.
+proof of qualified writers since the first generation may request
+`CREATION_CLEAN`. Command Delivery commits CLEAN with both legacy closures
+before signing its reply. A migration or a placement move cannot infer CLEAN
+from current commands.
 
 | Route | Delivery boundary |
 | --- | --- |

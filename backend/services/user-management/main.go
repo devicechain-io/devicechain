@@ -699,7 +699,13 @@ func registerAdminHandler() {
 		})
 		// No owner is wired: enforcement is off in this build and the owners serve no endpoint
 		// for it. A tenant that would need one is reported as RECOVERY_REQUIRED.
-		adminProviders[graphql.ContextControlCoordinatorKey] = newIAMStore().Coordinator(scan, nil, ControlActivationSigner, "")
+		coordinator := newIAMStore().Coordinator(scan, nil, ControlActivationSigner, "")
+		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
+		// A build with no admin Service (the routes tests) has no tenant creation to hand off;
+		// ProvisionTenant refuses an unwired initializer before its first commit.
+		if AdminService != nil {
+			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
+		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }
