@@ -8,6 +8,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,151 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+type replacementOTAProbe struct {
+	otaReceiptProbe
+	live int64
+	poll func()
+}
+
+func (p *replacementOTAProbe) FleetOTAHandoff(ctx context.Context, req ota.FleetHandoff, send bool) (*ota.FleetReceipt, error) {
+	data, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	var input struct{ UnitGeneration *string }
+	if err := json.Unmarshal(data, &input); err != nil {
+		return nil, err
+	}
+	if input.UnitGeneration == nil || req.UnitGeneration == nil {
+		return nil, errors.New("missing frozen generation")
+	}
+	if send && *req.UnitGeneration != p.live {
+		return &ota.FleetReceipt{RefusalCode: ota.FleetDeviceReplaced}, nil
+	}
+	return p.otaReceiptProbe.FleetOTAHandoff(ctx, req, send)
+}
+
+func (p *replacementOTAProbe) FleetOTAAttemptStatus(ctx context.Context, req ota.FleetHandoff, assignment, attempt string) (*ota.FleetAttemptStatus, error) {
+	p.poll()
+	return p.otaReceiptProbe.FleetOTAAttemptStatus(ctx, req, assignment, attempt)
+}
+
+func TestFleetPGOTAReplacementSettlement(t *testing.T) {
+	for _, name := range []string{"before-post", "lost-reply", "finished-result"} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx, device := otaRaceFixture(t)
+			api.Replacement = testBoundary{}
+			api.DeviceSecretKey = testSecretKey
+			ctx = otaWriter(ctx)
+			db := api.RDB.DB(ctx)
+			other := Device{DeviceTypeId: device.DeviceTypeId}
+			other.Token = "ota-second"
+			require.NoError(t, db.Create(&other).Error)
+			req := otaRequest(device.Token, other.Token)
+			req.OTAAssign.MaxInFlight = 1
+			peer := &replacementOTAProbe{}
+			api.OTAHandoff = peer
+			op, err := api.CreateFleetOperation(ctx, req, alice.Name)
+			require.NoError(t, err)
+			op, err = api.StartFleetOperation(ctx, req.Token, op.ContractDigest, alice)
+			require.NoError(t, err)
+			cleanupFleetTestOperation(t, api, ctx, req.Token)
+			var lines []FleetOperationLine
+			require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
+			post := func(index int, want FleetPostOutcome) {
+				t.Helper()
+				lease := FleetLease{op.ExecutionEpoch, op.Grantee, time.Now().Add(FleetLeaseTTL)}
+				result, err := api.PostFleetLine(ctx, op.ID, lines[index].ID, lease)
+				require.NoError(t, err)
+				require.Equal(t, want, result.Outcome)
+			}
+			budget := func(want int64) {
+				t.Helper()
+				got, err := fleetFailureCount(db, op)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+			budget(0)
+			if name != "before-post" {
+				post(0, FleetPostReserved)
+				peer.loseReply = name == "lost-reply"
+				_, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+				if peer.loseReply {
+					require.ErrorContains(t, err, "reply lost")
+				} else {
+					require.NoError(t, err)
+				}
+				post(1, FleetPostCapacity)
+				budget(0)
+			}
+
+			swapped, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token}, alice.Name, time.Now())
+			require.NoError(t, err)
+			peer.live = int64(swapped.Replacement.ID)
+			require.Positive(t, peer.live)
+			preview, err := api.PlanFleetOperation(ctx, req)
+			require.NoError(t, err)
+			require.NotEqual(t, op.PlanDigest, preview.PlanDigest)
+			require.Equal(t, &peer.live, preview.Lines[0].UnitGeneration)
+			if name == "before-post" {
+				post(0, FleetPostReserved)
+				result, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+				require.NoError(t, err)
+				require.Equal(t, FleetPostResult{Outcome: FleetPostRefused, Code: ota.FleetDeviceReplaced}, result)
+				require.Zero(t, peer.calls)
+				budget(1)
+			} else {
+				if peer.loseReply {
+					result, err := api.sendFleetOTA(ctx, op, lines[0].ID)
+					require.NoError(t, err)
+					require.Equal(t, FleetPosted, result.Outcome)
+				}
+				require.Equal(t, 1, peer.calls)
+				post(1, FleetPostCapacity)
+				budget(0)
+				peer.status = &ota.FleetAttemptStatus{State: ota.StateUnknown, Version: 8, FailureCode: ota.FleetDeviceReplaced}
+				if name == "lost-reply" {
+					require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
+					require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateUnknown, Version: 7}))
+					post(1, FleetPostCapacity)
+					require.NoError(t, db.Model(&lines[0]).UpdateColumn("next_attempt_at", nil).Error)
+				} else {
+					peer.status = &ota.FleetAttemptStatus{State: ota.StateFailed, Version: 8, FailureCode: "INSTALL_ERROR"}
+				}
+				var polls sync.WaitGroup
+				polls.Add(2)
+				peer.poll = func() { polls.Done(); polls.Wait() }
+				replica := NewApi(api.RDB)
+				replica.OTAHandoff = peer
+				done := make(chan error, 2)
+				go func() { done <- api.settleFleetOTA(ctx, op) }()
+				go func() { done <- replica.settleFleetOTA(ctx, op) }()
+				require.NoError(t, <-done)
+				require.NoError(t, <-done)
+				// A delayed poll cannot change the closed verdict, even if its
+				// version is higher than the one the closing replicas wrote.
+				require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
+				require.NoError(t, applyFleetOTAStatus(db, &lines[0], &ota.FleetAttemptStatus{State: ota.StateUpdated, Version: 9}))
+				require.NoError(t, db.First(&lines[0], lines[0].ID).Error)
+				require.EqualValues(t, 8, lines[0].EvidenceRevision.Int64)
+				if name == "lost-reply" {
+					require.Equal(t, "SUPERSEDED", lines[0].Settlement.String)
+					require.Equal(t, ota.FleetDeviceReplaced, lines[0].Code)
+					require.Equal(t, "UNKNOWN", lines[0].Detail)
+					budget(0)
+				} else {
+					require.Equal(t, "FAILED", lines[0].Settlement.String)
+					budget(1)
+				}
+			}
+			post(1, FleetPostReserved)
+			require.NoError(t, db.First(&lines[1], lines[1].ID).Error)
+			require.Equal(t, fleetOTAPending, lines[1].Posting)
+			budget(map[string]int64{"before-post": 1, "finished-result": 1}[name])
+		})
+	}
+}
 
 func TestFleetPGOTASignedEvidence(t *testing.T) {
 	api, ctx, op, lines, lease, peer := runningOTAHandoff(t, true)

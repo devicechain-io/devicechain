@@ -159,15 +159,20 @@ func applyFleetOTAStatus(db *gorm.DB, line *FleetOperationLine, status *ota.Flee
 	case ota.StateCancelled:
 		settlement = ledger.SettlementSuperseded
 	}
-	var verdict, at any
-	if settlement != "" {
-		verdict, at = settlement, fleetTimestamp(db)
-	}
 	detail := status.FailureDetail
 	if detail == "" {
 		detail = status.FailureCode
 	}
+	code := string(status.State)
+	// F7 closes the lifecycle while preserving the last reducer state.
+	if !status.State.Terminal() && status.FailureCode == ota.FleetDeviceReplaced {
+		settlement, code, detail = ledger.SettlementSuperseded, ota.FleetDeviceReplaced, string(ota.StateUnknown)
+	}
+	var verdict, at any
+	if settlement != "" {
+		verdict, at = settlement, fleetTimestamp(db)
+	}
 	return q.Where("evidence_revision IS NULL OR evidence_revision < ?", status.Version).
 		UpdateColumns(map[string]any{"settlement": verdict, "settled_at": at, "evidence_revision": status.Version,
-			"code": status.State, "detail": detail, "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
+			"code": code, "detail": detail, "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
 }

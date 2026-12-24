@@ -117,8 +117,9 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 		compatible[p] = true
 	}
 	ids := make(map[string]uint, len(n.tokens))
+	generations := map[uint]int64{}
 	refusals := map[string]string{}
-	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, _ *gorm.DB) error {
+	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
 		return rdb.ForEachKeyBatch(n.tokens, func(batch []string) error {
 			rows, err := api.rosterEntries(ctx, func(q *gorm.DB) *gorm.DB { return q.Where("devices.token IN ?", batch) })
 			if err != nil {
@@ -136,6 +137,19 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 					refusals[row.DeviceToken] = "INCOMPATIBLE_PROFILE"
 				}
 			}
+			if api.Replacement != nil {
+				var units []unitDevice
+				query := tx.Model(&Device{}).Select("devices.id, (?) AS unit_generation", unitGenerationQuery(tx, "devices.id"))
+				if err := rdb.FindByKeys(query, &units, "token", batch); err != nil {
+					return err
+				}
+				if len(units) != len(rows) {
+					return unavailable
+				}
+				for _, unit := range units {
+					generations[unit.ID] = int64(unit.UnitGeneration)
+				}
+			}
 			return nil
 		})
 	})
@@ -149,7 +163,7 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 		return nil, err
 	}
 	sealed.intentJSON = string(body)
-	plan, err := buildFleetPlanWithDecisions(&sealed, ids, refusals)
+	plan, err := buildFleetPlanWithDecisions(&sealed, ids, refusals, generations)
 	if err == nil && in.CanaryFirst && plan.Lines[0].TargetId == nil {
 		return nil, fleetErr(FleetCodeInvalidRequest, "the first OTA device must be admitted for a canary")
 	}
