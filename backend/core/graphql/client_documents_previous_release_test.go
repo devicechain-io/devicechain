@@ -66,6 +66,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/command-delivery.ts",
 		Symbol: "REISSUE_UNSERVED",
 		Why:    "An older pod does not serve reissueCommand. The only sender is the reissue dialog, which is rendered only when the details query answers canReissue true, a field an older pod cannot answer, so the mutation is never sent to a pod that lacks it.",
+	},
 	"frontend/apps/console/src/gql/command-delivery/graphql.ts#CreateCommand": {
 		Probe:          "frontend/apps/console/src/lib/api/command-delivery.ts",
 		Symbol:         "createCommand",
