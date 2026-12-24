@@ -97,13 +97,18 @@
 #                             fails AT THE DECRYPT — each with its own exact exit
 #                             code
 #   hack/dr-rig.sh all        up → disaster → restore → disaster → control
+#   hack/dr-rig.sh fences     opt-in tenant-deletion drill on a fresh default-profile rig. A pre-delete
+#                             registry with the latest events must be held before Helm.
+#                             A planted dcctl must get through Helm on that same pair.
+#                             Both stores at latest must start and refuse token reuse.
 #   hack/dr-rig.sh down       dcctl destroy the instance (when it still has local
 #                             state), then delete the cluster, the object store and
 #                             the rig's working directory
 #   hack/dr-rig.sh selftest   NO cluster, no Docker, no Go: the area variant's repair judgements
 #                             (hack/lib/area-rig.sh, each recorded defect red on exactly its own
 #                             judgement), the three area controls on recorded evidence, the two
-#                             independent dcctl plants and the kubectl absence check
+#                             independent area plants, the kubectl absence check and the
+#                             tenant-deletion restore judge and plant
 #
 # DC_DRRIG_AREAS=automation turns on the AREA-ENABLED VARIANT: the instance is bootstrapped (and
 # recovered) with the area, a DRAFT intent is seeded through it before the WAL is forced, and straight
@@ -335,7 +340,7 @@ dr_plant_go() {
     index($0, "func " fn "(") == 1 {
       n++
       if ($0 !~ /\) error \{[[:space:]]*$/) { bad = 1; next }
-      print "\treturn nil // PLANTED by hack/dr-rig.sh: the area repair is skipped"
+      print "\treturn nil // PLANTED by hack/dr-rig.sh: skip " fn
     }
     END {
       if (n != 1 || bad) {
@@ -353,6 +358,8 @@ DR_PLANT_SITES=(
   "backend/cli/bootstrap/areamintsecret.go ensureAreaMintSecrets"
   "backend/cli/bootstrap/areadbrole.go ensureAreaLogin"
 )
+DR_FENCE_PLANT_SITE="backend/cli/bootstrap/restore_fences.go checkRestoreFences"
+DR_FENCE_TENANT=dr-rig-fence
 
 # Isolate the missing Secret. The chart refusal and the absence of a Deployment are checked separately.
 dr_fixture_mint_planted() {
@@ -456,8 +463,23 @@ k_absent() {
   [[ -z "$got" ]]
 }
 
+# dr_restore_fence_held <tenant> <bootstrap exit> <bootstrap output> <Helm release records>.
+# A completed deletion can have a standing or lifted event fence. Each has its own conflict message.
+dr_restore_fence_held() {
+  local tenant="$1" rc="$2" out="$3" releases="$4" line
+  [[ "$rc" =~ ^[1-9][0-9]*$ && -z "$releases" ]] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      *"restore held before Helm: standing event-store deletion fence for tenant \"$tenant\" at epoch "*" conflicts with the tenant registry"* | \
+      *"restore held before Helm: lifted event-store deletion fence for tenant \"$tenant\" at epoch "*" has no deletion journal row in the tenant registry"*)
+        return 0 ;;
+    esac
+  done <<<"$out"
+  return 1
+}
+
 cmd_selftest() {
-  say "selftest: the area-enabled variant's judges, controls and plants; no cluster, no Docker, no Go"
+  say "selftest: area repair and restore fence judges, controls and plants; no cluster, no Docker, no Go"
   local reds out site file fn tmp
   area_repair_selftest
   # The variant's areas.
@@ -503,10 +525,10 @@ cmd_selftest() {
   done
   # The plant: exactly one site in each real source file, and a fixture with none, two, or a signature that
   # returns more than error, refused.
-  for site in "${DR_PLANT_SITES[@]}"; do
+  for site in "${DR_PLANT_SITES[@]}" "$DR_FENCE_PLANT_SITE"; do
     file="${site% *}"
     fn="${site#* }"
-    out="$(dr_plant_go "$repo_root/$file" "$fn")" || fail "selftest: the plant does not take in $file ($fn): the bootstrap's area repair moved; re-point DR_PLANT_SITES"
+    out="$(dr_plant_go "$repo_root/$file" "$fn")" || fail "selftest: the plant does not take in $file ($fn)"
     [[ "$(grep -c 'PLANTED by hack/dr-rig.sh' <<<"$out")" == 1 ]] || fail "selftest: the plant in $file is not exactly one statement"
     [[ "$(wc -l <<<"$out")" == "$(($(wc -l <"$repo_root/$file") + 1))" ]] || fail "selftest: the plant changed more of $file than one inserted line"
   done
@@ -563,10 +585,24 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
     "${stalled/Install instance (Helm)/Other}" "$stalled"$'\n  user-management: 0 of 1 updated replicas ready'; do
     if dr_login_rollout_stalled automation drdrill "$out"; then fail "selftest: accepted an unrelated readiness failure: $out"; fi
   done
+  # Offline records in the same shape as the live judgement. Even a failed release counts as present.
+  local lifted='Error: restore held before Helm: lifted event-store deletion fence for tenant "dr-rig-fence" at epoch 1798027200.000000 has no deletion journal row in the tenant registry.'
+  local standing='Error: restore held before Helm: standing event-store deletion fence for tenant "dr-rig-fence" at epoch 1798027200.000000 conflicts with the tenant registry.'
+  local release='secret/sh.helm.release.v1.dc-drdrill.v1'
+  dr_restore_fence_held dr-rig-fence 1 "$lifted" '' || fail "selftest: lifted fence refusal was missed"
+  dr_restore_fence_held dr-rig-fence 1 "$standing" '' || fail "selftest: standing fence refusal was missed"
+  if dr_restore_fence_held dr-rig-fence 0 'DeviceChain bootstrap summary' "$release"; then
+    fail "selftest: bootstrap reaching Helm after the fence check was planted out passed the judge"
+  fi
+  if dr_restore_fence_held dr-rig-fence 1 "$lifted" "$release"; then fail "selftest: a release survived the held restore"; fi
+  if dr_restore_fence_held dr-rig-fence 0 "$lifted" ''; then fail "selftest: a successful bootstrap passed as held"; fi
+  for out in "${lifted/dr-rig-fence/other-tenant}" 'Error: restore held before Helm: waiting for a promoted primary' "${standing/restore held before Helm: /}"; do
+    if dr_restore_fence_held dr-rig-fence 1 "$out" ''; then fail "selftest: accepted an unrelated restore failure: $out"; fi
+  done
   rm -rf "${tmp:?}"
   # The file itself: LF-only, so a shebang survives a Windows editor.
   [[ "$(tr -cd '\r' <"${BASH_SOURCE[0]}" | wc -c | tr -d ' ')" == 0 ]] || fail "selftest: ${BASH_SOURCE[0]} has CR characters"
-  say "SELFTEST PASSED: repair judgements, mint-only, login-only and no-upgrade evidence, both plants and kubectl absence"
+  say "SELFTEST PASSED: area repair and restore fence judgements, plants and kubectl absence"
 }
 
 if [[ "${1:-}" == selftest ]]; then
@@ -1833,6 +1869,7 @@ restore cannot possibly find it."
 # $1, when non-empty, is the RELATIONAL store's source serverName: this install
 # recovers the shared store from that archive instead of initialising an empty one.
 # `up` passes nothing (there is nothing to recover from yet); every rebuild passes it.
+# $2 optionally stops relational replay at an RFC3339 timestamp.
 #
 # 🔴 THE DESTINATION IS NOT PASSED, AND MUST NOT BE. dcctl mints a stamped archive
 # path of its own for the recovered store, read back off the live cluster on every
@@ -1840,13 +1877,17 @@ restore cannot possibly find it."
 # value whose whole property is that it does not move — and getting it equal to the
 # source is the wedge the root's restore_guard exists to refuse.
 install_cluster() {
-  local rdb_from="${1:-}"
+  local rdb_from="${1:-}" rdb_at="${2:-}"
   say "installing the cluster prerequisites WITH backups"
   note "archive:  $bucket_rdb + $bucket_tsdb (on $minio_container, outside the cluster)"
   local restore_args=()
   if [[ -n "$rdb_from" ]]; then
     note "relational store: recovering from $rdb_from"
     restore_args+=(--restore-rdb-from "$rdb_from")
+  fi
+  if [[ -n "$rdb_at" ]]; then
+    note "relational store: stopping replay at $rdb_at"
+    restore_args+=(--restore-rdb-at "$rdb_at")
   fi
   # 🔴 image_args reaches install as well as bootstrap: install deploys the
   # operator now, and a working-tree dcctl has no pinned image version to fall
@@ -1860,7 +1901,9 @@ install_cluster() {
 # up: a real instance, a real secret, a real off-cluster archive
 # ---------------------------------------------------------------------------
 
-cmd_up() {
+# Prepare the two original archives before either drill seeds its tenant.
+prepare_archive() {
+  local store
   need_all
   build_tools
   mkdir -p "$work"
@@ -1879,7 +1922,7 @@ drill against an artifact that belongs to a cluster that no longer exists."
   note "artifact: $escrow_file"
   "$dcctl" bootstrap local "$instance" --yes \
     --kube-context "$kube_context" --host localhost \
-    --escrow-file "$escrow_file" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"}
+    --escrow-file "$escrow_file" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} "$@"
 
   [[ -s "$escrow_file" ]] || fail "bootstrap reported success but wrote no escrow artifact at $escrow_file"
 
@@ -1888,6 +1931,16 @@ drill against an artifact that belongs to a cluster that no longer exists."
   record_tsdb_source
   for store in "${stores[@]}"; do take_base_backup "$store"; done
   quiesce_base_backups
+}
+
+superuser_seed() {
+  k -n "$(instance_namespace)" get secret "dci-${instance}-superuser" \
+    -o jsonpath='{.data.password}' | base64 -d
+}
+
+cmd_up() {
+  prepare_archive
+  local store
 
   say "waiting for the instance API to route"
   wait_for_api user-management
@@ -1909,8 +1962,7 @@ drill against an artifact that belongs to a cluster that no longer exists."
   # disaster: nothing after the restore signs in as the superuser, and a recovered
   # instance's Secret would hold a fresh seed its restored superuser was never given.
   local admin_pw
-  admin_pw="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "dci-${instance}-superuser" \
-    -o jsonpath='{.data.password}' 2>/dev/null | base64 -d)" || true
+  admin_pw="$(superuser_seed 2>/dev/null)" || true
   [[ -n "$admin_pw" ]] || fail "Secret $(instance_namespace)/dci-${instance}-superuser holds no superuser password,
 so the drill cannot sign in to seed anything. The bootstrap above should have written it."
   DC_ADMIN_PASSWORD="$admin_pw" "$drdrill" seed --server "$api_server" --scheme "$api_scheme" \
@@ -1948,8 +2000,8 @@ operator would keep off-site: the escrow artifact and the archive's credentials.
 # to exercise the completeness gate without one.
 cmd_archive() {
   need_all
-  [[ -s "$receipt_file" ]] || fail "no receipt at $receipt_file; there is nothing seeded to archive"
-  local store
+  local receipt="${1:-$receipt_file}" store
+  [[ -s "$receipt" ]] || fail "no receipt at $receipt; there is nothing seeded to archive"
   for store in "${stores[@]}"; do
     force_wal_archive "$store"
     wait_for_new_wal "$store"
@@ -1963,9 +2015,10 @@ cmd_archive() {
 
 cmd_disaster() {
   need kind; need docker
+  local receipt="${1:-$receipt_file}" f store
   # Check BEFORE destroying. A disaster that discovers the archive was missing
   # afterwards is a real disaster rather than a drill.
-  for f in "$escrow_file" "$receipt_file" "$backup_creds_file"; do
+  for f in "$escrow_file" "$receipt" "$backup_creds_file"; do
     [[ -s "$f" ]] || fail "refusing to simulate a disaster: $f is missing or empty. Run 'up' first."
   done
   grep -qx -- "$minio_container" <<<"$(docker ps --format '{{.Names}}')" ||
@@ -1976,7 +2029,6 @@ so there is nothing holding the archive the restore would read."
   # took a store argument defaulting to rdb, silently narrowed to half the instance:
   # a missing or incomplete EVENT archive would have been discovered only after the
   # cluster was gone, which is a real disaster rather than a drill.
-  local store
   for store in "${stores[@]}"; do
     assert_archive_complete "$store"
   done
@@ -1989,7 +2041,7 @@ so there is nothing holding the archive the restore would read."
   # cluster state above — would make the rebuild a test of `tofu apply` convergence
   # rather than of a runbook an operator can follow on a new laptop.
   remove_instance_state "$instance"
-  note "kept (as an off-site copy would be): the $bucket_rdb archive, $escrow_file, $receipt_file"
+  note "kept (as an off-site copy would be): the $bucket_rdb archive, $escrow_file, $receipt"
 }
 
 # ---------------------------------------------------------------------------
@@ -2081,6 +2133,21 @@ Run 'hack/dr-rig.sh disaster' first, or 'hack/dr-rig.sh all' to do it in order."
   fi
 }
 
+judge_fence_rebuild() {
+  local rc="$1" out="$2" plant="$3" releases
+  # dcctl's instance chart stores every revision as a Helm Secret in default, including failed ones.
+  releases="$(k -n default get secrets -l "owner=helm,name=dc-$instance" -o name)" ||
+    fail "restore fence verdict is inconclusive: could not read the instance's Helm release records"
+  if dr_restore_fence_held "$DR_FENCE_TENANT" "$rc" "$out" "$releases"; then
+    [[ "$plant" != fence ]] || fail "the planted dcctl still passed the restore fence judge"
+    note "PASS: bootstrap named $DR_FENCE_TENANT's event-store fence and left no instance Helm release"
+  elif [[ "$plant" == fence && "$rc" == 0 && -n "$releases" ]]; then
+    note "CONTROL CAUGHT: with the check omitted, bootstrap installed the instance release and the same judge turned red"
+  else
+    fail "restore fence judge turned red (bootstrap exit $rc, instance Helm records: ${releases:-none})"
+  fi
+}
+
 # rebuild stands a fresh cluster up and RECOVERS the instance into it from the
 # off-cluster archive, seeded with whichever root key it is given.
 #
@@ -2102,14 +2169,16 @@ rebuild() {
   # restore the event store". That is not a convenience flag — it is how the
   # event half's negative control is expressed. See cmd_control.
   #
-  # $4 requires bootstrap to fail and explains why. $5 selects the exact area failure to prove.
+  # $4 requires bootstrap to fail and explains why for the original controls.
+  # $5 selects a plant. $6 sets the relational replay target for the fence judgement.
   local artifact="$1" what="$2" tsdb_from="${3:-}" expected_failure="${4:-}" plant="${5:-}"
+  local rdb_at="${6:-}"
   create_cluster
   require_no_instance
   # The relational half. Always restored, in both phases: see the header — every
   # verdict this drill reaches reads that store, so a rebuild without it reports on
   # something else.
-  install_cluster "$rdb_source"
+  install_cluster "$rdb_source" "$rdb_at"
 
   # 🔴 THE GUARD, SHOWN TO FIRE, BEFORE THE RECOVERY THAT DEPENDS ON IT.
   #
@@ -2203,7 +2272,9 @@ either it is no longer typed, or it is no longer in that function's list."
   # or the startup check did not run. Each of those leaves an instance that is not a
   # control, and the phase would carry on and report a verdict from it. So an
   # unexpected SUCCESS stops the run exactly as an unexpected failure does.
-  if [[ -n "$expected_failure" ]]; then
+  if [[ -n "$rdb_at" ]]; then
+    judge_fence_rebuild "$boot_rc" "$(cat "$boot_out")" "$plant"
+  elif [[ -n "$expected_failure" ]]; then
     if (( boot_rc == 0 )); then
       [[ -z "$plant" ]] || fail "AREA CONTROL DID NOT HOLD: bootstrap succeeded, but $expected_failure"
       fail "the bootstrap SUCCEEDED, and this phase requires that it not.
@@ -3035,12 +3106,98 @@ cmd_down() {
   remove_instance_state "$instance"
 }
 
+# The completed-only list keeps the journal visible after the tenant row is gone.
+fence_deletion_record() {
+  local data
+  data="$(adm '{tenantDeletions(criteria:{pageNumber:1,pageSize:10,completed:true}){results{token epoch completedAt}}}')" || return 1
+  jq -ce --arg t "$DR_FENCE_TENANT" \
+    '.tenantDeletions.results[] | select(.token == $t and (.completedAt // "") != "")' <<<"$data"
+}
+
+cmd_fences() {
+  [[ -z "$area" ]] || fail "fences runs on the default instance profile. Unset DC_DRRIG_AREAS."
+  local target_file="$work/fence-before-delete" deletion_receipt="$work/fence-deletion.json"
+  local namespace um admin_token="" admin_token_issued_at="" admin_pw tier request refused
+  local pg_ns pg_primary target event_source clean_dcctl="$dcctl"
+  namespace="$(instance_namespace)"
+  # shellcheck disable=SC2034 # read by hack/lib/area-rig.sh (adm, admin_login)
+  um="$api_scheme://$api_server/api/user-management"
+
+  mkdir -p "$work"
+  # 150s clears the 120s retained-message cache plus the 20s broker purge budget.
+  cat >"$work/fence-values.yaml" <<'YAML'
+functionalAreas:
+  user-management:
+    config:
+      tenantPurge:
+        settleSeconds: 150
+        tokenHoldSeconds: 5
+YAML
+  prepare_archive --values "$(winpath "$work/fence-values.yaml")"
+  wait_for_api user-management
+
+  say "seeding tenant $DR_FENCE_TENANT and recording its pre-deletion recovery point"
+  admin_pw="$(superuser_seed)" || fail "could not read the original superuser password"
+  [[ -n "$admin_pw" ]] || fail "the original superuser password is empty"
+  admin_login
+  tier="$(adm '{tenantTiers{token}}' | jq -er '.tenantTiers[0].token')" || fail "the instance has no tenant tier"
+  request="$(jq -n --arg t "$DR_FENCE_TENANT" --arg tier "$tier" '{r:{token:$t,name:$t,tierToken:$tier}}')"
+  local create='mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}'
+  adm "$create" "$request" | jq -e --arg t "$DR_FENCE_TENANT" '.createTenant.token == $t' >/dev/null ||
+    fail "could not create tenant $DR_FENCE_TENANT"
+
+  pg_ns="$(store_namespace rdb)"
+  pg_primary="$(pg_pod rdb)"
+  # The temporary table's catalog transaction writes a commit after the database timestamp.
+  # Time-target replay can therefore reach the target using WAL archived before the delete.
+  target="$(psql_in "$instance" "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"');
+    CREATE TEMP TABLE dr_fence_replay_marker (marker integer)")" || fail "could not record a relational recovery point"
+  [[ "$target" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$ ]] ||
+    fail "the relational primary did not return an RFC3339 recovery point"
+  printf '%s\n' "$target" >"$target_file"
+  cmd_archive "$target_file"
+
+  say "deleting tenant $DR_FENCE_TENANT and waiting for its journal to complete"
+  adm 'mutation($t:String!){deleteTenant(token:$t)}' "$(jq -n --arg t "$DR_FENCE_TENANT" '{t:$t}')" |
+    jq -e '.deleteTenant == true' >/dev/null || fail "the API did not accept the tenant deletion"
+  wait_for 720 "the completed deletion of $DR_FENCE_TENANT" fence_deletion_record
+  fence_deletion_record >"$deletion_receipt" || fail "could not record the completed tenant deletion"
+  cmd_archive "$deletion_receipt"
+
+  # Each rebuild reads the original source and archives to its own stamped path.
+  event_source="$(tsdb_source)"
+  cmd_disaster "$deletion_receipt"
+  rebuild "$escrow_file" "the pre-deletion registry and latest events" "$event_source" '' '' "$target"
+  cmd_disaster "$deletion_receipt"
+  build_planted_dcctl "$DR_FENCE_PLANT_SITE"
+  dcctl="$planted_dcctl"
+  rebuild "$escrow_file" "the same restore points with the fence check omitted" "$event_source" '' fence "$target"
+  dcctl="$clean_dcctl"
+  cmd_disaster "$deletion_receipt"
+  rebuild "$escrow_file" "the latest registry and latest events" "$event_source"
+
+  wait_for_api user-management
+  # The recovered identity keeps its original password. Use a fresh login on this cluster.
+  admin_token="$(login superuser@devicechain.local "$admin_pw")" || fail "could not sign in to the recovered registry"
+  [[ -n "$admin_token" && "$admin_token" != null ]] || fail "recovered registry did not issue an identity token"
+  # shellcheck disable=SC2034 # read by hack/lib/area-rig.sh (admin_login)
+  admin_token_issued_at="$SECONDS"
+  [[ "$(fence_deletion_record)" == "$(cat "$deletion_receipt")" ]] || fail "the completed deletion record did not survive restore"
+  if refused="$(adm "$create" "$request" 2>&1 >/dev/null)"; then
+    fail "bootstrap admitted reuse of the deleted tenant token $DR_FENCE_TENANT"
+  fi
+  [[ "$refused" == *'error code(s) [TENANT_DELETED]:'* ]] ||
+    fail "the API did not refuse $DR_FENCE_TENANT as deleted: $refused"
+  say "RESTORE FENCE DRILL COMPLETE: skew held before Helm, the plant turned the judge red, and the latest pair still refuses the deleted tenant token"
+}
+
 case "${1:-all}" in
   up) cmd_up ;;
   archive) cmd_archive ;;
   disaster) cmd_disaster ;;
   restore) cmd_restore ;;
   control) cmd_control ;;
+  fences) cmd_fences ;;
   down) cmd_down ;;
   all)
     # Asked HERE, before `up`, rather than by cmd_restore an hour later.
@@ -3061,5 +3218,5 @@ recovered under a different key demonstrably could not.
 This is the evidence the ADR-028 recovery procedure rests on.
 $(dr_variant_line "$area")"
     ;;
-  *) fail "unknown command ${1}; try up | archive | disaster | restore | control | all | down | selftest" ;;
+  *) fail "unknown command ${1}; try up | archive | disaster | restore | control | fences | all | down | selftest" ;;
 esac

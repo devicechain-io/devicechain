@@ -94,7 +94,10 @@ hack/                         license headers, dev scripts, and the ten VALIDATI
                               mint judged straight after the recovery bootstrap, then its credentials
                               removed and repaired by `dcctl upgrade`, with a no-upgrade control and a
                               recovery bootstrap whose area repair is planted out; it shares its judges
-                              with `intent-rig.sh` through `hack/lib/area-rig.sh`),
+                              with `intent-rig.sh` through `hack/lib/area-rig.sh`; its opt-in
+                              `fences` stage restores a pre-deletion registry beside the latest
+                              events, which bootstrap must hold before Helm, with a planted-out
+                              check that must turn it red; run it when restore_fences.go changes),
                               `tofu-rerun-rig.sh` (a failed install recovers on re-run; run it when
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
                               `ota-rig.sh` (the reference device in examples/ota-device takes a
