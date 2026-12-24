@@ -15,7 +15,14 @@ import (
 	"gorm.io/gorm"
 )
 
+var directMQTT = ReplacementProof{
+	DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
+	HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
+	LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
+}
+
 type testBoundary struct {
+	proof          *ReplacementProof
 	reply          func(unitswap.Receipt) (unitswap.Receipt, error)
 	clear          func(unitswap.Binding) error
 	drain, qualify error
@@ -35,7 +42,23 @@ func (f testBoundary) ClearMQTT(_ context.Context, b unitswap.Binding, _ string,
 	}
 	return nil
 }
+func (f testBoundary) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) {
+	if f.proof != nil {
+		return *f.proof, nil
+	}
+	return directMQTT, nil
+}
 func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding) error { return f.qualify }
+
+func TestReplacementOffSkipsRouteSQL(t *testing.T) {
+	api, ctx := replacementTestApi(t)
+	d := seedReplacementDevice(t, api, ctx, "off")
+	api.Replacement = nil
+	stmts := countQueries(t, api)
+	_, err := api.prepareUnit(ctx, d, "operator", nil)
+	require.ErrorIs(t, err, unitswap.ErrUnavailable)
+	require.Empty(t, stmts.taken())
+}
 
 func TestReplacementRechecksFenceAfterMQTTClearance(t *testing.T) {
 	api, ctx := replacementTestApi(t)
