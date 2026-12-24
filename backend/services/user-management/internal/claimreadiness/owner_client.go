@@ -6,6 +6,7 @@ package claimreadiness
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -154,16 +155,26 @@ func retryOwner(ctx context.Context, err error) bool {
 }
 
 // Collect returns a verified receipt for the coordinator's existing locked
-// append. The census and continuity must carry the same frozen route proof.
-// Before COMMIT the writers must be the ones it froze: any other set needs a
-// new round. A committed epoch never gets one, so a pod replaced since must not
-// strand its acknowledgements. There the census just read is the inventory held
-// still across the call, and the coordinator has already qualified it.
+// append. The target selects the wire format: an ENFORCE step carries the
+// frozen route proof, and a return to SHADOW carries none, because it must
+// work after a route was lost. Neither format stands in for the other.
+// Before COMMIT the writers must be the ones the round froze: any other set
+// needs a new round. A committed epoch never gets one, so a pod replaced since
+// must not strand its acknowledgements. There the census just read is the
+// inventory held still across the call, and the coordinator has already
+// qualified it.
 func (c *OwnerClient) Collect(ctx context.Context, census Census, proof cj.ActivationProof, need Requirement, release *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
 	writers := census.routeWriterHash()
+	if c == nil || writers == nil {
+		return cj.ActivationReceipt{}, cj.ErrOwnerProof
+	}
+	frozen, shadow := census.Routes.WriterHash, proof.Target == control.ModeShadow
+	if shadow {
+		frozen = proof.CensusHash // the round of a return is bound to the writers alone
+	}
 	committed := need.Kind == cj.ReceiptAck || need.Kind == cj.ReceiptReleased
-	if c == nil || census.RoutePin == nil || writers == nil ||
-		!committed && !bytes.Equal(writers, census.Routes.WriterHash) || census.Routes.Check(*census.RoutePin, proof) != nil {
+	if shadow != (census.RoutePin == nil) || !committed && !bytes.Equal(writers, frozen) ||
+		!shadow && census.Routes.Check(*census.RoutePin, proof) != nil {
 		return cj.ActivationReceipt{}, cj.ErrOwnerProof
 	}
 	r, err := c.collect(ctx, census, proof, need, release)
@@ -176,39 +187,30 @@ func (c *OwnerClient) Collect(ctx context.Context, census Census, proof cj.Activ
 func (c *OwnerClient) collect(ctx context.Context, census Census, proof cj.ActivationProof, need Requirement, release *cj.ActivationReceipt) (cj.ActivationReceipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, cj.OwnerRPCTimeout)
 	defer cancel()
-	pin := *census.RoutePin
 	keys := c.keys(ctx)
-	s, err := cj.VerifyRouteContinuity(census.RouteContinuity, keys.Live, pin, time.Now())
-	if err != nil {
-		return cj.ActivationReceipt{}, err
-	}
 	boot, ip, err := c.collectBoot(ctx, census, need)
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
-	floor := pin.Floors.Device
-	if need.Owner == cj.CommandDelivery {
-		floor = pin.Floors.Command
+	floors := census.Floors
+	if census.RoutePin != nil {
+		floors = census.RoutePin.Floors
 	}
-	proof.ErasureEpoch = &floor
-	o := cj.OwnerOperation{ActivationProof: proof, Owner: need.Owner, Action: need.Kind, Subject: need.Subject,
-		Boot: boot, Deadline: s.Placement.Deadline, Continuity: census.RouteContinuity}
-	if release != nil {
-		o.Release = release.Evidence
-	}
+	o := cj.OwnerOperation{ActivationProof: proof, Owner: need.Owner, Action: need.Kind, Subject: need.Subject, Boot: boot}
+	o.ErasureEpoch = &floors.Device
 	if need.Owner == cj.CommandDelivery {
+		o.ErasureEpoch = &floors.Command
 		switch need.Kind {
 		case cj.ReceiptAck, cj.ReceiptReleased:
-			o.DeviceErasureEpoch = &pin.Floors.Device
+			o.DeviceErasureEpoch = &floors.Device
 		case cj.ReceiptGrantsClear:
 			o.ClearedBoots = census.ClearedBoots()
 		}
 	}
-	q, err := cj.NewRouteOperation(o, census.Routes)
-	if err != nil {
-		return cj.ActivationReceipt{}, err
+	if release != nil {
+		o.Release = release.Evidence
 	}
-	payload, err := q.Encode(pin, keys.Live, time.Now())
+	action, payload, verify, err := censusRequest(census, o, keys)
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
@@ -216,14 +218,53 @@ func (c *OwnerClient) collect(ctx context.Context, census Census, proof cj.Activ
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
-	answer, _, err := c.exchange(ctx, ip, boot, keys, "route-operation", request)
+	answer, _, err := c.exchange(ctx, ip, boot, keys, action, request)
 	if err != nil {
 		return cj.ActivationReceipt{}, err
 	}
 	if !c.sameWriters(ctx, census) {
 		return cj.ActivationReceipt{}, cj.ErrOwnerProof
 	}
-	return q.VerifyReceipt(request, answer, keys, pin, time.Now())
+	return verify(request, answer)
+}
+
+// censusRequest completes o with the census's placement statement and encodes it
+// for the endpoint that serves the target. An operation never outlives that
+// statement: a receipt before COMMIT is valid until the operation's deadline.
+func censusRequest(census Census, o cj.OwnerOperation, keys cj.CollectorKeys) (action string, payload []byte, verify func(request, answer []byte) (cj.ActivationReceipt, error), err error) {
+	if census.RoutePin == nil {
+		var s cj.Continuity
+		raw, err := cj.VerifyActivationEvidence(cj.PurposeContinuity, census.Continuity, keys.Live)
+		if err == nil {
+			err = json.Unmarshal(raw, &s)
+		}
+		if err != nil {
+			return "", nil, nil, err
+		}
+		o.Deadline, o.Continuity = s.Deadline, census.Continuity
+		payload, err = o.Encode()
+		return "operation", payload, func(request, answer []byte) (cj.ActivationReceipt, error) {
+			return o.VerifyReceipt(request, answer, keys, time.Now())
+		}, err
+	}
+	pin := *census.RoutePin
+	s, err := cj.VerifyRouteContinuity(census.RouteContinuity, keys.Live, pin, time.Now())
+	if err != nil {
+		return "", nil, nil, err
+	}
+	o.Deadline, o.Continuity = s.Placement.Deadline, census.RouteContinuity
+	bind := cj.NewRouteOperation
+	if census.Held {
+		bind = cj.NewRecoveryOperation
+	}
+	q, err := bind(o, census.Routes)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	payload, err = q.Encode(pin, keys.Live, time.Now())
+	return "route-operation", payload, func(request, answer []byte) (cj.ActivationReceipt, error) {
+		return q.VerifyReceipt(request, answer, keys, pin, time.Now())
+	}, err
 }
 
 // sameWriters enumerates the pods again: an answer counts only if no writer

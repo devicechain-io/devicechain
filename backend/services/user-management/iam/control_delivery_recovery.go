@@ -48,14 +48,34 @@ func (r journalRequest) committedEnforce() bool {
 		r.Phase == releaseActivation || r.Phase == completeActivation)
 }
 
-func deliveryLoss(v cr.Census, tenant string) string {
+// deliveryLoss judges a census that carries the pinned manifest of r. A route can
+// read excluded again after it was open for a while, so the parts are compared too.
+func deliveryLoss(v cr.Census, r journalRequest) (string, error) {
 	if len(v.RecoveryBlockers()) != 0 {
-		return "PARTICIPATION_LOST"
+		return "PARTICIPATION_LOST", nil
 	}
-	if len(v.RouteBlockers(tenant)) != 0 {
-		return "EXCLUSION_LOST"
+	if len(v.RouteBlockers(r.TenantId)) != 0 {
+		return "EXCLUSION_LOST", nil
 	}
-	return ""
+	part, err := v.LostPart(r.TenantId, r.Phase != completeActivation)
+	if err != nil || part == "" {
+		return "", err
+	}
+	return "EXCLUSION_LOST", nil
+}
+
+// pinCommitted puts the frozen manifest of a committed ENFORCE onto v.
+func (c *Coordinator) pinCommitted(db *gorm.DB, r journalRequest, v *cr.Census) error {
+	var pin journalReceipt
+	slot := storeProof(cj.UserManagement, cj.ReceiptCensus)
+	if err := db.Where("tenant_id = ? AND incarnation = ? AND epoch = ? AND proof_round = ? AND owner = ? AND kind = ?",
+		r.TenantId, r.Incarnation, r.Epoch, r.ProofRound, slot.Owner, slot.Kind).Take(&pin).Error; err != nil {
+		return err
+	}
+	if !r.committedEnforce() || !matchesReceipt(pin.ActivationReceipt, r.proof(pin.CensusHash), slot) {
+		return errActivationFenced
+	}
+	return c.pinnedCensus(db, pin.ActivationReceipt, v)
 }
 
 // An owner process answers one full read at a time, so a background scan often
@@ -66,8 +86,28 @@ func deliveryLoss(v cr.Census, tenant string) string {
 // and without renewal each release expires anyway. One silent writer may only be a
 // pod that is starting, so its silence has to last (silenceLasts). An answer that
 // disqualifies a writer, and a pod nobody qualified, are recorded at once.
-func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, tenant string) (string, error) {
-	reason := deliveryLoss(v, tenant)
+func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, r journalRequest) (string, error) {
+	tenant := r.TenantId
+	reason, err := deliveryLoss(v, r)
+	if err != nil {
+		return "", err
+	}
+	// An owner can report a route that this build does not judge. That blocks an
+	// activation, but it does not show that a release lost anything.
+	// Say which one when it changes, so that it cannot stay unnoticed.
+	var unknown []string
+	lost := false
+	for _, b := range v.RouteBlockers(tenant) {
+		if b.Code == "ROUTE_UNRECOGNIZED" {
+			unknown = append(unknown, b.Area+"/"+b.Subject)
+		} else {
+			lost = true
+		}
+	}
+	answered := v.Evidence[cj.DeviceManagement].Tenant == tenant && v.Evidence[cj.CommandDelivery].Tenant == tenant
+	if answered {
+		c.losses.unjudged(tenant, strings.Join(unknown, " "))
+	}
 	// Only these two hold a guard. Evidence can name an area that has none.
 	areas := []string{cj.DeviceManagement, cj.CommandDelivery}
 	disarmed := false
@@ -89,7 +129,7 @@ func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, t
 		silent = slices.DeleteFunc(silent, func(w cr.SilentWriter) bool { return !slices.Contains(again, w) })
 		if !other && !otherAgain && c.losses.silentSince(tenant, silent) < silenceLasts {
 			// Both owners may still have answered in full, and a route that opened does not wait.
-			if v.Evidence[cj.DeviceManagement].Tenant != tenant || v.Evidence[cj.CommandDelivery].Tenant != tenant || len(v.RouteBlockers(tenant)) == 0 {
+			if !answered {
 				return "", errActivationFenced
 			}
 			reason = "EXCLUSION_LOST"
@@ -97,23 +137,11 @@ func (c *Coordinator) backgroundDeliveryLoss(ctx context.Context, v cr.Census, t
 	} else {
 		c.losses.silentSince(tenant, nil)
 	}
-	// An owner can report a route that this build does not judge. That blocks an
-	// activation, but it does not show that a release lost anything.
-	// Say which one when it changes, so that it cannot stay unnoticed.
-	var unknown []string
-	lost := false
-	for _, b := range v.RouteBlockers(tenant) {
-		if b.Code == "ROUTE_UNRECOGNIZED" {
-			unknown = append(unknown, b.Area+"/"+b.Subject)
-		} else {
-			lost = true
-		}
-	}
-	if v.Evidence[cj.DeviceManagement].Tenant == tenant && v.Evidence[cj.CommandDelivery].Tenant == tenant {
-		c.losses.unjudged(tenant, strings.Join(unknown, " "))
-	}
 	if reason == "EXCLUSION_LOST" && !lost {
-		return "", errActivationFenced
+		// Every judged route reads excluded, but one may have opened and closed again.
+		if part, err := v.LostPart(tenant, r.Phase != completeActivation); err != nil || part == "" {
+			return "", errors.Join(errActivationFenced, err)
+		}
 	}
 	return reason, ctx.Err()
 }

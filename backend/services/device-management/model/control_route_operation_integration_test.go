@@ -129,10 +129,25 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
  (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest)
  VALUES (?, ?, 'late', 'old-pod', 0, 0, 0, 'unit', 1, ?)`, tenant, RouteDesiredConfiguration, "sha256:"+strings.Repeat("a", 64)).Error)
 	require.ErrorIs(t, step(second, j.ReceiptAck), errControlDeferred, "a publish is unfinished")
+	// After COMMIT that would strand the tenant. Under this owner's delivery hold, and only then,
+	// a recovery step finishes the activation without the part.
+	recovery := second
+	recovery.Recovery = true
+	require.ErrorIs(t, step(recovery, j.ReceiptAck), errControlDeferred, "no hold, no recovery")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	raw, err := j.DeliveryOperation{Held: second.Proof.ActivationBinding, Boot: o.Boot, Deadline: now.Add(10 * time.Second),
+		Continuity: o.Statement(t, second.Proof, &second.Pin.Floors, now.Add(20*time.Second))}.Encode()
+	require.NoError(t, err)
+	_, err = api.AnswerDelivery(ctx, o.OwnerProcess, o.Sign(t, j.PurposeActivationBinding, raw))
+	require.NoError(t, err)
+	require.ErrorIs(t, step(second, j.ReceiptAck), errControlDeferred, "an ordinary step still needs the part")
+	require.Error(t, step(recovery, j.ReceiptStaged), "recovery stages nothing")
+	require.NoError(t, step(recovery, j.ReceiptAck))
 	require.NoError(t, sys.Exec(`DELETE FROM `+desiredObligationTable+` WHERE tenant_id = ?`, tenant).Error)
 	for _, kind := range []j.ReceiptKind{j.ReceiptAck, j.ReceiptAck, j.ReceiptReleased, j.ReceiptReleased} {
 		require.NoError(t, step(second, kind), kind)
 	}
+	require.NoError(t, step(recovery, j.ReceiptReleased), "the hold outlives the release")
 	next.ProofRound++
 	third := o.NewRound(t, j.DeviceManagement, next, own, 3)
 	require.Error(t, step(third, j.ReceiptStaged), "a committed epoch takes no new round")

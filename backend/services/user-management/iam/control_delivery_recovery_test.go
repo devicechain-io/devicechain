@@ -503,6 +503,7 @@ func checkRestrictedRecovery(t *testing.T, c *Coordinator, in ControlRequest, st
 		require.NoError(t, db.Take(&saved).Error)
 		require.NotEmpty(t, saved.DeviceHoldAck)
 		require.NotEmpty(t, saved.CommandHoldAck)
+		require.Equal(t, p.Target == control.ModeEnforce, v.Held)
 		if p.Target == control.ModeEnforce {
 			require.Equal(t, original.proof(hash), p)
 			require.Contains(t, []cj.ReceiptKind{cj.ReceiptAck, cj.ReceiptReleased}, w.Kind)
@@ -629,6 +630,92 @@ func TestRestrictedRecoveryRefusals(t *testing.T) {
 			require.Equal(t, commitActivation, r.Phase)
 		})
 	}
+}
+
+// A route that opened and closed again reads excluded, but it is not the closure this activation
+// stands on. An owner refuses its next step over that, so user-management has to notice it.
+func TestAReplacedPartIsALossThoughItsRouteReadsExcluded(t *testing.T) {
+	type change func(*cj.RouteComponentEvidence)
+	generation := func(p *cj.RouteComponentEvidence) { p.Generation++ }
+	digest := func(p *cj.RouteComponentEvidence) { p.Digest = make([]byte, 32) }
+	admission := func(p *cj.RouteComponentEvidence) { p.AdmissionGeneration++ }
+	gone := func(p *cj.RouteComponentEvidence) { p.Part = "" }
+	for name, tc := range map[string]struct {
+		steps  int
+		change change
+		lost   bool
+	}{
+		"closed again, committed":    {3, generation, true},
+		"closed again, acknowledged": {4, generation, true},
+		"closed again, released":     {5, generation, true},
+		"closed again, complete":     {6, generation, true},
+		"other evidence, complete":   {6, digest, true},
+		"part gone, complete":        {6, gone, true},
+		"new admission, committed":   {3, admission, true},
+		"new admission, complete":    {6, admission, false}, // an upgrade raised the writer floor
+	} {
+		for _, owner := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+			t.Run(name+" "+owner, func(t *testing.T) {
+				ctx := t.Context()
+				c, f, in := abortFixture(t, tc.steps)
+				c.scan = func(ctx context.Context, tenant, revision string) cr.Census {
+					v := f.census(ctx, tenant, revision)
+					tc.change(&v.Evidence[owner].RouteComponents[0])
+					require.Empty(t, v.RouteBlockers(tenant), "every route still reads excluded")
+					return v
+				}
+				status, err := c.Status(ctx, in.Tenant)
+				require.NoError(t, err)
+				require.Equal(t, tc.steps == 6 && !tc.lost, status.Active)
+				if tc.steps == 6 {
+					err = c.ReviewReleased(ctx)
+				} else {
+					err = c.Resume(ctx)
+				}
+				require.Equal(t, tc.lost, err != nil, "%v", err)
+				var d deliveryRecovery
+				require.NoError(t, f.db.Limit(1).Find(&d).Error)
+				require.Equal(t, tc.lost, d.Reason == "EXCLUSION_LOST")
+				if !tc.lost {
+					return
+				}
+				f.hold = func(cj.DeliveryOperation) error { return nil }
+				back := requested(in.Tenant)
+				back.RequestID, back.Target = "back", control.ModeShadow
+				back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+				_, err = c.Request(ctx, back)
+				require.NoError(t, err)
+				for range max(1, 6-tc.steps) + 6 {
+					require.NoError(t, c.Resume(ctx))
+				}
+				status, err = c.Status(ctx, in.Tenant)
+				require.NoError(t, err)
+				require.Equal(t, completeActivation, status.Phase)
+				require.False(t, status.Fenced || status.Active)
+				require.Equal(t, control.ModeShadow, status.Effective)
+			})
+		}
+	}
+}
+
+// An operator who asks for the return first records the same loss.
+func TestAReturnRecordsAReplacedPart(t *testing.T) {
+	ctx := t.Context()
+	c, f, in := abortFixture(t, 6)
+	c.scan = func(ctx context.Context, tenant, revision string) cr.Census {
+		v := f.census(ctx, tenant, revision)
+		v.Evidence[cj.CommandDelivery].RouteComponents[0].Generation++
+		return v
+	}
+	back := requested(in.Tenant)
+	back.RequestID, back.Target = "back", control.ModeShadow
+	back.ExpectedRevision, back.ExpectedEffectiveRevision = 2, 2
+	status, err := c.Request(ctx, back)
+	require.NoError(t, err)
+	require.Equal(t, "QUEUED", status.Phase)
+	var d deliveryRecovery
+	require.NoError(t, f.db.Take(&d).Error)
+	require.Equal(t, "EXCLUSION_LOST", d.Reason)
 }
 
 func TestCompletedRecoveryWaitsForAuditedReturn(t *testing.T) {

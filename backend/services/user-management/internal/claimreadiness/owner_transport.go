@@ -14,8 +14,8 @@ import (
 // NewOwners is the coordinator's owner transport: the capability scan, the receipt
 // collection, the abort, recovery and delivery calls and the registry readback, all
 // over the one signed owner client. It is nil unless the build enforces, because the
-// client is, and then the coordinator is not armed. Collect refuses every census that
-// carries no pinned route manifest.
+// client is, and then the coordinator is not armed. Collect asks for an ENFORCE receipt
+// only with a pinned route manifest, and for a return to SHADOW only without one.
 func NewOwners(client *OwnerClient, capabilities Capabilities) *Owners {
 	if client == nil || capabilities == nil {
 		return nil

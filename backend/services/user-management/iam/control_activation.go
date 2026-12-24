@@ -367,7 +367,14 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return errCheckWriters
 			}
 			if source.committedEnforce() {
-				if reason := deliveryLoss(*writers, in.Tenant); reason != "" {
+				if err := c.pinCommitted(tx, source, writers); err != nil {
+					return err
+				}
+				reason, err := deliveryLoss(*writers, source)
+				if err != nil {
+					return err
+				}
+				if reason != "" {
 					if !source.onPolicy(p) {
 						return ErrControlAdmissionPolicyRevision
 					}
