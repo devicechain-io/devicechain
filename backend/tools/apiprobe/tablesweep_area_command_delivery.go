@@ -20,6 +20,7 @@ var tableSweepExemptionsCommandDelivery = tableSweepArea{
 		"command-delivery.command_dispatch_gates":         "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
 		"command-delivery.command_dispatch_reservations":  "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
 		"command-delivery.control_handoff_receipts":       "Private dispatch coordination is dormant. Covered by the owner migration and purge drill.",
+		"command-delivery.control_activation_rounds":      "STAGED records the manifest an activation was opened with. Activation is dormant and the purge drill seeds this table.",
 		"command-delivery.control_activation_undo":        "PREPARE captures a private before-image. Activation is dormant and the purge drill seeds this table.",
 		"command-delivery.control_activation_aborts":      "Only a signed ABORT writes a tombstone. Activation is dormant and the purge drill seeds this table.",
 		"command-delivery.control_delivery_holds":         "The owner requires a signed delivery operation. Activation is dormant and the purge drill seeds this table.",

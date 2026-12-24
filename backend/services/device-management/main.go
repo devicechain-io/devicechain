@@ -1536,6 +1536,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
+			ownerTransport.RouteOperation = Api.AnswerRouteOperation
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))

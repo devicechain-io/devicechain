@@ -616,7 +616,12 @@ func TestOwnerTLS(t *testing.T) {
 		resp.Body.Close()
 		require.Equal(t, status, resp.StatusCode)
 	}
-	topic("operation?ignored", auth, 400)
+	// Refused before the body is read, so over a socket the close can reset the
+	// client before it reads the answer.
+	ignored := httptest.NewRequest(http.MethodPost, ownerPrefix+"operation?ignored", bytes.NewReader(auth))
+	ignored.Header.Set("Content-Type", ownerMedia)
+	_, status := tr.handle(t.Context(), httptest.NewRecorder(), ignored)
+	require.Equal(t, 400, status)
 	topic("operation", bytes.Replace(auth, []byte("STAGED"), []byte("ACK"), 1), 403)
 	topic("operation", signed(t, PurposeActivationBinding, f.issuer, append([]byte(`{"Action":"STAGED",`), auth[activationEvidenceHeader+1:]...)), 400)
 	topic("operation", make([]byte, MaxOwnerBytes+1), 413)

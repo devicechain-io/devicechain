@@ -19,9 +19,11 @@ func TestRouteProofRequiresUniqueOwnerEvidence(t *testing.T) {
 	for _, r := range excludedRoutes {
 		t.Run(r.route, func(t *testing.T) {
 			check := func(owner, tenant string, routes ...cj.RouteEvidence) string {
-				c := Census{Evidence: map[string]cj.ReadinessEvidence{
-					owner: {Tenant: tenant, Routes: routes},
-				}}
+				c, _, _, _ := routeCensusFixture(t)
+				c.Evidence = map[string]cj.ReadinessEvidence{owner: {Tenant: tenant, Routes: routes}}
+				if r.route == "HTTP_PULL" { // the other owner's half stands throughout
+					c.Evidence[cj.CommandDelivery] = pullParts("CLOSED", "CLAIMS_CLOSED", "RESPONSES_CLEAR")
+				}
 				for _, b := range c.RouteBlockers("acme") {
 					if b.Code == r.route+"_EXCLUSION_UNPROVEN" {
 						require.Equal(t, r.area, b.Area)
@@ -68,7 +70,8 @@ func TestOnlyFullReadRequestsRoutes(t *testing.T) {
 // Evidence this build does not recognize names a way to send that nothing here has judged.
 func TestUnrecognizedRouteEvidenceBlocks(t *testing.T) {
 	clear := func() Census {
-		c := Census{Evidence: map[string]cj.ReadinessEvidence{}}
+		c, _, _, _ := routeCensusFixture(t)
+		c.Evidence = map[string]cj.ReadinessEvidence{cj.CommandDelivery: pullParts("CLOSED", "CLAIMS_CLOSED", "RESPONSES_CLEAR")}
 		for _, r := range excludedRoutes {
 			e := c.Evidence[r.owner]
 			e.Tenant = "acme"
@@ -167,4 +170,62 @@ func TestOwnersRenewOnTheRoutesThisTableRequires(t *testing.T) {
 			require.Equal(t, []string{r.Route}, missing.OpenRoutes(owner), "the owner does not require %s", r.Route)
 		}
 	}
+}
+
+// pullParts is what command-delivery says about its half of HTTP_PULL: a state in words, never
+// Excluded, and the parts its store proves.
+func pullParts(state string, parts ...string) cj.ReadinessEvidence {
+	e := cj.ReadinessEvidence{Tenant: "acme", Routes: []cj.RouteEvidence{{Route: "HTTP_PULL", Subject: state}}}
+	for _, part := range parts {
+		e.RouteComponents = append(e.RouteComponents, cj.RouteComponentEvidence{Route: "HTTP_PULL", Part: part,
+			Generation: 1, Digest: bytes.Repeat([]byte{1}, 32), AdmissionGeneration: 1})
+	}
+	return e
+}
+
+// Both owners close HTTP pull, and neither answer stands in for the other's.
+func TestHTTPPullNeedsBothOwners(t *testing.T) {
+	c, _, _, _ := routeCensusFixture(t)
+	types := cj.ReadinessEvidence{Tenant: "acme", Routes: []cj.RouteEvidence{{Route: "HTTP_PULL", Excluded: true}}}
+	complete := pullParts("CLOSED", "CLAIMS_CLOSED", "RESPONSES_CLEAR")
+	pull := func(dm, cd cj.ReadinessEvidence) (subject string) {
+		c.Evidence = map[string]cj.ReadinessEvidence{cj.DeviceManagement: dm, cj.CommandDelivery: cd}
+		for _, b := range c.RouteBlockers("acme") {
+			require.NotEqual(t, "ROUTE_UNRECOGNIZED", b.Code)
+			if b.Code == "HTTP_PULL_EXCLUSION_UNPROVEN" {
+				subject = b.Subject
+			}
+		}
+		return subject
+	}
+	require.Empty(t, pull(types, complete))
+	for name, cd := range map[string]cj.ReadinessEvidence{
+		"open": pullParts("OPEN"), "closing": pullParts("CLOSING (2 outstanding attempts)"), "unknown": pullParts("UNKNOWN"),
+		"silent": {Tenant: "acme"}, "responses only": pullParts("CLOSED", "RESPONSES_CLEAR"),
+	} {
+		require.Equal(t, "CLAIMS_CLOSED evidence from command-delivery", pull(types, cd), name)
+	}
+	require.Equal(t, "RESPONSES_CLEAR evidence from command-delivery", pull(types, pullParts("CLOSED", "CLAIMS_CLOSED")))
+	peer := pullParts("CLOSED", "CLAIMS_CLOSED", "RESPONSES_CLEAR")
+	peer.Tenant = "peer"
+	require.NotEmpty(t, pull(types, peer), "another tenant's parts")
+	require.NotEmpty(t, pull(cj.ReadinessEvidence{Tenant: "acme"}, complete), "device-management said nothing")
+	types.Routes[0] = cj.RouteEvidence{Route: "HTTP_PULL", Subject: "device types: 1"}
+	require.Equal(t, "device types: 1", pull(types, complete))
+}
+
+// A second pod that is starting has no container yet. The store still says the
+// route is closed, so nothing was lost, but an activation must not open.
+func TestStartingPodDoesNotReopenHTTPPull(t *testing.T) {
+	c, _, _, _ := routeCensusFixture(t)
+	c.Evidence = map[string]cj.ReadinessEvidence{
+		cj.DeviceManagement: {Tenant: "acme", Routes: []cj.RouteEvidence{{Route: "HTTP_PULL", Excluded: true}}},
+		cj.CommandDelivery:  pullParts("CLOSED", "CLAIMS_CLOSED", "RESPONSES_CLEAR"),
+	}
+	pull := func(blockers []cj.ReadinessBlocker) bool {
+		return slices.ContainsFunc(blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "HTTP_PULL_EXCLUSION_UNPROVEN" })
+	}
+	c.Writers[cj.CommandDelivery] = append(c.Writers[cj.CommandDelivery], Writer{Name: "starting", UID: "starting"})
+	require.False(t, pull(c.RouteBlockers("acme")))
+	require.True(t, pull(c.ReadinessBlockers("acme")))
 }
