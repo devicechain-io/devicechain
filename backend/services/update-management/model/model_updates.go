@@ -192,7 +192,8 @@ type UpdateAssignmentView struct {
 	// Pin is the signature the assignment is pinned to and the signer that made it. It is nil when
 	// the assignment pins none, and ALSO nil when it pins one that could not be read: the two are
 	// told apart by Assignment.SignatureId, and only the first may be sent as UNVERIFIED.
-	Pin *SignaturePin
+	Pin         *SignaturePin
+	issuerScope issuerScope
 }
 
 // SignaturePin is a pinned signature with the signer row that gives it meaning.
