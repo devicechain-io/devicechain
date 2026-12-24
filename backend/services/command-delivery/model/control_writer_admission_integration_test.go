@@ -56,6 +56,11 @@ func TestClaimsV20CDWriterCatalog(t *testing.T) {
 	writeradmission.Catalog(t, db, CheckControlWriterAdmission, inspectHandoffGuard)
 }
 
+func TestClaimsV20CDWriterFloorRaise(t *testing.T) {
+	db := newPostgresApiOn(t, fmt.Sprintf("dccdfloor%d", time.Now().UnixNano())).RDB.DB(core.WithSystemContext(t.Context()))
+	writeradmission.FloorRaise(t, db, ControlWriterFloor)
+}
+
 func TestClaimsV20CDWriterRaceAndReplay(t *testing.T) {
 	instance := fmt.Sprintf("dccdraise%d", time.Now().UnixNano())
 	open := func() *gorm.DB {
