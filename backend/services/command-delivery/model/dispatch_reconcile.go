@@ -19,14 +19,24 @@ import (
 
 var _ h.Reconciler = (*DispatchStore)(nil)
 
-// attemptStatus is the status of a stored attempt. HANDED_OFF is always a
-// confirmed handoff here, because ReconcileAttempt refuses an assumed one.
-func attemptStatus(r dispatchReservation) h.Status {
-	d := h.Disposition{Kind: h.NoHandoff}
+// Read under the gate lock. A failed receipt lookup must never certify a send.
+func attemptStatus(tx *gorm.DB, r dispatchReservation) (h.Status, error) {
+	status := h.Status{Attempt: r.Attempt, State: r.State, Disposition: h.Disposition{Kind: h.NoHandoff}}
 	if r.State == h.HandedOff {
-		d.Kind = h.Confirmed
+		end, err := receiptAt(tx, r.receiptBinding(), string(h.HolderStopped))
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			status.Disposition.Kind = h.Confirmed
+		case err != nil:
+			return h.Status{}, err
+		default:
+			status.Disposition = h.Disposition{Kind: h.HolderStopped, DecisionHash: h.Digest(end.Digest)}
+			if !status.Valid() {
+				return h.Status{}, errControlDeferred
+			}
+		}
 	}
-	return h.Status{Attempt: r.Attempt, State: r.State, Disposition: d}
+	return status, nil
 }
 
 // unresolvedCursor is a place in one tenant incarnation's unresolved attempts.
@@ -134,7 +144,10 @@ func (s *DispatchStore) InspectAttempt(ctx context.Context, in h.Envelope[h.Atte
 			DispatchExpected{Workload: h.WorkloadReconciler, Binding: r.Attempt.Request.Binding}); err != nil {
 			return err
 		}
-		out.Body = attemptStatus(r)
+		out.Body, err = attemptStatus(tx, r)
+		if err != nil {
+			return err
+		}
 		out.Body.Nonce = q.Nonce
 		_, err = s.Authority.Sign(ctx, q.Binding, h.OpStatus, in.Certificate.Producer, &out)
 		return err
@@ -199,8 +212,7 @@ func storedBegin(tx *gorm.DB, r dispatchReservation) (h.Send, h.Digest, error) {
 
 // ReconcileAttempt resolves an attempt whose holder can no longer report it.
 // Only records judged by the authority resolve it, never elapsed time.
-// An operator's assumed handoff is refused: nothing here records its
-// disposition yet, and without that it would read as a confirmed one.
+// Operator decisions still require their own verification and receipt.
 func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Reconciliation]) (h.Envelope[h.Status], error) {
 	var out h.Envelope[h.Status]
 	report := in.Body
@@ -256,7 +268,10 @@ func (s *DispatchStore) ReconcileAttempt(ctx context.Context, in h.Envelope[h.Re
 			r.State = next
 		}
 		// The nonce belongs to a read, so this reply has none.
-		out.Body = attemptStatus(r)
+		out.Body, err = attemptStatus(tx, r)
+		if err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {

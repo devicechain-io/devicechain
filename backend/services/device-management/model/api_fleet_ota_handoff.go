@@ -163,11 +163,20 @@ func fleetOTARequest(op *FleetOperation, line *FleetOperationLine) (ota.FleetHan
 	if !line.OTATenantEpoch.Valid {
 		return ota.FleetHandoff{}, errors.New("OTA reservation is missing its tenant epoch")
 	}
+	var generation *int64
+	if line.PostedValue.Valid {
+		value, err := strconv.ParseInt(line.PostedValue.String, 10, 64)
+		if err != nil || value < 0 {
+			return ota.FleetHandoff{}, errors.New("invalid sealed OTA physical generation")
+		}
+		generation = &value
+	}
 	return ota.FleetHandoff{
 		TenantEpoch:    line.OTATenantEpoch.Time.UTC(),
 		SourceInstance: line.OTASourceInstance.String, OperationID: line.OperationId, LineID: int64(line.ID),
 		DeviceToken: line.TargetKey, DeviceIncarnation: line.TargetIncarnation.Int64,
-		ArtifactID: uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
+		UnitGeneration: generation,
+		ArtifactID:     uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
 		Component: intent.Component, MinimumTrust: intent.MinimumTrust, SignerToken: intent.SignerToken,
 	}, nil
 }

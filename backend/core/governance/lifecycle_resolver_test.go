@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 
 	"github.com/stretchr/testify/assert"
@@ -105,8 +106,9 @@ func TestLifecycleDeletedReadsTheUnusualStates(t *testing.T) {
 	}{
 		{LifecycleActive, false},
 		{"purging", true},
-		{"", false},           // broken answer → fail open
-		{"quarantined", true}, // a state this build is too old to name → fail closed
+		{"", false},                // broken answer → fail open
+		{"quarantined", true},      // a state this build is too old to name → fail closed
+		{"creation_pending", true}, // what an enforcing user-management returns; a build that predates it must hold, never serve
 	}
 	for _, c := range cases {
 		assert.Equalf(t, c.want, lifecycleDeleted(c.state), "lifecycleDeleted(%q)", c.state)
@@ -314,4 +316,19 @@ func lifecyclePeersFixture(t *testing.T, user config.UserManagementConfiguration
 		UserManagement: user,
 		ServiceAuth:    config.ServiceAuthConfiguration{Secret: secret},
 	}, "command-delivery")
+}
+
+func TestLifecycleGateHoldsAnUnverifiedBirthWithEnforcement(t *testing.T) {
+	r := lifecycleWith((&fixedLifecycle{state: "creation_pending"}).fetch)
+	require.Equal(t, control.Enforced, r.Deleted("new-tenant"))
+	quiesce(t, r)
+	require.True(t, r.Deleted("new-tenant"))
+
+	gate := NewTenantLifecycleGateFor(lifecyclePeersFixture(t, config.UserManagementConfiguration{}, ""), nil)
+	if control.Enforced {
+		require.NotNil(t, gate)
+		require.True(t, gate("new-tenant"))
+	} else {
+		require.Nil(t, gate)
+	}
 }

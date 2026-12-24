@@ -765,3 +765,29 @@ func exerciseBrokerRefusedAuthorization(t *testing.T, f *dispatchFixture, reques
 	require.Equal(t, h.NotSent, after.State)
 	require.ErrorIs(t, keep.grant.Consume(func(time.Time) error { t.Fatal("a settled right reached the wire"); return nil }), errControlDeferred)
 }
+
+// A publish that panics leaves nothing known: the running mark is cleared, no
+// definite record is kept, and this boot can still answer "could not tell".
+func TestBrokerPublishPanicClearsTheRunningMark(t *testing.T) {
+	f := newDispatchFixture(t)
+	request := f.request.Body
+	p, _, _, _ := brokerBoot(t, f, request.Binding)
+	box := &interruptedBrokerOutbox{BrokerSettlementOutbox: BrokerSettlementOutbox{Store: f.DispatchStore}}
+	client, err := cmddownlink.NewReservationClient(f.DispatchStore, p, box)
+	require.NoError(t, err)
+	reserved, err := client.Reserve(f.ctx, request)
+	require.NoError(t, err)
+	a := reserved.Attempt()
+	require.Panics(t, func() {
+		_ = reserved.Send(f.ctx, h.Digest{1}, func(time.Time) (h.Outcome, h.Digest, error) { panic("broker client") })
+	})
+	require.NotContains(t, p.running, a.WinningNonce)
+	require.NotContains(t, p.finished, a.WinningNonce)
+	r, err := storedAttempt(f.db, request.Binding)
+	require.NoError(t, err)
+	unsure, err := p.SignSettlement(f.ctx, h.Settlement{Attempt: a, SendHash: h.Digest(r.SendHash),
+		Outcome: h.Indeterminate, EvidenceHash: h.Digest{2}})
+	require.NoError(t, err)
+	_, err = f.SettleDispatch(f.ctx, unsure)
+	require.NoError(t, err)
+}

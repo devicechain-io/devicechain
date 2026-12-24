@@ -59,6 +59,25 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 	return api.finishControlReadiness(ctx, out, placement, incarnation)
 }
 
+// CheckRelease proves this store's part of a release before it is renewed.
+func (api *Api) CheckRelease(ctx context.Context) error {
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	return api.ControlJournal.CheckRelease(ctx, controljournal.DeviceManagement, deviceGuardTriggers, schema.CheckReleaseCatalog,
+		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			tx = tx.WithContext(schema.WithCheckedCatalog(tx.Statement.Context))
+			out.CanEnforce = control.Enforced
+			incarnation, err := controljournal.EvidenceIncarnation(tx, out.Tenant, now)
+			if err != nil {
+				return err
+			}
+			b := bindingOf(out.Tenant, placement, incarnation)
+			if _, err := controljournal.FloorRoute(ctx, controljournal.DeviceManagement, out.Tenant, b.epoch, placement, now); err != nil {
+				return err
+			}
+			return deviceRouteEvidence(tx, out, b)
+		})
+}
+
 func (api *Api) finishControlReadiness(ctx context.Context, out controljournal.ReadinessEvidence,
 	placement rdb.EvidencePlacement, incarnation rdb.TenantIncarnation,
 ) (controljournal.ReadinessEvidence, error) {

@@ -197,7 +197,7 @@ type Api struct {
 	PlacementMirror controljournal.PlacementMirror
 	shadow          *shadowSender
 
-	DispatchRecovery *DispatchRecovery
+	Dispatch *DispatchStore
 	// dispatchScanRotation orders each tenant's questions in the general evidence scan.
 	dispatchScanRotation *scanRotation
 	// beforeBatchCancelCommit, when set by a test, runs inside CancelCommandBatch's

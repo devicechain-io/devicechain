@@ -11595,7 +11595,7 @@ type BulkChangeLine {
   otaAttemptToken: String
   """The value the device held before, as JSON. Null until the line is applied."""
   prior: String
-  """The value that was applied, as JSON."""
+  """The value that was applied, as JSON. Null for a firmware update line, which applies no value."""
   postedValue: String
   """The configuration revision the application produced."""
   postedRevision: Int

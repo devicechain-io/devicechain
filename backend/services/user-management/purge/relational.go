@@ -5,6 +5,7 @@ package purge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -34,9 +35,10 @@ import (
 // is classified and swept like any other table rather than being a step this file knows
 // to run. See Telemetry for what genuinely IS different about that store.
 type Relational struct {
-	name string
-	db   Database
-	pre  func(tenant string) tenantpurge.Precondition
+	name                 string
+	db                   Database
+	pre                  func(tenant string) tenantpurge.Precondition
+	witnessDownloadFence bool
 }
 
 // NewRelational builds the store for a database. name keys the ledger and is persisted.
@@ -89,6 +91,7 @@ func (r *Relational) Erase(ctx context.Context, tenant string, epoch time.Time) 
 	}
 
 	attrprotocol.RegisterPurge(plan)
+	plan.WitnessDownloadFence = r.witnessDownloadFence
 
 	var pre tenantpurge.Precondition
 	if r.pre != nil {
@@ -107,6 +110,10 @@ func (r *Relational) Erase(ctx context.Context, tenant string, epoch time.Time) 
 	}
 
 	swept, err := tenantpurge.Sweep(ctx, db, plan, tenant, epoch, pre)
+	var hold *tenantpurge.SweepHold
+	if errors.As(err, &hold) {
+		return Outcome{Deferred: append(deferrals(swept), hold.Error())}, nil
+	}
 	if err != nil {
 		return Outcome{}, fmt.Errorf("sweeping %s: %w", r.name, err)
 	}

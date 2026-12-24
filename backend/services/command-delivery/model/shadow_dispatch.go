@@ -61,18 +61,24 @@ func (s shadowDispatch) record(tx *gorm.DB, cmd *Command, nonce string) error {
 }
 
 // SettleShadowPublish does nothing for the ordinary compiled-off send.
-// If the write might have reached NATS, neither a PONG nor an empty census
-// can settle it. Keep the committed begin open and skip ReleaseClaim.
+//
+// A SHADOW publish with no definite answer closes its attempt as HANDED_OFF,
+// "may have been sent", and the caller releases the claim as it does for any
+// failed publish: the command is sent again, under a new nonce, within the
+// publish-failure bound. SHADOW enforces nothing, so a second delivery is the
+// lesser harm than a command that is never sent. This is not a confirmed
+// delivery: a SHADOW attempt has no signed binding or site, so no status query
+// or later reservation can read it. The publish barrier the caller records
+// still keeps this process's boot row, and with it a switch to ENFORCE, until
+// the first message can no longer arrive. Only a SHADOW attempt of this boot
+// matches, as stored: an ENFORCE attempt stays unknown and is never re-sent.
 func SettleShadowPublish(ctx context.Context, id uint, nonce string, publishErr error, definitive bool) (open bool, err error) {
 	s, track := ctx.Value(shadowDispatchKey{}).(shadowDispatch)
 	if !track {
 		return false, nil
 	}
-	if publishErr != nil && !definitive {
-		return true, nil
-	}
 	next := h.HandedOff
-	if publishErr != nil {
+	if publishErr != nil && definitive {
 		next = h.NotSent
 	}
 	res := s.api.RDB.DB(ctx).Model(&dispatchReservation{}).

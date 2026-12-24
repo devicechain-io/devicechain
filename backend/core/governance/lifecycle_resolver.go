@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/rs/zerolog/log"
 )
@@ -46,9 +47,8 @@ const LifecycleActive = "active"
 // paths where the tenant is attacker-influenced, so a flood of distinct tenants must not
 // amplify into unbounded lookups at user-management.
 //
-// 🔴 IT FAILS OPEN, and the reasoning belongs here rather than in a commit message
-// because on a security gate a fail-open default reads as an oversight unless it is
-// argued. An unresolvable or not-yet-fetched tenant reads "active", so a user-management
+// 🔴 WITH CLAIMS ENFORCEMENT OFF IT FAILS OPEN. An unresolvable or not-yet-fetched
+// tenant reads "active", so a user-management
 // outage lets devices under a purging tenant keep connecting, ingesting and receiving
 // commands until the cache warms.
 //
@@ -86,9 +86,8 @@ func NewTenantLifecycleResolver(client *svcclient.Client, umURL string) *TenantL
 }
 
 // NewTenantLifecycleGateFor builds the ADR-077 lifecycle gate for one service: the
-// closure its data path calls to decide whether a tenant has been deleted. It returns
-// NIL when user-management is not configured, which every caller must treat as "the gate
-// is off" rather than as an error.
+// closure its data path calls before admitting traffic. With user-management
+// unconfigured, it holds traffic when claims are enforced and returns nil otherwise.
 //
 // It exists so the services carrying this gate do not each re-derive the same six
 // lines, because the parts worth getting identical are the parts a copy gets wrong.
@@ -100,10 +99,7 @@ func NewTenantLifecycleResolver(client *svcclient.Client, umURL string) *TenantL
 //     already holds an svcclient for something else, and reusing it would mean widening
 //     that token's authorities to cover a lifecycle read. A gate is not a reason to grow
 //     a service credential.
-//   - The unconfigured case is a WARN and a nil gate, not a startup failure. Refusing to
-//     start would make user-management a hard dependency of the device plane, which is
-//     the same availability trade the resolver's fail-open rejects, only louder.
-//
+
 // p carries the calling service and its configured peers.
 //
 // gates records whether the gate came up (GateTenantLifecycle), so a service that started with it
@@ -113,11 +109,16 @@ func NewTenantLifecycleGateFor(p *svcclient.Peers, gates *SafetyGates) func(stri
 	return gate
 }
 
-// NewTenantLifecycleGatesFor adds the strict reading of the same cache. Both closures
-// are nil when user-management is not configured and share one resolver.
+// NewTenantLifecycleGatesFor adds the strict reading of the same cache.
 func NewTenantLifecycleGatesFor(p *svcclient.Peers, gates *SafetyGates) (gate, strict func(string) bool) {
 	seam, err := p.UserManagement(auth.TenantRead)
 	if err != nil {
+		if control.Enforced {
+			log.Error().Err(err).Str("service", p.Area()).Msg("Tenant traffic is held without a lifecycle authority.")
+			gates.Set(GateTenantLifecycle, false)
+			closed := func(string) bool { return true }
+			return closed, closed
+		}
 		log.Warn().Str("service", p.Area()).
 			Msg("user-management endpoint or service secret not configured — this service will NOT refuse work for tenants that have been deleted.")
 		gates.Set(GateTenantLifecycle, false)
@@ -154,6 +155,10 @@ func (r *TenantLifecycleResolver) GoneOrUnverified(tenant string) bool {
 // wrong action. Here the default is the null action: "not deleted" means "carry on
 // exactly as before this gate existed", so there is nothing for a caller to hold off on.
 func (r *TenantLifecycleResolver) Deleted(tenant string) bool {
+	if control.Enforced {
+		// A cold cache has no evidence that this birth has opened.
+		return r.GoneOrUnverified(tenant)
+	}
 	return lifecycleDeleted(r.resolve(tenant))
 }
 

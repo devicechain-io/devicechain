@@ -5,6 +5,8 @@ package identity
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -138,4 +141,30 @@ func TestResolveTenantGrantStillAdmitsAnActiveTenant(t *testing.T) {
 	sid, id := openPasswordSignIn(t, m)
 	_, _, _, _, err := m.resolveTenantGrant(context.Background(), sid, id, "acme", mem, false)
 	require.NoError(t, err)
+}
+
+func TestPendingCreationRefusesSuperuserSelectAndAuthorize(t *testing.T) {
+	ctx := t.Context()
+	e := newMintTestEnv(t)
+	const email, tenant = "root@example.com", "pending-tenant"
+	e.seedSuperuser(t, email)
+	e.seedTenant(t, tenant)
+	db := e.m.db.Database.WithContext(ctx)
+	require.NoError(t, schema.NewTenantCreationMigration().Migrate(db))
+	require.NoError(t, db.Model(&iam.Tenant{}).Where("token = ?", tenant).
+		Updates(map[string]any{"enabled": false, "control_creation_pending": true}).Error)
+	epoch, sid := e.epochOf(t, email), e.sidOf(t, email)
+	token, err := e.m.issuer.IssueIdentity(email, epoch, sid, nil, nil, "pending-test")
+	require.NoError(t, err)
+	subject := IdentitySubject{Email: email, SessionEpoch: epoch, SessionID: sid}
+
+	_, selectErr := e.m.SelectTenant(ctx, token.Token, tenant)
+	_, authorizeErr := e.m.assertTenantAccess(ctx, subject, tenant)
+	if control.Enforced {
+		assert.ErrorIs(t, selectErr, ErrInvalidCredentials)
+		assert.ErrorIs(t, authorizeErr, errTenantAccessDenied)
+	} else {
+		require.NoError(t, selectErr)
+		require.NoError(t, authorizeErr)
+	}
 }

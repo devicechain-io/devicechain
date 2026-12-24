@@ -13,6 +13,7 @@ type FleetHandoff struct {
 	TenantEpoch       time.Time `json:"tenantEpoch"`
 	DeviceToken       string    `json:"deviceToken"`
 	DeviceIncarnation int64     `json:"deviceIncarnation,string"`
+	UnitGeneration    *int64    `json:"unitGeneration,string,omitempty"`
 	ArtifactID        uint      `json:"artifactId,string"`
 	ArtifactToken     string    `json:"artifactToken"`
 	Digest            string    `json:"digest"`
@@ -20,6 +21,8 @@ type FleetHandoff struct {
 	MinimumTrust      string    `json:"minimumTrust"`
 	SignerToken       string    `json:"signerToken"`
 }
+
+const FleetDeviceReplaced = "DEVICE_REPLACED"
 
 // FleetReceipt records a durable assignment or refusal.
 type FleetReceipt struct {

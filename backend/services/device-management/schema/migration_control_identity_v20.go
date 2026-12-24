@@ -162,6 +162,9 @@ const controlTableCatalog = `WITH rel AS (
 SELECT coalesce(encode(sha256(convert_to(string_agg(v,E'\n' ORDER BY v COLLATE "C"),'UTF8')),'hex'),'') FROM facts`
 
 func checkControlTable(tx *gorm.DB, table string, accepted ...string) error {
+	if checked, _ := tx.Statement.Context.Value(checkedCatalogKey{}).(bool); checked {
+		return nil
+	}
 	var digest string
 	query := controlTableCatalog
 	if table != "control_writer_admission" && table != "control_writer_generations" {
@@ -178,4 +181,24 @@ func checkControlTable(tx *gorm.DB, table string, accepted ...string) error {
 		return fmt.Errorf("unexpected device control catalog for %s (%s)", table, digest)
 	}
 	return nil
+}
+
+type checkedCatalogKey struct{}
+
+// WithCheckedCatalog marks a read whose tables CheckReleaseCatalog inspected within the last
+// second. Everything else inspects the catalog in its own snapshot.
+func WithCheckedCatalog(ctx context.Context) context.Context {
+	return context.WithValue(ctx, checkedCatalogKey{}, true)
+}
+
+// CheckReleaseCatalog covers the guard and the route table the release evidence reads.
+func CheckReleaseCatalog(tx *gorm.DB) error {
+	tx, _, err := writerCatalogPass(tx)
+	if err != nil {
+		return err
+	}
+	if err := CheckControlGuardV20(tx); err != nil {
+		return err
+	}
+	return CheckControlRouteExclusions(tx)
 }

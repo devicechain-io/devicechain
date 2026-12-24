@@ -176,16 +176,24 @@ func (s *DispatchStore) locked(ctx context.Context, b h.Binding, fn func(*gorm.D
 }
 
 func unresolved(tx *gorm.DB, tenant string) *gorm.DB {
-	return tx.Model(&dispatchReservation{}).Where("tenant_id = ? AND state IN ?", tenant, []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
+	return unresolvedStates(tx.Model(&dispatchReservation{}).Where("tenant_id = ?", tenant))
+}
+
+func unresolvedStates(tx *gorm.DB) *gorm.DB {
+	return tx.Where("state IN ?", []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
 }
 
 // outstandingCommand matches a command that its current attempt still governs:
-// the transmission is unresolved, or a server refused it and the failure
-// answer has not settled the command yet.
+// unresolved sends, refusals awaiting an answer and spent, uncertain sends
+// must all be excluded from requeue and nonce rotation.
 func outstandingCommand(tx *gorm.DB) *gorm.DB {
+	stopped := tx.Model(&handoffReceipt{}).Select("1").Where("phase = ?", string(h.HolderStopped)).
+		Where("tenant_id = command_dispatch_reservations.tenant_id AND incarnation = command_dispatch_reservations.incarnation").
+		Where("request_id = command_dispatch_reservations.request_id")
 	return tx.Model(&dispatchReservation{}).Select("1").
-		Where("tenant_id = commands.tenant_id AND command_id = commands.id AND (state IN ? OR rejected AND winning_nonce = commands.dispatch_nonce)",
-			[]h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
+		Where("tenant_id = commands.tenant_id AND command_id = commands.id").
+		Where("state IN ? OR winning_nonce = commands.dispatch_nonce AND (rejected OR state = ? AND EXISTS (?))",
+			[]h.AttemptState{h.Reserved, h.InFlight, h.Unknown}, h.HandedOff, stopped)
 }
 
 func storedAttempt(tx *gorm.DB, b h.Binding) (dispatchReservation, error) {

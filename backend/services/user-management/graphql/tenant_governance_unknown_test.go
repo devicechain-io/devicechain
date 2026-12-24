@@ -5,6 +5,9 @@ package graphql
 
 import (
 	"context"
+	"errors"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -53,4 +56,30 @@ func TestTenantGovernanceReportsAnUnknownTenantByCode(t *testing.T) {
 	known := query("acme")
 	require.Empty(t, known.Errors, "a known tenant is served")
 	assert.JSONEq(t, `{"tenantGovernance":{"purgeState":"active"}}`, string(known.Data))
+}
+
+func TestPendingCreationGovernanceIsClosed(t *testing.T) {
+	ctx := t.Context()
+	db := putest.NewSQLiteDB(t, &iam.TenantTier{}, &iam.Tenant{})
+	rdbm := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(rdbm)
+	require.NoError(t, schema.NewTenantCreationMigration().Migrate(db.WithContext(ctx)))
+	lost := errors.New("handoff reply lost")
+	// The handoff fails after the birth commits, which leaves the pending row this test reads.
+	require.ErrorIs(t, store.ProvisionTenant(ctx, &iam.Tenant{Token: "pending-tenant"}, nil,
+		func(context.Context, string, uint) (rdb.EvidencePlacement, error) {
+			return rdb.EvidencePlacement{}, lost
+		}), lost)
+	mgr := identity.NewManager(nil, rdbm, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	ctx = context.WithValue(core.WithTenant(ctx, "pending-tenant"), ContextIdentityKey, mgr)
+	ctx = auth.WithClaims(ctx, &auth.Claims{
+		TokenType: auth.TokenTypeService, Authorities: []string{string(auth.TenantRead)},
+	})
+	res := gql.MustParseSchema(SchemaContent, &SchemaResolver{}).Exec(ctx, `{ tenantGovernance { purgeState } }`, "", nil)
+	require.Empty(t, res.Errors)
+	want := `{"tenantGovernance":{"purgeState":"active"}}`
+	if control.Enforced {
+		want = `{"tenantGovernance":{"purgeState":"creation_pending"}}`
+	}
+	assert.JSONEq(t, want, string(res.Data))
 }
