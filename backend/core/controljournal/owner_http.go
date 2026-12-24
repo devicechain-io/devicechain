@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -152,6 +153,9 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 	}
 	if err != nil || len(raw) <= activationEvidenceHeader {
 		return nil, 400
+	}
+	if strings.HasPrefix(r.URL.Path, gatePrefix) {
+		return t.handleGate(ctx, r.URL.Path, raw)
 	}
 	boot, key, _, err := t.process.endorsed(time.Now())
 	if err != nil {
