@@ -256,6 +256,11 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	var decisionTenantColumn string
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
+		switch entry.Table.String() {
+		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones":
+			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
+			require.Equal(t, "tenant_id", entry.Column)
+		}
 		if entry.Table.String() == "automation.intent_configuration_counts" && entry.Class == tenantpurge.ClassDirect {
 			countTenantColumn = entry.Column
 		}
