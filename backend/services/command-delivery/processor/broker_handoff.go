@@ -25,6 +25,20 @@ type BrokerHandoff struct {
 	Binding func(context.Context) (handoff.Binding, error)
 }
 
+// NewBrokerHandoff binds the MQTT sender to the local reservation owner and
+// uses the same store for settlement. The caller supplies live boot proofs and
+// the store's authoritative primary reader.
+func NewBrokerHandoff(store *model.DispatchStore, proofs cmddownlink.ReservationProofs) (*BrokerHandoff, error) {
+	if store == nil || store.API == nil || store.Authority == nil || store.Primary == nil {
+		return nil, errors.New("broker dispatch reservation owner is incomplete")
+	}
+	client, err := cmddownlink.NewReservationClient(store, proofs, model.BrokerSettlementOutbox{Store: store})
+	if err != nil {
+		return nil, err
+	}
+	return &BrokerHandoff{Client: client, Binding: store.BrokerBinding}, nil
+}
+
 // brokerDispatch returns false, nil only for an authoritative SHADOW policy.
 func (cproc *CommandDeliveryProcessor) brokerDispatch(ctx context.Context, cmd *model.Command, route routing) (bool, error) {
 	policy, ok := cproc.Api.(interface {
