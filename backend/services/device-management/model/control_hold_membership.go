@@ -149,6 +149,9 @@ func (r *holdRound) finalTransaction(ctx context.Context, proof holdProof, finis
 		*r.attribute = attributeTxState{path: r.attribute.path, barrier: membershipBarrier{replay: true, verify: verify, finish: finish}}
 		attempt := context.WithValue(ctx, controlClaimTxKey{}, state)
 		attempt = context.WithValue(attempt, attributeTxContextKey{}, r.attribute)
+		if attributeClaimsEnabled {
+			r.attribute.floor.placement = r.api.RDB.EvidencePlacementOf(attempt)
+		}
 		db := r.api.RDB.DB(attempt)
 		return db.Transaction(func(tx *gorm.DB) error {
 			if err := fleetSetLockTimeout(tx.WithContext(controlFactContext(attempt)), controlClaimLockTimeout); err != nil {
@@ -169,7 +172,7 @@ func (r *holdRound) finalTransaction(ctx context.Context, proof holdProof, finis
 			if !state.claims || !r.checked || r.row.Phase != "COMMITTED" {
 				return errHoldChanged
 			}
-			return nil
+			return r.api.recheckAttributeWriteFloor(tx, r.attribute.floor)
 		}, attributeActivationTx(db, attributeClaimsEnabled)...)
 	})
 }

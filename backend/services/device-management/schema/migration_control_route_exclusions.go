@@ -66,10 +66,10 @@ func NewControlRouteExclusionSchema() *gormigrate.Migration {
 	})
 }
 
-// CheckControlRouteExclusions pins the table's catalog on replay and before
-// readiness reports an exclusion from it.
+// CheckControlRouteExclusions validates both the original catalog and its appended
+// eligibility column. The original migration can replay after the column is installed.
 func CheckControlRouteExclusions(tx *gorm.DB) error {
-	return checkControlTable(tx, "control_route_exclusions", routeExclusionCatalog)
+	return checkControlTable(tx, "control_route_exclusions", routeExclusionCatalog, routeEligibilityCatalog)
 }
 
 const routeExclusionCatalog = "1c399e2c8091ab7f1a689c7103a134c016557a0539b3730055093d32901ec72a"

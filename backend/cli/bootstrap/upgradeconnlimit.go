@@ -433,7 +433,7 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w%s",
 			st.Instance, admit.Limit, describeLoginLimit(have), err, describeConnectionShares(st))
 	}
-	if err != nil && dir == loginResizeShrink && !errors.Is(err, ErrClaimLost) {
+	if err != nil && dir == loginResizeShrink && st.pause == nil && !errors.Is(err, ErrClaimLost) {
 		// 🔴 A FAILED SHRINK WARNS; IT DOES NOT FAIL THE UPGRADE. By now the services are on
 		// the new release and running, and all a limit left too high costs is budget
 		// reserved that nothing uses — no instance is broken by it. Failing here would skip

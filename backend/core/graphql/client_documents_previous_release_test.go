@@ -57,6 +57,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/dashboard/src/queries.ts#IdentityMembershipNames": {
+		Probe:  "frontend/apps/dashboard/src/queries.ts",
+		Symbol: "readMembershipNames",
+		Why:    "An older pod refuses the whole document because it does not serve tenantName. The names are read by this one query, apart from sign-in, and readMembershipNames catches any failure and returns no names, so the tenant chooser shows IDs until the upgrade completes. The sign-in, MFA and SSO documents do not select the field.",
+	},
 	"frontend/apps/console/src/gql/user-management/graphql.ts#IdentityMembershipNames": {
 		Probe:  "frontend/apps/console/src/lib/api/user-management.ts",
 		Symbol: "getIdentityMembershipNames",
@@ -425,6 +430,7 @@ func skewDocuments(t *testing.T, cur skewSchemas) (docs []skewDocument, unmatche
 					sd.targets = append(sd.targets, k)
 				}
 			}
+			sd.targets = narrowToNamedService(t, d, sd.targets)
 			if len(sd.targets) == 0 {
 				// Valid against no current schema: TestRealClientDocumentsAreWithinTheCostCeiling
 				// fails it; here there is nothing to compare.
@@ -579,4 +585,62 @@ input BulkChangeCreateRequest { token: String! }`
 			}
 		}
 	}
+}
+
+// gqlCall is a call that names its service: gql('user-management', LOGIN, ...).
+var gqlCall = regexp.MustCompile(`\bgql(?:<[^>]*>)?\(\s*'([\w-]+)'\s*,\s*([A-Z][A-Z0-9_]*)\b`)
+
+// namedServices maps a hand-written document's constant to the services its call sites name.
+func namedServices(t *testing.T) map[string]map[string]bool {
+	t.Helper()
+	out := map[string]map[string]bool{}
+	for _, dir := range []string{"frontend/apps", "frontend/packages"} {
+		walkFiles(t, filepath.Join(repoRoot, dir), func(p string) bool {
+			return (strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".tsx")) && !isTest(p) && !strings.Contains(filepath.ToSlash(p), "/apps/console/")
+		}, func(_, src string) {
+			for _, m := range gqlCall.FindAllStringSubmatch(src, -1) {
+				if out[m[2]] == nil {
+					out[m[2]] = map[string]bool{}
+				}
+				out[m[2]][m[1]] = true
+			}
+		})
+	}
+	return out
+}
+
+var documentConst = regexp.MustCompile("(?:const|let)\\s+([A-Z][A-Z0-9_]*)\\s*=\\s*`([^`]*)`")
+
+// narrowToNamedService keeps, for a hand-written document whose every call site names a
+// service, only that service's data-plane schema: a document sent to user-management is
+// judged against user-management's previous schema, not accepted because some other
+// service's schema (an admin plane that shares a type) happens to take it.
+func narrowToNamedService(t *testing.T, d clientDocument, targets []string) []string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.FromSlash(d.where))
+	if err != nil {
+		return targets
+	}
+	var name string
+	for _, m := range documentConst.FindAllStringSubmatch(string(src), -1) {
+		if strings.Contains(m[2], opName(d.text)+"(") || strings.Contains(m[2], opName(d.text)+" {") {
+			name = m[1]
+		}
+	}
+	svcs := namedServices(t)[name]
+	if name == "" || len(svcs) == 0 {
+		return targets
+	}
+	var kept []string
+	for _, k := range targets {
+		for svc := range svcs {
+			if k == svc+"/schema.graphql" {
+				kept = append(kept, k)
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return targets
+	}
+	return kept
 }

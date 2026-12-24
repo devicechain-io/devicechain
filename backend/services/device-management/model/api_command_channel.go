@@ -34,7 +34,7 @@ func (api *Api) requireShadowRoute(tx *gorm.DB) error {
 func (api *Api) CheckMQTT5Session(ctx context.Context) error {
 	db := api.RDB.DB(ctx)
 	return db.Transaction(func(tx *gorm.DB) error {
-		// The route lock comes before the owner lock.
+		// Admission shares the route row that eligibility pins, before taking the owner lock.
 		if err := fenceDeviceRoute(tx, RouteMQTT5); err != nil {
 			return err
 		}

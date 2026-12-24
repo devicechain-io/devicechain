@@ -32,7 +32,9 @@ import (
 
 const (
 	v2PauseKey = "pause"
-	pauseWait  = 5 * time.Minute
+	// The NATS chart's shell pod. Like the broker beside it, it writes to no database and keeps running.
+	natsBoxDeployment = "dc-nats-box"
+	pauseWait         = 5 * time.Minute
 )
 
 type pauseSetting struct {
@@ -45,12 +47,16 @@ type pauseRecord struct {
 	Workloads map[string]pauseSetting // spec field/name, distinguishing Deployment and CronJob
 	Servers   [2]string
 	Jobs      map[int32]bool
+
+	Target        pauseTarget
+	SubmitStarted bool
 }
 
 type v2Pause struct {
 	kube    kubernetes.Interface
 	dynamic dynamic.Interface
 	writers *Writers
+	upgrade *State
 }
 
 type pauseWorkload struct {
@@ -72,6 +78,9 @@ func (p v2Pause) workloads(ctx context.Context, ns string) ([]pauseWorkload, err
 			return nil, err
 		}
 		for i := range list.Items {
+			if resource.Resource == "deployments" && list.Items[i].GetName() == natsBoxDeployment {
+				continue
+			}
 			w := pauseWorkload{api: api, obj: &list.Items[i], field: "replicas"}
 			if resource.Resource == "cronjobs" {
 				w.field, w.stop = "suspend", 1
@@ -137,29 +146,53 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 			return err
 		})
 	}
-	switch record.Phase {
-	case "", "preparing", "stopping", "stopped":
-		if restore && record.Workloads == nil {
-			return nil
-		}
-	case "restoring":
-		if !restore {
-			return fmt.Errorf("finish restoring the v2 pause before stopping again")
-		}
-	default:
-		return fmt.Errorf("v2 pause phase %q disallows stop or restore", record.Phase)
-	}
-
 	ns := InstanceNamespace(instance)
+	if restore {
+		switch record.Phase {
+		case "", "preparing", "stopping", "stopped", "restoring":
+			if record.Workloads == nil {
+				return nil
+			}
+		default:
+			return fmt.Errorf("v2 pause phase %q disallows restore", record.Phase)
+		}
+		if record.Phase != "restoring" {
+			if err := save("restoring"); err != nil {
+				return err
+			}
+		}
+		workloads, err := p.workloads(ctx, ns)
+		if err != nil {
+			return err
+		}
+		return p.restore(ctx, instance, ns, workloads, record, kubeContext, save)
+	}
+	switch record.Phase {
+	case "", "preparing", "stopping":
+		if err := p.stop(ctx, instance, ns, kubeContext, &record, save); err != nil {
+			return err
+		}
+	case "stopped", "migration-started", "finalizing":
+	case "done":
+		return nil
+	default:
+		return fmt.Errorf("v2 pause phase %q disallows stop", record.Phase)
+	}
+	if p.upgrade == nil {
+		return nil
+	}
+	return p.advance(ctx, &record, save)
+}
+
+func (p v2Pause) stop(ctx context.Context, instance, ns, kubeContext string, record *pauseRecord, save func(string) error) error {
 	workloads, err := p.workloads(ctx, ns)
 	if err != nil {
 		return err
 	}
-	if restore {
-		if err := save("restoring"); err != nil {
+	if p.upgrade != nil {
+		if err := p.upgrade.pauseTarget.check(workloads, false); err != nil {
 			return err
 		}
-		return p.restore(ctx, instance, ns, workloads, record, kubeContext, save)
 	}
 	if record.Workloads == nil {
 		record.Workloads = make(map[string]pauseSetting, len(workloads))
@@ -170,7 +203,7 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 	if err := p.waitPausePods(ctx, ns, record.Workloads, false); err != nil {
 		return err
 	}
-	db, err := p.databases(ctx, instance, kubeContext)
+	db, err := pauseStores(p, ctx, instance, kubeContext)
 	if err != nil {
 		return err
 	}
@@ -191,12 +224,38 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 		}
 		record.Servers, record.Jobs = servers, state.Jobs
 	}
-	if err := save("stopping"); err != nil {
-		return err
+	if record.Phase != "stopping" {
+		if st := p.upgrade; st != nil {
+			if err := resizeUpgradeLogin(ctx, st, loginResizeGrow); err != nil {
+				return err
+			}
+			if st.bridgeWriters != nil {
+				if err := checkBridgeIsolation(ctx, p.dynamic, st); err != nil {
+					return err
+				}
+			}
+		}
+		// The checks above can take minutes. Save the counts as they are now, so a
+		// restore does not undo a change made meanwhile.
+		if workloads, err = p.workloads(ctx, ns); err != nil {
+			return err
+		}
+		if len(workloads) != len(record.Workloads) {
+			return fmt.Errorf("v2 pause workload identities changed in %s", ns)
+		}
+		for _, w := range workloads {
+			if saved, ok := record.Workloads[w.key()]; !ok || saved.UID != w.obj.GetUID() {
+				return fmt.Errorf("v2 pause workload %s was replaced before the stop", w.key())
+			}
+			record.Workloads[w.key()] = pauseSetting{w.obj.GetUID(), w.value}
+		}
+		if err := save("stopping"); err != nil {
+			return err
+		}
 	}
 	// A job launched since preflight can be cancelled by disable. Its schedule
 	// runs it again after restore. Park first, then wait for workers to exit.
-	if err := p.setPauseJobs(ctx, db[1], record, false); err != nil {
+	if err := p.setPauseJobs(ctx, db[1], *record, false); err != nil {
 		return err
 	}
 	if err := waitPauseJobs(ctx, db[1], pauseWait); err != nil {
@@ -216,7 +275,7 @@ func (p v2Pause) reconcile(ctx context.Context, instance, entryNS, entryName str
 		if err := p.waitPausePods(ctx, ns, record.Workloads, true); err != nil {
 			return err
 		}
-		if err := db.prove(ctx, instance, record); err != nil {
+		if err := db.prove(ctx, instance, *record); err != nil {
 			return err
 		}
 	}
@@ -284,6 +343,10 @@ func (p v2Pause) restore(ctx context.Context, instance, ns string, workloads []p
 	restoreField := func(field string) {
 		for _, w := range workloads {
 			if saved, ok := record.Workloads[w.key()]; ok && w.field == field {
+				if saved.UID != w.obj.GetUID() {
+					failures = append(failures, fmt.Errorf("saved workload %s was replaced", w.key()))
+					continue
+				}
 				failures = append(failures, p.setPauseWorkload(ctx, w, saved.Value))
 			}
 		}
@@ -302,22 +365,23 @@ func (p v2Pause) restore(ctx context.Context, instance, ns string, workloads []p
 		})
 		failures = append(failures, err)
 	}
-	var db pauseDatabases
-	var dbErr error
-	if len(record.Jobs) > 0 {
-		db, dbErr = p.databases(ctx, instance, kubeContext)
-		if dbErr == nil {
-			failures = append(failures, p.setPauseJobs(ctx, db[1], record, true))
-		}
-	}
+	failures = append(failures, p.restorePauseJobs(ctx, instance, kubeContext, record))
 	restoreField("suspend")
-	if len(record.Jobs) > 0 && dbErr == nil {
-		dbErr = db.restoredJobs(ctx, record)
-	}
-	if err := errors.Join(append(failures, readback(ctx, false), dbErr)...); err != nil {
+	if err := errors.Join(append(failures, readback(ctx, false))...); err != nil {
 		return err
 	}
 	return save("")
+}
+
+func (p v2Pause) restorePauseJobs(ctx context.Context, instance, kubeContext string, record pauseRecord) error {
+	if len(record.Jobs) == 0 {
+		return nil
+	}
+	db, err := pauseStores(p, ctx, instance, kubeContext)
+	if err != nil {
+		return err
+	}
+	return errors.Join(p.setPauseJobs(ctx, db[1], record, true), db.restoredJobs(ctx, record))
 }
 
 func restoredPauseWorkloads(saved map[string]pauseSetting, live []pauseWorkload, deploymentsOnly bool) error {
@@ -329,7 +393,9 @@ func restoredPauseWorkloads(saved map[string]pauseSetting, live []pauseWorkload,
 		i := slices.IndexFunc(live, func(w pauseWorkload) bool { return w.key() == key })
 		switch {
 		case i < 0 || live[i].obj.GetDeletionTimestamp() != nil:
-			return fmt.Errorf("saved workload %s is missing", key)
+			return fmt.Errorf("saved workload %s is missing. Leave the pause record in place and contact DeviceChain support to recover the approved v1.18 source before rerunning dcctl upgrade", key)
+		case live[i].obj.GetUID() != setting.UID:
+			return fmt.Errorf("saved workload %s was replaced. Leave the pause record in place and contact DeviceChain support to recover the approved v1.18 source before rerunning dcctl upgrade", key)
 		case live[i].value != setting.Value:
 			return fmt.Errorf("%s has not reached its saved setting", key)
 		case deployment:
@@ -356,15 +422,25 @@ func (p v2Pause) waitPausePods(ctx context.Context, ns string, saved map[string]
 			return false, fmt.Errorf("v2 pause workload identities changed in %s", ns)
 		}
 		deployments := make(map[types.UID]bool)
+		settling := ""
 		for _, w := range live {
 			if w.obj.GetUID() == "" || saved[w.key()].UID != w.obj.GetUID() || w.obj.GetDeletionTimestamp() != nil || stopped && w.value != w.stop {
 				return false, fmt.Errorf("v2 pause workload %s has no stable identity or is still enabled", w.obj.GetName())
 			}
 			if w.field == "replicas" {
 				deployments[w.obj.GetUID()] = true
+				// Until its controller has seen the scale-down, it can still create a pod.
+				seen, _, _ := unstructured.NestedInt64(w.obj.Object, "status", "observedGeneration")
+				pods, _, _ := unstructured.NestedInt64(w.obj.Object, "status", "replicas")
+				if stopped && (seen < w.obj.GetGeneration() || pods != 0) {
+					settling = "Deployment " + w.obj.GetName() + " has not finished scaling down"
+				}
 			}
 		}
 		pending, err = p.pausePods(ctx, ns, deployments, stopped)
+		if pending == "" {
+			pending = settling
+		}
 		return pending == "", err
 	})
 	if err != nil && pending != "" {
@@ -395,6 +471,10 @@ func (p v2Pause) pausePods(ctx context.Context, ns string, deployments map[types
 			}
 			if resource.Resource == "replicasets" {
 				owner := fenceWorkloadController(&obj, "Deployment")
+				if owner != nil && owner.Name == natsBoxDeployment {
+					infra[obj.GetUID()] = "ReplicaSet"
+					continue
+				}
 				if owner != nil && deployments[owner.UID] {
 					replicaSets[obj.GetUID()] = true
 					if replicas, _, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas"); stopped && replicas != 0 {

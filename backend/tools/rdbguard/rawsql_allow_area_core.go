@@ -178,6 +178,18 @@ var rawAllowCore = rawAreaAllowList{
 				"equates tenant IDs and the worker reloads each command under its own tenant context",
 		},
 
+		{
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.Generation", Count: 1,
+			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
+		},
+		{
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.Register", Count: 1,
+			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
+		},
+		{
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.raiseOnce", Count: 4,
+			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
+		},
 		// --- tenant-write ---
 		{
 			Path: "backend/core/rdb/insert_columns.go", Func: "ColumnTable.exec", Count: 4,

@@ -4,12 +4,10 @@
 package model
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
@@ -208,17 +206,30 @@ type enqueueTarget struct {
 	unit unitswap.ResolvedUnit
 }
 
-// Caller fences come first. Take unit gates before control locks and command writes;
-// sorting a separate slice preserves the caller's priority for partial batches.
+// Caller fences come first. Take unit gates before control locks and command writes.
 func (api *Api) admitEnqueue(tx *gorm.DB, r *enqueueControlReceipt, targets []enqueueTarget, partial *[]BatchDeviceRefusal) ([]enqueueTarget, error) {
-	if api.Replacement != nil {
-		ordered := slices.Clone(targets)
-		slices.SortFunc(ordered, func(a, b enqueueTarget) int { return cmp.Compare(a.unit.DeviceID, b.unit.DeviceID) })
-		for _, target := range ordered {
-			if err := unitswap.AdmitResolved(tx, target.unit); err != nil {
-				return nil, err
-			}
+	if api.Replacement != nil && len(targets) != 0 {
+		units := make([]unitswap.ResolvedUnit, 0, len(targets))
+		for _, target := range targets {
+			units = append(units, target.unit)
 		}
+		admitted, err := unitswap.AdmitResolvedSet(tx, units)
+		if err != nil {
+			return nil, err
+		}
+		accepted := targets[:0]
+		for i, target := range targets {
+			if admitted[i] {
+				accepted = append(accepted, target)
+				continue
+			}
+			refusal := rejected(RejectDeviceReplaced, "the checked physical unit is no longer admitting commands")
+			if partial == nil {
+				return nil, errors.Join(unitswap.ErrBlocked, refusal)
+			}
+			*partial = append(*partial, BatchDeviceRefusal{DeviceToken: target.DeviceToken, Code: refusal.Code, Reason: refusal.Reason})
+		}
+		targets = accepted
 	}
 	for _, target := range targets {
 		if target.hold != nil {

@@ -103,6 +103,11 @@ func (m *Manager) sessionIdentity(ctx context.Context, email string, epoch auth.
 	if err := m.sessionLive(sid, email); err != nil {
 		return nil, err
 	}
+	return m.identityAtSessionEpoch(ctx, email, epoch)
+}
+
+// identityAtSessionEpoch checks the database after the caller has read the live session.
+func (m *Manager) identityAtSessionEpoch(ctx context.Context, email string, epoch auth.SessionEpoch) (*iam.Identity, error) {
 	id, err := m.iam.IdentityByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -505,6 +510,8 @@ type MembershipInfo struct {
 	// a sign-in that already used a second factor.
 	MfaRequired bool
 	TenantName  *string
+	// unavailable marks a tenant or membership that cannot be entered even after SSO or MFA.
+	unavailable bool
 }
 
 // Login verifies an email/password and returns an identity token plus the

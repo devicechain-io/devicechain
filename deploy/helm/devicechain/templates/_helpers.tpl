@@ -438,6 +438,10 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 {{- end -}}
 {{- end -}}
 
+{{- define "devicechain.ownerRPCPort" -}}
+8445
+{{- end -}}
+
 {{- define "devicechain.snapshotScaleCensusName" -}}
 {{- printf "dc-%s-snapshot-scale" .Values.instance.id -}}
 {{- end -}}

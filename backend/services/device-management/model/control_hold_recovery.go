@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"gorm.io/gorm"
 )
 
@@ -113,7 +114,7 @@ func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
 	if r.row.Drain != nil {
 		return nil
 	}
-	p, err := api.holds.gate.Seal(ctx, r.seal)
+	p, err := r.drain(ctx)
 	if err != nil {
 		return fmt.Errorf("%s: %w", handoff.PurgeHeldReason, err)
 	}
@@ -129,7 +130,7 @@ func (api *Api) DrainControlHoldsForPurge(ctx context.Context) error {
 		if err := r.checkPending(tx, p, now); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(p)
+		raw, err := workload.Canonical(p)
 		if err != nil {
 			return err
 		}

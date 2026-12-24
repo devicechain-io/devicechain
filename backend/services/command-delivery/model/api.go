@@ -712,7 +712,8 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	}, api.activationTx(api.RDB.DB(ctx))...)
 	// A concurrent winner can commit and the unit can close before we
 	// reach the gate. Re-probe that token just as for a scoped conflict.
-	if err != nil && (scope.IsScoped() || api.Replacement != nil && errors.Is(err, unitswap.ErrBlocked)) && !isCodedRefusal(err) {
+	staleUnit := api.Replacement != nil && errors.Is(err, unitswap.ErrBlocked)
+	if err != nil && (staleUnit || scope.IsScoped() && !isCodedRefusal(err)) {
 		taken, probeErr := api.tokenTaken(ctx, request.Token)
 		if probeErr != nil || !taken {
 			return nil, err
