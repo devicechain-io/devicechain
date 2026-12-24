@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,4 +45,35 @@ func TestOTAReceiptReplaysLostReplyAfterTerminalAttemptOnPostgres(t *testing.T) 
 	defer cancel()
 	req := otaRequest(t, ctx, a, "dev-0", "fw-2")
 	judgeLostOTAReply(t, ctx, req, a, b)
+}
+
+func TestOTAReceiptRejectsPreviousTenantAfterPurgeOnPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	ctx, cancel := context.WithTimeout(e.ctx(), 30*time.Second)
+	defer cancel()
+	receiver := e.replica()
+	old := otaRequest(t, ctx, receiver, "dev-0", "fw-2")
+	sys := core.WithSystemContext(ctx)
+	db := e.mgr.Database
+	plan, err := tenantpurge.Classify(sys, db)
+	require.NoError(t, err)
+	epoch := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = tenantpurge.PlantFence(sys, db, plan, e.tenant, epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(sys, db, plan, e.tenant, epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(sys, db, plan, e.tenant, epoch, nil))
+
+	receiver = e.replica()
+	_, err = receiver.AssignWithOTAReceipt(ctx, old)
+	require.ErrorIs(t, err, rdb.ErrTenantPurged)
+	residue, err := tenantpurge.Residue(sys, db, plan, e.tenant, epoch)
+	require.NoError(t, err)
+	require.Zero(t, residue.Rows)
+	e.availableArtifact(t, "fw-2", "1.0.0", []byte("replacement firmware"))
+	fresh := otaRequest(t, ctx, receiver, "dev-0", "fw-2")
+	fresh.TenantEpoch = epoch
+	judgeLostOTAReply(t, ctx, fresh, receiver, e.replica())
+	_, err = receiver.ReadOTAReceipt(ctx, old)
+	require.ErrorIs(t, err, rdb.ErrTenantPurged)
 }

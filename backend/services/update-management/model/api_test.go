@@ -67,6 +67,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	for _, m := range schema.Migrations {
 		require.NoError(t, m.Migrate(db))
 	}
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 
@@ -77,7 +78,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		"acme":   {"gateway", "sensor"},
 		"globex": {"gateway"},
 	}}
-	api := NewApi(&rdb.RdbManager{Database: db}, store, Limits{
+	api := NewApi(&rdb.RdbManager{Database: db, Microservice: &core.Microservice{InstanceId: "inst"}}, store, Limits{
 		MaxArtifactBytes: 1 << 20, MaxTenantArtifactBytes: 3 << 20,
 	})
 	api.Profiles = profiles

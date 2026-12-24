@@ -3,16 +3,22 @@
 
 package ota
 
+import "time"
+
 // FleetHandoff identifies one reserved line and the sealed target.
 type FleetHandoff struct {
-	SourceInstance          string
-	OperationID, LineID     int64
-	DeviceToken             string
-	DeviceIncarnation       int64
-	ArtifactID              uint
-	ArtifactToken, Digest   string
-	Component, MinimumTrust string
-	SignerToken             string
+	SourceInstance    string    `json:"sourceInstance"`
+	OperationID       int64     `json:"operationId,string"`
+	LineID            int64     `json:"lineId,string"`
+	TenantEpoch       time.Time `json:"tenantEpoch"`
+	DeviceToken       string    `json:"deviceToken"`
+	DeviceIncarnation int64     `json:"deviceIncarnation,string"`
+	ArtifactID        uint      `json:"artifactId,string"`
+	ArtifactToken     string    `json:"artifactToken"`
+	Digest            string    `json:"digest"`
+	Component         string    `json:"component"`
+	MinimumTrust      string    `json:"minimumTrust"`
+	SignerToken       string    `json:"signerToken"`
 }
 
 // FleetReceipt records a durable assignment or refusal.

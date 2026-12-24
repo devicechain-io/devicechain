@@ -28,21 +28,22 @@ func (r *otaEligibilityResolver) MinimumTrust() string         { return r.identi
 func (r *otaEligibilityResolver) SignerToken() string          { return r.identity.SignerToken }
 func (r *otaEligibilityResolver) CompatibleProfiles() []string { return r.profiles }
 
-// This peer can inspect eligibility only. It has no assignment or receipt mutation.
-func (r *SchemaResolver) OTAAssignmentEligibility(ctx context.Context, args struct{ ArtifactToken string }) (*otaEligibilityResolver, error) {
-	if err := auth.AuthorizeService(ctx, auth.OTAEligibilityRead); err != nil {
+func (r *SchemaResolver) otaFleetAPI(ctx context.Context, grant auth.Authority) (*model.Api, error) {
+	if err := auth.AuthorizeService(ctx, grant); err != nil {
 		return nil, err
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 	tenant, _ := core.TenantFromContext(ctx)
-	// Keep this closed to real service tokens (no signed tenant) until the mint
-	// binds device-management to its own credential. Only then use the header
-	// tenant alone. A wildcard never substitutes for the explicit grant.
-	if claims.Subject != "device-management" || auth.IsAgentOrigin(claims) || tenant == "" || claims.Tenant != tenant ||
-		!slices.Contains(claims.Authorities, string(auth.OTAEligibilityRead)) {
+	if claims.Subject != auth.FleetOTACaller || auth.IsAgentOrigin(claims) ||
+		tenant == "" || claims.Tenant != "" || core.IsSystemContext(ctx) ||
+		!slices.Contains(claims.Authorities, string(grant)) {
 		return nil, auth.ErrForbidden
 	}
-	api, err := r.GetApi(ctx)
+	return r.GetApi(ctx)
+}
+
+func (r *SchemaResolver) OTAAssignmentEligibility(ctx context.Context, args struct{ ArtifactToken string }) (*otaEligibilityResolver, error) {
+	api, err := r.otaFleetAPI(ctx, auth.OTAEligibilityRead)
 	if err != nil {
 		return nil, err
 	}

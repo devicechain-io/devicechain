@@ -11,6 +11,7 @@ package frontend
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"net"
 	"net/netip"
@@ -96,6 +97,9 @@ type Server struct {
 	controlDenials   <-chan error
 	controlConfirmed atomic.Uint64
 
+	// drainKey signs this boot's answers to a drain challenge. It lives only in memory, so a
+	// restarted listener is a different boot with a different key.
+	drainKey        ed25519.PrivateKey
 	member          string
 	owner           observedOwner
 	leaseUntil      atomic.Pointer[time.Time]
@@ -236,8 +240,12 @@ func newServer(cfg Config, nc *nats.Conn, auth Authorizer, enforced bool) (*Serv
 	if err != nil {
 		return nil, err
 	}
+	_, drainKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
 	ctx, stop := context.WithCancel(context.Background())
-	s := &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
+	s := &Server{drainKey: drainKey, cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
 		publishSubjects: messaging.MQTT5PublishSubjects(cfg.Instance, cfg.RawUplinks),
 		sessions:        map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{},
 		downlinkAckTimeout: downlinkAckTimeout}

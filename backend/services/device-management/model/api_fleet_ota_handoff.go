@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/ota"
@@ -19,6 +20,21 @@ import (
 
 type fleetOTAPeer interface {
 	FleetOTAHandoff(ctx context.Context, request ota.FleetHandoff, send bool) (*ota.FleetReceipt, error)
+}
+
+func (p FleetOTAPeer) FleetOTAHandoff(ctx context.Context, req ota.FleetHandoff, send bool) (*ota.FleetReceipt, error) {
+	tenant, err := ctxTenant(ctx)
+	if err != nil || core.IsSystemContext(ctx) {
+		return nil, core.ErrNoTenant
+	}
+	const fields = `(request:$request){ assignmentToken attemptToken refusalCode refusalDetail }`
+	query := `query($request:OtaFleetRequest!){ decision:otaFleetReceipt` + fields + ` }`
+	if send {
+		query = `mutation($request:OtaFleetRequest!){ decision:otaFleetHandoff` + fields + ` }`
+	}
+	var out struct{ Decision *ota.FleetReceipt }
+	err = p.Client.Query(ctx, p.URL, tenant, query, map[string]any{"request": req}, &out)
+	return out.Decision, err
 }
 
 const fleetOTAPending = string(ledger.PostingDispatching)
@@ -56,8 +72,23 @@ func (api *Api) reserveFleetOTA(tx *gorm.DB, op *FleetOperation, line *FleetOper
 	if err := core.ValidateToken(source); err != nil {
 		return "", err
 	}
+	if err := controljournal.LockCaptureFence(tx); err != nil {
+		return "", err
+	}
+	now, err := fleetDBNow(tx)
+	if err != nil {
+		return "", err
+	}
+	tenant, _ := core.TenantFromContext(tx.Statement.Context)
+	inc, err := controljournal.EvidenceIncarnation(tx, tenant, now)
+	if err != nil {
+		return "", err
+	}
+	if !inc.Known {
+		return "", errors.New("OTA tenant epoch is unknown")
+	}
 	return FleetPostReserved, fleetClaimLineOnTx(tx, line.ID, map[string]any{
-		"posting": fleetOTAPending, "ota_source_instance": source, "posted_epoch": op.ExecutionEpoch,
+		"posting": fleetOTAPending, "ota_source_instance": source, "ota_tenant_epoch": inc.Epoch.UTC(), "posted_epoch": op.ExecutionEpoch,
 	}, line)
 }
 
@@ -82,7 +113,11 @@ func (api *Api) sendFleetOTA(ctx context.Context, op *FleetOperation, lineID uin
 	if err != nil {
 		return FleetPostResult{}, err
 	}
+	if !line.OTATenantEpoch.Valid {
+		return FleetPostResult{}, errors.New("OTA reservation is missing its tenant epoch")
+	}
 	req := ota.FleetHandoff{
+		TenantEpoch:    line.OTATenantEpoch.Time.UTC(),
 		SourceInstance: line.OTASourceInstance.String, OperationID: line.OperationId, LineID: int64(line.ID),
 		DeviceToken: line.TargetKey, DeviceIncarnation: line.TargetIncarnation.Int64,
 		ArtifactID: uint(artifactID), ArtifactToken: intent.ArtifactToken, Digest: intent.Digest,
@@ -110,7 +145,7 @@ func (api *Api) sendFleetOTA(ctx context.Context, op *FleetOperation, lineID uin
 	default:
 		return FleetPostResult{}, errors.New("invalid OTA assignment receipt")
 	}
-	write := fleetOTAPendingLines(db, op.ID).Where("id = ? AND ota_source_instance = ?", line.ID, req.SourceInstance).Updates(changes)
+	write := fleetOTAPendingLines(db, op.ID).Where("id = ? AND ota_source_instance = ? AND ota_tenant_epoch = ?", line.ID, req.SourceInstance, req.TenantEpoch).Updates(changes)
 	if write.Error == nil && write.RowsAffected == 0 {
 		result.Outcome = FleetPostLostRace
 	}

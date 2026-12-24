@@ -253,6 +253,15 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 		}
 		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision)
 		blockers := census.ActivationBlockers(in.Tenant)
+		if c.canEnforce {
+			pending, err := tenantCreationPending(c.store.sys(ctx), key.incarnation)
+			if err != nil {
+				return nil, err
+			}
+			if pending == nil || *pending {
+				blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "TENANT_CREATION_HISTORY_UNAVAILABLE"})
+			}
+		}
 		if !c.armed() {
 			blockers = append(blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: "ENFORCEMENT_UNAVAILABLE"})
 		}
