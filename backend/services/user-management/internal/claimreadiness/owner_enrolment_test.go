@@ -660,7 +660,7 @@ func TestPublisherStartScope(t *testing.T) {
 			path := "/publisher/bind"
 			switch fault {
 			case "wrong purpose":
-				purpose = cj.PurposePublisherRestart
+				purpose = cj.PurposeIdentified
 			case "wrong key":
 				_, signer, err = ed25519.GenerateKey(rand.Reader)
 				require.NoError(t, err)
