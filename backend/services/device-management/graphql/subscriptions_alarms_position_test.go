@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"errors"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ func positionStreamApi(t *testing.T) *model.Api {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("tenant scoping: %v", err)
 	}

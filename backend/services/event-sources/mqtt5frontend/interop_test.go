@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/mqtt5frontend"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/eclipse/paho.golang/paho"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -22,7 +23,7 @@ const previewTopic = "preview/device/request"
 type previewAuth struct{}
 
 func (previewAuth) Authorize(context.Context, string, []byte, string) (*frontend.Grant, error) {
-	return &frontend.Grant{Pub: []string{"preview.device.*"}, Sub: []string{"preview.device.*"}}, nil
+	return &frontend.Grant{Tenant: "acme", Pub: []string{"preview.device.*"}, Sub: []string{"preview.device.*"}}, nil
 }
 
 func startPreview(t *testing.T) (string, *nats.Conn, *frontend.Server) {
@@ -215,4 +216,8 @@ func TestPreviewReceiveMaximum(t *testing.T) {
 	require.Equal(t, "second", string(second.Payload))
 	require.NotZero(t, second.PacketID)
 	require.NoError(t, dev.Ack(second))
+}
+
+func (previewAuth) DownlinkMode(context.Context, string) (control.Mode, error) {
+	return control.ModeShadow, nil
 }

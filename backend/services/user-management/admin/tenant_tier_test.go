@@ -29,7 +29,7 @@ func newTestService(t *testing.T) *Service {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}))
+	require.NoError(t, db.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}, &iam.TenantPurge{}))
 	return NewService(iam.NewStore(&rdb.RdbManager{Database: db}), testSettle, testTokenHold, nil)
 }
 

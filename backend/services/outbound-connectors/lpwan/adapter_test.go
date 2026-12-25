@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -128,11 +130,25 @@ type fakeEnqueuer struct {
 	calls []enqueueCall
 	id    string
 	err   error
+	url   string // where a prepared request goes
 }
 
 func (e *fakeEnqueuer) Enqueue(_ context.Context, t connectorspec.LoRaWANDownlinkTarget, eui string, p Params, expires time.Time) (string, error) {
 	e.calls = append(e.calls, enqueueCall{t, eui, p, expires})
 	return e.id, e.err
+}
+
+// prepareEnqueue is the fenced form of Enqueue: the adapter prepares one request, takes the
+// grant and then sends. The call is recorded and answered when that request is sent.
+func (e *fakeEnqueuer) prepareEnqueue(ctx context.Context, t connectorspec.LoRaWANDownlinkTarget, eui string, p Params, expires time.Time) (preparedEnqueue, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url, nil)
+	if err != nil {
+		return preparedEnqueue{}, err
+	}
+	return preparedEnqueue{request: request, client: &http.Client{Transport: &http.Transport{}},
+		classify: func(int, []byte, error, string) (string, error) {
+			return e.Enqueue(ctx, t, eui, p, expires)
+		}}, nil
 }
 
 type counts struct {
@@ -181,6 +197,9 @@ func newRig(t *testing.T, mut func(*Options)) *rig {
 		m:       &counts{},
 		now:     time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC),
 	}
+	ns := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(ns.Close)
+	r.send.url = ns.URL
 	opts := Options{Workers: 1, ReadPacer: core.NewReadPacer(nil, "test"), Now: func() time.Time { return r.now },
 		ResponseAttempts: 1, ResponseBackoff: time.Millisecond}
 	opts.DeadLetters = deadletter.NewProducer(&core.Microservice{FunctionalArea: "outbound-connectors"}).NewSink(&r.letters)

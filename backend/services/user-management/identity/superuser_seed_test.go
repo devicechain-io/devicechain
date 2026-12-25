@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"github.com/devicechain-io/dc-user-management/internal/iamtest"
 	"net/url"
 	"strconv"
 	"testing"
@@ -70,6 +71,7 @@ func newSeedFixture(t *testing.T) *seedFixture {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	iamtest.Tables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(

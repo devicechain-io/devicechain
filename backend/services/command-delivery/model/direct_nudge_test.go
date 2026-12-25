@@ -34,6 +34,7 @@ func TestDirectNudgeSeesCommittedCommand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "commands.db")
 	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
 	require.NoError(t, err)
+	controlTables(t, db)
 	pool, err := db.DB()
 	require.NoError(t, err)
 	defer pool.Close()

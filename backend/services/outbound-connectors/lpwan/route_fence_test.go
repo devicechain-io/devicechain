@@ -455,7 +455,7 @@ func TestLoRaWANRefusesMissingNonceOrUnsafeSender(t *testing.T) {
 	msg := envelope(t, goodParams)
 	empty := strings.Replace(string(msg), "env-nonce", "", 1)
 	require.False(t, r.handle(t, subject, []byte(empty), routed()).acked)
-	r.a.sender = r.send // cannot prepare a single request
+	r.a.sender = struct{ Enqueuer }{r.send} // cannot prepare a single request
 	require.False(t, r.handle(t, subject, msg, routed()).acked)
 	p.check(t, 0, 0, 0)
 	require.Empty(t, r.send.calls)

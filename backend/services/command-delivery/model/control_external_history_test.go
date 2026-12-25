@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -19,7 +20,7 @@ func historyFixture(t *testing.T, fence bool) (*Api, context.Context, *gorm.DB, 
 	api := newTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
 	if fence {
 		require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	}
@@ -270,7 +271,7 @@ BEGIN SELECT RAISE(ABORT, 'planted claim failure'); END`).Error)
 func TestSparkplugTenantClaims(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	enableRouteExclusion(t, true)
-	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&externalRouteHistory{}))
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&externalRouteHistory{}))
 	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	for _, tenant := range []string{"acme", "shadow"} {
 		ctx := gateCtx(tenant)
