@@ -224,10 +224,7 @@ func (api *Api) AgentProposalByToken(ctx context.Context, token string, viewer *
 // AgentProposalSearchCriteria filters the ledger.
 type AgentProposalSearchCriteria struct {
 	rdb.Pagination
-	State *string
-	Kind  *string
-	// Kinds are the kinds the reader may see. Empty sees none.
-	Kinds []string
+	actiongate.Search
 }
 
 // AgentProposalSearchResults is one page of the ledger.
@@ -239,28 +236,15 @@ type AgentProposalSearchResults struct {
 // AgentProposals pages the ledger, newest first. viewer, when non-nil, restricts it to that
 // agent's own proposals.
 func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearchCriteria, viewer *actiongate.Proposer) (*AgentProposalSearchResults, error) {
-	if criteria.State != nil && !actiongate.State(*criteria.State).Valid() {
-		return nil, fmt.Errorf("unknown proposal state %q", *criteria.State)
-	}
 	if criteria.Kind != nil {
 		if _, ok := ProposalRights[actiongate.Kind(*criteria.Kind)]; !ok {
 			return nil, fmt.Errorf("unknown proposal kind %q", *criteria.Kind)
 		}
 	}
-	filters := func(q *gorm.DB) *gorm.DB {
-		q = q.Where("agent_proposals.kind IN ?", criteria.Kinds)
-		if viewer != nil {
-			q = q.Where("agent_proposals.proposer_client = ? AND agent_proposals.proposer_sub = ?", viewer.Client, viewer.Principal)
-		}
-		if criteria.State != nil {
-			q = q.Where("agent_proposals.state = ?", *criteria.State)
-		}
-		if criteria.Kind != nil {
-			q = q.Where("agent_proposals.kind = ?", *criteria.Kind)
-		}
-		return q
+	filters, err := criteria.Filter(viewer)
+	if err != nil {
+		return nil, err
 	}
-
 	results := make([]AgentProposal, 0)
 	pag, err := api.RDB.FindPage(ctx, &AgentProposal{}, filters, criteria.Pagination, &results)
 	if err != nil {

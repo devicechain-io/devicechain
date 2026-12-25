@@ -45,7 +45,7 @@ func (r *SchemaResolver) ProposeBulkChange(ctx context.Context, args struct {
 		return nil, err
 	}
 	return &AgentBulkChangeProposalOutcomeResolver{
-		AgentProposalOutcomeResolver: AgentProposalOutcomeResolver{M: model.ProposalOutcome{Outcome: out.Outcome}, S: r}, plan: out.Plan}, nil
+		AgentProposalOutcomeResolver: AgentProposalOutcomeResolver{OutcomeView: out.View(), M: model.ProposalOutcome{Outcome: out.Outcome}, S: r}, plan: out.Plan}, nil
 }
 
 // AgentBulkChangeProposalOutcomeResolver resolves AgentBulkChangeProposalOutcome.

@@ -42,7 +42,7 @@ func TestAgentProposalsCountAndPageShareSnapshot(t *testing.T) {
 	}))
 	ctx, cancel := context.WithTimeout(tenantCtx(rigTenant), 5*time.Second)
 	defer cancel()
-	criteria := AgentProposalSearchCriteria{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}
+	criteria := AgentProposalSearchCriteria{Search: actiongate.Search{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}
 	page, err := api.AgentProposals(ctx, criteria, &rigAgent)
 	require.NoError(t, err)
 	require.NotNil(t, second)

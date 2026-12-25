@@ -509,10 +509,10 @@ func TestCrossTenantProposalReadRefused(t *testing.T) {
 
 	_, err = r.api.AgentProposalByToken(tenantCtx(rigTenant), out.Proposal.Token, &rigOther)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "another client of the same person does not see it")
-	mine, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigAgent)
+	mine, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Search: actiongate.Search{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigAgent)
 	require.NoError(t, err)
 	require.Len(t, mine.Results, 1)
-	theirs, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigOther)
+	theirs, err := r.api.AgentProposals(tenantCtx(rigTenant), AgentProposalSearchCriteria{Search: actiongate.Search{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}, &rigOther)
 	require.NoError(t, err)
 	require.Empty(t, theirs.Results)
 }
