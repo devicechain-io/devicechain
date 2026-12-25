@@ -4200,10 +4200,10 @@ attr_phase_gate() {
 }
 
 # A candidate wrapper supplies a fresh status file for each phase. Ordinary
-# upgrade runs keep the skip diagnostics and continue.
+# upgrade runs keep the skip diagnostics and continue. An argument is recorded with the skip.
 mark_upgrade_phase_skipped() {
   if [[ -n "${DC_UPGRADE_PHASE_STATUS:-}" ]]; then
-    printf '%s\n' skipped >"$DC_UPGRADE_PHASE_STATUS" || fail "cannot record the skipped phase"
+    printf '%s\n' "skipped${1:+ $1}" >"$DC_UPGRADE_PHASE_STATUS" || fail "cannot record the skipped phase"
   fi
 }
 
@@ -4222,7 +4222,7 @@ old_writer_phase_skips() {
   say "$1 — SKIPPED BY NAME: it needs a $baseline_tag device-management or command-delivery pod beside the
 upgraded ones. The upgrade to v2.0 stops both areas and moves their schemas to logins of their own, so no
 install can be in that state. The PostgreSQL 16 tests of both areas cover the locks and guards."
-  mark_upgrade_phase_skipped
+  mark_upgrade_phase_skipped "$baseline_tag" # The verdict accepts this skip for a v1 baseline only.
   return 0
 }
 

@@ -278,7 +278,7 @@ k() {
     phase_functions = "\n".join(function(source, name) for name in (
         "bc_protocol_of", "attr_phase_gate", "mark_upgrade_phase_skipped", "attr_phase_skips",
         "shared_login_baseline", "old_writer_phase_skips",
-        "cmd_attrlock", "cmd_attrguard", "rr_expected", "cmd_reviewroll_seed", "cmd_reviewroll"))
+        "cmd_attrlock", "cmd_attrguard", "cmd_bulkchange", "rr_expected", "cmd_reviewroll_seed", "cmd_reviewroll"))
     with tempfile.TemporaryDirectory(dir=".") as directory:
         tmp = Path(directory).relative_to(ROOT)
         (tmp / "backend/services/user-management/graphql").mkdir(parents=True)
@@ -304,13 +304,14 @@ say() { :; }
         env = dict(os.environ, RUNNER_TEMP=tmp.as_posix(), GITHUB_RUN_ID="1234", GITHUB_RUN_ATTEMPT="2",
                    GITHUB_REF_NAME=CANDIDATE, GITHUB_SHA=sha, GITHUB_JOB="drill", DC_UPGRADE_CANDIDATE="1")
         wrapper = 'source hack/stamped-candidate.sh "$@"'
-        for phase in ("attrlock", "attrguard", "reviewroll-seed", "reviewroll"):
+        for phase, detail in (("attrlock", " v1.17.0"), ("attrguard", " v1.17.0"), ("bulkchange", " v1.17.0"),
+                              ("reviewroll-seed", ""), ("reviewroll", "")):
             # reviewroll does not call require tools before its skip, and must
             # never try to load a cluster target on this input.
             shell(phase_functions + "\n" + stub +
                   f"\nset -- upgrade {phase} {phase}\n" + wrapper, env=env)
             receipt = tmp / "rc-receipts" / f"upgrade-{phase}.receipt"
-            assert receipt.read_text() == f"1234.2 {CANDIDATE} {sha} upgrade-{phase} skipped\n"
+            assert receipt.read_text() == f"1234.2 {CANDIDATE} {sha} upgrade-{phase} skipped{detail}\n"
 
 
 RECEIPT_CALL = '-es -L hack/lib --arg session "$current" -f hack/lib/provider-console-receipt.jq'

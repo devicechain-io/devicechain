@@ -130,19 +130,31 @@ func TestCandidateReceiptControls(t *testing.T) {
 	}
 	writeReceipt(t, dir, "intent", session+" intent passed\n")
 	for _, phase := range oldWriterPhases {
-		writeReceipt(t, dir, phase, session+" "+phase+" skipped\n")
-	}
-	if err := verify(dir, session); err != nil {
-		t.Fatalf("phases that need a v1.18 writer beside v2.0 may be skipped: %v", err)
-	}
-	for _, phase := range strings.Fields("upgrade-oldpods upgrade-claims upgrade-reviewroll-seed upgrade-reviewroll") {
-		t.Run("skipped "+phase, func(t *testing.T) {
-			writeReceipt(t, dir, phase, session+" "+phase+" skipped\n")
-			t.Cleanup(func() { writeReceipt(t, dir, phase, session+" "+phase+" passed\n") })
-			if err := verify(dir, session); err == nil || err.Error() != "stale or unsuccessful receipt for "+phase {
-				t.Fatalf("want rejected skipped %s, got %v", phase, err)
+		for status, accepted := range map[string]bool{
+			"skipped v1.18.0": true, "skipped v2.0.0": false, "skipped": false, "skipped v1.18": false,
+			"skipped v1.18.0-rc.1": false, "skipped v10.0.0": false, "skipped v1.18.0 x": false,
+			"failed v1.18.0": false, "failed": false,
+		} {
+			writeReceipt(t, dir, phase, session+" "+phase+" "+status+"\n")
+			err := verify(dir, session)
+			if accepted && err != nil {
+				t.Fatalf("%s %s: %v", phase, status, err)
 			}
-		})
+			if !accepted && (err == nil || err.Error() != "stale or unsuccessful receipt for "+phase) {
+				t.Fatalf("want rejected %s %s, got %v", phase, status, err)
+			}
+		}
+		writeReceipt(t, dir, phase, session+" "+phase+" passed\n")
+	}
+	for _, phase := range requiredPhases {
+		if slices.Contains(oldWriterPhases, phase) {
+			continue
+		}
+		writeReceipt(t, dir, phase, session+" "+phase+" skipped v1.18.0\n")
+		if err := verify(dir, session); err == nil || !strings.Contains(err.Error(), "stale or unsuccessful receipt for "+phase) {
+			t.Fatalf("want rejected skipped %s, got %v", phase, err)
+		}
+		writeReceipt(t, dir, phase, session+" "+phase+" passed\n")
 	}
 	writeReceipt(t, dir, "provider-console", session+" provider-console pending\n")
 	if err := verify(dir, session); err == nil || !strings.Contains(err.Error(), "stale or unsuccessful receipt for provider-console") {
