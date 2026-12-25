@@ -19,6 +19,9 @@ const (
 	waitingProfileLimit = 50
 )
 
+// unknownIncarnation: user-management did not say which identity is asking.
+const unknownIncarnation = "?"
+
 // AutomationReviewWaiting is a change review the caller may approve now.
 type AutomationReviewWaiting struct {
 	Review            AutomationReview
@@ -41,10 +44,8 @@ type AutomationApprovalsWaiting struct {
 
 // waitingProfile is what deciding needs to know about one profile, read once per answer.
 type waitingProfile struct {
-	token       string
-	view        *AutomationReviewPolicyView
-	draftDigest string
-	activation  uint
+	token string
+	view  *AutomationReviewPolicyView
 }
 
 // AutomationApprovalsWaiting lists what waits for THIS person across every profile: it applies the
@@ -89,7 +90,9 @@ func (api *Api) AutomationApprovalsWaiting(ctx context.Context) (*AutomationAppr
 		}
 		out.PolicyChanges = append(out.PolicyChanges, AutomationPolicyChangeWaiting{Change: change, ProfileToken: p.token})
 	}
-	drafts := 0
+	var candidates []AutomationReviewWaiting
+	var drafts []uint
+	incarnation := ""
 	for _, review := range reviews {
 		p := profiles[review.DeviceProfileId]
 		if p == nil {
@@ -103,29 +106,55 @@ func (api *Api) AutomationApprovalsWaiting(ctx context.Context) (*AutomationAppr
 		if err := json.Unmarshal(review.Approvals, &approvals); err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(approvals, func(a ReviewApproval) bool { return a.Sub == person.Principal }) ||
-			!p.view.Effective.AllowSelfApproval && (review.CreatedBy == person.Principal || slices.Contains(authors, person.Principal)) {
+		if ownReview(p.view.Effective, review.CreatedBy, authors, person.Principal) {
 			continue
 		}
-		if p.draftDigest == "" {
-			if drafts == waitingProfileLimit {
+		standing := len(approvals)
+		if i := voteOf(approvals, person.Principal); i >= 0 {
+			// Only a sign-in under this email can say whether the vote was this identity's, so
+			// user-management is asked, once per answer, and only when there is such a vote.
+			if incarnation == "" {
+				if incarnation, err = api.approverIncarnation(ctx, person); err != nil {
+					out.Limited = true
+					incarnation = unknownIncarnation
+				}
+			}
+			if incarnation == unknownIncarnation || approvals[i].castBy(incarnation) {
+				continue
+			}
+			standing--
+		}
+		if !slices.Contains(drafts, review.DeviceProfileId) {
+			if len(drafts) == waitingProfileLimit {
 				out.Limited = true
 				continue
 			}
-			drafts++
-			if err := api.readWaitingDraft(ctx, review.DeviceProfileId, p); err != nil {
-				return nil, err
-			}
+			drafts = append(drafts, review.DeviceProfileId)
 		}
-		if p.draftDigest != review.DraftDigest || p.activation != review.BaselineActivationId {
-			continue
+		candidates = append(candidates, AutomationReviewWaiting{Review: review, ProfileToken: p.token,
+			Approvals: standing, RequiredApprovals: p.view.Effective.RequiredApprovals})
+	}
+	if len(candidates) == 0 {
+		return out, nil
+	}
+	digests, err := api.draftDigests(ctx, drafts)
+	if err != nil {
+		return nil, err
+	}
+	activations, err := api.latestActivationIds(ctx, drafts)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range candidates {
+		id := c.Review.DeviceProfileId
+		if digest, ok := digests[id]; ok && digest == c.Review.DraftDigest && activations[id] != 0 && activations[id] == c.Review.BaselineActivationId {
+			out.Reviews = append(out.Reviews, c)
 		}
-		out.Reviews = append(out.Reviews, AutomationReviewWaiting{Review: review, ProfileToken: p.token,
-			Approvals: len(approvals), RequiredApprovals: p.view.Effective.RequiredApprovals})
 	}
 	return out, nil
 }
 
+// waitingProfiles reads the profiles and their policies in three statements, however many there are.
 func (api *Api) waitingProfiles(ctx context.Context, changes []AutomationReviewPolicyChange, reviews []AutomationReview) (map[uint]*waitingProfile, error) {
 	ids := make([]uint, 0, len(changes)+len(reviews))
 	for _, c := range changes {
@@ -134,34 +163,51 @@ func (api *Api) waitingProfiles(ctx context.Context, changes []AutomationReviewP
 	for _, r := range reviews {
 		ids = append(ids, r.DeviceProfileId)
 	}
-	out := make(map[uint]*waitingProfile)
-	rows, err := rdb.FindByIds[DeviceProfile](api.RDB.DB(ctx).Select("id", "token"), ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	out := make(map[uint]*waitingProfile, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	db := api.RDB.DB(ctx)
+	rows, err := rdb.FindByIds[DeviceProfile](db.Select("id", "token"), ids)
 	if err != nil {
 		return nil, err
 	}
+	var policies []*AutomationReviewPolicy
+	if err := rdb.FindByKeys(db, &policies, "device_profile_id", ids); err != nil {
+		return nil, err
+	}
+	var pending []*AutomationReviewPolicyChange
+	if err := rdb.FindByKeys(db.Where("state = ?", "PENDING").Order("id"), &pending, "device_profile_id", ids); err != nil {
+		return nil, err
+	}
+	stored := make(map[uint]*AutomationReviewPolicy, len(policies))
+	for _, p := range policies {
+		stored[p.DeviceProfileId] = p
+	}
+	// In id order, so the newest pending change of a profile is the one kept.
+	newest := make(map[uint]*AutomationReviewPolicyChange, len(pending))
+	for _, c := range pending {
+		newest[c.DeviceProfileId] = c
+	}
 	now := reviewNow().UTC()
 	for _, row := range rows {
-		view, err := reviewPolicyView(api.RDB.DB(ctx), row.ID, now)
-		if err != nil {
-			return nil, err
-		}
-		out[row.ID] = &waitingProfile{token: row.Token, view: view}
+		p, c := stored[row.ID], newest[row.ID]
+		out[row.ID] = &waitingProfile{token: row.Token, view: &AutomationReviewPolicyView{Stored: p, Pending: c, Effective: effectivePolicy(p, c, now)}}
 	}
 	return out, nil
 }
 
-func (api *Api) readWaitingDraft(ctx context.Context, id uint, p *waitingProfile) error {
-	digest, err := api.CurrentDraftDigest(ctx, id)
-	if err != nil {
-		return err
+func (api *Api) latestActivationIds(ctx context.Context, profiles []uint) (map[uint]uint, error) {
+	var rows []struct{ DeviceProfileId, Latest uint }
+	if err := rdb.FindByKeys(api.RDB.DB(ctx).Model(&DeviceProfileActivation{}).Select("device_profile_id", "MAX(id) AS latest").
+		Group("device_profile_id"), &rows, "device_profile_id", profiles); err != nil {
+		return nil, err
 	}
-	activation, err := api.latestReviewActivation(ctx, id)
-	if err != nil {
-		return err
+	out := make(map[uint]uint, len(rows))
+	for _, row := range rows {
+		out[row.DeviceProfileId] = row.Latest
 	}
-	p.draftDigest = digest
-	if activation != nil {
-		p.activation = activation.ID
-	}
-	return nil
+	return out, nil
 }

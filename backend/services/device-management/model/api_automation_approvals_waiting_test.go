@@ -5,12 +5,14 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func waitingFor(t *testing.T, r *automationReviewRig, name string) *AutomationApprovalsWaiting {
@@ -128,4 +130,88 @@ func TestAutomationApprovalsWaitingAuthorityAndTenant(t *testing.T) {
 	require.Empty(t, out.Reviews)
 	_, err = r.api.AutomationApprovalsWaiting(claims("acme", auth.DeviceRead, auth.EventRead))
 	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+// A vote recorded by an identity that has since been replaced under the same email is not this person's:
+// the approval takes a new one in its place, so the review still waits for them.
+func TestAReplacedReviewersVoteDoesNotHideTheReview(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	want := DefaultReviewPolicySettings()
+	want.Required, want.RequiredApprovals = true, 2
+	protectReviewRig(t, r, want)
+	standing := &fakePrincipalStanding{}
+	r.api.PrincipalStanding = standing
+	row := r.run(t)
+	approveRigReview(t, r, row, "approver")
+	require.Empty(t, waitingFor(t, r, "approver").Reviews)
+
+	standing.incarnations = map[string]string{"approver": "replaced"}
+	again := waitingFor(t, r, "approver").Reviews
+	require.Len(t, again, 1)
+	require.Equal(t, 0, again[0].Approvals, "the replaced vote does not count")
+	approveRigReview(t, r, row, "approver")
+	require.Empty(t, waitingFor(t, r, "approver").Reviews)
+
+	// Without an answer about who is asking, the list says it may be incomplete.
+	standing.err = context.DeadlineExceeded
+	out := waitingFor(t, r, "approver")
+	require.Empty(t, out.Reviews)
+	require.True(t, out.Limited)
+	require.False(t, waitingFor(t, r, "somebody").Limited, "no earlier vote, nothing to ask")
+}
+
+// The navigation polls this list, so its cost must not grow with what is pending.
+func TestAutomationApprovalsWaitingReadsAFixedNumberOfStatements(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	statements := 0
+	require.NoError(t, r.api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:count_waiting", func(*gorm.DB) { statements++ }))
+	add := func(token string) {
+		ctx, person := reviewIdentity("creator")
+		if token != "profile" {
+			seedProfileWithRule(t, r.api, ctx, token, "rule-"+token, true)
+			_, err := r.api.PublishDeviceProfile(ctx, token, nil, nil, "creator")
+			require.NoError(t, err)
+		}
+		in := reviewRunInput()
+		in.ProfileToken, in.RequestId = token, "request-"+token
+		_, err := r.api.RunAutomationReview(ctx, person, in)
+		require.NoError(t, err)
+		want := DefaultReviewPolicySettings()
+		want.Required = true
+		_, _, err = r.api.SetAutomationReviewPolicy(ctx, token, want)
+		require.NoError(t, err)
+		want.Required = false
+		_, applied, err := r.api.SetAutomationReviewPolicy(ctx, token, want)
+		require.NoError(t, err)
+		require.False(t, applied)
+	}
+	measure := func(items int) int {
+		statements = 0
+		out := waitingFor(t, r, "approver")
+		require.Len(t, out.Reviews, items)
+		require.Len(t, out.PolicyChanges, items)
+		return statements
+	}
+	add("profile")
+	one := measure(1)
+	for i := range 8 {
+		add(fmt.Sprintf("profile-%d", i))
+	}
+	require.Equal(t, one, measure(9))
+	require.LessOrEqual(t, one, 10)
+}
+
+func TestTheBatchDraftDigestMatchesTheSingleOne(t *testing.T) {
+	r := newAutomationReviewRig(t, true)
+	ctx, _ := reviewIdentity("creator")
+	other := seedProfileWithRule(t, r.api, ctx, "other", "r2", false)
+	got, err := r.api.draftDigests(ctx, []uint{r.profile.ID, other.ID, 9999})
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	for _, id := range []uint{r.profile.ID, other.ID} {
+		want, err := r.api.CurrentDraftDigest(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, want, got[id])
+	}
+	require.NotEqual(t, got[r.profile.ID], got[other.ID])
 }
