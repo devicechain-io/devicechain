@@ -167,7 +167,7 @@ func (p *openAICompatibleProvider) Infer(ctx context.Context, in Input) (Output,
 		// echo the request headers straight into a tenant-facing error. The
 		// provider's error type and code are logged for the operator; the caller learns
 		// only the status.
-		logProviderError(resp.StatusCode, raw, p.apiKey)
+		logProviderError(resp.StatusCode, raw)
 		return Output{}, fmt.Errorf("inference provider returned %d", resp.StatusCode)
 	}
 

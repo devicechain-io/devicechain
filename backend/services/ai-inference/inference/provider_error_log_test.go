@@ -30,11 +30,12 @@ func TestAProviderErrorIsLoggedWithoutItsBody(t *testing.T) {
 		want []string
 	}{
 		"type and code": {`{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"` + said + `"}}`, []string{"invalid_request_error", "context_length_exceeded"}},
-		"numeric code":  {`{"error":{"code":429,"message":"` + said + `"}}`, []string{"429"}},
-		"prose as type": {`{"error":{"type":"` + said + `"}}`, nil},
+		"numeric code":  {`{"error":{"code":429,"message":"` + said + `"}}`, []string{`"errorCode":"other"`}},
+		"echoed code":   {`{"error":{"type":"Harbor-17","code":"Harbor-17"}}`, []string{`"errorType":"other"`, `"errorCode":"other"`}},
+		"prose as type": {`{"error":{"type":"` + said + `"}}`, []string{`"errorType":"other"`}},
 		"string error":  {`{"error":"` + said + `"}`, nil},
 		"not json":      {`<html>` + said, nil},
-		"key reflected": {`{"error":{"type":"kkkkkkkk"}}`, nil},
+		"key reflected": {`{"error":{"type":"kkkkkkkk"}}`, []string{`"errorType":"other"`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
