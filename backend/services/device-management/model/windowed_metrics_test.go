@@ -72,3 +72,30 @@ func TestThePublishGateRefusesWhatAWindowCannotDo(t *testing.T) {
 	assert.Contains(t, err.Error(), "uses a time function")
 	assert.Contains(t, err.Error(), "9 different windows")
 }
+
+func TestTestMetricFormulaWithTimeFunctions(t *testing.T) {
+	f := newCalcFixture(t)
+	f.metric("temp", "DOUBLE", "")
+	const mean, low = `window.avg(temp, "10m")`, `window.min(temp, "1h")`
+	run := func(windows ...MetricValueInput) (*MetricFormulaTestResult, error) {
+		return f.api.TestMetricFormula(f.ctx, &MetricFormulaTestRequest{ProfileToken: "meter", DataType: "DOUBLE",
+			Expression: "temp - " + mean + " + " + low, Sample: []MetricValueInput{{Key: "temp", Value: "20"}}, Windows: windows})
+	}
+	got, err := run(MetricValueInput{mean, "15"}, MetricValueInput{low, "2"}, MetricValueInput{"window.max(temp, \"1h\")", "9"})
+	require.NoError(t, err)
+	require.Nil(t, got.CompileError)
+	assert.Equal(t, []string{mean, low}, got.Windows)
+	require.NotNil(t, got.Value)
+	assert.Equal(t, "7", *got.Value)
+	assert.Contains(t, got.Warnings[1], "is ignored")
+
+	got, err = run(MetricValueInput{mean, "15"})
+	require.NoError(t, err)
+	require.NotNil(t, got.SkippedReason)
+	assert.Equal(t, "missing_input", *got.SkippedReason)
+
+	_, err = run(MetricValueInput{mean, "warm"})
+	require.Error(t, err)
+	_, err = run(MetricValueInput{mean, "1"}, MetricValueInput{mean, "1"})
+	require.Error(t, err)
+}

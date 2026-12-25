@@ -750,9 +750,9 @@ input MetricDefinitionUpdateRequest {
     expression: String
 }
 
-"""One typed value for testMetricFormula: a measured input of the sample, or a device constant."""
+"""One typed value for testMetricFormula: a measured input, a device constant or a time function."""
 input MetricValueInput {
-    """The measured metric's key, or the device constant's name."""
+    """The measured metric's key, the device constant's name, or the time function as written."""
     key: String!
     """
     The value as a device would send it, such as `230.5`, `12` or `true`; for a device
@@ -1017,7 +1017,8 @@ type MetricFormulaTest {
     """
     Every measured metric the evaluation reads: the formula's own and those read through the
     calculated metrics in the chain. These are the values a sample supplies; equal to inputs
-    when the chain is empty.
+    when the chain is empty. A metric read only through a time function is in inputs and not
+    here: its value is given in windows.
     """
     measuredInputs: [String!]!
     """
@@ -1025,6 +1026,11 @@ type MetricFormulaTest {
     device's metadata when a reading is resolved; empty when the formula reads none.
     """
     constants: [String!]!
+    """
+    Preview. The time functions the formula uses, each written as `window.avg(temp, "10m")`.
+    Empty when it uses none.
+    """
+    windows: [String!]!
     """
     Advisory findings that do not stop a publish, such as a sample value no formula can
     read, or a result range wider than measurements can be stored with.
@@ -7925,6 +7931,12 @@ type Query {
         device without it. Omit this when the formula reads none.
         """
         constants: [MetricValueInput!]
+        """
+        Preview. The value of each time function the formula uses, keyed as the result's
+        windows writes it, such as `window.avg(temp, "10m")`, at most 32. A time function this
+        omits is an empty window, and the formula is skipped as missing_input.
+        """
+        windows: [MetricValueInput!]
     ): MetricFormulaTest!
     """
     Runs a payload decoder over one input and reports the readings it would store, what it

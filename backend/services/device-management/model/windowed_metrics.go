@@ -6,8 +6,10 @@ package model
 import (
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/contract"
+	"github.com/devicechain-io/dc-microservice/calcfield"
 	"gorm.io/datatypes"
 )
 
@@ -68,4 +70,38 @@ func (r ProfileResolution) windowedMetrics() *contract.WindowedMetrics {
 // computes.
 func (r ProfileResolution) windowed(key string) bool {
 	return r.calc != nil && slices.ContainsFunc(r.calc.metas, func(m calcMeta) bool { return m.windowed && m.key == key })
+}
+
+// useWindows names the time functions f uses in the result, and gives each the value typed for it.
+// One with no value is a missing input, as an empty window is.
+func (result *MetricFormulaTestResult) useWindows(f *calcfield.Formula, typed []MetricValueInput) ([]calcfield.Constant, error) {
+	byText := map[string]calcfield.WindowRead{}
+	for _, r := range f.Windows() {
+		byText[r.String()] = r
+		result.Windows = append(result.Windows, r.String())
+	}
+	if len(byText) > 0 {
+		result.Warnings = append(result.Warnings, "the formula uses a time function: its value appears "+
+			"a few seconds after the reading, once an earlier reading can no longer arrive, and a window "+
+			"starts empty when the profile is published")
+	}
+	var out []calcfield.Constant
+	seen := map[string]bool{}
+	for _, v := range typed {
+		if seen[v.Key] {
+			return nil, &InvalidArgumentError{Msg: fmt.Sprintf("windows name %q more than once", v.Key)}
+		}
+		seen[v.Key] = true
+		r, ok := byText[v.Key]
+		if !ok {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("the window value for %q is ignored: the formula does not use it", v.Key))
+			continue
+		}
+		n, err := strconv.ParseFloat(v.Value, 64)
+		if err != nil {
+			return nil, &InvalidArgumentError{Msg: fmt.Sprintf("the window value for %q must be a number", v.Key)}
+		}
+		out = append(out, r.Value(n))
+	}
+	return out, nil
 }

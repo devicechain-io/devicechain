@@ -178,3 +178,19 @@ func TestGraphQLTestsAFormulaOverAChain(t *testing.T) {
 	require.Equal(t, []string{"power", "kw"}, tested.R.Chain)
 	require.Equal(t, []string{"voltage", "current"}, tested.R.MeasuredInputs)
 }
+
+// The wire half of time functions: `windows` in, by the names the result lists them under.
+func TestGraphQLTestsAFormulaOverATimeFunction(t *testing.T) {
+	ctx := profileLocationCtx(t)
+	execProfileGql(t, ctx, createProfileMutation, map[string]any{"request": map[string]any{"token": "meter"}})
+	execProfileGql(t, ctx, `mutation ($request: MetricDefinitionCreateRequest) {
+	  createMetricDefinition(request: $request) { token }
+	}`, map[string]any{"request": map[string]any{
+		"token": "md-v", "deviceProfileToken": "meter", "metricKey": "voltage", "dataType": "DOUBLE"}})
+	const mean = `window.avg(voltage, "10m")`
+	data := execProfileGql(t, ctx, `query ($e: String!, $w: [MetricValueInput!]) {
+	  testMetricFormula(profileToken: "meter", expression: $e, dataType: "DOUBLE",
+	    sample: [{key: "voltage", value: "100"}], windows: $w) { value windows }
+	}`, map[string]any{"e": "voltage - " + mean, "w": []any{map[string]any{"key": mean, "value": "90"}}})
+	require.JSONEq(t, `{"testMetricFormula":{"value":"10","windows":["window.avg(voltage, \"10m\")"]}}`, string(data))
+}

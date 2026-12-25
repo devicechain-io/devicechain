@@ -409,6 +409,9 @@ type MetricFormulaTestRequest struct {
 	// the numbers a device's metadata would hold. One the formula does not read is ignored
 	// with a warning.
 	Constants []MetricValueInput
+	// Windows are the hand-typed values of the formula's time functions, each keyed as
+	// calcfield.WindowRead writes it. One the formula does not use is ignored with a warning.
+	Windows []MetricValueInput
 }
 
 // MetricFormulaTestResult is what a formula gives for the sample, through the same
@@ -426,6 +429,7 @@ type MetricFormulaTestResult struct {
 	Chain          []string
 	MeasuredInputs []string
 	Constants      []string
+	Windows        []string // the time functions the formula uses, as WindowRead writes them
 	Warnings       []string
 	EstimatedCost  *int
 }
@@ -444,6 +448,9 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 	}
 	if len(request.Constants) > calcfield.MaxProfileConstants {
 		return nil, limit.Exceeded("constant values", len(request.Constants), calcfield.MaxProfileConstants)
+	}
+	if len(request.Windows) > calcfield.MaxProfileConstants {
+		return nil, limit.Exceeded("window values", len(request.Windows), calcfield.MaxProfileConstants)
 	}
 	profile, err := api.deviceProfileByToken(ctx, request.ProfileToken)
 	if err != nil {
@@ -467,7 +474,7 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 	}
 	p := newProfileFormulas(drafted)
 	result := &MetricFormulaTestResult{Inputs: []string{}, Chain: []string{}, MeasuredInputs: []string{},
-		Constants: []string{}, Warnings: []string{}}
+		Constants: []string{}, Windows: []string{}, Warnings: []string{}}
 	refuse := func(msg string) (*MetricFormulaTestResult, error) {
 		result.CompileError = &msg
 		return result, nil
@@ -530,7 +537,7 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 		}
 		return refuse(strings.ReplaceAll(describeFormulaError(plan.Step(at).Err, false), `"`+testKey+`"`, "this formula"))
 	}
-	result.Inputs = f.InputKeys()
+	result.Inputs = f.Reads()
 	// The constants the formula's whole chain reads: the values the evaluation below needs.
 	upstream := upstreamFormulas(plan, f, (*calcfield.Formula).InputKeys)
 	result.MeasuredInputs = measuredInputsOf(plan, f, upstream, (*calcfield.Formula).InputKeys)
@@ -581,6 +588,11 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 		constants = append(constants, calcfield.ConstantFromString(v.Key, v.Value))
 	}
 	sample.UseConstants(constants)
+	windows, err := result.useWindows(f, request.Windows)
+	if err != nil {
+		return nil, err
+	}
+	sample.UseWindows(windows)
 	// Every metric up to the formula under test, in the order the resolver evaluates them, so
 	// an upstream calculated metric has the value it would be stored with when this one reads it.
 	var out calcfield.Result

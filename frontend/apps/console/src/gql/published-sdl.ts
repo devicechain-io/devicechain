@@ -21,7 +21,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'ai-inference/admin': { path: 'published-sdl/ai-inference-admin.graphql?v=9876d13600d0', plane: 'identity' },
   'command-delivery': { path: 'published-sdl/command-delivery.graphql?v=07da2bfe2730', plane: 'tenant' },
   'dashboard-management': { path: 'published-sdl/dashboard-management.graphql?v=fc898e5449bb', plane: 'tenant' },
-  'device-management': { path: 'published-sdl/device-management.graphql?v=b20065f8ed6d', plane: 'tenant' },
+  'device-management': { path: 'published-sdl/device-management.graphql?v=9dcc8c6b5b1a', plane: 'tenant' },
   'device-management/admin': { path: 'published-sdl/device-management-admin.graphql?v=9245865a4aad', plane: 'identity' },
   'device-state': { path: 'published-sdl/device-state.graphql?v=2172be169632', plane: 'tenant' },
   'event-management': { path: 'published-sdl/event-management.graphql?v=9f09bb33dad6', plane: 'tenant' },
@@ -30,7 +30,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'notification-management': { path: 'published-sdl/notification-management.graphql?v=d03cf1893066', plane: 'tenant' },
   'outbound-connectors': { path: 'published-sdl/outbound-connectors.graphql?v=ad62d73fc723', plane: 'tenant' },
   'outbound-connectors/admin': { path: 'published-sdl/outbound-connectors-admin.graphql?v=e6a0ba2db400', plane: 'identity' },
-  'user-management': { path: 'published-sdl/user-management.graphql?v=940fb1233220', plane: 'tenant' },
+  'user-management': { path: 'published-sdl/user-management.graphql?v=e1e63cb32c0a', plane: 'tenant' },
   'user-management/admin': { path: 'published-sdl/user-management-admin.graphql?v=e9ab42456de9', plane: 'identity' },
   'user-management/settings': { path: 'published-sdl/user-management-settings.graphql?v=7e63c21edc1d', plane: 'identity' },
 };

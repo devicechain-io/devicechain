@@ -2085,9 +2085,9 @@ export type MetricDefinitionUpdateRequest = {
   unit?: string | null | undefined;
 };
 
-/** One typed value for testMetricFormula: a measured input of the sample, or a device constant. */
+/** One typed value for testMetricFormula: a measured input, a device constant or a time function. */
 export type MetricValueInput = {
-  /** The measured metric's key, or the device constant's name. */
+  /** The measured metric's key, the device constant's name, or the time function as written. */
   key: string;
   /**
    * The value as a device would send it, such as `230.5`, `12` or `true`; for a device

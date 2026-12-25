@@ -161,6 +161,7 @@ func (r *MetricFormulaTestResolver) Inputs() []string         { return r.M.Input
 func (r *MetricFormulaTestResolver) Chain() []string          { return r.M.Chain }
 func (r *MetricFormulaTestResolver) MeasuredInputs() []string { return r.M.MeasuredInputs }
 func (r *MetricFormulaTestResolver) Constants() []string      { return r.M.Constants }
+func (r *MetricFormulaTestResolver) Windows() []string        { return r.M.Windows }
 func (r *MetricFormulaTestResolver) Warnings() []string       { return r.M.Warnings }
 func (r *MetricFormulaTestResolver) EstimatedCost() *int32 {
 	if r.M.EstimatedCost == nil {

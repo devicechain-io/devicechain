@@ -103,6 +103,7 @@ func (r *SchemaResolver) TestMetricFormula(ctx context.Context, args struct {
 	MaxValue     *float64
 	Sample       []model.MetricValueInput
 	Constants    *[]model.MetricValueInput
+	Windows      *[]model.MetricValueInput
 }) (*MetricFormulaTestResolver, error) {
 	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
 		return nil, err
@@ -110,7 +111,7 @@ func (r *SchemaResolver) TestMetricFormula(ctx context.Context, args struct {
 	res, err := r.GetApi(ctx).TestMetricFormula(ctx, &model.MetricFormulaTestRequest{
 		ProfileToken: args.ProfileToken, Expression: args.Expression, DataType: args.DataType,
 		MetricKey: args.MetricKey, MinValue: args.MinValue, MaxValue: args.MaxValue, Sample: args.Sample,
-		Constants: derefList(args.Constants),
+		Constants: derefList(args.Constants), Windows: derefList(args.Windows),
 	})
 	if err != nil {
 		return nil, err
