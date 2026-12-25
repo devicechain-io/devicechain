@@ -55,7 +55,7 @@ func (p privateStanding) ask(ctx context.Context, s commitpoint.Session) (string
 
 func (p privateStanding) SessionStanding(ctx context.Context, sessions []commitpoint.Session) ([]commitpoint.SessionStanding, error) {
 	// One question each: a commit asks about every approver of one change.
-	if len(sessions) == 0 || len(sessions) > 16 {
+	if len(sessions) == 0 || len(sessions) > commitpoint.MaxSessions {
 		return nil, errors.New("invalid standing request")
 	}
 	answers := make([]commitpoint.SessionStanding, 0, len(sessions))

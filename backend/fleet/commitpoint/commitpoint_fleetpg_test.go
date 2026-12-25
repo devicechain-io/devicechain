@@ -1162,7 +1162,7 @@ func TestFleetPGApprovalGuardWaitsForAStateChange(t *testing.T) {
 type oneQuestionEach struct{ *fake }
 
 func (s oneQuestionEach) SessionStanding(ctx context.Context, sessions []Session) ([]SessionStanding, error) {
-	if len(sessions) > 16 {
+	if len(sessions) > MaxSessions {
 		return nil, errors.New("invalid standing request")
 	}
 	return s.fake.SessionStanding(ctx, sessions)
@@ -1180,6 +1180,20 @@ func TestFleetPGCommitManySignInsOfOneApprover(t *testing.T) {
 	}
 	f.approve(t, cy)
 	f.clock = t0.Add(time.Minute)
+	f.c.standing = oneQuestionEach{f.standing}
+	expectDecision(t, f.commit(t), approval.Admit, "")
+}
+
+// Nor can many approvers: standing is asked in as many questions as it takes.
+func TestFleetPGCommitManyApprovers(t *testing.T) {
+	f := setup(t, "Upgrade")
+	grant(t, f.db, cy, stepapproval.AuthorityApprove)
+	for i := range 40 {
+		other := bob
+		other.Subject = "a-" + strconv.Itoa(i) // before cy in every order
+		f.approve(t, other)
+	}
+	f.approve(t, cy)
 	f.c.standing = oneQuestionEach{f.standing}
 	expectDecision(t, f.commit(t), approval.Admit, "")
 }

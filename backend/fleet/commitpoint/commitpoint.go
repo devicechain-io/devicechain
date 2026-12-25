@@ -29,7 +29,7 @@
 // refusal the terms cause ends the operation only when an approver approved those exact terms, so
 // terms that nobody approved cannot end a request that is still waiting for approval.
 //
-// Unserved: nothing calls this yet. The production Standing client is umstanding.
+// The provider's approval route calls this.
 package commitpoint
 
 import (
@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -410,6 +411,10 @@ func bound(op opjournal.Operation, t approval.Terms) string {
 	return ""
 }
 
+// MaxSessions is how many sign-ins one standing question may name. More are asked in several,
+// which share one deadline.
+const MaxSessions = 16
+
 // ask asks user-management about sessions and returns its answer per session, or a reason to
 // refuse: an error, an answer later than the timeout, or rows that are not exactly the sessions
 // asked about.
@@ -423,9 +428,13 @@ func (c *Committer) ask(ctx context.Context, sessions []Session) (map[Session]bo
 	}
 	callCtx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
-	rows, err := c.standing.SessionStanding(callCtx, sessions)
-	if err != nil {
-		return nil, fmt.Sprintf("user-management did not answer: %v", err)
+	var rows []SessionStanding
+	for group := range slices.Chunk(sessions, MaxSessions) {
+		answer, err := c.standing.SessionStanding(callCtx, group)
+		if err != nil {
+			return nil, fmt.Sprintf("user-management did not answer: %v", err)
+		}
+		rows = append(rows, answer...)
 	}
 	// An answer that arrives after the call's deadline is not used, even if it arrived whole.
 	if callCtx.Err() != nil {
