@@ -133,26 +133,30 @@ func (api *Api) UpdateLocalFrame(ctx context.Context, token string, request *Loc
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).First(&frame).Error; err != nil {
 			return err
 		}
+		cols := map[string]any{}
 		if request.Name.Set {
-			frame.Name = request.Name.ApplyToNullString(frame.Name)
+			cols["name"] = request.Name.ApplyToNullString(frame.Name)
 		}
 		if request.Description.Set {
-			frame.Description = request.Description.ApplyToNullString(frame.Description)
+			cols["description"] = request.Description.ApplyToNullString(frame.Description)
 		}
 		before := frame.LocalFramePlacement
 		for _, edit := range []struct {
-			name string
-			to   *float64
-			from dcgraphql.OptionalFloat64
+			name, column string
+			to           *float64
+			from         dcgraphql.OptionalFloat64
 		}{
-			{"latitude", &frame.Latitude, request.Latitude}, {"longitude", &frame.Longitude, request.Longitude},
-			{"elevationMeters", &frame.ElevationMeters, request.ElevationMeters}, {"yawDegrees", &frame.YawDegrees, request.YawDegrees},
+			{"latitude", "latitude", &frame.Latitude, request.Latitude},
+			{"longitude", "longitude", &frame.Longitude, request.Longitude},
+			{"elevationMeters", "elevation_meters", &frame.ElevationMeters, request.ElevationMeters},
+			{"yawDegrees", "yaw_degrees", &frame.YawDegrees, request.YawDegrees},
 		} {
 			if edit.from.Set && edit.from.Value == nil {
 				return fmt.Errorf("%s cannot be cleared", edit.name)
 			}
 			if edit.from.Set {
 				*edit.to = *edit.from.Value
+				cols[edit.column] = *edit.to
 			}
 		}
 		if frame.LocalFramePlacement != before {
@@ -160,12 +164,15 @@ func (api *Api) UpdateLocalFrame(ctx context.Context, token string, request *Loc
 				return err
 			}
 			frame.Revision++
+			cols["revision"] = frame.Revision
 			if err := tx.Create(frame.revisionRow()).Error; err != nil {
 				return err
 			}
 		}
-		// The whole row was read under this transaction's lock.
-		return tx.Save(&frame).Error
+		if err := rdb.UpdateLoaded(tx, &frame, frame.UpdatedAt, cols); err != nil {
+			return err
+		}
+		return tx.First(&frame).Error // the stored version, as UpdateLoaded asks
 	})
 	if err != nil {
 		return nil, err
