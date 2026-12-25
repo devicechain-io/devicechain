@@ -6,13 +6,15 @@ package graphql
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 
+	dmmodel "github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/unitswap/unitclient"
 	"github.com/devicechain-io/dc-update-management/model"
@@ -39,7 +41,7 @@ func unitPlane(t *testing.T, enabled bool) (*plane, context.Context, *unitclient
 	client := &unitclient.Client{Mutate: func(ctx context.Context, _, query string, vars map[string]any, out any) error {
 		r := p.schema.Exec(ctx, query, "", vars)
 		if len(r.Errors) > 0 {
-			return errors.New(r.Errors[0].Message)
+			return &svcclient.GraphQLError{Messages: []string{r.Errors[0].Message}}
 		}
 		return json.Unmarshal(r.Data, out)
 	}}
@@ -66,7 +68,16 @@ func TestUnitExchangeClosesAndReleasesTheGate(t *testing.T) {
 		require.Equal(t, generation, receipt.Generation)
 	}
 	_, err := client.Exchange(ctx, unitswap.Updates, b, 0)
-	require.ErrorContains(t, err, unitswap.ErrBlocked.Error(), "close replayed after release")
+	require.ErrorIs(t, err, unitswap.ErrBlocked, "close replayed after release")
+	gate := func() (g unitswap.Gate) {
+		require.NoError(t, p.api.RDB.DB(ctx).Take(&g).Error)
+		return g
+	}
+	before := gate()
+	require.NotNil(t, before.ReleasedAt)
+	_, err = client.Settle(ctx, unitswap.Updates, b, "dozer", control.PolicyStamp{})
+	require.ErrorIs(t, err, unitswap.ErrBlocked, "settle after release")
+	require.Equal(t, before, gate(), "the released gate changed")
 	require.EqualValues(t, 1, gates(t, p))
 }
 
@@ -119,11 +130,16 @@ func TestUnitExchangeWithholdsTheReceiptWhileAPublicationIsOpen(t *testing.T) {
 		for range 2 {
 			_, err := client.Exchange(ctx, unitswap.Updates, b, 0)
 			require.ErrorContains(t, err, "not settled", work)
+			_, err = client.Settle(ctx, unitswap.Updates, b, "dozer", control.PolicyStamp{})
+			require.ErrorContains(t, err, "not settled", work)
 		}
 		require.EqualValues(t, 1, gates(t, p), "the gate stays closed")
 		settle()
 		_, err := client.Exchange(ctx, unitswap.Updates, b, 0)
 		require.NoError(t, err)
+		settled, err := client.Settle(ctx, unitswap.Updates, b, "dozer", control.PolicyStamp{Tenant: "acme", Epoch: 17, Revision: 3})
+		require.NoError(t, err)
+		require.Equal(t, unitswap.Settled{Binding: b, Epoch: 17, Revision: 3}, settled)
 	}
 	ticket("globex", "unit:4:other-tenant")
 	ticket("acme", "unit:41:other-device")
@@ -131,6 +147,34 @@ func TestUnitExchangeWithholdsTheReceiptWhileAPublicationIsOpen(t *testing.T) {
 	ticket("acme", "mint")
 	_, err := client.Exchange(ctx, unitswap.Updates, b, 0)
 	require.NoError(t, err)
+}
+
+// Device-management's own drain against this service's real handler. Only command-delivery is a stand-in.
+func TestReplacementDrainAsksForOpenPublications(t *testing.T) {
+	p, ctx, client := unitPlane(t, true)
+	b, active := unitBinding(), control.PolicyStamp{Tenant: "acme", Epoch: 17, Revision: 3}
+	client.Resolve = func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }
+	client.Call = func(_ context.Context, _, _ string, payload func(string) ([]byte, error)) ([]byte, int, error) {
+		raw, err := payload("cd-0")
+		require.NoError(t, err)
+		var in unitswap.Request
+		require.NoError(t, json.Unmarshal(raw, &in))
+		raw, err = json.Marshal(unitswap.Settled{Binding: in.Binding, Epoch: in.Epoch, Revision: in.Revision})
+		return raw, 200, err
+	}
+	owners := dmmodel.NewClaimsReplacement(&dmmodel.Api{}, client)
+	_, err := owners.Exchange(ctx, unitswap.Updates, b, 0)
+	require.NoError(t, err)
+	require.NoError(t, p.api.RDB.Database.Exec("INSERT INTO control_issuer_work VALUES ('acme','unit:4:x','b',0)").Error)
+	_, err = owners.Drain(ctx, b, "dozer", active)
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	require.NotErrorIs(t, err, unitswap.ErrUnavailable)
+	require.ErrorContains(t, err, "remains pending")
+	require.ErrorContains(t, err, "1 publications to the device are not settled")
+	require.NoError(t, p.api.RDB.Database.Exec("DELETE FROM control_issuer_work").Error)
+	open, err := owners.Drain(ctx, b, "dozer", active)
+	require.NoError(t, err)
+	require.Empty(t, open)
 }
 
 func TestUnitExchangeRefusesTheCloseWithoutTickets(t *testing.T) {

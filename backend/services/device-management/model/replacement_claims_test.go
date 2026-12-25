@@ -42,15 +42,24 @@ type swapOwners struct {
 	swap *claimsSwap
 }
 
-func (o swapOwners) Exchange(ctx context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	if owner == unitswap.Updates {
-		return unitswap.NewReceipt(b, owner, g), nil
+// updateManagement gives the receipt the real handler gives. That handler itself is asked by
+// update-management's TestReplacementDrainAsksForOpenPublications.
+func updateManagement(_ context.Context, _, query string, vars map[string]any, out any) error {
+	generation := any("0")
+	if strings.Contains(query, "otaFleetUnitRelease") {
+		generation = vars["next"]
 	}
-	return o.Client.Exchange(ctx, owner, b, g)
+	raw, err := json.Marshal(map[string]any{"receipt": map[string]any{"tenant": vars["tenant"], "tenantEpoch": vars["tenantEpoch"],
+		"deviceId": vars["deviceId"], "expected": vars["expected"], "next": vars["next"], "operation": vars["operation"],
+		"owner": unitswap.Updates, "generation": generation, "routes": unitswap.PhysicalRoutes()}})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
 }
 
 func (o swapOwners) Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error) {
-	if owner == unitswap.Updates {
+	if owner == unitswap.Updates && len(o.swap.updates) > 0 {
 		return unitswap.Settled{Binding: b, Open: len(o.swap.updates), Updates: o.swap.updates}, nil
 	}
 	return o.Client.Settle(ctx, owner, b, device, active)
@@ -105,7 +114,7 @@ func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 	api.DeviceAuthMode = "required"
 	s := &claimsSwap{}
 	s.ClaimsReplacement = ClaimsReplacement{Api: api, wait: time.Millisecond, unitOwners: swapOwners{swap: s, Client: &unitclient.Client{
-		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call}}}
+		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call, Mutate: updateManagement}}}
 	api.Replacement = s
 	return s
 }

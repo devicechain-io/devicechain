@@ -84,6 +84,13 @@ func (c *Client) Exchange(ctx context.Context, owner string, b unitswap.Binding,
 // this operation under this activation, which is zero for a tenant that does not enforce claims.
 func (c *Client) Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error) {
 	var none, got unitswap.Settled
+	if c != nil && owner == unitswap.Updates && c.Mutate != nil {
+		// A repeated close reads the device's open tickets again and gives no receipt while there is one.
+		if _, err := c.exchangeUpdates(ctx, b, 0); err != nil {
+			return none, err
+		}
+		return unitswap.Settled{Binding: b, Epoch: active.Epoch, Revision: active.Revision}, nil
+	}
 	if c == nil || c.Resolve == nil || c.Call == nil || owner != unitswap.Commands {
 		return none, fmt.Errorf("%w: no exchange with %s", unitswap.ErrUnavailable, owner)
 	}
@@ -164,6 +171,12 @@ func (c *Client) exchangeUpdates(ctx context.Context, b unitswap.Binding, genera
 	}, &out)
 	if olderPeer(err, field) {
 		return none, fmt.Errorf("%w: %s does not serve %s yet", unitswap.ErrUnavailable, unitswap.Updates, field)
+	}
+	var refused *svcclient.GraphQLError
+	if errors.As(err, &refused) && len(refused.Messages) == 1 {
+		if reason, ok := strings.CutPrefix(refused.Messages[0], unitswap.ErrBlocked.Error()); ok {
+			return none, fmt.Errorf("%s %s: %w%s", unitswap.Updates, field, unitswap.ErrBlocked, reason)
+		}
 	}
 	if err != nil {
 		return none, fmt.Errorf("%s %s: %w", unitswap.Updates, field, err)

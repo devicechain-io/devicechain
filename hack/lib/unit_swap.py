@@ -758,7 +758,7 @@ class Rig:
             op = self.operation(dev)
             if op["generation"] is None and not any("error" not in b for b in tries):
                 if tries and tries[-1]["error"]:
-                    print(f"      not yet: {tries[-1]['error'][:160]}")
+                    print(f"      not yet: {tries[-1]['error']}")
                 tries.append(self.in_background(dev, op["operation"]))
             return op["generation"]
         tries = []
