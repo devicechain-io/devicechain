@@ -110,6 +110,6 @@
   "tokenInUse": "Das Befehlstoken wird bereits verwendet (TOKEN_IN_USE). Fordern Sie einen neuen Vorschlag an.",
   "alreadyAdmitted": "Für diesen Vorschlag wurde bereits ein Befehl zugelassen (ALREADY_ADMITTED). Senden Sie ihn nicht erneut.",
   "validationUnavailable": "Die Gerätevalidierung ist vorübergehend nicht verfügbar (VALIDATION_UNAVAILABLE). Es wurde kein Befehl in die Warteschlange gestellt.",
-  "selfApprovalNotAllowed": "Sie haben dies über einen Agenten vorgeschlagen, und die Auswirkung ist nicht NORMAL: Eine andere Person muss es genehmigen.",
+  "selfApprovalNotAllowed": "Sie haben dies über einen Agenten vorgeschlagen: Eine andere Person muss es genehmigen.",
   "invisibleCharacters": "Enthält unsichtbare Formatierungszeichen, dargestellt als \\uXXXX"
 }

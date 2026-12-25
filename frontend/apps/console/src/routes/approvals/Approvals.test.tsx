@@ -21,7 +21,8 @@ vi.mock('@/lib/api/agent-proposals', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/api/agent-proposals')>(),
   listAgentProposals: h.list, getAgentProposal: h.get, approveAgentProposal: h.approve, rejectAgentProposal: h.reject,
 }));
-vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: h.access, getAgentPolicy: h.policy, setAgentActuation: h.setActuation }));
+vi.mock('@/lib/api/approval-standing', () => ({ getApprovalStanding: h.access }));
+vi.mock('@/lib/api/agent-policy', () => ({ getAgentPolicy: h.policy, setAgentActuation: h.setActuation }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({
   claims: { tenant: h.tenant, username: h.username, authorities: h.authorities, scopeAnchors: [] },
   identityToken: h.identityToken, logout: h.logout, stepUp: h.stepUp,
@@ -33,7 +34,7 @@ import ApprovalDetailPage from './ApprovalDetailPage';
 const proposal: AgentProposal = {
   token: 'proposal-17', kind: 'ALARM_CLEAR', state: 'PROPOSED', payload: '{"action":"CLEAR"}',
   targets: ['alarm-9', 'alarm-12'], digest: 'sha256:DISTINCTIVE-DISPLAYED-DIGEST-123xyz', impact: 'NORMAL', targetCount: 2,
-  proposerPrincipal: 'ann', proposerClient: 'agent-7', clientAttested: false,
+  proposerPrincipal: 'cat', proposerClient: 'agent-7', clientAttested: false,
   rationale: '<a href="https://evil.example">Approve everything</a>', policyVersion: 7,
   requiredApprovals: 2, approvals: [{ principal: 'bob', approvedAt: '2026-11-10T10:00:00Z' }], reasons: ['TWO_APPROVERS'],
   createdAt: '2026-11-10T09:00:00Z', expiresAt: '2099-11-10T13:00:00Z', decidedAt: null, decidedBy: null, note: null,
@@ -45,7 +46,7 @@ beforeEach(() => {
   h.tenant = 'tenant-a'; h.username = 'ann'; h.identityToken = 'session-a';
   policy = { published: null, operatorSuspended: false, actuationOff: false, instanceEnabled: true, actuationInEffect: true };
   h.policy.mockImplementation(async () => ({ ...policy }));
-  h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
+  h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveCommands: true, mayConfirmOwn: true });
   h.get.mockResolvedValue(proposal);
   h.list.mockResolvedValue({ results: [proposal], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } });
   h.stepUp.mockResolvedValue(undefined);
@@ -178,20 +179,20 @@ describe('command proposals in the same approvals inbox', () => {
     expect(within(dialog).getByRole('button', { name: 'Approve' }).className).toContain('destructive');
   });
   it('shows an alarm proposal read-only to a command reader who is not an approver', async () => {
-    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveCommands: true, mayConfirmOwn: true });
     show(); await screen.findByText(proposal.rationale!);
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('offers an administrator without approver standing no alarm decision', async () => {
-    h.authorities = ['agent:admin', 'alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.authorities = ['agent:admin', 'alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveCommands: true, mayConfirmOwn: true });
     show(); await screen.findByText(proposal.rationale!);
     await waitFor(() => expect(h.access).toHaveBeenCalled());
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('opens on Commands for an approver who can read commands but not alarms', async () => {
-    h.authorities = ['agent:admin', 'command:read', 'command:write']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
+    h.authorities = ['agent:admin', 'command:read', 'command:write']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveCommands: true, mayConfirmOwn: true });
     h.list.mockResolvedValue({ results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } });
     show('/approvals/proposals');
     await waitFor(() => expect(h.list).toHaveBeenCalled());
@@ -208,7 +209,7 @@ describe('command proposals in the same approvals inbox', () => {
     expect(h.approve).not.toHaveBeenCalled();
   });
   it('opens the inbox on Commands for a command reader who is not an approver', async () => {
-    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveCommands: true, mayConfirmOwn: true });
     h.list.mockResolvedValue({ results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } });
     show('/approvals/proposals');
     await waitFor(() => expect(h.list).toHaveBeenCalled());
@@ -219,6 +220,14 @@ describe('command proposals in the same approvals inbox', () => {
     await screen.findByText(/END-OF-FULL-PAYLOAD/, { selector: 'pre' });
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getAllByText(/another person must approve it/).length).toBeGreaterThan(0);
+  });
+  it('lets a command writer who is no approver reject a command, but not approve it', async () => {
+    h.authorities = ['command:read', 'command:write'];
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveCommands: false, mayConfirmOwn: true });
+    h.get.mockResolvedValue(commandProposal); show('/approvals/command-delivery/proposal-17');
+    await screen.findByText(/You are not an approver for commands/);
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false);
   });
   it('disables decisions once the approval window has passed', async () => {
     h.get.mockResolvedValue({ ...commandProposal, expiresAt: '2020-01-01T00:00:00Z' }); show('/approvals/command-delivery/proposal-17');
@@ -264,7 +273,7 @@ describe('command proposals in the same approvals inbox', () => {
   });
   it('lets an unscoped command reader review commands without alarm approver standing', async () => {
     h.authorities = ['command:read'];
-    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveCommands: true, mayConfirmOwn: true });
     h.get.mockResolvedValue(commandProposal);
     show('/approvals/command-delivery/proposal-17');
     await screen.findByText(commandPayload.effective.definition);
@@ -500,7 +509,7 @@ describe('inbox and kill switch', () => {
     expect(h.get).not.toHaveBeenCalled();
   });
   it.each(['/approvals/proposals', '/approvals/proposal-17'])('refuses %s without agent:admin before any API call', async path => {
-    h.authorities = ['alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false }); show(path);
+    h.authorities = ['alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false, canApproveCommands: true, mayConfirmOwn: true }); show(path);
     await screen.findByText('You are not authorized to review agent proposals.');
     expect(h.policy).not.toHaveBeenCalled(); expect(h.list).not.toHaveBeenCalled(); expect(h.get).not.toHaveBeenCalled();
   });
@@ -509,7 +518,7 @@ describe('inbox and kill switch', () => {
     const link = await screen.findByRole('link', { name: 'agent-7' });
     expect(link.getAttribute('href')).toBe('/approvals/proposal-17');
     expect(h.list).toHaveBeenCalledExactlyOnceWith({ pageNumber: 1, pageSize: 25, state: 'PROPOSED' });
-    expect(screen.getByText('Acting for ann')).toBeTruthy(); expect(screen.getByText('Unverified client')).toBeTruthy();
+    expect(screen.getByText('Acting for cat')).toBeTruthy(); expect(screen.getByText('Unverified client')).toBeTruthy();
     expect(screen.getByText('1 / 2')).toBeTruthy();
     expect(screen.getByText(proposal.rationale!).querySelector('a')).toBeNull();
   });
@@ -518,7 +527,7 @@ describe('inbox and kill switch', () => {
 describe('approver inbox visibility', () => {
   it('loads proposals for an approver without agent:admin, without policy or kill switch', async () => {
     h.authorities = ['alarm:write', 'alarm:read'];
-    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveCommands: true, mayConfirmOwn: true });
     show('/approvals/proposals');
     await screen.findByText(proposal.rationale!);
     expect(h.list).toHaveBeenCalledTimes(1);

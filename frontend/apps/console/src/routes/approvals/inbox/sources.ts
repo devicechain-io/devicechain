@@ -2,23 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DecodedClaims } from '@devicechain/client';
-import { listAgentProposals, type AgentProposalRow } from '@/lib/api/agent-proposals';
-import { getAgentApprovalAccess } from '@/lib/api/agent-policy';
-import { getAutomationApprovalsWaiting, getBulkChangesWaiting } from '@/lib/api/approvals-inbox';
+import { getAgentProposal, listAgentProposals, type AgentProposalRow } from '@/lib/api/agent-proposals';
+import { getApprovalStanding } from '@/lib/api/approval-standing';
+import { getAutomationApprovalsWaiting, getBulkChangesWaiting, getBulkChangeWaiting } from '@/lib/api/approvals-inbox';
 import { OTA_KIND } from '@/lib/api/bulk-changes';
 import { getIntentApprovalsWaiting } from '@/lib/api/intent-approvals';
-import { listRollouts } from '@/lib/api/update-management';
+import { getRollout, listRollouts, type UpdateRollout } from '@/lib/api/update-management';
 import { bulkAccess } from '@/routes/bulk-changes/access';
 import type { ProposalArea } from '@/lib/proposal-areas';
 import { awaitsApproval, proposalDeadline } from './awaits';
-import { intentId, type WaitingItem, type WaitingSource } from './model';
+import { changeId, intentId, type WaitingItem, type WaitingSource } from './model';
 
 const PAGE = { pageNumber: 1, pageSize: 100 };
 type Page = { results: unknown[]; pagination: { totalRecords?: number | null } };
 /** More rows exist than were read, so the page may not show everything. */
 const partial = ({ results, pagination }: Page) =>
   pagination.totalRecords == null ? results.length >= PAGE.pageSize : pagination.totalRecords > results.length;
-const NOTHING = { items: [], limited: false };
 
 function proposalItem(kind: 'alarm-proposal' | 'command-proposal', p: AgentProposalRow): WaitingItem {
   return {
@@ -32,14 +31,25 @@ function proposalItem(kind: 'alarm-proposal' | 'command-proposal', p: AgentPropo
   };
 }
 
-async function proposals(area: ProposalArea, claims: DecodedClaims) {
-  const access = await getAgentApprovalAccess();
-  if (!access.instanceEnabled || (area === 'device-management' && !access.canApprove)) return NOTHING;
-  const page = await listAgentProposals(area, { ...PAGE, state: 'PROPOSED' });
+function proposals(area: ProposalArea, claims: DecodedClaims): Omit<WaitingSource, 'id'> {
+  const kind = area === 'command-delivery' ? 'command-proposal' : 'alarm-proposal';
+  /** What waits for this person among `read`, once the policy says they approve in this area. */
+  const waiting = async (read: () => Promise<AgentProposalRow[]>) => {
+    const { instanceEnabled, canApprove, canApproveCommands, mayConfirmOwn } = await getApprovalStanding();
+    if (!instanceEnabled || !(area === 'command-delivery' ? canApproveCommands : canApprove)) return [];
+    return (await read()).filter(p => awaitsApproval(p, claims.username, Date.now(), mayConfirmOwn)).map(p => proposalItem(kind, p));
+  };
   return {
-    items: page.results.filter(p => awaitsApproval(p, claims.username, Date.now()))
-      .map(p => proposalItem(area === 'command-delivery' ? 'command-proposal' : 'alarm-proposal', p)),
-    limited: partial(page),
+    load: async () => {
+      let limited = false;
+      const items = await waiting(async () => {
+        const page = await listAgentProposals(area, { ...PAGE, state: 'PROPOSED' });
+        limited = partial(page);
+        return page.results;
+      });
+      return { items, limited };
+    },
+    find: async id => (await waiting(async () => [await getAgentProposal(area, id)]))[0] ?? null,
   };
 }
 
@@ -55,35 +65,39 @@ async function changeReviews() {
         approvals: { done: r.approvals, required: r.requiredApprovals },
       })),
       ...policyChanges.map((c): WaitingItem => ({
-        // Reviewed by profile: a profile has one pending change, and its settings are read with the profile's.
-        kind: 'protection-change', id: c.profileToken, subject: c.profileToken,
+        kind: 'protection-change', id: changeId(c.profileToken, c.token), subject: c.profileToken,
         proposer: { name: c.proposedBy }, createdAt: c.proposedAt, deadline: c.effectiveAt ?? undefined,
       })),
     ],
   };
 }
 
-async function bulkChanges(claims: DecodedClaims) {
-  const page = await getBulkChangesWaiting(PAGE);
+function bulkChanges(claims: DecodedClaims): Omit<WaitingSource, 'id'> {
   const { otaOperate } = bulkAccess(claims);
+  type Row = Awaited<ReturnType<typeof getBulkChangesWaiting>>['results'][number];
   // Only what the review can start: a device list, of a kind this person may operate.
-  const items = page.results.filter(c => c.targetKind === 'DEVICE_LIST' && (c.kind === 'config.set' || (c.kind === OTA_KIND && otaOperate)))
+  const waiting = (rows: Row[]) => rows
+    .filter(c => c.dispatch === 'READY' && c.targetKind === 'DEVICE_LIST' && (c.kind === 'config.set' || (c.kind === OTA_KIND && otaOperate)))
     .map((c): WaitingItem => ({
       kind: 'bulk-change', id: c.token, subject: c.name, note: c.kind, scope: c.targetCount,
       proposer: { name: c.initiator }, createdAt: c.createdAt ?? undefined, deadline: c.expiresAt ?? undefined,
     }));
-  return { items, limited: partial(page) };
+  return {
+    load: async () => { const page = await getBulkChangesWaiting(PAGE); return { items: waiting(page.results), limited: partial(page) }; },
+    find: async id => { const change = await getBulkChangeWaiting(id); return change ? waiting([change])[0] ?? null : null; },
+  };
 }
 
-async function rollouts() {
-  const page = await listRollouts({ ...PAGE, state: 'PAUSED' });
-  const items = page.results.filter(r => r.pauseReason === 'COHORT_READY' || r.pauseReason === 'COHORT_FAILED')
-    .map((r): WaitingItem => ({
-      kind: 'rollout-stage', id: r.token, subject: r.name, note: r.pauseReason!, scope: r.cohorts[r.currentCohort + 1]?.progress.total || undefined,
-      proposer: { name: r.createdBy ?? '' }, createdAt: r.stateChangedAt ?? undefined,
-    }));
-  return { items, limited: partial(page) };
-}
+const pausedRollouts = (rows: UpdateRollout[]) => rows
+  .filter(r => r.state === 'PAUSED' && (r.pauseReason === 'COHORT_READY' || r.pauseReason === 'COHORT_FAILED'))
+  .map((r): WaitingItem => ({
+    kind: 'rollout-stage', id: r.token, subject: r.name, note: r.pauseReason!, scope: r.cohorts[r.currentCohort + 1]?.progress.total || undefined,
+    proposer: { name: r.createdBy ?? '' }, createdAt: r.stateChangedAt ?? undefined,
+  }));
+const rollouts: Omit<WaitingSource, 'id'> = {
+  load: async () => { const page = await listRollouts({ ...PAGE, state: 'PAUSED' }); return { items: pausedRollouts(page.results), limited: partial(page) }; },
+  find: async id => { const rollout = await getRollout(id); return rollout ? pausedRollouts([rollout])[0] ?? null : null; },
+};
 
 async function intents() {
   const { reviews, limited } = await getIntentApprovalsWaiting();
@@ -95,11 +109,13 @@ async function intents() {
 }
 
 export function buildSources(ids: WaitingSource['id'][], claims: DecodedClaims): WaitingSource[] {
-  const load: Record<WaitingSource['id'], WaitingSource['load']> = {
+  const read: Record<WaitingSource['id'], () => Omit<WaitingSource, 'id'>> = {
     alarms: () => proposals('device-management', claims),
     commands: () => proposals('command-delivery', claims),
-    changeReviews, rollouts, intents,
+    changeReviews: () => ({ load: changeReviews }),
     bulkChanges: () => bulkChanges(claims),
+    rollouts: () => rollouts,
+    intents: () => ({ load: intents }),
   };
-  return ids.map(id => ({ id, load: load[id] }));
+  return ids.map(id => ({ id, ...read[id]() }));
 }

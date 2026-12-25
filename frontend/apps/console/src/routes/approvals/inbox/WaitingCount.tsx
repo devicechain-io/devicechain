@@ -13,7 +13,7 @@ export default function WaitingCount({ children }: { children?: ReactNode }) {
   const { items, failed, limited } = useWaiting();
   if (items.length === 0) return children;
   // An area that did not answer, or answered in part, may hold more.
-  const more = failed.length > 0 || limited;
+  const more = failed.length > 0 || limited.length > 0;
   return <Badge className="ms-auto shrink-0 whitespace-nowrap text-[0.625rem]">
     <span aria-hidden>{items.length}{more && '+'}</span>
     <span className="sr-only">{t(more ? 'waitingAtLeast' : 'waiting', { count: items.length })}</span>

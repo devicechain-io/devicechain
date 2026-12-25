@@ -92,6 +92,7 @@ const intentReview = {
 type Answers = Record<string, unknown>;
 const everything: Answers = {
   AgentApprovalAccess: { agentApprovalAccess: { instanceEnabled: true, canApprove: true } },
+  ApprovalStanding: { agentApprovalAccess: { instanceEnabled: true, canApprove: true, canApproveCommands: true, mayConfirmOwn: true } },
   AgentPolicy: { agentPolicy: { published: null, operatorSuspended: false, actuationOff: false, instanceEnabled: true, actuationInEffect: true } },
   AgentProposals: { agentProposals: pages([alarm]) }, AgentProposalDetail: { agentProposal: alarm },
   CommandAgentProposals: { agentProposals: pages([{ ...command, rationale: undefined, payload: undefined }]) }, CommandAgentProposalDetail: { agentProposal: command },
@@ -120,11 +121,11 @@ const cases: Case[] = [
   { name: 'long-reason-open', path: opened('alarm-proposal', 'alarm-1'), answers: { ...nothing, AgentProposals: { agentProposals: pages([wordy]) }, AgentProposalDetail: { agentProposal: wordy } }, expected: /Approve/ },
   { name: 'may-not-approve', authorities: ['device:read', 'alarm:read'], expected: /You have no permission to approve anything/ },
   { name: 'may-not-approve-link', path: opened('alarm-proposal', 'alarm-1'), authorities: ['device:read', 'alarm:read', 'command:read'],
-    answers: { ...everything, AgentApprovalAccess: { agentApprovalAccess: { instanceEnabled: true, canApprove: false } } }, expected: /Night shift assistant/ },
+    answers: { ...everything, ApprovalStanding: { agentApprovalAccess: { instanceEnabled: true, canApprove: false, canApproveCommands: false, mayConfirmOwn: true } } }, expected: /Night shift assistant/ },
   { name: 'open-alarm', path: opened('alarm-proposal', 'alarm-1'), expected: /Approve/ },
   { name: 'open-command', path: opened('command-proposal', 'cmd-1'), expected: /keepNetwork/ },
   { name: 'open-rule', path: opened('rule-review', 'rev-1'), expected: /Door left open/ },
-  { name: 'open-protection', path: opened('protection-change', 'pump-station'), expected: /Approve/ },
+  { name: 'open-protection', path: opened('protection-change', JSON.stringify(['pump-station', 'chg-1'])), expected: /Approve/ },
   { name: 'open-bulk', path: opened('bulk-change', 'bulk-1'), expected: /reporting\.intervalSeconds/ },
   { name: 'open-rollout', path: opened('rollout-stage', 'spring'), expected: /canary/ },
   { name: 'open-intent', path: opened('intent-review', intentId), expected: /setpoint\.offset/ },

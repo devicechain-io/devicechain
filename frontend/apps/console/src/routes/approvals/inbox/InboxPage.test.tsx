@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
@@ -25,6 +25,7 @@ vi.mock('@/lib/capabilities', async importOriginal => ({
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
 import InboxPage from './InboxPage';
 import WaitingCount from './WaitingCount';
+import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
 
 const ALL = ['alarm:read', 'alarm:write', 'command:read', 'command:write', 'device:read', 'device:write', 'event:read'];
 const alarm = {
@@ -40,17 +41,19 @@ const policyChange = { token: 'chg-1', profileToken: 'pump', proposedBy: 'dan', 
 const settings = { required: true, requiredApprovals: 2, allowSelfApproval: false, approvalTtlSeconds: 3600, stepUpMaxAgeSeconds: 300 };
 const policy = { profileToken: 'pump', effective: settings, revision: 1, updatedBy: 'dan', updatedAt: '2026-12-01T00:00:00Z',
   pendingChange: { token: 'chg-1', proposed: { ...settings, required: false }, proposedBy: 'dan', proposedAt: policyChange.proposedAt, effectiveAt: policyChange.effectiveAt, state: 'PENDING', decidedBy: null, decidedAt: null } };
+const standing = (change: object) => ({ agentApprovalAccess: { instanceEnabled: true, canApprove: true, canApproveCommands: true, mayConfirmOwn: true, ...change } });
+const protection = `/approvals?kind=protection-change&id=${encodeURIComponent(JSON.stringify(['pump', 'chg-1']))}`;
 const page = (results: unknown[], totalRecords: number = results.length) => ({ agentProposals: { results, pagination: { pageStart: 1, pageEnd: results.length, totalRecords } } });
 
 type Handler = (variables: Record<string, unknown>) => unknown;
 let answers: Record<string, Handler>;
-const refuse = (code: string) => () => { throw new GraphQLRequestError('refused', 200, [{ message: 'refused', extensions: { code } }]); };
+const refuse = (code: string, more: object = {}) => () => { throw new GraphQLRequestError('refused', 200, [{ message: 'refused', extensions: { code, ...more } }]); };
 const sent = (operation: string) => h.gql.mock.calls.filter(([, document]) => String(document).includes(operation));
 beforeEach(() => {
   vi.resetAllMocks(); sessionStorage.clear();
   h.authorities = ALL; h.scopeAnchors = []; h.agentOrigin = false; h.absent = []; h.session++;
   answers = {
-    'query AgentApprovalAccess ': () => ({ agentApprovalAccess: { instanceEnabled: true, canApprove: true } }),
+    'query ApprovalStanding ': () => standing({}),
     'query AgentProposals(': () => page([alarm]),
     'query CommandAgentProposals(': () => page([command]),
     'query AgentProposalDetail(': () => ({ agentProposal: alarm }),
@@ -65,7 +68,8 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
-const show = (path = '/approvals') => render(<MemoryRouter initialEntries={[path]}><ConfirmProvider><InboxPage /></ConfirmProvider></MemoryRouter>);
+const inbox = (path: string) => <MemoryRouter initialEntries={[path]}><ConfirmProvider><InboxPage /></ConfirmProvider></MemoryRouter>;
+const show = (path = '/approvals') => render(inbox(path));
 const headings = () => screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent);
 const item = (name: RegExp) => screen.getByRole('heading', { level: 2, name }).closest('li')!;
 
@@ -156,7 +160,7 @@ describe('the approvals inbox', () => {
   });
 
   it('lists no alarm proposals for a person the policy does not let approve them', async () => {
-    answers['query AgentApprovalAccess '] = () => ({ agentApprovalAccess: { instanceEnabled: true, canApprove: false } });
+    answers['query ApprovalStanding '] = () => standing({ canApprove: false });
     show();
     await screen.findByRole('heading', { level: 2, name: /pump-1/ });
     expect(sent('query AgentProposals(')).toHaveLength(0);
@@ -191,7 +195,7 @@ describe('the approvals inbox', () => {
 
   it('approves a protection change beside the settings it replaces', async () => {
     answers['mutation ApproveAutomationReviewPolicyChange('] = () => ({ approveAutomationReviewPolicyChange: { ...policy, pendingChange: null } });
-    show('/approvals?kind=protection-change&id=pump');
+    show(protection);
     const open = await screen.findByRole('region', { name: 'Publish protection' });
     await within(open).findByText('Protection in effect now');
     fireEvent.click(within(open).getByRole('button', { name: 'Approve' }));
@@ -249,6 +253,13 @@ describe('the approvals inbox', () => {
       expect((await screen.findByRole('alert')).textContent).toContain('Intent reviews: no answer.');
     });
 
+    it('leaves out a planned change that expired before anybody started it', async () => {
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [{ ...bulk, expiresAt: '2020-01-01T00:00:00Z' }], pagination: { totalRecords: 1 } } });
+      show();
+      await screen.findByRole('heading', { level: 2, name: /Pump firmware/ });
+      expect(screen.queryByText(/New interval/)).toBeNull();
+    });
+
     it('starts a bulk change in place once its contract was read', async () => {
       const zeros = { planned: 40, retrying: 0, posted: 0, refused: 0, skipped: 0, cancelled: 0, confirmed: 0, serverApplied: 0, failed: 0, superseded: 0, ambiguous: 0, resolved: 0, awaitingEvidence: 0 };
       answers['query BulkChangeContract('] = () => ({ bulkChange: { contractDigest: 'sha256:sealed', contract: '{"waveSizes":[10,30]}' } });
@@ -302,13 +313,94 @@ describe('the approvals inbox', () => {
     });
 
     it('asks for a fresh second factor and does not count the vote', async () => {
-      answers['mutation ApproveIntentActivation('] = refuse('STEP_UP_REQUIRED');
+      answers['mutation ApproveIntentActivation('] = refuse('INVALID_STANDING', { stepUpRequired: true });
       const open = await openIntent();
       fireEvent.click(within(open).getByRole('button', { name: 'Approve' }));
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
       await within(open).findByText('Approving needs a fresh second factor');
       expect(within(open).queryByText('Approval recorded.')).toBeNull();
     });
+  });
+
+  it('offers no second factor when another reviewer lost their standing', async () => {
+    h.authorities = ['intent:read', 'device:read', 'device:write', 'fleet:operate'];
+    const { result } = renderHook(() => useReviewAction());
+    await act(() => result.current.run(async () => { refuse('INVALID_STANDING')(); }));
+    expect(result.current.stepUp).toBe(false);
+    expect(result.current.failure).toBe('refused');
+  });
+
+  it('drops what was read under grants the person no longer has', async () => {
+    const view = show();
+    await screen.findByRole('heading', { level: 2, name: /boiler · hot/ });
+    // The same sign-in and the same sources, but event:read is gone: the area no longer lists the review.
+    answers['query AutomationApprovalsWaiting '] = () => new Promise(() => {});
+    h.authorities = ALL.filter(a => a !== 'event:read');
+    view.rerender(inbox('/approvals'));
+    expect(screen.queryByText(/boiler/)).toBeNull();
+    expect(screen.queryByText(/Proposed by cat/)).toBeNull();
+  });
+
+  it('counts a command only for an approver of commands, who may still be asked to reject it', async () => {
+    h.authorities = ['command:read', 'command:write'];
+    answers['query ApprovalStanding '] = () => standing({ canApprove: false, canApproveCommands: false });
+    show();
+    await screen.findByText('Nothing waits for your approval.');
+    expect(sent('query CommandAgentProposals(')).toHaveLength(0);
+    cleanup(); h.session++;
+    answers['query ApprovalStanding '] = () => standing({ canApprove: false });
+    show();
+    await screen.findByRole('heading', { level: 2, name: /pump-1/ });
+  });
+
+  it('leaves a proposal of the person\'s own agent to another when the policy does', async () => {
+    h.authorities = ['alarm:read', 'alarm:write'];
+    const own = { ...alarm, proposerPrincipal: 'ann' };
+    answers['query AgentProposals('] = () => page([own]);
+    show();
+    await screen.findByRole('heading', { level: 2, name: /alarm-9/ });
+    cleanup(); h.session++;
+    answers['query ApprovalStanding '] = () => standing({ mayConfirmOwn: false });
+    show();
+    await screen.findByText('Nothing waits for your approval.');
+    cleanup(); h.session++;
+    answers['query ApprovalStanding '] = () => standing({});
+    answers['query AgentProposals('] = () => page([{ ...own, requiredApprovals: 2 }]);
+    show();
+    await screen.findByText('Nothing waits for your approval.');
+  });
+
+  it('does not decide a protection change that replaced the listed one', async () => {
+    answers['query AutomationReviewPolicy('] = () => ({ automationReviewPolicy: { ...policy, pendingChange: { ...policy.pendingChange, token: 'chg-2', proposedBy: 'eve' } } });
+    show(protection);
+    await screen.findByText(/no longer pending/);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByText(/eve/)).toBeNull();
+  });
+
+  it.each([
+    ['still waits', { ...alarm, token: 'far' }, false],
+    ['was decided', { ...alarm, token: 'far', state: 'REJECTED' }, true],
+  ])('asks for the open item itself when its list was cut short and it %s', async (_what, proposal, gone) => {
+    h.authorities = ['alarm:read', 'alarm:write'];
+    answers['query AgentProposals('] = () => page([alarm], 500);
+    answers['query AgentProposalDetail('] = () => ({ agentProposal: proposal });
+    show('/approvals?kind=alarm-proposal&id=far');
+    if (gone) await screen.findByText(/no longer waits for you/);
+    else {
+      await waitFor(() => expect(screen.getAllByText('0 of 1 approvals')).toHaveLength(2));
+      expect(screen.queryByText(/no longer waits for you/)).toBeNull();
+    }
+  });
+
+  it('says nothing about an open item it could not look up', async () => {
+    h.authorities = ['alarm:read', 'alarm:write'];
+    answers['query AgentProposals('] = () => page([alarm], 500);
+    answers['query AgentProposalDetail('] = refuse('INTERNAL');
+    show('/approvals?kind=alarm-proposal&id=far');
+    await waitFor(() => expect(sent('query AgentProposalDetail(').length).toBeGreaterThan(1));
+    await screen.findByText(/more may wait than is listed/);
+    expect(screen.queryByText(/no longer waits for you/)).toBeNull();
   });
 
   it('comes back to the same open item after a fresh sign-in', () => {

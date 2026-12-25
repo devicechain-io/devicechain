@@ -6,7 +6,7 @@ import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { hasAuthority, isScoped } from '@devicechain/client';
+import { GraphQLRequestError, hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { approveAutomationReviewPolicyChange, cancelAutomationReviewPolicyChange, getAutomationReviewPolicy,
   type AutomationReviewPolicy } from '@/lib/api/automation-reviews';
@@ -26,6 +26,10 @@ export const protectionPath = (profileToken: string) => `/device-profiles/${enco
 export const policyNotice = (t: TFunction, policy: AutomationReviewPolicy) => policy.pendingChange?.effectiveAt
   ? t('policyDelayed', { time: formatTime(policy.pendingChange.effectiveAt) }) : t('policyWaiting');
 
+/** A refusal that a fresh second factor of the person's own answers. An area with one code for several refusals marks this one. */
+const asksStepUp = (err: unknown) => ['STEP_UP_REQUIRED', 'SECOND_FACTOR_REQUIRED'].includes(serverErrorCode(err) ?? '') ||
+  err instanceof GraphQLRequestError && err.errors?.[0]?.extensions?.stepUpRequired === true;
+
 /** One decision at a time, with its refusal in words and the second factor asked for when needed. */
 export function useReviewAction() {
   const { t } = useTranslation('automationReview');
@@ -37,9 +41,8 @@ export function useReviewAction() {
     if (inFlight.current) return;
     inFlight.current = true; setBusy(true); setFailure(''); setStepUp(false);
     try { await send(); } catch (err) {
-      const code = serverErrorCode(err);
-      if (code === 'STEP_UP_REQUIRED' || code === 'SECOND_FACTOR_REQUIRED') setStepUp(true);
-      else { const key = reviewErrorKey(code); setFailure(key ? t(key) : errMessage(err)); }
+      if (asksStepUp(err)) setStepUp(true);
+      else { const key = reviewErrorKey(serverErrorCode(err)); setFailure(key ? t(key) : errMessage(err)); }
     } finally { inFlight.current = false; setBusy(false); }
   };
   return { run, busy, failure, stepUp };
@@ -70,8 +73,8 @@ export function PolicyChangeReview({ policy, onDone }: { policy: AutomationRevie
   </div>;
 }
 
-/** The same change opened from the approvals inbox, with the settings it would replace. */
-export function ProtectionChangeReview({ profileToken }: { profileToken: string }) {
+/** The change named by `token`, opened from the approvals inbox, with the settings it would replace. One that took its place is not decided here. */
+export function ProtectionChangeReview({ profileToken, token }: { profileToken: string; token: string }) {
   const { t } = useTranslation('automationReview');
   const [version, reload] = useReload();
   const changed = useReviewChanged();
@@ -83,7 +86,8 @@ export function ProtectionChangeReview({ profileToken }: { profileToken: string 
       <Link className="text-primary underline" to={protectionPath(profileToken)}>{profileToken}</Link>
       <div className="space-y-2"><h3 className="font-medium">{t('currentProtection')}</h3>
         <SettingsSummary settings={policy.effective} /></div>
-      <PolicyChangeReview policy={policy} onDone={text => { setMessage(text); reload(); changed(); }} />
+      {policy.pendingChange?.token === token ? <PolicyChangeReview policy={policy} onDone={text => { setMessage(text); reload(); changed(); }} />
+        : !message && <p role="status">{t('POLICY_CHANGE_NOT_PENDING')}</p>}
     </>}
   </ReviewFrame>;
 }

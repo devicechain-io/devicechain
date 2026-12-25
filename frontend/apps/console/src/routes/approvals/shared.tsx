@@ -7,7 +7,8 @@ import { StepUpDialog } from '@/components/StepUpDialog';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
-import { getAgentApprovalAccess, getAgentPolicy } from '@/lib/api/agent-policy';
+import { getAgentPolicy } from '@/lib/api/agent-policy';
+import { getApprovalStanding, type ApprovalStanding } from '@/lib/api/approval-standing';
 import { useQuery } from '@/lib/hooks/use-query';
 import { setStepUpReturn } from '@/lib/stepUpReturn';
 import { ReviewFrame, useReturnPath } from './ReviewFrame';
@@ -65,9 +66,8 @@ export function StepUpPrompt({ path }: { path: string }) {
   </div>;
 }
 
-/** What the signed-in person may decide, as established by the gate: whether they are an alarm
- * approver (the policy's approver role), undefined until that is read; command decisions are judged on command:write. */
-const ApprovalAccess = createContext<{ canApprove?: boolean }>({ canApprove: false });
+/** What the signed-in person may approve, as the published policy says and the gate read it; empty until then. */
+const ApprovalAccess = createContext<Partial<ApprovalStanding>>({ canApprove: false, canApproveCommands: false });
 export const useApprovalAccess = () => useContext(ApprovalAccess);
 
 export function ApprovalsGate({ children }: { children: ReactNode }) {
@@ -87,23 +87,23 @@ function InstanceGate({ children }: { children: ReactNode }) {
   const { data, current, loading, error } = useQuery(getAgentPolicy);
   // Administering the policy is not approving: an administrator decides alarm proposals only
   // with real approver standing, read the same way as for everyone else.
-  const { current: access } = useQuery(getAgentApprovalAccess);
+  const { current: access } = useQuery(getApprovalStanding);
   if (!data) return <ReviewFrame title={t('title')}>{loading
     ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
   if (!current?.instanceEnabled) return <ReviewFrame title={t('title')}>
     {error ? <ErrorState description={error} /> : <EmptyState description={t('notEnabled')} />}
   </ReviewFrame>;
   // An instance administrator reaches the inbox through the policy, as before.
-  return <ApprovalAccess.Provider value={{ canApprove: access?.canApprove }}>{children}</ApprovalAccess.Provider>;
+  return <ApprovalAccess.Provider value={access ?? {}}>{children}</ApprovalAccess.Provider>;
 }
 
 function ApproverGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation('approvals');
   const { claims } = useAuth();
-  const { current, loading } = useQuery(getAgentApprovalAccess);
+  const { current, loading } = useQuery(getApprovalStanding);
   if (loading) return <ReviewFrame title={t('title')}><LoadingState description={t('loading')} /></ReviewFrame>;
   if (!current?.instanceEnabled || !current.canApprove && !hasAuthority(claims, 'command:read')) return <ReviewFrame title={t('title')}><EmptyState description={t('notAuthorized')} /></ReviewFrame>;
   // A command reader who is not an approver is let in to READ; whether they may decide is
   // passed down, so an alarm proposal never offers them Approve/Reject the server would refuse.
-  return <ApprovalAccess.Provider value={{ canApprove: current.canApprove }}>{children}</ApprovalAccess.Provider>;
+  return <ApprovalAccess.Provider value={current}>{children}</ApprovalAccess.Provider>;
 }

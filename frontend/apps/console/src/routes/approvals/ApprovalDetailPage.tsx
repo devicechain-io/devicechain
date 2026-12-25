@@ -19,6 +19,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { Digest, FACTS, ReviewFrame, useReviewChanged } from './ReviewFrame';
 import { UntrustedText } from './UntrustedText';
+import { leftToAnother } from './inbox/awaits';
 import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from './shared';
 
 import { useProposalDecision } from './useProposalDecision';
@@ -50,21 +51,23 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const reload = () => { reread(); changed(); };
   const { data: proposal, current, loading, error } = useQuery(() => command ? getAgentProposal(area, token) : getAgentProposal(token), [area, token, version], [area, token]);
   const snapshot = proposal?.kind === 'COMMAND_SEND' ? commandSnapshot(proposal) : null;
-  const { canApprove } = useApprovalAccess();
+  const { canApprove, canApproveCommands, mayConfirmOwn } = useApprovalAccess();
   // Decide only what this person may decide: a command with a verified snapshot and command:write,
   // an alarm only as an approver. Otherwise the page is read-only, never an offer the server refuses.
   const decision = command ? (snapshot && hasAuthority(claims, 'command:write') ? current : undefined) : (canApprove ? current : undefined);
   const mayDecide = command ? hasAuthority(claims, 'command:write') : canApprove;
-  // The proposer's own principal may not approve a proposal that is not NORMAL; the server refuses
-  // it (SELF_APPROVAL), so the button is disabled here with the reason shown.
-  const selfApproval = !!proposal && proposal.proposerPrincipal === claims?.username && proposal.impact !== 'NORMAL';
+  // Rejecting a command needs only command:write; approving it needs an approver role of the policy too.
+  const mayApprove = command ? canApproveCommands : canApprove;
+  // What the person's own agent proposed may be another's to approve; the server refuses it
+  // (SELF_APPROVAL), so the button is disabled here with the reason shown.
+  const selfApproval = !!proposal && leftToAnother(proposal, claims?.username, mayConfirmOwn);
   const expired = useExpired(proposal?.expiresAt);
   const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload);
   const canAct = ready && (!command || snapshot !== null) && !expired;
   if (!proposal) return <ReviewFrame title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
   return <ReviewFrame title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
-      <Button disabled={!canAct || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
+      <Button disabled={!canAct || !mayApprove || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
     </>} notices={<>
       {error && <ErrorState description={error} />}
@@ -73,6 +76,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
       {info && <p role="status">{info}</p>}
       {selfApproval && proposal.state === 'PROPOSED' && <p role="note">{t('selfApprovalNotAllowed')}</p>}
       {mayDecide === false && proposal.state === 'PROPOSED' && <p role="note">{t('approvalsInbox:mayNotDecide')}</p>}
+      {mayDecide && mayApprove === false && proposal.state === 'PROPOSED' && <p role="note">{t('approvalsInbox:mayNotApprove')}</p>}
       {expired && proposal.state === 'PROPOSED' && <p role="note">{t('approvalExpired', { seconds: 0 })}</p>}
       {rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>
         <p className="text-sm text-muted-foreground">{t('approvalsInbox:rejectEffect')}</p>

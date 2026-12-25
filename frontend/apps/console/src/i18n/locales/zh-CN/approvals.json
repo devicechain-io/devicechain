@@ -110,6 +110,6 @@
   "tokenInUse": "命令令牌已被使用（TOKEN_IN_USE）。请请求新提议。",
   "alreadyAdmitted": "此提议已有获准命令（ALREADY_ADMITTED）。请勿重复提交。",
   "validationUnavailable": "设备验证暂不可用（VALIDATION_UNAVAILABLE）。未将任何命令加入队列。",
-  "selfApprovalNotAllowed": "此提案是你通过代理提出的，且影响不是 NORMAL：必须由其他人批准。",
+  "selfApprovalNotAllowed": "此提案是你通过代理提出的：必须由其他人批准。",
   "invisibleCharacters": "包含不可见的格式字符，显示为 \\uXXXX"
 }

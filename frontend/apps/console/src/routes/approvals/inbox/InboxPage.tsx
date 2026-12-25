@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
+import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,7 +21,7 @@ import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { LoadingState } from '@/components/ui/loading-state';
 import { EmbeddedReview } from '../ReviewFrame';
 import { UntrustedText } from '../UntrustedText';
-import { itemKey, parseIntentId, type ApprovalKind, type WaitingItem } from './model';
+import { itemKey, parseChangeId, parseIntentId, SOURCE_OF, type ApprovalKind, type WaitingItem } from './model';
 import { REVIEWS } from './reviews';
 import { useWaiting } from './useWaiting';
 
@@ -32,17 +33,24 @@ export default function InboxPage() {
   const { t } = useTranslation('approvalsInbox');
   const { claims } = useAuth();
   const [params, setParams] = useSearchParams();
-  const { ids, items, failed, limited, loading, settled, refresh } = useWaiting();
+  const { ids, items, failed, limited, loading, settled, grants, sources, refresh } = useWaiting();
   const kind = params.get('kind');
   const id = params.get('id');
   const opened = isKind(kind) && id ? { kind, id } : null;
   const listed = opened && items.some(item => itemKey(item) === itemKey(opened));
+  // A list that was cut short does not say whether an item still waits, so that one item is asked for.
+  const source = opened && SOURCE_OF[opened.kind];
+  const cutShort = !!source && limited.includes(source);
+  const lookUp = !!opened && !listed && cutShort && !loading;
+  const { current: found } = useQuery(
+    async () => lookUp ? { item: await sources.find(s => s.id === source)?.find?.(opened.id) } : null, [lookUp, opened && itemKey(opened), grants]);
+  const gone = settled && (cutShort ? found?.item === null : !source || !failed.includes(source));
   const readsProposals = !isScoped(claims) && ['agent:admin', 'alarm:write', 'command:read'].some(a => hasAuthority(claims, a));
   const toggle = (item: WaitingItem | null) =>
     setParams(item ? { kind: item.kind, id: item.id } : {}, { replace: true });
   const row = (item: WaitingItem | null, target: Pick<WaitingItem, 'kind' | 'id'>) => {
     const open = !!opened && itemKey(opened) === itemKey(target);
-    return <Row key={itemKey(target)} item={item} target={target} open={open} gone={settled && failed.length === 0}
+    return <Row key={itemKey(target)} item={item} target={target} open={open} gone={gone}
       onToggle={() => toggle(open ? null : item)} onChanged={() => refresh()} />;
   };
 
@@ -59,15 +67,15 @@ export default function InboxPage() {
           <Button size="sm" variant="outline" onClick={() => refresh(source)}>{t('retry', { source: t(`source_${source}`) })}</Button>
         </li>)}</ul>
       </div>}
-      {limited && <p role="note" className="text-sm text-muted-foreground">{t('limited')}</p>}
+      {limited.length > 0 && <p role="note" className="text-sm text-muted-foreground">{t('limited')}</p>}
       {/* A review that was just decided, or that a sign-in returned to, stays open though it no longer waits. */}
-      {(items.length > 0 || opened) && <ul className="space-y-3">
+      {(items.length > 0 || opened) && <ul key={grants} className="space-y-3">
         {/* One array, so the open review keeps its state when its item leaves the list. */}
-        {[...(opened && !listed ? [row(null, opened)] : []), ...items.map(item => row(item, item))]}
+        {[...(opened && !listed ? [row(found?.item ?? null, opened)] : []), ...items.map(item => row(item, item))]}
       </ul>}
       {ids.length === 0 ? !opened && <EmptyState description={t('nothingToApprove')} />
         : !settled ? <LoadingState description={t('loading')} />
-        : items.length === 0 && failed.length === 0 && !limited && <EmptyState description={t('empty')} />}
+        : items.length === 0 && failed.length === 0 && limited.length === 0 && <EmptyState description={t('empty')} />}
     </div>
   </PageShell>;
 }
@@ -76,7 +84,7 @@ function Row({ item, target, open, gone, onToggle, onChanged }: {
   item: WaitingItem | null;
   target: Pick<WaitingItem, 'kind' | 'id'>;
   open: boolean;
-  /** Every area answered, so an item missing from the list really is not waiting. */
+  /** Its area answered, so an item missing from the list really is not waiting. */
   gone: boolean;
   onToggle: () => void;
   onChanged: () => void;
@@ -88,7 +96,7 @@ function Row({ item, target, open, gone, onToggle, onChanged }: {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 flex-[1_1_18rem] space-y-1 text-sm">
         <h2 id={headingId} className="wrap-anywhere text-base font-semibold">
-          {t(`kind_${target.kind}`)}: {item?.subject ?? parseIntentId(target.id)?.token ?? target.id}
+          {t(`kind_${target.kind}`)}: {item?.subject ?? parseIntentId(target.id)?.token ?? parseChangeId(target.id)?.profileToken ?? target.id}
         </h2>
         {item ? <Summary item={item} /> : gone && <p className="text-muted-foreground">{t('notWaiting')}</p>}
       </div>

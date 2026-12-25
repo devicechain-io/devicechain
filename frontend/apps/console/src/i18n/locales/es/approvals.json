@@ -110,6 +110,6 @@
   "tokenInUse": "El token del comando ya está en uso (TOKEN_IN_USE). Solicita una nueva propuesta.",
   "alreadyAdmitted": "Ya se ha admitido un comando para esta propuesta (ALREADY_ADMITTED). No lo vuelvas a enviar.",
   "validationUnavailable": "La validación del dispositivo no está disponible temporalmente (VALIDATION_UNAVAILABLE). No se ha puesto ningún comando en cola.",
-  "selfApprovalNotAllowed": "Tú propusiste esto mediante un agente y su impacto no es NORMAL: debe aprobarlo otra persona.",
+  "selfApprovalNotAllowed": "Tú propusiste esto mediante un agente: debe aprobarlo otra persona.",
   "invisibleCharacters": "Contiene caracteres de formato invisibles, mostrados como \\uXXXX"
 }

@@ -4,7 +4,7 @@
 import '@/i18n/lazy/approvalsInbox';
 import { lazy, type ComponentType } from 'react';
 import { proposalPath } from '@/lib/api/agent-proposals';
-import type { ApprovalKind } from './model';
+import { parseChangeId, type ApprovalKind } from './model';
 
 interface Review {
   /** The review and its decision, drawn in the inbox: the same component as on the item's own page. */
@@ -34,9 +34,9 @@ export const REVIEWS: Record<ApprovalKind, Review> = {
   'protection-change': {
     Component: lazy(async () => {
       const { ProtectionChangeReview } = await import('@/routes/automation-reviews/PolicyChangeReview');
-      return { default: ({ id }: { id: string }) => <ProtectionChangeReview profileToken={id} /> };
+      return { default: ({ id }: { id: string }) => <ProtectionChangeReview {...(parseChangeId(id) ?? { profileToken: id, token: '' })} /> };
     }),
-    path: id => `/device-profiles/${encodeURIComponent(id)}?tab=change-review`,
+    path: id => `/device-profiles/${encodeURIComponent(parseChangeId(id)?.profileToken ?? id)}?tab=change-review`,
   },
   'bulk-change': {
     Component: lazy(async () => {

@@ -9,9 +9,14 @@ export function proposalDeadline(proposal: AgentProposalRow): string {
   return cutoff && Date.parse(cutoff) < Date.parse(proposal.expiresAt) ? cutoff : proposal.expiresAt;
 }
 
+type Proposal = Pick<AgentProposalRow, 'proposerPrincipal' | 'impact' | 'requiredApprovals'>;
+/** Whether this person's own agent proposed it and somebody else has to approve it. */
+export const leftToAnother = (proposal: Proposal, username: string | undefined, mayConfirmOwn = true) =>
+  proposal.proposerPrincipal === username && (!mayConfirmOwn || proposal.impact !== 'NORMAL' || proposal.requiredApprovals > 1);
+
 /** Whether a proposal still waits for this person: open, and neither theirs to leave to another nor already approved by them. */
-export function awaitsApproval(proposal: AgentProposalRow, username: string | undefined, now: number): boolean {
+export function awaitsApproval(proposal: AgentProposalRow, username: string | undefined, now: number, mayConfirmOwn?: boolean): boolean {
   return proposal.state === 'PROPOSED' && Date.parse(proposalDeadline(proposal)) > now &&
-    (proposal.proposerPrincipal !== username || proposal.impact === 'NORMAL') &&
+    !leftToAnother(proposal, username, mayConfirmOwn) &&
     !proposal.approvals.some(approval => approval.principal === username);
 }

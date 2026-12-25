@@ -34,7 +34,14 @@ export interface WaitingSource {
    * area said nothing waits.
    */
   load: () => Promise<{ items: WaitingItem[]; limited: boolean }>;
+  /** One item read by its id: null when it does not wait for this caller. For a source whose list may be cut short. */
+  find?: (id: string) => Promise<WaitingItem | null>;
 }
+
+export const SOURCE_OF: Record<ApprovalKind, WaitingSource['id']> = {
+  'alarm-proposal': 'alarms', 'command-proposal': 'commands', 'rule-review': 'changeReviews', 'protection-change': 'changeReviews',
+  'bulk-change': 'bulkChanges', 'rollout-stage': 'rollouts', 'intent-review': 'intents',
+};
 
 export const itemKey = (item: Pick<WaitingItem, 'kind' | 'id'>) => `${item.kind}/${item.id}`;
 
@@ -44,6 +51,16 @@ export function parseIntentId(id: string): { token: string; version: number; dig
   try {
     const [token, version, digest] = JSON.parse(id) as unknown[];
     return typeof token === 'string' && typeof version === 'number' && typeof digest === 'string' ? { token, version, digest } : null;
+  } catch { return null; }
+}
+
+// A protection change is named by its own token as well as its profile's: another may replace it, and a
+// decision is only ever about the one that was listed.
+export const changeId = (profileToken: string, token: string) => JSON.stringify([profileToken, token]);
+export function parseChangeId(id: string): { profileToken: string; token: string } | null {
+  try {
+    const [profileToken, token] = JSON.parse(id) as unknown[];
+    return typeof profileToken === 'string' && typeof token === 'string' ? { profileToken, token } : null;
   } catch { return null; }
 }
 

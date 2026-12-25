@@ -992,6 +992,10 @@ type AgentApprovalAccess {
     instanceEnabled: Boolean!
     """(Preview: may change in a minor release.) Whether the caller currently has approver standing for this release's alarm proposals."""
     canApprove: Boolean!
+    """(Preview: may change in a minor release.) Whether the caller currently has approver standing for command proposals."""
+    canApproveCommands: Boolean!
+    """(Preview: may change in a minor release.) Whether the policy lets the caller approve what their own agent proposed. It applies to a proposal of normal impact that needs one approval."""
+    mayConfirmOwn: Boolean!
 }
 
 """(Preview: may change in a minor release.) Live authority to propose an alarm acknowledgement for one customer."""

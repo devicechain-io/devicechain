@@ -46,7 +46,10 @@ export function useWaiting() {
     [AREA.automation]: useAreaStatus(AREA.automation) === 'absent',
   };
   const ids = eligibleSources(claims, area => absent[area]);
-  const session = JSON.stringify([claims?.tenant, claims?.username, identityToken, ids]);
+  // The person's grants are part of the key: a source captures them, and what was read under others is not
+  // shown once they change.
+  const grants = JSON.stringify([...claims?.authorities ?? []].sort());
+  const session = JSON.stringify([claims?.tenant, claims?.username, identityToken, ids, grants]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the session key names everything the sources read
   const sources = useMemo(() => claims ? buildSources(ids, claims) : [], [session]);
   const current = useSyncExternalStore(subscribe, () => answers);
@@ -65,15 +68,18 @@ export function useWaiting() {
   return useMemo(() => {
     const own = owner === session ? current : {};
     const all = ids.map(id => ({ id, answer: own[id] }));
-    const unique = new Map(all.flatMap(({ answer }) => answer?.items ?? []).map(item => [itemKey(item), item]));
+    // Whatever the area, nothing can be decided past its deadline.
+    const open = (item: WaitingItem) => !item.deadline || Date.parse(item.deadline) > Date.now();
+    const unique = new Map(all.flatMap(({ answer }) => answer?.items ?? []).filter(open).map(item => [itemKey(item), item]));
     return {
       ids, refresh,
       items: [...unique.values()].sort(byUrgency),
       failed: all.filter(({ answer }) => answer?.failed).map(({ id }) => id),
-      limited: all.some(({ answer }) => answer?.limited),
+      limited: all.filter(({ answer }) => answer?.limited).map(({ id }) => id),
+      grants, sources,
       loading: all.some(({ answer }) => !answer || answer.loading),
       settled: all.every(({ answer }) => answer && (!answer.loading || answer.items.length > 0 || answer.failed)),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ids are part of the session key
-  }, [current, session, refresh]);
+  }, [current, session, sources, refresh]);
 }

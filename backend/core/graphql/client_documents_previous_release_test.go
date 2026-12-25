@@ -59,6 +59,36 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/approvals-inbox/graphql.ts#AutomationApprovalsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/approvals-inbox.ts",
+		Symbol: "getAutomationApprovalsWaiting",
+		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#IntentApprovalsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
+		Symbol: "getIntentApprovalsWaiting",
+		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#IntentReview": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
+		Symbol: "getIntentReview",
+		Why:    "Sent only for a review that IntentApprovalsWaiting listed, which an older pod cannot answer. A later request that still reaches an older pod is refused before anything runs, the page shows the failure and offers no decision.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#ApproveIntentActivation": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
+		Symbol: "approveIntentReview",
+		Why:    "Sent only for a review that IntentApprovalsWaiting listed, which an older pod cannot answer. A later request that still reaches an older pod is refused before anything runs, the page shows the failure and the vote can be repeated after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#RevokeIntentApproval": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
+		Symbol: "revokeIntentReview",
+		Why:    "Sent only for a review that IntentApprovalsWaiting listed, which an older pod cannot answer. A later request that still reaches an older pod is refused before anything runs, the page shows the failure and the withdrawal can be repeated after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
+		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
+		Symbol: "getApprovalStanding",
+		Why:    "An older pod refuses the document because it does not serve canApproveCommands and mayConfirmOwn. getApprovalStanding recognises that refusal and asks for the two fields it does serve.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",

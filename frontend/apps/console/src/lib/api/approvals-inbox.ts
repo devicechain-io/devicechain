@@ -33,3 +33,13 @@ const BULK_CHANGES = graphql(`
 export async function getBulkChangesWaiting(page: { pageNumber: number; pageSize: number }) {
   return (await gql('device-management', BULK_CHANGES, { criteria: { ...page, dispatch: 'READY' } })).bulkChanges;
 }
+
+const BULK_CHANGE = graphql(`
+  query BulkChangeWaiting($token: String!) {
+    bulkChange(token: $token) { token name kind dispatch targetKind targetCount initiator createdAt expiresAt }
+  }
+`);
+/** One bulk change, for an item that a cut-short list no longer shows. */
+export async function getBulkChangeWaiting(token: string) {
+  return (await gql('device-management', BULK_CHANGE, { token })).bulkChange;
+}

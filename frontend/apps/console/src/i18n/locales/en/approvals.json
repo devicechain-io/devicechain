@@ -110,6 +110,6 @@
   "tokenInUse": "The command token is already in use (TOKEN_IN_USE). Request a new proposal.",
   "alreadyAdmitted": "A command has already been admitted for this proposal (ALREADY_ADMITTED). Do not submit it again.",
   "validationUnavailable": "Device validation is temporarily unavailable (VALIDATION_UNAVAILABLE). No command was queued.",
-  "selfApprovalNotAllowed": "You proposed this through an agent, and its impact is not NORMAL: another person must approve it.",
+  "selfApprovalNotAllowed": "You proposed this through an agent: another person must approve it.",
   "invisibleCharacters": "Contains invisible formatting characters, shown as \\uXXXX"
 }

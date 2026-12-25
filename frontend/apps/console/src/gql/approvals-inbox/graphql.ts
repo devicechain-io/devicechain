@@ -67,6 +67,13 @@ export type BulkChangesWaitingQueryVariables = Exact<{
 
 export type BulkChangesWaitingQuery = { bulkChanges: { results: Array<{ token: string, name: string, kind: string, dispatch: BulkChangeDispatch, targetKind: string, targetCount: number, initiator: string, createdAt: string | null, expiresAt: string | null }>, pagination: { totalRecords: number | null } } };
 
+export type BulkChangeWaitingQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeWaitingQuery = { bulkChange: { token: string, name: string, kind: string, dispatch: BulkChangeDispatch, targetKind: string, targetCount: number, initiator: string, createdAt: string | null, expiresAt: string | null } | null };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -131,3 +138,18 @@ export const BulkChangesWaitingDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<BulkChangesWaitingQuery, BulkChangesWaitingQueryVariables>;
+export const BulkChangeWaitingDocument = new TypedDocumentString(`
+    query BulkChangeWaiting($token: String!) {
+  bulkChange(token: $token) {
+    token
+    name
+    kind
+    dispatch
+    targetKind
+    targetCount
+    initiator
+    createdAt
+    expiresAt
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeWaitingQuery, BulkChangeWaitingQueryVariables>;
