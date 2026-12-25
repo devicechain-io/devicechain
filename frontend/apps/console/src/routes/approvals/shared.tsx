@@ -18,8 +18,8 @@ import { ErrorState } from '@/components/ui/error-state';
 import type { AgentProposal } from '@/lib/api/agent-proposals';
 import { readsWithoutStanding } from '@/lib/proposal-areas';
 
-/** The kinds of proposal that change devices or the platform's configuration, as opposed to alarms and commands. */
-const CHANGE_KINDS: Record<string, string> = { BULK_CHANGE: '/bulk-changes/' };
+/** The kinds of proposal that change devices or the platform's configuration, as opposed to alarms and commands, with the page of what they produced (null: the Console has none). */
+const CHANGE_KINDS: Record<string, string | null> = { BULK_CHANGE: '/bulk-changes/', INTENT_PUBLISH: null };
 export const isChangeKind = (kind: string) => kind in CHANGE_KINDS;
 export const refusedKey = (kind: string) => kind === 'COMMAND_SEND' ? 'commandRefused' : isChangeKind(kind) ? 'changeRefused' : 'refused';
 
@@ -31,7 +31,7 @@ export function refusalReasonKey(reason: string, kind = '') {
     case 'EXECUTION_RATE_EXCEEDED': return 'executionRateExceeded';
     case 'GROUP_RESTRICTION_NOT_SUPPORTED': return 'groupRestrictionNotSupported';
     case 'DESTRUCTIVE_NEEDS_TWO_APPROVERS': return 'destructiveNeedsTwoApprovers';
-    case 'TOKEN_IN_USE': return 'tokenInUse';
+    case 'TOKEN_IN_USE': return isChangeKind(kind) ? 'changeTokenInUse' : 'tokenInUse';
     case 'ALREADY_ADMITTED': return 'alreadyAdmitted';
     case 'VALIDATION_UNAVAILABLE': return 'validationUnavailable';
     case 'INSTANCE_ACTUATION_OFF':
@@ -46,10 +46,11 @@ export function refusalReasonKey(reason: string, kind = '') {
 export function ProposalResult({ proposal }: { proposal: Pick<AgentProposal, 'state' | 'kind' | 'targetCount' | 'reasons'> & { deviceToken?: string; resultRef?: string | null } }) {
   const { t } = useTranslation('approvals');
   const command = proposal.kind === 'COMMAND_SEND';
+  const page = CHANGE_KINDS[proposal.kind];
   if (proposal.state === 'EXECUTED') return command ? <div><p>{t('commandQueuedResult')}</p>
     {proposal.resultRef && proposal.deviceToken && <Link className="text-primary underline" to={`/devices/${encodeURIComponent(proposal.deviceToken)}?tab=commands#command-${encodeURIComponent(proposal.resultRef)}`}>{t('commandHistory', { token: proposal.resultRef })}</Link>}
   </div> : isChangeKind(proposal.kind) ? <p>{t(`changeExecuted_${proposal.kind}`)}{' '}
-    {proposal.resultRef && <Link className="text-primary underline" to={CHANGE_KINDS[proposal.kind] + encodeURIComponent(proposal.resultRef)}>{proposal.resultRef}</Link>}
+    {proposal.resultRef && (page ? <Link className="text-primary underline" to={page + encodeURIComponent(proposal.resultRef)}>{proposal.resultRef}</Link> : <span className="font-mono">{proposal.resultRef}</span>)}
   </p> : <p>{t('executedResult', { action: t(proposal.kind), count: proposal.targetCount })}</p>;
   if (proposal.state !== 'REFUSED') return null;
   return <div><p>{t(refusedKey(proposal.kind))}</p><ul>{proposal.reasons.map(reason => <li key={reason}>

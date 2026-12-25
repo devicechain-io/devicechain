@@ -34,7 +34,7 @@ function useExpired(expiresAt: string | undefined): boolean {
 
 export default function ApprovalDetailPage({ area: selectedArea }: { area?: ProposalArea }) {
   const { token = '', area: routeArea } = useParams();
-  const area = selectedArea ?? (routeArea === 'command-delivery' ? 'command-delivery' : 'device-management');
+  const area = selectedArea ?? (routeArea === 'command-delivery' || routeArea === 'automation' ? routeArea : 'device-management');
   return <ApprovalsGate><Detail key={JSON.stringify([area, token])} area={area} token={token} /></ApprovalsGate>;
 }
 function Detail({ area, token }: { area: ProposalArea; token: string }) {
@@ -42,7 +42,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const { claims } = useAuth();
   const command = area === 'command-delivery';
   const [version, reload] = useReload();
-  const { data: proposal, current, loading, error } = useQuery(() => command ? getAgentProposal(area, token) : getAgentProposal(token), [area, token, version], [area, token]);
+  const { data: proposal, current, loading, error } = useQuery(() => area === 'device-management' ? getAgentProposal(token) : getAgentProposal(area, token), [area, token, version], [area, token]);
   const snapshot = proposal?.kind === 'COMMAND_SEND' ? commandSnapshot(proposal) : null;
   const { canApprove } = useApprovalAccess();
   const change = useChangeReview(proposal);

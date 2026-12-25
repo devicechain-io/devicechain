@@ -48,14 +48,14 @@ export function useProposalDecision(area: ProposalArea, token: string, current: 
         setInfo(t('approvalExpired', { seconds: 0 })); reload(); return;
       }
       if (approve) {
-        const outcome = command ? await approveAgentProposal(area, token, displayed.digest) : await approveAgentProposal(token, displayed.digest);
+        const outcome = area === 'device-management' ? await approveAgentProposal(token, displayed.digest) : await approveAgentProposal(area, token, displayed.digest);
         if (outcome.state === 'REFUSED') {
           const message = [t(refusedKey(displayed.kind)), ...outcome.reasons.map(reason => t(refusalReasonKey(reason, displayed.kind), { reason }))].join(' ');
           setInfo(message); toast(message, 'info');
         } else toast(t(outcome.state === 'EXECUTED' ? command ? 'commandQueued' : isChangeKind(displayed.kind) ? `changeExecuted_${displayed.kind}` : 'executed' : 'approved'));
       } else {
-        if (command) await rejectAgentProposal(area, token, note || undefined);
-        else await rejectAgentProposal(token, note || undefined);
+        if (area === 'device-management') await rejectAgentProposal(token, note || undefined);
+        else await rejectAgentProposal(area, token, note || undefined);
         toast(t('rejected'));
       }
       setRejecting(false); reload();

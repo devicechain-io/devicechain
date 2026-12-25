@@ -133,5 +133,16 @@
   "approvalBinds": "Was die Genehmigung umfasst",
   "planDigest": "Plan-Digest",
   "deviceCount": "Geräte: {{number}}",
-  "secondsValue": "{{number}} s"
+  "secondsValue": "{{number}} s",
+  "intentsTab": "Intents",
+  "INTENT_PUBLISH": "Intent veröffentlichen",
+  "approveFinalConfirm_INTENT_PUBLISH": "Dies ist die letzte Genehmigung. Mit der Genehmigung wird dieser Intent in Ihrem Namen als genehmigende Person erstellt und für {{count}} Geräte veröffentlicht. Er wird im Modus SHADOW ausgewertet und ändert kein Gerät. Die Plattform prüft die Geräte vorher erneut und lehnt ab, wenn sie vom Vorschlag abweichen. Fortfahren?",
+  "changeExecuted_INTENT_PUBLISH": "Der Intent wurde erstellt und im Modus SHADOW veröffentlicht.",
+  "changeTokenInUse": "Das Token des Intents wurde inzwischen verwendet (TOKEN_IN_USE). Fordern Sie beim Agenten einen neuen Vorschlag an.",
+  "intentNotice": "Ein veröffentlichter Intent wird im Modus SHADOW ausgewertet: Er zeichnet auf, was er tun würde, und ändert kein Gerät. Ihn handeln zu lassen ist eine eigene Prüfung.",
+  "intentToken": "Intent-Token",
+  "intentDescription": "Beschreibung",
+  "intentGroup": "Gerätegruppe und Version",
+  "intentSpec": "Intent-Dokument (JSON)",
+  "intentSpecDigest": "Digest des Dokuments"
 }

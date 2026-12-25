@@ -13,7 +13,7 @@ import type { AgentPolicy } from '@/lib/api/agent-policy';
 
 const h = vi.hoisted(() => ({
   list: vi.fn(), get: vi.fn(), approve: vi.fn(), reject: vi.fn(), policy: vi.fn(), access: vi.fn(), setActuation: vi.fn(),
-  plan: vi.fn(), kinds: vi.fn(),
+  plan: vi.fn(), kinds: vi.fn(), areas: ['automation'] as string[],
   stepUp: vi.fn(), logout: vi.fn(), toast: vi.fn(), authorities: ['agent:admin'] as string[],
   tenant: 'tenant-a', username: 'ann', identityToken: 'session-a',
 }));
@@ -22,6 +22,9 @@ vi.mock('@/lib/api/agent-proposals', async importOriginal => ({
   listAgentProposals: h.list, getAgentProposal: h.get, approveAgentProposal: h.approve, rejectAgentProposal: h.reject,
 }));
 vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: h.access, getAgentPolicy: h.policy, getApprovableKinds: h.kinds, setAgentActuation: h.setActuation }));
+vi.mock('@/lib/capabilities', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/capabilities')>(), useAreaPresent: (area: string) => h.areas.includes(area),
+}));
 vi.mock('@/lib/api/change-proposals', () => ({ getBulkChangeProposal: h.plan }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({
   claims: { tenant: h.tenant, username: h.username, authorities: h.authorities, scopeAnchors: [] },
@@ -43,7 +46,7 @@ let policy: AgentPolicy;
 const serverError = (code: string) => new GraphQLRequestError('Server refusal', 200, [{ message: 'Server refusal', extensions: { code } }]);
 beforeEach(() => {
   vi.resetAllMocks(); sessionStorage.clear(); h.authorities = ['agent:admin'];
-  h.tenant = 'tenant-a'; h.username = 'ann'; h.identityToken = 'session-a';
+  h.areas = ['automation']; h.tenant = 'tenant-a'; h.username = 'ann'; h.identityToken = 'session-a';
   policy = { published: null, operatorSuspended: false, actuationOff: false, instanceEnabled: true, actuationInEffect: true };
   h.policy.mockImplementation(async () => ({ ...policy }));
   h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
@@ -121,6 +124,50 @@ describe('bulk-change proposals', () => {
     show();
     expect(await screen.findByText('The proposal was refused. Nothing was changed.')).toBeTruthy();
     expect(screen.getByText(/no longer what was reviewed/)).toBeTruthy();
+  });
+});
+
+describe('intent proposals', () => {
+  const intent = { ...proposal, kind: 'INTENT_PUBLISH' as never, proposerPrincipal: 'cho', approvals: [], requiredApprovals: 1, targets: ['quay-lamps:3'], targetCount: 12, resultRef: null as string | null,
+    intent: { token: 'dim-quay', name: 'Dim\u202e', description: 'After midnight', spec: '{"class":"SCHEDULE"}', specDigest: 'sha256:spec' } };
+  beforeEach(() => {
+    h.authorities = ['device:read', 'intent:read', 'intent:write'];
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.kinds.mockResolvedValue(['INTENT_PUBLISH']); h.get.mockResolvedValue(intent);
+  });
+  it('shows the document and approves the digest it is bound to, in the automation area', async () => {
+    h.approve.mockResolvedValue({ token: intent.token, state: 'EXECUTED', reasons: [] });
+    show('/approvals/automation/proposal-17');
+    expect(await screen.findByText('dim-quay')).toBeTruthy();
+    for (const text of ['Dim\\u202E', 'After midnight', 'quay-lamps:3', 'sha256:spec', /"class": "SCHEDULE"/, /changes no device/]) expect(screen.getByText(text)).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('publishes it over 12 devices');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('automation', intent.token, intent.digest));
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The intent was created and published in SHADOW.'));
+  });
+  it('offers no decision to a person who may not approve intents', async () => {
+    h.kinds.mockResolvedValue(['BULK_CHANGE']); show('/approvals/automation/proposal-17');
+    expect(await screen.findByText('dim-quay')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('names the published intent, which has no page to link to', async () => {
+    h.get.mockResolvedValue({ ...intent, state: 'EXECUTED', resultRef: 'published-intent' }); show('/approvals/automation/proposal-17');
+    expect((await screen.findByText('published-intent')).closest('a')).toBeNull();
+  });
+  it('lists them on their own tab, only where the area runs and the person reads intents', async () => {
+    h.list.mockResolvedValue({ results: [intent], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } });
+    show('/approvals'); fireEvent.click(await screen.findByRole('tab', { name: 'Intents' }));
+    await waitFor(() => expect(h.list).toHaveBeenLastCalledWith('automation', { pageNumber: 1, pageSize: 25, state: 'PROPOSED' }));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'agent-7' }).getAttribute('href')).toBe('/approvals/automation/proposal-17'));
+    for (const [areas, authorities] of [[[], ['device:read', 'intent:read', 'intent:write']], [['automation'], ['device:read', 'intent:write']]]) {
+      cleanup(); h.areas = areas; h.authorities = authorities;
+      show('/approvals'); await screen.findByRole('tab', { name: 'Commands' });
+      expect(screen.queryByRole('tab', { name: 'Intents' })).toBeNull();
+    }
   });
 });
 

@@ -133,5 +133,16 @@
   "approvalBinds": "批准所涵盖的内容",
   "planDigest": "计划摘要",
   "deviceCount": "设备数：{{number}}",
-  "secondsValue": "{{number}} 秒"
+  "secondsValue": "{{number}} 秒",
+  "intentsTab": "意图",
+  "INTENT_PUBLISH": "发布意图",
+  "approveFinalConfirm_INTENT_PUBLISH": "这是最终批准。批准后将以您（批准人）的身份创建此意图，并针对 {{count}} 台设备发布。它在 SHADOW 模式下评估，不会更改任何设备。平台会先重新检查这些设备，如与提案不同则拒绝执行。是否继续？",
+  "changeExecuted_INTENT_PUBLISH": "意图已创建并在 SHADOW 模式下发布。",
+  "changeTokenInUse": "该意图的令牌在此期间已被使用（TOKEN_IN_USE）。请让代理重新发起提案。",
+  "intentNotice": "已发布的意图在 SHADOW 模式下评估：只记录它会做什么，不会更改任何设备。允许它执行需要另行审查。",
+  "intentToken": "意图令牌",
+  "intentDescription": "描述",
+  "intentGroup": "设备组及版本",
+  "intentSpec": "意图文档（JSON）",
+  "intentSpecDigest": "文档摘要"
 }

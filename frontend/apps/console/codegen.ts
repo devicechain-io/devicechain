@@ -149,6 +149,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // The opt-in automation area: the intents AI agents propose and people decide.
+    './src/gql/automation/': {
+      schema: '../../../backend/services/automation/graphql/schema.graphql',
+      documents: ['src/lib/api/intent-proposals.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string' },
+    },
     // The instance-scoped admin API (ADR-033), served by user-management at
     // /admin/graphql. Its own schema + client so the admin console's typed
     // operations never mix with the tenant-scoped user-management ones.

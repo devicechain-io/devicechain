@@ -133,5 +133,16 @@
   "approvalBinds": "Qué cubre la aprobación",
   "planDigest": "Resumen del plan",
   "deviceCount": "Dispositivos: {{number}}",
-  "secondsValue": "{{number}} s"
+  "secondsValue": "{{number}} s",
+  "intentsTab": "Intenciones",
+  "INTENT_PUBLISH": "Publicar una intención",
+  "approveFinalConfirm_INTENT_PUBLISH": "Esta es la aprobación final. Al aprobar, se crea esta intención y se publica sobre {{count}} dispositivos, en tu nombre como persona que aprueba. Se evalúa en SHADOW y no cambia ningún dispositivo. Antes, la plataforma vuelve a comprobar los dispositivos y la deniega si difieren de lo propuesto. ¿Continuar?",
+  "changeExecuted_INTENT_PUBLISH": "La intención se ha creado y publicado en SHADOW.",
+  "changeTokenInUse": "El token de la intención se ha usado entretanto (TOKEN_IN_USE). Pide al agente una nueva propuesta.",
+  "intentNotice": "Una intención publicada se evalúa en SHADOW: registra lo que haría y no cambia ningún dispositivo. Permitir que actúe es una revisión aparte.",
+  "intentToken": "Token de la intención",
+  "intentDescription": "Descripción",
+  "intentGroup": "Grupo de dispositivos y versión",
+  "intentSpec": "Documento de la intención (JSON)",
+  "intentSpecDigest": "Digest del documento"
 }

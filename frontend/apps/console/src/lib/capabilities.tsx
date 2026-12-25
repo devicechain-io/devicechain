@@ -67,6 +67,8 @@ export const AREA = {
   // so most instances genuinely lack it. Its surfaces use useAreaPresent (fail-closed),
   // not the fail-open AreaGate — see useAreaPresent for why this area differs.
   updateManagement: 'update-management',
+  // Opt-in too: the inbox shows intent proposals only on an instance that runs the area.
+  automation: 'automation',
 } as const satisfies Record<string, Area>;
 
 interface CapabilityValue {
