@@ -69,6 +69,7 @@ namespace DeviceChain.Towerpulse.Visuals
 
             // the take's render and the frame measurement are player modes, asked for on the command line; the scene itself is the same
             if (TakeRenderer.Requested) gameObject.AddComponent<TakeRenderer>();
+            else if (LookRenderer.Requested) gameObject.AddComponent<LookRenderer>();
             else if (FrameBench.Requested) gameObject.AddComponent<FrameBench>();
         }
 

@@ -1,0 +1,176 @@
+{
+ "version": 1,
+ "note": "A short silent look clip from the offline day. It is not a take: nothing in it is a record of a platform.",
+ "shots": [
+  {
+   "id": "a-campus",
+   "startS": 0,
+   "durationS": 5,
+   "ease": "smooth",
+   "modelFromHour": 13.95,
+   "modelToHour": 13.96,
+   "from": {
+    "pos": [
+     54,
+     28,
+     -54
+    ],
+    "look": [
+     6,
+     8,
+     -4
+    ],
+    "fov": 34
+   },
+   "to": {
+    "pos": [
+     47,
+     24,
+     -45
+    ],
+    "look": [
+     7.5,
+     8.5,
+     -4
+    ],
+    "fov": 32.5
+   }
+  },
+  {
+   "id": "b-room-fills",
+   "startS": 5,
+   "durationS": 6,
+   "ease": "smooth",
+   "modelFromHour": 13.98,
+   "modelToHour": 14.2,
+   "from": {
+    "pos": [
+     40.252,
+     18.264,
+     -19.103
+    ],
+    "look": [
+     27,
+     12.3,
+     6.5
+    ],
+    "fov": 31
+   },
+   "to": {
+    "pos": [
+     37.5,
+     16.3,
+     -14.5
+    ],
+    "look": [
+     25.5,
+     12.3,
+     6
+    ],
+    "fov": 30
+   }
+  },
+  {
+   "id": "c-table",
+   "startS": 11,
+   "durationS": 5,
+   "ease": "smooth",
+   "modelFromHour": 14.2,
+   "modelToHour": 14.21,
+   "from": {
+    "pos": [
+     34.2,
+     14.3,
+     -7.5
+    ],
+    "look": [
+     23.5,
+     12.2,
+     5.5
+    ],
+    "fov": 32
+   },
+   "to": {
+    "pos": [
+     32.6,
+     13.8,
+     -5.4
+    ],
+    "look": [
+     23.3,
+     12.2,
+     5.5
+    ],
+    "fov": 31
+   }
+  },
+  {
+   "id": "d-room-cools",
+   "startS": 16,
+   "durationS": 5,
+   "ease": "smooth",
+   "modelFromHour": 14.22,
+   "modelToHour": 14.5,
+   "from": {
+    "pos": [
+     33,
+     14.2,
+     -6
+    ],
+    "look": [
+     23.5,
+     12.2,
+     5.5
+    ],
+    "fov": 32
+   },
+   "to": {
+    "pos": [
+     33,
+     14.2,
+     -6
+    ],
+    "look": [
+     23.5,
+     12.2,
+     5.5
+    ],
+    "fov": 32
+   }
+  },
+  {
+   "id": "e-chiller-stops",
+   "startS": 21,
+   "durationS": 6,
+   "ease": "smooth",
+   "modelFromHour": 16.495,
+   "modelToHour": 16.51,
+   "from": {
+    "pos": [
+     -10,
+     2.4,
+     -17.5
+    ],
+    "look": [
+     -16.6,
+     1.5,
+     -10.4
+    ],
+    "fov": 40
+   },
+   "to": {
+    "pos": [
+     -10.6,
+     2.2,
+     -16.5
+    ],
+    "look": [
+     -16.6,
+     1.5,
+     -10.4
+    ],
+    "fov": 39
+   }
+  }
+ ]
+}
