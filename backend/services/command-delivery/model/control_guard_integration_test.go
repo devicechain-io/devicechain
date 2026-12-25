@@ -182,6 +182,77 @@ func assertDispatchGuardCatalog(t *testing.T, db *gorm.DB) {
 	require.True(t, legacy, "the v1.16 guard stays installed, disabled and unchanged")
 }
 
+func TestPostgresGrantDrainWaitsForLegacyClaim(t *testing.T) {
+	api := newPostgresApiOn(t, "dcdispatchdrainguard")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	tenant := core.WithTenant(ctx, "drain")
+	cmd := pgCommand(t, api, tenant, "legacy", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+	stage := &controljournal.ActivationStage{TenantId: "drain", PreparedEpoch: 17, PreparedRevision: 3}
+	stamp := control.PolicyStamp{Tenant: "drain", Epoch: 17, Revision: 3}
+	setGuard := func(target, mode string) {
+		t.Helper()
+		require.NoError(t, db.Exec(`ALTER TABLE "command-delivery".`+target+mode).Error)
+	}
+	guards := []string{"commands", "command_control_verdicts"}
+	names := []string{"dc_enforce_dispatch_control_v2", "dc_lock_dispatch_coverage"}
+	require.NoError(t, inspectHandoffGuard(db))
+	legacy := db.Begin()
+	require.NoError(t, legacy.Error)
+	defer legacy.Rollback()
+	out := legacy.Exec(`UPDATE "command-delivery".commands SET status = 'SENT', dispatch_nonce = 'before' WHERE id = ?`, cmd.ID)
+	require.NoError(t, out.Error)
+	require.EqualValues(t, 1, out.RowsAffected)
+	require.NoError(t, api.RDB.DB(tenant).Create(stage).Error)
+	defer api.RDB.DB(tenant).Delete(stage)
+	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_activation_identities
+		VALUES ('drain',1,0,0,0,17,3,'request','ENFORCE',sha256('binding'),'PREPARED',now(),NULL,NULL)`).Error)
+	defer db.Exec(`DELETE FROM "command-delivery".control_activation_identities WHERE tenant_id = 'drain'`)
+
+	type result struct {
+		clear bool
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		_, clear, err := api.CommandGrantsClear(tenant, stamp)
+		done <- result{clear, err}
+	}()
+	// Observe the actual wait from the blocking connection, without relying
+	// on a sleep to decide whether the other connection has reached the lock.
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := legacy.Raw(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+WHERE relation = '"command-delivery".commands'::regclass AND mode = 'ShareLock'
+  AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting).Error
+		return err == nil && waiting
+	}, 3*time.Second, 10*time.Millisecond)
+	require.NoError(t, legacy.Commit().Error)
+	got := <-done
+	require.NoError(t, got.err)
+	require.False(t, got.clear)
+	_, parked, err := api.ParkClaim(tenant, cmd.Token, "before")
+	require.NoError(t, err)
+	require.True(t, parked)
+	_, clear, err := api.CommandGrantsClear(tenant, stamp)
+	require.NoError(t, err)
+	require.True(t, clear)
+	for i, table := range guards {
+		setGuard(table, " DISABLE TRIGGER "+names[i])
+		_, clear, err := api.CommandGrantsClear(tenant, stamp)
+		require.ErrorIs(t, err, errControlDeferred)
+		require.False(t, clear)
+		setGuard(table, " ENABLE ALWAYS TRIGGER "+names[i])
+	}
+	// An enabled v1.16 guard is drift too, even with both writer triggers armed.
+	setGuard("commands", " ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control")
+	_, clear, err = api.CommandGrantsClear(tenant, stamp)
+	require.ErrorIs(t, err, errControlDeferred)
+	require.False(t, clear)
+	setGuard("commands", " DISABLE TRIGGER dc_enforce_dispatch_control")
+}
+
 func TestPostgresDispatchArmRejectsDriftAndForcedClaims(t *testing.T) {
 	api := postgresApiThrough(t, "dcdispatcharm", bridgeMigrations(t))
 	ctx := context.Background()

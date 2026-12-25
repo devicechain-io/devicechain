@@ -785,7 +785,7 @@ run_claims_tests() {
   shift 4
   # device-management's suite takes three and a half minutes in CI and still grows.
   if ! claims_out="$(cd "$ROOT/$module" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 8m -v -run "$pattern" \
+      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 20m -v -run "$pattern" \
       ${CLAIMS_SKIP:+-skip "$CLAIMS_SKIP"} "$package" 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
