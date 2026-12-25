@@ -1938,10 +1938,10 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 39
+const tenantCreateMutations = 40
 
 // unprobedCreates names the create mutations the table deliberately has NO row for, and why.
-// The count above still includes them, so the coverage message keeps saying "N of 39" and the
+// The count above still includes them, so the coverage message keeps saying "N of 40" and the
 // gap stays visible; this map only lets TestTheTableCoversEveryCreateMutation tell a reasoned
 // gap from a forgotten row. An entry here is a claim that a row CANNOT be seeded, not that it
 // is inconvenient.

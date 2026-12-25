@@ -58,6 +58,7 @@ func partialUpdateFamilies() []putest.Family[*Api] {
 		suppressionWindowFamily(true),
 		detectionRuleFamily(),
 		geoFenceFamily(),
+		localFrameFamily(),
 		entityGroupFamily(),
 		deviceCredentialFamily(),
 		provisioningProfileFamily(),
@@ -1131,6 +1132,53 @@ func geoFenceFamily() putest.Family[*Api] {
 				func(r *GeoFenceUpdateRequest) *dcgraphql.OptionalString { return &r.Geometry }),
 			putest.OptionalStringField("metadata", metadataSeed, `{"fleet":"south"}`,
 				func(r *GeoFenceUpdateRequest) *dcgraphql.OptionalString { return &r.Metadata }),
+		},
+	}
+}
+
+func localFrameFamily() putest.Family[*Api] {
+	const nameSeed, descriptionSeed = "Original name", "Original description"
+	yaw := 15.0
+	return putest.Family[*Api]{
+		Name:    "localFrame",
+		Token:   "lf-1",
+		Migrate: []any{&LocalFrame{}, &LocalFrameRevision{}},
+		Seed: func(t *testing.T, api *Api, ctx context.Context) {
+			if _, err := api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "lf-1", Name: strp(nameSeed),
+				Description: strp(descriptionSeed), Latitude: 35.25, Longitude: -115.75, ElevationMeters: 800, YawDegrees: &yaw}); err != nil {
+				t.Fatalf("seed local frame: %v", err)
+			}
+		},
+		Read: func(t *testing.T, api *Api, ctx context.Context) map[string]string {
+			rows, err := api.LocalFramesByToken(ctx, []string{"lf-1"})
+			f := requireOne(t, "local frame", rows, err)
+			return map[string]string{
+				"name":            nullStr(f.Name),
+				"description":     nullStr(f.Description),
+				"latitude":        floatStr(f.Latitude),
+				"longitude":       floatStr(f.Longitude),
+				"elevationMeters": floatStr(f.ElevationMeters),
+				"yawDegrees":      floatStr(f.YawDegrees),
+			}
+		},
+		NewRequest: func() any { return new(LocalFrameUpdateRequest) },
+		Update: func(api *Api, ctx context.Context, token string, req any) error {
+			_, err := api.UpdateLocalFrame(ctx, token, req.(*LocalFrameUpdateRequest))
+			return err
+		},
+		Fields: []putest.Field{
+			putest.OptionalStringField("name", nameSeed, "Renamed",
+				func(r *LocalFrameUpdateRequest) *dcgraphql.OptionalString { return &r.Name }),
+			putest.OptionalStringField("description", descriptionSeed, "Rewritten",
+				func(r *LocalFrameUpdateRequest) *dcgraphql.OptionalString { return &r.Description }),
+			putest.RequiredFloat64Field("latitude", 35.25, 36,
+				func(r *LocalFrameUpdateRequest) *dcgraphql.OptionalFloat64 { return &r.Latitude }),
+			putest.RequiredFloat64Field("longitude", -115.75, -116,
+				func(r *LocalFrameUpdateRequest) *dcgraphql.OptionalFloat64 { return &r.Longitude }),
+			putest.RequiredFloat64Field("elevationMeters", 800, 810,
+				func(r *LocalFrameUpdateRequest) *dcgraphql.OptionalFloat64 { return &r.ElevationMeters }),
+			putest.RequiredFloat64Field("yawDegrees", yaw, 30,
+				func(r *LocalFrameUpdateRequest) *dcgraphql.OptionalFloat64 { return &r.YawDegrees }),
 		},
 	}
 }
