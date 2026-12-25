@@ -20,7 +20,6 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	h "github.com/devicechain-io/dc-microservice/handoff"
 )
 
 const (
@@ -171,7 +170,7 @@ func (p *OwnerProcess) renew(ctx context.Context) error {
 	return err
 }
 
-func postOwner[T OwnerChallenge | OwnerResult | PublisherChallenge | h.Certification | BrokerAnswer](ctx context.Context, client *http.Client, url, token string, body []byte, result *T) error {
+func postOwner[T OwnerChallenge | OwnerResult | PublisherChallenge | DispatchAnswer | BrokerAnswer](ctx context.Context, client *http.Client, url, token string, body []byte, result *T) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil || req.URL.Scheme != "https" {
 		return errExchange

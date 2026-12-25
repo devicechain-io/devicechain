@@ -215,24 +215,41 @@ func TestDispatchCredentialRedactsPrivateKey(t *testing.T) {
 func TestReviewedDispatch(t *testing.T) {
 	f := dispatchSetup(t)
 	grant, req, _ := f.registered(t, f.boot)
-	q := controljournal.DispatchRequest{DispatchScope: f.scope, Producer: req.Producer, Endorsement: grant.Endorsement}
+	q := controljournal.DispatchRequest{DispatchTenant: controljournal.DispatchTenant{Tenant: f.scope.Tenant, Incarnation: f.scope.Incarnation, Audience: f.scope.Audience}, Operations: []handoff.Operation{f.scope.Operation}, Producer: req.Producer, Endorsement: grant.Endorsement}
 	boot := grant.Boot
 	issue := func(q controljournal.DispatchRequest) error {
 		_, err := f.manager.IssueReviewedDispatch(t.Context(), q, boot, grant.ValidUntil)
 		return err
 	}
 	require.NoError(t, issue(q))
+	all := q
+	all.Operations = []handoff.Operation{handoff.OpReserve, handoff.OpReserved, handoff.OpBegin, handoff.OpAuthorize, handoff.OpSettle, handoff.OpStatus}
+	issued, err := f.manager.IssueReviewedDispatch(t.Context(), all, boot, grant.ValidUntil)
+	require.NoError(t, err)
+	require.Len(t, issued, len(all.Operations))
+	for i, c := range issued {
+		want := all.Scope(all.Operations[i]).Expected(q.Producer)
+		want.Issuer = c.Issuer
+		require.NoError(t, dispatchidentity.VerifyDispatch(c, want, &f.manager.activeKey.PublicKey, c.IssuedAt))
+	}
+	// One operation this owner may not have refuses all of them.
+	all.Operations[5] = handoff.OpSeal
+	issued, err = f.manager.IssueReviewedDispatch(t.Context(), all, boot, grant.ValidUntil)
+	require.Error(t, err)
+	require.Empty(t, issued)
 	for _, change := range []func(*controljournal.DispatchRequest){
 		func(x *controljournal.DispatchRequest) { x.Tenant = "other" },
 		func(x *controljournal.DispatchRequest) { x.Incarnation++ },
-		func(x *controljournal.DispatchRequest) { x.Operation = handoff.OpSeal },
+		func(x *controljournal.DispatchRequest) { x.Operations = nil },
+		func(x *controljournal.DispatchRequest) { x.Operations = append(x.Operations, x.Operations[0]) },
+		func(x *controljournal.DispatchRequest) { x.Operations = []handoff.Operation{handoff.OpSeal} },
 	} {
 		bad := q
 		change(&bad)
 		require.Error(t, issue(bad))
 	}
 	bad := q
-	bad.Operation = handoff.OpReserved
+	bad.Operations = []handoff.Operation{handoff.OpReserved}
 	for _, bad.Audience = range []string{"lwm2m-ingest", "event-sources"} {
 		require.Error(t, issue(bad), bad.Audience)
 	}
@@ -252,6 +269,11 @@ func TestReviewedDispatch(t *testing.T) {
 	require.Error(t, issue(q))
 	require.NoError(t, db.Updates(map[string]any{"enabled": true, "purge_state": iam.PurgePurging}).Error)
 	require.Error(t, issue(q))
+	ended := q
+	ended.Operations = []handoff.Operation{handoff.OpSettle, handoff.OpStatus}
+	require.NoError(t, issue(ended), "a tenant in deletion can still say how a send ended")
+	ended.Operations = append(ended.Operations, handoff.OpBegin)
+	require.Error(t, issue(ended))
 }
 
 // A request that names one boot but carries another live boot's endorsement is refused, both
@@ -262,13 +284,13 @@ func TestReviewedDispatchRefusesAnotherBootsEndorsement(t *testing.T) {
 	peer := f.boot
 	peer.PodName, peer.PodUID, peer.ContainerID = "cd-1", "pod-uid-1", "container-1"
 	other, otherReq, _ := f.registered(t, peer)
-	q := controljournal.DispatchRequest{DispatchScope: f.scope, Producer: req.Producer, Endorsement: grant.Endorsement}
+	q := controljournal.DispatchRequest{DispatchTenant: controljournal.DispatchTenant{Tenant: f.scope.Tenant, Incarnation: f.scope.Incarnation, Audience: f.scope.Audience}, Operations: []handoff.Operation{f.scope.Operation}, Producer: req.Producer, Endorsement: grant.Endorsement}
 	issue := func(q controljournal.DispatchRequest, boot controljournal.OwnerBoot) error {
 		_, err := f.manager.IssueReviewedDispatch(t.Context(), q, boot, grant.ValidUntil)
 		return err
 	}
 	require.NoError(t, issue(q, grant.Boot), "each boot is accepted with its own endorsement")
-	require.NoError(t, issue(controljournal.DispatchRequest{DispatchScope: f.scope, Producer: otherReq.Producer, Endorsement: other.Endorsement}, other.Boot))
+	require.NoError(t, issue(controljournal.DispatchRequest{DispatchTenant: controljournal.DispatchTenant{Tenant: f.scope.Tenant, Incarnation: f.scope.Incarnation, Audience: f.scope.Audience}, Operations: []handoff.Operation{f.scope.Operation}, Producer: otherReq.Producer, Endorsement: other.Endorsement}, other.Boot))
 	mixed := q
 	mixed.Endorsement, mixed.Producer = other.Endorsement, otherReq.Producer
 	require.Error(t, issue(mixed, grant.Boot), "the hello names this boot, the endorsement is another's")

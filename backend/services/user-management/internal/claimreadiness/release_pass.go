@@ -18,7 +18,8 @@ import (
 const (
 	renewTimeout = 2 * time.Second
 	// A busy owner is asked again a little later. After this many refusals in a
-	// row the rest of the pass is not spent on it.
+	// row the rest of the pass is not spent on it. The same number of timeouts in
+	// the whole pass ends it too, which bounds what they cost the next pass.
 	renewBusyLimit = 3
 	renewBusyPause = 200 * time.Millisecond
 )
@@ -35,9 +36,10 @@ type ReleasePass struct {
 	queues   []chan []byte
 	wg       sync.WaitGroup
 
-	mu     sync.Mutex
-	silent []string
-	missed int
+	mu       sync.Mutex
+	silent   []string
+	missed   int
+	answered map[string][]Writer
 }
 
 // OpenPass starts identifying the writers. Send never waits for one of them.
@@ -70,7 +72,10 @@ func (p *ReleasePass) Send(statement []byte) {
 	}
 }
 
-// Close waits for the queues and names the writers that did not answer. That is
+// Answered lists the writers that renewed at least one release. Call it after Close.
+func (p *ReleasePass) Answered() map[string][]Writer { return p.answered }
+
+// Close waits for the queues and names the writers that missed a renewal. That is
 // not evidence of a loss: only a full read of the owners can record one.
 func (p *ReleasePass) Close() error {
 	for _, q := range p.queues {
@@ -87,7 +92,7 @@ func (p *ReleasePass) Close() error {
 	return &SilentWriters{Writers: p.silent, Missed: p.missed}
 }
 
-// SilentWriters reports the writers a pass gave up on, and how many renewals they missed.
+// SilentWriters reports the writers that missed renewals in a pass, and how many.
 type SilentWriters struct {
 	Writers []string
 	Missed  int
@@ -99,7 +104,7 @@ func (e *SilentWriters) Error() string {
 
 func (p *ReleasePass) renew(ctx context.Context, area string, w Writer, queue <-chan []byte) {
 	boot, err := p.identify(ctx, area, w)
-	again, busy := true, 0
+	again, busy, slow, missed, answered := true, 0, 0, 0, false
 	for statement := range queue {
 		if err == nil {
 			var replaced bool
@@ -115,7 +120,7 @@ func (p *ReleasePass) renew(ctx context.Context, area string, w Writer, queue <-
 			}
 			switch {
 			case err == nil:
-				busy = 0
+				busy, answered = 0, true
 				continue
 			case errors.Is(err, cj.ErrOwnerProof) && !replaced:
 				// The owner answered and refused this tenant. It logs why.
@@ -128,18 +133,26 @@ func (p *ReleasePass) renew(ctx context.Context, area string, w Writer, queue <-
 					case <-ctx.Done():
 					case <-time.After(renewBusyPause):
 					}
-					continue
+				}
+			case errors.Is(err, context.DeadlineExceeded) && !replaced && ctx.Err() == nil:
+				// This tenant may be the slow one, for example behind a lock on its rows.
+				if slow++; slow < renewBusyLimit {
+					err = nil
 				}
 			}
 		}
-		p.mu.Lock()
-		p.missed++
-		p.mu.Unlock()
+		missed++
 	}
-	if err != nil {
-		p.mu.Lock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.missed += missed; missed != 0 || err != nil {
 		p.silent = append(p.silent, area+"/"+w.Name)
-		p.mu.Unlock()
+	}
+	if answered {
+		if p.answered == nil {
+			p.answered = map[string][]Writer{}
+		}
+		p.answered[area] = append(p.answered[area], w)
 	}
 }
 
