@@ -11,6 +11,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import {
   getFailedEventSummary,
+  getReplayAvailable,
   listFailedEvents,
   type FailedEvent,
   type FailedEventReason,
@@ -18,6 +19,8 @@ import {
 import '@/i18n/lazy/ingestFailures';
 import { ListFilters } from '@/components/ui/list-filters';
 import { PageShell } from '@/components/ui/page-shell';
+import { ReplayPanel } from './ReplayPanel';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { Input } from '@/components/ui/input';
@@ -36,6 +39,8 @@ import {
 } from '@/components/ui/data-table';
 
 const pageSize = 25;
+// The most events one replay may name or match.
+const REPLAY_MAX = 100;
 
 // The reasons the API names, in the order the chips are offered. UNKNOWN is last: it stands for
 // a reason this console has no wording for, and the row carries its number.
@@ -76,7 +81,14 @@ function IngestFailuresView() {
   const [deviceInput, setDeviceInput] = useState(params.get('device') ?? '');
   const device = useDebouncedValue(deviceInput.trim(), 300);
 
-  useEffect(() => setPageNumber(1), [reason, range, device]);
+  // An answer other than a clear yes hides replay: an older server does not have the question.
+  const replay = useQuery(getReplayAvailable, []).current === true;
+  const [picked, setPicked] = useState<string[]>([]);
+
+  useEffect(() => {
+    setPageNumber(1);
+    setPicked([]);
+  }, [reason, range, device]);
 
   const hours = RANGES.find((r) => r.value === range)?.hours ?? 24;
 
@@ -166,6 +178,21 @@ function IngestFailuresView() {
         </p>
       )}
 
+      {replay && (
+        <ReplayPanel
+          ids={picked}
+          filterKey={[reason, device, hours].join('|')}
+          filter={() => ({
+            reason: reason || undefined,
+            deviceToken: device || undefined,
+            since: sinceFor(hours),
+            until: new Date().toISOString(),
+            limit: REPLAY_MAX,
+          })}
+          onClear={() => setPicked([])}
+        />
+      )}
+
       {loading && !data ? (
         <LoadingState description={t('loading')} />
       ) : error && !data ? (
@@ -176,6 +203,7 @@ function IngestFailuresView() {
         <>
           <DataTable>
             <DataTableHead>
+              {replay && <DataTableHeaderCell>{t('replayAction')}</DataTableHeaderCell>}
               <DataTableHeaderCell>{t('colTime')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colReason')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colDevice')}</DataTableHeaderCell>
@@ -185,6 +213,18 @@ function IngestFailuresView() {
             <DataTableBody>
               {results.map((row) => (
                 <DataTableRow key={row.id}>
+                  {replay && (
+                    <DataTableCell>
+                      <Checkbox
+                        aria-label={t('replaySelect', { time: formatTime(row.occurredTime) })}
+                        checked={picked.includes(row.id)}
+                        disabled={!picked.includes(row.id) && picked.length >= REPLAY_MAX}
+                        onCheckedChange={(on) =>
+                          setPicked((p) => (on === true ? [...p, row.id] : p.filter((id) => id !== row.id)))
+                        }
+                      />
+                    </DataTableCell>
+                  )}
                   <DataTableCell className="whitespace-nowrap text-muted-foreground">
                     {formatTime(row.occurredTime)}
                   </DataTableCell>

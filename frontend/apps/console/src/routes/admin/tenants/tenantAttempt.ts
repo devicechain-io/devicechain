@@ -11,7 +11,7 @@ export interface TenantAttempt {
   firstSent?: TenantCreateValues;
 }
 
-function newUuid(): string {
+export function newUuid(): string {
   const c = globalThis.crypto;
   if (typeof c.randomUUID === 'function') return c.randomUUID();
   // randomUUID exists only in secure contexts; the console may be served over plain http.

@@ -6,7 +6,7 @@
 // device page offers, and nothing on the screen promises a retry.
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +14,15 @@ import i18n from '@/i18n/config';
 
 const listFailedEvents = vi.fn();
 const getFailedEventSummary = vi.fn();
+const getReplayAvailable = vi.fn();
+const replayFailedEvents = vi.fn();
+const getReplay = vi.fn();
+const listReplays = vi.fn();
 vi.mock('@/lib/api/ingest-failures', () => ({
+  getReplayAvailable: () => getReplayAvailable(),
+  replayFailedEvents: (...a: unknown[]) => replayFailedEvents(...a),
+  getReplay: (...a: unknown[]) => getReplay(...a),
+  listReplays: (...a: unknown[]) => listReplays(...a),
   listFailedEvents: (...a: unknown[]) => listFailedEvents(...a),
   getFailedEventSummary: (...a: unknown[]) => getFailedEventSummary(...a),
 }));
@@ -28,6 +36,7 @@ vi.mock('@/auth/AuthProvider', () => ({
   }),
 }));
 
+import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import IngestFailuresPage from './IngestFailuresPage';
 
 const row = (over: Record<string, unknown>) => ({
@@ -60,6 +69,10 @@ beforeEach(async () => {
   getFailedEventSummary.mockReset().mockResolvedValue([
     { reason: 'DEVICE_NOT_FOUND', reasonCode: 3, records: 43, suppressed: 41, devices: [{ deviceToken: 'ghost-1', records: 42 }] },
   ]);
+  getReplayAvailable.mockReset().mockResolvedValue(false);
+  replayFailedEvents.mockReset();
+  getReplay.mockReset();
+  listReplays.mockReset().mockResolvedValue([]);
   await i18n.changeLanguage('en');
 });
 afterEach(cleanup);
@@ -67,7 +80,9 @@ afterEach(cleanup);
 const renderAt = (url: string) =>
   render(
     <MemoryRouter initialEntries={[url]}>
-      <IngestFailuresPage />
+      <ConfirmProvider>
+        <IngestFailuresPage />
+      </ConfirmProvider>
     </MemoryRouter>,
   );
 
@@ -138,5 +153,110 @@ describe('IngestFailuresPage', () => {
     renderAt('/ingest-failures');
     expect(await screen.findByText(/members who manage devices/)).toBeTruthy();
     expect(listFailedEvents).not.toHaveBeenCalled();
+  });
+});
+
+const job = (status: string, detailCode: string, over: Record<string, unknown> = {}) => ({
+  id: null,
+  dryRun: true,
+  truncated: false,
+  complete: status !== 'PENDING',
+  counts: [{ status, count: 1 }],
+  items: [{ failureId: 'a3', status, detailCode, originalReason: 'DEVICE_NOT_FOUND', newReason: null }],
+  ...over,
+});
+const live = (status: string, detailCode: string) => job(status, detailCode, { id: 'job-1', dryRun: false });
+
+describe('replay', () => {
+  const openPanel = async () => {
+    renderAt('/ingest-failures');
+    fireEvent.click(await screen.findByRole('button', { name: /Replay failed events/ }));
+  };
+  const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+  const confirmReplay = async () => {
+    fireEvent.click(button('Replay'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replay' }));
+  };
+
+  it.each([
+    ['says no', () => getReplayAvailable.mockResolvedValue(false)],
+    ['does not know the question', () => getReplayAvailable.mockRejectedValue(new Error('Cannot query field'))],
+  ])('is absent, with no error, when the instance %s', async (_name, arrange) => {
+    arrange();
+    renderAt('/ingest-failures');
+    await screen.findAllByText('no such device');
+    await waitFor(() => expect(getReplayAvailable).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /Replay/ })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(listReplays).not.toHaveBeenCalled();
+  });
+
+  it('previews the ticked events, replays exactly those, and follows the job to its result', async () => {
+    getReplayAvailable.mockResolvedValue(true);
+    replayFailedEvents
+      .mockResolvedValueOnce(job('WOULD_REPLAY', 'ELIGIBLE'))
+      .mockResolvedValueOnce(live('PENDING', ''));
+    getReplay.mockResolvedValue(live('REPLAYED', 'COMMITTED'));
+    await openPanel();
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    expect(button('Replay').disabled).toBe(true);
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(button('Replay').disabled).toBe(false));
+    expect(replayFailedEvents).toHaveBeenLastCalledWith({ ids: ['a3'], limit: 1, dryRun: true });
+    await confirmReplay();
+    await waitFor(() =>
+      expect(replayFailedEvents).toHaveBeenLastCalledWith({
+        ids: ['a3'], limit: 1, dryRun: false, requestId: expect.stringMatching(/.{8,}/),
+      }),
+    );
+    expect(await screen.findByText('In progress')).toBeTruthy();
+    expect(await screen.findByText('Stored in history.', {}, { timeout: 4000 })).toBeTruthy();
+    expect(getReplay).toHaveBeenCalledWith('job-1');
+  });
+
+  it('reuses the request id and the selectors when a submission is tried again', async () => {
+    getReplayAvailable.mockResolvedValue(true);
+    replayFailedEvents
+      .mockResolvedValueOnce(job('WOULD_REPLAY', 'ELIGIBLE'))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(live('REPLAYED', 'COMMITTED'));
+    await openPanel();
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(button('Replay').disabled).toBe(false));
+    await confirmReplay();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    await confirmReplay();
+    await waitFor(() => expect(replayFailedEvents).toHaveBeenCalledTimes(3));
+    expect(replayFailedEvents.mock.calls[2]).toEqual(replayFailedEvents.mock.calls[1]);
+    expect(replayFailedEvents.mock.calls[1][0].until).toBe(replayFailedEvents.mock.calls[0][0].until);
+  });
+
+  it('asks for a new preview when the choice changes, and offers no replay when nothing is eligible', async () => {
+    getReplayAvailable.mockResolvedValue(true);
+    replayFailedEvents
+      .mockResolvedValueOnce(job('WOULD_REPLAY', 'ELIGIBLE'))
+      .mockResolvedValueOnce(job('NOT_REPLAYABLE', 'SOME_NEW_CODE'));
+    await openPanel();
+    fireEvent.click(button('Preview'));
+    await waitFor(() => expect(button('Replay').disabled).toBe(false));
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    await waitFor(() => expect(button('Replay').disabled).toBe(true));
+    fireEvent.click(button('Preview'));
+    // a code without wording is shown as it is
+    expect(await screen.findByText('SOME_NEW_CODE')).toBeTruthy();
+    expect(button('Replay').disabled).toBe(true);
+  });
+
+  it('reopens an earlier replay', async () => {
+    getReplayAvailable.mockResolvedValue(true);
+    listReplays.mockResolvedValue([
+      { id: 'job-1', createdAt: '2027-01-01T00:00:00Z', requestedBy: 'ann', complete: true, counts: [{ status: 'DUPLICATE', count: 1 }] },
+    ]);
+    getReplay.mockResolvedValue(live('DUPLICATE', 'EVENT_ALREADY_STORED'));
+    await openPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Show results' }));
+    expect(await screen.findByText('The same event is already in history.')).toBeTruthy();
   });
 });

@@ -4,18 +4,23 @@
 // Typed GraphQL operations for the ingest-failures view, served by the event-management schema.
 //
 // The events the platform refused or could not store, newest first: the answer to "why is my
-// device's data not showing up". A record is a report, not a queue; nothing here retries it.
+// device's data not showing up". A record is a report, not a queue; listing one never retries it. Replay is
+// a separate request, offered only when the instance says it accepts them.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/event-management';
 import type {
   FailedEventsQuery,
   FailedEventsQueryVariables,
   FailedEventSummaryQuery,
+  ReplayFailedEventsMutation,
+  ReplayFailedEventsMutationVariables,
 } from '@/gql/event-management/graphql';
 
 export type FailedEvent = FailedEventsQuery['failedEvents']['results'][number];
 export type FailedEventReason = FailedEvent['reason'];
 export type FailedEventReasonCount = FailedEventSummaryQuery['failedEventSummary'][number];
+export type ReplayJob = ReplayFailedEventsMutation['replayFailedEvents'];
+export type ReplayInput = ReplayFailedEventsMutationVariables['input'];
 
 const FAILED_EVENTS = graphql(`
   query FailedEvents($criteria: FailedEventSearchCriteria!) {
@@ -77,4 +82,78 @@ const FAILED_EVENT_COUNT = graphql(`
 /** How many events were refused for one claimed device token since an instant. */
 export async function getFailedEventCount(deviceToken: string, since: string): Promise<number> {
   return (await gql('event-management', FAILED_EVENT_COUNT, { deviceToken, since })).failedEventCount;
+}
+
+const REPLAY_AVAILABLE = graphql(`
+  query FailedEventReplayAvailable {
+    failedEventReplayAvailable
+  }
+`);
+
+/** Whether this instance accepts replays now. A server that predates the field refuses the query. */
+export async function getReplayAvailable(): Promise<boolean> {
+  return (await gql('event-management', REPLAY_AVAILABLE)).failedEventReplayAvailable;
+}
+
+const REPLAY_FAILED_EVENTS = graphql(`
+  mutation ReplayFailedEvents($input: ReplayFailedEventsInput!) {
+    replayFailedEvents(input: $input) {
+      ...ReplayJob
+    }
+  }
+  fragment ReplayJob on FailedEventReplay {
+    id
+    dryRun
+    truncated
+    complete
+    counts {
+      status
+      count
+    }
+    items {
+      failureId
+      status
+      detailCode
+      originalReason
+      newReason
+    }
+  }
+`);
+
+/** Previews (dryRun) or submits a replay. Repeating a requestId returns the first job. */
+export async function replayFailedEvents(input: ReplayInput): Promise<ReplayJob> {
+  return (await gql('event-management', REPLAY_FAILED_EVENTS, { input })).replayFailedEvents;
+}
+
+const REPLAY_JOB = graphql(`
+  query FailedEventReplay($id: ID!) {
+    failedEventReplay(id: $id) {
+      ...ReplayJob
+    }
+  }
+`);
+
+/** One stored replay job with its events, or null when it does not exist. */
+export async function getReplay(id: string): Promise<ReplayJob | null> {
+  return (await gql('event-management', REPLAY_JOB, { id })).failedEventReplay ?? null;
+}
+
+const REPLAY_JOBS = graphql(`
+  query FailedEventReplays($limit: Int!) {
+    failedEventReplays(limit: $limit) {
+      id
+      createdAt
+      requestedBy
+      complete
+      counts {
+        status
+        count
+      }
+    }
+  }
+`);
+
+/** The tenant's newest replay jobs. */
+export async function listReplays(limit = 10) {
+  return (await gql('event-management', REPLAY_JOBS, { limit })).failedEventReplays;
 }
