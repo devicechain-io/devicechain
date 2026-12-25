@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/assert"
 )
 
 const prevRelease = "v1.17.0"
@@ -199,8 +200,11 @@ func assertResponsePrev(t *testing.T, api *model.Api, tc responseCasePrev) {
 	if row.Error.Valid != (tc.errorText != "") || row.Error.String != tc.errorText {
 		t.Errorf("%s stored error=%v; want %q", prevRelease, row.Error, tc.errorText)
 	}
-	if row.ResponsePayload == nil || string(*row.ResponsePayload) != tc.payload {
-		t.Errorf("%s stored payload=%v; want %s", prevRelease, row.ResponsePayload, tc.payload)
+	// Compared as JSON: PostgreSQL stores the document in its own order.
+	if row.ResponsePayload == nil {
+		t.Errorf("%s stored no payload; want %s", prevRelease, tc.payload)
+	} else {
+		assert.JSONEq(t, tc.payload, string(*row.ResponsePayload), prevRelease+" stored payload")
 	}
 	if !row.RespondedTime.Valid {
 		t.Errorf("%s response time absent", prevRelease)

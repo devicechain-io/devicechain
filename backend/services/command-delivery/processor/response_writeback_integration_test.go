@@ -21,10 +21,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLostResponseWritebackOnPostgres runs the lost-response scenarios, from the response
-// consumer through the dead-letter sink to the write-back, on the migrated schema.
-func TestLostResponseWritebackOnPostgres(t *testing.T) {
-	const database = "dclostresponse"
+// realApiOnPostgres points realApi at the migrated schema of a database of its own until the
+// test ends, so tests written against realApi run on PostgreSQL unchanged.
+func realApiOnPostgres(t *testing.T, database string) {
+	t.Helper()
+	// The chart sets these from the pod; a shutdown accounts for its sends by them.
+	t.Setenv("DC_POD_NAME", "command-delivery-test")
+	t.Setenv("DC_POD_UID", "command-delivery-test")
 	port, err := strconv.Atoi(cmp.Or(os.Getenv("DC_IT_PGPORT"), "5432"))
 	require.NoError(t, err)
 	host := cmp.Or(os.Getenv("DC_IT_PGHOST"), "127.0.0.1")
@@ -38,16 +41,22 @@ func TestLostResponseWritebackOnPostgres(t *testing.T) {
 	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
 	pool, err := db.DB()
 	require.NoError(t, err)
-	defer pool.Close()
+	t.Cleanup(func() { _ = pool.Close() })
 
 	// Every call is an empty store, as it is for the in-memory one.
 	newRealApi = func(t testing.TB) *model.Api {
-		require.NoError(t, db.Exec("TRUNCATE commands, command_shadow_boots, control_activation_stages CASCADE").Error)
+		require.NoError(t, db.Exec("TRUNCATE commands, command_batches, command_shadow_boots, command_dispatch_reservations, device_gates, device_gate_syncs, control_activation_stages CASCADE").Error)
 		api := model.NewApi(mgr)
 		require.NoError(t, api.RegisterShadowBoot(t.Context(), ms, controljournal.NewOwner(ms, controljournal.CommandDelivery)))
 		return api
 	}
-	defer func() { newRealApi = sqliteApi }()
+	t.Cleanup(func() { newRealApi = sqliteApi })
+}
+
+// TestLostResponseWritebackOnPostgres runs the lost-response scenarios, from the response
+// consumer through the dead-letter sink to the write-back, on the migrated schema.
+func TestLostResponseWritebackOnPostgres(t *testing.T) {
+	realApiOnPostgres(t, "dclostresponse")
 
 	t.Run("recovery", TestStrandedRoute)
 	t.Run("replacement command", TestLostResponseBeforeReplacementDispatch)
