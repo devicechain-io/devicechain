@@ -722,6 +722,9 @@ func registerAdminHandler() {
 		// not armed: a tenant that would need an owner is reported as RECOVERY_REQUIRED.
 		owner := claimreadiness.NewOwnerClient(Microservice.InstanceId, ControlActivationSigner.Sign, ControlActivationSigner.OwnerKeys)
 		owners := claimreadiness.NewOwners(owner, claimreadiness.NewCapabilities(client, IdentityManager.IssueReadinessEvidenceToken, inventory, dm, cd))
+		if owners != nil {
+			owners.Routes = claimreadiness.WithFirmwareRoute(owners.Routes, client, IdentityManager.IssueReadinessEvidenceToken, dm)
+		}
 		coordinator := newIAMStore().Coordinator(scan, owners, ControlActivationSigner, uuid.NewString())
 		adminProviders[graphql.ContextControlCoordinatorKey] = coordinator
 		// A build with no admin Service (the routes tests) has no tenant creation to hand off;

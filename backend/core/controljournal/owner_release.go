@@ -28,7 +28,7 @@ var releaseRefusals = log.Sample(&zerolog.BurstSampler{Burst: 5, Period: time.Mi
 // User-management's readiness table is held to the same list by a test.
 var ownerRoutes = map[string][]string{
 	CommandDelivery:  {"MARK_COMMAND_SENT", "CONFIRM_COMMAND_DISPATCH", "LORAWAN", "LWM2M", "SPARKPLUG"},
-	DeviceManagement: {"HTTP_PULL", "MQTT5", "DESIRED_CONFIGURATION", "OTA"},
+	DeviceManagement: {"HTTP_PULL", "MQTT5", "DESIRED_CONFIGURATION"},
 }
 
 // OpenRoutes names the routes this owner's evidence does not prove excluded, once
@@ -43,7 +43,7 @@ func (e ReadinessEvidence) OpenRoutes(owner string) []string {
 	seen := make(map[string]int, len(e.Routes))
 	var open []string
 	for _, r := range e.Routes {
-		if owner == DeviceManagement && (r.Route == "LORAWAN" || r.Route == "LWM2M" || r.Route == "SPARKPLUG") {
+		if owner == DeviceManagement && (r.Route == "LORAWAN" || r.Route == "LWM2M" || r.Route == "SPARKPLUG" || r.Route == "OTA") {
 			continue
 		}
 		closed := r.Excluded && r.Subject == "" || owner == CommandDelivery && r.Route == "HTTP_PULL" && r.Subject == "CLOSED"

@@ -33,6 +33,7 @@ type fakeRoutes struct {
 var fakeOwned = map[string][]string{
 	cj.DeviceManagement: {"HTTP_PULL", "DESIRED_CONFIGURATION", "MQTT5"},
 	cj.CommandDelivery:  {"MARK_COMMAND_SENT", "CONFIRM_COMMAND_DISPATCH"},
+	cj.UpdateManagement: {"OTA"},
 }
 
 func installRoutes(c *Coordinator) *fakeRoutes {
@@ -127,7 +128,7 @@ func TestRouteClosureWaitsForTheOperator(t *testing.T) {
 	got, err := c.Request(ctx, in)
 	require.NoError(t, err)
 	require.Equal(t, confirmRouteClosures, got.Phase)
-	require.Equal(t, 5, codes(got, "ROUTE_WILL_CLOSE"), "%+v", got.Blockers)
+	require.Equal(t, 6, codes(got, "ROUTE_WILL_CLOSE"), "%+v", got.Blockers)
 	require.Zero(t, f.closes)
 
 	in.ConfirmRouteClosures = true
@@ -160,7 +161,7 @@ func TestRouteClosureWaitsForTheOperator(t *testing.T) {
 	got, err = c.Request(ctx, in)
 	require.NoError(t, err)
 	require.Equal(t, prepareActivation, got.Phase, "%+v", got.Blockers)
-	require.Len(t, f.closed(), 5)
+	require.Len(t, f.closed(), 6)
 
 	// With that request open, another one closes nothing.
 	clear(f.state)
@@ -289,13 +290,13 @@ func TestReturnReopensRoutesBeforeCompleting(t *testing.T) {
 	active, err := c.Status(ctx, in.Tenant)
 	require.NoError(t, err)
 	require.True(t, active.Active)
-	require.Len(t, f.closed(), 5)
+	require.Len(t, f.closed(), 6)
 
 	back := withdrawal("back")
 	back.ExpectedRevision, back.ExpectedEffectiveRevision = active.Revision, active.Revision
 	_, err = c.Request(ctx, back)
 	require.NoError(t, err)
-	require.Len(t, f.closed(), 5, "the tenant still enforces")
+	require.Len(t, f.closed(), 6, "the tenant still enforces")
 	f.lose, f.lostFor = cj.CommandDelivery, cj.RouteOpen
 	var failed error
 	for range 8 {
@@ -368,5 +369,5 @@ func TestAbortedReturnKeepsRoutesClosed(t *testing.T) {
 	status, err = c.Abort(ctx, abort)
 	require.NoError(t, err)
 	require.Equal(t, abortedActivation, status.Phase)
-	require.Len(t, f.closed(), 5)
+	require.Len(t, f.closed(), 6)
 }
