@@ -26,8 +26,8 @@ import (
 // keeps a value between samples, devices or events: a formula is a pure function of ONE
 // sample (every measurement of one message at one instant) and of the profile version named
 // on the event. A request for "the previous
-// reading", "since the last value" or "the other message" is a request for a windowed
-// derivation stage in event-processing, never for a cache here — a cache would make the
+// reading", "since the last value" or "the other message" is a time function, whose formula
+// event-processing computes (windowed_metrics.go), never a cache here — a cache would make the
 // stored value depend on which replica resolved the event and in what order, which is
 // exactly what replay correctness rules out.
 
@@ -59,6 +59,9 @@ type calcMeta struct {
 	classifier uint64
 	unit       *string
 	dataType   string
+	// windowed is a metric whose formula uses a time function: event-processing computes it, and
+	// the resolver neither evaluates it nor reports it skipped.
+	windowed bool
 }
 
 // buildCalcPlan compiles the calculated metrics among metrics, and marks on each measured
@@ -113,7 +116,9 @@ func buildCalcPlan(scope ProfileScope, metrics []ResolvedMetric) *calcPlan {
 	cp.plan = plan
 	for i := 0; i < plan.Len(); i++ {
 		st := plan.Step(i)
-		cp.metas = append(cp.metas, metaOf(byKey[st.Key]))
+		meta := metaOf(byKey[st.Key])
+		meta.windowed = st.Formula != nil && st.Formula.Windowed()
+		cp.metas = append(cp.metas, meta)
 		if st.Formula != nil {
 			cp.constKeys = append(cp.constKeys, st.Formula.ConstantKeys()...)
 			continue
@@ -141,7 +146,7 @@ func buildCalcPlan(scope ProfileScope, metrics []ResolvedMetric) *calcPlan {
 
 	for i := 0; i < plan.Len(); i++ {
 		f := plan.Step(i).Formula
-		if f == nil {
+		if f == nil || f.Windowed() {
 			continue
 		}
 		for _, key := range f.InputKeys() {
@@ -311,8 +316,8 @@ func (c Calculation) Append(dst []resolvedevent.ResolvedMeasurementEntry, obs Ca
 	}
 	for i := range c.plan.metas {
 		cf := &c.plan.metas[i]
-		if !c.plan.plan.Applicable(c.sample, i) {
-			continue // the sample carries none of this formula's inputs: not its sample, not a skip
+		if cf.windowed || !c.plan.plan.Applicable(c.sample, i) {
+			continue // event-processing's, or the sample carries none of this formula's inputs: not its sample, not a skip
 		}
 		out := c.plan.plan.Eval(c.sample, i)
 		if !out.OK() {

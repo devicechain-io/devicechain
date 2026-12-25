@@ -206,7 +206,7 @@ func measuredInputsOf(plan *calcfield.Plan, f *calcfield.Formula, upstream []*ca
 }
 
 // upstreamFormulas is the formulas f reads, directly or through others, in evaluation order.
-func upstreamFormulas(plan *calcfield.Plan, f *calcfield.Formula) []*calcfield.Formula {
+func upstreamFormulas(plan *calcfield.Plan, f *calcfield.Formula, reads func(*calcfield.Formula) []string) []*calcfield.Formula {
 	byKey := make(map[string]*calcfield.Formula, plan.Len())
 	for _, g := range plan.Formulas() {
 		byKey[g.Key()] = g
@@ -214,7 +214,7 @@ func upstreamFormulas(plan *calcfield.Plan, f *calcfield.Formula) []*calcfield.F
 	seen := map[string]*calcfield.Formula{}
 	var walk func(g *calcfield.Formula)
 	walk = func(g *calcfield.Formula) {
-		for _, k := range g.InputKeys() {
+		for _, k := range reads(g) {
 			if u, ok := byKey[k]; ok && seen[k] == nil {
 				seen[k] = u
 				walk(u)
@@ -314,6 +314,9 @@ func (p *profileFormulas) problems() []string {
 		out = append(out, err.Error())
 	}
 	if err := calcfield.CheckProfileConstants(compiled); err != nil {
+		out = append(out, err.Error())
+	}
+	if err := calcfield.CheckProfileWindows(compiled); err != nil {
 		out = append(out, err.Error())
 	}
 	return out
@@ -529,8 +532,8 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 	}
 	result.Inputs = f.InputKeys()
 	// The constants the formula's whole chain reads: the values the evaluation below needs.
-	upstream := upstreamFormulas(plan, f)
-	result.MeasuredInputs = measuredInputsOf(plan, f, upstream)
+	upstream := upstreamFormulas(plan, f, (*calcfield.Formula).InputKeys)
+	result.MeasuredInputs = measuredInputsOf(plan, f, upstream, (*calcfield.Formula).InputKeys)
 	for _, u := range upstream {
 		result.Chain = append(result.Chain, u.Key())
 	}

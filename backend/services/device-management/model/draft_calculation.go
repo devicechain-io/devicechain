@@ -22,7 +22,10 @@ import (
 // values of the version that resolved it, as Derived entries. Recalculate re-derives them
 // under another resolution, the draft's:
 //
-//   - every Derived entry is removed, whatever its key: the draft's formulas are the whole
+//   - an entry under a key whose DRAFT formula uses a time function is kept as recorded: such a
+//     metric is computed from a window, not from this sample, so the draft's formula cannot be
+//     applied here and the preview shows the value that was stored;
+//   - every other Derived entry is removed, whatever its key: the draft's formulas are the whole
 //     set, so a formula the draft deleted produces nothing, as it would once published;
 //   - a raw entry under a key the draft declares CALCULATED is removed, exactly as the
 //     resolver drops a device-sent value under a calculated key;
@@ -79,6 +82,9 @@ func (r ProfileResolution) Recalculate(entries []resolvedevent.ResolvedMeasureme
 	defer calc.Release()
 	for _, e := range entries {
 		if e.Derived {
+			if r.windowed(e.Name) {
+				out = append(out, e)
+			}
 			continue
 		}
 		def, declared := r.Metric(e.Name)

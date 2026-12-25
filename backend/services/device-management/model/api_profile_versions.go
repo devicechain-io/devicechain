@@ -454,10 +454,10 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 // to the already-committed publish or rollback, so a corrupt snapshot cannot roll back a durable
 // version — but it is loud, because it should be impossible (the same bytes were built and, when
 // the gate is wired, validated at publish). The reconcile door does NOT use this: it calls
-// enabledSnapshotRulesStrict, because there "no rules" would read as an instruction to delete
+// publishedRules, because there "no rules" would read as an instruction to delete
 // every rule the engine holds for the version.
 func (api *Api) enabledSnapshotRules(snapshot datatypes.JSON) []PublishedDetectionRule {
-	out, err := enabledSnapshotRulesStrict(snapshot)
+	out, err := publishedRules(snapshot)
 	if err != nil {
 		log.Error().Err(err).Msg("Unable to parse a frozen profile snapshot for rule propagation; emitting no rules.")
 		return nil
@@ -466,8 +466,7 @@ func (api *Api) enabledSnapshotRules(snapshot datatypes.JSON) []PublishedDetecti
 }
 
 // enabledSnapshotRulesStrict is the projection itself: the enabled rules of a frozen snapshot, or
-// the parse error. It is the one definition of "the rules a version publishes", shared by the fact
-// emit and the reconcile door so the two cannot disagree.
+// the parse error. publishedRules builds on it for the fact emit and the reconcile door.
 func enabledSnapshotRulesStrict(snapshot datatypes.JSON) ([]PublishedDetectionRule, error) {
 	snap, err := parseProfileSnapshot(snapshot)
 	if err != nil {

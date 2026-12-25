@@ -371,8 +371,8 @@ func reviewChangeType(baseAbsent, draftAbsent bool) string {
 	return "MODIFIED"
 }
 
-// constantMetrics includes broken formulas, since their constant dependencies are
-// unknown, and closes transitively across both versions before replay eligibility.
+// constantMetrics is the calculated metrics a replay cannot recompute: those that read a device
+// constant or use a time function. It includes broken formulas, whose dependencies are unknown, and closes transitively across both versions before replay eligibility.
 func constantMetrics(snapshots ...*ProfileSnapshot) []string {
 	found := map[string]bool{}
 	var metrics []*MetricDefinition
@@ -398,7 +398,7 @@ func constantMetrics(snapshots ...*ProfileSnapshot) []string {
 		}
 		for i := 0; i < plan.Len(); i++ {
 			step := plan.Step(i)
-			if step.Err != nil || step.Formula == nil || len(step.Formula.ConstantKeys()) > 0 {
+			if step.Err != nil || step.Formula == nil || len(step.Formula.ConstantKeys()) > 0 || step.Formula.Windowed() {
 				found[step.Key] = true
 			}
 		}

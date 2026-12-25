@@ -18,7 +18,7 @@ import (
 // projections against — the published rules and active versions, the device roster, and the
 // threshold attributes (shapes in contract/detect_reconcile.go). Each door is built from the SAME
 // code as the fact it stands in for, so a repair reproduces what the lost fact would have said:
-// the rules from enabledSnapshotRulesStrict and resolveActiveSince, the roster from
+// the rules from publishedRules and resolveActiveSince, the roster from
 // rosterEntries, the attributes from thresholdAttributeScopes/numericAttributeValue.
 //
 // Each is a keyset page over row ids and refuses a page size outside 1..its Max (loudly, rather
@@ -85,7 +85,7 @@ func (api *Api) ActiveProfileRules(ctx context.Context, afterId uint64, limit in
 			}
 			return nil, err
 		}
-		rules, err := enabledSnapshotRulesStrict(active.Snapshot)
+		rules, err := publishedRules(active.Snapshot)
 		if err != nil {
 			return nil, fmt.Errorf("device profile %q version %d: its frozen snapshot does not parse: %w",
 				p.Token, p.ActiveVersion.Int32, err)

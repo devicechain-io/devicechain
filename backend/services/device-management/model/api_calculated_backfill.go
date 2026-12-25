@@ -126,9 +126,9 @@ func (r ProfileResolution) planDescription() ([]CalculatedPlanInput, []Calculate
 		out := describe(meta)
 		// metas follow the plan's steps one for one (buildCalcPlan), so step i is this metric.
 		if f := plan.Step(i).Formula; f != nil && plan.Step(i).Key == meta.key {
-			upstream := upstreamFormulas(plan, f)
-			out.Inputs = append([]string{}, f.InputKeys()...)
-			out.MeasuredInputs = measuredInputsOf(plan, f, upstream)
+			upstream := upstreamFormulas(plan, f, (*calcfield.Formula).Reads)
+			out.Inputs = append([]string{}, f.Reads()...)
+			out.MeasuredInputs = measuredInputsOf(plan, f, upstream, (*calcfield.Formula).Reads)
 			out.Constants = append([]string{}, f.ConstantKeys()...)
 			for _, u := range upstream {
 				out.Constants = append(out.Constants, u.ConstantKeys()...)
