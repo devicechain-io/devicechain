@@ -122,6 +122,9 @@ type CommandCause struct {
 	DetectionKind string
 	// DetectedAt is the detection's event time, the time its identity is anchored at.
 	DetectedAt time.Time
+	// TriggeredAt is the platform time DETECT stamped on the triggering input, never device
+	// time and never the consumer's substitute for a missing stamp; zero when unknown.
+	TriggeredAt time.Time
 	// Value is the triggering scalar; nil when the rule shape has none.
 	Value *float64
 	// AlarmKey is the key of the alarm the rule raised on this detection; set iff Kind is ALARM.
@@ -673,7 +676,7 @@ func (d *Dispatcher) dispatchAction(ctx context.Context, ev runtime.DerivedEvent
 			Command:     a.SendCommand.Command,
 			Payload:     a.SendCommand.Payload,
 			Cause:       d.commandCause(ev, rule),
-			Unit:        ev.Unit,
+			Unit:        sourceUnit(ev),
 		}
 		if expiry > 0 {
 			// Wall clock at enqueue, deliberately NOT the event's time: the expiry bounds how long
@@ -914,6 +917,16 @@ func (d *Dispatcher) evalGuard(ev runtime.DerivedEvent, a rules.Action) (ok, bui
 	return ok, true, nil
 }
 
+// sourceUnit names the unit a command's detection came from. A detection with no single
+// known unit says so with a zero device ID, which command-delivery judges by time; leaving
+// the source out would be refused.
+func sourceUnit(ev runtime.DerivedEvent) *core.SourceUnit {
+	if ev.Unit != nil {
+		return ev.Unit
+	}
+	return &core.SourceUnit{}
+}
+
 // commandCause builds the cause a sendCommand of this detection carries. It is an ALARM when some
 // raiseAlarm action of the same rule RAISES on this detection — the first in list order whose
 // payload is present, whose guard allows the detection and whose key resolves, which are exactly the
@@ -925,8 +938,13 @@ func (d *Dispatcher) commandCause(ev runtime.DerivedEvent, rule rules.Rule) *Com
 		RuleID:          ev.RuleID,
 		DetectionKind:   ev.Kind,
 		DetectedAt:      ev.OccurredTime,
+		TriggeredAt:     ev.StampedAt,
 		Value:           ev.Value,
 		PositionDerived: d.requiresPosition(ev, rule),
+	}
+	// An absence with no known unit is dated by the reading that armed it, not by when it fired.
+	if ev.Unit == nil && ev.ArmedAt != nil {
+		cause.TriggeredAt = *ev.ArmedAt
 	}
 	for _, a := range rule.Actions {
 		if a.Type != rules.ActionRaiseAlarm || a.RaiseAlarm == nil {

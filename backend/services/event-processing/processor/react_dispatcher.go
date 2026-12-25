@@ -474,6 +474,9 @@ func (rd *ReactDispatcher) dispatch(msg messaging.Message, behind func() int) {
 	rd.metrics.observeDispatchLag(msg.AppendTime, time.Now())
 
 	at, clk := core.MeteringTime(ev.TriggeredAt, msg.AppendTime)
+	if clk == core.ClockStamped {
+		ev.StampedAt = at
+	}
 	ev.TriggeredAt = at
 	rd.metrics.recordClockFallback(clk)
 

@@ -289,7 +289,8 @@ func TestRuleExpiryReachesTheWire(t *testing.T) {
 		gotVars = nil
 		rd.handle(msg)
 		require.Equal(t, 1, ack.acks)
-		require.NotContains(t, gotVars["request"], "sourceUnit")
+		// A detection with no known unit says so rather than leaving the source out.
+		require.Equal(t, map[string]any{"deviceId": "0", "generation": "0"}, gotVars["request"].(map[string]any)["sourceUnit"])
 
 		ev := &resolvedevent.ResolvedEvent{EventType: eventtype.Measurement, SourceDeviceToken: es.Series,
 			ProfileVersionToken: "p@1", DeviceIncarnation: 42, UnitGeneration: new(uint64), OccurredTime: es.OccurredTime,

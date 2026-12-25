@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 )
 
 const (
@@ -73,6 +74,11 @@ func validCause(ctx context.Context, in *CommandCauseInput) (storedCause, error)
 	if err != nil {
 		return out, rejected(RejectCauseInvalid, "the cause's detectedAt %q is not an RFC 3339 timestamp", in.DetectedAt)
 	}
+	if in.TriggeredAt != nil {
+		if _, err := time.Parse(time.RFC3339Nano, *in.TriggeredAt); err != nil {
+			return out, rejected(RejectCauseInvalid, "the cause's triggeredAt %q is not an RFC 3339 timestamp", *in.TriggeredAt)
+		}
+	}
 	if in.Value != nil && (math.IsNaN(*in.Value) || math.IsInf(*in.Value, 0)) {
 		return out, rejected(RejectCauseInvalid, "the cause's value is not a finite number")
 	}
@@ -88,6 +94,25 @@ func validCause(ctx context.Context, in *CommandCauseInput) (storedCause, error)
 	}
 	out.PositionDerived = sql.NullBool{Bool: in.PositionDerived, Valid: true}
 	return out, nil
+}
+
+// unknownSourceUnit is the source a detection with no single known unit declares: a
+// cohort or correlation detection, or an absence armed without one. Device IDs start at 1,
+// so it names no device. A request with no source at all stays refused.
+const unknownSourceUnit = "0"
+
+// unknownUnitMayBind reports whether such a detection may act on the unit in service: the
+// device was never replaced, or the input that fired the detection reached the platform
+// strictly after that unit went into service. An unknown time on either side refuses.
+func unknownUnitMayBind(unit unitswap.ResolvedUnit, cause *CommandCauseInput) bool {
+	if unit.Generation == 0 {
+		return true
+	}
+	if cause.TriggeredAt == nil || unit.Since.IsZero() {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, *cause.TriggeredAt)
+	return err == nil && at.After(unit.Since)
 }
 
 // storedCause is a validated cause in its column form.

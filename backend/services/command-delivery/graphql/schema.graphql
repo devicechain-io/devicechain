@@ -379,6 +379,12 @@ input CommandCauseInput {
     detectionKind: String!
     """Event time of the detection, as an RFC 3339 timestamp."""
     detectedAt: String!
+    """
+    Platform time of the input that made the detection fire, as an RFC 3339 timestamp. It is
+    not stored. It decides whether a detection with no single source unit may bind to a
+    replaced device's current unit.
+    """
+    triggeredAt: String
     """The value that triggered the detection, when there is one."""
     value: Float
     """Key of the alarm the rule targeted: required when kind is ALARM, refused when it is RULE."""
