@@ -25,7 +25,7 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	ctx := t.Context()
 	st := automationChartState(t, "default")
 	c := fake.NewClientset()
-	want := []string{"dm-serve", "dm-migrate", "dm-purge", "cd-serve", "cd-migrate", "cd-purge"}
+	want := stagedWriterKeys
 	before, err := json.Marshal(helmValues(st))
 	require.NoError(t, err)
 	need, err := upgradeLoginNeed(st)
@@ -47,7 +47,7 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	var echoed string
 	c.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		s := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
-		if echoed == "" && s.Name == areaDatabaseSecretName(st.Instance, "cd-serve") {
+		if echoed == "" && s.Name == areaDatabaseSecretName(st.Instance, "cd-migrate") {
 			echoed = s.StringData[secretKeyPassword]
 			return true, nil, errors.New(echoed)
 		}
@@ -62,9 +62,9 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	if echoed == "" || err == nil || strings.Contains(err.Error(), echoed) {
 		t.Fatal("expected a sanitized Secret creation error")
 	}
-	first := secretPassword(t, c, st, "dm-serve")
+	first := secretPassword(t, c, st, "dm-migrate")
 	require.NoError(t, run())
-	require.True(t, first == secretPassword(t, c, st, "dm-serve"))
+	require.True(t, first == secretPassword(t, c, st, "dm-migrate"))
 	after, err := json.Marshal(helmValues(st))
 	require.NoError(t, err)
 	require.True(t, string(before) == string(after), "staged credentials changed Helm values")
@@ -116,7 +116,7 @@ func TestWriterFailurePreservesActivePassword(t *testing.T) {
 		}
 		return nil
 	}
-	areas := []areaLogin{{"automation", "replacement", 5}, {"dm-serve", "first", 0}, {"cd-purge", "last", 0}}
+	areas := []areaLogin{{"automation", "replacement", 5}, {"dm-migrate", "first", 0}, {"cd-purge", "last", 0}}
 	_, err := growInstanceAndAreaLogins(t.Context(), q, "guide", connectionAdmission{Limit: 5, Budget: 600},
 		areas, func(context.Context) error { return nil })
 	require.ErrorContains(t, err, "cd-purge")
@@ -132,14 +132,14 @@ func TestWriterPermissionErrorIsActionableAndSanitized(t *testing.T) {
 	q.execErr = func(sql string) error {
 		return fmt.Errorf("private context: %w", &pgconn.PgError{Code: "42501", Message: sql})
 	}
-	err := ensureAreaLogin(t.Context(), q, "guide", areaLogin{Area: "dm-serve", Password: "private-password"})
+	err := ensureAreaLogin(t.Context(), q, "guide", areaLogin{Area: "dm-migrate", Password: "private-password"})
 	require.Error(t, err)
 	for _, private := range []string{"private", "ALTER ROLE", "PASSWORD", "SCRAM-SHA-256"} {
 		if strings.Contains(err.Error(), private) {
 			t.Fatal("writer error disclosed driver context or credentials")
 		}
 	}
-	for _, hint := range []string{"42501", "dm-serve", rdbProvisionerUsername, "CREATEROLE", "retry"} {
+	for _, hint := range []string{"42501", "dm-migrate", rdbProvisionerUsername, "CREATEROLE", "retry"} {
 		require.ErrorContains(t, err, hint)
 	}
 }
@@ -173,7 +173,7 @@ type interruptedWriterSession struct {
 
 func (s *interruptedWriterSession) Exec(ctx context.Context, sql string, args ...any) (pgconnCommandTag, error) {
 	tag, err := s.instanceDBQuerier.Exec(ctx, sql, args...)
-	if err == nil && !s.lost && strings.HasPrefix(sql, `CREATE ROLE "writer-test_dm-serve"`) {
+	if err == nil && !s.lost && strings.HasPrefix(sql, `CREATE ROLE "writer-test_dm-migrate"`) {
 		s.lost = true
 		return nil, errors.New(sql)
 	}
@@ -185,7 +185,7 @@ func TestWriterCredentialLostReply(t *testing.T) {
 	session := &interruptedWriterSession{instanceDBQuerier: db}
 	pw, err := mintPassword()
 	require.NoError(t, err)
-	login := areaLogin{Area: "dm-serve", Password: pw}
+	login := areaLogin{Area: "dm-migrate", Password: pw}
 	err = ensureAreaLogin(t.Context(), session, "writer-test", login)
 	if !session.lost || err == nil || strings.Contains(err.Error(), "SCRAM-SHA-256") || strings.Contains(err.Error(), pw) {
 		t.Fatal("missing or unsanitized error after the role was created")
@@ -207,6 +207,7 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	c := fake.NewClientset()
 	need, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
+	need.Instance += takeServing(&need) // On v1.18 every service signs in as the instance.
 	require.Empty(t, need.Areas)
 	// Start with v1.18's owner and two fence logins, with room for the one login this release adds.
 	budget := need.Instance + 3 + tenantPurgeConnections + rdbReservedConnections
@@ -220,11 +221,11 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	// A role without CREATEROLE is denied by the server, and the statement stays out of the error.
 	plain, err := connectAs(t, base, inst, pw, inst)
 	require.NoError(t, err)
-	denied := ensureAreaLogin(ctx, pgxSession{plain}, inst, areaLogin{Area: "dm-serve", Password: pw})
+	denied := ensureAreaLogin(ctx, pgxSession{plain}, inst, areaLogin{Area: "dm-migrate", Password: pw})
 	require.NoError(t, plain.Close(ctx))
 	require.ErrorContains(t, denied, "42501")
 	require.False(t, strings.Contains(denied.Error(), "SCRAM-SHA-256"))
-	require.False(t, roleExists(t, q, areaRoleName(inst, "dm-serve")))
+	require.False(t, roleExists(t, q, areaRoleName(inst, "dm-migrate")))
 	session := &interruptedWriterSession{instanceDBQuerier: q}
 	open, read := upgradeLoginSession, areaDatabaseLogins
 	t.Cleanup(func() { upgradeLoginSession, areaDatabaseLogins = open, read })
@@ -250,13 +251,13 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	if !session.lost || err == nil || strings.Contains(out+err.Error(), "SCRAM-SHA-256") {
 		t.Fatal("expected a sanitized interruption after CREATE")
 	}
-	first := secretPassword(t, c, st, "dm-serve")
+	first := secretPassword(t, c, st, "dm-migrate")
 	require.NoError(t, run())
 	require.NoError(t, run())
-	require.True(t, first == secretPassword(t, c, st, "dm-serve"))
-	require.NoError(t, c.CoreV1().Secrets(InstanceNamespace(inst)).Delete(ctx, areaDatabaseSecretName(inst, "dm-serve"), metav1.DeleteOptions{}))
+	require.True(t, first == secretPassword(t, c, st, "dm-migrate"))
+	require.NoError(t, c.CoreV1().Secrets(InstanceNamespace(inst)).Delete(ctx, areaDatabaseSecretName(inst, "dm-migrate"), metav1.DeleteOptions{}))
 	require.NoError(t, run())
-	require.False(t, passwordIs(t, su, areaRoleName(inst, "dm-serve"), first))
+	require.False(t, passwordIs(t, su, areaRoleName(inst, "dm-migrate"), first))
 	require.True(t, owner == storedVerifier(t, su, inst))
 	mustConnect(t, base, inst, pw, inst, "legacy owner after rotation")
 	require.NoError(t, dropInstanceDatabase(ctx, q, inst))

@@ -105,7 +105,7 @@ github.com/devicechain-io/dcctl/bootstrap TestAPlanLeavesNoMergedKubeconfigBehin
 github.com/devicechain-io/dcctl/bootstrap TestEachRunnerSiteIsHandedTheCallersKubeContext # Windows cannot execute the POSIX fake tofu.
 github.com/devicechain-io/dcctl/bootstrap TestLiveObjectStoreRolloutCheck # Live object-store rollout runs under hack/tofu-rerun-rig.sh with a real cluster.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseV2PauseTimescale # migration-diff.sh provides the TimescaleDB fixture via DCCTL_TEST_POSTGRES_URL.
-github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseWriterCutover # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseSchemaOwnerCutover # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseTenantPurgeLoginInheritsAndCannotSetRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseBudgetRefusalSaysWhatIsMissing # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestV2PauseRefusesStandby # Opt-in DCCTL_TEST_STANDBY_URL requires a physical standby.

@@ -311,6 +311,10 @@ func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw [
 	if err != nil {
 		return err
 	}
+	// The Job migrates as the serving pods do: through the login that acts as the schema's owner.
+	if err := cfg.Persistence.Rdb.ApplyAreaDatabaseLogin(ms.InstanceId, "device-management", os.Getenv); err != nil {
+		return err
+	}
 	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
 	if err := mgr.ExecuteInitialize(ctx); err != nil {
 		return preflightFailure(err)

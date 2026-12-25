@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -21,8 +23,8 @@ import (
 
 // The real chain and a certificate revocation upload, which stages its entries in a temporary table,
 // run as a login that acts as the schema's NOLOGIN owner and has only what dcctl grants: CONNECT for
-// the login, TEMPORARY for the owner. The chain gives the tenant deletion login its rows, and no
-// rights on the two writer floors.
+// the login, TEMPORARY for the owner. The chain gives the tenant deletion login its rows, which is
+// enough for a whole sweep, and no rights on the two writer floors.
 func TestSchemaOwnerLoginRunsTheChainAndImportsACrl(t *testing.T) {
 	ctx := t.Context()
 	id := fmt.Sprintf("dcown%d", time.Now().UnixNano())
@@ -85,9 +87,18 @@ func TestSchemaOwnerLoginRunsTheChainAndImportsACrl(t *testing.T) {
 	require.Equal(t, "42501", rdb.SQLState(err), "control: the import needs the grant: %v", err)
 
 	eraser := open(purge, pw)
-	del := eraser.Exec(`DELETE FROM "device-management".device_revoked_certificates WHERE tenant_id = ?`, f.tenant)
-	require.NoError(t, del.Error)
-	require.EqualValues(t, n, del.RowsAffected)
+	plan, err := tenantpurge.Classify(ctx, eraser)
+	require.NoError(t, err)
+	attrprotocol.RegisterPurge(plan)
+	now := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
+	_, err = tenantpurge.PlantFence(ctx, eraser, plan, f.tenant, now, now, nil)
+	require.NoError(t, err)
+	swept, err := tenantpurge.Sweep(ctx, eraser, plan, f.tenant, now, nil)
+	require.NoError(t, err)
+	require.Greater(t, swept.Rows, int64(n))
+	left, err := tenantpurge.Residue(ctx, eraser, plan, f.tenant, now)
+	require.NoError(t, err)
+	require.Zero(t, left.Rows)
 	for _, floor := range []string{"control_writer_admission", "control_writer_generations"} {
 		require.Equal(t, "42501", rdb.SQLState(eraser.Exec(`SELECT FROM "device-management".`+floor).Error), floor)
 	}

@@ -2911,15 +2911,15 @@ release adds, and at what they do NOT rewrite."
 # the sweep have already passed, which means the finding is about this tool's reach and
 # not about the instance's data.
 
-# pg_credentials prints "<user> <secret>" for the instance's own login on the relational
+# pg_credentials prints "<user> <secret>" for the tenant deletion login on the relational
 # store.
 #
-# 🔴 THE INSTANCE'S LOGIN, NOT THE STORE'S OWNER. Each instance's database is owned by a
-# login of its own, with CONNECT revoked from everyone else — the store's owner included.
-# A sweep that connected as the owner would be refused by the very database it is
-# meant to read. The Secret is dcctl's, named after the instance, in its namespace.
+# 🔴 NEITHER THE STORE'S OWNER NOR THE INSTANCE'S LOGIN. Each instance's database refuses
+# CONNECT to every login that is not its own, the store's owner included, and the instance's
+# login cannot read device-management's or command-delivery's schema. The tenant deletion
+# login reads the rows of every area. The Secret is dcctl's, in the instance's namespace.
 pg_credentials() {
-  local secret="dci-${instance}-rdb-credentials" user
+  local secret="dci-${instance}-rdb-tenant-purge" user
   user="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "$secret" \
     -o jsonpath='{.data.username}' 2>/dev/null | base64 -d)" || true
   [[ -n "$user" ]] || fail "Secret $(instance_namespace)/$secret carries no username, so nothing can connect

@@ -22,18 +22,5 @@ var rawAllowCli = rawAreaAllowList{
 				"one per ACL row read from pg_shdepend via pg_identify_object, an unmapped kind refused by name. A " +
 				"privilege statement on a catalog object: it reads and writes no tenant row",
 		},
-		{
-			Path: "backend/cli/bootstrap/areadbcutover.go", Func: "cutoverWriterDatabase", Count: 4,
-			Why: "dcctl's writer-database cutover: GRANT <owner role> TO CURRENT_USER, SET LOCAL ROLE <schema owner>, " +
-				"GRANT CREATE ON SCHEMA and ALTER <kind> <name> OWNER TO <owner role>. Every identifier is built from the " +
-				"validated <instance>_<area> role names, rdb.QuoteIdentifier, or a name the catalog query formats with %I. " +
-				"Role, schema and ownership statements on catalog objects: they read and write no tenant row",
-		},
-		{
-			Path: "backend/cli/bootstrap/areadbcutover.go", Func: "writerCutoverSQL", Count: 1,
-			Why: "runs the fixed list of GRANT, REVOKE, SET LOCAL ROLE and RESET ROLE statements cutoverWriterDatabase " +
-				"builds from the same validated role and schema identifiers, one at a time. Privilege statements on " +
-				"catalog objects: they read and write no tenant row",
-		},
 	},
 }

@@ -293,7 +293,7 @@ func TestARehearsedUpgradeOpensNoSessionOnTheStore(t *testing.T) {
 		t.Error("a dry run opened a session on the relational store")
 		return nil
 	}
-	st := &State{Instance: "prod", DryRun: true, EnabledAreas: []string{"user-management", "device-management"}}
+	st := &State{Instance: "prod", DryRun: true, EnabledAreas: []string{"user-management", "dashboard-management"}}
 	out := captureStdout(t, func() {
 		if err := precheckUpgradeLogin(context.Background(), st); err != nil {
 			t.Errorf("the rehearsed check failed: %v", err)
@@ -315,7 +315,7 @@ func TestAnUpgradeOverBudgetIsRefusedNamingTheRemedy(t *testing.T) {
 	}
 	st := &State{
 		Instance:     "prod",
-		EnabledAreas: []string{"user-management", "device-management"},
+		EnabledAreas: []string{"user-management", "dashboard-management"},
 		Install:      &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 150}}},
 	}
 	var err error
@@ -370,7 +370,7 @@ func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
 		t.Fatal("the check altered the login")
 	}
 
-	core := &State{Instance: "prod", EnabledAreas: []string{"user-management", "device-management"},
+	core := &State{Instance: "prod", EnabledAreas: []string{"user-management", "dashboard-management"},
 		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 150}}}}
 	store = &fakeLoginStore{limit: 40, others: 60}
 	captureStdout(t, func() { err = precheckUpgradeLogin(context.Background(), core) })
@@ -380,7 +380,7 @@ func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
 	if strings.Contains(err.Error(), "automation") {
 		t.Fatalf("control: an instance without the area names it: %v", err)
 	}
-	if !strings.Contains(err.Error(), "device-management 40") {
+	if !strings.Contains(err.Error(), "dashboard-management 40") {
 		t.Fatalf("control: the refusal does not name its own areas: %v", err)
 	}
 }
@@ -505,7 +505,7 @@ func TestAFailedShrinkWarnsAndDoesNotFailTheUpgrade(t *testing.T) {
 	t.Cleanup(func() { upgradeLoginSession = restore })
 	st := &State{
 		Instance:     "prod",
-		EnabledAreas: []string{"user-management", "device-management"}, // 80
+		EnabledAreas: []string{"user-management", "dashboard-management"}, // 80
 		Install:      &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 600}}},
 	}
 	alterErr := errors.New("connection reset")

@@ -359,6 +359,9 @@ func precheckUpgradeLogin(ctx context.Context, st *State) error {
 	doing("checking the instance's database login against this release's connection need")
 	var have int
 	err = upgradeLoginSession(ctx, st, func(q instanceDBQuerier) (err error) {
+		if admit, err = foldStagedServing(ctx, q, st.Instance, admit, need.Areas, func(i int) { need.Areas[i].Limit = 0 }); err != nil {
+			return err
+		}
 		have, err = checkInstanceAndAreaLoginsResize(ctx, q, st.Instance, admit, need.Areas)
 		return err
 	})
@@ -413,6 +416,9 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 				return err
 			}
 			return shrinkAreaLogins(ctx, q, st.Instance, need.Areas)
+		}
+		if admit, err = foldStagedServing(ctx, q, st.Instance, admit, limitsOf(areas), func(i int) { areas[i].Limit = 0 }); err != nil {
+			return err
 		}
 		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas,
 			lockFence(st, "changing the database logins"))
@@ -481,6 +487,10 @@ func rolloutWithLoginResize(ctx context.Context, st *State, rollout func() error
 	// 🔴 THE GROW AND THE SHRINK ARE WRITES TO THE DATABASE ROLE, AND THE ROLLOUT BETWEEN THEM
 	// IS MINUTES LONG: the lock is asked again before Helm and before the shrink.
 	if err := stillHoldsTheCluster(ctx, st, "rolling out the instance's services"); err != nil {
+		return err
+	}
+	// Nothing to do except on a store restored from before the cutover.
+	if err := settleRestoredSchemas(ctx, st); err != nil {
 		return err
 	}
 	if err := rollout(); err != nil {

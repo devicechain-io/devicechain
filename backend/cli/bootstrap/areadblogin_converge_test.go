@@ -208,7 +208,7 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 }
 
 // orchestrationState is an instance running user-management and the stand-in area-bound
-// device-management, its area logins' Secrets in c.
+// dashboard-management, its area logins' Secrets in c.
 func orchestrationState(t *testing.T, instance string, c *fake.Clientset, provisioner *pgx.Conn) *State {
 	t.Helper()
 	standInAreaBound(t, standInArea)

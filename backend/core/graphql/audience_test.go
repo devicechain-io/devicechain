@@ -430,6 +430,8 @@ func (*callerRoot) GatedStream(ctx context.Context) (<-chan string, error) { ret
 
 func writeInstanceDoc(t *testing.T, enforcement string) string {
 	t.Helper()
+	t.Setenv(config.EnvRdbUser, "test_dm-serve") // device-management's own login, which it refuses to start without.
+	t.Setenv(config.EnvRdbPassword, "pw")
 	extra := ""
 	if enforcement != "" {
 		extra = fmt.Sprintf(`, "enforcement": %q`, enforcement)
@@ -437,7 +439,8 @@ func writeInstanceDoc(t *testing.T, enforcement string) string {
 	doc := fmt.Sprintf(`{"infrastructure": {
 		"nats": {"hostname": "n", "port": 4222},
 		"userManagement": {"hostname": "u", "port": 8080},
-		"tokenAudience": {"areaBaseUrl": %q, "mcpResources": [%q]%s}}}`, hBase, hMCP, extra)
+		"tokenAudience": {"areaBaseUrl": %q, "mcpResources": [%q]%s}},
+		"persistence": {"rdb": {"type": "postgres95", "configuration": {}}}}`, hBase, hMCP, extra)
 	path := filepath.Join(t.TempDir(), "instance")
 	require.NoError(t, os.WriteFile(path, []byte(doc), 0o600))
 	return path

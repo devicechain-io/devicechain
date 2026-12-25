@@ -278,10 +278,11 @@ Estas carencias son conocidas y se aceptan en la versión actual. Planifica en t
    siendo parte del núcleo de confianza de la plataforma, porque escriben datos de dispositivo por diseño. Dos permisos son más amplios a propósito: event-sources puede actualizar los almacenes MQTT propios del broker, y
    user-management puede purgar los datos de un inquilino eliminado en todos los flujos. Un servicio comprometido todavía puede causar
    pérdida, aunque no falsificación, llenando un flujo en el que puede crear consumidores hasta que se descartan mensajes más antiguos.
-2. **El inicio de sesión de la base de datos es compartido por todos los servicios de una instancia.** Todos los servicios acceden a la base de datos
-   relacional de la instancia con un único inicio de sesión, así que un servicio comprometido podría leer y escribir las tablas de otra área. El aislamiento de inquilinos
-   en la base de datos descansa en el ámbito de inquilino de la aplicación, no en permisos de la base de datos. La plataforma no
-   ofrece roles de base de datos separados por servicio.
+2. **La mayoría de los servicios de una instancia comparten un inicio de sesión de la base de datos.** device-management y
+   command-delivery usan cada uno su propio inicio de sesión, y el compartido no puede leer ni escribir sus tablas. El
+   servicio de automatización y la eliminación de tenants también tienen el suyo. Los demás servicios usan el
+   compartido, así que uno de ellos comprometido podría leer y escribir las tablas de los otros. El aislamiento de
+   inquilinos en la base de datos descansa en el ámbito de inquilino de la aplicación, no en permisos de la base de datos.
 3. **Confirmaciones MQTT que el broker puede perder.** Por defecto, el broker puede confirmar un mensaje QoS 1 y
    perderlo después de dos formas. Una es mientras el flujo de captura cambia de líder, algo que provoca un reinicio del broker, una
    actualización o la pérdida de un nodo, con cualquier carga. La otra no necesita ningún reinicio: con carga sostenida, si

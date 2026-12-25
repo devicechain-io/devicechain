@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
@@ -107,7 +106,8 @@ func (pending *historyReset) resetDatabases(ctx context.Context, claim *Claim, q
 			break
 		}
 		// psql -d also accepts connection strings. Only pass instance names,
-		// and run the update as the instance owner in the same psql -c.
+		// and run the update as the schema's owner in the same psql -c: the
+		// instance's login before the cutover, a role of its own after it.
 		if ValidateInstanceName(db) != nil {
 			pending.Remaining = append(pending.Remaining, db)
 			continue
@@ -120,8 +120,8 @@ func (pending *historyReset) resetDatabases(ctx context.Context, claim *Claim, q
 			}
 			continue
 		}
-		sql := `SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'; SET LOCAL ROLE ` +
-			pgx.Identifier{db}.Sanitize() + "; " + resetCleanSQL
+		sql := `SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'; SELECT set_config('role', coalesce(` +
+			`(SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='command-delivery'), current_database()), true); ` + resetCleanSQL
 		// Pod exec can block in kubeconfig loading or transport setup.
 		// Only the primary call can outlive cancellation, never the shared
 		// provisioner session. Do not start another database after timeout.
