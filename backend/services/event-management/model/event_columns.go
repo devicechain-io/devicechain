@@ -40,6 +40,14 @@ var eventColumns = rdb.NewColumnTable(
 	rdb.TimeColumn("processed_time", func(e *Event) time.Time { return e.ProcessedTime }),
 )
 
+var replayReceiptColumns = rdb.NewColumnTable(
+	func(r *ReplayReceipt) *string { return &r.TenantId },
+	[]string{"tenant_id", "incarnation", "source"},
+	rdb.Uint64Column("incarnation", func(r *ReplayReceipt) uint64 { return r.Incarnation }),
+	rdb.TextColumn("source", func(r *ReplayReceipt) string { return r.Source }),
+	rdb.TimeColumn("created_at", func(r *ReplayReceipt) time.Time { return r.CreatedAt }),
+)
+
 // payloadTarget is the arbiter every payload table shares: a row's own identity,
 // (tenant_id, occurred_time, payload_id). See payloadConflict.
 var payloadTarget = []string{"tenant_id", "payload_id", "occurred_time"}
