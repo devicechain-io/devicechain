@@ -109,6 +109,15 @@ type CalculatedSample struct {
 	SkippedReason *string
 }
 
+func (s *CalculatedSample) input(key string) (string, bool) {
+	for _, in := range s.Inputs {
+		if in.Key == key {
+			return in.Value, true
+		}
+	}
+	return "", false
+}
+
 // CalculatedSkipCount is how many samples a formula skipped for one reason.
 type CalculatedSkipCount struct {
 	Reason string
@@ -186,7 +195,7 @@ func compileDraftFormula(req CalculatedEventsRequest) (*calcfield.Formula, *calc
 	// Only the inputs the formula reads are fetched and returned: an input it declares but
 	// never reads costs rows and response size and changes no value.
 	read := make(map[string]calcfield.Type, len(types))
-	for _, k := range f.InputKeys() {
+	for _, k := range f.Reads() {
 		read[k] = types[k]
 	}
 	if len(read) == 0 {
@@ -214,6 +223,12 @@ type storedInputRow struct {
 // It reads through DB(ctx) and the MeasurementEvent model, so the tenant predicate and a scoped
 // caller's scope rule apply as they do to measurementEvents: a sample is wholly visible or
 // wholly invisible, since scope is per event.
+//
+// A formula with a time function is evaluated as event-processing computes it: the readings of
+// one instant are ONE sample whatever events carried them, and the read starts one window before
+// From, so the first samples of the range find their windows filled. Those earlier readings fill
+// the windows and are not samples of the result. What it cannot show is a reading that arrived
+// too late to be used when it was sent: here every stored reading is in its place.
 //
 // The read is bounded three ways, and refuses rather than truncates at each: the range is at
 // most MaxCalculatedSpan, checked before the query; the cap+1'th sample, and the input value
@@ -246,10 +261,17 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 	if err != nil {
 		return nil, err
 	}
+	windowed := formula.Windowed()
+	from := req.From
+	for _, r := range formula.Windows() {
+		if start := req.From.Add(-r.Length); start.Before(from) {
+			from = start
+		}
+	}
 	query := api.RDB.DB(ctx).Model(&MeasurementEvent{}).
 		Select("event_id, occurred_time, name, value").
 		Where("device_token = ? AND name IN ? AND occurred_time >= ? AND occurred_time <= ?",
-			req.DeviceToken, keys, req.From, req.To)
+			req.DeviceToken, keys, from, req.To)
 	rows, err := api.payloadRows(ctx, incarnation, "measurement_events", query).
 		Order("occurred_time ASC, event_id ASC, name ASC, payload_id ASC").
 		Rows()
@@ -270,9 +292,9 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 		if err := rows.Scan(&row.EventId, &row.OccurredTime, &row.Name, &row.Value); err != nil {
 			return nil, err
 		}
-		if cur == nil || !row.OccurredTime.Equal(cur.OccurredTime) || !bytes.Equal(row.EventId, cur.EventId) {
+		if cur == nil || !row.OccurredTime.Equal(cur.OccurredTime) || !windowed && !bytes.Equal(row.EventId, cur.EventId) {
 			if cur != nil {
-				ev.finish()
+				ev.finish(req.From)
 			}
 			if len(ev.result.Samples) >= calculatedSampleCap {
 				return nil, limit.Exceeded("samples", calculatedSampleCap+1, calculatedSampleCap)
@@ -289,7 +311,7 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 		return nil, err
 	}
 	if cur != nil {
-		ev.finish()
+		ev.finish(req.From)
 	}
 	return ev.done(), nil
 }
@@ -305,6 +327,8 @@ type sampleEvaluator struct {
 	result  CalculatedEventsResult
 	open    *CalculatedSample
 	values  int // input values recorded across every sample
+	windows *calcfield.Windows
+	state   []calcfield.WindowState
 }
 
 func newSampleEvaluator(f *calcfield.Formula, env *calcfield.Env, types map[string]calcfield.Type,
@@ -314,7 +338,8 @@ func newSampleEvaluator(f *calcfield.Formula, env *calcfield.Env, types map[stri
 	if err != nil {
 		panic(err) // a one-step plan always has its step
 	}
-	return &sampleEvaluator{eval: pe,
+	windows := calcfield.NewWindows(f.Windows())
+	return &sampleEvaluator{eval: pe, windows: windows, state: windows.New(),
 		skipped: map[calcfield.SkipReason]int{}, result: CalculatedEventsResult{Samples: []CalculatedSample{}}}
 }
 
@@ -354,7 +379,16 @@ func (e *sampleEvaluator) add(name string, v sql.NullFloat64) {
 	e.values++
 }
 
-func (e *sampleEvaluator) finish() {
+// finish evaluates the open sample. One from before from only fills the windows.
+func (e *sampleEvaluator) finish(from time.Time) {
+	at := e.open.OccurredTime
+	e.windows.Add(e.state, at, e.open.input)
+	if at.Before(from) {
+		e.values -= len(e.open.Inputs)
+		e.open = nil
+		return
+	}
+	e.eval.UseWindows(e.windows.Constants(e.windows.Values(e.state, at)))
 	out := e.eval.Eval()[0] // a one-step plan is applicable to every sample (SingleFormulaPlan)
 	if out.OK {
 		v := out.Value

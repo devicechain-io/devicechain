@@ -839,7 +839,10 @@ type Query {
     calculatedEvents(
         """Token of the device whose readings to evaluate."""
         deviceToken: String!
-        """The formula, as written on the calculated metric."""
+        """
+        The formula, as written on the calculated metric. A time function in it is answered from
+        the device's stored readings, including those of the window before from.
+        """
         expression: String!
         """The calculated metric's data type: DOUBLE, INT or BOOLEAN."""
         dataType: String!

@@ -237,17 +237,17 @@ func TestSampleEvaluatorOnLiteralRows(t *testing.T) {
 	ev.add("a", sql.NullFloat64{Float64: 1, Valid: true})
 	ev.add("a", sql.NullFloat64{Float64: 100, Valid: true})
 	ev.add("b", sql.NullFloat64{Float64: 2, Valid: true})
-	ev.finish()
+	ev.finish(time.Time{})
 	ev.begin([]byte("e2"), calcAt)
 	ev.add("a", sql.NullFloat64{Float64: 1, Valid: true})
 	ev.add("b", sql.NullFloat64{})
-	ev.finish()
+	ev.finish(time.Time{})
 	// A sample whose every row has no value carries none of the inputs. Live resolution would
 	// not count it, but the preview lists it, so it shows as what it is: missing_input.
 	ev.begin([]byte("e3"), calcAt)
 	ev.add("a", sql.NullFloat64{})
 	ev.add("b", sql.NullFloat64{})
-	ev.finish()
+	ev.finish(time.Time{})
 	res := ev.done()
 	require.Len(t, res.Samples, 3)
 	assert.Equal(t, "3", *res.Samples[0].Value)
@@ -401,4 +401,28 @@ func TestCalculatedEventsReadsAStoredCalculatedMetric(t *testing.T) {
 	require.NotNil(t, res.Samples[0].Value)
 	assert.Equal(t, "4.6", *res.Samples[0].Value)
 	assert.Equal(t, []CalculatedInputValue{{Key: "power_kw", Value: "2.3"}}, res.Samples[0].Inputs)
+}
+
+// A time function in the preview: the readings of one instant are one sample whatever event
+// carried them, and the window is already filled at the start of the range.
+func TestCalculatedEventsEvaluatesATimeFunction(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	from := calcAt
+	seedReading(t, api, "acme", "meter-1", "old", from.Add(-20*time.Minute), "voltage", 9000) // outside every window
+	seedReading(t, api, "acme", "meter-1", "lead", from.Add(-2*time.Minute), "voltage", 220)
+	seedReading(t, api, "acme", "meter-1", "ev1", from.Add(time.Minute), "voltage", 230)
+	seedReading(t, api, "acme", "meter-1", "ev2", from.Add(time.Minute), "current", 2)
+	seedReading(t, api, "acme", "meter-1", "ev3", from.Add(3*time.Minute), "current", 5)
+	req := powerRequest()
+	req.From = from
+	req.Expression = `voltage - window.avg(voltage, "10m") + window.last(current, "5m")`
+	res, err := api.CalculatedEvents(acme(), req)
+	require.NoError(t, err)
+	require.Len(t, res.Samples, 2, "the reading before the range fills the window and is no sample")
+	require.NotNil(t, res.Samples[0].Value)
+	assert.Equal(t, "7", *res.Samples[0].Value)
+	assert.Len(t, res.Samples[0].Inputs, 2)
+	require.NotNil(t, res.Samples[1].SkippedReason)
+	assert.Equal(t, "missing_input", *res.Samples[1].SkippedReason)
+	assert.Equal(t, 1, res.Computed)
 }
