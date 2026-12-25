@@ -66,7 +66,7 @@ func seedOperationFixture(t *testing.T, db *gorm.DB) operationFixture {
 	f.h = operationHandler(f.PostgresStore, &actor)
 	kube := &scriptedAPI{enrollment: e, instance: instance}
 	return operationFixture{adoptionFixture: f, kube: kube, actor: &actor, base: "/instances/" + f.record.ID,
-		delivery: &Delivery{store: f.PostgresStore, project: "project-a", cluster: "cluster-1", api: kube, maxAge: time.Minute}}
+		delivery: &Delivery{store: f.PostgresStore, project: "project-a", cluster: "cluster-1", api: kube, maxAge: time.Minute, batch: deliveryBatch}}
 }
 
 // operationHandler serves store with *actor at the console.
@@ -178,6 +178,27 @@ func TestFleetPGUnknownOutcomeIsClosedByAPerson(t *testing.T) {
 	closed := f.do(t, http.MethodPost, "/operations/"+op.ID+"/close", nil, http.StatusOK)
 	require.Equal(t, "FAILED", closed.State)
 	require.Equal(t, "ClosedUnknownOutcome", closed.Reason)
+	require.Equal(t, 1, f.kube.creates)
+}
+
+// A change can stay in flight for as long as its cluster takes. A full batch of those must not
+// keep a later change from being sent.
+func TestFleetPGDeliveryReachesEveryChange(t *testing.T) {
+	f := newOperationFixture(t)
+	require.NoError(t, f.delivery.Run(t.Context()))
+	op := f.approved(t)
+	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL session_replication_role = replica").Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO provider_instance_operations (id, project_id, cluster_id, instance_id, action, request, request_digest,
+			state, requester_issuer, requester_subject, requester_incarnation, requester_sid, request_id, created_at, last_progress_at)
+			SELECT '0older', project_id, cluster_id, 'other', action, request, request_digest, state, requester_issuer, requester_subject,
+			requester_incarnation, requester_sid, 'request-other', created_at, last_progress_at - interval '1 hour'
+			FROM provider_instance_operations WHERE id = ?`, op.ID).Error
+	}))
+	f.delivery.batch = 1
+	require.Error(t, f.delivery.Run(t.Context()), "the older change cannot be advanced")
 	require.Equal(t, 1, f.kube.creates)
 }
 
