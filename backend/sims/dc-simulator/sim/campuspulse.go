@@ -199,7 +199,7 @@ func (s *campuspulse) Manifest() SimManifest {
 	},
 		ThresholdAlarmRule{Token: CampusLeakRule, Name: "Possible water leak", Metric: campusLeakKey,
 			Op: OpGt, Threshold: campusLeakLimit, Severity: SeverityMajor, AlarmKey: "water-leak", Enabled: true}.Spec(),
-		ThresholdAlarmRule{Token: CampusPeakRule, Name: "Demand above agreed limit", Metric: campusExcessKey,
+		ThresholdAlarmRule{Token: CampusPeakRule, Name: "Extra demand above agreed limit", Metric: campusExcessKey,
 			Op: OpGt, Threshold: 0, Severity: SeverityMajor, AlarmKey: "demand-limit", Enabled: true}.Spec(),
 		ThresholdAlarmRule{Token: CampusInverterRule, Name: "Solar inverter tripped", Metric: campusFaultKey,
 			Op: OpGt, Threshold: 0, Severity: SeverityMinor, AlarmKey: "inverter-trip", Enabled: true}.Spec(),

@@ -147,3 +147,19 @@ func TestCampuspulseEmitsEachDevicesDeclaredMeasurements(t *testing.T) {
 		}
 	}
 }
+
+// A screen shows an alarm's name beside its value. This one's value is what goes over the limit, not
+// the demand itself, so its name says so.
+func TestCampuspulseLimitAlarmNamesTheExtraDemand(t *testing.T) {
+	for _, profile := range NewCampuspulse(1, Load{}).Manifest().Profiles {
+		for _, rule := range profile.DetectionRules {
+			if rule.Token == CampusPeakRule {
+				if want := "Extra demand above agreed limit"; rule.Name != want {
+					t.Fatalf("the alarm is called %q, want %q", rule.Name, want)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("the campus has no limit alarm")
+}
