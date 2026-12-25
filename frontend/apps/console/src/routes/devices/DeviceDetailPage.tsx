@@ -186,7 +186,7 @@ export default function DeviceDetailPage() {
         </>}
       />}
     >
-      <div className="space-y-3 empty:hidden">
+      <div className="mb-4 space-y-3 empty:hidden">
         <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
         <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
         {canWriteDevice && <DeviceRejectedNotice deviceToken={device.token} />}
