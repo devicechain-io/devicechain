@@ -39,16 +39,16 @@ describe('creating an approved plan', () => {
     expect(h.stage.mock.calls[0].slice(0, 2)).toEqual(h.stage.mock.calls[1].slice(0, 2));
   });
 
-  it('takes an identical dashboard as created and does not repeat the devices', async () => {
+  it('takes an identical dashboard as created, after asking again whether the devices are still there', async () => {
     h.get.mockResolvedValue(stored);
     const done = await createSolution({ ...plan, devicesDone: true }, () => {});
     expect(done.dashboardDone).toBe(true);
-    expect(h.stage).not.toHaveBeenCalled();
+    expect(h.stage).toHaveBeenCalledTimes(1);
     expect(h.create).not.toHaveBeenCalled();
   });
 
-  it('leaves a different dashboard alone and says so', async () => {
-    h.get.mockResolvedValue({ ...stored, definition: '{"title":"Other"}' });
+  it.each([{ definition: '{"title":"Other"}' }, { description: 'Mine' }, { publishedVersion: 1 }])('leaves a different dashboard alone and says so: %o', async (other) => {
+    h.get.mockResolvedValue({ ...stored, ...other });
     await expect(createSolution({ ...plan, devicesDone: true }, () => {})).rejects.toBeInstanceOf(DashboardDiffersError);
     expect(h.create).not.toHaveBeenCalled();
   });
@@ -63,7 +63,7 @@ describe('what the browser remembers', () => {
     expect(loadSetup(setupKey(claims))?.approved).toEqual(plan);
     expect(loadSetup(setupKey({ ...claims, tenant: 'b' }))).toBeNull();
     expect(loadSetup(setupKey({ ...claims, username: 'bob' }))).toBeNull();
-    saveSetup(setupKey(claims), null);
+    saveSetup(setupKey(claims), null, plan.requestId);
     expect(loadSetup(setupKey(claims))).toBeNull();
   });
 

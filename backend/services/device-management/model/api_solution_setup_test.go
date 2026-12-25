@@ -75,6 +75,35 @@ func TestStageSolutionDevicesCreatesOnceAndReplays(t *testing.T) {
 	require.ErrorIs(t, err, ErrSolutionRemoved)
 }
 
+// What a retry is told was created must still be what the first send created.
+func TestStageSolutionDevicesRefusesAReplayOverReplacedParts(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *Api, context.Context){
+		"type recreated without the profile": func(t *testing.T, api *Api, ctx context.Context) {
+			require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "cold").Delete(&DeviceType{}).Error)
+			_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "cold"})
+			require.NoError(t, err)
+		},
+		"rule deleted": func(t *testing.T, api *Api, ctx context.Context) {
+			require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "cold-warm").Delete(&DetectionRule{}).Error)
+		},
+		"rule recreated on another profile": func(t *testing.T, api *Api, ctx context.Context) {
+			other, err := api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: "other"})
+			require.NoError(t, err)
+			require.NoError(t, api.RDB.DB(ctx).Model(&DetectionRule{}).Where("token = ?", "cold-warm").
+				Update("device_profile_id", other.ID).Error)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx := newSolutionTestApi(t)
+			_, _, err := api.StageSolutionDevices(ctx, "r1", solutionBundle)
+			require.NoError(t, err)
+			change(t, api, ctx)
+			_, _, err = api.StageSolutionDevices(ctx, "r1", solutionBundle)
+			require.ErrorIs(t, err, ErrSolutionRemoved)
+		})
+	}
+}
+
 // A token already in use leaves nothing behind: not the receipt, not the profile created before it.
 func TestStageSolutionDevicesIsAllOrNothing(t *testing.T) {
 	api, ctx := newSolutionTestApi(t)

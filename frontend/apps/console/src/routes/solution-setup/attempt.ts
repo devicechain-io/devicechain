@@ -78,34 +78,40 @@ export class DashboardDiffersError extends Error {}
 /** The ID was taken between the review and the approval, so this plan created nothing. */
 export class IdTakenError extends Error {}
 
+/** On a retry: what has the plan's ID is not, or no longer, what the first try created. */
+export class SetupReplacedError extends Error {}
+
 /**
  * Creates what is not created yet. `save` is given the plan after each step that finished. Every
  * call belongs to the session it was approved in: after a tenant switch or a new sign-in nothing more is sent.
+ *
+ * The devices are sent until all is done: a repeat creates nothing, and it is what tells a `retry`
+ * that they were replaced or deleted since.
  */
-export async function createSolution(plan: ApprovedPlan, save: (plan: ApprovedPlan) => void): Promise<ApprovedPlan> {
+export async function createSolution(plan: ApprovedPlan, save: (plan: ApprovedPlan) => void, retry = false): Promise<ApprovedPlan> {
+  if (plan.dashboardDone) return plan;
   const owner = tenantSession;
   const options = { ownsSession: () => owner === tenantSession };
-  let current = plan;
-  if (!current.devicesDone) {
-    try {
-      await stageSolutionDevices(current.requestId, current.deviceBundleJson, options);
-    } catch (err) {
-      // All or nothing, and a repeat of this request would have been answered from its receipt.
-      if (isEditConflict(err) && await idInUse(current.dashboard.token, options).catch(() => false)) throw new IdTakenError(current.dashboard.token);
-      throw err;
+  const { token, name, description, definition } = plan.dashboard;
+  try {
+    await stageSolutionDevices(plan.requestId, plan.deviceBundleJson, options);
+  } catch (err) {
+    if (isEditConflict(err)) {
+      if (retry) throw new SetupReplacedError(token);
+      // All or nothing: a first try that is refused created nothing.
+      if (await idInUse(token, options).catch(() => false)) throw new IdTakenError(token);
     }
-    current = { ...current, devicesDone: true };
-    save(current);
+    throw err;
   }
-  if (!current.dashboardDone) {
-    const { token, name, description, definition } = current.dashboard;
-    const found = await getDashboard(token, options);
-    if (!found) await createDashboard({ token, name, description, definition }, options);
-    else if (found.name !== name || !sameJson(found.definition, definition)) throw new DashboardDiffersError(token);
-    current = { ...current, dashboardDone: true };
-    save(current);
-  }
-  return current;
+  save({ ...plan, devicesDone: true });
+
+  const found = await getDashboard(token, options);
+  if (!found) await createDashboard({ token, name, description, definition }, options);
+  else if (found.name !== name || (found.description ?? '') !== description || found.publishedVersion != null
+    || !sameJson(found.definition, definition)) throw new DashboardDiffersError(token);
+  const done = { ...plan, devicesDone: true, dashboardDone: true };
+  save(done);
+  return done;
 }
 
 function sameJson(a: string, b: string): boolean {

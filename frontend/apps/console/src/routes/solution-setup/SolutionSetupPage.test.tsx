@@ -85,7 +85,8 @@ describe('setting up a solution', () => {
     expect(screen.getByText(/of Cold room are created. The dashboard is not confirmed yet/)).toBeTruthy();
     press('Finish creating');
     await screen.findByText('Cold room is ready as a draft');
-    expect(h.stage).toHaveBeenCalledTimes(1);
+    expect(h.stage).toHaveBeenCalledTimes(2);
+    expect(h.stage.mock.calls[0].slice(0, 2)).toEqual(h.stage.mock.calls[1].slice(0, 2));
     expect(h.create.mock.calls[0][0]).toEqual(h.create.mock.calls[1][0]);
   });
 
@@ -101,12 +102,17 @@ describe('setting up a solution', () => {
     expect(h.create).not.toHaveBeenCalled();
   });
 
-  it('keeps the setup when a conflict is not about the ID', async () => {
-    h.stage.mockRejectedValueOnce(new GraphQLRequestError('start a new setup', 200, [{ message: 'x', extensions: { code: 'CONFLICT' } }]));
+  it('stops in plain words when what it created was replaced before it was finished', async () => {
+    h.create.mockRejectedValueOnce(new Error('connection lost'));
     await toReview();
     press('Approve and create');
-    await screen.findByText('start a new setup');
-    expect(screen.getByRole('button', { name: 'Finish creating' })).toBeTruthy();
+    await screen.findByText('connection lost');
+    h.stage.mockRejectedValueOnce(new GraphQLRequestError('removed', 200, [{ message: 'removed', extensions: { code: 'CONFLICT' } }]));
+    h.type.mockResolvedValue({ token: 'cold-1' });
+    press('Finish creating');
+    expect(await screen.findByText(/cold-1 is not what this setup created/)).toBeTruthy();
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Keep what exists and stop' })).toBeTruthy();
   });
 
   it('brings the review and what must be fixed into view, and leaves typing alone', async () => {
@@ -159,6 +165,16 @@ describe('setting up a solution', () => {
     page();
     press('Keep what exists and stop'); // The tab that shows the creation may end it.
     expect(window.localStorage.getItem('dc.solution.setup:acme:ann')).toBeNull();
+  });
+
+  it('shows the exact limit that is stored', async () => {
+    h.compile.mockResolvedValue({ deviceBundleJson: bundle, checks: [{ ...checks[0], value: 0.00044 }], diagnostics: [] });
+    page();
+    press('Cold room');
+    fireEvent.change(screen.getAllByLabelText(/^Limit/)[0], { target: { value: '0.0004' } });
+    press('Test and review');
+    expect(await screen.findByText(/Temperature above 0\.0004\s°C/)).toBeTruthy();
+    expect(screen.getByText(/^0\.00044\s°C for 10 minutes: alarm raised/)).toBeTruthy();
   });
 
   it('refuses to create when an alarm failed its test', async () => {

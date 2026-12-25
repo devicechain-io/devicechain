@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,8 +38,8 @@ func (r SolutionReceipt) AuditLabel() string { return r.ProfileToken }
 // ErrSolutionRequestChanged refuses a request id that already created something else.
 var ErrSolutionRequestChanged = conflict.New("this setup request already created a solution with different content; start a new setup")
 
-// ErrSolutionRemoved refuses to replay a setup whose profile or device type is gone.
-var ErrSolutionRemoved = conflict.New("the profile or device type this setup created was renamed or deleted; start a new setup")
+// ErrSolutionRemoved refuses to replay a setup when what it created is gone or was replaced.
+var ErrSolutionRemoved = conflict.New("the profile, device type or alarms this setup created were renamed, changed or deleted; start a new setup")
 
 const maxSolutionRequestID = 128
 
@@ -58,7 +59,7 @@ func (api *Api) StageSolutionDevices(ctx context.Context, requestID, bundleJSON 
 	}
 	sum := sha256.Sum256([]byte(bundleJSON))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
-	if found, err := api.replaySolution(ctx, requestID, digest); found != nil || err != nil {
+	if found, err := api.replaySolution(ctx, requestID, digest, bundle); found != nil || err != nil {
 		return found, found != nil, err
 	}
 	receipt := &SolutionReceipt{RequestId: requestID, Digest: digest,
@@ -73,7 +74,7 @@ func (api *Api) StageSolutionDevices(ctx context.Context, requestID, bundleJSON 
 	}, readCommittedTx(db)...)
 	if err != nil {
 		// A racing send of the same request may have won.
-		if found, replayErr := api.replaySolution(ctx, requestID, digest); found != nil || errors.Is(replayErr, ErrSolutionRequestChanged) {
+		if found, replayErr := api.replaySolution(ctx, requestID, digest, bundle); found != nil || errors.Is(replayErr, ErrSolutionRequestChanged) {
 			return found, found != nil, replayErr
 		}
 		return nil, false, err
@@ -82,8 +83,9 @@ func (api *Api) StageSolutionDevices(ctx context.Context, requestID, bundleJSON 
 }
 
 // replaySolution returns the receipt of an earlier send, nil when there was none, and an error when
-// that send had other content or what it created is no longer there.
-func (api *Api) replaySolution(ctx context.Context, requestID, digest string) (*SolutionReceipt, error) {
+// that send had other content or what it created is no longer there: the device type must still adopt
+// the staged profile, and every staged rule must still be on it.
+func (api *Api) replaySolution(ctx context.Context, requestID, digest string, b *solutionwire.DeviceBundle) (*SolutionReceipt, error) {
 	var receipt SolutionReceipt
 	err := api.RDB.DB(ctx).Where("request_id = ?", requestID).First(&receipt).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -103,7 +105,16 @@ func (api *Api) replaySolution(ctx context.Context, requestID, digest string) (*
 	if err != nil {
 		return nil, err
 	}
-	if len(profiles) == 0 || len(types) == 0 {
+	tokens := make([]string, 0, len(b.Rules))
+	for _, r := range b.Rules {
+		tokens = append(tokens, r.Token)
+	}
+	rules, err := api.DetectionRulesByToken(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	if len(profiles) == 0 || len(types) == 0 || types[0].ProfileId == nil || *types[0].ProfileId != profiles[0].ID ||
+		len(rules) != len(tokens) || slices.ContainsFunc(rules, func(r *DetectionRule) bool { return r.DeviceProfileId != profiles[0].ID }) {
 		return nil, ErrSolutionRemoved
 	}
 	return &receipt, nil

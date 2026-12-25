@@ -121,6 +121,7 @@
   "finish": "Anlegen abschließen",
   "changePlan": "Zurückgehen und ändern",
   "stopHere": "Vorhandenes behalten und beenden",
+  "setupReplaced": "{{id}} ist nicht das, was diese Einrichtung angelegt hat: Ein Geräteprofil, ein Alarm oder ein Gerätetyp wurde inzwischen geändert oder gelöscht. Es wurde nichts weiter angelegt. Prüfen Sie {{id}}, oder beginnen Sie mit einer anderen ID neu.",
   "dashboardDiffers": "Ein anderes Dashboard mit der ID {{id}} existiert bereits und wurde nicht verändert. Geräteprofil und Gerätetyp sind angelegt. Benennen Sie das Dashboard um oder löschen Sie es, um abzuschließen, oder beenden Sie hier.",
   "doneTitle": "{{name}} ist als Entwurf bereit",
   "doneHelp": "Drei Schritte bis zum Betrieb.",

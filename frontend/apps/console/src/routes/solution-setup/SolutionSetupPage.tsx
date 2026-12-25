@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils';
 import { errMessage } from '@/routes/common';
 import '@/i18n/lazy/solutionSetup';
 import {
-  approve, createSolution, DashboardDiffersError, IdTakenError, idInUse, loadSetup, saveSetup, setupKey, type ApprovedPlan, type SavedSetup,
+  approve, createSolution, DashboardDiffersError, IdTakenError, idInUse, loadSetup, saveSetup, setupKey, SetupReplacedError, type ApprovedPlan, type SavedSetup,
 } from './attempt';
 import { DescribeSolution } from './DescribeSolution';
 import { Diagnostics } from './Diagnostics';
@@ -102,6 +102,7 @@ function Setup({ storageKey }: { storageKey: string }) {
       setFailure(
         setupNotServedYet(err) ? t('stillUpgrading')
           : err instanceof IdTakenError ? t('idInUse', { id: err.message })
+          : err instanceof SetupReplacedError ? t('setupReplaced', { id: err.message })
           : err instanceof DashboardDiffersError ? t('dashboardDiffers', { id: err.message })
             : errMessage(err),
       );
@@ -124,7 +125,7 @@ function Setup({ storageKey }: { storageKey: string }) {
     keep({ recipe, approved });
     setAnswered(null);
     try {
-      await createSolution(approved, (progress) => keep({ recipe, approved: progress }));
+      await createSolution(approved, (progress) => keep({ recipe, approved: progress }), Boolean(setup?.approved));
     } catch (err) {
       if (err instanceof IdTakenError) keep({ recipe }, approved.requestId); // Back to the form: finishing could never succeed.
       throw err;

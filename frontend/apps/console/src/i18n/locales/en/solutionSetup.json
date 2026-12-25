@@ -121,6 +121,7 @@
   "finish": "Finish creating",
   "changePlan": "Go back and change it",
   "stopHere": "Keep what exists and stop",
+  "setupReplaced": "{{id}} is not what this setup created: a device profile, alarm or device type was changed or deleted in the meantime. Nothing more was created. Check {{id}}, or start again with another ID.",
   "dashboardDiffers": "A different dashboard with the ID {{id}} already exists, so it was left alone. The device profile and device type are created. Rename or delete that dashboard to finish, or stop here.",
   "doneTitle": "{{name}} is ready as a draft",
   "doneHelp": "Three steps make it live.",
