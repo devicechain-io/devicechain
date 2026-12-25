@@ -35,7 +35,7 @@ func liveRunner(ctx context.Context, reader client.Reader, namespace string) (*R
 	s := lease.Spec
 	release := lease.Annotations[api.ExecutorRunnerReleaseAnnotation]
 	if s.HolderIdentity == nil || *s.HolderIdentity == "" || s.RenewTime == nil || s.LeaseDurationSeconds == nil || release == "" ||
-		time.Since(s.RenewTime.Time) > time.Duration(*s.LeaseDurationSeconds)*time.Second {
+		time.Since(s.RenewTime.Time).Seconds() > float64(*s.LeaseDurationSeconds) {
 		return nil, nil
 	}
 	return &Runner{Release: release}, nil
