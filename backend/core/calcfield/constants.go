@@ -115,21 +115,32 @@ func (c Constant) Number() (float64, bool) {
 
 // UseConstants gives the sample the constants of its device. The slice is held, not copied —
 // the caller must not change it while the sample is in use — and cleared by Reset and Release.
-func (s *Sample) UseConstants(cs []Constant) { s.consts = cs }
+func (s *Sample) UseConstants(cs []Constant) { s.consts.items = cs }
 
-// constant finds a constant by key.
-func (s *Sample) constant(key string) (Constant, bool) {
-	for i := range s.consts {
-		if s.consts[i].key == key {
-			return s.consts[i], true
+// UseWindows gives the sample the values of the time functions its formulas use (WindowRead.Value),
+// held and cleared like the constants. A time function with no value is simply not in the slice.
+func (s *Sample) UseWindows(vs []Constant) { s.windows.items = vs }
+
+// namedValues is a sample's values that are not readings, by name: the device's constants, or the
+// time functions' values. owner names the map in an error.
+type namedValues struct {
+	owner string
+	items []Constant
+}
+
+// find finds a value by key.
+func (s *namedValues) find(key string) (Constant, bool) {
+	for i := range s.items {
+		if s.items[i].key == key {
+			return s.items[i], true
 		}
 	}
 	return Constant{}, false
 }
 
-// constantReason is why constant key, which a formula reads, cannot be: SkipNone when it can.
-func (s *Sample) constantReason(key string) SkipReason {
-	c, ok := s.constant(key)
+// reason is why value key, which a formula reads, cannot be: SkipNone when it can.
+func (s *namedValues) reason(key string) SkipReason {
+	c, ok := s.find(key)
 	switch {
 	case !ok:
 		return SkipMissingInput
@@ -139,24 +150,24 @@ func (s *Sample) constantReason(key string) SkipReason {
 	return SkipNone
 }
 
-// constantValue returns constant key's value for an evaluation that READS it or, when it is
-// absent or unusable, the CEL error saying so.
-func (s *Sample) constantValue(key string) ref.Val {
-	if r := s.constantReason(key); r != SkipNone {
-		return types.WrapErr(&inputError{key: VarDevice + "." + key, reason: r})
+// value returns key's value for an evaluation that READS it or, when it is absent or unusable,
+// the CEL error saying so.
+func (s *namedValues) value(key string) ref.Val {
+	if r := s.reason(key); r != SkipNone {
+		return types.WrapErr(&inputError{key: s.owner + "." + key, reason: r})
 	}
-	c, _ := s.constant(key)
+	c, _ := s.find(key)
 	return c.val
 }
 
-// constMapType is the runtime type of `device`. Like sampleMapType it carries only the traits
+// constMapType is the runtime type of `device` and of the time functions' values. Like sampleMapType it carries only the traits
 // the allowlist lets an expression use: a constant-key read, a has() test and `"k" in device`.
 var constMapType = types.NewObjectType("calcfield.device",
 	traits.IndexerType, traits.FieldTesterType, traits.ContainerType)
 
-// constMap is `device`: every constant of the Sample, by key. One pointer wide, so binding it
-// in ResolveName boxes without allocating.
-type constMap struct{ s *Sample }
+// constMap is `device` (or the time functions' values): every one the Sample has, by key. One
+// pointer wide, so binding it in ResolveName boxes without allocating.
+type constMap struct{ s *namedValues }
 
 func (m constMap) key(k ref.Val) (string, bool) {
 	s, ok := k.(types.String)
@@ -169,13 +180,13 @@ func (m constMap) Get(k ref.Val) ref.Val {
 	if !ok {
 		return types.NewErr("no such key: %v", k)
 	}
-	return m.s.constantValue(key)
+	return m.s.value(key)
 }
 
 // IsSet implements traits.FieldTester for has(device.key): present means usable.
 func (m constMap) IsSet(k ref.Val) ref.Val {
 	key, ok := m.key(k)
-	return types.Bool(ok && m.s.constantReason(key) == SkipNone)
+	return types.Bool(ok && m.s.reason(key) == SkipNone)
 }
 
 // Contains implements traits.Container for `"key" in device`.

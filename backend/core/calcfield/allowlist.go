@@ -42,7 +42,9 @@ type allowlist struct {
 	// crefs and cguarded are the same for the device's constants, by name.
 	crefs    map[string]struct{}
 	cguarded map[string]struct{}
-	errs     []string
+	// wrefs is the time functions the formula uses, by key, and whether it tests one for presence.
+	wrefs map[string]bool
+	errs  []string
 }
 
 // walked is what the allowlist walk derives from an admitted expression: the input
@@ -51,6 +53,7 @@ type allowlist struct {
 type walked struct {
 	inputs, required       []int
 	constants, reqConstant []string
+	windows, reqWindow     []string
 }
 
 func (w *allowlist) fail(format string, args ...any) {
@@ -65,9 +68,16 @@ func (w *allowlist) fail(format string, args ...any) {
 func (w *allowlist) check(root celast.Expr) (walked, error) {
 	w.refs, w.guarded = map[int]struct{}{}, map[int]struct{}{}
 	w.crefs, w.cguarded = map[string]struct{}{}, map[string]struct{}{}
+	w.wrefs = map[string]bool{}
 	w.expr(root, 0)
 	if len(w.errs) == 0 && len(w.crefs) > MaxConstants {
 		w.fail("the formula reads %d device constants, above the maximum of %d", len(w.crefs), MaxConstants)
+	}
+	if len(w.errs) == 0 && len(w.wrefs) > MaxWindows {
+		w.fail("the formula uses %d different time functions, above the maximum of %d", len(w.wrefs), MaxWindows)
+	}
+	if len(w.errs) == 0 && len(w.wrefs) > 0 && len(w.crefs) > 0 {
+		w.fail("%s", errWindowedConstants.Error())
 	}
 	if len(w.errs) > 0 {
 		return walked{}, fmt.Errorf("%s", strings.Join(w.errs, "; "))
@@ -85,6 +95,14 @@ func (w *allowlist) check(root celast.Expr) (walked, error) {
 			out.reqConstant = append(out.reqConstant, k)
 		}
 	}
+	for k, guarded := range w.wrefs {
+		out.windows = append(out.windows, k)
+		if !guarded {
+			out.reqWindow = append(out.reqWindow, k)
+		}
+	}
+	sort.Strings(out.windows)
+	sort.Strings(out.reqWindow)
 	sort.Ints(out.inputs)
 	sort.Ints(out.required)
 	sort.Strings(out.constants)
@@ -126,6 +144,10 @@ func (w *allowlist) expr(e celast.Expr, conv Type) {
 		sel := e.AsSelect()
 		if isDevice(sel.Operand()) {
 			w.cAccess(sel.FieldName(), sel.IsTestOnly())
+			return
+		}
+		if sel.Operand().Kind() == celast.IdentKind && sel.Operand().AsIdent() == varWindows {
+			w.wAccess(sel.FieldName(), sel.IsTestOnly())
 			return
 		}
 		if !isM(sel.Operand()) {
@@ -248,6 +270,25 @@ func (w *allowlist) cAccess(name string, presenceOnly bool) {
 	w.crefs[name] = struct{}{}
 	if presenceOnly {
 		w.cguarded[name] = struct{}{}
+	}
+}
+
+// wAccess checks a time function, already rewritten to its key: it must be over a declared
+// numeric metric.
+func (w *allowlist) wAccess(key string, presenceOnly bool) {
+	r, ok := parseWindowKey(key)
+	if !ok {
+		w.fail("unknown time function %q", key)
+		return
+	}
+	i, ok := w.env.index[r.Metric]
+	switch {
+	case !ok:
+		w.fail("%q is not a declared metric of this profile", r.Metric)
+	case w.env.inputs[i].Type == Boolean:
+		w.fail("%s needs a number, and %q is BOOLEAN", r, r.Metric)
+	default:
+		w.wrefs[key] = w.wrefs[key] || presenceOnly
 	}
 }
 

@@ -129,7 +129,8 @@ func newEnv(inputs []Input, measured int) (*Env, error) {
 		return nil, fmt.Errorf("calcfield: declare inputs: %w", err)
 	}
 	e.pool.New = func() any {
-		return &Sample{env: e, vals: make([]ref.Val, len(e.inputs)), bad: make([]SkipReason, len(e.inputs))}
+		return &Sample{env: e, vals: make([]ref.Val, len(e.inputs)), bad: make([]SkipReason, len(e.inputs)),
+			consts: namedValues{owner: VarDevice}, windows: namedValues{owner: VarWindow}}
 	}
 	return e, nil
 }
@@ -174,6 +175,9 @@ var baseEnv = sync.OnceValues(func() (*cel.Env, error) {
 		// The device's constants (constants.go). Typed double, so `device.k` needs no conversion
 		// and nothing dynamic reaches a result through it.
 		cel.Variable(VarDevice, cel.MapType(cel.StringType, cel.DoubleType)),
+		// What a time function is rewritten to read (window.go).
+		cel.Variable(varWindows, cel.MapType(cel.StringType, cel.DoubleType)),
+		windowMacros(),
 	}
 	opts = append(opts, arithmetic()...)
 	opts = append(opts, mathFunctions()...)
@@ -215,7 +219,7 @@ func stdlibSubset() *celenv.LibrarySubset {
 		only(overloads.TypeConvertBool, overloads.BoolToBool),
 	)
 	return &celenv.LibrarySubset{
-		// has() is the only macro; all, exists, exists_one, map and filter are comprehensions.
+		// has() is the only standard macro; all, exists, exists_one, map and filter are comprehensions.
 		IncludeMacros:    []string{operators.Has},
 		IncludeFunctions: fns,
 	}

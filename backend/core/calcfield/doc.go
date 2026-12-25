@@ -46,6 +46,16 @@
 // for an input. The value is frozen into the computed result: nothing here remembers a
 // constant, so editing the device later never rewrites a stored value.
 //
+// # Time functions
+//
+// `window.avg(temp, "10m")`, and min, max, change and last alike, read the recent past of one
+// numeric metric of the same device, up to and including the reading. A formula may use at most
+// [MaxWindows]. The caller keeps the windows ([WindowState]), says what each gives at the
+// reading's instant and hands that over with the sample ([Sample.UseWindows]); a window with too
+// few values is a missing input, and has() tests for it. A metric whose formula uses one is
+// evaluated apart from the resolver, so no other formula can read it and it cannot read device
+// constants.
+//
 // # Chaining
 //
 // A formula may read another calculated metric of the same profile version, to a chain of
@@ -98,7 +108,7 @@
 //
 // # No state — a red line
 //
-// Nothing in this package keeps a value between samples. A formula that needs a previous
-// reading, a window or another message is not a calculated metric; it belongs in a windowed
-// derivation stage, never in a cache here.
+// Evaluating keeps nothing between samples. [WindowState] is a value its owner holds, snapshots
+// and restores (event-processing's detection engine); there is no cache here, and the resolver
+// never evaluates a formula that needs one.
 package calcfield

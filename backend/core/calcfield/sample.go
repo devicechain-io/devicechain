@@ -30,9 +30,9 @@ type Sample struct {
 	// as its declared type, SkipNonFinite for a DOUBLE that parsed to NaN or ±Inf. SkipNone
 	// for an input that is present or simply absent.
 	bad []SkipReason
-	// consts are the device's constants (UseConstants), held not copied; nil for a profile
-	// whose formulas read none.
-	consts []Constant
+	// consts are the device's constants (UseConstants) and windows the time functions' values
+	// (UseWindows), held not copied; empty for a profile whose formulas read none.
+	consts, windows namedValues
 }
 
 // Sample takes an empty Sample for this Env from its pool.
@@ -50,7 +50,7 @@ func (s *Sample) Release() {
 func (s *Sample) Reset() {
 	clear(s.vals)
 	clear(s.bad)
-	s.consts = nil
+	s.consts.items, s.windows.items = nil, nil
 }
 
 // Set records the raw string value of the input with the given key, parsing it once as the
@@ -156,7 +156,9 @@ func (s *Sample) ResolveName(name string) (any, bool) {
 	case VarM:
 		return sampleMap{s: s}, true
 	case VarDevice:
-		return constMap{s: s}, true
+		return constMap{s: &s.consts}, true
+	case varWindows:
+		return constMap{s: &s.windows}, true
 	}
 	i, ok := s.env.index[name]
 	if !ok {

@@ -57,7 +57,8 @@ type Step struct {
 	// feed is the Env position the metric's value is written to for the formulas that read
 	// it, or -1 when none does, which is every metric of a profile without chaining.
 	feed int
-	// deps are the keys of the calculated metrics the formula reads, sorted.
+	// deps are the keys of the calculated metrics the formula reads, time functions included,
+	// sorted.
 	deps []string
 	// carry are the measured Env positions whose presence in a sample makes the step APPLICABLE
 	// to it: the measured inputs the formula names plus, transitively, those of every
@@ -146,12 +147,19 @@ func NewPlan(measured []Input, calculated []Definition) (*Plan, error) {
 					steps[i].deps = append(steps[i].deps, env.inputs[j].Key)
 				}
 			}
+			for _, r := range f.windows {
+				if env.IsCalculated(r.Metric) {
+					steps[i].deps = append(steps[i].deps, r.Metric)
+				}
+			}
 			sort.Strings(steps[i].deps)
+			steps[i].deps = slices.Compact(steps[i].deps)
 		}
 	}
 
 	p := &Plan{env: env}
 	markCycles(steps, at)
+	markWindowed(steps, at)
 	markDepths(steps, at)
 
 	for i := range steps {
@@ -164,6 +172,29 @@ func NewPlan(measured []Input, calculated []Definition) (*Plan, error) {
 	p.steps = topological(steps, at)
 	p.markCarry()
 	return p, nil
+}
+
+// markWindowed disables what cannot be computed where a formula with a time function is: after the
+// reading's own resolution, once no earlier reading can arrive. A formula over one reading would
+// need the value before it exists, and a second time function would wait on the first.
+func markWindowed(steps []Step, at map[string]int) {
+	windowed := make([]bool, len(steps))
+	for i := range steps {
+		windowed[i] = steps[i].Formula != nil && steps[i].Formula.Windowed()
+	}
+	for i := range steps {
+		if steps[i].Formula == nil {
+			continue
+		}
+		for _, k := range steps[i].deps {
+			if j, ok := at[k]; ok && windowed[j] {
+				steps[i].Formula, steps[i].deps = nil, nil
+				steps[i].Err = fmt.Errorf("calculated metric %q reads %q, whose formula uses a time function; "+
+					"no other formula can read such a metric", steps[i].Key, k)
+				break
+			}
+		}
+	}
 }
 
 // markCarry fills each step's carry set. p.steps is in dependency order, so a step's
@@ -189,9 +220,15 @@ func (p *Plan) markCarry() {
 				in = append(in, p.steps[d].measuredIn...)
 			}
 		}
+		for _, r := range st.Formula.windows {
+			// A reading of the windowed metric alone is one the formula has a value for.
+			if j := p.env.index[r.Metric]; j < p.env.measured {
+				in = append(in, j)
+			}
+		}
 		slices.Sort(in)
 		st.measuredIn = slices.Compact(in)
-		if p.gated(st.Formula.required, byKey) {
+		if st.Formula.Windowed() || p.gated(st.Formula.required, byKey) {
 			st.carry = st.measuredIn
 		}
 	}

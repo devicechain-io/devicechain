@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -95,6 +96,10 @@ type Formula struct {
 	// Both are nil for a formula that reads none, which is every formula that predates them.
 	constants         []string
 	requiredConstants []string
+	// windows are the time functions the formula uses, and requiredWindows the keys of the ones
+	// it never tests for presence. Nil for a formula that uses none.
+	windows         []WindowRead
+	requiredWindows []string
 }
 
 // Compile parses, type-checks, allowlists and cost-gates a definition against e. It fails
@@ -145,7 +150,7 @@ func (e *Env) compile(def Definition, staticCeiling uint64) (*Formula, error) {
 	if err != nil {
 		return refuse(err)
 	}
-	if len(walk.inputs) == 0 {
+	if len(walk.inputs) == 0 && len(walk.windows) == 0 {
 		return refuse(errors.New("the formula reads no input: a calculated metric must use at least one measured or calculated metric"))
 	}
 	est, err := e.cel.EstimateCost(ast, estimator{size: uint64(len(e.inputs))})
@@ -160,8 +165,14 @@ func (e *Env) compile(def Definition, staticCeiling uint64) (*Formula, error) {
 	if err != nil {
 		return refuse(fmt.Errorf("build program: %w", err))
 	}
-	return &Formula{env: e, def: def, program: program, costMax: est.Max, inputs: walk.inputs,
-		required: walk.required, constants: walk.constants, requiredConstants: walk.reqConstant}, nil
+	f := &Formula{env: e, def: def, program: program, costMax: est.Max, inputs: walk.inputs,
+		required: walk.required, constants: walk.constants, requiredConstants: walk.reqConstant,
+		requiredWindows: walk.reqWindow}
+	for _, k := range walk.windows {
+		r, _ := parseWindowKey(k)
+		f.windows = append(f.windows, r)
+	}
+	return f, nil
 }
 
 // CheckProfileCost sums the static cost of a profile's formulas against ProfileCostCeiling.
@@ -181,6 +192,9 @@ func withHint(err error) error {
 	msg := err.Error()
 	if strings.Contains(msg, "'math.pow'") {
 		return fmt.Errorf("%w\nhint: math.pow takes an int exponent, as math.pow(x, 2); for a square root use math.sqrt(x)", err)
+	}
+	if strings.Contains(msg, "undeclared reference to '"+VarWindow+"'") {
+		return fmt.Errorf("%w\nhint: the time functions are %s.avg, min, max, change and last, each as %s.avg(temp, \"10m\")", err, VarWindow, VarWindow)
 	}
 	if strings.Contains(msg, "double, int") || strings.Contains(msg, "int, double") {
 		return fmt.Errorf("%w\nhint: an int and a double do not mix here; write 0.0 rather than 0, or convert with double(...)", err)
@@ -208,6 +222,9 @@ func (f *Formula) Type() Type { return f.def.Type }
 // Expression is the CEL source.
 func (f *Formula) Expression() string { return f.def.Expression }
 
+// Bounds are the definition's optional Min and Max.
+func (f *Formula) Bounds() (lo, hi *float64) { return f.def.Min, f.def.Max }
+
 // CostMax is the static worst-case cost that passed the ceiling.
 func (f *Formula) CostMax() uint64 { return f.costMax }
 
@@ -220,9 +237,28 @@ func (f *Formula) InputKeys() []string {
 	return keys
 }
 
+// Reads returns the keys of every metric the formula depends on: InputKeys, then the metrics its
+// time functions read that are not among them.
+func (f *Formula) Reads() []string {
+	keys := f.InputKeys()
+	for _, r := range f.windows {
+		if !slices.Contains(keys, r.Metric) {
+			keys = append(keys, r.Metric)
+		}
+	}
+	return keys
+}
+
 // ConstantKeys returns the names of the device constants the formula reads, sorted. Empty for
 // a formula that reads none. The caller reads exactly these from the device record.
 func (f *Formula) ConstantKeys() []string { return append([]string{}, f.constants...) }
+
+// Windows returns the time functions the formula uses. Empty for a formula over one reading; a
+// formula that has any needs their values (Sample.UseWindows) to be evaluated.
+func (f *Formula) Windows() []WindowRead { return append([]WindowRead{}, f.windows...) }
+
+// Windowed reports whether the formula uses a time function.
+func (f *Formula) Windowed() bool { return len(f.windows) > 0 }
 
 // errForeignSample is a Sample from another Env handed to Eval: a caller bug, skipped loudly.
 var errForeignSample = errors.New("calcfield: the sample belongs to a different environment")
@@ -263,7 +299,12 @@ func (f *Formula) Eval(s *Sample) Result {
 		}
 	}
 	for _, k := range f.requiredConstants {
-		if r := s.constantReason(k); r != SkipNone {
+		if r := s.consts.reason(k); r != SkipNone {
+			return Result{Skip: r}
+		}
+	}
+	for _, k := range f.requiredWindows {
+		if r := s.windows.reason(k); r != SkipNone {
 			return Result{Skip: r}
 		}
 	}
@@ -393,6 +434,8 @@ func (e estimator) EstimateSize(node checker.AstNode) *checker.SizeEstimate {
 			return &checker.SizeEstimate{Min: 0, Max: e.size}
 		case VarDevice:
 			return &checker.SizeEstimate{Min: 0, Max: MaxConstants}
+		case varWindows:
+			return &checker.SizeEstimate{Min: 0, Max: MaxWindows}
 		}
 	}
 	return nil
