@@ -10,7 +10,7 @@ A device can authenticate to the platform broker with an X.509 client certificat
 How the platform decides to trust a certificate, and where that trust stops, is in [Certificate identity](../concepts/device-certificates.md). Read its [limits](../concepts/device-certificates.md#not-supported) before you plan a fleet around this: a CRL is uploaded or fetched from an address you configure, never from the one inside a certificate, OCSP is an optional per-anchor check that is off by default, name-constrained CAs are refused.
 
 :::note Status
-Available over MQTT on the platform broker, and for sending events [over HTTPS](#https) (Preview). LwM2M does not accept client certificates.
+Available over MQTT on the platform broker, and for sending events [over HTTPS](#https) (Preview). LwM2M devices can use a certificate [as well](../deployment/edge-services.md#lwm2m-certificates) (Preview).
 :::
 
 ## What you need {#what-you-need}
@@ -343,6 +343,6 @@ The simulator plays certificate devices: `dc-simulator --x509` mints a throwaway
 - **Revocation lists come from you; OCSP is optional and limited.** Upload a CA's revocation list to the trust anchor, [configure an address to fetch it from](../concepts/device-certificates.md#crl-fetch), or revoke a certificate by fingerprint; each refuses it from its next connect and also ends the open sessions it affects (check `sessionsEnded` in the result). A CA-level revocation reconnects every device under the anchor. To stop one device without revoking a certificate, disable its credential (or the device, or the anchor). An anchor can also ask the certificate's OCSP responder at connect (`ocspMode` of `ENFORCE_KNOWN` or `REQUIRE_CURRENT`; the default is `OFF`, and the instance switch `deviceManagement.callout.ocsp.enabled` is off until an operator turns it on). A revoked answer refuses that connect, but it does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](../concepts/device-certificates.md#revocation).
 - **A name-constrained CA is refused.** The trust anchor is the identity boundary.
 - **Adoption after reset.** Use a pinned certificate to restore certificate access.
-- **No registration, renewal or commands over HTTPS, and no certificates over LwM2M.**
+- **No registration, renewal or commands over HTTPS, and no registration or renewal over LwM2M.**
 
 The [concept page](../concepts/device-certificates.md#not-supported) says why. For the broker side, including what changes when you upgrade an existing instance, see [Certificate authentication](../deployment/device-certificates.md).

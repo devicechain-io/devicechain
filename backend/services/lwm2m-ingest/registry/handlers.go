@@ -80,6 +80,9 @@ type Handlers struct {
 	// guard for N>1, and the honest self-eviction signal at N=1). A nil leaderCtx means "always
 	// serving" — an inert deployment with no lease, or a presence-only test.
 	leaderCtx context.Context
+	// certificates and checkCertificate serve client certificate credentials (UseCertificates).
+	certificates     map[string]string
+	checkCertificate CertificateChecker
 }
 
 // NewHandlers builds the registration handlers over a Registry and the identity->binding
@@ -135,7 +138,7 @@ func (h *Handlers) handleRd(w mux.ResponseWriter, r *mux.Message) {
 		h.respond(w, codes.MethodNotAllowed)
 		return
 	}
-	identity, binding, ok := h.authorize(w, r)
+	identity, binding, chain, ok := h.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -146,6 +149,10 @@ func (h *Handlers) handleRd(w mux.ResponseWriter, r *mux.Message) {
 	// so presence is delayed under a flood, never silently lost.
 	if h.limit != nil && !h.limit.AllowMessage(binding.Tenant) {
 		h.respond(w, codes.TooManyRequests)
+		return
+	}
+	if code := h.certificateRefusal(r.Context(), binding, chain); code != 0 {
+		h.respond(w, code)
 		return
 	}
 	q := parseQueries(r)
@@ -207,7 +214,7 @@ func (h *Handlers) handleRdItem(w mux.ResponseWriter, r *mux.Message) {
 		h.respond(w, codes.ServiceUnavailable) // 5.03 — this replica is no longer the leader; the device retries
 		return
 	}
-	identity, binding, ok := h.authorize(w, r)
+	identity, binding, chain, ok := h.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -227,6 +234,13 @@ func (h *Handlers) handleRdItem(w mux.ResponseWriter, r *mux.Message) {
 		// session alive against the device's intent.
 		if h.limit != nil && !h.limit.AllowMessage(binding.Tenant) {
 			h.respond(w, codes.TooManyRequests)
+			return
+		}
+		// A certificate that no longer authenticates its device ends the registration here: 4.04, so
+		// the device registers again and is refused. An unanswered check keeps the registration, for
+		// EndIfDisabled's reason; the first Update after the outage decides.
+		if h.certificateRefusal(r.Context(), binding, chain) == codes.Forbidden && h.reg.endRegistration(identity, regId) {
+			h.respond(w, codes.NotFound)
 			return
 		}
 		// A device disabled since it registered is pushed out here: 4.04, so it re-registers and is
@@ -269,13 +283,13 @@ func (h *Handlers) handleRdItem(w mux.ResponseWriter, r *mux.Message) {
 // closed (4.01) and returns ok=false. A request whose connection carries no recoverable
 // identity, or an identity with no binding, has no trustworthy tenancy and must not
 // proceed.
-func (h *Handlers) authorize(w mux.ResponseWriter, r *mux.Message) (string, config.PskBinding, bool) {
-	identity, ok := authIdentity(w.Conn())
+func (h *Handlers) authorize(w mux.ResponseWriter, r *mux.Message) (string, config.PskBinding, [][]byte, bool) {
+	identity, chain, ok := h.authIdentity(w.Conn())
 	if !ok {
 		incr(h.metrics.AuthErrors, 1)
 		log.Warn().Msg("Refusing an LwM2M request: could not recover an authenticated PSK identity from the connection.")
 		h.respond(w, codes.Unauthorized)
-		return "", config.PskBinding{}, false
+		return "", config.PskBinding{}, nil, false
 	}
 	binding, ok := h.bindings[identity]
 	if !ok {
@@ -284,9 +298,9 @@ func (h *Handlers) authorize(w mux.ResponseWriter, r *mux.Message) (string, conf
 		incr(h.metrics.AuthErrors, 1)
 		log.Warn().Str("identity", identity).Msg("Authenticated PSK identity has no tenancy binding; refusing.")
 		h.respond(w, codes.Unauthorized)
-		return "", config.PskBinding{}, false
+		return "", config.PskBinding{}, nil, false
 	}
-	return identity, binding, true
+	return identity, binding, chain, true
 }
 
 // respondCreated answers a Register with 2.01 Created and the registration location as

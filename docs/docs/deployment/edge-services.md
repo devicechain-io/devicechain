@@ -485,6 +485,46 @@ An instance built by an earlier `dcctl` holds its keys in the Helm release value
 Helm keeps up to ten earlier revisions of the release, and those revisions still hold the old values; `dcctl` does not rewrite Helm's history. If it matters that those keys are retired, A `helm rollback` to a revision from before the move re-renders the old Secret with that revision's keys, so rotate after any such rollback too. To retire the keys, rotate them after the upgrade by running `dcctl upgrade ... --lwm2m-identities` with a file of new keys (and reprovision the devices), and restrict who can read Secrets in the `default` namespace until the old revisions have aged out.
 :::
 
+### LwM2M devices with a client certificate (Preview) {#lwm2m-certificates}
+
+An LwM2M device can authenticate with its [device certificate](../concepts/device-certificates.md) instead of a pre-shared key, on the same port. Two settings turn it on:
+
+1. **The service's own certificate.** Create a `kubernetes.io/tls` Secret in the instance's namespace (`dci-<instance>`) that holds a certificate the devices trust. Its key must be an **ECDSA** key, because the cipher suites LwM2M devices use accept no other. Name the Secret in the [tuning overlay](./tuning-an-instance.md). A renewed Secret is picked up without a restart.
+
+   ```yaml
+   functionalAreas:
+     lwm2m-ingest:
+       serverCertificateSecret: lwm2m-tls
+   ```
+
+2. **The devices.** In the identities file, give an entry `certificateSha256` in place of `psk`. `identity` is then only a name of your own; the device never sends it.
+
+   ```json
+   [
+     {
+       "identity": "sensor-2-cert",
+       "certificateSha256": "<SHA-256 of the client certificate, 64 lower-case hex digits>",
+       "tenant": "acme",
+       "externalId": "plant-a/sensor-2"
+     }
+   ]
+   ```
+
+   ```bash
+   openssl x509 -in device.crt -outform DER | sha256sum
+   ```
+
+The entry says which device a certificate belongs to. The certificate must **also** be registered to that device in DeviceChain, under an enabled trust anchor. That is checked when the device registers and at each registration Update:
+
+- A certificate that is not in the file, or a client without its private key, fails the handshake.
+- A certificate that is not registered to the device, is revoked or has a disabled trust anchor is refused with `4.03`. If it was already connected, its registration ends at its next Update. Until then the device can still report.
+- If the certificate cannot be checked, a new registration is told to retry (`5.03`) and an existing one continues.
+
+Limits:
+
+- A device does not enrol or renew over LwM2M, and `autoRegister` does not apply. After a renewal, add the new certificate to the file and run the upgrade again. Two entries can name the same device while it changes over.
+- A certificate entry without a server certificate stops the service from starting, and the log names the missing setting.
+
 ### Exposing the LwM2M port {#exposing-the-lwm2m-port}
 
 :::danger Nothing exposes the LwM2M port outside the cluster

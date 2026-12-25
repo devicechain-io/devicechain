@@ -270,6 +270,46 @@ dcctl upgrade   local acme --lwm2m-identities identities.json
 Helm 最多保留十个更早的发布版本记录，这些记录仍然保存着旧的值；`dcctl` 不会改写 Helm 的历史记录。如果这些密钥必须作废，`helm rollback` 到迁移之前的版本记录会用该记录中的密钥重新渲染旧 Secret，因此在任何这类回滚之后也要轮换。要作废这些密钥，请在升级后轮换：用包含新密钥的文件运行 `dcctl upgrade ... --lwm2m-identities`（并重新配置设备），同时在旧版本记录过期之前，限制谁能读取 `default` 命名空间中的 Secret。
 :::
 
+### 使用客户端证书的 LwM2M 设备（预览） {#lwm2m-certificates}
+
+LwM2M 设备可以在同一端口上使用其[设备证书](../concepts/device-certificates.md)代替预共享密钥进行认证。需要两项设置：
+
+1. **服务自身的证书。** 在实例的命名空间（`dci-<instance>`）中创建一个 `kubernetes.io/tls` Secret，其中的证书须为设备所信任。其密钥必须是 **ECDSA** 密钥，因为 LwM2M 设备使用的密码套件不接受其他类型。在[调优覆盖文件](./tuning-an-instance.md)中写入该 Secret 的名称。Secret 更新后无需重启即可生效。
+
+   ```yaml
+   functionalAreas:
+     lwm2m-ingest:
+       serverCertificateSecret: lwm2m-tls
+   ```
+
+2. **设备。** 在身份文件的条目中，用 `certificateSha256` 代替 `psk`。此时 `identity` 只是您自定的名称，设备不会发送它。
+
+   ```json
+   [
+     {
+       "identity": "sensor-2-cert",
+       "certificateSha256": "<客户端证书的 SHA-256，64 位小写十六进制>",
+       "tenant": "acme",
+       "externalId": "plant-a/sensor-2"
+     }
+   ]
+   ```
+
+   ```bash
+   openssl x509 -in device.crt -outform DER | sha256sum
+   ```
+
+该条目说明证书属于哪台设备。证书**还**必须在 DeviceChain 中注册到该设备，并隶属于已启用的信任锚。设备注册时以及每次注册 Update 时都会检查：
+
+- 不在文件中的证书，或没有对应私钥的客户端，会在握手时失败。
+- 未注册到该设备、已撤销或信任锚已禁用的证书会以 `4.03` 拒绝。如果设备已经连接，其注册会在下一次 Update 时结束。在此之前设备仍可上报。
+- 如果无法检查证书，新的注册会被要求重试（`5.03`），已有的注册继续有效。
+
+限制：
+
+- 设备不能通过 LwM2M 登记或续期证书，`autoRegister` 也不适用。续期后，请将新证书加入文件并再次运行升级。更换期间，两个条目可以指向同一台设备。
+- 有证书条目但没有服务器证书时，服务不会启动，日志会指出缺少的设置。
+
 ### 暴露 LwM2M 端口 {#exposing-the-lwm2m-port}
 
 :::danger 默认没有任何组件将 LwM2M 端口暴露到集群之外

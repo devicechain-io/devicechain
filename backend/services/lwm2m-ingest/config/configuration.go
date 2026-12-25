@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -202,8 +203,15 @@ type PskIdentity struct {
 	// PskEnv NAMES the environment variable holding the base64-encoded pre-shared key —
 	// never the cleartext (a key written into the mounted config document would be a
 	// plaintext-at-rest credential). The Helm chart projects a Kubernetes Secret into
-	// this variable; the adapter reads and base64-decodes it once at startup. Required.
+	// this variable; the adapter reads and base64-decodes it once at startup. Exactly one of
+	// PskEnv and CertificateSha256 is set.
 	PskEnv string `json:"pskEnv"`
+	// CertificateSha256 makes this a certificate credential: the hex SHA-256 of the client
+	// certificate (its DER) the device authenticates with. A DTLS client certificate names no
+	// tenant, so this entry is what binds it to one. The certificate must also be registered to the
+	// device in device-management, which is asked at every Register and Update, so its trust
+	// anchor and revocation apply. Identity is then a name of the operator's, never sent.
+	CertificateSha256 string `json:"certificateSha256"`
 	// Tenant is the DeviceChain tenant this credential belongs to (ADR-075 D1). Every
 	// registration authenticated by this identity is attributed here; the device never
 	// names its own tenant. Required.
@@ -233,6 +241,8 @@ type PskBinding struct {
 	ExternalId      string
 	DeviceTypeToken string
 	AutoRegister    bool
+	// Certificate says the credential is a client certificate.
+	Certificate bool
 }
 
 // NewLwm2mConfiguration builds a defaulted configuration.
@@ -332,13 +342,26 @@ func (c *Lwm2mConfiguration) Validate() error {
 		return fmt.Errorf("downlink.concurrency %d must be >= %d (the command-dispatch worker count; 0 would dispatch nothing)", c.Downlink.Concurrency, MinDownlinkConcurrency)
 	}
 	seen := make(map[string]struct{}, len(c.Security.Identities))
+	certificates := map[string]struct{}{}
 	for i := range c.Security.Identities {
 		id := &c.Security.Identities[i]
 		if strings.TrimSpace(id.Identity) == "" {
 			return fmt.Errorf("security.identities[%d]: identity is required", i)
 		}
-		if strings.TrimSpace(id.PskEnv) == "" {
-			return fmt.Errorf("security.identities[%d]: pskEnv is required (the env var holding the base64 pre-shared key; never the cleartext key)", i)
+		if (strings.TrimSpace(id.PskEnv) == "") == (id.CertificateSha256 == "") {
+			return fmt.Errorf("security.identities[%d]: exactly one of pskEnv (the env var holding the base64 pre-shared key; never the cleartext key) and certificateSha256 is required", i)
+		}
+		if id.CertificateSha256 != "" {
+			if !certificateSha256.MatchString(id.CertificateSha256) {
+				return fmt.Errorf("security.identities[%d]: certificateSha256 must be 64 lower-case hex digits, the SHA-256 of the client certificate", i)
+			}
+			if _, dup := certificates[id.CertificateSha256]; dup {
+				return fmt.Errorf("security.identities[%d]: certificateSha256 %s is listed twice: a certificate is one device's", i, id.CertificateSha256)
+			}
+			certificates[id.CertificateSha256] = struct{}{}
+			if id.AutoRegister {
+				return fmt.Errorf("security.identities[%d]: autoRegister does not apply to a certificate, which must already be registered to its device", i)
+			}
 		}
 		if _, dup := seen[id.Identity]; dup {
 			return fmt.Errorf("security.identities[%d]: duplicate PSK identity %q — an identity must be globally unique across the adapter (there is no tenant context at DTLS-handshake time to disambiguate)", i, id.Identity)
@@ -385,9 +408,23 @@ func (c *Lwm2mConfiguration) Bindings() map[string]PskBinding {
 			ExternalId:      id.ExternalId,
 			DeviceTypeToken: id.DeviceTypeToken,
 			AutoRegister:    id.AutoRegister,
+			Certificate:     id.CertificateSha256 != "",
 		}
 	}
 	return bindings
+}
+
+var certificateSha256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Certificates returns the certificate fingerprint -> identity map. Call after Validate.
+func (c *Lwm2mConfiguration) Certificates() map[string]string {
+	out := map[string]string{}
+	for _, id := range c.Security.Identities {
+		if id.CertificateSha256 != "" {
+			out[id.CertificateSha256] = id.Identity
+		}
+	}
+	return out
 }
 
 // ConnectionIdLengthOrDefault returns the configured CID length, or the default when
@@ -410,6 +447,9 @@ func (c *Lwm2mConfiguration) ResolveCredentials() (map[string][]byte, error) {
 	creds := make(map[string][]byte, len(c.Security.Identities))
 	for i := range c.Security.Identities {
 		id := c.Security.Identities[i]
+		if id.CertificateSha256 != "" {
+			continue
+		}
 		raw := os.Getenv(id.PskEnv)
 		if raw == "" {
 			return nil, fmt.Errorf("security.identities[%d]: pskEnv %q is set but that environment variable is empty (the PSK Secret was not projected); refusing to start", i, id.PskEnv)

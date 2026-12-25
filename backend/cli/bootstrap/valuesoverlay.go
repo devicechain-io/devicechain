@@ -179,6 +179,9 @@ var tunableValues = []string{
 	// Pod-local settings whose types and bounds are validated by the chart's schema.
 	"functionalAreas.device-management.evidenceSpoolMiB",
 	"functionalAreas.dashboard-management.shareLinks.tenants",
+	// Preview: the Secret with the certificate lwm2m-ingest presents to devices that authenticate
+	// with one. The operator makes it, so it is not a dcctl flag's.
+	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -111,6 +112,8 @@ var (
 	// Credentials is the resolved PSK identity->key map, built once at Init (a missing/mis-
 	// projected Secret must crash startup, not degrade a term build).
 	Credentials map[string][]byte
+	// ServerCertificate is presented to devices that authenticate with a certificate; nil without one.
+	ServerCertificate *core.ServerCertificate
 	// Writer is the durable inbound-events publish handle, built once after NatsManager
 	// Initialize and reused by every leadership term's presence layer.
 	Writer messaging.MessageWriter
@@ -231,6 +234,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		return err
 	}
 	Credentials = creds
+	if ServerCertificate, err = loadServerCertificate(Configuration, os.Getenv); err != nil {
+		return err
+	}
 
 	// All Prometheus instruments are created exactly once (register-once): they are shared by
 	// every leadership term's transport + presence layer.
@@ -510,7 +516,7 @@ func buildMetrics() {
 // serverConfig builds the transport configuration from the parsed config. It is called per
 // leadership term (and once for an inert deployment).
 func serverConfig() server.Config {
-	return server.Config{
+	cfg := server.Config{
 		Addr:             fmt.Sprintf("%s:%d", Configuration.Listen.Host, Configuration.Listen.Port),
 		Credentials:      Credentials,
 		CIDLength:        Configuration.ConnectionIdLengthOrDefault(),
@@ -518,6 +524,10 @@ func serverConfig() server.Config {
 		MaxSessions:      Configuration.Security.MaxSessions,
 		IdleTimeout:      durationSeconds(Configuration.Security.IdleTimeoutSeconds),
 	}
+	if ServerCertificate != nil {
+		cfg.Certificates, cfg.ServerCertificate = Configuration.Certificates(), ServerCertificate.Get
+	}
+	return cfg
 }
 
 // buildPresenceLayer assembles a leadership term's registration/presence layer over the
@@ -641,6 +651,7 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 		log.Warn().Msg("Could not start LwM2M tenant sweep: registry already stopped.")
 	}
 	handlers := registry.NewHandlers(reg, bindings, registryMetrics, obsManager, connTable, decode.DefaultObjectAllowlist, limiter, leaderCtx)
+	handlers.UseCertificates(Configuration.Certificates(), certificateChecker(client, ingestURL))
 
 	// The L4b wake-drain fetcher reads a waking device's backlogged commands from command-delivery so
 	// the dispatcher can deliver commands held while the device was offline, and the CLAIMER is its
