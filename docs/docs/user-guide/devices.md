@@ -504,10 +504,24 @@ change: every credential the old unit could use is disabled and a new one is iss
 unit, and the old unit's [eSIM inventory](#esim-inventory) is cleared until the new unit reports
 its own or an operator records it.
 
-**A supported replacement is not available in this release.** The tab shows a notice and the
-**Replace unit** button is disabled, and the API refuses the request. Replacement comes back once
-every service that can still act on the old unit, such as command delivery and updates, can close
-its work for the swap first.
+Enter a reason and, if you have it, the new unit's serial number, then select **Replace unit**. The
+new credential is shown once, so copy it before you leave the page. Before the new unit takes over,
+the platform closes the commands and firmware updates meant for the old unit and ends its connection.
+This can take a few minutes.
+
+- **If the page asks you to accept something**, read the message. In a tenant that does not enforce
+  claims, the platform cannot rule out everything meant for the old unit, such as a command it fetched
+  over HTTP before the replacement. Enter a reason, tick the box and select **Replace unit** again.
+  The history records that you confirmed it. If the message lists firmware messages that have not
+  ended, wait and try again, or confirm them by their tickets through the API.
+- **If a replacement stops part way**, the device receives no commands or updates until it is
+  finished. Open the tab and select **Replace unit** again. Anyone who may change devices can do this.
+- **Remove the old unit from its LwM2M or Sparkplug adapter first**, if it uses one. Otherwise its
+  readings keep arriving as this device.
+- **A device that was replaced before v2.0 cannot be replaced again.** Register the new hardware as a
+  new device.
+- **Replacement needs update-management**, which the default installation includes, and the platform's
+  own MQTT broker with device authentication.
 
 Do not put new hardware behind an existing device by issuing it new credentials yourself. That
 skips the closure a replacement performs: commands and updates meant for the old unit can still
@@ -518,7 +532,7 @@ does nothing else.
 After a replacement, a reading that the old device sent with QoS 2, or that your own broker held back,
 can still start a rule for the new device.
 
-<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it, the history reads 'This device has never been replaced.'" />
+<GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A form asks for a reason and the new unit's identifier above a Replace unit button. Below it, the history reads 'This device has never been replaced.'" />
 
 The table lists earlier replacements: when, by whom, why, the new unit and how many credentials
 were retired.

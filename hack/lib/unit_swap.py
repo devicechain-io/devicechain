@@ -33,21 +33,14 @@ OVERLAY = "backend/cli/bootstrap/valuesoverlay.go"
 WIRING = {
     "drain, broker roster and qualification": (DM + "main.go", "Api.Replacement = "),
     "command unit check": (CD + "main.go", "Api.Replacement = "),
-    "firmware unit check": (OTA + "main.go", "PhysicalUnits = true"),
+    "firmware unit check": (OTA + "main.go", "api.PhysicalUnits = control.Enforced"),
     # An enforcing build creates no tenant until its owners enrol, and they enrol only with the census on.
     "publisher census through dcctl": (OVERLAY, '"claimReadinessCensus.enabled",'),
 }
-STANDIN = "hack/testdata/unit-swap/standin.go.txt"
 SWAP = ["resume", "command exchange", "firmware exchange"]
 
 SWITCH = [("backend/core/control/admit.go", "const Enforced = false", "const Enforced = true")]
 SUPPLY = {
-    "drain, broker roster and qualification": (DM + "main.go", "\townerTransport.Start(ctx, NatsManager)\n",
-        "\townerTransport.Start(ctx, NatsManager)\n\tinstallSwapRigBoundary()\n"),
-    "command unit check": (CD + "main.go", "\tApi.EnqueueValidator = verify.NewEnqueueValidator(client, url)\n",
-        "\tApi.EnqueueValidator = verify.NewEnqueueValidator(client, url)\n\tApi.Replacement = verify.NewEnqueueValidator(client, url)\n"),
-    "firmware unit check": (OTA + "main.go", "\tapi.Policy = Configuration.Policy()\n",
-        "\tapi.Policy = Configuration.Policy()\n\tapi.PhysicalUnits = true\n"),
     "publisher census through dcctl": (OVERLAY, "var tunableValues = []string{\n",
         "var tunableValues = []string{\n\t\"claimReadinessCensus.enabled\",\n"),
 }
@@ -100,8 +93,6 @@ def patch(root, plants):
     supplied = missing(root, WIRING)
     for item in SWITCH + [SUPPLY[name] for name in supplied if name in SUPPLY] + [PLANTS[p] for p in plants]:
         edit(root, *item)
-    if "drain, broker roster and qualification" in supplied:
-        shutil.copyfile(ROOT / STANDIN, pathlib.Path(root, DM, "unit_swap_standin.go"))
     return supplied
 
 
@@ -818,16 +809,6 @@ class Rig:
         self.ids = {"swap-pull": self.sql(dm, f"SELECT id FROM devices WHERE tenant_id = '{self.tenant}' AND token = 'swap-pull'")[0]["id"]}
         ev["route_gates"] = len(self.gates("swap-pull"))
 
-    def roster(self):
-        """The broker roster the stand-in is told, read from the cluster."""
-        ss, ordinals = self.k_json("get", "statefulset", "dc-nats"), []
-        for i in range(ss["spec"]["replicas"]):
-            p = self.k_json("get", "pod", f"dc-nats-{i}")
-            c = [c for c in p["status"]["containerStatuses"] if c["name"] == "nats"][0]
-            ordinals.append({"PodUID": p["metadata"]["uid"], "ContainerID": c["containerID"], "ServerID": "", "ContainerStartedAt": c["state"]["running"]["startedAt"]})
-        print(json.dumps({"StatefulSetUID": ss["metadata"]["uid"], "Generation": ss["metadata"]["generation"],
-                          "Revision": ss["status"]["updateRevision"], "Ordinals": ordinals}))
-
 
 def live(name, commit):
     """One swap on the running images: `clean`, or a control whose planted images are already rolled."""
@@ -916,8 +897,6 @@ def main(args):
             catalogue(refs, registry, tag, names)
         case ["forget"]:
             forget(os.environ["RIG_CONTEXT"])
-        case ["roster"]:
-            Rig().roster()
         case ["live", name, commit]:
             live(name, commit)
         case ["verdict", marks, commit]:
@@ -926,7 +905,7 @@ def main(args):
             print("\n".join(lines))
             return rc
         case _:
-            raise SystemExit("usage: unit_swap.py selftest|ready|patch|images|catalogue|forget|roster|live|verdict")
+            raise SystemExit("usage: unit_swap.py selftest|ready|patch|images|catalogue|forget|live|verdict")
     return 0
 
 

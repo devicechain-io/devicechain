@@ -22,8 +22,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ReplacementBoundary is deliberately unwired until closure and rollout
-// qualification ship. ClearMQTT checks the
+// ReplacementBoundary is set in a build that enforces claims. ClearMQTT checks the
 // outgoing unit on the brokers, using the supplied fence check before each
 // kick. Exchanges and both drains run outside DM transactions.
 //
@@ -31,17 +30,9 @@ import (
 // a connect with an existing credential or a service start. (Adopting a device
 // and renewing its certificate read the table either way.)
 //
-// Owed before any build wires it:
-//   - Both owners close admission, and commands are reissued.
-//   - Command writes take the authoritative generation in their transaction,
-//     and replacements recorded before closure existed are reconciled.
-//   - Rollout qualification excludes overlapping pods that have no boundary.
-//   - A build without the boundary refuses to start once any tenant has a
-//     qualified operation (unit_replacements.generation set): its connects and
-//     moves would ignore that unit. The refusal must already be in every
-//     build that could run after the first qualified operation. It is not
-//     checked today, because nothing can qualify one and the read would make
-//     startup depend on this table.
+// A build without the boundary still starts once a tenant has a qualified
+// operation, and logs one error: one replaced device must not stop the service
+// for every tenant. Its replacement operations are refused.
 type ReplacementBoundary interface {
 	ReplacementOwners
 	ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error

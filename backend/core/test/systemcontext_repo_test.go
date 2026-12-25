@@ -132,6 +132,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/control_floor.go": {"Api.RelayControlFloors"},
 	// The lapsed-claim sweep discovers at most ten tenant IDs (no claim is read); each tenant's claims are then marked under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_control_claims_sweep.go": {"Api.controlClaimSweepTenants"},
+	// Replacement recovery lists the tenants with an owner request still unacknowledged (no row is read); every request is then sent under that tenant's own core.WithTenant. A build without the boundary only counts whether any tenant has a qualified replacement.
+	"backend/services/device-management/model/unit_switch_on.go": {"Api.RecoverAllReplacements", "Api.reportUnwiredReplacements"},
 	// The target snapshot sweep discovers at most twenty expired snapshots' ids and tenants (no member row is read); every delete then runs under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_fleet_target_snapshots.go": {"Api.fleetSnapshotsDue"},
 	// Bulk-change settlement discovers only tenant IDs (no line, report or document is read); every candidate read, decision and evidence close then runs under that tenant's own core.WithTenant.

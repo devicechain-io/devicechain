@@ -117,7 +117,7 @@ stamp() { # <name> <image...>
   )
 }
 
-cmd_prepare() { # the device pod, and what the stand-ins need
+cmd_prepare() { # the device pod
   kn delete pod swap-device --ignore-not-found --wait >/dev/null
   # mosquitto_sub holds its lines back unless it writes to a terminal, so the pod has one: its log.
   kn apply -f - >/dev/null <<YAML
@@ -136,11 +136,6 @@ print(next(base64.b64decode(s["data"]["ca.crt"]).decode() for s in json.load(sys
       kn exec -i swap-device -- sh -c 'cat >/tmp/ca.pem'
   done
   kn exec swap-device -- test -s /tmp/ca.pem || fail "the device pod did not get the broker's CA"
-  if [[ -f "$src/backend/services/device-management/unit_swap_standin.go" ]]; then
-    kn set env deploy/device-management "DC_SWAP_RIG_ROSTER=$(logic roster)" \
-      DC_SWAP_RIG_UPDATES_URL=http://update-management:8080/graphql >/dev/null
-    kn rollout status deploy/device-management --timeout=300s
-  fi
 }
 
 roll() { # <name>: the instance onto that stamped set of images

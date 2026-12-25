@@ -221,8 +221,8 @@ type Api struct {
 	// EnqueueValidator, when set, gates CreateCommand on the target device existing
 	// and on the command matching the device profile's published vocabulary.
 	EnqueueValidator CommandEnqueueValidator
-	// Replacement is deliberately unwired until all writers and owners are
-	// qualified. When set, it also performs the ordinary enqueue validation.
+	// Replacement is set in a build that enforces claims. It also performs the
+	// ordinary enqueue validation.
 	Replacement interface {
 		ValidateUnitEnqueue(context.Context, string, string, []byte) (unitswap.ResolvedUnit, error)
 	}

@@ -288,6 +288,7 @@ func buildApi(ctx context.Context) (*model.Api, error) {
 		MaxArtifactBytes:       Configuration.Updates.MaxArtifactBytes,
 		MaxTenantArtifactBytes: Configuration.Updates.MaxTenantArtifactBytes,
 	})
+	api.PhysicalUnits = control.Enforced
 	if store == nil {
 		log.Warn().Msg("Object store not configured (infrastructure.blob) - artifacts cannot be declared or uploaded until it is.")
 	}

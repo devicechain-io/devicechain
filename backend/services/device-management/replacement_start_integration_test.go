@@ -35,16 +35,15 @@ func restoreAfter[T any](t *testing.T, vars ...*T) {
 	}
 }
 
-// With replacement off, a normal start reads neither replacement table. The
-// real start callbacks run against a migrated database while another session
-// holds both tables in ACCESS EXCLUSIVE mode, so any read of one blocks. A
-// read on the start path then runs into the deadline, and a background read is
-// found waiting for the lock.
-func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
+// A start waits for neither replacement table. The real start callbacks run
+// against a migrated database while another session holds both tables in ACCESS
+// EXCLUSIVE mode, so a read of one on the start path runs into the deadline.
+// The recovery task reads them in the background, and a stop ends that read.
+func TestStartDoesNotWaitForTheReplacementTablesPostgres(t *testing.T) {
 	restoreAfter(t, &ownerProcess)
 	restoreAfter(t, &usageInventory, &AlarmEventDrain, &EntityDeletionDrain, &AgentEffectsDrain, &OwnershipDrain,
 		&SessionKickDrain, &AgentProposalReaper, &AlarmPositionClassifier, &CreateEnrollMarkerHeal,
-		&ConfigurationReportMaintenance, &DecodeAccounting, &AttributeOrphanSweep, &ControlClaimSweep,
+		&ConfigurationReportMaintenance, &DecodeAccounting, &AttributeOrphanSweep, &ControlClaimSweep, &ReplacementRecovery,
 		&FleetDriver, &FleetExpirySweep, &FleetMaintenance, &FleetSettlement, &FleetSettlementDeadline,
 		&FleetReconcilerLag, &SnapshotScaleCensus, &FleetTargetSnapshotSweep)
 	restoreAfter(t, &Microservice)
@@ -122,7 +121,6 @@ func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	require.NoError(t, afterMicroserviceInitialized(ctx), "initialize with the replacement tables held")
-	require.Nil(t, Api.Replacement, "this test is about a build with replacement off")
 	require.NoError(t, afterMicroserviceStarted(ctx), "start with the replacement tables held")
 	defer func() {
 		stopping, done := context.WithTimeout(context.Background(), 30*time.Second)
@@ -133,16 +131,6 @@ func TestReplacementOffStartReadsNoReplacementTablePostgres(t *testing.T) {
 		require.NoError(t, started.Close())
 	}()
 
-	// The first pass of every background task is immediate, so a few seconds
-	// cover what the start launched.
-	waiting := func() (n int) {
-		require.NoError(t, pool.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE NOT granted
-			AND relation IN ('"device-management".unit_replacements'::regclass, '"device-management".device_replacements'::regclass)`).Scan(&n))
-		return n
-	}
 	_, err = hold.Exec("SELECT 1")
 	require.NoError(t, err, "the tables were not held for the whole start")
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		require.Zero(t, waiting(), "something the start launched is reading a replacement table")
-	}
 }

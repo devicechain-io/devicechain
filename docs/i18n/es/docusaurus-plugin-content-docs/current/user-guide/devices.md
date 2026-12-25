@@ -540,10 +540,26 @@ grupos. Cambian dos cosas: se deshabilitan todas las credenciales que podía usa
 y se emite una nueva para la unidad nueva, y se borra el [inventario eSIM](#esim-inventory) de la
 unidad anterior hasta que la unidad nueva informe el suyo o un operador lo registre.
 
-**Una sustitución compatible no está disponible en esta versión.** La pestaña muestra un aviso,
-el botón **Sustituir unidad** está deshabilitado y la API rechaza la solicitud. La sustitución
-volverá cuando todos los servicios que todavía pueden actuar sobre la unidad anterior, como la
-entrega de comandos y las actualizaciones, puedan cerrar antes su trabajo para el cambio.
+Escribe un motivo y, si lo tienes, el número de serie de la unidad nueva, y selecciona **Sustituir
+unidad**. La credencial nueva se muestra una sola vez, así que cópiala antes de salir de la página.
+Antes de que la unidad nueva tome el relevo, la plataforma cierra los comandos y las actualizaciones
+de firmware destinados a la unidad anterior y termina su conexión. Esto puede tardar unos minutos.
+
+- **Si la página te pide que aceptes algo**, lee el mensaje. En un inquilino que no aplica las
+  reclamaciones (claims), la plataforma no puede descartar todo lo destinado a la unidad anterior,
+  por ejemplo un comando que obtuvo por HTTP antes de la sustitución. Escribe un motivo, marca la
+  casilla y vuelve a seleccionar **Sustituir unidad**. El historial registra que lo confirmaste. Si el
+  mensaje enumera mensajes de firmware sin terminar, espera e inténtalo de nuevo, o confírmalos por su
+  ticket mediante la API.
+- **Si una sustitución se detiene a medias**, el dispositivo no recibe comandos ni actualizaciones
+  hasta que se termine. Abre la pestaña y vuelve a seleccionar **Sustituir unidad**. Puede hacerlo
+  cualquiera que tenga permiso para modificar dispositivos.
+- **Quita primero la unidad anterior de su adaptador LwM2M o Sparkplug**, si usa uno. De lo contrario,
+  sus lecturas seguirán llegando como las de este dispositivo.
+- **Un dispositivo sustituido antes de v2.0 no se puede sustituir de nuevo.** Registra el hardware
+  nuevo como un dispositivo nuevo.
+- **La sustitución necesita update-management**, que la instalación predeterminada incluye, y el
+  broker MQTT propio de la plataforma con autenticación de dispositivos.
 
 No coloques hardware nuevo detrás de un dispositivo existente emitiéndole credenciales nuevas por
 tu cuenta. Eso omite el cierre que realiza una sustitución: los comandos y las actualizaciones
@@ -554,7 +570,7 @@ credenciales en la pestaña **Credenciales**. Eso le impide conectarse y no hace
 Tras una sustitución, una lectura que la unidad anterior envió con QoS 2, o que tu propio broker
 retuvo, todavía puede activar una regla para la unidad nueva.
 
-<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un aviso indica que la sustitución de la unidad física no está disponible en esta versión, sobre un botón Sustituir unidad deshabilitado. Debajo, el historial indica que no hay sustituciones registradas." />
+<GuideShot id="device-detail-replacement" alt="La pestaña Sustitución de Boiler room thermostat. Un formulario pide un motivo y el identificador de la unidad nueva sobre el botón Sustituir unidad. Debajo, el historial indica que no hay sustituciones registradas." />
 
 La tabla enumera las sustituciones anteriores: cuándo, quién, por qué, la unidad nueva y cuántas
 credenciales se retiraron.
