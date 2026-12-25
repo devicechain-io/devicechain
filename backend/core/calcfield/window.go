@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -216,69 +217,84 @@ func ProfileWindows(formulas []*Formula) []Window {
 // however often the device reports.
 const WindowSteps = 20
 
-// WindowBucket is the values of one step.
+// WindowBucket is the values of one step. First and Last are the oldest and newest by the time of
+// their readings, which FirstAt and LastAt give as nanoseconds into the step.
 type WindowBucket struct {
-	Step  int64   `json:"n"`
-	Count int64   `json:"c"`
-	Sum   float64 `json:"s"`
-	Min   float64 `json:"lo"`
-	Max   float64 `json:"hi"`
-	First float64 `json:"f"`
-	Last  float64 `json:"l"`
+	Step            int64
+	Count           int64
+	Sum, Min, Max   float64
+	First, Last     float64
+	FirstAt, LastAt int64
 }
 
-// WindowState is one window of one device: its non-empty steps, oldest first. The zero value is
-// an empty window. Values must be added in time order; the caller holds readings back until no
-// earlier one can arrive. The state is a function of the values added alone, so adding the same
-// values again after a restart gives the same results.
+// WindowState is one window of one device: its non-empty steps, oldest first. The zero value is an
+// empty window.
+//
+// Values may be added in any order of time. The state is a function of the values and the order
+// they are added in, so adding the same ones again after a restart gives the same results. A value
+// that comes late counts from then on, and the value read at its own time covers the steps still
+// held, exact to one step.
 type WindowState []WindowBucket
 
-func windowStep(length time.Duration, at time.Time) int64 {
-	step := int64(length / WindowSteps)
-	n := at.UnixNano() / step
-	if at.UnixNano()%step < 0 {
-		n--
+// windowStep is the step at falls in and how far into it that is.
+func windowStep(length time.Duration, at time.Time) (step, offset int64) {
+	size := int64(length / WindowSteps)
+	step, offset = at.UnixNano()/size, at.UnixNano()%size
+	if offset < 0 {
+		step, offset = step-1, offset+size
 	}
-	return n
+	return step, offset
 }
 
-// Add records a value and drops the steps that have left the window. A value the store could not
-// hold (StoredMagnitude) or that is not finite is refused, reporting false.
+// Add records a value and drops the steps that have left the window. It refuses, reporting false,
+// a value that is a whole window older than the newest, that is not finite or that the store could
+// not hold (StoredMagnitude).
 func (w *WindowState) Add(length time.Duration, at time.Time, v float64) bool {
 	if math.IsNaN(v) || math.Abs(v) >= StoredMagnitude {
 		return false
 	}
-	n := windowStep(length, at)
-	b := (*w)[w.live(n):]
-	if k := len(b); k > 0 && b[k-1].Step == n {
-		l := &b[k-1]
-		l.Count++
-		l.Sum += v
-		l.Min, l.Max, l.Last = min(l.Min, v), max(l.Max, v), v
-		*w = b
-		return true
+	n, off := windowStep(length, at)
+	b := *w
+	i := len(b) // where step n is, or belongs
+	for i > 0 && b[i-1].Step >= n {
+		i--
 	}
-	*w = append(b, WindowBucket{Step: n, Count: 1, Sum: v, Min: v, Max: v, First: v, Last: v})
+	if k := len(b); k > 0 && n <= b[k-1].Step-WindowSteps {
+		return false
+	}
+	if i == len(b) || b[i].Step != n {
+		b = slices.Insert(b, i, WindowBucket{Step: n, Min: v, Max: v, First: v, Last: v, FirstAt: off, LastAt: off})
+	}
+	x := &b[i]
+	x.Count++
+	x.Sum += v
+	x.Min, x.Max = min(x.Min, v), max(x.Max, v)
+	if off < x.FirstAt {
+		x.First, x.FirstAt = v, off
+	}
+	if off >= x.LastAt {
+		x.Last, x.LastAt = v, off
+	}
+	live, _ := b.span(b[len(b)-1].Step)
+	*w = slices.Delete(b, 0, live)
 	return true
 }
 
-// live is the index of the oldest bucket still inside the window that ends in step n.
-func (w WindowState) live(n int64) int {
-	i := 0
-	for i < len(w) && w[i].Step <= n-WindowSteps {
-		i++
+// span is the buckets inside the window that ends in step n.
+func (w WindowState) span(n int64) (from, to int) {
+	for from < len(w) && w[from].Step <= n-WindowSteps {
+		from++
 	}
-	return i
-}
-
-// Empty reports whether the window holds nothing at the instant at.
-func (w WindowState) Empty(length time.Duration, at time.Time) bool {
-	return w.live(windowStep(length, at)) == len(w)
+	for to = len(w); to > from && w[to-1].Step > n; to-- {
+	}
+	return from, to
 }
 
 // Value is what fn gives at the instant at, or false when the window holds too few values.
 func (w WindowState) Value(fn WindowFunc, length time.Duration, at time.Time) (float64, bool) {
-	b := w[w.live(windowStep(length, at)):]
+	n, _ := windowStep(length, at)
+	from, to := w.span(n)
+	b := w[from:to]
 	if len(b) == 0 {
 		return 0, false
 	}
@@ -310,4 +326,70 @@ func (w WindowState) Value(fn WindowFunc, length time.Duration, at time.Time) (f
 		return sum / float64(count), true
 	}
 	return 0, false
+}
+
+// Windows is a fixed list of time functions and the distinct windows behind them. It holds no
+// state: the caller keeps one []WindowState per device, from New.
+type Windows struct {
+	Reads    []WindowRead
+	distinct []Window
+	columns  []windowColumns // of each distinct window
+	at       []int           // the window of each read
+}
+
+// NewWindows prepares reads for Add and Values.
+func NewWindows(reads []WindowRead) *Windows {
+	w := &Windows{Reads: reads, at: make([]int, len(reads))}
+	for i, r := range reads {
+		n := slices.Index(w.distinct, r.Window)
+		if n < 0 {
+			n = len(w.distinct)
+			w.distinct = append(w.distinct, r.Window)
+			w.columns = append(w.columns, 0)
+		}
+		w.at[i] = n
+		w.columns[n] |= columnsOf[r.Func]
+	}
+	return w
+}
+
+// New is the empty state of one device.
+func (w *Windows) New() []WindowState { return make([]WindowState, len(w.distinct)) }
+
+// Add records one sample's readings, given by reading, at the instant at. A reading that is not
+// a number is left out. late reports that the reading was a whole window
+// older than the newest of one of them, which did not take it.
+func (w *Windows) Add(state []WindowState, at time.Time, reading func(metric string) (string, bool)) (late bool) {
+	for i, x := range w.distinct {
+		if raw, ok := reading(x.Metric); ok {
+			if v, err := strconv.ParseFloat(raw, 64); err == nil {
+				if !state[i].Add(x.Length, at, v) && math.Abs(v) < StoredMagnitude {
+					late = true
+				}
+			}
+		}
+	}
+	return late
+}
+
+// Values is the value of each of Reads at the instant at, nil where its window has none to give.
+func (w *Windows) Values(state []WindowState, at time.Time) []*float64 {
+	out := make([]*float64, len(w.Reads))
+	for i, r := range w.Reads {
+		if v, ok := state[w.at[i]].Value(r.Func, r.Length, at); ok {
+			out[i] = &v
+		}
+	}
+	return out
+}
+
+// Constants is Values as Sample.UseWindows takes them.
+func (w *Windows) Constants(values []*float64) []Constant {
+	out := make([]Constant, 0, len(values))
+	for i, v := range values {
+		if v != nil {
+			out = append(out, w.Reads[i].Value(*v))
+		}
+	}
+	return out
 }

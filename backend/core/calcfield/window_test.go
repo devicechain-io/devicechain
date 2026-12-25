@@ -4,8 +4,9 @@
 package calcfield
 
 import (
-	"encoding/json"
 	"math/rand"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,8 +115,8 @@ func TestPlanRefusesChainsThroughAWindow(t *testing.T) {
 }
 
 // TestWindowStateMatchesTheValuesInTheWindow compares every function with a plain walk over the
-// readings of the steps the window covers, and a state restored from JSON halfway with one that
-// ran straight through.
+// readings received so far, some of them late, and a state kept and read back at every step with
+// one that ran straight through.
 func TestWindowStateMatchesTheValuesInTheWindow(t *testing.T) {
 	type reading struct {
 		at time.Time
@@ -123,55 +124,129 @@ func TestWindowStateMatchesTheValuesInTheWindow(t *testing.T) {
 	}
 	rng := rand.New(rand.NewSource(7))
 	const length = 10 * time.Minute
-	at := time.Date(1969, 12, 31, 23, 50, 0, 0, time.UTC) // across the epoch: steps must round down
-	var w WindowState
+	stepOf := func(at time.Time) int64 { n, _ := windowStep(length, at); return n }
+	newest := time.Date(1969, 12, 31, 23, 50, 0, 0, time.UTC) // across the epoch: steps must round down
+	windows := NewWindows([]WindowRead{{WindowAvg, Window{"m", length}}, {WindowMin, Window{"m", length}},
+		{WindowMax, Window{"m", length}}, {WindowLast, Window{"m", length}}, {WindowChange, Window{"m", length}}})
+	state, kept := windows.New(), windows.New()
 	var all []reading
-	for i := range 3000 {
-		at = at.Add(time.Duration(rng.Intn(20000)) * time.Millisecond)
+	late, refused := 0, 0
+	var end time.Time // the newest reading the windows were given
+	for i := range 5000 {
+		newest = newest.Add(time.Duration(rng.Intn(20000)) * time.Millisecond)
 		if rng.Intn(200) == 0 {
-			at = at.Add(2 * length)
+			newest = newest.Add(2 * length)
+		}
+		at := newest
+		if i > 0 && rng.Intn(5) == 0 {
+			at = at.Add(-time.Duration(rng.Intn(12*60)) * time.Second)
+			late++
 		}
 		v := float64(rng.Intn(1000))
-		all = append(all, reading{at, v})
-		w.Add(length, at, v)
-		if i == 1500 {
-			data, _ := json.Marshal(w)
-			w = nil
-			if err := json.Unmarshal(data, &w); err != nil {
-				t.Fatal(err)
-			}
+		get := func(string) (string, bool) { return strconv.FormatFloat(v, 'g', -1, 64), true }
+		if at.After(end) || i == 0 {
+			end = at
 		}
-		if len(w) > WindowSteps {
-			t.Fatalf("%d buckets, above %d", len(w), WindowSteps)
+		tooLate := windows.Add(state, at, get)
+		if again := windows.Add(kept, at, get); again != tooLate {
+			t.Fatal("a state that was kept and read back takes other readings")
+		}
+		if held := stepOf(at) > stepOf(end)-WindowSteps; held == tooLate {
+			t.Fatalf("reading %d, %s behind the newest: late=%v", i, end.Sub(at), tooLate)
+		} else if held {
+			all = append(all, reading{at, v})
+		} else {
+			refused++
+		}
+		data := windows.Append(nil, kept)
+		if len(data) > windows.MaxSize() {
+			t.Fatalf("%d bytes, above MaxSize %d", len(data), windows.MaxSize())
+		}
+		if err := windows.Decode(data, kept); err != nil {
+			t.Fatal(err)
 		}
 		var in []reading
 		for _, r := range all {
-			if windowStep(length, r.at) > windowStep(length, at)-WindowSteps {
+			if n := stepOf(r.at); n > stepOf(at)-WindowSteps && n <= stepOf(at) && n > stepOf(end)-WindowSteps {
 				in = append(in, r)
 			}
 		}
-		if oldest := at.Sub(in[0].at); oldest > length {
-			t.Fatalf("a value %s old is in a window of %s", oldest, length)
-		}
-		sum, lo, hi := 0.0, in[0].v, in[0].v
-		for _, r := range in {
-			sum, lo, hi = sum+r.v, min(lo, r.v), max(hi, r.v)
-		}
-		for fn, want := range map[WindowFunc]float64{WindowAvg: sum / float64(len(in)), WindowMin: lo, WindowMax: hi,
-			WindowLast: v, WindowChange: v - in[0].v} {
-			got, ok := w.Value(fn, length, at)
-			if ok != (fn != WindowChange || len(in) > 1) {
-				t.Fatalf("%s: ok=%v over %d values", fn, ok, len(in))
+		want := make([]*float64, len(windows.Reads))
+		if len(in) > 0 {
+			sum, lo, hi := 0.0, in[0].v, in[0].v
+			first, last := in[0], in[0]
+			for i, r := range in {
+				sum, lo, hi = sum+r.v, min(lo, r.v), max(hi, r.v)
+				if r.at.Before(first.at) {
+					first = r
+				}
+				if i > 0 && !r.at.Before(last.at) {
+					last = r
+				}
 			}
-			if ok && got != want {
-				t.Fatalf("reading %d %s: got %v want %v", i, fn, got, want)
+			avg, change := sum/float64(len(in)), last.v-first.v
+			want = []*float64{&avg, &lo, &hi, &last.v, &change}
+			if len(in) == 1 {
+				want[4] = nil
 			}
+		}
+		if got := windows.Values(state, at); !reflect.DeepEqual(got, want) {
+			t.Fatalf("reading %d: got %v want %v", i, shown(got), shown(want))
+		}
+		if got := windows.Values(kept, at); !reflect.DeepEqual(got, want) {
+			t.Fatalf("reading %d, kept and read back: got %v want %v", i, shown(got), shown(want))
 		}
 	}
-	if w.Empty(length, at) || !w.Empty(length, at.Add(length)) {
-		t.Error("Empty must turn true once every step has left the window")
+	if late < 500 || refused < 20 {
+		t.Fatalf("%d late, %d refused: the test covers too little", late, refused)
 	}
-	if w.Add(length, at, StoredMagnitude) {
+}
+
+func shown(v []*float64) []any {
+	out := make([]any, len(v))
+	for i, p := range v {
+		if p != nil {
+			out[i] = *p
+		}
+	}
+	return out
+}
+
+func TestWindowRefusesWhatTheStoreCannotHold(t *testing.T) {
+	var w WindowState
+	if w.Add(time.Minute, time.Unix(0, 0), StoredMagnitude) || len(w) != 0 {
 		t.Error("a value the store cannot hold must be refused")
+	}
+}
+
+// What one device's windows can take up is what a limit is reckoned with, so a change here changes
+// how many devices fit.
+func TestWindowMaxSize(t *testing.T) {
+	for want, fns := range map[int][]WindowFunc{291: {WindowAvg}, 1171: windowFuncs} {
+		var reads []WindowRead
+		for _, fn := range fns {
+			reads = append(reads, WindowRead{fn, Window{"m", MaxWindow}})
+		}
+		if got := NewWindows(reads).MaxSize(); got != want {
+			t.Errorf("%v: %d bytes, want %d", fns, got, want)
+		}
+	}
+}
+
+func TestKeptWindowsThatAreDamagedAreRefused(t *testing.T) {
+	w := NewWindows([]WindowRead{{WindowAvg, Window{"m", time.Minute}}, {WindowLast, Window{"n", time.Minute}}})
+	state := w.New()
+	w.Add(state, time.Unix(1e9, 5), func(string) (string, bool) { return "3", true })
+	data := w.Append(nil, state)
+	for n := range data {
+		if err := w.Decode(data[:n], w.New()); err == nil {
+			t.Errorf("%d of %d bytes were accepted", n, len(data))
+		}
+	}
+	if err := w.Decode(append(data, 0), w.New()); err == nil {
+		t.Error("a byte too many was accepted")
+	}
+	if err := w.Decode([]byte{WindowSteps + 1}, w.New()); err == nil {
+		t.Error("more steps than a window has were accepted")
 	}
 }
