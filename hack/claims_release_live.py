@@ -216,6 +216,7 @@ class Drill:
         row = self.admin("query($t:String!){tenantControlClaims(tenant:$t)"
                          "{generation live incarnation requestId epoch confirmed}}", t=EAST)
         if row["requestId"] and not row["confirmed"]:
+            print("confirming", row["live"], "live claims", flush=True)
             self.admin("mutation($r:ControlClaimsConfirmationRequest!){confirmTenantControlClaims(request:$r){phase}}",
                        r=dict(tenant=EAST, requestId=row["requestId"], expectedIncarnation=row["incarnation"],
                               expectedEpoch=row["epoch"], claimGeneration=row["generation"],
