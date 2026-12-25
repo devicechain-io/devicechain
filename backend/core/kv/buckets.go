@@ -379,7 +379,7 @@ var All = []Bucket{
 			"database to route. It holds 64 group numbers and the tenants pinned by hand, " +
 			"capped at 4096, so it does not scale with fleet size or with tenants. " +
 			"Ingest and persistence services read this mirror when stream sharding is enabled. " +
-			"command-delivery reads it only for the claim-owner transport, which is compiled off. " +
+			"command-delivery reads it only for the claim-owner transport. " +
 			"A full bucket refuses the write and the mirror goes stale, " +
 			"which with S = 1 changes nothing, since there is one shard group.",
 	},

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -319,10 +320,10 @@ func TestSparkplugTenantClaims(t *testing.T) {
 }
 
 // An enforcing build proves the adapters of a tenant that is CLEAN from birth with its own
-// capability, and this build reports none.
+// capability. A build that cannot enforce reports none.
 func TestAnEnforcingBuildNeedsNoAdapterTransport(t *testing.T) {
-	require.Empty(t, buildCapability.Transports)
-	require.False(t, buildCapability.CanEnforce)
+	require.Equal(t, control.Enforced, buildCapability.CanEnforce)
+	require.Equal(t, capabilityOf(control.Enforced), buildCapability)
 	_, _, db, key := historyFixture(t, true)
 	require.NoError(t, initializeCleanHistory(db, key))
 	closeForHistory(t, db, RouteMarkCommandSent, RouteConfirmCommandDispatch)

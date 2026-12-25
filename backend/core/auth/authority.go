@@ -175,8 +175,8 @@ const (
 	// from v1.11): a person's recorded claim on a device's, or a published group version's,
 	// control points.
 	//
-	// 🔴 A HOLD RECORDS AND REFUSES NOTHING IN THIS RELEASE. Granting this authority gives
-	// nobody the power to stop a write, a command or a bulk change.
+	// 🔴 A HOLD REFUSES EFFECTS ONLY IN A TENANT THAT ENFORCES CLAIMS. There this authority is
+	// the power to stop other writers; in SHADOW, the default, a hold records and refuses nothing.
 	//
 	// SEPARATE FROM device:write because a hold is a supervisory instrument over what other
 	// writers may do, not an edit of the device. It is tenant-tier and confers nothing

@@ -1,0 +1,161 @@
+---
+title: 强制执行控制保持
+---
+
+# 强制执行控制保持
+
+从 v2.0 起，平台运维人员可以把租户从 `SHADOW`（[控制保持](./control-holds.md)只做记录）切换到 `ENFORCE`（控制保持会拒绝操作）。强制执行处于[预览](../deployment/versioning-policy.md#preview-interfaces)阶段，在运维人员提出请求之前对所有租户都是关闭的，并且每次只为一个租户开启。升级绝不会开启它。
+
+租户强制执行期间，有效的保持会拒绝它所覆盖的共享配置写入和命令，代码为 `CONTROL_HOLD`。人员自己直接发起的写入或命令仍会执行。批次、批量变更、活动、规则、智能体和服务账号会被拒绝。已经入队的命令在被保持覆盖期间不会发送。
+
+:::warning 保持不是物理联锁
+
+已经到达消息代理或设备的命令无法收回，已经下载更新的设备仍可能安装该更新。绝不要用保持代替物理上锁。
+
+:::
+
+## 租户需要放弃什么 {#costs}
+
+只有通过 MQTT 3.1.1 发送给设备的命令，才会在发送前一直按保持进行检查。租户强制执行期间，其他到达设备的途径都会关闭；租户返回 `SHADOW` 后重新打开：
+
+| 关闭的路径 | 停止的内容 |
+| --- | --- |
+| `MARK_COMMAND_SENT` | 使用 `markCommandSent` 领取命令的传输会被拒绝。 |
+| `CONFIRM_COMMAND_DISPATCH` | 使用 `confirmCommandDispatch` 确认发送的传输会被拒绝。 |
+| `HTTP_PULL` | 设备无法通过 HTTP 拉取命令，其确认也会被拒绝。 |
+| `DESIRED_CONFIGURATION` | 期望配置不会推送到设备。 |
+| `MQTT5` | MQTT 5 设备连接会停止。 |
+| 固件更新 | 新的分配、发布步骤和下载会一直等待，直到租户返回 `SHADOW`。 |
+
+通过 HTTP 拉取命令的设备，必须在其确认得到 `204` 回答之后才能执行该命令。过早执行的设备，可能会执行平台随后拒绝交给它的命令。
+
+## 开始之前 {#before}
+
+- **Kubernetes 1.30 或更高版本，以及由 `dcctl` 安装的发布镜像。** 本地构建、自定义镜像仓库或标签没有已验证的镜像列表。没有该列表，任何租户都不能强制执行。
+- **update-management 功能区。** `default` 和 `full` 配置包含它。使用精简配置时，请先启用它。
+- **没有 MQTT 5 监听器。** 在运行预览版 MQTT 5 监听器的实例上，租户会一直处于 `SHADOW`。就绪检查会列出 `MQTT5_EXCLUSION_UNPROVEN`。
+- **在 v2.0 上、写入者普查已开启时创建的租户。** 请先开启普查，再创建以后需要强制执行的租户。未开启普查时创建的租户，或在 v2.0 之前创建的租户，永远不能强制执行，请求会返回 `TENANT_CREATION_HISTORY_UNAVAILABLE`。这类租户中的保持仍会继续记录。
+- **命令通过 MQTT 发送的租户。** 只要有设备类型使用 `HTTP_PULL` 命令通道，或曾有命令交给 LoRaWAN、LwM2M 或 Sparkplug 传输，租户就会一直处于 `SHADOW`。
+- **暂停自动化工作。** 切换之前已入队的命令会重新评估，并可能被拒绝。
+
+## 1. 开启写入者普查 {#census}
+
+只有在知道哪些进程可以写入该租户时，强制执行才是安全的。普查让 user-management 可以查看实例的 Pod。把以下内容加入值文件，并使用 `dcctl upgrade <provider> <instance> --values <file>` 应用，不要带 `--skip-infrastructure`：
+
+```yaml
+claimReadinessCensus:
+  enabled: true
+```
+
+`dcctl` 会先检查 Kubernetes 版本，并自行提供镜像列表。请等 user-management、device-management 和 command-delivery 全部滚动完成，然后再创建租户。
+
+如果普查已开启但尚未就绪，创建租户会被拒绝。请排除原因，然后使用相同的 ID 重新创建。
+
+## 2. 明确地把租户设为 SHADOW {#shadow}
+
+请在 user-management 的管理 GraphQL 端点 `/api/user-management/admin/graphql` 使用实例管理员身份令牌。读取需要 `tenant:read`，更改需要 `tenant:write`。先读取当前策略，再使用其 `activationRevision` 设置 `SHADOW`：
+
+```graphql
+query Inspect($tenant: String!) {
+  tenantControlAdmissionPolicy(tenant: $tenant) {
+    requestedMode effectiveMode activationRevision effectiveRevision
+  }
+  tenantControlAdmissionReadiness(tenant: $tenant) {
+    prepared active blockers { area code subject }
+  }
+  tenantControlActivation(tenant: $tenant) {
+    requestId phase effectiveMode active fenced blockers { area code subject }
+  }
+}
+```
+
+```graphql
+mutation Shadow($tenant: String!, $revision: String!) {
+  setTenantControlAdmissionPolicy(
+    tenant: $tenant
+    requestedMode: "SHADOW"
+    expectedRevision: $revision
+    reason: "Prepare for enforcement, change 642"
+  ) {
+    activationRevision effectiveRevision
+  }
+}
+```
+
+## 3. 把每条途径各使用一次 {#observe}
+
+在切换前的七天内，当租户处于 `SHADOW` 时，请把以下操作各执行一次：
+
+1. 更改一台设备的共享属性。
+2. 通过批量变更更改共享属性。
+3. 向一台设备发送命令。
+4. 运行一个至少向一台设备发送命令的活动。
+
+使用没有连接任何实体的测试设备即可，但命令必须真正发出。就绪检查会列出 `PATH_OBSERVATION_MISSING` 以及仍然缺少的途径。
+
+## 4. 请求强制执行 {#enforce}
+
+再次运行 `Inspect`。把 `activationRevision` 复制到 `expectedRevision`，把 `effectiveRevision` 复制到 `expectedEffectiveRevision`，并选择一个新的 `requestId`：
+
+```graphql
+mutation Enforce($request: ControlActivationRequest!) {
+  requestTenantControlEnforcement(request: $request) {
+    requestId phase active fenced blockers { area code subject }
+  }
+}
+```
+
+```json
+{
+  "request": {
+    "tenant": "acme",
+    "expectedRevision": "1",
+    "expectedEffectiveRevision": "1",
+    "requestId": "ops-642-enforce",
+    "reason": "Reviewed for change 642",
+    "confirmRouteClosures": false
+  }
+}
+```
+
+| `phase` | 应当怎么做 |
+| --- | --- |
+| `BLOCKED` | 没有任何更改。请处理 `blockers` 指出的问题，然后发送新的请求。 |
+| `CONFIRM_ROUTE_CLOSURES` | 没有任何更改。请查看将要关闭的路径及其代价，然后带上 `confirmRouteClosures: true` 重复该请求。 |
+| `CLOSING_ROUTES` | 某条路径仍在完成之前的工作。请重复同一请求。 |
+| `COMPLETE` | 当 `active` 为 true 且 `fenced` 为 false 时，租户已强制执行。 |
+
+如果没有收到回答，请使用相同的值重复同一请求。不要同时为一个租户请求强制执行和返回 `SHADOW`：该请求可能以受阻告终，并且其路径保持关闭。返回 `SHADOW` 可以修复这种情况。
+
+随后，在一台测试设备上放置保持，并向它发送一个批次命令。该批次会报告这台设备以 `CONTROL_HOLD` 被拒绝，`controlClaims` 会返回 `enforced: true`。
+
+如果保持所覆盖的命令正在发往消息代理，保持会等待该命令。此时 `placeControlHold` 会返回要求重试的错误。请使用相同的 `requestId` 重复请求。`pendingControlHold` 显示正在等待的保持，`cancelPendingControlHold` 可以撤回它。
+
+## 返回 SHADOW {#return}
+
+```graphql
+mutation Return($request: ControlActivationRequest!) {
+  returnTenantControlToShadow(request: $request) {
+    requestId phase active fenced blockers { area code subject }
+  }
+}
+```
+
+使用同样的变量，填入当前修订号、新的 `requestId` 和原因。该操作不要求通过就绪检查。返回会重新打开该请求关闭的所有路径。如果 `tenantControlActivation` 仍然列出已关闭的路径，请重复同一个返回请求。
+
+关闭普查之前，请先把所有正在强制执行的租户返回 `SHADOW`。
+
+## 租户无法切换时 {#blockers}
+
+| 阻碍 | 含义 |
+| --- | --- |
+| `TENANT_CREATION_HISTORY_UNAVAILABLE` | 租户在 v2.0 之前创建，或在未开启普查时创建。它会一直处于 `SHADOW`。 |
+| `PATH_OBSERVATION_MISSING` | 最近七天内没有观察到上述四项操作之一。 |
+| `WRITER_UNVERIFIED`、`LIVE_OLD_WRITER` | 指出的 Pod 无法验证，或运行的是较早的版本。请完成滚动升级或移除该 Pod。 |
+| `USER_MANAGEMENT_RELEASE_UNPROVEN` | 指出的 user-management Pod 不在已验证的镜像列表中。 |
+| `ROUTE_CLOSURE_REFUSED` | 某条路径无法关闭。subject 字段说明原因，例如有设备类型使用 `HTTP_PULL` 通道。 |
+| `MQTT5_EXCLUSION_UNPROVEN` | 实例运行了 MQTT 5 监听器，或无法证明没有该监听器。 |
+| `RECOVERY_REQUIRED` | 正在强制执行的租户有某个服务不再确认其强制执行状态。请把租户返回 `SHADOW`，然后重新请求强制执行。 |
+| `ACTIVATION_KEY_MISSING`、`ACTIVATION_KEY_UNREADABLE` | 签名密钥已丢失，或实例根密钥无法打开它。请恢复密钥数据。 |
+
+在发送过程中停止的 command-delivery 进程可能会阻碍所有租户。`blockedCommandPublishers` 会列出这些进程。当你确定某个进程绝不会恢复时，`assumeCommandPublisherSends` 会记录其发送可能已经送达。这些命令绝不会再次发送，该决定也无法撤销。

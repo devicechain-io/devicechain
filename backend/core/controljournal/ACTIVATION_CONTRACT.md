@@ -67,7 +67,7 @@ must pass the capability probe. The release catalogue must attest the census rea
 every user-management replica as the same build. Include all three areas in the census
 hash and check the live writers again on each pass, even after COMMIT or key creation.
 A blocked return can be retried after the old pods retire. Local SHADOW traffic needs no
-owner census. Enforcement remains compiled off.
+owner census. Only a tenant with a verified ENFORCE activation is enforced.
 
 ## Identity and proofs
 
@@ -247,7 +247,7 @@ the row and the owner's own parts under the owner lock.
 
 ### Enablement blockers (route-bound proofs)
 
-None of these affects a running system while enforcement is compiled off and
+None of these affects a running system while
 nothing calls the route protocol. Each must be closed before it is enabled.
 
 * **Operation deadline.** A route operation may not outlive the placement
@@ -303,10 +303,9 @@ A RELEASED request carries user-management's stored RELEASE evidence, and the ow
 
 **A lost RELEASED answer.** An epoch has one RELEASE, and an owner that stored it accepts no other bytes. The coordinator therefore sends the original RELEASE again, under its original round and census hash, with a fresh deadline and the process that is live now. It does so even if the operation has since moved to a later round. Both owners converge: the one that had finished reads its release back, the other applies it. A late answer to ACK or RELEASED, after the deadline of its request, is refused and settled by the same retry.
 
-The owner transport is compiled off. No listener, mirror task or outbound RPC
-runs in this build. Existing enrolment on 8444 and publisher registration
-continue independently. Ship the required chart changes with the first
-change that starts the transport.
+The owner transport runs where the census and a release catalogue are configured.
+Elsewhere no owner enrols and no outbound RPC succeeds. Enrolment on 8444 and
+publisher registration continue independently.
 
 POST binary evidence to `/internal/claims/v2/{identify,floor,operation,delivery,renew}`
 or CD's `/registered` over TLS 1.3. Each call uses one direct connection,
@@ -351,8 +350,7 @@ Compare the incarnation before taking the lease and again under the tenant lock.
 A recreated tenant can reuse both request ID and epoch.
 The actor comes from the identity. Repeating the same request returns its outcome.
 The coordinator may also decide ABORT on permanent precommit revision drift,
-recording user-management as actor and POLICY_CHANGED as reason. Neither route is
-available in this build. Enforcement remains compiled off.
+recording user-management as actor and POLICY_CHANGED as reason.
 
 Before recording a decision, `AbortTransport.Resolve` must independently confirm
 that **every writer** in each store understands tombstones, including writers
@@ -475,9 +473,8 @@ renews continuity under the open request lease. Only verified lift answers
 from both live owners allow COMPLETE and release of the placement fence.
 See [delivery holds](DELIVERY_HOLD.md) for retry and interval rules.
 
-Both owners construct the transport and attach its mirror. With enforcement
-compiled off they start neither the listener nor the watch. The coordinator
-has no production owner adapters and issues no challenge or statement.
+Both owners construct the transport and attach its mirror. A `claims_dormant`
+build starts neither the listener nor the watch.
 The writer admission gate is installed at floor 0, where it refuses no protocol.
 Placement generation is separate from the route exclusion evidence below.
 
@@ -731,7 +728,7 @@ both command closures above, qualified senders and CLEAN history in the
 same readiness snapshot. The writer census still checks every replica.
 The broker's per-boot drain is independent.
 
-With enforcement compiled off there is no history read or write. With the
+With the
 fence enabled, a winning mark by token or confirmation records EXPOSED and advances the
 generation in the claim transaction. A direct pull or its reclaim does not:
 no adapter receives that command, and HTTP_PULL's own closure and drain
@@ -806,8 +803,8 @@ close before LORAWAN is reported excluded:
 
 ### LwM2M and Sparkplug: enablement blockers
 
-The LwM2M and Sparkplug adapters carry their route fences, compiled off. With
-enforcement off they behave as before. These conditions hold the routes
+The LwM2M and Sparkplug adapters carry their route fences. For a tenant in
+SHADOW they behave as before. These conditions hold the routes
 closed to enforcement, and each needs its own qualification first.
 
 | Priority | Route and adversarial schedule | Required activation condition |

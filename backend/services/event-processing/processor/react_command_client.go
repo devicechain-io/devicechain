@@ -69,7 +69,7 @@ var permanentRejectionCodes = map[string]bool{
 	string(dmcontract.RejectWindowAfterExpiry): true,
 	// A raw Factory Reset is refused identically every time; the rule would otherwise retry it.
 	string(dmcontract.RejectCommandDestructiveRefused): true,
-	// A control hold or claim refusal. Nothing emits these yet (admission is inert in this build);
+	// A control hold or claim refusal. Only a tenant that enforces claims gets these;
 	// they are recognized ahead of the producer so a future refusal is dropped, not retried to the
 	// poison cap. Both name a standing arbitration over the target, which a byte-identical
 	// redelivery cannot change; the typed constants keep a rename from demoting them to retry.

@@ -5,5 +5,6 @@
 
 package control
 
-// Enforced is a build constant: this release records admission evidence only.
-const Enforced = false
+// Enforced is a build constant: this build refuses effects under a claim, but only for a
+// tenant whose activation is verified in ENFORCE. Every other tenant stays in SHADOW.
+const Enforced = true

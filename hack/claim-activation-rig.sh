@@ -123,8 +123,8 @@ judge_readiness() {
       (.blockers | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))' >/dev/null
 }
 
-# Every command route outside the send count blocks each tenant, and nothing in
-# this build clears one. Require all nine, once each and from the right area, then
+# Every command route outside the send count blocks each tenant, and nothing this
+# rig does clears one (it installs no release catalogue). Require all nine, once each and from the right area, then
 # remove them so the cases judge the rest of the list. A subject names a setting
 # and a count. The seeded tokens all start with "apiprobe-", so one that names a
 # seeded object leaks a customer's identifier to a platform operator.
@@ -387,12 +387,14 @@ selftest() {
 PODS
 )"
   jq -e '[.[]|[.area,.subject,.code]]|sort == ([
-    ["device-management","new","WRITER_ENFORCEMENT_UNAVAILABLE"],
+    ["device-management","new","OWNER"],
     ["device-management","copy","WRITER_UNVERIFIED"],
     ["device-management","shared","WRITER_UNVERIFIED"],
     ["command-delivery","shared","WRITER_UNVERIFIED"],
     ["device-management","direct","WRITER_UNVERIFIED"],
     ["command-delivery","direct","WRITER_UNVERIFIED"]]|sort)' <<<"$actual" >/dev/null || die "writer census"
+  jq -e --argjson all "$actual" '. == [$all[]|select(.subject!="new")] and length==5' \
+    <<<"$(blocking <<<"$actual")" >/dev/null || die "an owner's own pod counts as a blocker"
   clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","prepared":true,"ready":true,"active":false,"effectiveMode":"SHADOW","blockers":[]}}}'
   judge_readiness '[]' <<<"$clean" || die "clean readiness"
   extra='[{"area":"device-management","code":"LIVE_OLD_WRITER","subject":"old-dm"}]'
@@ -1491,6 +1493,10 @@ missing_paths() {
 # different service cannot answer the UID/area-bound question for that store.
 inventory() { k get pods -o json | expected_writers "$config"; }
 
+# blocking drops the owners' own pods: this build can enforce, so they block nothing.
+# inventory still lists them as OWNER, because an old or damaged copy counts there.
+blocking() { jq -c 'map(select(.code!="OWNER"))'; }
+
 expected_writers() {
   jq -ce --arg dm "$dm" --arg cd "$cd_area" --arg config "$1" '
     def owner: .metadata.labels["devicechain.io/functional-area"];
@@ -1505,7 +1511,7 @@ expected_writers() {
       select(owner==$area or any(credentials | strings; . as $s |
         $s==$config or startswith($config+"-mount-") or ($logins|index($s))!=null)) |
       {area:$area,subject:.metadata.name,code:(if owner==$area
-        then "WRITER_ENFORCEMENT_UNAVAILABLE" else "WRITER_UNVERIFIED" end)}] |
+        then "OWNER" else "WRITER_UNVERIFIED" end)}] |
     select(length>0)'
 }
 
@@ -1828,7 +1834,7 @@ shadow() {
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   local writers
-  writers="$(inventory)"
+  writers="$(inventory | blocking)"
   base="$(with_paths "$writers" "$(current_paths)")"
   probe "$base"
   shadow_phases

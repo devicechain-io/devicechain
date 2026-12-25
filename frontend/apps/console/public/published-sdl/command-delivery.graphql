@@ -248,8 +248,8 @@ type Command implements Model & TokenReference & MetadataEntity {
     MANUAL for a person acting under their own sign-in, SCHEDULE for a rule reacting to a detection
     or a campaign firing on its schedule, OPTIMIZATION for an agent (including an approved agent
     proposal), a service account, or anything that cannot be shown to be one of those. It is derived from the
-    token the platform verified, never from the request, and no caller can set it. It is recorded
-    only: nothing in this release acts on it. Null means it was not recorded, as for a command
+    token the platform verified, never from the request, and no caller can set it. While the
+    tenant enforces control claims, it decides which holds refuse the command. Null means it was not recorded, as for a command
     written before this field existed or by a previous-release server during an upgrade. Anyone
     who can read the command can read it.
     """
@@ -722,8 +722,8 @@ type CommandBatch implements Model & TokenReference & MetadataEntity {
     How the platform classified this batch's arrival,
     stamped on every command it sent: MANUAL for a person acting under their own sign-in, SCHEDULE
     for a campaign's cycle, OPTIMIZATION for an agent, a service account or anything that cannot
-    be shown to be one of those. A retry records the retrying caller's class. It is recorded only:
-    nothing in this release acts on it. Null means it was not recorded, as for a batch created
+    be shown to be one of those. A retry records the retrying caller's class. While the
+    tenant enforces control claims, it decides which holds refuse a command. Null means it was not recorded, as for a batch created
     before this field existed or by a previous-release server during an upgrade.
     """
     originClass: OriginClass
@@ -1997,8 +1997,8 @@ type AgentProposalSearchResults {
 }
 
 """
-How an effect arrived at the platform, highest first. It
-is recorded, not enforced.
+How an effect arrived at the platform, highest first. While a tenant enforces control claims,
+it decides which holds refuse the effect. Otherwise it is only recorded.
 """
 enum OriginClass {
     """Reserved for an emergency request. Nothing produces it in this release."""

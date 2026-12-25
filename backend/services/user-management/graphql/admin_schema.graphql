@@ -1748,7 +1748,7 @@ type Query {
         """The tenant whose policy to read."""
         tenant: String!
     ): ControlAdmissionPolicy!
-    """Read the tenant's current evidence for future claims enforcement. Requires tenant:read."""
+    """Read the tenant's current evidence for claims enforcement. Requires tenant:read."""
     tenantControlAdmissionReadiness(
         """The tenant whose admission readiness to examine."""
         tenant: String!
@@ -2054,7 +2054,7 @@ type TenantControlAdmissionReadiness {
     ready: Boolean!
     """Whether all prerequisites were verified. Like ready, this is advisory only."""
     prepared: Boolean!
-    """Whether enforcement is active for the tenant. Always false in this preview."""
+    """Whether enforcement is active for the tenant."""
     active: Boolean!
     """Unsatisfied or unverified prerequisites."""
     blockers: [ControlAdmissionReadinessBlocker!]!

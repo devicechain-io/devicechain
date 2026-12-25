@@ -4,15 +4,15 @@ title: 控制保持
 
 # 控制保持
 
-控制保持是某个人对一台设备、或对动态设备组的某个已发布版本所做的有记录的声明：*此人出于此原因保持这些点位，直到此时刻*。自 v1.13 起，原有的控制保持记录操作受[版本策略](../deployment/versioning-policy.md#preview-interfaces)保障。GraphQL 架构提供了待处理控制保持的预览字段。此版本会立即记录控制保持，不会创建待处理记录。
+控制保持是某个人对一台设备、或对动态设备组的某个已发布版本所做的有记录的声明：*此人出于此原因保持这些点位，直到此时刻*。自 v1.13 起，原有的控制保持记录操作受[版本策略](../deployment/versioning-policy.md#preview-interfaces)保障。GraphQL 架构提供了待处理控制保持的预览字段。只有强制执行控制保持的租户才会有待处理的控制保持。
 
-:::warning 保持只做记录。在此版本中它不拒绝任何操作。
+:::warning 保持只在强制执行时才会拒绝操作
 
-不会有任何属性写入、命令、批量变更或计划因为存在保持而被阻止、延迟、取消或改道。每条声明都返回 `enforced: false`，没有任何设置、层级或开关可以开启强制执行。不要依赖保持来保护设备或人员：它是监督记录，不是联锁，也绝不能替代物理上锁。
+除非平台运维人员已为某个租户[开启强制执行](./enforcing-control-holds.md)，否则所有租户都处于 `SHADOW`。在 `SHADOW` 中，保持只做记录，不拒绝任何操作：不会有任何属性写入、命令、批量变更或计划因为它而被阻止、延迟、取消或改道。每条声明的 `enforced` 字段说明当前属于哪种情况。不要依赖保持来保护设备或人员：它不是联锁，也绝不能替代物理上锁。
 
 :::
 
-在此版本中，请用保持来记录谁出于什么原因接管了对什么的监督控制，并在后续版本开始据此行动之前，把保持、角色和流程准备就绪。
+在 `SHADOW` 中，请用保持来记录谁出于什么原因接管了对什么的监督控制，并在强制执行之前把保持、角色和流程准备就绪。
 
 ## 访问权限 {#access}
 
@@ -89,7 +89,7 @@ query {
 
 ## 询问准入会给出什么结论 {#admission}
 
-`controlAdmission` 回答控制准入对最多 500 台设备中每台设备某个点位上的一个效果**会**给出什么结论。它只是证据：此版本不拒绝任何操作。任何回答都不会阻止、延迟或改道一次写入、一条命令或一次批量变更，`enforced` 始终为 `false`，`WOULD_REFUSE` 描述的是后续版本可能做的事，而不是此版本已做的事。该查询是只读的：不获取任何锁，不更改任何内容，也不修复任何内容。
+`controlAdmission` 回答控制准入对最多 500 台设备中每台设备某个点位上的一个效果**会**给出什么结论。它只是证据：任何回答都不会阻止、延迟或改道一次写入、一条命令或一次批量变更。效果真正执行时会重新评估，并且只有在租户强制执行保持期间才会被拒绝，`enforced` 会说明这一点。该查询是只读的：不获取任何锁，不更改任何内容，也不修复任何内容。
 
 ```graphql
 # schema: device-management
@@ -122,7 +122,7 @@ query {
 
 - `ADMITTED`：没有有效声明会拒绝该效果。没有任何声明覆盖的设备也是这个回答。
 - `MANUAL_OVER_HOLD`：某个人直接在另一个人的保持之上操作。这不是拒绝；`claimToken` 指明该保持。
-- `WOULD_REFUSE`：一旦开始强制执行声明，某条有效声明就会拒绝该效果。`wouldRefuseCode` 为 `CONTROL_HOLD` 或 `CONTROL_CLAIM`，`claimToken` 指明该声明。在此版本中，该效果仍会照常进行。
+- `WOULD_REFUSE`：某条有效声明覆盖该效果，并在租户强制执行保持期间拒绝它。`wouldRefuseCode` 为 `CONTROL_HOLD` 或 `CONTROL_CLAIM`，`claimToken` 指明该声明。在 `SHADOW` 中，该效果仍会照常进行。
 
 只有 `EVALUATED` 是证据。请把另外三种状态，以及任何你不认识的状态或结果，视为没有任何方向的证据，绝不要视为已准入。
 
@@ -134,17 +134,19 @@ query {
 
 ## 命令记录了什么 {#command-evidence}
 
+本节描述处于 `SHADOW` 的租户。租户强制执行保持期间，被保持拒绝的命令不会创建；无法读取回答的命令会被拒绝，可以重试。
+
 从 v1.11 起，命令投递会在现有检查通过后记录控制准入证据。单条命令、批次及其重试、活动周期和已批准的智能体提案中的命令均会记录此证据。命令和批次记录的 `originClass` [自 v2.0 起受兼容性保障](../deployment/versioning-policy.md#covered-interfaces)。控制准入的强制执行仍处于预览阶段。
 
 - **询问的对象**是命令自身的效果：命令键、命令所记录的来源类别，单条命令为 `DIRECT`，批次、重试或活动为 `BULK`。活动的命令按 `SCHEDULE` 询问。已批准的智能体提案按 `OPTIMIZATION` 询问，并以提出该提案的智能体的身份询问，绝不以批准它的人的身份询问。
-- **保存的内容**是 `ADMITTED`、`MANUAL_OVER_HOLD`，或后续版本将给出的拒绝代码（`CONTROL_HOLD` 或 `CONTROL_CLAIM`），以及评估该回答时所依据的声明代数。
-- **没有任何功能依据它采取行动。** 记录的回答为 `CONTROL_HOLD` 的命令，其入队、下发和送达与回答为 `ADMITTED` 的命令完全相同。在此版本中，保持不会阻止、延迟或取消任何命令。
+- **保存的内容**是 `ADMITTED`、`MANUAL_OVER_HOLD`，或强制执行时将给出的拒绝代码（`CONTROL_HOLD` 或 `CONTROL_CLAIM`），以及评估该回答时所依据的声明代数。
+- **没有任何功能依据它采取行动。** 记录的回答为 `CONTROL_HOLD` 的命令，其入队、下发和送达与回答为 `ADMITTED` 的命令完全相同。在 `SHADOW` 中，保持不会阻止、延迟或取消任何命令。
 - **没有回答就记录为没有回答。** 当问题无法得到回答时，命令照常创建且不保存任何内容：设备管理在滚动升级期间仍是旧版本、无法访问或响应缓慢，或者其回答无法被此版本完整读取。未得到回答的问题绝不会被记录为 `ADMITTED`。读取有时间上限：每次询问一秒，整个批次五秒。升级前创建的命令，或在升级滚动期间由旧版本的命令投递服务器创建的命令，同样不保存任何内容。
 - **命令投递服务器最多可在两秒内复用租户从未持有声明的证据。** 两秒从发送证据请求时开始计算。租户创建首个声明后的两秒内，已验证设备上的命令仍可能使用缓存，将结果记为 `ADMITTED`，声明代数记为 `0`。如果查询缓存时证据已过期，且命令入队还有可用时间，即使后台刷新仍在进行，服务器也会向设备管理服务查询当前证据。如果限时内没有收到回答，或缓存证据在写入记录前过期，证据字段保持为空。已批准的智能体提案始终需要重新查询。
 
 对于有有效保持的租户，通常每条单独的命令会向 device-management 发送一次证据请求，批次中每组最多 500 台不同的设备会发送一次请求。在入队基准测试中，每次请求增加了几毫秒的延迟。对于从未持有过声明的租户，测试允许单条命令的 p99 延迟最多增加 1 毫秒，批次的 p50 延迟最多增加 5%。测试也会报告批次的 p99，并单独报告有有效保持的租户的延迟。这些数据仅供参考。
 
-该记录留待后续版本据此采取行动，目前还不是 GraphQL API 的字段。要了解收集到了多少证据，请查看[指标参考](../deployment/metrics-reference.md#command-delivery)中的 `control_evidence_devices_total{path, outcome}`：升级完成后 `unavailable` 的占比如果持续存在，说明命令投递无法读取设备管理的回答；`shortcircuit` 统计未经询问而记录的设备数。
+该记录目前还不是 GraphQL API 的字段。要了解收集到了多少证据，请查看[指标参考](../deployment/metrics-reference.md#command-delivery)中的 `control_evidence_devices_total{path, outcome}`：升级完成后 `unavailable` 的占比如果持续存在，说明命令投递无法读取设备管理的回答；`shortcircuit` 统计未经询问而记录的设备数。
 
 ## v1.13 影子模式日志 {#shadow-journal}
 
@@ -156,6 +158,6 @@ v1.13 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员�
 
 ## 检查租户就绪状态 {#control-readiness}
 
-使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪检查的结果不会启用强制执行，此版本仍关闭强制执行。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
+使用带有 `tenant:read` 的实例管理员身份令牌，在管理 GraphQL 端点查询 `tenantControlAdmissionReadiness(tenant: ...)`。通过 `effectiveMode` 和 `blockers` 检查当前状态。就绪检查的结果不会启用强制执行：需要由运维人员[提出请求](./enforcing-control-holds.md)。请等 user-management 完成滚动升级后，再判断短暂出现的 `DATABASE_GUARD_MISSING` 结果。
 
-受支持的安装方式下，写入者清单保持关闭。在 `--values` 文件中，无论将 `claimReadinessCensus.enabled` 设为 `true` 还是 `false`，`dcctl` 都会拒绝。请省略该键。没有清单时，就绪检查无法排除旧版写入者。SHADOW 模式下的控制保留不会阻止操作。
+写入者清单默认关闭。在 `--values` 文件中设置 `claimReadinessCensus.enabled: true` 即可开启，参见[写入者普查](./enforcing-control-holds.md#census)。没有清单时，就绪检查无法排除旧版写入者。SHADOW 模式下的控制保留不会阻止操作。
