@@ -22,6 +22,7 @@ type Documents = {
     "\n  query PreviewRule($input: PreviewRuleInput!) {\n    previewRule(input: $input) {\n      ok\n      firings {\n        occurredAt\n        series\n        signal\n        trace {\n          nodeId\n          kind\n          disposition\n          detail\n        }\n      }\n      stats {\n        eventsScanned\n        firingCount\n        evalErrors\n        wallMs\n        recalculatedSamples\n        calculatedSkips\n      }\n      degraded\n      diagnostics {\n        nodeId\n        severity\n        message\n        code\n        params\n      }\n    }\n  }\n": typeof types.PreviewRuleDocument,
     "\n  query RuleHealth($profileToken: String!) {\n    ruleHealth(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      name\n      status\n      lastFiredAt\n      fireCount\n      lastSignal\n      message\n      historyRemovedAt\n    }\n  }\n": typeof types.RuleHealthDocument,
     "\n  subscription DetectionStream($profileToken: String!) {\n    detectionStream(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      kind\n      edge\n      series\n      occurredTime\n      severity\n      value\n    }\n  }\n": typeof types.DetectionStreamDocument,
+    "\n  query CompileSolution($recipeJson: String!) {\n    compileSolution(recipeJson: $recipeJson) {\n      deviceBundleJson\n      checks {\n        alarmKey\n        expect\n        value\n        seconds\n        passed\n      }\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n": typeof types.CompileSolutionDocument,
 };
 const documents: Documents = {
     "\n  query ValidateDetectionRules($rules: [DetectionRuleInput!]!) {\n    validateDetectionRules(rules: $rules) {\n      valid\n      errors {\n        index\n        token\n        message\n      }\n      warnings {\n        code\n        params\n        message\n      }\n    }\n  }\n": types.ValidateDetectionRulesDocument,
@@ -31,6 +32,7 @@ const documents: Documents = {
     "\n  query PreviewRule($input: PreviewRuleInput!) {\n    previewRule(input: $input) {\n      ok\n      firings {\n        occurredAt\n        series\n        signal\n        trace {\n          nodeId\n          kind\n          disposition\n          detail\n        }\n      }\n      stats {\n        eventsScanned\n        firingCount\n        evalErrors\n        wallMs\n        recalculatedSamples\n        calculatedSkips\n      }\n      degraded\n      diagnostics {\n        nodeId\n        severity\n        message\n        code\n        params\n      }\n    }\n  }\n": types.PreviewRuleDocument,
     "\n  query RuleHealth($profileToken: String!) {\n    ruleHealth(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      name\n      status\n      lastFiredAt\n      fireCount\n      lastSignal\n      message\n      historyRemovedAt\n    }\n  }\n": types.RuleHealthDocument,
     "\n  subscription DetectionStream($profileToken: String!) {\n    detectionStream(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      kind\n      edge\n      series\n      occurredTime\n      severity\n      value\n    }\n  }\n": types.DetectionStreamDocument,
+    "\n  query CompileSolution($recipeJson: String!) {\n    compileSolution(recipeJson: $recipeJson) {\n      deviceBundleJson\n      checks {\n        alarmKey\n        expect\n        value\n        seconds\n        passed\n      }\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n": types.CompileSolutionDocument,
 };
 
 /**
@@ -61,6 +63,10 @@ export function graphql(source: "\n  query RuleHealth($profileToken: String!) {\
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  subscription DetectionStream($profileToken: String!) {\n    detectionStream(profileToken: $profileToken) {\n      ruleId\n      ruleToken\n      kind\n      edge\n      series\n      occurredTime\n      severity\n      value\n    }\n  }\n"): typeof import('./graphql').DetectionStreamDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query CompileSolution($recipeJson: String!) {\n    compileSolution(recipeJson: $recipeJson) {\n      deviceBundleJson\n      checks {\n        alarmKey\n        expect\n        value\n        seconds\n        passed\n      }\n      diagnostics {\n        path\n        code\n      }\n    }\n  }\n"): typeof import('./graphql').CompileSolutionDocument;
 
 
 export function graphql(source: string) {

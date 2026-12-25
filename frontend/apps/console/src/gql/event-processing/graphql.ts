@@ -117,6 +117,17 @@ export type RuleStatus =
    */
   | 'COMPILE_ERROR';
 
+/** (Preview: may change in a minor release.) What an alarm must do in one test. */
+export type SolutionCheckExpectation =
+  /** (Preview: may change in a minor release.) A reading back inside the limit clears the alarm. */
+  | 'CLEARS'
+  /** (Preview: may change in a minor release.) A reading past the limit raises the alarm once. */
+  | 'RAISES'
+  /** (Preview: may change in a minor release.) A reading inside the limit raises nothing. */
+  | 'STAYS_QUIET'
+  /** (Preview: may change in a minor release.) One second before the required time has passed, nothing is raised. */
+  | 'WAITS';
+
 export type ValidateDetectionRulesQueryVariables = Exact<{
   rules: Array<DetectionRuleInput> | DetectionRuleInput;
 }>;
@@ -167,6 +178,13 @@ export type DetectionStreamSubscriptionVariables = Exact<{
 
 
 export type DetectionStreamSubscription = { detectionStream: { ruleId: string, ruleToken: string, kind: string, edge: string, series: string, occurredTime: string, severity: string | null, value: number | null } };
+
+export type CompileSolutionQueryVariables = Exact<{
+  recipeJson: string;
+}>;
+
+
+export type CompileSolutionQuery = { compileSolution: { deviceBundleJson: string | null, checks: Array<{ alarmKey: string, expect: SolutionCheckExpectation, value: number, seconds: number, passed: boolean }>, diagnostics: Array<{ path: string, code: string }> } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -325,3 +343,21 @@ export const DetectionStreamDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DetectionStreamSubscription, DetectionStreamSubscriptionVariables>;
+export const CompileSolutionDocument = new TypedDocumentString(`
+    query CompileSolution($recipeJson: String!) {
+  compileSolution(recipeJson: $recipeJson) {
+    deviceBundleJson
+    checks {
+      alarmKey
+      expect
+      value
+      seconds
+      passed
+    }
+    diagnostics {
+      path
+      code
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<CompileSolutionQuery, CompileSolutionQueryVariables>;

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,24 @@ func TestChecksOnBothSidesOfTheLimit(t *testing.T) {
 				_, waits := values[ExpectWaits]
 				require.Equal(t, strings.Contains(tc.alarm, `"forSeconds":30`), waits)
 			})
+		}
+	}
+}
+
+// The Console's templates, as its own test writes them: each compiles and passes its checks.
+func TestConsoleTemplatesCompile(t *testing.T) {
+	data, err := os.ReadFile("testdata/templates.json")
+	require.NoError(t, err)
+	var recipes []json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &recipes))
+	require.Len(t, recipes, 3)
+	for _, r := range recipes {
+		c, diags := Compile(string(r))
+		require.Empty(t, diags)
+		checks, err := c.RunChecks(context.Background(), "acme", 5*time.Second)
+		require.NoError(t, err)
+		for _, ch := range checks {
+			require.True(t, ch.Passed, "%+v", ch)
 		}
 	}
 }
