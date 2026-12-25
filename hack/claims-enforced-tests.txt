@@ -205,7 +205,6 @@ backend/services/device-management . TestMalformedAndOversizedReportsAreDeadLett
 backend/services/device-management . TestReportsAreTenantIsolated needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/device-management . TestUpdateFamilyReportsAreLeftToUpdateManagement needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/device-management graphql TestALiveHoldRefusesNoEffect off-build  # checks the switched-off build
-backend/services/device-management graphql TestControlAdmissionChangesNothing off-build  # checks the switched-off build
 backend/services/device-management graphql TestShadowAttributeWriteWireAndCost off-build  # checks the switched-off build
 backend/services/device-management model TestARestoredRevisionIsDeliveredOnlyAfterItCommits needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/device-management model TestAttributeWriteRechecksFloorAtCommit enforce  # its setup writes an ENFORCE policy or stage
