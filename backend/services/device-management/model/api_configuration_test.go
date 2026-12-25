@@ -25,8 +25,15 @@ import (
 // configTestApi stands up everything a SHARED device attribute write touches: the device
 // graph, the attribute and group-membership tables, the profile/version tables the
 // declaration resolves through, and the two configuration tables.
+// configTestStore, when set, replaces configTestApi's in-memory store, so that
+// TestShippedDesiredPublishOnPostgres runs the same tests on PostgreSQL.
+var configTestStore func(*testing.T) (*Api, context.Context)
+
 func configTestApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
+	if configTestStore != nil {
+		return configTestStore(t)
+	}
 	return configTestApiAt(t, sqlitetest.MemoryDSN(t))
 }
 

@@ -54,6 +54,10 @@ if [[ "${args[0]:-}" == -run && ( "${GO_TIMING_RUNNER:-go}" == race ||
   package=${args[2]}
   args=(-json "${args[@]}")
 fi
+# Once claims are enforced, the race pass runs the switched-off build (claims-enforced-tests.py).
+if [[ "$(python3 -I hack/claims-enforced-tests.py --twice "$MODULE")" == true ]]; then
+  export GOFLAGS="${GOFLAGS:-} -tags=claims_dormant"
+fi
 started=$EPOCHREALTIME
 hack/go-race.sh "$MODULE" "${args[@]}" 2>&1 | tee "$output_dir/go-race.log"
 # Capture exactly one verdict from the successful command, including its module.

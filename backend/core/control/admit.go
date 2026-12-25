@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// Enforced is a build constant: this release records admission evidence only.
-const Enforced = false
-
 // Kind distinguishes a direct effect from a fan-out, independently of origin class.
 type Kind string
 

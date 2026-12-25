@@ -36,7 +36,6 @@ func TestDirectUnitAdmission(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(t.Context(), "A")
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 	req := &CommandCreateRequest{Token: "one", DeviceToken: "device", Name: "reset"}
 	v := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "A", DeviceID: 17}}
 	api.Replacement = v
@@ -92,7 +91,6 @@ func TestDirectUnitAdmissionRollsBackWithInsert(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(t.Context(), "A")
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 	api.Replacement = resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "A", DeviceID: 17}}
 	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:fail-insert", func(tx *gorm.DB) {
 		if tx.Statement.Table == "command_units" {
@@ -113,7 +111,6 @@ func TestDirectUnitAdmissionRollsBackWithInsert(t *testing.T) {
 func TestUnknownSourceUnitAdmission(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
-	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&unitswap.Gate{}))
 	react := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
 	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	text := func(at time.Time) *string { s := at.Format(time.RFC3339Nano); return &s }
@@ -182,7 +179,6 @@ func TestReactActionUnitAdmission(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 	unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
 	api.Replacement = resolvedTarget{ResolvedUnit: unit}
 	react := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
@@ -239,7 +235,6 @@ func TestAutomationWithoutFrozenUnitIsRefused(t *testing.T) {
 	api := newTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 	api.Replacement = resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42, Generation: 88}}
 	service := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeService, Username: "event-processing"})
 	operator := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "operator", Tenant: "acme"})
@@ -274,7 +269,6 @@ func TestOldAgentProposalRefusedAfterReplacement(t *testing.T) {
 			rig := newCommandRig(t)
 			proposal := rig.pending(t)
 			db := rig.api.RDB.DB(rig.ctx)
-			require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 			unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
 			if replaced == "journal" {
 				unit.Generation = 88 // A replacement predating the local gate.
@@ -299,7 +293,6 @@ func TestBoundAgentProposalRefusedAfterReplacement(t *testing.T) {
 			rig.dec.act.RequiredApprovals = 2
 			rig.dec.exec = execApprove(2, "boss", "second")
 			db := rig.api.RDB.DB(rig.ctx)
-			require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 			unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42}
 			rig.api.Replacement = resolvedTarget{ResolvedUnit: unit}
 			proposal := rig.pending(t)
@@ -344,7 +337,6 @@ func TestBoundAgentProposalRefusedAfterReplacement(t *testing.T) {
 func TestBoundAgentProposalExecutesCurrentUnit(t *testing.T) {
 	rig := newCommandRig(t)
 	db := rig.api.RDB.DB(rig.ctx)
-	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 	unit := unitswap.ResolvedUnit{Tenant: "acme", DeviceID: 42, Generation: 88}
 	require.NoError(t, db.Create(&unitswap.Gate{TenantId: unit.Tenant, DeviceID: unit.DeviceID, Generation: unit.Generation}).Error)
 	rig.api.Replacement = resolvedTarget{ResolvedUnit: unit}
@@ -374,7 +366,6 @@ func TestBoundAgentProposalExecutesCurrentUnit(t *testing.T) {
 func TestHTTPPullReplacement(t *testing.T) {
 	api, ctx := pullApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&unitswap.Gate{}))
 	owner := resolvedTarget{ResolvedUnit: unitswap.ResolvedUnit{Tenant: "A", DeviceID: 17}}
 	api.Replacement = owner
 	a := WithPullUnit(ctx, owner.ResolvedUnit)
