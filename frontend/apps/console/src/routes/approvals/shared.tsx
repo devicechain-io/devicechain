@@ -10,8 +10,8 @@ import { useAuth } from '@/auth/AuthProvider';
 import { getAgentApprovalAccess, getAgentPolicy } from '@/lib/api/agent-policy';
 import { useQuery } from '@/lib/hooks/use-query';
 import { setStepUpReturn } from '@/lib/stepUpReturn';
+import { ReviewFrame, useReturnPath } from './ReviewFrame';
 import { Button } from '@/components/ui/button';
-import { PageShell } from '@/components/ui/page-shell';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -49,7 +49,9 @@ export function ProposalResult({ proposal }: { proposal: Pick<AgentProposal, 'st
   </li>)}</ul></div>;
 }
 
+/** `path` is the review's own page; opened in the inbox, a sign-in returns to the inbox instead. */
 export function StepUpPrompt({ path }: { path: string }) {
+  const returnTo = useReturnPath(path);
   const { t } = useTranslation('approvals');
   const { logout } = useAuth();
   const [open, setOpen] = useState(false);
@@ -57,7 +59,7 @@ export function StepUpPrompt({ path }: { path: string }) {
   const [verified, setVerified] = useState(false);
   return <div role="status" className="space-y-2 rounded-md border border-warning p-4">
     <p>{t(verified ? 'stepUpSuccess' : 'stepUp')}</p>
-    {fallback ? <><p>{t('stepUpUnavailable')}</p><Button onClick={() => { setStepUpReturn(path); void logout(); }}>{t('signInAgain')}</Button></>
+    {fallback ? <><p>{t('stepUpUnavailable')}</p><Button onClick={() => { setStepUpReturn(returnTo); void logout(); }}>{t('signInAgain')}</Button></>
       : !verified && <Button onClick={() => setOpen(true)}>{t('verifyCode')}</Button>}
     <StepUpDialog open={open} onOpenChange={setOpen} onSuccess={() => setVerified(true)} onUnavailable={() => setFallback(true)} />
   </div>;
@@ -72,7 +74,7 @@ export function ApprovalsGate({ children }: { children: ReactNode }) {
   const { claims, identityToken } = useAuth();
   const { t } = useTranslation('approvals');
   if (isScoped(claims)) {
-    return <PageShell title={t('title')}><EmptyState description={t('notAuthorized')} /></PageShell>;
+    return <ReviewFrame title={t('title')}><EmptyState description={t('notAuthorized')} /></ReviewFrame>;
   }
   // Drop policy, proposals and local decision state when another tab changes the session.
   const sessionKey = JSON.stringify([claims?.tenant, claims?.username, identityToken]);
@@ -86,11 +88,11 @@ function InstanceGate({ children }: { children: ReactNode }) {
   // Administering the policy is not approving: an administrator decides alarm proposals only
   // with real approver standing, read the same way as for everyone else.
   const { current: access } = useQuery(getAgentApprovalAccess);
-  if (!data) return <PageShell title={t('title')}>{loading
-    ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</PageShell>;
-  if (!current?.instanceEnabled) return <PageShell title={t('title')}>
+  if (!data) return <ReviewFrame title={t('title')}>{loading
+    ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
+  if (!current?.instanceEnabled) return <ReviewFrame title={t('title')}>
     {error ? <ErrorState description={error} /> : <EmptyState description={t('notEnabled')} />}
-  </PageShell>;
+  </ReviewFrame>;
   // An instance administrator reaches the inbox through the policy, as before.
   return <ApprovalAccess.Provider value={{ canApprove: !!access?.canApprove }}>{children}</ApprovalAccess.Provider>;
 }
@@ -99,8 +101,8 @@ function ApproverGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation('approvals');
   const { claims } = useAuth();
   const { current, loading } = useQuery(getAgentApprovalAccess);
-  if (loading) return <PageShell title={t('title')}><LoadingState description={t('loading')} /></PageShell>;
-  if (!current?.instanceEnabled || !current.canApprove && !hasAuthority(claims, 'command:read')) return <PageShell title={t('title')}><EmptyState description={t('notAuthorized')} /></PageShell>;
+  if (loading) return <ReviewFrame title={t('title')}><LoadingState description={t('loading')} /></ReviewFrame>;
+  if (!current?.instanceEnabled || !current.canApprove && !hasAuthority(claims, 'command:read')) return <ReviewFrame title={t('title')}><EmptyState description={t('notAuthorized')} /></ReviewFrame>;
   // A command reader who is not an approver is let in to READ; whether they may decide is
   // passed down, so an alarm proposal never offers them Approve/Reject the server would refuse.
   return <ApprovalAccess.Provider value={{ canApprove: current.canApprove }}>{children}</ApprovalAccess.Provider>;

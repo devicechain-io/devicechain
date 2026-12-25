@@ -72,7 +72,7 @@ function KillSwitch({ onChanged }: { onChanged: () => void }) {
     <Button variant={data?.actuationOff ? 'outline' : 'destructive'} disabled={!current || busy} loading={busy} onClick={change}>
       {t(data?.actuationOff ? 'turnOn' : 'turnOff')}
     </Button>
-    {stepUp && <StepUpPrompt path="/approvals" />}
+    {stepUp && <StepUpPrompt path="/approvals/proposals" />}
   </SectionPanel>;
 }
 // A command proposal's row says why the proposal needs deciding the way it does; the detail page has them

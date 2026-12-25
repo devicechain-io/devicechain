@@ -6,6 +6,7 @@ import { getDeviceNames } from '@/lib/api/device-management';
 import { getDeviceStates } from '@/lib/api/device-state';
 import { listPresenceTransitions } from '@/lib/api/event-management';
 import { listAgentProposals, proposalPath, type ProposalArea } from '@/lib/api/agent-proposals';
+import { awaitsApproval } from '@/routes/approvals/inbox/awaits';
 import { presenceKind } from '@/lib/presence';
 
 export const FIRST_PAGE = { pageNumber: 1, pageSize: 1 };
@@ -57,11 +58,7 @@ export async function recentDisconnects(now: number, canReadDevices: boolean) {
 
 export async function proposalsForReview(area: ProposalArea, username: string, now: number) {
   const page = await listAgentProposals(area, { pageNumber: 1, pageSize: WORK_PAGE_SIZE, state: 'PROPOSED' });
-  const rows = page.results.filter((proposal) =>
-    proposal.state === 'PROPOSED' && Date.parse(proposal.expiresAt) > now &&
-    (proposal.proposerPrincipal !== username || proposal.impact === 'NORMAL') &&
-    !proposal.approvals.some((approval) => approval.principal === username) &&
-    (!('commandCutoff' in proposal) || !proposal.commandCutoff || Date.parse(proposal.commandCutoff) > now));
+  const rows = page.results.filter((proposal) => awaitsApproval(proposal, username, now));
   return {
     limited: page.pagination.totalRecords == null
       ? page.results.length >= WORK_PAGE_SIZE

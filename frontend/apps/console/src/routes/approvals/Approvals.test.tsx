@@ -54,7 +54,7 @@ beforeEach(() => {
 afterEach(cleanup);
 function show(path = '/approvals/proposal-17') {
   const view = () => <MemoryRouter initialEntries={[path]}><ConfirmProvider><Routes>
-    <Route path="/approvals" element={<ApprovalsPage />} />
+    <Route path="/approvals/proposals" element={<ApprovalsPage />} />
     <Route path="/approvals/:token" element={<ApprovalDetailPage />} />
     <Route path="/approvals/:area/:token" element={<ApprovalDetailPage />} />
   </Routes></ConfirmProvider></MemoryRouter>;
@@ -81,7 +81,7 @@ describe('command proposals in the same approvals inbox', () => {
   it('lists the Commands tab with area-qualified keys, pagination and links', async () => {
     h.list.mockImplementation(async (...args: unknown[]) => ({ results: args[0] === 'command-delivery' ? [commandProposal] : [proposal],
       pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } }));
-    show('/approvals');
+    show('/approvals/proposals');
     await screen.findByRole('link', { name: 'agent-7' });
     fireEvent.click(screen.getByRole('tab', { name: 'Commands' }));
     const link = await screen.findByRole('link', { name: 'agent-7' });
@@ -94,7 +94,7 @@ describe('command proposals in the same approvals inbox', () => {
       results: args[0] === 'command-delivery' ? [commandRow] : [{ ...proposal, reasons: ['ALARM_ONLY_REASON'] }],
       pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } }));
     const openCommands = async () => {
-      show('/approvals'); await screen.findByRole('link', { name: 'agent-7' });
+      show('/approvals/proposals'); await screen.findByRole('link', { name: 'agent-7' });
       fireEvent.click(screen.getByRole('tab', { name: 'Commands' }));
       await screen.findByText('Send command');
     };
@@ -121,7 +121,7 @@ describe('command proposals in the same approvals inbox', () => {
     });
     it('leaves alarm rows as they were: no reasons in the row', async () => {
       listWith({ ...commandProposal, reasons: ['R1'] });
-      show('/approvals'); await screen.findByRole('link', { name: 'agent-7' });
+      show('/approvals/proposals'); await screen.findByRole('link', { name: 'agent-7' });
       expect(screen.queryByText('ALARM_ONLY_REASON')).toBeNull();
       expect(screen.queryByRole('list', { name: 'Reasons' })).toBeNull();
     });
@@ -131,7 +131,7 @@ describe('command proposals in the same approvals inbox', () => {
       if (args[0] === 'command-delivery') throw new GraphQLRequestError('Command proposals unavailable', 503);
       return { results: [proposal], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } };
     });
-    show('/approvals'); await screen.findByRole('link', { name: 'agent-7' });
+    show('/approvals/proposals'); await screen.findByRole('link', { name: 'agent-7' });
     fireEvent.click(screen.getByRole('tab', { name: 'Commands' }));
     await screen.findByText('Command proposals unavailable');
     expect(screen.queryByText('No proposals match this state.')).toBeNull();
@@ -185,7 +185,7 @@ describe('command proposals in the same approvals inbox', () => {
   it('opens on Commands for an approver who can read commands but not alarms', async () => {
     h.authorities = ['agent:admin', 'command:read', 'command:write']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
     h.list.mockResolvedValue({ results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } });
-    show('/approvals');
+    show('/approvals/proposals');
     await waitFor(() => expect(h.list).toHaveBeenCalled());
     expect(h.list.mock.calls[0][0]).toBe('command-delivery');
   });
@@ -202,7 +202,7 @@ describe('command proposals in the same approvals inbox', () => {
   it('opens the inbox on Commands for a command reader who is not an approver', async () => {
     h.authorities = ['command:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
     h.list.mockResolvedValue({ results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } });
-    show('/approvals');
+    show('/approvals/proposals');
     await waitFor(() => expect(h.list).toHaveBeenCalled());
     expect(h.list.mock.calls[0][0]).toBe('command-delivery');
   });
@@ -266,12 +266,12 @@ describe('command proposals in the same approvals inbox', () => {
   });
 });
 
-describe.each(['/approvals', '/approvals/proposal-17'])('session changes on %s', path => {
+describe.each(['/approvals/proposals', '/approvals/proposal-17'])('session changes on %s', path => {
   it.each(['tenant', 'username', 'identityToken'] as const)('clears proposals and refetches when %s changes', async field => {
     const { refreshAuth } = show(path);
     await screen.findByText(proposal.rationale!);
     const policyCalls = h.policy.mock.calls.length;
-    const read = path === '/approvals' ? h.list : h.get;
+    const read = path === '/approvals/proposals' ? h.list : h.get;
     expect(read).toHaveBeenCalledTimes(1);
 
     let resolve!: (value: AgentProposal) => void;
@@ -446,7 +446,7 @@ describe('inbox and kill switch', () => {
   it.each(['EXECUTED', 'REFUSED'] as const)('shows %s with the approvers, deciding person and result in the inbox', async state => {
     h.list.mockResolvedValue({ results: [{ ...proposal, state, reasons: ['DEPENDENCY_CHANGED'], decidedBy: 'carol' }],
       pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } });
-    show('/approvals');
+    show('/approvals/proposals');
     await screen.findByRole('link', { name: 'agent-7' });
     const row = screen.getByRole('row', { name: /agent-7/ });
     expect(row.textContent).toContain(state === 'EXECUTED' ? 'Executed' : 'Refused');
@@ -455,7 +455,7 @@ describe('inbox and kill switch', () => {
     expect(row.textContent).toContain(state === 'EXECUTED' ? 'Action carried out: Clear alarms (2 alarms).' : 'Nothing was changed');
   });
   it('confirms turning off, sends false without step-up, then refetches policy', async () => {
-    show('/approvals');
+    show('/approvals/proposals');
     fireEvent.click(await screen.findByRole('button', { name: 'Turn agent actions off' }));
     const dialog = await screen.findByRole('dialog');
     expect(h.setActuation).not.toHaveBeenCalled();
@@ -471,17 +471,17 @@ describe('inbox and kill switch', () => {
     h.stepUp.mockRejectedValue(serverError('STEP_UP_SSO'));
     policy.actuationOff = true;
     h.setActuation.mockRejectedValue(serverError('STEP_UP_REQUIRED'));
-    show('/approvals');
+    show('/approvals/proposals');
     fireEvent.click(await screen.findByRole('button', { name: 'Turn agent actions back on' }));
     await screen.findByText('Approving needs a fresh second factor');
     expect(h.setActuation).toHaveBeenCalledExactlyOnceWith(true);
     await verifyStepUp();
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }));
-    expect(consumeStepUpReturn()).toBe('/approvals'); expect(h.logout).toHaveBeenCalledTimes(1);
+    expect(consumeStepUpReturn()).toBe('/approvals/proposals'); expect(h.logout).toHaveBeenCalledTimes(1);
   });
   it('never queries proposals when the instance is disabled', async () => {
     policy.instanceEnabled = false;
-    show('/approvals');
+    show('/approvals/proposals');
     await screen.findByText('Agent actions are not enabled on this instance.');
     expect(h.policy).toHaveBeenCalledTimes(1); expect(h.list).not.toHaveBeenCalled();
     expect(h.get).not.toHaveBeenCalled();
@@ -491,13 +491,13 @@ describe('inbox and kill switch', () => {
     await screen.findByText('Agent actions are not enabled on this instance.');
     expect(h.get).not.toHaveBeenCalled();
   });
-  it.each(['/approvals', '/approvals/proposal-17'])('refuses %s without agent:admin before any API call', async path => {
+  it.each(['/approvals/proposals', '/approvals/proposal-17'])('refuses %s without agent:admin before any API call', async path => {
     h.authorities = ['alarm:read']; h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false }); show(path);
     await screen.findByText('You are not authorized to review agent proposals.');
     expect(h.policy).not.toHaveBeenCalled(); expect(h.list).not.toHaveBeenCalled(); expect(h.get).not.toHaveBeenCalled();
   });
   it('queries pending proposals and links to the detail with untrusted text kept plain', async () => {
-    show('/approvals');
+    show('/approvals/proposals');
     const link = await screen.findByRole('link', { name: 'agent-7' });
     expect(link.getAttribute('href')).toBe('/approvals/proposal-17');
     expect(h.list).toHaveBeenCalledExactlyOnceWith({ pageNumber: 1, pageSize: 25, state: 'PROPOSED' });
@@ -511,7 +511,7 @@ describe('approver inbox visibility', () => {
   it('loads proposals for an approver without agent:admin, without policy or kill switch', async () => {
     h.authorities = ['alarm:write', 'alarm:read'];
     h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true });
-    show('/approvals');
+    show('/approvals/proposals');
     await screen.findByText(proposal.rationale!);
     expect(h.list).toHaveBeenCalledTimes(1);
     expect(h.access).toHaveBeenCalledTimes(1);
@@ -521,7 +521,7 @@ describe('approver inbox visibility', () => {
   it.each([false, true])('refuses a non-approver or disabled instance (%s)', async disabled => {
     h.authorities = ['alarm:write'];
     h.access.mockResolvedValue({ instanceEnabled: !disabled, canApprove: disabled });
-    show('/approvals');
+    show('/approvals/proposals');
     await waitFor(() => expect(h.access).toHaveBeenCalledTimes(1));
     await screen.findByText('You are not authorized to review agent proposals.');
     expect(h.list).not.toHaveBeenCalled();

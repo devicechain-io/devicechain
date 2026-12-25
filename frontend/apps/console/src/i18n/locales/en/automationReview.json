@@ -171,6 +171,7 @@
   "approvalHours": "Approval lifetime (hours)",
   "factorMinutes": "Second-factor maximum age (minutes)",
   "saveProtection": "Save protection",
+  "currentProtection": "Protection in effect now",
   "pendingProtection": "Pending protection change",
   "cancelPolicyChange": "Cancel policy change",
   "approvalsSetting": "Required approvals: {{count}}",

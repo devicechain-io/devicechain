@@ -1,0 +1,41 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import '@/i18n/lazy/approvalsInbox';
+import { lazy, type ComponentType } from 'react';
+import { proposalPath } from '@/lib/api/agent-proposals';
+import type { ApprovalKind } from './model';
+
+interface Review {
+  /** The review and its decision, drawn in the inbox: the same component as on the item's own page. */
+  Component: ComponentType<{ id: string }>;
+  /** The item's own page. */
+  path: (id: string) => string;
+}
+
+const proposal = (area: 'device-management' | 'command-delivery'): Review => ({
+  Component: lazy(async () => {
+    const { ProposalReview } = await import('../ApprovalDetailPage');
+    return { default: ({ id }: { id: string }) => <ProposalReview area={area} token={id} /> };
+  }),
+  path: id => proposalPath(area, id),
+});
+
+export const REVIEWS: Record<ApprovalKind, Review> = {
+  'alarm-proposal': proposal('device-management'),
+  'command-proposal': proposal('command-delivery'),
+  'rule-review': {
+    Component: lazy(async () => {
+      const { RuleReview } = await import('@/routes/automation-reviews/AutomationReviewPage');
+      return { default: ({ id }: { id: string }) => <RuleReview token={id} /> };
+    }),
+    path: id => `/automation-reviews/${encodeURIComponent(id)}`,
+  },
+  'protection-change': {
+    Component: lazy(async () => {
+      const { ProtectionChangeReview } = await import('@/routes/automation-reviews/PolicyChangeReview');
+      return { default: ({ id }: { id: string }) => <ProtectionChangeReview profileToken={id} /> };
+    }),
+    path: id => `/device-profiles/${encodeURIComponent(id)}?tab=change-review`,
+  },
+};

@@ -171,6 +171,7 @@
   "approvalHours": "Vigencia de la aprobación (horas)",
   "factorMinutes": "Antigüedad máxima del segundo factor (minutos)",
   "saveProtection": "Guardar protección",
+  "currentProtection": "Protección vigente ahora",
   "pendingProtection": "Cambio de protección pendiente",
   "cancelPolicyChange": "Cancelar cambio de política",
   "approvalsSetting": "Aprobaciones necesarias: {{count}}",

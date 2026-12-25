@@ -61,6 +61,14 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // The approvals inbox reads its waiting lists through documents of its own, for the same reason.
+    './src/gql/approvals-inbox/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/approvals-inbox.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
       documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],

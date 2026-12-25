@@ -14,10 +14,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { CopyToken } from '@/components/ui/copy-token';
-import { PageShell } from '@/components/ui/page-shell';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { ReviewFrame, useReviewChanged } from './ReviewFrame';
+import { UntrustedText } from './UntrustedText';
 import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from './shared';
 
 import { useProposalDecision } from './useProposalDecision';
@@ -34,13 +35,19 @@ function useExpired(expiresAt: string | undefined): boolean {
 export default function ApprovalDetailPage({ area: selectedArea }: { area?: ProposalArea }) {
   const { token = '', area: routeArea } = useParams();
   const area = selectedArea ?? (routeArea === 'command-delivery' ? 'command-delivery' : 'device-management');
+  return <ProposalReview area={area} token={token} />;
+}
+/** One proposal with its decision, on its own page or in the inbox. */
+export function ProposalReview({ area, token }: { area: ProposalArea; token: string }) {
   return <ApprovalsGate><Detail key={JSON.stringify([area, token])} area={area} token={token} /></ApprovalsGate>;
 }
 function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const { t } = useTranslation('approvals');
   const { claims } = useAuth();
   const command = area === 'command-delivery';
-  const [version, reload] = useReload();
+  const [version, reread] = useReload();
+  const changed = useReviewChanged();
+  const reload = () => { reread(); changed(); };
   const { data: proposal, current, loading, error } = useQuery(() => command ? getAgentProposal(area, token) : getAgentProposal(token), [area, token, version], [area, token]);
   const snapshot = proposal?.kind === 'COMMAND_SEND' ? commandSnapshot(proposal) : null;
   const { canApprove } = useApprovalAccess();
@@ -53,13 +60,12 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const expired = useExpired(proposal?.expiresAt);
   const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload);
   const canAct = ready && (!command || snapshot !== null) && !expired;
-  if (!proposal) return <PageShell title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</PageShell>;
-  return <PageShell title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
+  if (!proposal) return <ReviewFrame title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
+  return <ReviewFrame title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
       <Button disabled={!canAct || selfApproval} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
-    </>}>
-    <div className="space-y-4">
+    </>} notices={<>
       {error && <ErrorState description={error} />}
       {mutationError && <ErrorState description={mutationError} />}
       {stepUp && <StepUpPrompt path={proposalPath(area, token)} />}
@@ -73,6 +79,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
         <Button type="submit" disabled={!canAct || noteTooLong}>{t('submitReject')}</Button>
         <Button variant="outline" disabled={busy} onClick={() => setRejecting(false)}>{t('common:cancel')}</Button>
       </form></SectionPanel>}
+    </>}>
       {command && proposal.kind === 'COMMAND_SEND' ? <CommandProposalReview proposal={proposal} snapshot={snapshot} /> : <SectionPanel title={t('action')}><dl className="space-y-3">
         <dt>{t('kind')}</dt><dd>{t(proposal.kind)}</dd>
         <dt>{t('targets')}</dt><dd>{proposal.targetCount}<ul>{proposal.targets.map(target => <li className="font-mono break-all" key={target}>{target}</li>)}</ul></dd>
@@ -87,7 +94,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
         <p>{proposal.proposerClient}</p><p>{t('actingFor', { principal: proposal.proposerPrincipal })}</p>
         {(command || !proposal.clientAttested) && <Badge variant={proposal.clientAttested ? 'secondary' : 'warning'}>{t(proposal.clientAttested ? 'attested' : 'unverified')}</Badge>}
         {command && <p>{t('policyVersion')}: {proposal.policyVersion}</p>}
-        {!command && <><h3 className="mt-3 font-medium">{t('agentRationale')}</h3><p className="whitespace-pre-wrap break-words">{proposal.rationale}</p></>}
+        {!command && <><h3 className="mt-3 font-medium">{t('agentRationale')}</h3><UntrustedText value={proposal.rationale ?? ''} /></>}
       </SectionPanel>
       <SectionPanel title={t('decision')}><dl className="space-y-3">
         <dt>{t('state')}</dt><dd>{t(proposal.state)}</dd>
@@ -103,6 +110,5 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
           <ul>{proposal.approvals.map(a => <li key={a.principal}>{t('recordedApproval', { principal: a.principal, when: formatTime(a.approvedAt) })}</li>)}</ul>
         </dd>
       </dl></SectionPanel>
-    </div>
-  </PageShell>;
+  </ReviewFrame>;
 }

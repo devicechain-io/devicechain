@@ -171,6 +171,7 @@
   "approvalHours": "Gültigkeit der Genehmigung (Stunden)",
   "factorMinutes": "Maximales Alter des zweiten Faktors (Minuten)",
   "saveProtection": "Schutz speichern",
+  "currentProtection": "Derzeit geltender Schutz",
   "pendingProtection": "Ausstehende Schutzänderung",
   "cancelPolicyChange": "Richtlinienänderung abbrechen",
   "approvalsSetting": "Erforderliche Genehmigungen: {{count}}",

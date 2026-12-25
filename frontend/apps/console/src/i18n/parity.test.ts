@@ -122,6 +122,7 @@ describe('the shipped registries carry every namespace', () => {
     adminNav: () => import('@/routes/admin/catalog'),
     adminSettings: () => import('@/i18n/lazy/adminSettings'),
     aiProviders: () => import('@/routes/admin/ai-providers/catalog'),
+    approvalsInbox: () => import('@/i18n/lazy/approvalsInbox'),
     automationReview: () => import('@/i18n/lazy/automationReview'),
     bulkChanges: () => import('@/i18n/lazy/bulkChanges'),
     commandBatches: () => import('@/i18n/lazy/commandBatches'),

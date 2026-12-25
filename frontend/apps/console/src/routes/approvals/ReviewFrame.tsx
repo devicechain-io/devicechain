@@ -1,0 +1,46 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { createContext, useContext, type ReactNode } from 'react';
+import { PageShell } from '@/components/ui/page-shell';
+
+/**
+ * Set by the approvals inbox around a review it shows in place. A review drawn without it is on its own page.
+ */
+export interface EmbeddedReviewValue {
+  /** Where a sign-in made for a fresh second factor comes back to. */
+  returnTo: string;
+  /** Called after the review changed something, so the list is read again. */
+  onChanged: () => void;
+}
+const noop = () => {};
+export const EmbeddedReview = createContext<EmbeddedReviewValue | null>(null);
+export const useEmbedded = () => useContext(EmbeddedReview) !== null;
+export const useReturnPath = (ownPage: string) => useContext(EmbeddedReview)?.returnTo ?? ownPage;
+export const useReviewChanged = () => useContext(EmbeddedReview)?.onChanged ?? noop;
+
+/**
+ * The frame of one review, on its own page or opened in the inbox. In the inbox what is being decided comes
+ * first and the decision last, with `notices` (refusals, the second factor, a rejection note) next to the
+ * buttons that caused them.
+ */
+export function ReviewFrame({ title, titleAdornment, description, action, notices, banner, children }: {
+  title: string;
+  titleAdornment?: ReactNode;
+  description?: ReactNode;
+  action?: ReactNode;
+  notices?: ReactNode;
+  banner?: string;
+  children?: ReactNode;
+}) {
+  if (useEmbedded()) {
+    return <section aria-label={title} className="space-y-4">
+      {children}
+      {notices}
+      {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
+    </section>;
+  }
+  return <PageShell title={title} titleAdornment={titleAdornment} description={description} action={action} banner={banner}>
+    <div className="space-y-4">{notices}{children}</div>
+  </PageShell>;
+}

@@ -16,10 +16,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
-import { PageShell } from '@/components/ui/page-shell';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { Outcome, ReviewTable, reviewErrorKey, reviewPath } from './shared';
 
@@ -29,6 +29,11 @@ const CHANGE_COLUMNS = ['device', 'kind', 'subject', 'baseTime', 'draftTime', 's
 
 export default function AutomationReviewPage() {
   const { token = '' } = useParams();
+  return <RuleReview token={token} />;
+}
+
+/** One change review with its decision, on its own page or in the approvals inbox. */
+export function RuleReview({ token }: { token: string }) {
   const { claims, identityToken } = useAuth();
   return <Detail key={JSON.stringify([token, claims?.tenant, claims?.username, identityToken])} token={token} />;
 }
@@ -38,7 +43,9 @@ function Detail({ token }: { token: string }) {
   const { claims } = useAuth();
   const write = hasAuthority(claims, 'device:write');
   const { toast } = useToast();
-  const [version, reload] = useReload();
+  const [version, reread] = useReload();
+  const changed = useReviewChanged();
+  const reload = () => { reread(); changed(); };
   const { data: review, current, loading, error } = useQuery(() => getAutomationReview(token), [token, version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -67,17 +74,23 @@ function Detail({ token }: { token: string }) {
     try { await navigator.clipboard.writeText(window.location.origin + reviewPath(token)); toast(t('copied')); }
     catch { setMutationError(t('copyFailed')); }
   };
-  if (!review) return <PageShell title={t('title')}>{loading ? <LoadingState description={t('loading')} />
-    : <ErrorState description={error || t('notFound')} />}</PageShell>;
+  if (!review) return <ReviewFrame title={t('title')}>{loading ? <LoadingState description={t('loading')} />
+    : <ErrorState description={error || t('notFound')} />}</ReviewFrame>;
   const outcomeStyle = review.outcome === 'PASSED' ? 'border-success bg-success/10' : review.outcome === 'FAILED'
     ? 'border-destructive bg-destructive/10' : review.outcome === 'INCONCLUSIVE' ? 'border-warning bg-warning/10' : 'border-border bg-muted';
-  return <PageShell title={t('title')} description={token} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
+  return <ReviewFrame title={t('title')} description={token} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     action={<><Button variant="outline" onClick={() => void copy()}>{t('copyLink')}</Button>
       {write && approvable(review) && <Button disabled={!current || busy} onClick={() => void act(true)}>{t('approve')}</Button>}
-      {write && rejectable(review) && <Button variant="destructive" disabled={!current || busy} onClick={() => setRejecting(true)}>{t('reject')}</Button>}</>}>
-    <div className="space-y-4">
+      {write && rejectable(review) && <Button variant="destructive" disabled={!current || busy} onClick={() => setRejecting(true)}>{t('reject')}</Button>}</>}
+    notices={<>
       {error && <ErrorState description={error} />}{mutationError && <ErrorState description={mutationError} />}
       {stepUp && <StepUpPrompt path={reviewPath(token)} />}
+      {write && rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>
+        <label htmlFor="review-note">{t('note')}</label><Input id="review-note" value={note} onChange={e => setNote(e.target.value)} />
+        <Button type="submit" disabled={!current || busy}>{t('submitReject')}</Button>
+        <Button type="button" variant="outline" onClick={() => setRejecting(false)}>{t('cancel')}</Button>
+      </form></SectionPanel>}
+    </>}>
       <div className={`rounded-md border p-4 ${outcomeStyle}`} role="status"><Outcome outcome={review.outcome} /></div>
       {review.consumedVersion != null && <p>{t('consumedVersion', { version: review.consumedVersion })}</p>}
       {review.matchesCurrentDraft === false && <div role="status" className="rounded-md border border-warning p-4">{t('stale')}</div>}
@@ -90,11 +103,6 @@ function Detail({ token }: { token: string }) {
         <p className="mt-3">{t('fidelity')}</p>
         {review.fidelity?.status === 'UNSUPPORTED' && <><Badge variant="warning">{t('unsupported')}</Badge><ul>{review.fidelity.reasons.map(r => <li key={r}>{r}</li>)}</ul></>}
       </SectionPanel>
-      {write && rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>
-        <label htmlFor="review-note">{t('note')}</label><Input id="review-note" value={note} onChange={e => setNote(e.target.value)} />
-        <Button type="submit" disabled={!current || busy}>{t('submitReject')}</Button>
-        <Button type="button" variant="outline" onClick={() => setRejecting(false)}>{t('cancel')}</Button>
-      </form></SectionPanel>}
       <SectionPanel title={t('expectations')}><ReviewTable headings={EXPECTATION_COLUMNS.map(k => t(k))}>
         {review.expectations?.map(e => <tr key={e.index}><td>{e.name}</td><td>{t(e.window)}</td>
           <td>{t('comparison', { was: t(e.baseline), now: t(e.verdict) })}</td><td>{e.reason}</td>
@@ -114,8 +122,7 @@ function Detail({ token }: { token: string }) {
         <ul>{review.approvals?.map(a => <li key={a.principal}>{a.principal} · {formatTime(a.approvedAt)}</li>)}</ul>
         <p>{review.decidedBy} {formatTime(review.decidedAt)} {review.note}</p>
       </SectionPanel>
-    </div>
-  </PageShell>;
+  </ReviewFrame>;
 }
 
 function WindowResult({ window: w }: { window: NonNullable<AutomationReview['windowResults']>[number] }) {

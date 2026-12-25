@@ -171,6 +171,7 @@
   "approvalHours": "批准有效期（小时）",
   "factorMinutes": "二次验证的最长有效时间（分钟）",
   "saveProtection": "保存保护设置",
+  "currentProtection": "当前生效的保护",
   "pendingProtection": "待生效的保护变更",
   "cancelPolicyChange": "取消策略变更",
   "approvalsSetting": "所需审批数：{{count}}",
