@@ -387,6 +387,7 @@ func TestReplacementConfirmationReadsTheUpdatesAgain(t *testing.T) {
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
 	owner.updates = []unitswap.OpenUpdate{{Ticket: "t-1", PodUID: "pod-1"}}
 	require.ErrorIs(t, swap(nil), unitswap.ErrBlocked)
+	require.NotEmpty(t, owner.asked, "fail here, not by a panic that stops the package")
 	b := owner.asked[0].Binding
 	owner.updates = nil
 	require.NoError(t, swap(&b, &ReplacementConfirmation{Reason: "node is off", OpenUpdates: &[]string{"t-1"}}))
@@ -403,6 +404,7 @@ func TestClaimsReplacementWaitsForEarlierSends(t *testing.T) {
 	owner.open = []int{2}
 	err := swap(nil)
 	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	require.NotEmpty(t, owner.asked)
 	b := owner.asked[0].Binding
 	for _, part := range []string{b.Operation, "2 command sends", "pod-of-the-send", "blockedCommandPublishers"} {
 		require.ErrorContains(t, err, part)
@@ -433,6 +435,7 @@ func TestClaimsReplacementWaitsForAPullAfterTheTypeChange(t *testing.T) {
 	owner.open = []int{1}
 	require.ErrorContains(t, swap(nil), "1 command sends")
 	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+	require.NotEmpty(t, owner.asked)
 	b := owner.asked[0].Binding
 	owner.open = nil
 	require.NoError(t, swap(&b))
@@ -461,6 +464,7 @@ func TestClaimsReplacementRefusesAnotherActivationAtTheSwap(t *testing.T) {
 				return
 			}
 			owner.clear = nil
+			require.NotEmpty(t, owner.asked)
 			b := owner.asked[0].Binding
 			require.NoError(t, swap(&b))
 			require.EqualValues(t, 18, owner.asked[len(owner.asked)-2].Epoch, "the resume drained under the old activation")

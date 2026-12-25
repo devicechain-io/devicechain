@@ -170,6 +170,17 @@ func TestControlClaimSweepTaskMarksLapsedClaims(t *testing.T) {
 	pool.SetMaxOpenConns(1)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&model.ControlClaim{}, &model.ControlClaimHead{}))
+	// The store keeps its hold requests in a table of its own, which a build that
+	// enforces reads on every pass.
+	require.NoError(t, db.Table("control_hold_intents").AutoMigrate(&struct {
+		TenantId                       string `gorm:"primaryKey"`
+		RequestID                      string `gorm:"primaryKey"`
+		Phase                          string
+		StartedAt                      time.Time
+		Request, Seal, Drain, Decision []byte
+		Blockers                       *int64
+		Reopened                       bool
+	}{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "acme")
 	seed := func(token string, lease time.Time) {

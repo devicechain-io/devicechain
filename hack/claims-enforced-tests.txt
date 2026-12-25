@@ -196,6 +196,12 @@ backend/services/command-delivery processor TestWithoutASourceDispatchDoesNotWai
 backend/services/command-delivery processor TestWritebackRequiresOriginalResponse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestWritebackTruncatedResponse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestWritebackWithoutNonce needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestConfigurationDeliveryLoop needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestForgedReportsAreRefused needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestMalformedAndOversizedReportsAreDeadLettered needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestReportsAreTenantIsolated needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestUpdateFamilyReportsAreLeftToUpdateManagement needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestControlClaimSweepEnforcesNothing off-build  # checks the switched-off build
 backend/services/device-management graphql TestALiveHoldRefusesNoEffect off-build  # checks the switched-off build
 backend/services/device-management graphql TestControlAdmissionChangesNothing off-build  # checks the switched-off build
 backend/services/device-management graphql TestShadowAttributeWriteWireAndCost off-build  # checks the switched-off build

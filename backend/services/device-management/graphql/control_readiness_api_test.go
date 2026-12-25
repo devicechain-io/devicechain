@@ -41,7 +41,8 @@ func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 	api := model.NewApi(&rdb.RdbManager{Database: primary})
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &controljournal.Policy{}, &controljournal.Row{},
-		&model.Device{}, &model.DeviceType{}, &model.Integration{}, &model.CommandDefinition{}, &model.DeviceConfigurationRevision{}))
+		&model.Device{}, &model.DeviceType{}, &model.Integration{}, &model.CommandDefinition{}, &model.DeviceConfigurationRevision{},
+		&model.DeviceRouteExclusion{}))
 	pull := &model.DeviceType{}
 	pull.TenantId, pull.Token = "acme", "meter"
 	pull.CommandChannel.String, pull.CommandChannel.Valid = model.CommandChannelHTTPPull, true
