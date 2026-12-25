@@ -283,19 +283,22 @@ Las intenciones que actúan son una versión preliminar y están desactivadas de
 3. Haz que la versión publicada se [revise y apruebe](#intent-promotion-review).
 4. Llama a `prepareIntentExecution(token, version, approvalDigest)` en el endpoint de automation. Vuelve a comprobar la aprobación y a los revisores y entrega los términos a device-management. Todavía no actúa nada.
 5. Lee `intentExecution(intentToken)` en el endpoint de device-management: la especificación exacta, el número de dispositivos revisados y cuándo termina la aprobación.
-6. Llama a `startIntentExecution(intentToken, termsDigest)` con el `termsDigest` que leíste. Requiere `intent:actuation-policy`, `device:write` y `fleet:operate`, tu propia sesión y un segundo factor verificado en los últimos cinco minutos. Los cambios masivos se ejecutan en tu nombre, así que se detienen si pierdes esos permisos.
+6. Llama a `startIntentExecution(intentToken, termsDigest)` con el `termsDigest` que leíste. Requiere `intent:actuation-policy`, `device:write` y `fleet:operate`, tu propia sesión y un segundo factor verificado en los últimos cinco minutos. Los cambios masivos se ejecutan en tu nombre, así que la intención se detiene si pierdes esos permisos.
 
 ### Qué la limita {#acting-intents-limits}
 
 - Un cambio masivo a la vez por intención, con al menos 15 minutos entre ellos, para 50 dispositivos como máximo y a un dispositivo por segundo.
 - Ningún dispositivo se cambia más veces que el límite diario de la propia intención. Todas las intenciones de un tenant usan juntas como máximo la mitad de sus cambios masivos diarios.
-- Se detiene sola cuando falla uno de cada diez dispositivos de un cambio masivo, o cuando la mitad no informa en una hora. Un solo fallo basta en un cambio masivo de menos de 20 dispositivos.
-- Solo se cambian los dispositivos revisados. Un dispositivo nuevo en el grupo, una nueva versión publicada, una aprobación revocada o caducada, o un propietario que perdió el acceso requieren una nueva revisión.
+- Se detiene sola cuando falla uno de cada diez dispositivos de un cambio masivo, o cuando uno de cada diez no informa en una hora. Uno solo basta en un cambio masivo de menos de 20 dispositivos.
+- Solo se cambian los dispositivos revisados. Un dispositivo nuevo en el grupo, una nueva versión publicada, una aprobación revocada o caducada, un propietario que perdió el acceso, o un revisor que perdió un permiso necesario o cuya identidad se restableció o eliminó la detienen y requieren una nueva revisión.
+- El área de automatización confirma la aprobación cada minuto, y el primer cambio espera la primera confirmación posterior al inicio. Sin confirmación, por ejemplo porque el área está desactivada o no responde, ningún dispositivo se cambia pasados cinco minutos (`confirmedUntil`). Continúa cuando vuelven las confirmaciones y la aprobación sigue vigente.
 - Se omite un dispositivo con una retención o una reclamación, y también el que una persona configuró hace poco, el que salió del grupo o el que ya tiene el valor. Cada dispositivo se comprueba de nuevo justo antes de cambiarlo.
 
 ### Detenerla {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` requiere `device:write`. Cuando responde, la intención no cambia ningún dispositivo más y su cambio masivo abierto se cancela. `setIntentExecutionPolicy(enabled: false)` hace lo mismo con todas las intenciones del tenant. Suspender o retirar la intención también la detiene, en su siguiente evaluación. Volver a activar un interruptor no reinicia nada: una intención detenida necesita una nueva revisión.
+`stopIntentExecution(intentToken)` requiere `device:write`. Cuando responde, la intención no cambia ningún dispositivo más y su cambio masivo abierto se cancela. `setIntentExecutionPolicy(enabled: false)` hace lo mismo con todas las intenciones del tenant. Suspender o retirar la intención, o revocar su aprobación, la detiene de inmediato; si en ese momento no se puede contactar con device-management, se detiene en un máximo de cinco minutos. Pausar o cancelar a mano su cambio masivo abierto también termina el permiso en aproximadamente un minuto. El cambio masivo de una intención no se puede iniciar ni reanudar a mano.
+
+Una aprobación inicia una intención una sola vez. Una intención detenida necesita una nueva revisión, y volver a activar un interruptor no reinicia nada.
 
 Detenerla conserva los valores ya enviados. Para restaurarlos, detén primero la intención y después [revierte el cambio masivo](./bulk-changes.md#reverse) que indica `lastBulkChange`.
 
@@ -307,7 +310,12 @@ Detenerla conserva los valores ya enviados. Para restaurarlos, detén primero la
 | `NOTHING_ELIGIBLE` | Ningún dispositivo necesita el cambio y puede recibirlo ahora. |
 | `TENANT_WAVE_LIMIT` | Las intenciones del tenant usaron su mitad de los cambios masivos diarios. |
 | `DESIRED_CONFIGURATION_CLOSED` | El tenant aplica las retenciones de control y las reclamaciones. |
-| `NEW_REVIEW_REQUIRED` | El grupo contiene un dispositivo que nadie revisó. |
+| `AWAITING_CONFIRMATION` | Recién iniciada: la primera confirmación de la aprobación llegará en menos de un minuto. |
+| `WAVE_FAILED` | No se pudo crear o iniciar un cambio masivo, por ejemplo porque el tenant tiene demasiados en curso. Se vuelve a intentar. |
+| `UNREVIEWED_MEMBER` | Detenida: el grupo contiene un dispositivo que nadie revisó. |
+| `PLAN_CHANGED` | Detenida antes de su primer cambio masivo: el plan revisado ya no es el más reciente. |
 | `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Detenida: fallaron demasiados dispositivos, o no respondieron. |
-| `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `TERMS_CHANGED` | Detenida: la aprobación ya no cubre la intención. |
+| `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `REVIEWER_LOST` | Detenida: la aprobación ya no cubre la intención, o un revisor ya no cumple los requisitos. |
+| `INTENT_SUSPENDED`, `INTENT_RETIRED` | Detenida: una persona suspendió o retiró la intención. |
+| `USER`, `WAVE_ABORTED` | Detenida por una persona: con `stopIntentExecution` o al pausar el cambio masivo, o al cancelar el cambio masivo. |
 | `INTENT_EXECUTION_OFF`, `TENANT_EXECUTION_OFF` | La instancia o el tenant no permite intenciones que actúen. |

@@ -8119,6 +8119,11 @@ type Query {
         intentToken: String!
     ): IntentExecution
     """
+    Preview. Automation service only. The permits under which intents act in this tenant now, for that
+    service to confirm each approval.
+    """
+    intentPermits: [IntentPermit!]!
+    """
     Preview: may change in a minor release. Whether intents may change devices in this tenant. Off until a
     tenant administrator turns it on. Requires device:read.
     """
@@ -9320,8 +9325,10 @@ type Mutation {
     """
     Preview: may change in a minor release. Lets one intent change devices under exactly the terms the
     caller reviewed. Its bulk changes run on behalf of the caller, who must keep device:write and
-    fleet:operate. Refusals carry extensions.code: INTENT_EXECUTION_OFF, TENANT_EXECUTION_OFF,
-    TERMS_CHANGED (read the terms again), APPROVAL_EXPIRED, ILLEGAL_STATE, and
+    fleet:operate. The first one follows once the approval was confirmed again, within about a minute.
+    Refusals carry extensions.code: INTENT_EXECUTION_OFF, TENANT_EXECUTION_OFF, TERMS_CHANGED (read the
+    terms again), APPROVAL_EXPIRED, NEW_REVIEW_REQUIRED (this approval was used before),
+    APPROVER_NO_LONGER_QUALIFIES, REVIEW_UNAVAILABLE (retry), ILLEGAL_STATE, and
     DESIRED_CONFIGURATION_CLOSED while this tenant enforces claims. Requires intent:actuation-policy,
     device:write, fleet:operate, a person's own sign-in and a second factor verified within five minutes.
     """
@@ -9349,12 +9356,15 @@ type Mutation {
         input: IntentExecutionOfferInput!
     ): IntentExecution!
     """
-    Preview. Automation service only. Asks for the next bulk change of an acting intent. The caller
-    confers no authority: the stored terms, the person who started them and every safety limit decide.
+    Preview. Automation service only. Confirms the approval behind one permit, which renews it for five
+    minutes and makes its next bulk change if one is due, or closes the permit. The caller confers no
+    authority: the permit a person opened and every safety limit decide.
     """
     runIntentWave(
-        """The approval the caller has just confirmed."""
-        input: IntentWaveInput!
+        """The permit, from intentPermits."""
+        permitId: String!
+        """Why the approval no longer stands. Closes the permit. Absent when it stands."""
+        stopCode: String
     ): IntentWaveResult!
     """
     (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
@@ -11335,7 +11345,7 @@ type IntentExecution {
     approvalRound: Int!
     """The published intent as reviewed: target group and version, setting, value and limits, as JSON."""
     spec: String!
-    """How many reviewed devices it may change. Zero once it has stopped."""
+    """How many reviewed devices the terms name. It changes no other device."""
     reviewedDevices: Int!
     """When the approval ends."""
     expiresAt: String!
@@ -11349,11 +11359,16 @@ type IntentExecution {
     stoppedBy: String
     """When it stopped."""
     stoppedAt: String
+    """
+    Until when the approval counts as confirmed. It is confirmed again every minute; past this time no
+    device is changed. Null before the first confirmation.
+    """
+    confirmedUntil: String
     """The token of its latest bulk change."""
     lastBulkChange: String
     """When its latest bulk change was made."""
     lastBulkChangeAt: String
-    """Why the latest evaluation made no bulk change. Null when it made one. Open vocabulary."""
+    """Why an active intent made no bulk change at the latest check. Null when it made one. Open vocabulary."""
     waitingCode: String
 }
 
@@ -11381,26 +11396,28 @@ input IntentExecutionOfferInput {
     expiresAt: String!
     """The reviewed device ids as an encoded member set, in base64."""
     members: String!
+    """Every reviewer whose vote counted."""
+    reviewers: [IntentReviewerInput!]!
 }
 
-"""Preview. The approval the automation service has just confirmed. Automation service only."""
-input IntentWaveInput {
-    """The intent's id, in decimal."""
-    intentId: String!
+"""Preview. A reviewer, as the identity that voted. Automation service only."""
+input IntentReviewerInput {
+    """The sign-in name."""
+    principal: String!
+    """The identity incarnation user-management named for the vote's sign-in."""
+    incarnation: String!
+}
+
+"""Preview. One open permit. Automation service only."""
+type IntentPermit {
+    """Its id, in decimal. Never reused."""
+    permitId: String!
     """The intent's token."""
     intentToken: String!
-    """The published version."""
-    version: Int!
-    """The intent's epoch, in decimal."""
-    epoch: String!
-    """The spec's digest."""
-    specDigest: String!
-    """The review's digest."""
+    """The digest of the review it rests on."""
     approvalDigest: String!
     """The review round."""
     approvalRound: Int!
-    """Whether the approval still stands. False stops the intent."""
-    standing: Boolean!
 }
 
 """Preview. The answer to a request for the next bulk change."""

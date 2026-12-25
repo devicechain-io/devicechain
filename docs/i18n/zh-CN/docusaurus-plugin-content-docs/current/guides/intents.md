@@ -272,19 +272,22 @@ mutation Publish($token: String!, $digest: String!) {
 3. 让已发布版本完成[审核并获得批准](#intent-promotion-review)。
 4. 在 automation 端点调用 `prepareIntentExecution(token, version, approvalDigest)`。它会再次检查批准和审核人，并把条款交给 device-management。此时尚不会执行任何操作。
 5. 在 device-management 端点读取 `intentExecution(intentToken)`：确切的规格、已审核的设备数量以及批准的到期时间。
-6. 使用读取到的 `termsDigest` 调用 `startIntentExecution(intentToken, termsDigest)`。它需要 `intent:actuation-policy`、`device:write` 和 `fleet:operate` 权限、你本人的登录会话，以及五分钟内验证过的第二因素。批量变更以你的名义运行，因此如果你失去这些权限，它们会停下。
+6. 使用读取到的 `termsDigest` 调用 `startIntentExecution(intentToken, termsDigest)`。它需要 `intent:actuation-policy`、`device:write` 和 `fleet:operate` 权限、你本人的登录会话，以及五分钟内验证过的第二因素。批量变更以你的名义运行，因此如果你失去这些权限，该意图会停止。
 
 ### 执行限制 {#acting-intents-limits}
 
 - 每个意图同一时间只有一个批量变更，彼此至少间隔 15 分钟，最多 50 台设备，每秒一台。
 - 每台设备的更改次数不超过意图自身的每日限制。一个租户的所有意图合计最多使用其每日批量变更数的一半。
-- 当一个批量变更中十分之一的设备失败，或一半设备在一小时内没有上报时，意图会自动停止。少于 20 台设备的批量变更中，一次失败即会停止。
-- 只更改已审核的设备。设备组中出现新设备、发布新版本、批准被撤销或过期，或所有者失去访问权限时，需要重新审核。
+- 当一个批量变更中十分之一的设备失败，或十分之一的设备在一小时内没有上报时，意图会自动停止。少于 20 台设备的批量变更中，一台即会停止。
+- 只更改已审核的设备。设备组中出现新设备、发布新版本、批准被撤销或过期、所有者失去访问权限，或审核人失去所需权限、其身份被重置或删除时，意图会停止并需要重新审核。
+- 自动化区域每分钟确认一次批准，启动后的首次更改会等待首次确认。如果没有确认（例如该区域被禁用或无法访问），五分钟后不会再更改任何设备（`confirmedUntil`）。当确认恢复且批准仍然有效时，它会继续执行。
 - 处于控制保持或声明之下的设备会被跳过；近期由人员配置过、已离开设备组或已具有该值的设备也会被跳过。每台设备在即将更改时都会再次检查。
 
 ### 停止 {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图也会在其下一次评估时将其停止。重新打开开关不会重启任何意图：已停止的意图需要重新审核。
+`stopIntentExecution(intentToken)` 需要 `device:write` 权限。它返回后，意图不会再更改任何设备，未完成的批量变更会被中止。`setIntentExecutionPolicy(enabled: false)` 对租户中的所有意图执行同样的操作。暂停或退役意图，或撤销其批准，会立即将其停止；如果当时无法访问 device-management，它会在五分钟内停止。手动暂停或中止其未完成的批量变更，也会在大约一分钟内结束该许可。意图的批量变更不能手动启动或恢复。
+
+一个批准只能启动意图一次。已停止的意图需要重新审核，重新打开开关不会重启任何意图。
 
 停止后，已发送的值会保留。如需恢复，请先停止意图，然后[撤销批量变更](./bulk-changes.md#reverse)，其令牌见 `lastBulkChange`。
 
@@ -296,7 +299,12 @@ mutation Publish($token: String!, $digest: String!) {
 | `NOTHING_ELIGIBLE` | 目前没有既需要更改又允许更改的设备。 |
 | `TENANT_WAVE_LIMIT` | 该租户的意图已用完其一半的每日批量变更数。 |
 | `DESIRED_CONFIGURATION_CLOSED` | 该租户强制执行控制保持和声明。 |
-| `NEW_REVIEW_REQUIRED` | 设备组中有未经审核的设备。 |
+| `AWAITING_CONFIRMATION` | 刚刚启动：批准的首次确认将在一分钟内到来。 |
+| `WAVE_FAILED` | 无法创建或启动批量变更，例如租户正在运行的批量变更过多。系统会重试。 |
+| `UNREVIEWED_MEMBER` | 已停止：设备组中有未经审核的设备。 |
+| `PLAN_CHANGED` | 在首个批量变更之前已停止：已审核的计划不再是最新计划。 |
 | `FAILURE_THRESHOLD`、`AMBIGUITY_THRESHOLD` | 已停止：失败或未响应的设备过多。 |
-| `APPROVAL_WITHDRAWN`、`APPROVAL_EXPIRED`、`TERMS_CHANGED` | 已停止：批准不再涵盖该意图。 |
+| `APPROVAL_WITHDRAWN`、`APPROVAL_EXPIRED`、`REVIEWER_LOST` | 已停止：批准不再涵盖该意图，或某位审核人不再符合条件。 |
+| `INTENT_SUSPENDED`、`INTENT_RETIRED` | 已停止：有人暂停或退役了该意图。 |
+| `USER`、`WAVE_ABORTED` | 由人员停止：使用 `stopIntentExecution` 或暂停批量变更，或中止批量变更。 |
 | `INTENT_EXECUTION_OFF`、`TENANT_EXECUTION_OFF` | 该实例或租户不允许意图执行。 |

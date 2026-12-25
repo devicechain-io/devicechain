@@ -279,19 +279,22 @@ Acting intents are a Preview and off by default. An acting intent changes its co
 3. Have the published version [reviewed and approved](#intent-promotion-review).
 4. Call `prepareIntentExecution(token, version, approvalDigest)` on the automation endpoint. It checks the approval and the reviewers again and hands the terms to device-management. Nothing acts yet.
 5. Read `intentExecution(intentToken)` on the device-management endpoint: the exact spec, the number of reviewed devices and when the approval ends.
-6. Call `startIntentExecution(intentToken, termsDigest)` with the `termsDigest` you read. It needs `intent:actuation-policy`, `device:write` and `fleet:operate`, your own sign-in, and a second factor verified within five minutes. The bulk changes run on your behalf, so they hold if you lose those permissions.
+6. Call `startIntentExecution(intentToken, termsDigest)` with the `termsDigest` you read. It needs `intent:actuation-policy`, `device:write` and `fleet:operate`, your own sign-in, and a second factor verified within five minutes. The bulk changes run on your behalf, so the intent stops if you lose those permissions.
 
 ### What limits it {#acting-intents-limits}
 
 - One bulk change at a time per intent, at least 15 minutes apart, for at most 50 devices, at one device per second.
 - No device is changed more often than the intent's own daily limit. All intents of a tenant together use at most half of its daily bulk changes.
-- It stops by itself when one device in ten fails in a bulk change, or half of them do not report within an hour. One failure is enough in a bulk change of fewer than 20 devices.
-- Only reviewed devices are changed. A new device in the group, a new published version, a revoked or expired approval, or an owner who lost access needs a new review.
+- It stops by itself when one device in ten fails in a bulk change, or one in ten does not report within an hour. One is enough in a bulk change of fewer than 20 devices.
+- Only reviewed devices are changed. A new device in the group, a new published version, a revoked or expired approval, an owner who lost access, or a reviewer who lost a required permission or whose identity was reset or deleted stops it and needs a new review.
+- The automation area confirms the approval every minute, and the first change waits for the first confirmation after the start. Without a confirmation, for example because the area is disabled or unreachable, no device is changed after five minutes (`confirmedUntil`). It continues when the confirmations return and the approval still holds.
 - A device under a hold or a claim is skipped, and so is one that a person configured recently, that left the group, or that already has the value. Each device is checked again at the moment it would change.
 
 ### Stop it {#acting-intents-stop}
 
-`stopIntentExecution(intentToken)` needs `device:write`. When it returns, the intent changes no further device, and its open bulk change is aborted. `setIntentExecutionPolicy(enabled: false)` does the same for every intent in the tenant. Suspending or retiring the intent also stops it, at its next evaluation. Turning a switch on again restarts nothing: a stopped intent needs a new review.
+`stopIntentExecution(intentToken)` needs `device:write`. When it returns, the intent changes no further device, and its open bulk change is aborted. `setIntentExecutionPolicy(enabled: false)` does the same for every intent in the tenant. Suspending or retiring the intent, or revoking its approval, stops it at once; if device-management cannot be reached at that moment, it stops within five minutes. Pausing or aborting its open bulk change by hand also ends the permission within about a minute. An intent's bulk change cannot be started or resumed by hand.
+
+An approval starts an intent once. A stopped intent needs a new review, and turning a switch on again restarts nothing.
 
 Stopping keeps the values already sent. To put them back, stop the intent first, then [reverse the bulk change](./bulk-changes.md#reverse) named in `lastBulkChange`.
 
@@ -303,7 +306,12 @@ Stopping keeps the values already sent. To put them back, stop the intent first,
 | `NOTHING_ELIGIBLE` | No device needs the change and may have it now. |
 | `TENANT_WAVE_LIMIT` | The tenant's intents used their half of the daily bulk changes. |
 | `DESIRED_CONFIGURATION_CLOSED` | The tenant enforces control holds and claims. |
-| `NEW_REVIEW_REQUIRED` | The group holds a device nobody reviewed. |
+| `AWAITING_CONFIRMATION` | Just started: the first confirmation of the approval is due within a minute. |
+| `WAVE_FAILED` | A bulk change could not be made or started, for example because the tenant has too many running. It is tried again. |
+| `UNREVIEWED_MEMBER` | Stopped: the group holds a device nobody reviewed. |
+| `PLAN_CHANGED` | Stopped before its first bulk change: the reviewed plan is no longer the latest. |
 | `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Stopped: too many devices failed, or did not answer. |
-| `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `TERMS_CHANGED` | Stopped: the approval no longer covers the intent. |
+| `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `REVIEWER_LOST` | Stopped: the approval no longer covers the intent, or a reviewer no longer qualifies. |
+| `INTENT_SUSPENDED`, `INTENT_RETIRED` | Stopped: a person suspended or retired the intent. |
+| `USER`, `WAVE_ABORTED` | Stopped by a person: with `stopIntentExecution` or by pausing the bulk change, or by aborting the bulk change. |
 | `INTENT_EXECUTION_OFF`, `TENANT_EXECUTION_OFF` | The instance or the tenant does not allow acting intents. |

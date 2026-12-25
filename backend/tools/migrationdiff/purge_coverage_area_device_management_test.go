@@ -44,7 +44,9 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.automation_review_policy_changes", `"device-management".automation_review_policy_changes`, "tenant_id = ?", 1},
 		{"device-management.automation_review_break_glass", `"device-management".automation_review_break_glass`, "tenant_id = ?", 1},
 		{"device-management.intent_execution_policies", `"device-management".intent_execution_policies`, "tenant_id = ?", 1},
-		{"device-management.intent_executions", `"device-management".intent_executions`, "tenant_id = ?", 1},
+		{"device-management.intent_offers", `"device-management".intent_offers`, "tenant_id = ?", 1},
+		{"device-management.intent_permits", `"device-management".intent_permits`, "tenant_id = ?", 1},
+		{"device-management.intent_permit_devices", `"device-management".intent_permit_devices`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
 		"device-management.agent_actuation_fences":               representedTenantPredicate,

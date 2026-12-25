@@ -14,7 +14,7 @@ title: 运行自动化区域
 
 - 它存储意图、意图的草稿规格和已发布版本，并在发布时向 device-management 检查意图。
 - 它在 `SHADOW` 状态下评估每个已发布的意图：每个 Pod 每 15 秒从 device-management 读取到期意图的目标，同时最多两个，并把每个意图将会进行的更改记录在该区域自己的数据库中。[意图指南](../guides/intents.md#shadow-evaluation)介绍了它提供的状态、计划和影子报告。无法证明代理会拒绝匿名客户端的 Pod 在能够证明之前不会评估任何意图。启用告警后，Chart 会提供五条自动化告警。[告警手册](./alert-runbook.md)涵盖 `AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost`、`IntentEvaluationsStalled` 和 [`IntentReconcilerBacklogged`](./alert-runbook.md#intentreconcilerbacklogged)。
-- 它不会写入设备，也不会创建批量变更。已发布的意图处于 `SHADOW`。当租户管理员允许[一个已批准的意图执行](../guides/intents.md#acting-intents)（预览功能，默认关闭）时，该区域会向 device-management 请求每个后续批量变更，由 device-management 决定。这仅适用于未强制执行控制保持和声明的租户。
+- 它不会写入设备，也不会创建批量变更。已发布的意图处于 `SHADOW`。当租户管理员允许[一个已批准的意图执行](../guides/intents.md#acting-intents)（预览功能，默认关闭）时，该区域每分钟向 device-management 确认一次批准，由 device-management 决定并创建每个批量变更。这仅适用于未强制执行控制保持和声明的租户。
 - [下文的告警](#canary)会在批量变更未经该许可却带有意图名称时立即通知你。
 - 它通过 GraphQL 和 `dcctl intent` 管理，而不是通过控制台。
 
