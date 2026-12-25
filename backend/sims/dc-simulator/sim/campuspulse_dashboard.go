@@ -25,10 +25,11 @@ const (
 //go:embed campus_plan.svg
 var campusPlanSVG []byte
 
-// Where a building's pin stands, as fractions of the drawing, in campusBuildings order.
+// Where a building's pin stands, as fractions of the drawing, in campusBuildings order: at the left
+// of its roof, so a value beside the pin covers that roof and not the next building's name.
 var campusPins = [...][2]float64{
-	{0.633, 0.277}, {0.777, 0.439}, {0.498, 0.46}, {0.645, 0.6},
-	{0.491, 0.191}, {0.177, 0.416}, {0.363, 0.622}, {0.34, 0.303},
+	{0.598, 0.274}, {0.74, 0.435}, {0.468, 0.458}, {0.611, 0.597},
+	{0.46, 0.186}, {0.14, 0.42}, {0.323, 0.617}, {0.306, 0.308},
 }
 
 func campusPlan(id string, b box, title, alt, measurement string, bands []widgetThreshold) dashboardWidget {

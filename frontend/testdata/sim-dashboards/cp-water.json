@@ -227,8 +227,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.633,
-            "y": 0.277
+            "x": 0.598,
+            "y": 0.274
           },
           {
             "action": "device",
@@ -237,8 +237,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.777,
-            "y": 0.439
+            "x": 0.74,
+            "y": 0.435
           },
           {
             "action": "device",
@@ -247,8 +247,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.498,
-            "y": 0.46
+            "x": 0.468,
+            "y": 0.458
           },
           {
             "action": "device",
@@ -257,8 +257,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.645,
-            "y": 0.6
+            "x": 0.611,
+            "y": 0.597
           },
           {
             "action": "device",
@@ -267,8 +267,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.491,
-            "y": 0.191
+            "x": 0.46,
+            "y": 0.186
           },
           {
             "action": "device",
@@ -277,8 +277,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.177,
-            "y": 0.416
+            "x": 0.14,
+            "y": 0.42
           },
           {
             "action": "device",
@@ -287,8 +287,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.363,
-            "y": 0.622
+            "x": 0.323,
+            "y": 0.617
           },
           {
             "action": "device",
@@ -297,8 +297,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.34,
-            "y": 0.303
+            "x": 0.306,
+            "y": 0.308
           }
         ],
         "selectionTarget": "building",
@@ -355,9 +355,7 @@
       "datasource": {
         "kind": "slot",
         "measurements": [
-          "water_flow",
-          "heat_demand",
-          "electric_demand"
+          "water_flow"
         ],
         "slot": "campus"
       },
@@ -372,30 +370,18 @@
         }
       },
       "options": {
+        "ageLagSeconds": 60,
         "columns": [
           {
             "label": "Water",
             "measurement": "water_flow",
             "precision": 0,
             "unit": "L/h"
-          },
-          {
-            "label": "Heat",
-            "measurement": "heat_demand",
-            "precision": 0,
-            "unit": "kW"
-          },
-          {
-            "label": "Power",
-            "measurement": "electric_demand",
-            "precision": 0,
-            "unit": "kW"
           }
         ],
         "selectionTarget": "building",
         "sortBy": "water_flow",
         "sortDescending": true,
-        "staleAfterSeconds": 60,
         "title": "Buildings"
       },
       "pushState": "building",

@@ -98,8 +98,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.633,
-            "y": 0.277
+            "x": 0.598,
+            "y": 0.274
           },
           {
             "deviceToken": "cp-labs",
@@ -107,8 +107,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.777,
-            "y": 0.439
+            "x": 0.74,
+            "y": 0.435
           },
           {
             "deviceToken": "cp-dining",
@@ -116,8 +116,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.498,
-            "y": 0.46
+            "x": 0.468,
+            "y": 0.458
           },
           {
             "deviceToken": "cp-workshop",
@@ -125,8 +125,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.645,
-            "y": 0.6
+            "x": 0.611,
+            "y": 0.597
           },
           {
             "deviceToken": "cp-arts",
@@ -134,8 +134,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.491,
-            "y": 0.191
+            "x": 0.46,
+            "y": 0.186
           },
           {
             "deviceToken": "cp-residence",
@@ -143,8 +143,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.177,
-            "y": 0.416
+            "x": 0.14,
+            "y": 0.42
           },
           {
             "deviceToken": "cp-pool",
@@ -152,8 +152,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.363,
-            "y": 0.622
+            "x": 0.323,
+            "y": 0.617
           },
           {
             "deviceToken": "cp-teaching",
@@ -161,8 +161,8 @@
             "labelMode": "value",
             "measurement": "water_flow",
             "unit": "L/h",
-            "x": 0.34,
-            "y": 0.303
+            "x": 0.306,
+            "y": 0.308
           }
         ],
         "thresholds": [

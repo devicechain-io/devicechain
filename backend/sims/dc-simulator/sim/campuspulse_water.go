@@ -67,13 +67,10 @@ func buildCampusWaterBoard() (string, error) {
 		"Water used in one campus day (24 minutes)", campusWaterUsedKey, "sum", "L", 0, 0, nil)
 	used.Options["sparkline"], used.Options["previousPeriodDelta"] = true, true
 	used.Options["deltaPolarity"], used.Options["bucketResolution"] = "lowerIsBetter", officepulseHourBucket
-	column := func(key, label, unit string) map[string]any {
-		return map[string]any{"measurement": key, "label": label, "unit": unit, "precision": 0}
-	}
 	buildings := buildFleetTableWidget("buildings", box{12, 6, 4, 6},
-		widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey, campusHeatKey, campusLoadKey}}, "Buildings",
-		[]map[string]any{column(campusWaterKey, "Water", "L/h"), column(campusHeatKey, "Heat", "kW"), column(campusLoadKey, "Power", "kW")},
-		nil, officepulseStaleSeconds, campusWaterKey)
+		widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey}}, "Buildings",
+		[]map[string]any{{"measurement": campusWaterKey, "label": "Water", "unit": "L/h", "precision": 0}}, nil, 0, campusWaterKey)
+	buildings.Options["ageLagSeconds"] = officepulseStaleSeconds
 	buildings.Options["selectionTarget"] = campusSelectedSlot
 	buildings.PushState = campusBuildingState
 
