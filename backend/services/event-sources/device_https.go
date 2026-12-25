@@ -21,6 +21,9 @@ const DeviceHTTPSDirEnv = "EVENT_SOURCES_DEVICE_HTTPS_DIR"
 // deviceHTTPSPort is the chart's device-https container port.
 const deviceHTTPSPort = 8443
 
+// certificateChecks bounds the questions about certificates in flight at device-management.
+const certificateChecks = 32
+
 // openDeviceHTTPS gives the source the HTTPS listener for client certificates when it is asked
 // for. Asked for and impossible to check, it stops the start: there is no unchecked form of it.
 // A second HTTP source would find the port taken and stop the start as well.
@@ -35,17 +38,27 @@ func openDeviceHTTPS(source *processor.HttpEventSource, getenv func(string) stri
 		return errors.New("the HTTPS device address needs the service secret and the user-management and device-management endpoints")
 	}
 	backend := credcheck.NewCertificateDM(peers.Client(auth.DeviceRead), infra.DeviceManagement.Endpoint().GraphQLURL())
-	verifier, err := credcheck.New(backend, credcheck.Config{
-		AcceptedTTL: processor.CertificateVerdictTTL,
-		RejectedTTL: processor.CertificateVerdictTTL,
-		Timeout:     processor.CertificateCheckTimeout,
-		OnCall:      countCredentialCheck,
-		OnSkip:      countCredentialSkip,
-	})
+	verifier, err := newCertificateVerifier(backend)
 	if err != nil {
 		return err
 	}
 	return source.UseClientCertificates(&processor.CertificateListener{Port: deviceHTTPSPort, Dir: dir, Verifier: verifier})
+}
+
+// newCertificateVerifier is this address's own check, apart from the one for credentials in a body.
+// Here UNKNOWN refuses the request, so nothing a stranger or another tenant sends may cause it for
+// a valid certificate: no hold-off, and a tenant has a quarter of the calls.
+func newCertificateVerifier(backend credcheck.Backend) (*credcheck.Verifier, error) {
+	return credcheck.New(backend, credcheck.Config{
+		AcceptedTTL:    processor.CertificateVerdictTTL,
+		RejectedTTL:    processor.CertificateVerdictTTL,
+		Timeout:        processor.CertificateCheckTimeout,
+		Proven:         true,
+		MaxInFlight:    certificateChecks,
+		TenantInFlight: certificateChecks / 4,
+		OnCall:         countCredentialCheck,
+		OnSkip:         countCredentialSkip,
+	})
 }
 
 func countCredentialCheck(outcome string) {
