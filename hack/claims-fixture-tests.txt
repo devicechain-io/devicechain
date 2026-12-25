@@ -93,6 +93,7 @@ backend/services/command-delivery postgres TestPostgresVerdictCampaignRefresh
 backend/services/command-delivery postgres TestPostgresVerdictCampaignCut
 backend/services/command-delivery postgres TestPostgresProposalControlAdmission
 backend/services/command-delivery postgres TestFinishOwnPG
+backend/services/command-delivery postgres TestReservedPullThroughTheDispatchStoreOnPostgres
 backend/services/command-delivery postgres TestPublisherAnswersOnListenerPG
 backend/services/command-delivery postgres TestPublisherReviewClearsStoppedBootPG
 backend/services/command-delivery postgres TestClaimsV20CDEnforcedSendPostgres
