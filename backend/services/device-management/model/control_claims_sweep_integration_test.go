@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -41,7 +42,8 @@ func TestSweepAllExpiredControlClaimsOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, tenants, tenant, "a live group-version hold puts its tenant on the pass")
 	require.Contains(t, tenants, other)
-	require.NotContains(t, tenants, quiet, "a tenant holding only a live device hold has no work")
+	require.Equal(t, attributeClaimsEnabled, slices.Contains(tenants, quiet),
+		"a tenant holding only a live device hold has work only where this build claims attributes")
 
 	// Healing, under a hold that stays live: an older pod's teardown is undone by the next pass,
 	// which returns nothing marked for it.
