@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # The demo HUD: design language and components
 
-Every DeviceChain Unity demo tells its story with the same five pieces, drawn the same way. They live in one shared package,
+Every DeviceChain Unity demo tells its story with the same few pieces, drawn the same way. They live in one shared package,
 [`demos/shared/io.devicechain.demo-hud`](shared/io.devicechain.demo-hud), so a new demo uses them instead of drawing its own.
 [Harborpulse](harborpulse-unity) is the reference user.
 
@@ -47,6 +47,8 @@ Do not lower these to let more of the scene through; move the panel instead.
   **Never put a caption at the bottom of the frame**: bottom centre is where a video player writes its subtitles.
 - *Chain card*: bottom right, above a player's control bar (8 % of the frame's height). At most 440 px wide and four rows. It can
   dock top right or bottom left when the action is in its corner; it never enters the centre third of the frame.
+- *Line chart*: bottom left, opposite the chain card and as wide. Docked in the card's own corner it stands on the card. A tall
+  (9:16) frame has room for one of the two.
 - *Alarm pins*: in the world, on the device.
 - *End card*: centre, three levels (one large line; a tagline and its sub-line; small print).
 
@@ -63,6 +65,17 @@ Do not lower these to let more of the scene through; move the panel instead.
   older ones step back to 70 %. The card fades out after the narration of its last shot. It does not sit through the next beat.
 - Row text is written for a viewer: "Start command sent", never a rule key or a field name. A digit in a row is one the row's
   evidence bound, never typed.
+
+**The line chart says why.** It is for one question ("why did the alarm go off?"), not for browsing data.
+
+- One or two lines over one span of time, against at most one limit, with at most three marks: raised (amber), acted on (blue),
+  over (green). Every mark has its words beside it, in a row of its own, so colour is never the only cue.
+- Only recorded readings are on it. A line joins two readings and nothing else: a pause longer than the chart's own limit is a
+  gap, a pale band that says so ("No readings yet").
+- A new reading extends the line to the right. A reading that arrives late appears at the time it was TAKEN, a little wider for two
+  seconds, and the band shrinks. That is the only thing on the chart that asks for the eye.
+- The scale never cuts off a reading or the limit. There are no grid lines and no value axis: the limit's label and the newest
+  reading, at the right of the title, are the numbers a viewer needs.
 
 **Alarm pins, not beacons.**
 
@@ -114,6 +127,12 @@ hud.Card.Set(new[] {
     new ChainRow("alarms", "6 absence alarms", ChainRowKind.Platform, cueS: 45),
     new ChainRow("mail", "6 notifications sent", ChainRowKind.Platform, cueS: 8),
 }, clockS, exitAtS: null);
+hud.Chart.Set(new LineChart {                         // after the card; null for none
+    Id = "well", Title = "Water in the well", Reading = "2.4 m", FromS = 0, ToS = 75, FromLabel = "16:45", ToLabel = "18:00", NowS = 50,
+    MinValue = 1, MaxValue = 3, Limit = 2.5, LimitLabel = "Alarm level 2.5 m", GapS = 8, GapLabel = "No readings yet",
+    Series = new[] { new ChartSeries("pump-n", "Pump N", readings.Select(r => new ChartPoint(r.TakenAtS, r.Value)).ToArray()) },
+    Marks = new[] { new ChartMark("raised", "Alarm raised", ChartMarkKind.Alarm, 44) },
+}, clockS);
 hud.End.Set(null, clockS);                            // or an EndCardContent on the last shot
 
 // world markers last, kept off the panels
@@ -128,6 +147,8 @@ hud.Pins.Draw(
 
 - Pass the chain card the rows that are true *now*, in order. It remembers when each first appeared and fades it in; a row you
   stop passing is gone. Compute `cueS` from your records' own timestamps.
+- Pass the chart only the readings and events your record holds *now*. It remembers when each first appeared, so a late reading fades
+  in at its own time. Pass the same `LineChart` instance while only `NowS` changes.
 - Pass the pin layer the devices with an active alarm *now*. It gives each a raise and, when it stops being passed, a clear and a
   tick. On a new shot call `hud.Caption.Cut()` and `hud.Pins.Settle()`: the old caption goes with the shot, and alarms already
   raised are simply drawn, since a viewer is only shown a change that happens in front of them.
