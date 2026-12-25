@@ -215,9 +215,26 @@ func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Rep
 		if claimed.Error != nil || claimed.RowsAffected == 0 {
 			return claimed.Error
 		}
-		var stored []dayRow
-		if err := tx.Where("project_id = ? AND cluster_id = ? AND instance_name = ? AND day = ?", source.ProjectID, source.ClusterID, source.InstanceName, report.Day).
-			Find(&stored).Error; err != nil {
+		if len(report.Tenants) > usagereport.MaxTenants {
+			return errRefused
+		}
+		day := func() *gorm.DB {
+			return tx.Model(&dayRow{}).Where("project_id = ? AND cluster_id = ? AND instance_name = ? AND day = ?", source.ProjectID, source.ClusterID, source.InstanceName, report.Day)
+		}
+		var total int64
+		if err := day().Count(&total).Error; err != nil {
+			return err
+		}
+		tokens := make([]string, len(report.Tenants))
+		for i, t := range report.Tenants {
+			tokens[i] = t.Token
+		}
+		// Only the rows this report names: a day can hold ten times as many.
+		stored, err := rdb.LoadByKeyBatches(tokens, func(batch []string) (rows []dayRow, err error) {
+			err = day().Where("tenant IN ?", batch).Find(&rows).Error
+			return rows, err
+		})
+		if err != nil {
 			return err
 		}
 		type key struct{ tenant, epoch string }
@@ -225,16 +242,13 @@ func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Rep
 		for _, row := range stored {
 			held[key{row.Tenant, row.Epoch}] = row
 		}
-		if len(report.Tenants) > usagereport.MaxTenants {
-			return errRefused
-		}
-		added := 0
+		added := int64(0)
 		for _, t := range report.Tenants {
 			if _, known := held[key{t.Token, t.Epoch}]; !known {
 				added++
 			}
 		}
-		if len(held)+added > maxHeld {
+		if total+added > maxHeld {
 			return errRefused
 		}
 		var rows []dayRow
