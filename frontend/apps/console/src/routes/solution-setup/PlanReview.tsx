@@ -11,7 +11,7 @@ import { DashboardRenderer } from '@devicechain/widgets';
 import { Disclosure } from '@/components/ui/disclosure';
 import { SectionPanel } from '@/components/ui/section-panel';
 import type { SolutionCheck } from '@/lib/api/solution-setup';
-import { formatDuration, formatNumber } from '@/lib/format';
+import { formatDuration, formatExactNumber } from '@/lib/format';
 import { defaultWidgetRegistry } from '@/routes/dashboards/editor/widgetRegistry';
 import '@/i18n/lazy/solutionSetup';
 import type { ApprovedPlan } from './attempt';
@@ -114,7 +114,7 @@ function Item({ label, value, token }: { label: string; value: string; token: st
 
 function readingText(alarm: Alarm, recipe: Recipe, value: number): string {
   const unit = recipe.metrics.find((m) => m.key === alarm.metric)?.unit;
-  return unit ? `${formatNumber(value)}\u00a0${unit}` : formatNumber(value);
+  return unit ? `${formatExactNumber(value)}\u00a0${unit}` : formatExactNumber(value);
 }
 
 function AlarmSentence({ alarm, recipe }: { alarm: Alarm; recipe: Recipe }) {
