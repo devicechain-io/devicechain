@@ -36,6 +36,7 @@ import (
 // admissionRequest is what the reader asked device-management.
 type admissionRequest struct {
 	tenant string
+	wait   string
 	query  string
 	input  map[string]any
 }
@@ -65,7 +66,7 @@ func evidenceReaderAgainst(t *testing.T, respond func(admissionRequest) string) 
 			} `json:"variables"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		req := admissionRequest{tenant: r.Header.Get(auth.ServiceTenantHeader), query: body.Query, input: body.Variables.Input}
+		req := admissionRequest{tenant: r.Header.Get(auth.ServiceTenantHeader), wait: r.Header.Get(core.EvidenceWaitHeader), query: body.Query, input: body.Variables.Input}
 		stub.mu.Lock()
 		stub.requests = append(stub.requests, req)
 		stub.mu.Unlock()
@@ -555,9 +556,14 @@ func TestDispatchPrimary(t *testing.T) {
 	reader, _ := evidenceReaderAgainst(t, func(admissionRequest) string { return reply("") })
 	_, err := reader.ReadDispatch(tenantA(), req, cmd)
 	require.ErrorIs(t, err, ErrDispatchClearance)
-	reader, _ = evidenceReaderAgainst(t, func(admissionRequest) string { return reply(`,"dispatchClear":true`) })
+	reader, stub := evidenceReaderAgainst(t, func(admissionRequest) string { return reply(`,"dispatchClear":true`) })
 	got, err := reader.ReadDispatch(tenantA(), req, cmd)
 	require.NoError(t, err)
+	_, err = reader.ReadDispatchEvidence(tenantA(), []string{"pump"}, "start", manualBulk)
+	require.NoError(t, err)
+	require.Len(t, stub.requests, 2)
+	require.Equal(t, core.EvidenceWaitEnqueue, stub.requests[0].wait, "a send's own read waits for a reader slot")
+	require.Empty(t, stub.requests[1].wait, "the cached refresh does not")
 	require.True(t, got.Clear)
 	require.EqualValues(t, 5, got.Decision.DeviceCoverage.Generation)
 	reader.url = "http://127.0.0.1:0"
