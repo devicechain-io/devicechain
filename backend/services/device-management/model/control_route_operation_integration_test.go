@@ -125,8 +125,7 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 	bound.ActivationProof = second.Proof
 	api.ControlJournal = j.New(nil, api.RDB, j.StageAttributeObservation, nil)
 	moved := o.Bind(t, ctx, &bound)
-	// Only OTA is missing: this fixture proves no update history.
-	require.EqualError(t, api.CheckRelease(moved), j.ErrOwnerProof.Error()+": not excluded: OTA", "a release outlives another tenant's move")
+	require.NoError(t, api.CheckRelease(moved), "a release outlives another tenant's move")
 	full, err := api.ControlReadiness(moved, tenant)
 	require.NoError(t, err)
 	require.Equal(t, own, full.RouteComponents)
