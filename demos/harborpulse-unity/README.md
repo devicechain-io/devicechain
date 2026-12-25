@@ -1497,7 +1497,7 @@ colour. The near sets no longer draw brick courses, clapboard edges, ribs or shi
 
 **The ground takes shadows.** `Harborpulse/CoastalScenery` reads the sun's shadow map within 260 m of the camera, so
 cars, posts and buildings stand on the quay. A near set that replaces a hidden body (a vehicle) casts that body's
-shadow; the other near sets still cast none.
+shadow; the other near sets still cast none. Trees within 60 m of the quays cast one; the forest does not.
 
 **Rain wets the quay.** The ground darkens, puddles mirror the sky and a lamp's light is drawn out in them, by the
 rain's strength (`HarborWeathering.hlsl`). The water, the pins and the HUD are not touched by any of this.

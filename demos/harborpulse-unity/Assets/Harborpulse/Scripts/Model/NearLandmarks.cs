@@ -32,6 +32,9 @@ namespace DeviceChain.Harborpulse.Model
 
         // ---------------------------------------------------------------- the lofts
 
+        /// <summary>The windows on each end wall of the lofts, along the wall from its middle, on the floors above the roller doors.</summary>
+        public static readonly float[] LoftsEndPanes = { -4.4f, 4.4f };
+
         public static NearPlan Lofts()
         {
             const float w = LoftsW, d = LoftsD, h = LoftsH;
@@ -43,6 +46,11 @@ namespace DeviceChain.Harborpulse.Model
             {
                 for (var f = 0; f < 5; f++) NearBuildings.WindowFrame(p, rear, u, 1.7f + f * 3.2f, 1.4f, 1.5f, Brickwork);
             }, w);
+            foreach (var f in new[] { left, right })
+            {
+                foreach (var u in LoftsEndPanes) for (var floor = 1; floor < 5; floor++) NearBuildings.WindowFrame(p, f, u, 1.7f + floor * 3.2f, 1.4f, 1.5f, Brickwork);
+                foreach (var y in new[] { 6.5f, 9.7f, 12.9f }) p.Fb(f, NearTone.Stone, 0, y, .07f, d + .1f, .18f, .14f);
+            }
             // pilasters between the window columns (leaving the entrance bay clear) and a string course over each floor
             for (var k = 0; k < 10; k++)
             {

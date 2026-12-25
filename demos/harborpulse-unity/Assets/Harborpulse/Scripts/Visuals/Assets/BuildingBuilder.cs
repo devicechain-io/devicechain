@@ -33,6 +33,10 @@ namespace DeviceChain.Harborpulse.Visuals
             if (lofts)
             {
                 new MeshKit().Box(new Vector3(0, 17.3f, 0), new Vector3(39.2f, 0.6f, 19.2f)).Box(new Vector3(0, 3.6f, 9.08f), new Vector3(38.2f, 0.4f, 0.2f)).Spawn("Cornice", t, m.Trim);
+                var lit = new MeshKit(); var dark = new MeshKit();
+                for (var s = -1; s <= 1; s += 2) for (var i = 0; i < NearLandmarks.LoftsEndPanes.Length; i++) for (var f = 1; f < 5; f++)
+                    ((i * 2 + f * 3 + s) % 5 < 2 ? lit : dark).Box(new Vector3(s * (NearLandmarks.LoftsW / 2 + .04f), 1.7f + f * 3.2f, NearLandmarks.LoftsEndPanes[i]), new Vector3(.08f, 1.5f, 1.4f));
+                lit.Spawn("EndWindows", t, m.EastWindows, false); dark.Spawn("DarkEndWindows", t, m.WindowsDark, false);
                 detail?.Register(NearLandmarks.Lofts(), t, Vector3.zero, Quaternion.identity,
                     NearPalette.Building(m.Brick.GetColor("_BaseColor"), m.Slate.GetColor("_BaseColor"), m.AwningBlue.GetColor("_BaseColor")), m.Surfaces);
                 return;
