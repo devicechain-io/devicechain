@@ -41,7 +41,7 @@ func BenchmarkWindowedMetrics(b *testing.B) {
 			}
 			reg := NewRuleRegistry(scoped)
 			engine := core.NewEngine(reg.Cores(), 5*time.Second)
-			pub := NewPublisher(&fakeWriter{}, reg, newFakeMetrics())
+			stage := NewStage(reg, 5*time.Second, func(string) {})
 			evs := make([]*resolvedevent.ResolvedEvent, devices)
 			for i := range evs {
 				evs[i] = reading(0, "temp", "21.5")
@@ -55,13 +55,16 @@ func BenchmarkWindowedMetrics(b *testing.B) {
 				ev.OccurredTime, ev.ProcessedTime = at, at
 				ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].OccurredTime = at
 				seq++
-				plan := reg.Plan(seq, "acme", ev, at, nil, nil)
-				engine.ProcessReceived(seq, at, core.Receipt{Received: at, Stored: at}, plan.Events)
-				for _, d := range engine.Drain() {
-					if _, ok := pub.Prepare(d, at, false); ok {
+				receipt := core.Receipt{Received: at, Stored: at}
+				taken := stage.Take("acme", ev, receipt)
+				plan := reg.PlanArrival(seq, "acme", ev, at, nil, nil, taken.Held)
+				for _, f := range stage.Advance(at, receipt) {
+					if f.Output != nil {
 						outputs++
 					}
 				}
+				engine.ProcessReceived(seq, at, receipt, plan.Events)
+				engine.Drain()
 			}
 			for range 70 * devices { // more than the longest window
 				step()

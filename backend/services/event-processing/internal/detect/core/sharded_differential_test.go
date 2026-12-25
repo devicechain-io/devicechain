@@ -8,13 +8,11 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
-	"reflect"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/calcfield"
 	"github.com/devicechain-io/dc-microservice/presence"
 )
 
@@ -123,9 +121,9 @@ func saltedShardedUnderTest(k int, salt uint32) engineBuilder {
 
 // --- the generator ---------------------------------------------------------------------------
 
-// diffKinds lists every rule kind, in RuleKind order: the engine has 12, and the dead-man
+// diffKinds lists every rule kind, in RuleKind order: the engine has 11, and the dead-man
 // (SetExpected on a device that never reports) is a further mechanism on the Absence kind that is
-// generated separately, which is where the design's "12 kinds" came from, before Derive. A kind added to the
+// generated separately, which is where the design's "12 kinds" comes from. A kind added to the
 // engine must be added here, and TestDifferentialKindListIsTheEngines fails until it is.
 var diffKinds = []struct {
 	kind RuleKind
@@ -134,7 +132,6 @@ var diffKinds = []struct {
 	{Threshold, "thr"}, {Absence, "abs"}, {Duration, "dur"}, {Repeating, "rep"},
 	{Aggregate, "agg"}, {DeltaRate, "dlt"}, {CountWindow, "cnt"}, {Session, "ses"},
 	{SlidingAgg, "sld"}, {Correlation, "cor"}, {Connectivity, "con"},
-	{Derive, "drv"},
 }
 
 // The least raises and resolves, over all the seeds, that the coverage test accepts: for each
@@ -202,18 +199,9 @@ func diffRuleDef(tenant string, kind RuleKind, name string) Rule {
 		}
 	case Correlation:
 		r.Window, r.Count, r.MemberCap = 30*time.Second, 3, 12
-	case Derive:
-		r.Reads = diffReads
 	}
 	return r
 }
-
-// diffReads is the time functions the Derive rules read: two windows, one of them shared.
-var diffReads = EncodeReads([]calcfield.WindowRead{
-	{Func: calcfield.WindowAvg, Window: calcfield.Window{Metric: "temp", Length: 2 * time.Minute}},
-	{Func: calcfield.WindowChange, Window: calcfield.Window{Metric: "temp", Length: 2 * time.Minute}},
-	{Func: calcfield.WindowMax, Window: calcfield.Window{Metric: "temp", Length: 10 * time.Minute}},
-})
 
 // diffRuleAlt is the same rule id with a DIFFERENT body, so UpsertRule takes its changed-body
 // path (GC the old rule's keyed state, start clean).
@@ -399,9 +387,6 @@ func (g *diffGen) message() (descopes []diffDescope, t time.Time, evs []Event) {
 					st.up = true
 				}
 				evs = append(evs, Event{Key: SeriesKey{Rule: def.ID, Series: dev}, Time: et, Presence: edge})
-			case Derive:
-				evs = append(evs, Event{Key: SeriesKey{Rule: def.ID, Series: dev}, Time: et,
-					Derive: &DeriveSample{Readings: []DeriveReading{{Key: "temp", Value: fmt.Sprint(val)}}}})
 			default:
 				evs = append(evs, Event{
 					Key: SeriesKey{Rule: def.ID, Series: dev}, Time: et,
@@ -460,7 +445,7 @@ func detectionsEqual(a, b []Detection) (int, bool) {
 	for i := range a {
 		x, y := a[i], b[i]
 		if x.RuleID != y.RuleID || x.Series != y.Series || x.Kind != y.Kind || x.Edge != y.Edge ||
-			!x.At.Equal(y.At) || x.Value != y.Value || x.HasValue != y.HasValue || !reflect.DeepEqual(x.Derive, y.Derive) {
+			!x.At.Equal(y.At) || x.Value != y.Value || x.HasValue != y.HasValue {
 			return i, false
 		}
 	}
@@ -942,7 +927,7 @@ func TestDifferentialGeneratorExercisesEveryKind(t *testing.T) {
 		if n := total.raised[k.kind]; n < diffMinEdgesPerKind {
 			t.Errorf("kind %s raised %d times across %d seeds (want at least %d): the differential barely exercises it", k.name, n, len(diffSeeds), diffMinEdgesPerKind)
 		}
-		if n := total.resolved[k.kind]; n < diffMinEdgesPerKind && k.kind != Derive {
+		if n := total.resolved[k.kind]; n < diffMinEdgesPerKind {
 			t.Errorf("kind %s resolved %d times across %d seeds (want at least %d): its falling edge is barely exercised", k.name, n, len(diffSeeds), diffMinEdgesPerKind)
 		}
 	}
@@ -951,7 +936,7 @@ func TestDifferentialGeneratorExercisesEveryKind(t *testing.T) {
 		if n := total.raisedBy[def.ID]; n < diffMinEdgesPerRule {
 			t.Errorf("rule %s raised %d times across %d seeds (want at least %d): the differential barely exercises it", def.ID, n, len(diffSeeds), diffMinEdgesPerRule)
 		}
-		if n := total.resolvedBy[def.ID]; n < diffMinEdgesPerRule && def.Kind != Derive {
+		if n := total.resolvedBy[def.ID]; n < diffMinEdgesPerRule {
 			t.Errorf("rule %s resolved %d times across %d seeds (want at least %d): its falling edge is barely exercised", def.ID, n, len(diffSeeds), diffMinEdgesPerRule)
 		}
 	}
@@ -979,8 +964,8 @@ func TestDifferentialGeneratorExercisesEveryKind(t *testing.T) {
 // TestDifferentialKindListIsTheEngines keeps diffKinds the engine's kinds, in order. A kind
 // dropped from the list is a kind no rule is built for, so it would be green for the wrong reason.
 func TestDifferentialKindListIsTheEngines(t *testing.T) {
-	if len(diffKinds) != int(Derive)+1 {
-		t.Fatalf("diffKinds lists %d kinds; the engine has %d (Derive is the last)", len(diffKinds), int(Derive)+1)
+	if len(diffKinds) != int(Connectivity)+1 {
+		t.Fatalf("diffKinds lists %d kinds; the engine has %d (Connectivity is the last)", len(diffKinds), int(Connectivity)+1)
 	}
 	for i, k := range diffKinds {
 		if k.kind != RuleKind(i) {

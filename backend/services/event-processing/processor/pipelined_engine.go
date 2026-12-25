@@ -36,9 +36,11 @@ func (rp *ResolvedEventsProcessor) pipelined() detectcore.Pipelined {
 	return p
 }
 
-// closeDetector stops the shard goroutines of the live engine, if it has any. It is called wherever
+// closeDetector stops the shard goroutines of the live engine, if it has any, and the writes of
+// computed values (windowedOutput). It is called wherever
 // the engine is replaced or its term ends, so no shard outlives the state it belongs to.
 func (rp *ResolvedEventsProcessor) closeDetector() {
+	rp.output.stop()
 	if p := rp.pipelined(); p != nil {
 		p.Close()
 	}

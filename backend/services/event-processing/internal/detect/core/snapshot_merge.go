@@ -44,7 +44,6 @@ func mergeSnapshots(parts []snapshot) snapshot {
 	m.Presence = mergeSection(parts, func(s *snapshot) []snapPresence { return s.Presence }, func(a, b *snapPresence) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.Pending = mergeSection(parts, func(s *snapshot) []snapPending { return s.Pending }, func(a, b *snapPending) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.Newest = mergeSection(parts, func(s *snapshot) []snapNewest { return s.Newest }, func(a, b *snapNewest) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
-	m.Derive = mergeSection(parts, func(s *snapshot) []snapDerive { return s.Derive }, func(a, b *snapDerive) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	return m
 }
 

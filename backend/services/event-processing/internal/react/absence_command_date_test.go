@@ -33,7 +33,6 @@ type silentPublishMetrics struct{}
 func (silentPublishMetrics) RecordFanout(int, int)                      {}
 func (silentPublishMetrics) RecordDerivedPublished()                    {}
 func (silentPublishMetrics) RecordDerivedRejected(runtime.RejectReason) {}
-func (silentPublishMetrics) RecordWindowedMetric(string)                {}
 func (silentPublishMetrics) RecordDerivedPublishAck(time.Duration)      {}
 
 // From the engine to what command-delivery is asked: an absence with no known unit is dated by

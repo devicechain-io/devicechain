@@ -4,8 +4,7 @@
 package runtime
 
 import (
-	"context"
-	"errors"
+	"math/rand"
 	"strconv"
 	"testing"
 	"time"
@@ -13,7 +12,6 @@ import (
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,23 +41,20 @@ func windowedRules(t testing.TB) []ScopedRule {
 	return scoped
 }
 
-// windowedRig runs the loop's steps: plan, engine, publish.
+// windowedRig runs the stage beside the engine it has to keep step with.
 type windowedRig struct {
 	t        *testing.T
-	reg      *RuleRegistry
+	stage    *Stage
 	engine   *core.Engine
-	pub      *Publisher
-	metrics  *fakeMetrics
-	resolved *fakeWriter
-	derived  *fakeWriter
+	outcomes []string
+	out      []*resolvedevent.ResolvedEvent
 	seq      uint64
 }
 
 func newWindowedRig(t *testing.T) *windowedRig {
-	r := &windowedRig{t: t, reg: NewRuleRegistry(windowedRules(t)), metrics: newFakeMetrics(), resolved: &fakeWriter{}, derived: &fakeWriter{}}
-	r.engine = core.NewEngine(r.reg.Cores(), 5*time.Second)
-	r.pub = NewPublisher(r.derived, r.reg, r.metrics)
-	r.pub.SetResolvedWriter(r.resolved)
+	reg := NewRuleRegistry(windowedRules(t))
+	r := &windowedRig{t: t, engine: core.NewEngine(reg.Cores(), 5*time.Second)}
+	r.stage = NewStage(reg, 5*time.Second, func(o string) { r.outcomes = append(r.outcomes, o) })
 	return r
 }
 
@@ -78,30 +73,33 @@ func reading(at time.Duration, kv ...string) *resolvedevent.ResolvedEvent {
 		Payload: &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{s}}}
 }
 
-func (r *windowedRig) feed(ev *resolvedevent.ResolvedEvent) PlanResult {
+func (r *windowedRig) feed(ev *resolvedevent.ResolvedEvent) Taken {
 	r.seq++
-	plan := r.reg.Plan(r.seq, "acme", ev, ev.OccurredTime, nil, nil)
-	require.Zero(r.t, plan.EvalErrors)
-	r.engine.ProcessReceived(r.seq, ev.OccurredTime, core.Receipt{Received: ev.ProcessedTime, Stored: ev.ProcessedTime}, plan.Events)
-	r.publish(ev.ProcessedTime)
-	return plan
+	receipt := core.Receipt{Received: ev.ProcessedTime, Stored: ev.ProcessedTime}
+	taken := r.stage.Take("acme", ev, receipt)
+	r.take(r.stage.Advance(ev.OccurredTime, receipt))
+	r.engine.ProcessReceived(r.seq, ev.OccurredTime, receipt, nil)
+	require.Equal(r.t, r.engine.Watermark(), r.stage.frontier)
+	return taken
 }
 
-func (r *windowedRig) publish(at time.Time) {
-	for _, d := range r.engine.Drain() {
-		require.NoError(r.t, r.pub.Publish(context.Background(), d, at))
-	}
+func (r *windowedRig) advance(at time.Duration) {
+	r.take(r.stage.Advance(windowedStart.Add(at), core.Receipt{}))
+	r.engine.Advance(windowedStart.Add(at))
+	require.Equal(r.t, r.engine.Watermark(), r.stage.frontier)
 }
 
-func (r *windowedRig) outputs() []*resolvedevent.ResolvedEvent {
-	var out []*resolvedevent.ResolvedEvent
-	for _, w := range r.resolved.writes {
-		assert.Equal(r.t, "acme", w.tenant)
-		ev, err := resolvedevent.UnmarshalResolvedEvent(w.payload)
+func (r *windowedRig) take(final []Final) {
+	for _, f := range final {
+		require.True(r.t, f.Reading.OccurredTime.Before(r.stage.frontier))
+		if f.Output == nil {
+			continue
+		}
+		assert.Equal(r.t, "acme", f.Output.Tenant)
+		ev, err := resolvedevent.UnmarshalResolvedEvent(f.Output.Payload)
 		require.NoError(r.t, err)
-		out = append(out, ev)
+		r.out = append(r.out, ev)
 	}
-	return out
 }
 
 func valuesOf(ev *resolvedevent.ResolvedEvent) map[string]string {
@@ -118,10 +116,9 @@ func TestWindowedMetricsAreWrittenAsAReadingOfTheSameDevice(t *testing.T) {
 	r.feed(reading(time.Minute, "hum", "70"))
 	r.feed(reading(2*time.Minute, "temp", "20", "battery", "3"))
 	r.feed(reading(3*time.Minute, "battery", "3")) // no input of any formula
-	r.engine.Advance(windowedStart.Add(time.Hour))
-	r.publish(windowedStart.Add(time.Hour))
+	r.advance(time.Hour)
 
-	out := r.outputs()
+	out := r.out
 	require.Len(t, out, 2, "a humidity reading has no temp, which every one of the formulas needs")
 	assert.Equal(t, map[string]string{"rise": "0", "floor": "10"}, valuesOf(out[0]))
 	assert.Equal(t, map[string]string{"rise": "5", "damp": "1", "floor": "10"}, valuesOf(out[1]))
@@ -133,7 +130,9 @@ func TestWindowedMetricsAreWrittenAsAReadingOfTheSameDevice(t *testing.T) {
 	assert.Equal(t, in.Anchors, got.Anchors)
 	assert.Equal(t, in.ProfileVersionToken, got.ProfileVersionToken)
 	assert.True(t, in.OccurredTime.Equal(got.OccurredTime))
+	assert.True(t, in.ProcessedTime.Equal(got.ProcessedTime), "a value computed late must not look new")
 	assert.Nil(t, got.AltId)
+	assert.True(t, got.Computed)
 	for _, mx := range got.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries {
 		assert.True(t, mx.Derived)
 		require.NotNil(t, mx.Classifier)
@@ -143,80 +142,53 @@ func TestWindowedMetricsAreWrittenAsAReadingOfTheSameDevice(t *testing.T) {
 			assert.Equal(t, "DOUBLE", *mx.DataType)
 		}
 	}
-	assert.Contains(t, r.metrics.windowed, WindowedComputed)
-	assert.Contains(t, r.metrics.windowed, "missing_input", "damp has no humidity at first")
+	assert.Contains(t, r.outcomes, WindowedComputed)
+	assert.Contains(t, r.outcomes, "missing_input", "damp has no humidity at first")
 }
 
-func TestARuleReadsAWindowedMetricAndNoOtherRuleCountsItTwice(t *testing.T) {
+// The stage must stand where the engine stands, whatever order the readings and the wall clock come
+// in: a reading it calls final too early could still be preceded, and one it calls final too late
+// reaches the engine after its pane has closed.
+func TestTheStageKeepsTheEnginesFrontier(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
 	r := newWindowedRig(t)
-	r.feed(reading(0, "temp", "10"))
-	r.feed(reading(time.Minute, "temp", "20"))
-	r.feed(reading(2*time.Minute, "temp", "20"))
-	out := r.outputs()
-	require.Len(t, out, 2)
-	derivedBefore := len(r.derived.writes)
-
-	plan := r.feed(out[1])
-	require.Len(t, plan.Events, 1, "only the rule that reads the value is fed")
-	assert.Equal(t, "acme/p@1/hot", plan.Events[0].Key.Rule)
-	assert.Len(t, r.derived.writes, derivedBefore+1, "its reading is behind the frontier, and it still fires")
-}
-
-func TestAReplayWritesTheSameWindowedValues(t *testing.T) {
-	live := newWindowedRig(t)
-	var evs []*resolvedevent.ResolvedEvent
-	for i := range 40 {
-		evs = append(evs, reading(time.Duration(i)*17*time.Second, "temp", strconv.Itoa(i*i%23)))
-	}
-	var snap []byte
-	for i, ev := range evs {
-		live.feed(ev)
-		if i == 20 {
-			var err error
-			snap, err = live.engine.Snapshot()
-			require.NoError(t, err)
-			live.resolved.writes = nil
+	for i := range 2000 {
+		at := time.Duration(i)*time.Second + time.Duration(rng.Intn(20_000)-10_000)*time.Millisecond
+		if i%50 == 49 {
+			r.advance(at)
+			continue
 		}
+		ev := reading(at, "temp", strconv.Itoa(rng.Intn(50)))
+		ev.SourceDeviceToken = "dev-" + strconv.Itoa(i%7)
+		// Stored up to 3 s before or after the device's own time: a fast clock moves no frontier past it.
+		ev.ProcessedTime = ev.OccurredTime.Add(time.Duration(rng.Intn(6000)-3000) * time.Millisecond)
+		r.feed(ev)
 	}
-	replay := newWindowedRig(t)
-	var err error
-	replay.engine, err = core.Restore(replay.reg.Cores(), 5*time.Second, snap)
+	assert.Greater(t, len(r.out), 1500)
+}
+
+func TestReadingsOfOneInstantAreOneReading(t *testing.T) {
+	r := newWindowedRig(t)
+	r.feed(reading(0, "temp", "10"))
+	r.feed(reading(0, "hum", "70", "temp", "99"))
+	r.advance(time.Hour)
+	require.Len(t, r.out, 1)
+	assert.Equal(t, map[string]string{"rise": "0", "damp": "1", "floor": "10"}, valuesOf(r.out[0]), "the first temp counts, as in the store")
+}
+
+func TestAReadingTooLateForItsWindowIsCountedAndNotHeld(t *testing.T) {
+	r := newWindowedRig(t)
+	r.feed(reading(time.Hour, "temp", "10"))
+	r.advance(2 * time.Hour)
+	assert.Equal(t, Taken{Late: 1}, r.feed(reading(time.Hour, "temp", "11")), "the device's last final reading")
+	r.advance(50 * time.Hour)
+	ev := reading(20*time.Hour, "temp", "11")
+	assert.Equal(t, Taken{Late: 1}, r.feed(ev), "over a day behind")
+	// Held or refused, a device's windows are forgotten only when nothing accepted could see them.
+	snap, err := r.stage.AppendSnapshot([]byte(`{}`), nil)
 	require.NoError(t, err)
-	replay.seq = 21
-	for _, ev := range evs[21:] {
-		replay.feed(ev)
-	}
-	require.Len(t, live.resolved.writes, 19)
-	assert.Equal(t, live.resolved.writes, replay.resolved.writes)
-}
-
-func TestAFullEventStreamDropsAWindowedValueAndHoldsNothingBack(t *testing.T) {
-	r := newWindowedRig(t)
-	r.resolved.err = messaging.ErrStreamBackpressure
-	r.feed(reading(0, "temp", "10"))
-	r.feed(reading(time.Minute, "temp", "20"))
-	assert.Equal(t, 1, r.metrics.rejected[RejectBackpressure])
-}
-
-func TestValuesResolvedEventsNeverAcceptsAreRetriedThenDropped(t *testing.T) {
-	r := newWindowedRig(t)
-	r.resolved.err = errors.New("no response")
-	r.feed(reading(0, "temp", "10"))
-	r.engine.Advance(windowedStart.Add(time.Hour))
-	det := r.engine.Drain()[0]
-	require.Error(t, r.pub.Publish(context.Background(), det, windowedStart), "a short outage is retried")
-
-	r.pub.outage.since = time.Now().Add(-resolvedPatience)
-	require.NoError(t, r.pub.Publish(context.Background(), det, windowedStart), "a long one stops holding detections back")
-	r.resolved.err = nil
-	require.NoError(t, r.pub.Publish(context.Background(), det, windowedStart))
-	assert.Empty(t, r.resolved.writes, "nothing is tried until the pause is over")
-	assert.Equal(t, 2, r.metrics.rejected[RejectUnpublished])
-
-	r.pub.outage.until = time.Now()
-	require.NoError(t, r.pub.Publish(context.Background(), det, windowedStart))
-	assert.Len(t, r.resolved.writes, 1)
-	assert.False(t, r.pub.outage.failed(time.Now()), "a success starts the patience again")
+	assert.Equal(t, `{}`, string(snap))
+	assert.Empty(t, r.stage.series)
 }
 
 func TestABrokenWindowedEntryLeavesTheRulesRunning(t *testing.T) {

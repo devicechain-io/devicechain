@@ -105,7 +105,6 @@ type nopRuntimeMetrics struct{}
 func (nopRuntimeMetrics) RecordFanout(int, int)                      {}
 func (nopRuntimeMetrics) RecordDerivedPublished()                    {}
 func (nopRuntimeMetrics) RecordDerivedRejected(runtime.RejectReason) {}
-func (nopRuntimeMetrics) RecordWindowedMetric(string)                {}
 func (nopRuntimeMetrics) RecordDerivedPublishAck(time.Duration)      {}
 
 type nopReactMetrics struct{}

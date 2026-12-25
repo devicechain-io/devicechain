@@ -45,8 +45,11 @@ type ScopedRule struct {
 	// ScopedRule directly.
 	Definition string
 	// Windowed is set for the one entry that is not a detection rule: the version's calculated
-	// metrics with a time function (windowed.go). Its Compiled carries only the engine's half.
+	// metrics with a time function (windowed.go). It has an id and no rule for the engine.
 	Windowed *Windowed
+	// afterWindows is set by the registry on a rule that reads one of those metrics: it is
+	// evaluated when the windows of a reading are final (Stage), not when the reading arrives.
+	afterWindows bool
 }
 
 // scopeKey indexes rules by the (tenant, profile-version) pair a resolved event selects on.
@@ -64,6 +67,9 @@ type scopeKey struct {
 type RuleRegistry struct {
 	byID    map[string]*ScopedRule
 	byScope map[scopeKey][]*ScopedRule
+	// windowed holds the entries that are not rules (ScopedRule.Windowed), by scope. They are in
+	// byID, so they are replaced and removed like a rule, and in neither byScope nor Cores.
+	windowed map[scopeKey]*ScopedRule
 }
 
 // NewRuleRegistry builds the registry from a rule set, filing each rule under the scope its
@@ -82,8 +88,9 @@ type RuleRegistry struct {
 //   - an empty owning Tenant (a rule that could never be attributed to a tenant subject).
 func NewRuleRegistry(scoped []ScopedRule) *RuleRegistry {
 	reg := &RuleRegistry{
-		byID:    make(map[string]*ScopedRule, len(scoped)),
-		byScope: make(map[scopeKey][]*ScopedRule),
+		byID:     make(map[string]*ScopedRule, len(scoped)),
+		byScope:  make(map[scopeKey][]*ScopedRule),
+		windowed: make(map[scopeKey]*ScopedRule),
 	}
 	for i := range scoped {
 		if _, dup := reg.byID[scoped[i].id()]; dup && scoped[i].Compiled != nil {
@@ -149,19 +156,53 @@ func (reg *RuleRegistry) Upsert(sr ScopedRule) bool {
 	k := scopeKey{tenant: sr.Tenant, profileVersion: sr.ProfileVersionToken}
 	if existing, ok := reg.byID[sr.Compiled.ID]; ok {
 		oldK := scopeKey{tenant: existing.Tenant, profileVersion: existing.ProfileVersionToken}
-		*existing = sr // mutate through the shared pointer so byScope sees the update too
-		if oldK != k {
+		if oldK != k || (existing.Windowed != nil) != (sr.Windowed != nil) {
 			// Defensive: an id's scope is immutable in practice (the version token is part of
 			// the id), but re-file if it ever diverges rather than leave a stale scope entry.
 			reg.detachFromScope(oldK, existing)
-			reg.byScope[k] = append(reg.byScope[k], existing)
+			*existing = sr
+			reg.attachToScope(k, existing)
+			return true
 		}
+		*existing = sr // mutate through the shared pointer so byScope sees the update too
+		reg.markAfterWindows(k)
 		return true
 	}
 	p := &sr
 	reg.byID[sr.Compiled.ID] = p
-	reg.byScope[k] = append(reg.byScope[k], p)
+	reg.attachToScope(k, p)
 	return true
+}
+
+func (reg *RuleRegistry) attachToScope(k scopeKey, sr *ScopedRule) {
+	if sr.Windowed != nil {
+		reg.windowed[k] = sr
+	} else {
+		reg.byScope[k] = append(reg.byScope[k], sr)
+	}
+	reg.markAfterWindows(k)
+}
+
+// markAfterWindows decides, for the rules of one scope, which wait for the windows, and records
+// on the scope's windowed entry whether any does.
+func (reg *RuleRegistry) markAfterWindows(k scopeKey) {
+	w := reg.windowed[k]
+	if w == nil {
+		return // a rule is filed with the mark unset, and detaching the entry unsets it
+	}
+	w.Windowed.rulesWait = false
+	for _, sr := range reg.byScope[k] {
+		sr.afterWindows = w.Windowed.readBy(sr.Compiled)
+		w.Windowed.rulesWait = w.Windowed.rulesWait || sr.afterWindows
+	}
+}
+
+// windowedFor is the windowed metrics of a scope, or nil.
+func (reg *RuleRegistry) windowedFor(tenant, profileVersion string) *ScopedRule {
+	if len(reg.windowed) == 0 {
+		return nil
+	}
+	return reg.windowed[scopeKey{tenant: tenant, profileVersion: profileVersion}]
 }
 
 // Remove evicts a rule from the registry — dropping it from byID and its scope bucket — and
@@ -218,6 +259,14 @@ func (reg *RuleRegistry) RemoveTenant(tenant string) []string {
 // detachFromScope removes one rule pointer from its scope bucket, deleting the bucket when it
 // empties so RulesFor never returns an empty non-nil slice and stale scopes do not accumulate.
 func (reg *RuleRegistry) detachFromScope(k scopeKey, sr *ScopedRule) {
+	defer reg.markAfterWindows(k)
+	if reg.windowed[k] == sr {
+		delete(reg.windowed, k)
+		for _, rule := range reg.byScope[k] {
+			rule.afterWindows = false
+		}
+		return
+	}
 	bucket := reg.byScope[k]
 	for i, p := range bucket {
 		if p == sr {
@@ -263,14 +312,16 @@ func (reg *RuleRegistry) AbsenceRulesFor(tenant, profileVersion string) []*Scope
 }
 
 // Cores is the full core.Rule set the engine is constructed with at startup — every
-// registered rule's keyed-streaming config. It is computed on demand (rather than cached)
+// registered detection rule's keyed-streaming config. It is computed on demand (rather than cached)
 // because it is read once, at engine build/restore; live mutation goes straight to the
 // engine via UpsertRule/RemoveRule, so there is no cache to keep in sync. Order is
 // unspecified (NewEngine files them into an id-keyed map), so it need not be deterministic.
 func (reg *RuleRegistry) Cores() []core.Rule {
 	cores := make([]core.Rule, 0, len(reg.byID))
 	for _, sr := range reg.byID {
-		cores = append(cores, sr.Compiled.Core)
+		if sr.Windowed == nil {
+			cores = append(cores, sr.Compiled.Core)
+		}
 	}
 	return cores
 }
@@ -318,6 +369,9 @@ func (reg *RuleRegistry) TenantsWithFenceRules() []string {
 	}
 	return tenants
 }
+
+// ReadsPositions reports whether any rule tests containment.
+func (reg *RuleRegistry) ReadsPositions() bool { return len(reg.TenantsWithFenceRules()) > 0 }
 
 // Count is the number of admitted rules (bounded, tenant-label-free — the aggregate the
 // Slice-4 rule-count gauge reports; a per-tenant breakdown is an ADR-023 governance concern

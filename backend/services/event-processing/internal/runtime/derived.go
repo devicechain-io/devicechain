@@ -157,12 +157,6 @@ const (
 	// RejectMarshal: the derived-event envelope failed to serialize (practically unreachable
 	// for a fixed scalar struct). Dropped — it can never succeed on retry.
 	RejectMarshal RejectReason = "marshal"
-	// RejectBackpressure: resolved-events refused a windowed calculated value because event
-	// storage is behind. Dropped, not retried: a retry would hold back every tenant's alarms.
-	RejectBackpressure RejectReason = "backpressure"
-	// RejectUnpublished: resolved-events has taken no windowed calculated value for
-	// resolvedPatience. Dropped, for the same reason.
-	RejectUnpublished RejectReason = "publish_failed"
 )
 
 // Metrics is the fan-out/publish observability sink, implemented by the processor (which
@@ -170,11 +164,7 @@ const (
 type Metrics interface {
 	RecordFanout(events, evalErrors int)
 	RecordDerivedPublished()
-	// RecordDerivedRejected may be called off the loop (Send).
 	RecordDerivedRejected(reason RejectReason)
-	// RecordWindowedMetric counts one calculated metric with a time function for one reading:
-	// WindowedComputed, or calcfield's reason for giving no value.
-	RecordWindowedMetric(outcome string)
 	// RecordDerivedPublishAck observes how long one derived publish waited for the broker's
 	// positive acknowledgement: the write's own round trip, nothing before it (the detection
 	// may have sat in the pending buffer until the checkpoint) and nothing after it (the
@@ -218,8 +208,6 @@ type DeadLetter struct {
 // cannot leak one tenant's detection onto another's feed.
 type Publisher struct {
 	writer   messaging.MessageWriter
-	resolved messaging.MessageWriter // resolved-events, for windowed calculated metrics
-	outage   resolvedOutage
 	reg      *RuleRegistry
 	metrics  Metrics
 	recorder FireRecorder
@@ -237,10 +225,6 @@ func NewPublisher(writer messaging.MessageWriter, reg *RuleRegistry, metrics Met
 // construction (rather than a constructor param) so the many existing publisher call sites —
 // including tests — need no change; a Publisher with no recorder simply records no stats.
 func (p *Publisher) SetFireRecorder(r FireRecorder) { p.recorder = r }
-
-// SetResolvedWriter wires the resolved-events writer the values of windowed calculated metrics go
-// to. Without one they are prepared (a preview reads them) and cannot be sent.
-func (p *Publisher) SetResolvedWriter(w messaging.MessageWriter) { p.resolved = w }
 
 // Publish emits one detection as a derived event on its owning tenant's subject. It returns
 // a non-nil error ONLY on a retryable broker failure — the caller must then NOT advance the
@@ -296,8 +280,6 @@ type PreparedOutput struct {
 	// Payload is the derived event as written; DedupID is its Nats-Msg-Id.
 	Payload []byte
 	DedupID string
-	// resolved marks a measurement event for resolved-events (prepareWindowed), not a detection.
-	resolved bool
 }
 
 // Prepare runs every publish-boundary check on det and builds its derived event. ok is false
@@ -315,9 +297,6 @@ func (p *Publisher) Prepare(det core.Detection, triggeredAt time.Time, replayed 
 	sr, ok := p.eligible(det)
 	if !ok {
 		return PreparedOutput{}, false
-	}
-	if sr.Windowed != nil {
-		return p.prepareWindowed(det, sr, triggeredAt)
 	}
 
 	// Kind is stamped from the CURRENT registry rule's Type, not re-derived from det.Kind (the
@@ -443,7 +422,7 @@ func (p *Publisher) eligible(det core.Detection) (*ScopedRule, bool) {
 // have been stored): either way the caller keeps po and sends the same value again.
 //
 // It is the only part of a publish that may run off the processor's loop: it reads nothing but
-// po and the writer, and records nothing but a backpressure drop. Concurrent Sends need a writer that
+// po and the writer, records nothing and calls no recorder. Concurrent Sends need a writer that
 // is safe for concurrent use, which the production NATS writer is.
 //
 // The writer derives the subject from the tenant in context (fail-closed on none), so the sink
@@ -451,14 +430,7 @@ func (p *Publisher) eligible(det core.Detection) (*ScopedRule, bool) {
 func (p *Publisher) Send(ctx context.Context, po PreparedOutput) (time.Duration, error) {
 	tctx := dccore.WithTenant(ctx, po.Tenant)
 	submitted := time.Now()
-	msg := messaging.Message{Value: po.Payload, DedupID: po.DedupID}
-	var err error
-	if po.resolved {
-		err = p.sendResolved(tctx, msg)
-	} else {
-		err = p.writer.WriteMessages(tctx, msg)
-	}
-	if err != nil {
+	if err := p.writer.WriteMessages(tctx, messaging.Message{Value: po.Payload, DedupID: po.DedupID}); err != nil {
 		return 0, fmt.Errorf("publish derived event for rule %q: %w", po.RuleID, err)
 	}
 	return time.Since(submitted), nil
@@ -475,7 +447,7 @@ func (p *Publisher) Published(wait time.Duration) {
 // engine produced them, not the order acknowledgements came back in, so two fires of one rule at
 // one event time settle its last edge as the serial path does. Loop only.
 func (p *Publisher) RecordFire(ctx context.Context, po PreparedOutput) {
-	if p.recorder != nil && !po.resolved { // a calculated value is not a rule firing
+	if p.recorder != nil {
 		p.recorder.RecordFire(ctx, po.RuleID, po.Tenant, po.At, po.Edge)
 	}
 }

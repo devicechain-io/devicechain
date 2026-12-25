@@ -57,9 +57,6 @@ const (
 	// via the SAME presence.Decide the device-state projection uses, so a same-state higher-session
 	// echo advances the cursor but fires nothing, and a stale lower-session edge is dropped.
 	Connectivity
-	// Derive keeps the windows of calculated metrics with a time function and emits every reading
-	// with their values (derive.go). It is not a detection: it has no level and no latch.
-	Derive
 )
 
 // Rule is a compiled detection rule keyed by ID (tenant-token prefixed in the real
@@ -77,7 +74,6 @@ type Rule struct {
 	Agg       AggOp         // Aggregate / CountWindow / Session / SlidingAgg
 	Op        CmpOp         // Aggregate / CountWindow / Session / SlidingAgg / DeltaRate
 	Thresh    float64       // Aggregate / CountWindow / Session / SlidingAgg / DeltaRate
-	Reads     string        // Derive: the time functions to answer (EncodeReads)
 }
 
 // Receipt is when the platform took delivery of a resolved message: Received is when the platform
@@ -115,18 +111,16 @@ type Event struct {
 	// kinds (DeltaRate, aggregates) fold Value regardless and stamp their own computed value.
 	HasValue bool
 	Match    bool
-	// idx is the event's position in its message, set by the sharded engine so a detection can be
-	// ordered among the message's others (ord.go). Unset, and unused, for the single engine. It
-	// sits beside the booleans to share their word: a message makes one Event per rule.
-	idx    int32
-	Member string // Correlation: the distinct contributor (device token) under the anchor key; ignored otherwise
+	Member   string // Correlation: the distinct contributor (device token) under the anchor key; ignored otherwise
 	// Presence is the authoritative connect/disconnect edge for a Connectivity rule (ADR-067
 	// S3b), nil for every other kind. It is a TYPED carrier — SessionId is a UnixNano-scale
 	// epoch that would lose precision through Event.Value (a float64), and the codebase already
 	// sends presence session ids as strings over JSON for exactly this reason — so the engine
 	// never routes it through Value/Match.
 	Presence *PresenceEdge
-	Derive   *DeriveSample `json:",omitempty"` // Derive: the readings of this instant; nil for every other kind
+	// idx is the event's position in its message, set by the sharded engine so a detection can be
+	// ordered among the message's others (ord.go). Unset, and unused, for the single engine.
+	idx int32
 }
 
 // SourceUnit is the physical source, with zero generation naming the original hardware.
@@ -261,8 +255,6 @@ type Detection struct {
 	// absence for a command, in place of the firing time. NOT part of the dedup identity.
 	Armed   bool      `json:",omitempty"`
 	ArmedAt time.Time `json:",omitzero"`
-	// Derive is what a Derive rule emits, nil for every other kind.
-	Derive *DeriveResult `json:",omitempty"`
 }
 
 // Engine is the single-writer detection core for one partition. It is fed Events (and
@@ -359,8 +351,6 @@ type Engine struct {
 	// a restart resumes the cursor; an absent entry (fresh series or an old snapshot) is treated
 	// as the first transition — the fail-safe (never re-raise a stale offline alarm).
 	presenceState map[SeriesKey]presence.Prior
-	derive        map[SeriesKey]*deriveState // Derive: the windows of each series (derive.go)
-	deriveSpecs   map[string]*deriveSpec     // Derive: Rule.Reads decoded, by rule id; a cache, not state
 	out           []Detection
 	trackOrd      bool    // record each detection's place in its operation (ord.go); on only for a shard
 	cur           emitOrd // the step in progress
@@ -439,8 +429,6 @@ func NewEngine(rules []Rule, allowedLateness time.Duration) *Engine {
 		fell:          map[SeriesKey]fallMemo{},
 		lastFall:      map[SeriesKey]time.Time{},
 		presenceState: map[SeriesKey]presence.Prior{},
-		derive:        map[SeriesKey]*deriveState{},
-		deriveSpecs:   map[string]*deriveSpec{},
 	}
 }
 
@@ -517,7 +505,6 @@ func (e *Engine) RemoveMatching(match func(ruleID string) bool) int {
 	for id := range e.rules {
 		if match(id) {
 			delete(e.rules, id)
-			delete(e.deriveSpecs, id)
 			n++
 		}
 	}
@@ -537,7 +524,6 @@ func (e *Engine) RemoveMatching(match func(ruleID string) bool) int {
 	n += deleteSeriesKeysMatching(e.lastFall, match)
 	n += deleteSeriesKeysMatching(e.presenceState, match)
 	n += deleteSeriesKeysMatching(e.pending, match)
-	n += deleteSeriesKeysMatching(e.derive, match)
 	e.pendHeap.purgeMatching(match) // the heap entry and the map entry are one run; counted once
 	for pk := range e.panes {
 		if match(pk.Rule) {
@@ -722,9 +708,6 @@ func (e *Engine) SeriesKeys() []SeriesKey {
 	for k := range e.pending {
 		add(k)
 	}
-	for k := range e.derive {
-		add(k)
-	}
 	for k := range e.wheel.live {
 		add(k)
 	}
@@ -767,7 +750,6 @@ func (e *Engine) dropSeriesKey(key SeriesKey, kind RuleKind) bool {
 	n += dropOneKey(e.lastFall, key)
 	n += dropOneKey(e.raiseInputs, key)
 	n += dropOneKey(e.presenceState, key)
-	n += dropOneKey(e.derive, key)
 	if e.dropPendingRun(key) {
 		n++
 	}
@@ -849,9 +831,7 @@ func (e *Engine) LiveKeyCounts() map[string]int {
 	countSeriesKeys(counts, e.slides)
 	countSeriesKeys(counts, e.expected)
 	countSeriesKeys(counts, e.absUnits)
-	countSeriesKeys(counts, e.newest) // newest-reading instant: one per sliding-kind series active within its window of the frontier, or raised
-	e.pruneDerive()
-	countSeriesKeys(counts, e.derive)
+	countSeriesKeys(counts, e.newest)  // newest-reading instant: one per sliding-kind series active within its window of the frontier, or raised
 	countSeriesKeys(counts, e.pending) // a sample-pairing kind's open reorder run (reorder.go)
 	countSeriesKeys(counts, e.raiseInputs)
 	countSeriesKeys(counts, e.fell)          // bounded falling-edge memo: one live entry per retained fall
@@ -869,16 +849,15 @@ func (e *Engine) LiveKeyCounts() map[string]int {
 }
 
 // RetainedSampleCounts returns, per rule id, the number of PER-SAMPLE RECORDS the rule currently
-// retains — the axis LiveKeyCounts is structurally blind to. Only these maps grow with the data
-// rather than with the key set:
+// retains — the axis LiveKeyCounts is structurally blind to. Only four maps grow with the data
+// rather than with the key set, and this counts exactly those:
 //
 //   - sliding  (Repeating)   — one time.Time per matching event still inside the window
 //   - slides   (SlidingAgg)  — slidingState.count(), one sample (time + value) per event in
 //     the window. NOT len(buf): the window is buf AND the late overlay, and a store-and-forward
 //     burst is precisely when the overlay is open and the number is being watched.
 //   - corr     (Correlation) — one entry per retained distinct member under an anchor
-//   - derive   (Derive) — one bucket per non-empty step of each window, a fixed most per series
-//   - pending  (DeltaRate, CountWindow, Derive) — one sample per event the frontier is not yet past
+//   - pending  (DeltaRate, CountWindow) — one sample per event the frontier is not yet past
 //     (reorder.go). Bounded by the lateness budget rather than by a rule's window, so it is
 //     small in steady state — and a batched upload is exactly when it is not.
 //
@@ -919,11 +898,6 @@ func (e *Engine) RetainedSampleCounts() map[string]int {
 	}
 	for k, run := range e.pending {
 		counts[k.Rule] += len(run.samples)
-	}
-	for k, st := range e.derive {
-		for _, w := range st.windows {
-			counts[k.Rule] += len(w)
-		}
 	}
 	return counts
 }
@@ -1253,13 +1227,26 @@ const FrontierVersion = 1
 // clamped; the live loop and the replay preview always carry the append time. The append time is
 // part of the log, so replay derives the same frontier sequence as the live run.
 func (e *Engine) frontierInstant(t time.Time, r Receipt) time.Time {
+	return frontierInstant(t, r, e.wm.lateness)
+}
+
+func frontierInstant(t time.Time, r Receipt, lateness time.Duration) time.Time {
 	if r.Stored.IsZero() {
 		return t
 	}
-	if limit := r.Stored.Add(e.wm.lateness); t.After(limit) {
+	if limit := r.Stored.Add(lateness); t.After(limit) {
 		return limit
 	}
 	return t
+}
+
+// NextFrontier is where a frontier at now stands after a message of time t with receipt r, or,
+// with a zero Receipt, after Advance(t). It is for a caller that has to know what an engine of the
+// same lateness is about to make final before it hands the message over (runtime.Stage).
+func NextFrontier(now, t time.Time, r Receipt, lateness time.Duration) time.Time {
+	w := watermark{now: now, lateness: lateness}
+	w.observe(frontierInstant(t, r, lateness))
+	return w.now
 }
 
 // advanceClamped folds a message's clamped instant into the frontier. A frontier restored from a
@@ -1339,8 +1326,6 @@ func (e *Engine) apply(ev Event) {
 		e.applyCorrelation(ev, r)
 	case Connectivity:
 		e.applyConnectivity(ev, r)
-	case Derive:
-		e.applyDerive(ev)
 	}
 }
 
@@ -1822,8 +1807,6 @@ type snapshot struct {
 	// entry reads its raise as the cursor. A binary that predates the Threshold cursor loads those
 	// entries and never reads them.
 	Newest []snapNewest `json:"newest"`
-	// Derive is additive: a binary that predates it ignores the section, and does not run the rule.
-	Derive []snapDerive `json:"derive,omitempty"`
 }
 
 // Snapshot serializes the full engine state. In the service this is committed to Postgres
@@ -1933,7 +1916,6 @@ func (e *Engine) snapshotState() snapshot {
 		Presence:  presenceCursors,
 		Pending:   e.snapshotPending(),
 		Newest:    e.snapshotNewest(),
-		Derive:    e.snapshotDerive(),
 	}
 }
 
@@ -1962,7 +1944,6 @@ func restoreState(rules []Rule, allowedLateness time.Duration, s snapshot) *Engi
 	e.restoreSlides(s.Slides)
 	e.restoreCorr(s.Corr)
 	e.restorePending(s.Pending)
-	e.restoreDerive(s.Derive)
 	for _, x := range s.Expected {
 		e.expected[SeriesKey{Rule: x.Rule, Series: x.Series}] = expectedState{since: x.Since}
 	}

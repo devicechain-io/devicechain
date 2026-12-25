@@ -101,6 +101,8 @@ type DetectMetrics struct {
 	derivedPublished       prometheus.Counter
 	derivedRejected        *prometheus.CounterVec
 	windowedMetrics        *prometheus.CounterVec
+	windowedDropped        *prometheus.CounterVec
+	windowedPending        prometheus.Gauge
 
 	// Slice-4c idle-advance counters (ADR-051 observability thread). Bounded cardinality
 	// (no labels). idleAdvancesTotal counts wall-clock idle advances that PRODUCED at least one
@@ -263,10 +265,12 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		guardPrimeSeconds:      ms.NewGauge("detect_guard_prime_seconds", "Wall-clock seconds the last term build spent reading the stream to prime the duplicate-event guard. Zero until a build primed one. It is the part of a leader change that grows with the event rate."),
 		guardPrimeEventsTotal:  ms.NewCounter("detect_guard_prime_events_total", "Events read from the stream to prime the duplicate-event guard, summed over term builds."),
 		guardPrimePartialTotal: ms.NewCounter("detect_guard_prime_partial_total", "Term builds whose priming found the stream no longer reaching back the guard's whole retention (the oldest message is newer than the retention before the restored position and is not the first ever written). A duplicate of an event older than that is applied twice. Non-zero means stream retention is shorter than the redelivery span."),
-		lateSamplesTotal:       ms.NewCounter("detect_late_samples_total", "Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent."),
+		lateSamplesTotal:       ms.NewCounter("detect_late_samples_total", "Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A reading that came too late for the calculated metrics with a time function is counted here once. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent."),
 		derivedPublished:       ms.NewCounter("detect_derived_events_published_total", "Derived signal events published (ADR-037)."),
 		derivedRejected:        ms.NewCounterVec("detect_derived_events_rejected_total", "Detections dropped before publish, by reason (bounded enum).", []string{"reason"}),
 		windowedMetrics:        ms.NewCounterVec("detect_windowed_metrics_total", "Calculated metrics with a time function, once per metric and reading, by outcome: computed, or why there is no value (missing_input when a window is empty).", []string{"outcome"}),
+		windowedDropped:        ms.NewCounterVec("detect_windowed_dropped_total", "Readings given no value for the calculated metrics with a time function, or whose computed values were not stored, because a limit per device or tenant was reached: held (readings waiting for earlier ones) or output (values waiting to be stored).", []string{"reason"}),
+		windowedPending:        ms.NewGauge("detect_windowed_output_pending", "Computed values of calculated metrics with a time function that are waiting to be stored, as of the last checkpoint. It grows while resolved-events refuses them."),
 
 		idleAdvancesTotal:   ms.NewCounter("detect_idle_advances_total", "Wall-clock idle advances that produced at least one detection."),
 		idleDetectionsTotal: ms.NewCounter("detect_idle_detections_total", "Detections produced by wall-clock idle advance (absence/duration/session firing on silence)."),
@@ -856,8 +860,30 @@ func (m *DetectMetrics) RecordDerivedRejected(reason runtime.RejectReason) {
 	m.derivedRejected.WithLabelValues(string(reason)).Inc()
 }
 
-// RecordWindowedMetric counts one windowed calculated metric's outcome (runtime.Metrics).
-func (m *DetectMetrics) RecordWindowedMetric(outcome string) {
+// Reasons of recordWindowedDropped.
+const (
+	droppedHeld   = "held"
+	droppedOutput = "output"
+)
+
+// recordWindowedDropped counts readings a limit left without a windowed value.
+func (m *DetectMetrics) recordWindowedDropped(reason string, n int) {
+	if m == nil || n == 0 {
+		return
+	}
+	m.windowedDropped.WithLabelValues(reason).Add(float64(n))
+}
+
+// recordWindowedPending records how many computed values wait to be stored.
+func (m *DetectMetrics) recordWindowedPending(n int) {
+	if m == nil {
+		return
+	}
+	m.windowedPending.Set(float64(n))
+}
+
+// recordWindowedMetric counts one windowed calculated metric's outcome for one reading.
+func (m *DetectMetrics) recordWindowedMetric(outcome string) {
 	if m == nil {
 		return
 	}

@@ -291,7 +291,7 @@ func (rp *ResolvedEventsProcessor) applyTenantPurge(tenant string) tenantPurgeRe
 	// commit, would report "a restart would restore what was removed" about state a restart
 	// provably clears.
 	n := int64(len(removed))
-	if evicted := rp.engine.RemoveMatching(victim); evicted > 0 {
+	if evicted := rp.engine.RemoveMatching(victim) + rp.stage.RemoveMatching(victim) + rp.output.removeMatching(victim); evicted > 0 {
 		rp.dirty = true
 		n += int64(evicted)
 	}

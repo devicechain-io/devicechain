@@ -101,6 +101,24 @@ func scopeMembershipSet(ev *resolvedevent.ResolvedEvent) map[scopeMemberKey]stru
 // state from a tenant with no fences (a known-EMPTY set).
 func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.ResolvedEvent, occurred time.Time,
 	attr map[string]float64, fences *geofence.FenceSet) PlanResult {
+	return reg.plan(seq, tenant, ev, occurred, attr, fences, nil, false)
+}
+
+// PlanArrival is Plan for an event the Stage has seen: held marks the samples it keeps (nil for
+// none), which the rules that wait for windows are given later, by PlanFinal.
+func (reg *RuleRegistry) PlanArrival(seq uint64, tenant string, ev *resolvedevent.ResolvedEvent, occurred time.Time,
+	attr map[string]float64, fences *geofence.FenceSet, held []bool) PlanResult {
+	return reg.plan(seq, tenant, ev, occurred, attr, fences, held, false)
+}
+
+// PlanFinal is Plan for a reading whose windows are final: only the rules that waited for it.
+func (reg *RuleRegistry) PlanFinal(seq uint64, f Final,
+	attr map[string]float64, fences *geofence.FenceSet) PlanResult {
+	return reg.plan(seq, f.Tenant, f.Reading, f.Reading.OccurredTime, attr, fences, nil, true)
+}
+
+func (reg *RuleRegistry) plan(seq uint64, tenant string, ev *resolvedevent.ResolvedEvent, occurred time.Time,
+	attr map[string]float64, fences *geofence.FenceSet, held []bool, final bool) PlanResult {
 	// 🔴 A DISABLED DEVICE'S EVENT FEEDS NOTHING. The only events resolved for a disabled
 	// device are its presence transitions — its connection is the platform's to report, so
 	// they still reach the projection and the history — and a disabled device raises no
@@ -115,6 +133,9 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 	profileRules := reg.RulesFor(tenant, ev.ProfileVersionToken)
 	if len(profileRules) == 0 {
 		return PlanResult{}
+	}
+	if final {
+		profileRules = waiting(profileRules)
 	}
 	res := PlanResult{}
 
@@ -136,6 +157,9 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 			if _, ok := members[scopeMemberKey{token: sr.GroupToken, version: sr.GroupVersion}]; ok {
 				scoped = append(scoped, sr)
 				continue
+			}
+			if sr.afterWindows && held != nil {
+				continue // PlanFinal decides its scope, in the order of the readings
 			}
 			// Out of scope: drop this series' state for the rule + resolve if raised.
 			res.Descopes = append(res.Descopes, DescopeOp{
@@ -164,29 +188,20 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 		return res
 	}
 
-	for _, sr := range scoped {
-		if sr.Windowed != nil {
-			res.planWindowed(seq, ev, sr, unit)
-		}
-	}
-	measured, _ := ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
 	inputs := BuildInputs(ev, occurred)
 	for i := range inputs {
 		inputs[i].Attr = attr
 		inputs[i].Fences = fences
 	}
 	for i, in := range inputs {
-		// Values computed here (windowed.go) belong to a reading every rule has already seen: they
-		// feed the rules that read them, and are no second heartbeat or occurrence for the others.
-		derived := measured != nil && i < len(measured.Entries) && onlyDerived(measured.Entries[i])
 		for _, sr := range scoped {
+			if sr.afterWindows && i < len(held) && held[i] {
+				continue
+			}
 			cr := sr.Compiled
 			// A Connectivity rule is fed ONLY by a StateChange (handled above), never a measurement
 			// sample — skip it here so a data event doesn't build a no-op presence-less event.
-			if cr.Core.Kind == core.Connectivity || sr.Windowed != nil {
-				continue
-			}
-			if derived && cr.GateMetric == "" && cr.ValueMetric == "" && len(cr.FeedMetrics) == 0 {
+			if cr.Core.Kind == core.Connectivity {
 				continue
 			}
 			// Metric-scoped feed. GateMetric (structured), ValueMetric (value kinds), and
@@ -296,6 +311,17 @@ func (res *PlanResult) fanCorrelation(seq uint64, cr *rules.CompiledRule, ev *re
 		}
 		res.Events = append(res.Events, e)
 	}
+}
+
+// waiting is the rules that are evaluated after the windows.
+func waiting(rules []*ScopedRule) []*ScopedRule {
+	out := make([]*ScopedRule, 0, len(rules))
+	for _, sr := range rules {
+		if sr.afterWindows {
+			out = append(out, sr)
+		}
+	}
+	return out
 }
 
 // hasGroupScopedRule reports whether any rule in the set carries a group scope — the cheap gate

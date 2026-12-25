@@ -131,7 +131,7 @@ type Config struct {
 	// fail-safe platform ceiling from config.
 	MaxRetainedSamplesPerTenant int
 	// ResolvedWriter writes the values of calculated metrics with a time function back to
-	// resolved-events (runtime.Windowed).
+	// resolved-events (windowedOutput).
 	ResolvedWriter messaging.MessageWriter
 	// Shards is K, the number of ways the live engine is split by key (the engine's own series key).
 	// 0 and 1 are the plain single engine. The snapshot format is the same for every K, so it may be
@@ -496,7 +496,11 @@ type ResolvedEventsProcessor struct {
 	// engine and the checkpoint bookkeeping below are owned exclusively by the
 	// startup goroutine (restore/replay) and then the live loop goroutine; nothing
 	// else reads or writes them.
-	engine      detectcore.Detector
+	engine detectcore.Detector
+	// stage computes the calculated metrics with a time function ahead of the engine, and output
+	// writes their values. Both are replaced with the engine (newStage) and saved in its snapshot.
+	stage       *runtime.Stage
+	output      *windowedOutput
 	pendingAcks []messaging.Message
 	// pendingEvents is how many EVENTS the messages in pendingAcks carry (an event envelope
 	// carries many), and appliedEvents how many the last applyResolved took. The checkpoint
@@ -817,7 +821,6 @@ func NewResolvedEventsProcessor(ms *core.Microservice, reader messaging.MessageR
 		factAbsent:   newAbsentSeen(),
 	}
 	rp.publisher = runtime.NewPublisher(derivedWriter, registry, rp.metrics)
-	rp.publisher.SetResolvedWriter(cfg.ResolvedWriter)
 	// The rule-health fire projection (slice 7b) is kept when a store is supplied; each term
 	// starts its own accumulator over it (startRuleHealth). It is off the correctness path, so
 	// the scaffold/test paths pass nil and record none.
@@ -1376,11 +1379,11 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 		// state before re-installing so a hold/accumulator is never grafted onto a rule that changed
 		// meaning (the same comparison applyRuleUpdate makes on the live path).
 		if old, ok := rp.registry.Lookup(sr.Compiled.ID); ok && sr.DiffersFrom(old) {
-			rp.engine.RemoveRule(sr.Compiled.ID)
+			rp.removeRuleState(sr.Compiled.ID)
 			changed++
 		}
 		if rp.registry.Upsert(sr) {
-			rp.engine.UpsertRule(sr.Compiled.Core)
+			rp.installRule(sr)
 			upserted++
 		}
 	}
@@ -1391,7 +1394,7 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 			continue
 		}
 		if rp.registry.Remove(id) {
-			rp.engine.RemoveRule(id)
+			rp.removeRuleState(id)
 			removed++
 		}
 	}
@@ -1582,6 +1585,7 @@ func (rp *ResolvedEventsProcessor) applyFenceSet(fu fenceUpdate) {
 func (rp *ResolvedEventsProcessor) newDetector() detectcore.Detector {
 	rp.metrics.recordShards(max(rp.cfg.Shards, 1))
 	rp.applied = rp.newAppliedGuard()
+	rp.newStage()
 	if rp.cfg.Shards <= 1 {
 		return detectcore.NewEngine(rp.registry.Cores(), rp.cfg.Lateness)
 	}
@@ -1639,6 +1643,14 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 		return fmt.Errorf("restore engine from snapshot for partition %q: %w", rp.partitionID(), err)
 	}
 	rp.engine = engine
+	rp.newStage()
+	output, err := rp.stage.Restore(payload, engine.Watermark())
+	if err != nil {
+		return fmt.Errorf("restore the calculated metrics' windows from the snapshot for partition %q: %w", rp.partitionID(), err)
+	}
+	for _, out := range output {
+		rp.output.add(out)
+	}
 	// Take both axes from the ROW rather than the restored engine: the compare-and-swap
 	// must use what was actually read from the table, including database timestamp precision.
 	rp.restoredSeq = snap.StreamSeq
@@ -2227,6 +2239,18 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 		}
 		return false
 	}
+	// An event this service wrote itself is skipped like a disabled device's below: the rules were
+	// given its values with the reading they belong to (applyFinal), and it is no reading of its own.
+	if event.Computed {
+		if member {
+			return false
+		}
+		if rp.engine.Skip(msg.StreamSeq) {
+			rp.dirty = true
+			return true
+		}
+		return false
+	}
 	// 🔴 A DISABLED DEVICE'S EVENT IS SKIPPED WHOLE, NOT FED AS AN EMPTY PLAN. Plan already
 	// gives it no rule, but ProcessResolved with an empty batch still ADVANCES the shared
 	// watermark to its time — firing other devices' due timers and closing panes at this
@@ -2277,7 +2301,10 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 	// core event per applicable rule per sample it carries. The batch shares the message
 	// sequence — the single idempotency + checkpoint unit — so N same-seq events cannot each
 	// trip the guard; all events share the clamped event time.
-	plan := rp.registry.Plan(msg.StreamSeq, tenant, event, occurred, attr, fences)
+	receipt := runtime.ReceiptOf(event, msg.AppendTime)
+	taken := rp.stage.Take(tenant, event, receipt)
+	rp.metrics.recordWindowedDropped(droppedHeld, taken.Dropped)
+	plan := rp.registry.PlanArrival(msg.StreamSeq, tenant, event, occurred, attr, fences, taken.Held)
 	rp.metrics.RecordFanout(len(plan.Events), plan.EvalErrors)
 	// ADR-062 S4 membership-flip: apply descopes for the rules this event is OUT of scope
 	// for BEFORE ProcessResolved advances the watermark. Ordering is load-bearing — advance()
@@ -2297,16 +2324,23 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 			}
 		}
 	}
+	// The readings this message makes final go to the rules that waited for them while the engine
+	// still stands where it stood, and under this message's sequence: from then on the engine has
+	// recorded that sequence, so the message itself is applied as a member.
+	if rp.applyFinal(msg.StreamSeq, rp.stage.Advance(occurred, receipt), triggerTime(msg, event), true) {
+		member = true
+		rp.tagNext(triggerTime(msg, event), true)
+	}
 	if member {
-		rp.engine.ProcessReceivedMember(msg.StreamSeq, occurred, runtime.ReceiptOf(event, msg.AppendTime), plan.Events)
+		rp.engine.ProcessReceivedMember(msg.StreamSeq, occurred, receipt, plan.Events)
 	} else {
-		rp.engine.ProcessReceived(msg.StreamSeq, occurred, runtime.ReceiptOf(event, msg.AppendTime), plan.Events)
+		rp.engine.ProcessReceived(msg.StreamSeq, occurred, receipt, plan.Events)
 	}
 	// Samples the engine declined as late (the sliding kinds' foldsIn, Duration's hold budget in
 	// applyDuration). Drained here rather than left on the engine so the counter is the only place
 	// the number lives — a store-and-forward fleet whose windowed or duration rules stop firing
 	// shows up as a rising detect_late_samples_total instead of silence.
-	rp.metrics.recordLateSamples(rp.engine.DrainLateSamples())
+	rp.metrics.recordLateSamples(rp.engine.DrainLateSamples() + uint64(taken.Late))
 	if rp.pipelined() == nil {
 		rp.drainDetections(triggerTime(msg, event), true)
 	}
@@ -2552,7 +2586,7 @@ func (rp *ResolvedEventsProcessor) idleAdvance(ctx context.Context, now time.Tim
 	if now.Sub(rp.lastCheckpoint) < rp.cfg.CheckpointInterval {
 		return // hold to the commit cadence: the frontier moves only at commit points
 	}
-	if !rp.engine.HasPendingWork() {
+	if !rp.stage.Pending() && !rp.engine.HasPendingWork() {
 		return // nothing armed to fire: leave the frontier at rest (no perpetual idle checkpoint)
 	}
 	if rp.backlogProbe == nil {
@@ -2578,8 +2612,10 @@ func (rp *ResolvedEventsProcessor) idleAdvance(ctx context.Context, now time.Tim
 	if rp.detectStaleOwner(ctx) {
 		return
 	}
+	final := rp.stage.Advance(now, detectcore.Receipt{})
+	rp.applyFinal(rp.engine.LastSeq(), final, now, false)
 	rp.tagNext(now, false)
-	changed := rp.engine.Advance(now)
+	changed := rp.engine.Advance(now) || len(final) > 0
 	if n := rp.drainDetections(now, false); n > 0 {
 		rp.metrics.recordIdleAdvance(n)
 	}
@@ -2685,16 +2721,16 @@ func (rp *ResolvedEventsProcessor) applyRuleUpdate(upd ruleUpdate) {
 		// window accumulator is never grafted onto a rule that now means something else. An
 		// unchanged redelivery leaves state intact (the whole point of preserve-on-reupsert).
 		if old, ok := rp.registry.Lookup(sr.Compiled.ID); ok && sr.DiffersFrom(old) {
-			rp.engine.RemoveRule(sr.Compiled.ID)
+			rp.removeRuleState(sr.Compiled.ID)
 			gcd = true
 		}
 		if rp.registry.Upsert(sr) {
-			rp.engine.UpsertRule(sr.Compiled.Core)
+			rp.installRule(sr)
 		}
 	}
 	for _, id := range upd.removals {
 		if rp.registry.Remove(id) {
-			rp.engine.RemoveRule(id)
+			rp.removeRuleState(id)
 			gcd = true
 		}
 	}
@@ -2748,7 +2784,7 @@ func (rp *ResolvedEventsProcessor) applySeriesDrop(sd seriesDrop) {
 		// Load reports found=false as a zero row; an absent row selects nothing (see staleForRow).
 		stale = staleForRow(sd.tenant, row, !row.LastEventAt.IsZero())
 	}
-	if rp.engine.DropSeries(sd.deviceToken, stale) > 0 {
+	if rp.engine.DropSeries(sd.deviceToken, stale)+rp.stage.DropSeries(sd.deviceToken, stale) > 0 {
 		rp.dirty = true
 	}
 }
@@ -2792,7 +2828,7 @@ func (rp *ResolvedEventsProcessor) reconcileDetectionState(ctx context.Context) 
 	// ForEachKeyBatch sorts and deduplicates the tokens shared by multiple
 	// rules. No keys means no database work, even for a very large fleet.
 	byTenant := make(map[string][]string)
-	for _, k := range rp.engine.SeriesKeys() {
+	for _, k := range append(rp.engine.SeriesKeys(), rp.stage.SeriesKeys()...) {
 		if tenant, ok := runtime.RuleTenant(k.Rule); ok {
 			byTenant[tenant] = append(byTenant[tenant], k.Series)
 		}
@@ -2807,7 +2843,8 @@ func (rp *ResolvedEventsProcessor) reconcileDetectionState(ctx context.Context) 
 			continue
 		}
 		err = rp.RosterStore.WalkLifecycle(ctx, tenant, tokens, func(row model.DeviceRoster) {
-			dropped += rp.engine.DropSeries(row.DeviceToken, staleForRow(tenant, row, true))
+			stale := staleForRow(tenant, row, true)
+			dropped += rp.engine.DropSeries(row.DeviceToken, stale) + rp.stage.DropSeries(row.DeviceToken, stale)
 		})
 		if err != nil {
 			return fmt.Errorf("load roster lifecycle for detection-state reconcile: %w", err)
@@ -3278,6 +3315,9 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 		rp.metrics.recordCheckpoint(rp.engine.LastSeq(), now.Sub(start).Seconds(), serializeDur, saveDur, len(payload), now.Sub(wm).Seconds())
 	}
 
+	rp.output.committed(rp.pctx())
+	rp.metrics.recordWindowedPending(rp.output.len())
+
 	rp.phases.enter(phaseAck)
 	ackErr := rp.ackThroughCommitted()
 	rp.pendingAcks = rp.pendingAcks[:0]
@@ -3315,14 +3355,7 @@ func (rp *ResolvedEventsProcessor) earlyPublishable(d detectcore.Detection) bool
 		return false
 	}
 	sr, ok := rp.registry.Lookup(d.RuleID)
-	if !ok || sr.Compiled == nil {
-		return false
-	}
-	if sr.Windowed != nil {
-		// A function of the readings and the frontier alone, and not gated at publish.
-		return true
-	}
-	if sr.Compiled.Predicate == nil {
+	if !ok || sr.Compiled == nil || sr.Compiled.Predicate == nil {
 		return false
 	}
 	return earlyPublishableKind(sr.Compiled.Core.Kind, sr.Compiled.Predicate.ReferencesAttributes())
@@ -3591,12 +3624,14 @@ func (rp *ResolvedEventsProcessor) sampleConsumerLag(ctx context.Context) {
 // without a high-cardinality metric. It is split from the metric emission so the rollup + over-budget
 // logic is unit-testable without a Prometheus registry (metrics are nil in tests).
 func (rp *ResolvedEventsProcessor) computeStateBudget() stateBudgetStats {
-	liveByTenant, totalLiveKeys := rollUpToTenants(rp.engine.LiveKeyCounts())
+	liveKeys, samples := rp.engine.LiveKeyCounts(), rp.engine.RetainedSampleCounts()
+	rp.stage.AddCounts(liveKeys, samples)
+	liveByTenant, totalLiveKeys := rollUpToTenants(liveKeys)
 	// The retained-sample rollup is the SECOND, independent axis (ADR-051 slice 6c): live keys
 	// count entries, which is flat in the data a long-window rule holds, so a tenant can be far
 	// inside its key budget while its windows retain hundreds of thousands of samples. Watching
 	// only one of the two leaves the other unbounded — see core.RetainedSampleCounts.
-	samplesByTenant, totalSamples := rollUpToTenants(rp.engine.RetainedSampleCounts())
+	samplesByTenant, totalSamples := rollUpToTenants(samples)
 	// The retained fall floors are the keyed state LiveKeyCounts leaves out on purpose: a tenant
 	// whose alarms have all cleared holds no live key and one floor per (rule, device) that ever
 	// cleared, with no horizon. They are rolled up per tenant here so the report can name who holds
@@ -3828,7 +3863,11 @@ func (rp *ResolvedEventsProcessor) snapshotEngine() ([]byte, error) {
 	if rp.snapshotFn != nil {
 		return rp.snapshotFn()
 	}
-	return rp.engine.Snapshot()
+	payload, err := rp.engine.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return rp.stage.AppendSnapshot(payload, rp.output.pending())
 }
 
 // saveTimeout is the deadline for one snapshot Save. See checkpointSlowFactor.

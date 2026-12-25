@@ -55,7 +55,6 @@ type fakeMetrics struct {
 	rejected  map[RejectReason]int
 	// ackWaits is every positive publish outcome's timed broker wait, in order.
 	ackWaits []time.Duration
-	windowed []string
 }
 
 func newFakeMetrics() *fakeMetrics { return &fakeMetrics{rejected: map[RejectReason]int{}} }
@@ -63,7 +62,6 @@ func newFakeMetrics() *fakeMetrics { return &fakeMetrics{rejected: map[RejectRea
 func (m *fakeMetrics) RecordFanout(int, int)                   {}
 func (m *fakeMetrics) RecordDerivedPublished()                 { m.published++ }
 func (m *fakeMetrics) RecordDerivedRejected(r RejectReason)    { m.rejected[r]++ }
-func (m *fakeMetrics) RecordWindowedMetric(outcome string)     { m.windowed = append(m.windowed, outcome) }
 func (m *fakeMetrics) RecordDerivedPublishAck(d time.Duration) { m.ackWaits = append(m.ackWaits, d) }
 
 func thresholdRule(id string) *rules.CompiledRule {
