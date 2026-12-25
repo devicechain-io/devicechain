@@ -76,10 +76,11 @@ func (f adoptionFixture) plan(t *testing.T) string {
 	return p.Digest
 }
 
-func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
-	env := pgtest.OpenArea(t, "fleet")
-	f := seedAdoptionFixture(t, env.Gorm)
-	role := env.Name + "_provider"
+// chartLogin connects as a login that holds exactly the grants the chart's README gives the
+// provider. It also returns that README.
+func chartLogin(t *testing.T, env *pgtest.Env) (role string, db *gorm.DB, chart string) {
+	t.Helper()
+	role = env.Name + "_provider"
 	const password = "fleetpg-chart-test"
 	require.NoError(t, env.Gorm.Exec("CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'").Error)
 	t.Cleanup(func() {
@@ -89,7 +90,7 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 
 	readme, err := os.ReadFile("../../../deploy/helm/devicechain-fleet/README.md")
 	require.NoError(t, err)
-	chart := strings.ReplaceAll(string(readme), "\r\n", "\n")
+	chart = strings.ReplaceAll(string(readme), "\r\n", "\n")
 	_, block, found := strings.Cut(chart, "```sql\n")
 	require.True(t, found, "chart README must supply the provider grants")
 	grants, _, found := strings.Cut(block, "```")
@@ -105,7 +106,7 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 	params := dsn.Query()
 	params.Set("search_path", "fleet")
 	dsn.RawQuery = params.Encode()
-	db, err := gorm.Open(postgres.Open(dsn.String()), &gorm.Config{})
+	db, err = gorm.Open(postgres.Open(dsn.String()), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -114,6 +115,13 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 	require.NoError(t, db.Raw("SELECT current_user = ? AND session_user = ? AND NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname = current_user",
 		role, role).Scan(&loggedIn).Error)
 	require.True(t, loggedIn, "adoption must run through the non-superuser chart login")
+	return role, db, chart
+}
+
+func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
+	env := pgtest.OpenArea(t, "fleet")
+	f := seedAdoptionFixture(t, env.Gorm)
+	role, db, chart := chartLogin(t, env)
 
 	const keyA = "9ce95c84fda34937d8b6fd56439b3fb9c10345d5143e9a460c726cb0f3c79185"
 	const keyB = "f2b6cb1f539774a8c6cdfa417f19829ccd5575deead2527b5d9657d7f4983550"
@@ -300,8 +308,9 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 		return err
 	})
 
-	f.h, err = NewHandler(scoped, previewActor, areas, time.Minute)
+	h, err := NewHandler(scoped, previewActor, areas, time.Minute)
 	require.NoError(t, err)
+	f.h = h
 	digest := f.plan(t)
 	bindsAfterGrant(t, taken())
 	t.Run("refused-acceptance", func(t *testing.T) {
@@ -451,7 +460,7 @@ func TestFleetPGRejectChangedAdoption(t *testing.T) {
 func seedManagementApproval(t *testing.T, db *gorm.DB, id, digest string) {
 	t.Helper()
 	require.NoError(t, db.Exec(`INSERT INTO provider_management_approvals
-		(id, plan_digest, instance_uid, enrollment_uid) VALUES (?, ?, 'uid-1', 'enrollment-1')`, id, digest).Error)
+		(id, project_id, plan_digest, instance_uid, enrollment_uid) VALUES (?, 'project-a', ?, 'uid-1', 'enrollment-1')`, id, digest).Error)
 }
 
 func TestFleetPGManagementIsSeparate(t *testing.T) {
@@ -474,7 +483,7 @@ func TestFleetPGManagementIsSeparate(t *testing.T) {
 	} {
 		tx := f.db.Begin()
 		require.NoError(t, tx.Exec(`INSERT INTO provider_management_approvals
-			(id, plan_digest, instance_uid, enrollment_uid, revoked_at) VALUES (?, ?, ?, ?, ?)`, values...).Error)
+			(id, project_id, plan_digest, instance_uid, enrollment_uid, revoked_at) VALUES (?, 'project-a', ?, ?, ?, ?)`, values...).Error)
 		require.ErrorIs(t, NewPostgresStore(tx).AuthorizeManagement(ctx, "project-a", f.record.ID, digest, f.actor), ErrStaleBinding, values[0])
 		require.NoError(t, tx.Rollback().Error)
 	}

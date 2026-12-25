@@ -70,18 +70,18 @@ type deliveryStore struct {
 
 func (s deliveryStore) load(ctx context.Context, project, id string) (opjournal.Operation, commitpoint.Dispatch, delivery, error) {
 	var d delivery
-	op, err := opjournal.New(s.db).Get(ctx, project, id)
+	op, err := opjournal.New(s.db).WithScope(s.bindAdoptionProject).Get(ctx, project, id)
 	if err != nil || op.State != opjournal.StateDispatched {
 		return op, commitpoint.Dispatch{}, d, err
 	}
 	// No issuer or standing client: the requester can only recover the existing dispatch.
-	dispatch, err := commitpoint.New(s.db, "", nil).Dispatched(ctx, project, id)
+	dispatch, err := commitpoint.New(s.db, "", nil).WithScope(s.bindAdoptionProject).Dispatched(ctx, project, id)
 	if err != nil {
 		return op, dispatch, d, err
 	}
-	err = s.db.WithContext(ctx).Raw(`SELECT `+deliveryColumns+`
-		FROM provider_instance_operation_deliveries
-		WHERE operation_id = ?`, id).Scan(&d).Error
+	err = s.inProject(ctx, project, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT `+deliveryColumns+` FROM provider_instance_operation_deliveries WHERE operation_id = ?`, id).Scan(&d).Error
+	})
 	return op, dispatch, d, err
 }
 
@@ -104,11 +104,7 @@ func (t InventoryRecord) stillManaged(before InventoryRecord) bool {
 
 func (s deliveryStore) Get(ctx context.Context, project, id string) (InventoryRecord, error) {
 	var target InventoryRecord
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.bindAdoptionProject(tx, project); err != nil {
-			return err
-		}
-		var err error
+	err := s.inProject(ctx, project, func(tx *gorm.DB) (err error) {
 		target, err = (deliveryStore{NewPostgresStore(tx)}).managedTarget(ctx, project, id, false)
 		return err
 	})
@@ -143,11 +139,8 @@ func (s deliveryStore) reserve(ctx context.Context, op opjournal.Operation, d *d
 
 func (s deliveryStore) write(ctx context.Context, op opjournal.Operation, d *delivery, terminal *opjournal.Change, reserving *InventoryRecord) error {
 	journal := opjournal.New(s.db)
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.inProject(ctx, op.Project, func(tx *gorm.DB) error {
 		if reserving != nil {
-			if err := s.bindAdoptionProject(tx, op.Project); err != nil {
-				return err
-			}
 			if err := lockCluster(tx, op.Project, op.Cluster); err != nil {
 				return err
 			}

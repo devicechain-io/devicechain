@@ -72,7 +72,6 @@ type Standing interface {
 
 // Committer approves and commits executor steps.
 type Committer struct {
-	db       *gorm.DB
 	journal  *opjournal.Store
 	issuer   string
 	standing Standing
@@ -90,10 +89,16 @@ type Committer struct {
 // provider admits (the configured one provider.ActorFromIdentity checks). A Committer with no
 // issuer or no standing client refuses every approval and commit rather than guess.
 func New(db *gorm.DB, issuer string, standing Standing) *Committer {
-	c := &Committer{db: db, issuer: issuer, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
+	c := &Committer{issuer: issuer, standing: standing, now: time.Now, answerTimeout: 5 * time.Second,
 		answerLife: 30 * time.Second}
 	// The journal stamps from the committer's clock, so a commit's events and record agree.
 	c.journal = opjournal.New(db).WithClock(func() time.Time { return c.now() })
+	return c
+}
+
+// WithScope makes every transaction of the committer run scope first, as opjournal.Store does.
+func (c *Committer) WithScope(scope opjournal.Scope) *Committer {
+	c.journal = c.journal.WithScope(scope)
 	return c
 }
 
@@ -129,7 +134,7 @@ func (c *Committer) Approve(ctx context.Context, project, operation string, a Ap
 	if c.standing == nil {
 		return fmt.Errorf("%w: no standing client is configured, so no approval is taken", ErrInvalid)
 	}
-	return c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return c.journal.Within(ctx, project, func(tx *gorm.DB) error {
 		op, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
 			return err
@@ -210,8 +215,11 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	if op.State != opjournal.StateRequested {
 		return notWaiting(op.State), nil
 	}
-	approvals, err := readApprovals(c.db.WithContext(ctx), operation, digest, c.issuer, false)
-	if err != nil {
+	var approvals []approvalRow
+	if err := c.journal.Within(ctx, project, func(tx *gorm.DB) (err error) {
+		approvals, err = readApprovals(tx, operation, digest, c.issuer, false)
+		return err
+	}); err != nil {
 		return Result{}, err
 	}
 
@@ -237,7 +245,7 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	}
 
 	var result Result
-	err = c.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = c.journal.Within(ctx, project, func(tx *gorm.DB) error {
 		result = Result{}
 		locked, err := c.journal.LockIn(tx, project, operation)
 		if err != nil {
@@ -351,9 +359,11 @@ func (c *Committer) Dispatched(ctx context.Context, project, operation string) (
 		Record, RecordDigest string
 		DispatchedAt         time.Time
 	}
-	if err := c.db.WithContext(ctx).Raw(`SELECT d.record, d.record_digest, d.dispatched_at
-		FROM provider_instance_operation_dispatches d JOIN provider_instance_operations o ON o.id = d.operation_id
-		WHERE o.project_id = ? AND d.operation_id = ?`, project, operation).Scan(&rows).Error; err != nil {
+	if err := c.journal.Within(ctx, project, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT d.record, d.record_digest, d.dispatched_at
+			FROM provider_instance_operation_dispatches d JOIN provider_instance_operations o ON o.id = d.operation_id
+			WHERE o.project_id = ? AND d.operation_id = ?`, project, operation).Scan(&rows).Error
+	}); err != nil {
 		return Dispatch{}, err
 	}
 	if len(rows) != 1 {

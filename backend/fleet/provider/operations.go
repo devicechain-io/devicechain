@@ -35,6 +35,7 @@ const maxOperations = 50
 // sent by Delivery, in the process that has the cluster's kubeconfig.
 type operations struct {
 	store   Store
+	scope   opjournal.Scope // binds a transaction to one project's rows
 	db      *gorm.DB
 	journal *opjournal.Store
 	commit  *commitpoint.Committer
@@ -44,8 +45,13 @@ type operations struct {
 }
 
 func newOperations(store Store, db *gorm.DB, issuer string, standing BrowserStanding, maxAge time.Duration) *operations {
-	return &operations{store: store, db: db, journal: opjournal.New(db), commit: commitpoint.New(db, issuer, standing),
-		issuer: issuer, maxAge: maxAge, now: time.Now}
+	// Any other store binds no project, and row security then shows it no operation.
+	scope := func(*gorm.DB, string) error { return nil }
+	if s, ok := store.(*PostgresStore); ok {
+		scope = s.bindAdoptionProject
+	}
+	return &operations{store: store, scope: scope, db: db, journal: opjournal.New(db).WithScope(scope),
+		commit: commitpoint.New(db, issuer, standing).WithScope(scope), issuer: issuer, maxAge: maxAge, now: time.Now}
 }
 
 // changeRequest is one change as a person asks for it. The binding comes from the inventory.
@@ -545,8 +551,10 @@ func (o *operations) deliveries(ctx context.Context, ops []opjournal.Operation) 
 		OperationID string
 		Row         delivery `gorm:"embedded"` // named: gorm skips an embedded unexported type
 	}
-	if err := o.db.WithContext(ctx).Raw(`SELECT operation_id, `+deliveryColumns+`
-		FROM provider_instance_operation_deliveries WHERE operation_id IN ?`, ids).Scan(&rows).Error; err != nil {
+	if err := o.journal.Within(ctx, ops[0].Project, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT operation_id, `+deliveryColumns+`
+			FROM provider_instance_operation_deliveries WHERE operation_id IN ?`, ids).Scan(&rows).Error
+	}); err != nil {
 		return nil, err
 	}
 	for _, r := range rows {

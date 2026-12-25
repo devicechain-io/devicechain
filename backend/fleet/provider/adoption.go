@@ -114,6 +114,16 @@ func (s *PostgresStore) bindAdoptionProject(tx *gorm.DB, project string) error {
 	return s.setAdoptionKey(tx, project)
 }
 
+// inProject runs f in a transaction bound to the project's rows.
+func (s *PostgresStore) inProject(ctx context.Context, project string, f func(*gorm.DB) error) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.bindAdoptionProject(tx, project); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
+
 var errBindAdoptionScope = errors.New("cannot bind adoption scope")
 
 // Only bindAdoptionProject calls this, after checking the same transaction.

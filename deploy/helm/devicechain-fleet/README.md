@@ -226,6 +226,9 @@ values file; add `ca.crt` to its database Secret first.
    COMMIT;
    ```
 
+   The management and operation tables have the same policies, enabled by their
+   migration. Managing an Instance therefore needs the project's key from the start.
+
 The API pod runs without a mounted Kubernetes API token or target cluster
 credentials. Use the private Service from the management cluster, or port-forward
 it for local access and verify TLS against the certificate's hostname. The OpenAPI

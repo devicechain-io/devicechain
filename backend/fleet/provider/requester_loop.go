@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,11 +54,13 @@ func (d *Delivery) Run(ctx context.Context) error {
 		return err
 	}
 	var ids []string
-	if err := db.Raw(`SELECT o.id FROM provider_instance_operations o
+	if err := d.store.inProject(ctx, d.project, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT o.id FROM provider_instance_operations o
 		LEFT JOIN provider_instance_operation_deliveries d ON d.operation_id = o.id
 		WHERE o.project_id = ? AND o.cluster_id = ? AND o.state = ? AND coalesce(d.quarantine, '') = ''
 		ORDER BY o.last_progress_at, o.id LIMIT ?`, d.project, d.cluster, string(opjournal.StateDispatched), deliveryBatch).
-		Scan(&ids).Error; err != nil {
+			Scan(&ids).Error
+	}); err != nil {
 		return err
 	}
 	r := requester{store: deliveryStore{d.store}, cluster: d.cluster, api: d.api, maxAge: d.maxAge, now: time.Now}

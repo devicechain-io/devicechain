@@ -17,6 +17,7 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 		// authorization. Only the instance side can supply a new decision.
 		type providerManagementApproval struct {
 			ID            string     `gorm:"type:text;primaryKey"`
+			ProjectID     string     `gorm:"type:text;not null"`
 			PlanDigest    string     `gorm:"type:text;not null"`
 			InstanceUID   string     `gorm:"type:text;not null"`
 			EnrollmentUID string     `gorm:"type:text;not null"`
@@ -38,8 +39,8 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 			`CREATE OR REPLACE FUNCTION provider_management_approvals_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
 	BEGIN
 		IF TG_OP = 'UPDATE' AND OLD.revoked_at IS NULL
-			AND (NEW.id, NEW.plan_digest, NEW.instance_uid, NEW.enrollment_uid)
-				= (OLD.id, OLD.plan_digest, OLD.instance_uid, OLD.enrollment_uid)
+			AND (NEW.id, NEW.project_id, NEW.plan_digest, NEW.instance_uid, NEW.enrollment_uid)
+				= (OLD.id, OLD.project_id, OLD.plan_digest, OLD.instance_uid, OLD.enrollment_uid)
 			AND (OLD.consumed_at IS NULL OR NEW.consumed_at IS NOT DISTINCT FROM OLD.consumed_at) THEN
 			RETURN NEW;
 		END IF;

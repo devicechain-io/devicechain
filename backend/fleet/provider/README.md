@@ -36,7 +36,8 @@ Adoption is observe-only. An instance can be changed only after two separate dec
 1. The instance's owner runs `dcctl executor manage <instance> --plan sha256:<plan digest>` on the
    instance's own cluster. The provider's role there cannot write the enrollment that holds it.
 2. An identity with `management:authorize` posts `{"digest":"<plan digest>"}` to
-   `/instances/{id}/management`.
+   `/instances/{id}/management` from the console's built-in sign-in. A bearer token and an
+   external sign-in are refused here and on every change below: their standing cannot be checked.
 
 `GET /instances/{id}/management` shows where both stand. Neither a release allowlist nor an
 operation approval grants management.
@@ -54,14 +55,16 @@ checks the owner's entry itself, so a withdrawal holds even while the provider i
 With the console's own sign-in, a person can upgrade a managed instance or change its areas.
 `/instances/{id}/preflight` says what stands in the way. `POST /instances/{id}/operations`
 (`operations:request`) journals the request. `POST .../approvals` (`operations:approve`) needs a
-sign-in from the last minutes. A requester may be the only approver, after a wait and by typing a
+sign-in with a one-time code from the last minutes. A recovery code signs in and approves nothing. A requester may be the only approver, after a wait and by typing a
 phrase. Nobody receives these permissions automatically: grant them with
 `dcctl fleet-manager provider grant`.
 
 The API process has no cluster credential. An observer started with `"operate": true` for a cluster
 sends its approved changes as `InstanceOperation` objects. That entry's kubeconfig also needs the
 `dc-executor-requester` ClusterRole, and the process needs `DC_PROVIDER_ADOPTION_KEYS` and a
-database login that can write the operation tables. Removing the entry, or the field, stops new
+database login that can write the operation tables. Row security is on for the management and
+operation tables from their migration: a login that does not own them sees and writes only the
+project whose adoption key it holds, and an observer without that key records no approval. Removing the entry, or the field, stops new
 changes. A change is written once: the reservation is in the database before the write.
 
 - A change that could not be sent within 15 minutes fails as `NotSubmitted`. Nothing ran.

@@ -196,7 +196,7 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 				return err
 			}
 		}
-		return storeManagedInstances(tx, cluster, uid, enrollment.Spec.ManagedInstances)
+		return s.storeManagedInstances(tx, project, cluster, uid, enrollment.Spec.ManagedInstances)
 	})
 }
 

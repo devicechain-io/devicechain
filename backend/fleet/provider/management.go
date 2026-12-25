@@ -63,10 +63,7 @@ func (r managementRow) view() Management {
 // Management reads both approvals of one instance under the project's adoption key.
 func (s *PostgresStore) Management(ctx context.Context, project, instance string) (Management, error) {
 	var out Management
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.bindAdoptionProject(tx, project); err != nil {
-			return err
-		}
+	err := s.inProject(ctx, project, func(tx *gorm.DB) error {
 		var rows []managementRow
 		if err := tx.Raw(`SELECT coalesce(a.plan_digest, '') AS plan_digest, coalesce(p.id, '') AS approval_id,
 			coalesce(m.approval_id, '') AS authorized, p.approved_at, p.consumed_at
@@ -88,7 +85,21 @@ func (s *PostgresStore) Management(ctx context.Context, project, instance string
 // observation's transaction. An entry that is gone or changed is revoked for good, with the
 // authorization that used it. An entry counts only for an instance this cluster listed under this
 // enrollment; whether its plan is the accepted one is checked when it is used.
-func storeManagedInstances(tx *gorm.DB, cluster, enrollment string, managed []dcv1beta1.ManagedInstance) error {
+func (s *PostgresStore) storeManagedInstances(tx *gorm.DB, project, cluster, enrollment string, managed []dcv1beta1.ManagedInstance) error {
+	// An observer whose login row security applies to needs the project's key to see what it
+	// recorded. Without one it keeps observing, and records no approval.
+	var scoped bool
+	if err := tx.Raw("SELECT row_security_active('provider_management_approvals')").Scan(&scoped).Error; err != nil {
+		return err
+	}
+	if scoped {
+		if s.adoptionKeys[project] == "" {
+			return nil
+		}
+		if err := s.bindAdoptionProject(tx, project); err != nil {
+			return err
+		}
+	}
 	type approval struct{ ID, PlanDigest, InstanceUID string }
 	listed := make(map[approval]bool, len(managed))
 	for _, m := range managed {
@@ -116,11 +127,11 @@ func storeManagedInstances(tx *gorm.DB, cluster, enrollment string, managed []dc
 	}
 	for _, m := range managed {
 		// A repeated or spent id inserts nothing, so it can never restore access.
-		if err := tx.Exec(`INSERT INTO provider_management_approvals (id, plan_digest, instance_uid, enrollment_uid, approved_at)
-			SELECT ?, ?, i.instance_uid, i.enrollment_uid, ? FROM provider_instances i
-			WHERE i.cluster_id = ? AND i.enrollment_uid = ? AND i.instance_uid = ? AND i.instance_name = ?
+		if err := tx.Exec(`INSERT INTO provider_management_approvals (id, project_id, plan_digest, instance_uid, enrollment_uid, approved_at)
+			SELECT ?, i.project_id, ?, i.instance_uid, i.enrollment_uid, ? FROM provider_instances i
+			WHERE i.project_id = ? AND i.cluster_id = ? AND i.enrollment_uid = ? AND i.instance_uid = ? AND i.instance_name = ?
 			ON CONFLICT DO NOTHING`, m.ApprovalID, strings.TrimPrefix(m.PlanDigest, "sha256:"), m.ApprovedAt.UTC(),
-			cluster, enrollment, m.InstanceUID, m.Name).Error; err != nil {
+			project, cluster, enrollment, m.InstanceUID, m.Name).Error; err != nil {
 			return err
 		}
 	}
