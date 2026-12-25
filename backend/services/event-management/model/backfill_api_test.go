@@ -274,3 +274,22 @@ func TestStartBackfillErrorsAreNotConflictsOrNotFounds(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, gorm.ErrRecordNotFound), "a bad key is INVALID_VALUE, not NOT_FOUND")
 }
+
+func TestABackfillLeavesOutMetricsWithATimeFunction(t *testing.T) {
+	doc := &CalculatedPlanDoc{VersionToken: "meter@2", Measured: []CalculatedPlanInput{{Key: "voltage", DataType: "DOUBLE"}},
+		Calculated: []CalculatedPlanMetric{{Key: "kv", Expression: "voltage / 1000.0", DataType: "DOUBLE"},
+			{Key: "mean", Expression: `window.avg(voltage, "10m")`, DataType: "DOUBLE"}}}
+	plan, err := doc.Compile()
+	require.NoError(t, err)
+
+	kept, warnings, err := withoutWindowed(plan, []string{"kv", "mean"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kv"}, kept)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "mean uses a time function")
+
+	_, _, err = withoutWindowed(plan, []string{"kv", "mean"}, true)
+	refusedAs(t, err, "mean uses a time function")
+	_, _, err = withoutWindowed(plan, []string{"mean"}, false)
+	refusedAs(t, err, "mean uses a time function")
+}

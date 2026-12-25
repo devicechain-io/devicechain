@@ -115,6 +115,10 @@ func (e *PlanEvaluator) Add(name string, v sql.NullFloat64) (string, bool) {
 	return raw, true
 }
 
+// UseWindows gives the open sample the values of the formulas' time functions. Without it each is
+// a missing input.
+func (e *PlanEvaluator) UseWindows(values []calcfield.Constant) { e.sample.UseWindows(values) }
+
 // Eval evaluates the closure against the open sample, in order, and returns one outcome per
 // step. The slice is the evaluator's own and is overwritten by the next Eval.
 func (e *PlanEvaluator) Eval() []StepOutcome {

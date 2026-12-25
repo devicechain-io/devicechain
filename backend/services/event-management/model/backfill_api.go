@@ -173,6 +173,10 @@ func (a *Api) StartBackfill(ctx context.Context, req StartBackfillRequest, creat
 	if err != nil {
 		return nil, invalid("the plan of %s cannot be compiled: %v", doc.VersionToken, err)
 	}
+	keys, dropped, err := withoutWindowed(plan, keys, len(req.MetricKeys) > 0)
+	if err != nil {
+		return nil, err
+	}
 	// 🔴 A key whose formula, or any formula it reads, cannot run is refused here: the job would
 	// otherwise be accepted and fail at its first batch.
 	if _, err := plan.Closure(keys); err != nil {
@@ -182,6 +186,7 @@ func (a *Api) StartBackfill(ctx context.Context, req StartBackfillRequest, creat
 	if err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, dropped...)
 	if len(devices) > 0 {
 		if err := rt.Plans.CheckDevices(ctx, tenant, req.ProfileToken, devices); err != nil {
 			return nil, err
@@ -310,6 +315,28 @@ func selectBackfillKeys(doc *CalculatedPlanDoc, requested []string) ([]string, e
 		return nil, invalid("%s does not calculate: %s", doc.VersionToken, strings.Join(unknown, ", "))
 	}
 	return keys, nil
+}
+
+// withoutWindowed leaves out the metrics whose formula uses a time function: a fill evaluates one
+// stored reading at a time and has no window. Named in the request, they are refused; in the
+// default set they are left out with a warning each.
+func withoutWindowed(plan *calcfield.Plan, keys []string, named bool) (kept, warnings []string, err error) {
+	for _, k := range keys {
+		i, ok := plan.StepIndex(k)
+		if !ok || plan.Step(i).Formula == nil || !plan.Step(i).Formula.Windowed() {
+			kept = append(kept, k)
+			continue
+		}
+		why := fmt.Sprintf("%s uses a time function, which a fill cannot compute; its values start when the version is published", k)
+		if named {
+			return nil, nil, invalid("%s", why)
+		}
+		warnings = append(warnings, why)
+	}
+	if len(kept) == 0 {
+		return nil, nil, invalid("%s", strings.Join(warnings, "; "))
+	}
+	return kept, warnings, nil
 }
 
 // backfillWarnings are the notes a job carries about what its fill will and will not do (D4, D9).
