@@ -207,7 +207,7 @@ const (
 // name sorts first. It is a reading all the same, and an event written here is not one.
 func TestAReadingWhoseFirstEntryIsCalculatedReachesEveryRule(t *testing.T) {
 	onEveryEngine(t, func(t *testing.T, shards int) {
-		r := newWindowedRig(t, shards, map[string]string{"busy": busyRule})
+		r := newWindowedRig(t, shards, map[string]string{"busy": busyRule, "third": strings.Replace(busyRule, `"count":2`, `"count":3`, 1)})
 		for i := range 2 {
 			ev := windowedReading("d1", time.Duration(i)*time.Minute, "a", "1", "temp", "20")
 			ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries[0].Derived = true
@@ -220,11 +220,10 @@ func TestAReadingWhoseFirstEntryIsCalculatedReachesEveryRule(t *testing.T) {
 		require.Len(t, out, 1)
 		require.True(t, out[0].Computed)
 		before := r.rp.engine.LastSeq()
-		r.derived.events = nil
 		r.feed(out[0])
 		r.settle()
 		assert.Equal(t, before+1, r.rp.engine.LastSeq())
-		assert.Empty(t, r.fired("busy"), "the values written back are no occurrence of their own")
+		assert.Empty(t, r.fired("third"), "the values written back are no occurrence of their own")
 	})
 }
 
@@ -316,9 +315,11 @@ func TestHeldReadingsAreBounded(t *testing.T) {
 	}
 	assert.Equal(t, runtime.MaxHeldPerSeries, held)
 	assert.Equal(t, 10, dropped)
-	for d := 0; stage.Take("acme", windowedReading("e"+strconv.Itoa(d/runtime.MaxHeldPerSeries), time.Duration(d)*time.Microsecond, "temp", "1"),
-		detectcore.Receipt{}).Dropped == 0; d++ {
-		held++
+	for d := range runtime.MaxHeldPerTenant {
+		if stage.Take("acme", windowedReading("e"+strconv.Itoa(d/runtime.MaxHeldPerSeries), time.Duration(d)*time.Microsecond, "temp", "1"),
+			detectcore.Receipt{}).Held != nil {
+			held++
+		}
 	}
 	assert.Equal(t, runtime.MaxHeldPerTenant, held)
 	assert.Len(t, stage.Advance(testBase.Add(time.Hour), detectcore.Receipt{}), runtime.MaxHeldPerTenant)

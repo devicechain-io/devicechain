@@ -309,9 +309,11 @@ For example, `temp - window.avg(temp, "10m")` is how far a temperature is from i
   most 8 different windows. Two functions over the same metric and length share one window.
 - **When it is computed.** For each reading that carries at least one metric the formula reads,
   whether directly or through a window.
-- **The value appears a few seconds after the reading.** The platform waits for the detection
+- **The value appears within about 15 seconds of the reading.** The platform waits for the detection
   engine's lateness tolerance (5 seconds unless your operator changed it), so that readings arriving
-  slightly out of order are put in order first. The value is stored at the reading's own time.
+  slightly out of order are put in order first, and stores the value once its own progress is saved.
+  The value is stored at the reading's own time. Two messages of one device with the same time count
+  as one reading; if both carry the same metric, the first one is used.
 - **Late readings.** A reading that arrives later than that, after a newer reading of the device has
   been computed, is stored and charted as usual but changes no window and gets no value. Stored
   values are never corrected. A device that uploads hours of buffered readings at once gets values
@@ -321,10 +323,16 @@ For example, `temp - window.avg(temp, "10m")` is how far a temperature is from i
   temp`. A gap in the readings is not filled in: an average is over the values that did arrive.
 - **Publishing starts the windows again.** Every newly published version starts with empty windows, so
   its first values cover less than the full window. Readings stored before the version are not read.
-- **In detection rules** the value arrives as a reading of its own, just after the one it was computed
-  from. A rule over this metric works as usual. A single condition that needs it **and** another
-  metric at once never matches: put the comparison in the formula instead, for example
-  `temp > 80.0 && window.change(temp, "10m") > 5.0` as a Boolean metric.
+- **In detection rules**, a rule that reads such a metric is evaluated once per reading, when its
+  windows are final (about 5 seconds after it), at the reading's own time and with all its values. One
+  condition can therefore combine it with other metrics of the same reading, in a form or in a CEL
+  expression, and time-based rules count it at the reading's time. The rule does not wait for the
+  value to be stored. A late reading is evaluated when it arrives, without the value. Rules that do
+  not read such a metric are evaluated on arrival, as always.
+- **Limits.** While readings wait for their windows, the platform holds at most 10,000 metric values
+  per device and 250,000 per tenant. Computed values waiting to be stored are limited to 5,000 per
+  device and 50,000 per tenant. A reading over the first limit gets no value; a value over the second
+  is not stored, though rules have already used it. Both are counted for your operator.
 - **Replays give the same values.** After a restart the platform reads recent readings again and
   computes the same values, which are stored once.
 

@@ -334,10 +334,12 @@ separados.
   comparten una ventana.
 - **Cuándo se calcula.** Para cada lectura que trae al menos una métrica que la fórmula lee, sea
   directamente o a través de una ventana.
-- **El valor aparece unos segundos después de la lectura.** La plataforma espera la tolerancia de
+- **El valor aparece en unos 15 segundos tras la lectura.** La plataforma espera la tolerancia de
   retraso del motor de detección (5 segundos salvo que tu operador la haya cambiado), para ordenar
-  antes las lecturas que llegan ligeramente desordenadas. El valor se almacena con la hora de la
-  propia lectura.
+  antes las lecturas que llegan ligeramente desordenadas, y almacena el valor cuando ha guardado su
+  propio progreso. El valor se almacena con la hora de la propia lectura. Dos mensajes de un
+  dispositivo con la misma hora cuentan como una sola lectura; si ambos traen la misma métrica, se usa
+  el primero.
 - **Lecturas tardías.** Una lectura que llega más tarde que eso, cuando ya se calculó una más nueva
   del dispositivo, se almacena y se grafica como siempre, pero no cambia ninguna ventana ni recibe
   valor. Los valores almacenados nunca se corrigen. Un dispositivo que sube de golpe horas de
@@ -349,10 +351,18 @@ separados.
 - **Publicar reinicia las ventanas.** Cada versión recién publicada empieza con las ventanas vacías,
   así que sus primeros valores abarcan menos que la ventana completa. No se leen las lecturas
   almacenadas antes de la versión.
-- **En las reglas de detección** el valor llega como una lectura propia, justo después de aquella de
-  la que se calculó. Una regla sobre esta métrica funciona como siempre. Una sola condición que la
-  necesita **junto con** otra métrica nunca se cumple: pon la comparación en la fórmula, por ejemplo
-  `temp > 80.0 && window.change(temp, "10m") > 5.0` como métrica Boolean.
+- **En las reglas de detección**, una regla que lee una de estas métricas se evalúa una vez por
+  lectura, cuando sus ventanas son definitivas (unos 5 segundos después), con la hora de la propia
+  lectura y con todos sus valores. Por eso una sola condición puede combinarla con otras métricas de la
+  misma lectura, en un formulario o en una expresión CEL, y las reglas basadas en el tiempo la cuentan
+  a la hora de la lectura. La regla no espera a que el valor se almacene. Una lectura tardía se evalúa
+  al llegar, sin el valor. Las reglas que no leen una de estas métricas se evalúan al llegar la
+  lectura, como siempre.
+- **Límites.** Mientras las lecturas esperan a sus ventanas, la plataforma retiene como máximo 10.000
+  valores de métricas por dispositivo y 250.000 por tenant. Los valores calculados que esperan a
+  almacenarse se limitan a 5.000 por dispositivo y 50.000 por tenant. Una lectura que supera el primer
+  límite no recibe valor; un valor que supera el segundo no se almacena, aunque las reglas ya lo han
+  usado. Ambos casos se cuentan para tu operador.
 - **Una repetición da los mismos valores.** Tras un reinicio, la plataforma vuelve a leer las lecturas
   recientes y calcula los mismos valores, que se almacenan una sola vez.
 

@@ -222,6 +222,8 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_tenants_over_rule_budget` | Tenants currently exceeding the per-tenant rule-count budget. |
 | `detect_watermark_lag_seconds` | Wall-clock time minus the engine watermark at the last checkpoint. |
 | `detect_windowed_metrics_total{outcome}` | [Calculated metrics](../user-guide/calculated-metrics.md#time-functions) whose formula uses a time function, counted once per metric and reading by outcome: `computed`, or the reason there is no value (`missing_input` when a window is empty). |
+| `detect_windowed_dropped_total{reason}` | Dropped because a limit for these metrics was reached: `held` counts metric values of readings waiting for their windows, `output` counts computed values waiting to be stored. Should be zero. |
+| `detect_windowed_output_pending` | Computed values of these metrics waiting to be stored. A number that keeps growing means they cannot be written to the message broker. |
 
 ## Event processing: reactions {#event-processing-react}
 
