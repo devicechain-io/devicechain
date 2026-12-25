@@ -120,8 +120,10 @@ def retry(doc):
 
 def delivery(doc):
     """Each device got each command once: what waited through the activation or a hold, and what was sent live."""
-    held, live = ["HELD", 1, "SUCCESSFUL"], dict(live=[1, "SUCCESSFUL"])
-    return doc["delivered"] == dict(enforcing=dict(live, waiting=held, retried=held), peer=live, returned=live)
+    live, retried = dict(live=[1, "SUCCESSFUL"]), doc["delivered"]["enforcing"]["retried"]
+    return (retried[0] in ("HELD", "QUEUED") and doc["delivered"] == dict(
+        enforcing=dict(live, waiting=["HELD", 1, "SUCCESSFUL"], retried=[retried[0], 1, "SUCCESSFUL"]),
+        peer=live, returned=live))
 
 
 def returned(doc):

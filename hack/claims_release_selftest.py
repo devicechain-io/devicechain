@@ -85,7 +85,8 @@ DEFECTS = {
               "retried.released": False, "retried.journal.0.2": "SHADOW", "retried.commands.0.device": "another",
               "retried.batches": [], "retried.journal": []},
     "delivery": {"delivered.enforcing.waiting.1": 0, "delivered.enforcing.retried.1": 2, "delivered.enforcing.live.0": 0,
-                 "delivered.enforcing.waiting.0": "SENT", "delivered.peer.live.0": 0, "delivered.returned.live.1": "SENT"},
+                 "delivered.enforcing.waiting.0": "SENT", "delivered.enforcing.retried.0": "SENT",
+                 "delivered.peer.live.0": 0, "delivered.returned.live.1": "SENT"},
     "returned": {"returned.status.active": True, "returned.status.phase": "QUEUED", "returned.status.requestedMode": "ENFORCE",
                  "returned.owners.command-delivery.0": "ENFORCE", "returned.status.effectiveMode": "ENFORCE"},
 }
