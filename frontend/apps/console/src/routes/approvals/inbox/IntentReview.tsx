@@ -15,11 +15,10 @@ import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview'
 import { Fact } from '@/routes/command-batches/Fact';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { CopyToken } from '@/components/ui/copy-token';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { SectionPanel } from '@/components/ui/section-panel';
-import { ReviewFrame, useReviewChanged } from '../ReviewFrame';
+import { Digest, ReviewFrame, useReviewChanged } from '../ReviewFrame';
 import { StepUpPrompt } from '../shared';
 import { UntrustedText } from '../UntrustedText';
 import { parseIntentId } from './model';
@@ -81,7 +80,7 @@ export default function IntentReview({ id }: { id: string }) {
         <Fact label={t('shadowChanges')}>{formatNumber(report.wouldBeBulkChanges)}</Fact>
         <Fact label={t('shadowDevices')}>{formatNumber(report.wouldBeLines)}</Fact>
         {report.refusals.length > 0 && <Fact label={t('shadowBlocked')}>{report.refusals.map(r => `${r.code} (${formatNumber(r.count)})`).join(', ')}</Fact>}
-        <Fact label={t('digest')}><span className="break-all font-mono">{evidence.digest}</span> <CopyToken value={evidence.digest} /></Fact>
+        <Fact label={t('digest')}><Digest value={evidence.digest} /></Fact>
       </dl>
     </SectionPanel>
     <SectionPanel title={t('intentDocument', { version: evidence.version })}>

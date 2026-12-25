@@ -14,11 +14,10 @@ import { useReload } from '@/routes/common';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { CopyToken } from '@/components/ui/copy-token';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
-import { FACTS, ReviewFrame, useReviewChanged } from './ReviewFrame';
+import { Digest, FACTS, ReviewFrame, useReviewChanged } from './ReviewFrame';
 import { UntrustedText } from './UntrustedText';
 import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from './shared';
 
@@ -91,7 +90,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
         <dt>{t('targets')}</dt><dd>{proposal.targetCount}<ul>{proposal.targets.map(target => <li className="font-mono break-all" key={target}>{target}</li>)}</ul></dd>
         <dt>{t('impact')}</dt><dd><Badge variant="outline">{proposal.impact}</Badge></dd>
         <dt>{t('payload')}</dt><dd><pre className="whitespace-pre-wrap break-all">{proposal.payload}</pre></dd>
-        <dt>{t('digest')}</dt><dd><p className="font-mono break-all">{proposal.digest}</p><CopyToken value={proposal.digest} /></dd>
+        <dt>{t('digest')}</dt><dd><Digest value={proposal.digest} /></dd>
         <dt>{t('policyVersion')}</dt><dd>{proposal.policyVersion}</dd>
         <dt>{t('reasons')}</dt><dd><ul>{proposal.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul></dd>
       </dl></SectionPanel>

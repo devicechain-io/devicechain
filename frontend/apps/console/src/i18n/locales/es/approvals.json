@@ -89,7 +89,7 @@
   "definition": "Huella de la definición publicada",
   "commandCutoff": "Plazo de entrega del comando",
   "approvalCountdown": "Plazo de aprobación",
-  "approvalRemaining": "Quedan {{seconds}} segundos",
+  "approvalRemaining": "Tiempo restante: {{time}}",
   "approvalExpired": "Ha vencido el plazo de aprobación.",
   "commandDeliveryNotice": "Aprobar pone el comando en cola. Puede esperar una ventana de mantenimiento, caducar o fallar. Los comandos enviados no se pueden recuperar.",
   "approveFinalConfirm_COMMAND_SEND": "Esta es la aprobación final. Aprobar pone {{command}} en cola para el dispositivo {{device}} en tu nombre, como persona que aprueba, con impacto {{impact}}. Puede esperar una ventana de mantenimiento, caducar o fallar. Los comandos enviados no se pueden recuperar. ¿Continuar?",

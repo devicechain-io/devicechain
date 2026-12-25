@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createContext, useContext, type ReactNode } from 'react';
+import { CopyToken } from '@/components/ui/copy-token';
 import { PageShell } from '@/components/ui/page-shell';
 
 /**
@@ -15,6 +16,9 @@ export interface EmbeddedReviewValue {
 }
 /** The facts of a review: a quiet name beside its value, or above it on a phone. */
 export const FACTS = 'grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-[12rem_1fr] [&>dt]:text-muted-foreground';
+/** The digest a decision is bound to: always in full, and copied with one click. */
+export const Digest = ({ value }: { value: string }) =>
+  <CopyToken value={value} className="max-w-full text-left [&>span]:whitespace-normal [&>span]:wrap-anywhere" />;
 const noop = () => {};
 export const EmbeddedReview = createContext<EmbeddedReviewValue | null>(null);
 export const useEmbedded = () => useContext(EmbeddedReview) !== null;

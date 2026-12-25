@@ -89,7 +89,7 @@
   "definition": "Fingerabdruck der veröffentlichten Definition",
   "commandCutoff": "Zustellfrist des Befehls",
   "approvalCountdown": "Frist für die Genehmigung",
-  "approvalRemaining": "Noch {{seconds}} Sekunden",
+  "approvalRemaining": "Noch {{time}}",
   "approvalExpired": "Die Frist für die Genehmigung ist abgelaufen.",
   "commandDeliveryNotice": "Die Genehmigung stellt den Befehl in die Warteschlange. Er kann auf ein Wartungsfenster warten, an seiner Frist ablaufen oder fehlschlagen. Gesendete Befehle können nicht zurückgerufen werden.",
   "approveFinalConfirm_COMMAND_SEND": "Dies ist die letzte Genehmigung. Mit der Genehmigung wird {{command}} für das Gerät {{device}} in Ihrem Namen als genehmigende Person mit der Auswirkung {{impact}} in die Warteschlange gestellt. Er kann auf ein Wartungsfenster warten, an seiner Frist ablaufen oder fehlschlagen. Gesendete Befehle können nicht zurückgerufen werden. Fortfahren?",

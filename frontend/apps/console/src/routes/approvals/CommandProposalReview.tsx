@@ -5,11 +5,11 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CommandAgentProposal } from '@/lib/api/command-proposals';
 import { Badge } from '@/components/ui/badge';
-import { CopyToken } from '@/components/ui/copy-token';
 import { ErrorState } from '@/components/ui/error-state';
 import { SectionPanel } from '@/components/ui/section-panel';
+import { formatDuration } from '@/lib/format';
 import { formatTime } from '@/lib/utils';
-import { FACTS } from './ReviewFrame';
+import { Digest, FACTS } from './ReviewFrame';
 import { Revealed, UntrustedText } from './UntrustedText';
 
 interface CommandSnapshot {
@@ -89,7 +89,7 @@ function ApprovalCountdown({ expiresAt }: { expiresAt: string }) {
   const seconds = Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 1000));
   return <SectionPanel title={t('approvalCountdown')}>
     <time dateTime={expiresAt}>{formatTime(expiresAt)}</time>
-    <p>{t(seconds > 0 ? 'approvalRemaining' : 'approvalExpired', { seconds })}</p>
+    <p>{t(seconds > 0 ? 'approvalRemaining' : 'approvalExpired', { time: formatDuration(seconds < 60 ? seconds : seconds - seconds % 60) })}</p>
     <p className="mt-3">{t('commandDeliveryNotice')}</p>
   </SectionPanel>;
 }
@@ -104,7 +104,7 @@ export function CommandProposalReview({ proposal, snapshot }: { proposal: Comman
       <dt>{t('impact')}</dt><dd><Badge variant={proposal.impact === 'DESTRUCTIVE' ? 'destructive' : proposal.impact === 'DISRUPTIVE' ? 'warning' : 'outline'}>{proposal.impact}</Badge></dd>
       <dt>{t('definition')}</dt><dd className="font-mono break-all">{snapshot.definition}</dd>
       <dt>{t('commandCutoff')}</dt><dd><time dateTime={snapshot.cutoff}>{formatTime(snapshot.cutoff)}</time></dd>
-      <dt>{t('digest')}</dt><dd><p className="font-mono break-all">{proposal.digest}</p><CopyToken value={proposal.digest} /></dd>
+      <dt>{t('digest')}</dt><dd><Digest value={proposal.digest} /></dd>
     </dl></SectionPanel> : <ErrorState description={t('snapshotUnavailable')} />}
     <ApprovalCountdown expiresAt={proposal.expiresAt} />
     <SectionPanel title={t('agentRationale')}><UntrustedText value={proposal.rationale ?? ''} /></SectionPanel>

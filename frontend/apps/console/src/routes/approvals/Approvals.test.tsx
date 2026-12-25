@@ -150,6 +150,13 @@ describe('command proposals in the same approvals inbox', () => {
     expect(screen.getByText(proposal.rationale!).querySelector('a')).toBeNull();
     expect(h.get).toHaveBeenCalledWith('command-delivery', 'proposal-17');
   });
+  it.each([
+    [4 * 3600 + 30, '4 hours remaining'], [2 * 3600 + 5 * 60 + 30, '2 hours 5 minutes remaining'], [40, /^(40|39|38) seconds remaining$/],
+  ])('shows the time left in plain units (%s s)', async (seconds, text) => {
+    h.get.mockResolvedValue({ ...commandProposal, expiresAt: new Date(Date.now() + seconds * 1000).toISOString() });
+    show('/approvals/command-delivery/proposal-17');
+    expect(await screen.findByText(text)).toBeTruthy();
+  });
   it('approves only the command area, token and displayed digest with a destructive final confirmation', async () => {
     h.get.mockResolvedValue(commandProposal); show('/approvals/command-delivery/proposal-17');
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
@@ -353,7 +360,7 @@ describe('proposal decisions', () => {
   });
   it('approves exactly the loaded and displayed digest and refetches', async () => {
     show();
-    await screen.findByText(proposal.digest, { selector: 'p' });
+    await screen.findByText(proposal.digest); // once: a second copy would make this throw
     expect(screen.getByText(proposal.payload).textContent).toBe(proposal.payload);
     expect(screen.getByText('alarm-9').tagName).toBe('LI');
     await approve();
@@ -429,7 +436,7 @@ describe('proposal decisions', () => {
     h.get.mockResolvedValueOnce(proposal).mockImplementationOnce(() => new Promise<AgentProposal>(r => { resolve = r; }));
     show(); await approve();
     await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(proposal.digest, { selector: 'p' })).toBeTruthy();
+    expect(screen.getByText(proposal.digest)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => resolve({ ...proposal, state: 'EXECUTED' }));
