@@ -612,7 +612,33 @@ type IntentPriorApproval {
   reviewers: [String!]!
 }
 
+"""Preview. Intent reviews that wait for the caller's own vote."""
+type IntentApprovalsWaiting {
+  """The open reviews the caller may vote in, soonest deadline first."""
+  reviews: [IntentReviewWaiting!]!
+  """True when the tenant holds more stored reviews than one read looks at, so more may wait."""
+  limited: Boolean!
+}
+
+"""Preview. One open review. Read previewIntentActivation with the approval's version and digest for its evidence."""
+type IntentReviewWaiting {
+  """The intent's token."""
+  token: String!
+  """Members of the pinned shadow cohort."""
+  cohortSize: Int!
+  """Distinct qualified reviewers required for this cohort."""
+  requiredApprovals: Int!
+  """The review receipt, with the version, digest and round to vote with."""
+  approval: IntentApproval!
+}
+
 type Query {
+  """
+  Preview. Lists the intent reviews that wait for the caller's own vote. Leaves out reviews the caller may not vote in:
+  as requester, owner, publisher or draft author, or after voting in the current round. Empty while the tenant's opt-in is off.
+  Requires a person with tenant-wide intent:read, device:read, device:write and fleet:operate.
+  """
+  intentApprovalsWaiting: IntentApprovalsWaiting!
   """Preview. Reads the caller's tenant policy. Requires tenant-wide intent:read."""
   intentActuationPolicy: IntentActuationPolicy!
   """

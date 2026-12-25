@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/approval"
@@ -220,6 +219,14 @@ func promotionReviewers(round promotionRound) []string {
 }
 
 func loadPromotion(db *gorm.DB, tenant, token, digest string) (promotionRow, PromotionEvidence, []promotionRound, error) {
+	row, evidence, rounds, err := loadPromotionRow(db, tenant, digest)
+	if err == nil && evidence.Subject.Token != token {
+		return row, evidence, nil, rdb.NewNotFound("no matching intent review exists")
+	}
+	return row, evidence, rounds, err
+}
+
+func loadPromotionRow(db *gorm.DB, tenant, digest string) (promotionRow, PromotionEvidence, []promotionRound, error) {
 	var row promotionRow
 	var evidence PromotionEvidence
 	var rounds []promotionRound
@@ -236,9 +243,6 @@ func loadPromotion(db *gorm.DB, tenant, token, digest string) (promotionRow, Pro
 	if promotionDigest([]byte(row.Evidence)) != digest || json.Unmarshal([]byte(row.Evidence), &evidence) != nil ||
 		evidence.Subject.Tenant != tenant {
 		return row, evidence, nil, refuse(CodeStaleEvidence, "stored review evidence is invalid")
-	}
-	if evidence.Subject.Token != token {
-		return row, evidence, nil, rdb.NewNotFound("no matching intent review exists")
 	}
 	if err := json.Unmarshal([]byte(row.Reviews), &rounds); err != nil || len(rounds) == 0 {
 		return row, evidence, nil, refuse(CodeStaleEvidence, "stored review history is invalid")
@@ -421,10 +425,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	if evidence.Subject.Authors == nil {
 		return out, refuse(CodeUnknownAuthors, "review requires a publication with a complete draft author history")
 	}
-	if claims.Username == evidence.Subject.Owner || claims.Username == evidence.Subject.Publisher ||
-		slices.Contains(evidence.Subject.Authors, claims.Username) ||
-		slices.ContainsFunc(rounds, func(r promotionRound) bool { return r.RequestedBy == claims.Username }) ||
-		slices.ContainsFunc(round.Votes, func(v promotionVote) bool { return v.Principal == claims.Username }) {
+	if !independentReviewer(evidence.Subject, rounds, claims.Username) {
 		return out, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, owner, publisher, draft authors, and other reviewers")
 	}
 	reviewer := PromotionSession{Principal: claims.Username, Sid: string(claims.SessionID)}
