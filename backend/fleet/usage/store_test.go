@@ -94,5 +94,10 @@ func checkApply(t *testing.T, db *gorm.DB, s *Store) {
 		sources, err = s.Sources(ctx, "p", "east")
 		require.NoError(t, err)
 		require.Empty(t, sources, "only the verified, registered enrollment is read")
+		require.ErrorIs(t, s.Register(ctx, source), errEnrollmentChanged)
+		require.ErrorIs(t, s.Checked(ctx, source, ProblemNone), errEnrollmentChanged)
+		require.ErrorIs(t, s.Apply(ctx, source, usagereport.Report{Instance: "acme", Day: "2026-12-01", PublishedAt: at.Add(9 * time.Hour),
+			Tenants: []usagereport.Tenant{{Token: "a", EventsIngested: count(77)}}}), errEnrollmentChanged)
+		require.EqualValues(t, 12, *held("a").EventsIngested, "a report read under a replaced enrollment is not stored")
 	}
 }

@@ -24,9 +24,14 @@ type cluster struct {
 	client.Reader
 	docs map[string][]byte
 	err  error
+	// reading runs before each read.
+	reading func()
 }
 
 func (c *cluster) Get(_ context.Context, key client.ObjectKey, object client.Object, _ ...client.GetOption) error {
+	if c.reading != nil {
+		c.reading()
+	}
 	if c.err != nil {
 		return c.err
 	}
@@ -145,6 +150,16 @@ func TestCollectingAgainCountsOnceAndCorrectionsLeaveATrace(t *testing.T) {
 	tenants, err := f.Tenants(t.Context(), "p", "2026-12", "east", "acme", "", 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tenants[0].Corrections)
+}
+
+func TestAReplacedEnrollmentDuringTheReadStoresNothing(t *testing.T) {
+	f := newFixture(t)
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a", EventsIngested: count(10)})
+	f.reading = func() {
+		require.NoError(t, f.row.Exec("UPDATE provider_clusters SET registered_enrollment_uid='e2', current_enrollment_uid='e2'").Error)
+	}
+	f.collect()
+	require.Empty(t, f.month().Instances)
 }
 
 func TestReusedTenantNameIsAnotherTenant(t *testing.T) {

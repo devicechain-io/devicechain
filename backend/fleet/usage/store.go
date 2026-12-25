@@ -7,6 +7,7 @@ package usage
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -50,6 +51,9 @@ type Source struct {
 	CheckedAt    time.Time
 	CollectedAt  *time.Time
 	Problem      Problem
+	// EnrollmentUID is the enrollment the source was listed under. It is read from the cluster
+	// and not stored.
+	EnrollmentUID string `gorm:"->"`
 }
 
 func (Source) TableName() string { return "provider_usage_sources" }
@@ -94,6 +98,11 @@ type instanceRow struct{}
 
 func (instanceRow) TableName() string { return "provider_instances" }
 
+// clusterRow is the enrolled cluster, owned by package provider like instanceRow.
+type clusterRow struct{}
+
+func (clusterRow) TableName() string { return "provider_clusters" }
+
 var sourceKey = []clause.Column{{Name: "project_id"}, {Name: "cluster_id"}, {Name: "instance_name"}}
 
 const (
@@ -107,7 +116,7 @@ const (
 func (s *Store) Sources(ctx context.Context, project, cluster string) ([]Source, error) {
 	var out []Source
 	err := s.db.WithContext(ctx).Model(&instanceRow{}).
-		Select("provider_instances.project_id, provider_instances.cluster_id, provider_instances.instance_name").
+		Select("provider_instances.project_id, provider_instances.cluster_id, provider_instances.instance_name, provider_instances.enrollment_uid").
 		Joins("JOIN provider_clusters AS c ON c.project_id = provider_instances.project_id AND c.id = provider_instances.cluster_id").
 		Where("provider_instances.project_id = ? AND provider_instances.cluster_id = ? AND provider_instances.instance_uid IS NOT NULL AND NOT provider_instances.deleting", project, cluster).
 		Where("c.enrollment_verified AND c.registered_enrollment_uid = c.current_enrollment_uid AND provider_instances.enrollment_uid = c.current_enrollment_uid").
@@ -115,32 +124,59 @@ func (s *Store) Sources(ctx context.Context, project, cluster string) ([]Source,
 	return out, err
 }
 
+// errEnrollmentChanged means the cluster's enrollment is no longer the one the source was read
+// under. What was read may come from another cluster and is not stored.
+var errEnrollmentChanged = errors.New("the enrollment changed while usage was collected")
+
+// enrolled runs fn in a transaction that holds the source's enrollment in place. Reading a
+// cluster takes up to instanceTimeout, so every write checks the enrollment again. An observation
+// updates the cluster's row before anything else, so it waits here.
+func (s *Store) enrolled(ctx context.Context, source Source, fn func(tx *gorm.DB) error) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var held []string
+		if err := tx.Model(&clusterRow{}).Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("project_id = ? AND id = ? AND enrollment_verified", source.ProjectID, source.ClusterID).
+			Where("current_enrollment_uid = ? AND registered_enrollment_uid = ?", source.EnrollmentUID, source.EnrollmentUID).
+			Pluck("id", &held).Error; err != nil {
+			return err
+		}
+		if len(held) == 0 {
+			return errEnrollmentChanged
+		}
+		return fn(tx)
+	})
+}
+
 // Register makes the source known before its first report. It leaves a known one as it is.
 func (s *Store) Register(ctx context.Context, source Source) error {
 	source.Problem = ProblemUnreachable // until the first collection says otherwise
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&source).Error
+	return s.enrolled(ctx, source, func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&source).Error
+	})
 }
 
 // Checked records the outcome of one collection. Only a complete one moves CollectedAt.
 func (s *Store) Checked(ctx context.Context, source Source, problem Problem) error {
-	now, err := rdb.WallNow(s.db.WithContext(ctx), s.now)
-	if err != nil {
-		return err
-	}
-	source.CheckedAt, source.CollectedAt, source.Problem = now, nil, problem
-	update := []string{"checked_at", "problem"}
-	if problem == ProblemNone {
-		source.CollectedAt = &now
-		update = append(update, "collected_at")
-	}
-	return s.db.WithContext(ctx).Model(&source).Select(update).Updates(&source).Error
+	return s.enrolled(ctx, source, func(tx *gorm.DB) error {
+		now, err := rdb.WallNow(tx, s.now)
+		if err != nil {
+			return err
+		}
+		source.CheckedAt, source.CollectedAt, source.Problem = now, nil, problem
+		update := []string{"checked_at", "problem"}
+		if problem == ProblemNone {
+			source.CollectedAt = &now
+			update = append(update, "collected_at")
+		}
+		return tx.Model(&source).Select(update).Updates(&source).Error
+	})
 }
 
 // Apply stores one day's report unless the store already holds this publication or a later one.
 // A sealed figure is only ever replaced by another sealed figure, and the change is recorded.
 // The source must be registered.
 func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Report) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.enrolled(ctx, source, func(tx *gorm.DB) error {
 		now, err := rdb.WallNow(tx, s.now)
 		if err != nil {
 			return err

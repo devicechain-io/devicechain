@@ -35,7 +35,8 @@ func (s *Store) CollectCluster(ctx context.Context, project, cluster string, rea
 		instanceCtx, cancel := context.WithTimeout(ctx, instanceTimeout)
 		err := s.collectInstance(instanceCtx, source, reader)
 		cancel()
-		if err != nil {
+		// The next pass lists the sources of the enrollment that is current then.
+		if err != nil && !errors.Is(err, errEnrollmentChanged) {
 			failures = append(failures, err)
 		}
 	}
