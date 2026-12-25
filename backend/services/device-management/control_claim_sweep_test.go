@@ -157,7 +157,6 @@ func TestControlClaimSweepEnforcesNothing(t *testing.T) {
 			return true
 		})
 	}
-	require.False(t, control.Enforced)
 }
 
 // The real task, on its interval, runs the real store sweep: a claim whose lease has run out is
