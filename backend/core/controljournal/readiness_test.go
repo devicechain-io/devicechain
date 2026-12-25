@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -260,6 +261,7 @@ func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		release()
 		time.Sleep(5 * time.Second)
+		synctest.Wait()
 		require.Equal(t, []int{0, 1, 2}, order, "in the order they came")
 	})
 }
@@ -270,13 +272,14 @@ func TestReadinessWaitIsBounded(t *testing.T) {
 		var j Journal
 		release, err := j.admitReadiness(t.Context())
 		require.NoError(t, err)
-		start, refused := time.Now(), 0
+		start := time.Now()
+		var refused atomic.Int32
 		for range readinessQueue {
 			go func() {
 				_, err := j.admitReadiness(t.Context())
 				require.ErrorIs(t, err, ErrReadinessBusy)
 				require.Equal(t, ReadinessWait, time.Since(start))
-				refused++
+				refused.Add(1)
 			}()
 		}
 		synctest.Wait()
@@ -284,7 +287,7 @@ func TestReadinessWaitIsBounded(t *testing.T) {
 		require.ErrorIs(t, err, ErrReadinessBusy)
 		require.Zero(t, time.Since(start), "a full queue refuses at once")
 		time.Sleep(ReadinessWait + time.Millisecond)
-		require.Equal(t, readinessQueue, refused)
+		require.EqualValues(t, readinessQueue, refused.Load())
 		release()
 		gone, cancel := context.WithTimeout(t.Context(), ReadinessSpacing/2)
 		defer cancel()

@@ -165,9 +165,14 @@ func classifyIssuerPods(instance, configSecret, self string, catalogue *releasec
 	return classifyWriters(instance, configSecret, self, catalogue, pods, false)
 }
 
+const censusSecretEnv = "DC_CLAIM_READINESS_CONFIG_SECRET"
+
+// CensusConfigured reports whether the chart turned the writer census on for this pod.
+func CensusConfigured() bool { return os.Getenv(censusSecretEnv) != "" }
+
 func clusterInventory(instance string, classify func(string, string, string, *releasecatalogue.Catalogue, []pod) map[string][]Writer) Inventory {
 	return func(ctx context.Context) (map[string][]Writer, error) {
-		configSecret := os.Getenv("DC_CLAIM_READINESS_CONFIG_SECRET")
+		configSecret := os.Getenv(censusSecretEnv)
 		if instance == "" || configSecret == "" {
 			return nil, errors.New("in-cluster claim writer inventory unavailable")
 		}
