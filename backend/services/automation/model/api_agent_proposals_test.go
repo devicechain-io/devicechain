@@ -168,7 +168,7 @@ func agentIntents(t *testing.T, st storage) {
 	stale := propose(ask("p4s", "r5s"))
 	tired := approving(person)
 	old := time.Now().Add(2*time.Second - 15*time.Minute)
-	tired.MfaTime = &old
+	tired.MfaTime, tired.Claims.MfaTime = &old, jwt.NewNumericDate(old)
 	api.betweenPhases = func() { time.Sleep(3 * time.Second) }
 	_, err = api.ApproveAgentProposal(ctx, tired, stale.Proposal.Token, stale.Proposal.Digest)
 	require.True(t, actiongate.IsCode(err, actiongate.CodeStepUpRequired), "got %v", err)
