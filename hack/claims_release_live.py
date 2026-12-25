@@ -121,8 +121,8 @@ class Device:
                     self.packet(0x40, body[at:at + 2])
                     at += 2
                 command = json.loads(body[at:])
-                self.answer({key: command[key] for key in ("commandToken", "dispatchNonce")})
-                yield command["commandToken"]
+                self.answer(dict(commandToken=command["token"], dispatchNonce=command["dispatchNonce"]))
+                yield command["token"]
 
 
 def soon(offset):
