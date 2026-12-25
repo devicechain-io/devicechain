@@ -207,12 +207,3 @@ func (api *Api) rateHalt(tx *gorm.DB, r *UpdateRollout) (bool, error) {
 			"halt_failure_evidence": safetyJSON(evidence)}).Error
 	return err == nil, err
 }
-
-// requireRolloutSafety fails closed during mixed-version upgrades. This setting
-// comes only from the mounted instance configuration, never a request or tenant.
-func (api *Api) requireRolloutSafety(needed bool) error {
-	if needed && !api.RolloutSafety {
-		return refuse(CodeRolloutSafetyDisabled, "cohorts and failureRate require infrastructure.updateManagement.rolloutSafety; enable only after all update-management replicas have upgraded")
-	}
-	return nil
-}

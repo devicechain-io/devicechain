@@ -261,6 +261,30 @@ cuando un dispositivo cada vez sea demasiado lento y todos a la vez sea demasiad
 disponibles), un **Grupo de dispositivos**, **Dispositivos actualizándose a la vez** y un **Umbral de
 fallos** opcional. El despliegue se crea como borrador y todavía no se envía nada a ningún dispositivo.
 
+### Desplegar por etapas {#rollout-stages}
+
+Activa **Desplegar por etapas** para actualizar primero unos pocos dispositivos y después el resto. Cada etapa es
+una cohorte:
+
+- **Añadir grupo canario** añade una cohorte con los miembros actuales de un grupo de dispositivos. Todos ellos
+  deben estar también en el grupo de dispositivos del despliegue.
+- **Añadir porcentaje** añade una cohorte que alcanza una parte de todos los dispositivos del despliegue,
+  contando las cohortes anteriores.
+- **Esperar aprobación antes de la siguiente cohorte** hace que el despliegue se pause cuando la cohorte
+  termina, hasta que alguien elija **Promover a la siguiente cohorte**. Sin ella, la siguiente cohorte empieza
+  sola.
+
+La última cohorte es siempre **Todos los dispositivos restantes**. La siguiente cohorte nunca empieza sola
+mientras un dispositivo de la actual haya fallado o tenga un resultado desconocido.
+
+**Pausar cuando la tasa de fallos sea demasiado alta** añade un límite sobre la parte de los resultados
+recientes que fallaron, además o en lugar de un **Umbral de fallos** fijo.
+
+La página del despliegue muestra entonces **Cohortes y barreras de seguridad**: cada cohorte, por dónde va el
+despliegue y el botón para promoverla.
+
+### Controlar un despliegue {#controlling-a-rollout}
+
 En la página del despliegue:
 
 - **Iniciar** fija los miembros actuales del grupo como dispositivos del despliegue y da a los primeros
