@@ -10,17 +10,15 @@ using UnityEngine;
 namespace DeviceChain.Towerpulse.Visuals
 {
     /// <summary>
-    /// The meeting room's tint as air: the room keeps the colour of its reported temperature, and when the damper is driven open a neutral-cool tone
-    /// spreads over ceiling, walls and floor from the four ceiling outlets outward (<see cref="RoomAirLook"/>). Nothing is drawn in the room's space, so
-    /// nothing falls on anyone. It takes over the material of the room's volume only; <see cref="CampusView"/> goes on setting the volume's colour.
+    /// The meeting room's tint as air: the room is coloured by its reported temperature against the comfort limit, and as it comes down the neutral-cool
+    /// tone reaches ceiling, walls and floor from the four ceiling outlets outward (<see cref="RoomAirLook"/>). Nothing is drawn in the room's space, so
+    /// nothing falls on anyone. It takes over the material of the room's volume only. With no known limit the colour <see cref="CampusView"/> set stands.
     /// </summary>
     [DefaultExecutionOrder(60)]
     public sealed class RoomAir : MonoBehaviour
     {
         /// <summary>Far enough from an outlet to cover the farthest corner of the room.</summary>
         public const float FullReachM = 8f;
-        const float SpreadMPerS = 3f;
-        static readonly Color Cool = new Color(0.80f, 0.90f, 0.96f, 0.16f);
 
         TowerpulseLiveApp app;
         Renderer[] volume = new Renderer[0];
@@ -29,7 +27,9 @@ namespace DeviceChain.Towerpulse.Visuals
         Material material;
         PlaneDevice device;
         int generation = -1;
-        float reach, targetM, nextRead;
+        float reach, nextRead;
+        Color tint;
+        bool known;
 
         public void Bind(TowerpulseLiveApp liveApp, Renderer[] roomVolume, Transform[] mouths)
         {
@@ -44,10 +44,12 @@ namespace DeviceChain.Towerpulse.Visuals
             foreach (var r in volume) r.sharedMaterial = material;
         }
 
+        static Color Of(Rgba c) { return new Color(c.R, c.G, c.B, c.A); }
+
         void LateUpdate()
         {
             if (app == null || app.Plane == null) return;
-            bool rebuilt = generation != app.Generation;          // a new plane (a seek, a still): show it as it is, without the spreading
+            bool rebuilt = generation != app.Generation;          // a new plane (a seek, a still)
             if (rebuilt)
             {
                 generation = app.Generation;
@@ -58,17 +60,22 @@ namespace DeviceChain.Towerpulse.Visuals
             {
                 nextRead = Time.unscaledTime + 1f / CampusView.RefreshHz;
                 var readings = Readings.For(app.Plane.Model, device);
-                double target = 0;
-                if (readings != null && readings.TryGetValue(Wire.Temp, out var temp) && readings.TryGetValue(Wire.Setpoint, out var set) && readings.TryGetValue(Wire.Damper, out var damper))
-                    target = RoomAirLook.Reach(temp, set, damper);
-                targetM = (float)target * FullReachM;
+                double temp = double.NaN, set = double.NaN, limit = app.ComfortLimitC;
+                if (readings != null && readings.TryGetValue(Wire.Temp, out var t) && readings.TryGetValue(Wire.Setpoint, out var s)) { temp = t; set = s; }
+                known = !double.IsNaN(RoomAirLook.Hotness(temp, set, limit));
+                reach = (float)RoomAirLook.Reach(temp, set, limit) * FullReachM;
+                if (known) tint = Of(RoomAirLook.Tint(temp, set, limit));
             }
-            reach = rebuilt ? targetM : Mathf.MoveTowards(reach, targetM, SpreadMPerS * Time.deltaTime);
             foreach (var r in volume)
             {
                 r.GetPropertyBlock(block);
+                if (known)
+                {
+                    block.SetColor(CampusView.BaseColorProperty, tint);
+                    block.SetColor(CampusView.EmissiveProperty, Color.black);
+                }
                 block.SetFloat("_Reach", reach);
-                block.SetColor("_Cool", Cool);
+                block.SetColor("_Cool", Of(RoomAirLook.Comfortable));
                 for (int i = 0; i < outlets.Length; i++) block.SetVector("_Outlet" + i, outlets[i].position);
                 r.SetPropertyBlock(block);
             }

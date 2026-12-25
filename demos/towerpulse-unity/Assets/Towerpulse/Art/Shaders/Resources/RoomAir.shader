@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The meeting room's reported warmth, painted on the inside of its volume: floor, far walls and ceiling, never a surface between the camera and the people
-// (front faces are culled). Within _Reach metres of a ceiling outlet the colour turns neutral-cool. CampusView sets the warm colour, RoomAir the rest.
+// (front faces are culled). Within _Reach metres of a ceiling outlet the colour is neutral-cool. RoomAir sets every value.
 Shader "Towerpulse/Room Air"
 {
     Properties

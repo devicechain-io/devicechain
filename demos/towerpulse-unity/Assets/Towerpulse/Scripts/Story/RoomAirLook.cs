@@ -6,25 +6,37 @@ using System;
 namespace DeviceChain.Towerpulse.Story
 {
     /// <summary>
-    /// How far the neutral-cool tone has spread from the meeting room's ceiling outlets, 0 (nowhere) to 1 (the whole room), from the damper position, the
-    /// temperature and the setpoint the room REPORTED. A display mapping only, like <see cref="TintRamp"/>: nothing spreads while the damper is within its
-    /// everyday travel, and past that it spreads further as the damper opens and as the room comes down towards its setpoint.
+    /// The meeting room's tint, from the temperature and setpoint the room REPORTED and the comfort limit the story shows beside them. A display mapping
+    /// only, like <see cref="TintRamp"/>: warm at the limit and above, neutral-cool at the setpoint and below, and in between as far along as the
+    /// temperature is. Nothing but the temperature moves it, so it cannot clear before the number beside it does.
     /// </summary>
     public static class RoomAirLook
     {
-        /// <summary>The most an ordinary day opens the damper to; more than this is a boost.</summary>
-        public const double EverydayPct = 55.0;
-        /// <summary>The warmth (<see cref="TintRamp.Warmth"/>) at which the room has not begun to cool: the amber end of the ramp.</summary>
-        public const double HotWarmth = 0.45;
-        const double Start = 0.25;
+        public static readonly Rgba Comfortable = new Rgba(0.80f, 0.90f, 0.96f, 0.16f);
+        public static readonly Rgba AtLimit = new Rgba(0.90f, 0.57f, 0.05f, 0.47f);
+        public static readonly Rgba FarOver = new Rgba(0.96f, 0.03f, 0.01f, 0.68f);
+        /// <summary>This far over the limit the room is as red as it gets.</summary>
+        public const double FarOverC = 3.0;
 
-        public static double Reach(double tempC, double setpointC, double damperPct)
+        /// <summary>0 at the setpoint or below, 1 at the limit or above; NaN when a value is missing or the limit is not above the setpoint.</summary>
+        public static double Hotness(double tempC, double setpointC, double limitC)
         {
-            double w = TintRamp.Warmth(tempC, setpointC);
-            if (double.IsNaN(w) || double.IsNaN(damperPct)) return 0;
-            double open = Math.Max(0, Math.Min(1, (damperPct - EverydayPct) / (100 - EverydayPct)));
-            double cooled = 1 - Math.Max(0, Math.Min(1, w / HotWarmth));
-            return open * (Start + (1 - Start) * cooled);
+            if (double.IsNaN(tempC) || double.IsNaN(setpointC) || double.IsNaN(limitC) || !(limitC > setpointC)) return double.NaN;
+            return Math.Max(0, Math.Min(1, (tempC - setpointC) / (limitC - setpointC)));
+        }
+
+        /// <summary>The room's colour. Call it only where <see cref="Hotness"/> is a number.</summary>
+        public static Rgba Tint(double tempC, double setpointC, double limitC)
+        {
+            var within = Rgba.Lerp(Comfortable, AtLimit, (float)Hotness(tempC, setpointC, limitC));
+            return tempC <= limitC ? within : Rgba.Lerp(within, FarOver, (float)((tempC - limitC) / FarOverC));
+        }
+
+        /// <summary>How far the neutral-cool tone has spread from the ceiling outlets, 0 (nowhere, at the limit) to 1 (the whole room, comfortable).</summary>
+        public static double Reach(double tempC, double setpointC, double limitC)
+        {
+            double h = Hotness(tempC, setpointC, limitC);
+            return double.IsNaN(h) ? 0 : 1 - h;
         }
     }
 }

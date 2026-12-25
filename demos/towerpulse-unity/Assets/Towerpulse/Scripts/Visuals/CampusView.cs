@@ -162,7 +162,7 @@ namespace DeviceChain.Towerpulse.Visuals
             }
             foreach (var u in plan.RooftopUnits) ahus.Add(Unit(u, false));
             foreach (var u in plan.Chillers) chillers.Add(Unit(u, true));
-            // the meeting room's tint turns neutral-cool from the ceiling outlets outward while the damper is driven open
+            // the meeting room's tint follows its temperature, turning neutral-cool from the ceiling outlets outward as it comes down
             var meeting = zones.Find(z => z.Plan.Id == BuildingLayout.HotZone);
             var tower = Need(root, meeting.Plan.Building, "the room's air");
             var mouths = new[] { Need(tower, "Supply_1", "the room's air"), Need(tower, "Supply_2", "the room's air"), Need(tower, "Supply_3", "the room's air"), Need(tower, "Supply_4", "the room's air") };
