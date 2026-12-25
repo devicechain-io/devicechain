@@ -63,28 +63,11 @@ def rehearse(args):
     print("REHEARSED: every live step passed. No receipt was written")
 
 
-def intake():
-    current = session()
-    root = Path(os.environ["DC_CLAIMS_QUALIFICATION_DIR"])
-    q.check(root.is_absolute(), "configure DC_CLAIMS_QUALIFICATION_DIR on the stamped runner")
-    source = root / current.split()[0]
-    deadline = time.monotonic() + 120 * 60
-    while not (source / (q.PHASE + ".receipt")).exists():
-        q.check(time.monotonic() < deadline, "missing manual VM receipt")
-        time.sleep(10)
-    receipt, raw = q.verify(source, current)
-    artifacts = json.loads(raw)["artifacts"]
-    q.check(artifacts["archive"] == "sha256:" + os.environ["PROVIDER_ARCHIVE_SHA"]
-            and artifacts["manifest"] == os.environ["PROVIDER_MANIFEST"], "wrong CLI handoff")
-    write_pair(Path(os.environ["RUNNER_TEMP"]) / "rc-receipts", raw, receipt)
-
-
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("selftest")
-    commands.add_parser("intake")
     commands.add_parser("verify").add_argument("directory", type=Path)
     job = commands.add_parser("run")
     job.add_argument("--archive-digest", required=True)
@@ -100,8 +83,6 @@ def main():
         claims_release_selftest.run()
     elif args.command == "verify":
         q.verify(args.directory, session())
-    elif args.command == "intake":
-        intake()
     elif args.command == "rehearse":
         rehearse(args)
     else:

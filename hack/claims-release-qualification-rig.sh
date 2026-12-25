@@ -2,7 +2,8 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The release-candidate gate for claims enforcement (#4363). Manual, on a
+# The release-candidate gate for claims enforcement (#4363). The release
+# workflow's candidate-claims job runs it, and it can be run by hand on a
 # Linux/amd64 drill VM. One fresh install of the exact candidate on a private
 # single-node kind cluster, and two tenants on it. One tenant uses the SHADOW
 # paths that readiness asks for and is activated. The same held command batch is
@@ -17,8 +18,8 @@
 #   bash hack/claims-release-qualification-rig.sh selftest     # offline
 #   bash hack/claims-release-qualification-rig.sh run \
 #     --archive "$archive" --archive-digest "sha256:$sha" --bundle "$bundle" \
-#     --refs "$refs" --apiprobe "$probe" --out "$DC_CLAIMS_QUALIFICATION_DIR"
-#   bash hack/claims-release-qualification-rig.sh verify "$DC_CLAIMS_QUALIFICATION_DIR/$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+#     --refs "$refs" --apiprobe "$probe" --out "$out"
+#   bash hack/claims-release-qualification-rig.sh verify "$out/$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
 #   bash hack/claims-release-qualification-rig.sh rehearse \
 #     --context "$kube_context" --instance "$instance" --apiprobe "$probe"
 #
@@ -27,10 +28,8 @@
 # never writes a receipt. Its tenants must have been created with
 # claimReadinessCensus.enabled on. A build that cannot enforce fails both.
 #
-# The directory is a trusted handoff shared with the stamped rig runner
-# (repository variable DC_CLAIMS_QUALIFICATION_DIR). Start as soon as the RC
-# handoff exists. The release job waits for the receipt written last. Keep
-# private state, credentials and raw logs out of this directory. No skip mode.
+# The release takes only the receipt its own job writes. A receipt from a run
+# by hand proves that run and is not read by the release. No skip mode.
 set -euo pipefail
 set +x
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
