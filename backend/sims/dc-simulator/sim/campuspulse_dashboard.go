@@ -4,10 +4,10 @@
 package sim
 
 import (
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 const (
@@ -20,56 +20,45 @@ const (
 	campusPoolSlot       = "pool"
 )
 
-const campusPlanW, campusPlanH = 620, 350
+// The campus drawing every campus board shows. It names the buildings itself.
+//
+//go:embed campus_plan.svg
+var campusPlanSVG []byte
 
-type campusFootprint struct {
-	x, y, width, height int
+// Where a building's pin stands, as fractions of the drawing, in campusBuildings order.
+var campusPins = [...][2]float64{
+	{0.633, 0.277}, {0.777, 0.439}, {0.498, 0.46}, {0.645, 0.6},
+	{0.491, 0.191}, {0.177, 0.416}, {0.363, 0.622}, {0.34, 0.303},
 }
 
-// In campusBuildings order. Roofs and pins share coordinates so the action is always
-// drawn on the building it selects.
-var campusFootprints = [...]campusFootprint{
-	{234, 38, 125, 52}, {399, 40, 144, 65}, {223, 238, 108, 49}, {433, 226, 138, 63},
-	{50, 91, 115, 53}, {39, 228, 113, 73}, {442, 132, 116, 51}, {211, 126, 154, 53},
-}
-
-func campusPlanDataURI() string {
-	var plan strings.Builder
-	fmt.Fprintf(&plan, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="system-ui,sans-serif">
-<rect x="12" y="12" width="596" height="326" rx="19" fill="#64826b" fill-opacity=".09" stroke="#829487" stroke-opacity=".46"/>
-<path d="M16 187H175Q194 187 194 215H377Q384 215 384 199V14M377 215H604M175 187V332" fill="none" stroke="#929e96" stroke-width="13" stroke-opacity=".25"/>
-<path d="M16 187H175Q194 187 194 215H377Q384 215 384 199V14M377 215H604M175 187V332" fill="none" stroke="#829487" stroke-width="1.5" stroke-dasharray="5 7" stroke-opacity=".65"/>
-<path d="M30 31H166V70H30ZM43 187H154V210H43ZM239 307H383V326H239Z" fill="#729372" fill-opacity=".16"/>
-<path d="M571 58V32m-5 9 5-9 5 9" stroke="#849588" stroke-width="1.8" fill="none"/>
-<text x="571" y="74" text-anchor="middle" fill="#849588" font-size="14">N</text>
-<g fill="#729372" fill-opacity=".32"><circle cx="44" cy="50" r="8"/><circle cx="64" cy="47" r="6"/><circle cx="88" cy="51" r="9"/><circle cx="116" cy="44" r="7"/><circle cx="139" cy="54" r="8"/><circle cx="186" cy="104" r="7"/><circle cx="411" cy="139" r="9"/><circle cx="412" cy="163" r="6"/><circle cx="368" cy="249" r="9"/><circle cx="390" cy="259" r="7"/><circle cx="377" cy="277" r="8"/><circle cx="581" cy="143" r="8"/><circle cx="579" cy="165" r="7"/></g>`,
-		campusPlanW, campusPlanH, campusPlanW, campusPlanH)
-	for i, building := range campusBuildings() {
-		p := campusFootprints[i]
-		fmt.Fprintf(&plan, `<rect x="%d" y="%d" width="%d" height="%d" rx="6" fill="#668085" fill-opacity=".22" stroke="#819396" stroke-width="1.5"/>`, p.x, p.y, p.width, p.height)
-		if building.token == campusWorkshop {
-			for panel := range 4 {
-				fmt.Fprintf(&plan, `<rect x="%d" y="%d" width="22" height="11" rx="1" fill="#4e7f8a" fill-opacity=".65"/>`, p.x+16+28*panel, p.y+7)
-			}
-		}
-		fmt.Fprintf(&plan, `<text x="%d" y="%d" text-anchor="middle" fill="#7c9187" font-size="17" font-weight="650">%s</text>`,
-			p.x+p.width/2, p.y+p.height+20, building.name)
-	}
-	plan.WriteString(`</svg>`)
-	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(plan.String()))
-}
-
-func campusHotspots() []map[string]any {
-	spots := make([]map[string]any, 0, len(campusFootprints))
+func campusPlan(id string, b box, title, alt, measurement string, bands []widgetThreshold) dashboardWidget {
+	w := buildImageWidget(id, b, title, "data:image/svg+xml;base64,"+base64.StdEncoding.EncodeToString(campusPlanSVG), alt, "contain")
+	spots := make([]map[string]any, 0, len(campusPins))
 	for i, b := range campusBuildings() {
-		p := campusFootprints[i]
 		spots = append(spots, map[string]any{
-			"x": round3(float64(p.x+p.width/2) / campusPlanW), "y": round3(float64(p.y+p.height*3/5) / campusPlanH),
-			"label": b.name, "deviceToken": b.token, "action": "device",
-			"measurement": campusStatusKey,
+			"x": campusPins[i][0], "y": campusPins[i][1], "label": b.name, "deviceToken": b.token, "measurement": measurement,
 		})
 	}
-	return spots
+	w.Options["hotspots"] = spots
+	levels := make([]map[string]any, 0, len(bands))
+	for _, band := range bands {
+		level := map[string]any{"measurement": measurement, "value": band.Value, "level": band.Level}
+		if band.Label != "" {
+			level["label"] = band.Label
+		}
+		levels = append(levels, level)
+	}
+	w.Options["thresholds"] = levels
+	return w
+}
+
+// campusSelects makes a click on a building choose it for the rest of the board.
+func campusSelects(plan dashboardWidget) dashboardWidget {
+	for _, spot := range plan.Options["hotspots"].([]map[string]any) {
+		spot["action"] = "device"
+	}
+	plan.Options["selectionTarget"] = campusSelectedSlot
+	return plan
 }
 
 func buildCampuspulseDashboard() (string, error) {
@@ -113,16 +102,13 @@ func buildCampuspulseDashboard() (string, error) {
 	alarms.Options["state"] = AlarmStateActiveWire
 	alarms.Options["maxRows"] = 8
 
-	plan := buildImageWidget("cp-plan", box{0, 7, 4, 5}, "Alderbank Campus · select a building",
-		campusPlanDataURI(), "A campus plan with eight buildings. The pins show building status.", "contain")
-	plan.Options["hotspots"] = campusHotspots()
-	plan.Options["selectionTarget"] = campusSelectedSlot
-	plan.Options["thresholds"] = []map[string]any{
-		{"measurement": campusStatusKey, "value": 0, "level": "normal", "label": "Normal"},
-		{"measurement": campusStatusKey, "value": 1, "level": SeverityMajor, "label": "Possible water leak"},
-		{"measurement": campusStatusKey, "value": 2, "level": SeverityMajor, "label": "Demand above agreed limit"},
-		{"measurement": campusStatusKey, "value": 3, "level": SeverityMinor, "label": "Solar inverter tripped"},
-	}
+	plan := campusSelects(campusPlan("cp-plan", box{0, 7, 4, 5}, "Alderbank Campus · select a building",
+		"A campus plan with eight buildings. The pins show building status.", campusStatusKey, []widgetThreshold{
+			{Value: 0, Level: "normal", Label: "Normal"},
+			{Value: 1, Level: SeverityMajor, Label: "Possible water leak"},
+			{Value: 2, Level: SeverityMajor, Label: "Demand above agreed limit"},
+			{Value: 3, Level: SeverityMinor, Label: "Solar inverter tripped"},
+		}))
 	buildings := buildFleetTableWidget("cp-buildings", box{7, 9, 4, 5},
 		on(campusAreaSlot, campusLoadKey, campusLimitKey, campusHeatKey, campusWaterKey), "Buildings by electricity demand",
 		[]map[string]any{
