@@ -5,12 +5,15 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -63,7 +66,47 @@ type ProposedBulkChange struct {
 	// RequestDigest is what was asked, ContractDigest what the platform planned for it.
 	RequestDigest  string `json:"requestDigest"`
 	ContractDigest string `json:"contractDigest"`
+	// ValuesDigest covers what the devices held for a config.set's key (proposedValuesDigest).
+	ValuesDigest string `json:"valuesDigest,omitempty"`
 }
+
+// proposedDependencies is stored beside a proposal and never shown. ValuesSalt keeps the values
+// digest, which the agent sees, from being compared with guesses at a value it may not read.
+type proposedDependencies struct {
+	ValuesSalt string `json:"valuesSalt,omitempty"`
+}
+
+// proposedValuesDigest is the salted digest of what plan's devices hold for the key a config.set
+// writes: every value whole, in ascending device order. Other kinds answer "".
+func (api *Api) proposedValuesDigest(ctx context.Context, change *FleetConfigSetIntent, plan *FleetPlan, salt string) (string, error) {
+	if change == nil {
+		return "", nil
+	}
+	ids := make([]uint, 0, len(plan.Lines))
+	for _, line := range plan.Lines {
+		if line.TargetId != nil {
+			ids = append(ids, *line.TargetId)
+		}
+	}
+	slices.Sort(ids)
+	h := sha256.New()
+	fmt.Fprintf(h, "%d:%s", len(salt), salt)
+	for some := range slices.Chunk(ids, valuesPerRead) {
+		var held []EntityAttribute
+		if err := rdb.FindByKeys(api.RDB.DB(ctx).Select("entity_id", "value_type", "value").
+			Where("entity_type = ? AND scope = ? AND attr_key = ? AND value IS NOT NULL", string(entity.TypeDevice), string(AttributeScopeShared), strings.TrimSpace(change.Key)).
+			Order("entity_id"), &held, "entity_id", some); err != nil {
+			return "", err
+		}
+		for _, a := range held {
+			fmt.Fprintf(h, "%d:%s:%d:%s", a.EntityId, a.ValueType, len(a.Value.String), a.Value.String)
+		}
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// valuesPerRead bounds one read of proposedValuesDigest: values may be large (MaxAttributeValueBytes).
+const valuesPerRead = 100
 
 // ProposedBulkChangeOf decodes the action of p, or nil for another kind.
 func ProposedBulkChangeOf(p *AgentProposal) (*ProposedBulkChange, error) {
@@ -152,7 +195,7 @@ func (api *Api) ProposeBulkChange(ctx context.Context, proposer actiongate.Propo
 	if ask.Targets, err = actiongate.Canonical(req.DeviceTokens); err != nil {
 		return nil, err
 	}
-	ask.Dependencies = []byte("{}") // the contract digest in the payload is the dependency
+	ask.Dependencies = []byte("{}")
 	seal := func(ask *actiongate.Ask[AgentProposal]) (err error) {
 		if ask.Payload, err = actiongate.Canonical(stored); err == nil {
 			ask.Digest = actiongate.Digest(ask.Kind, ask.Payload, ask.Targets)
@@ -169,6 +212,16 @@ func (api *Api) ProposeBulkChange(ctx context.Context, proposer actiongate.Propo
 		}
 		ask.Refusals = slices.Sorted(maps.Keys(plan.RefusalCounts))
 		stored.ContractDigest = plan.ContractDigest
+		var hidden proposedDependencies
+		if hidden.ValuesSalt, err = actiongate.NewToken(); err != nil {
+			return err
+		}
+		if stored.ValuesDigest, err = api.proposedValuesDigest(ctx, req.ConfigSet, plan, hidden.ValuesSalt); err != nil {
+			return err
+		}
+		if ask.Dependencies, err = actiongate.Canonical(hidden); err != nil {
+			return err
+		}
 		return seal(ask)
 	}
 	ask.Same = func(prior *AgentProposal) bool {
@@ -226,6 +279,16 @@ func (api *Api) executeBulkProposal(ctx context.Context, approver actiongate.App
 	case err != nil:
 		return nil, err
 	case plan.ContractDigest != stored.ContractDigest:
+		return refuse(actiongate.ReasonDependencyChanged)
+	}
+	var hidden proposedDependencies
+	if err := json.Unmarshal(p.Dependencies, &hidden); err != nil {
+		return nil, err
+	}
+	if values, err := api.proposedValuesDigest(ctx, req.ConfigSet, plan, hidden.ValuesSalt); err != nil {
+		return nil, err
+	} else if values != stored.ValuesDigest {
+		// A device holds another value than the one the change was reviewed against.
 		return refuse(actiongate.ReasonDependencyChanged)
 	}
 	op, err := api.CreateFleetOperation(ctx, req, approver.Principal)

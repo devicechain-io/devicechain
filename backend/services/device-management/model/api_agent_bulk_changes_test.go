@@ -5,7 +5,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +101,48 @@ func TestBulkProposalIsVoidWhenItsTargetsChange(t *testing.T) {
 	require.Equal(t, string(actiongate.StateRefused), done.State)
 	require.Equal(t, []string{actiongate.ReasonDependencyChanged}, done.ReasonCodes())
 	require.Empty(t, r.changes(t))
+}
+
+// 🔴 The people approve a change FROM what the devices hold. A value that moved since the proposal
+// voids it, whatever its size; a value of another key or device does not.
+func TestBulkProposalIsVoidWhenACurrentValueChanges(t *testing.T) {
+	big := strings.Repeat("a", 40_000)
+	for name, tc := range map[string]struct {
+		device, key, value string
+		void               bool
+	}{
+		"another value":            {"d1", "site", "south", true},
+		"a first value":            {"d2", "site", "south", true},
+		"same length, large":       {"d3", "site", "b" + big[1:], true},
+		"another key":              {"d1", "zone", "south", false},
+		"written again, no change": {"d1", "site", "east", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newBulkRig(t)
+			hold := func(device, key, value string) {
+				t.Helper()
+				var d Device
+				require.NoError(t, r.api.RDB.DB(r.ctx).Where("token = ?", device).First(&d).Error)
+				require.NoError(t, r.api.RDB.DB(r.ctx).Where("entity_id = ? AND attr_key = ?", d.ID, key).Delete(&EntityAttribute{}).Error)
+				require.NoError(t, r.api.RDB.DB(r.ctx).Create(&EntityAttribute{EntityType: "device", EntityId: d.ID, Scope: string(AttributeScopeShared),
+					AttrKey: key, ValueType: "STRING", Value: sql.NullString{String: value, Valid: true}, LastUpdated: time.Now()}).Error)
+			}
+			hold("d1", "site", "east")
+			hold("d3", "site", big)
+			p := r.ask(t, bulkReq("r1", "d1", "d2", "d3")).Proposal
+			require.NotContains(t, string(p.Payload), "east")
+			hold(tc.device, tc.key, tc.value)
+			done, err := r.approve(p)
+			require.NoError(t, err)
+			if !tc.void {
+				require.Equal(t, string(actiongate.StateExecuted), done.State)
+				return
+			}
+			require.Equal(t, string(actiongate.StateRefused), done.State)
+			require.Equal(t, []string{actiongate.ReasonDependencyChanged}, done.ReasonCodes())
+			require.Empty(t, r.changes(t))
+		})
+	}
 }
 
 // The digest binds the plan, the name and the limits: a stored row edited after review no longer
