@@ -483,5 +483,8 @@ func TestClaimsReplacementChecksWhoAnswered(t *testing.T) {
 		return raw, 200, err
 	}
 	require.ErrorIs(t, drain(), unitswap.ErrBlocked)
-	require.Error(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error { return owner.Qualify(tx, b, control.PolicyStamp{}) }))
+	// The tenant has no activation now, so the one the sends were counted under no longer holds.
+	require.ErrorIs(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		return owner.Qualify(tx, b, control.PolicyStamp{Tenant: b.Tenant, Epoch: 17, Revision: 3})
+	}), unitswap.ErrBlocked)
 }
