@@ -589,6 +589,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
 			Migrations: model.Migrations,
 			Config:     Configuration.RdbConfiguration,
+
+			AfterMigrations: model.ControlWriterFloor.AfterMigrations(Microservice.InstanceId),
 		},
 		// Runs once the rdb manager is initialized and before the other two are built. The
 		// Api wraps that manager, the oncreate callback binds into the Api, and the GraphQL

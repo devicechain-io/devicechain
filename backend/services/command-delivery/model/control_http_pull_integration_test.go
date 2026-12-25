@@ -54,6 +54,7 @@ func pullRacePostgres(t *testing.T, reclaim, reopen bool) (*Api, context.Context
 
 func TestClaimsV20CDHTTPPullMigrationPostgres(t *testing.T) {
 	api, ctx, sys := historyPostgres(t, "dcclaimshttpddl")
+	beforeWriterEvidence(t, sys)
 	require.NoError(t, sys.Exec("DROP TABLE control_http_pull_exclusions").Error)
 	busy := sys.Begin()
 	defer busy.Rollback()

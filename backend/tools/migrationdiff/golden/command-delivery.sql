@@ -25,13 +25,16 @@ ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_require_control
 ALTER TABLE "command-delivery".control_activation_aborts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_activation_identities ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_activation_releases ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_activation_rounds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_activation_stages ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_activation_undo ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_admission_journal ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_admission_policies ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_budget_scopes ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_delivery_holds ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_external_route_history ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_handoff_receipts ENABLE ALWAYS TRIGGER dc_admit_control_writer;
+ALTER TABLE "command-delivery".control_http_pull_exclusions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_route_exclusions ENABLE ALWAYS TRIGGER dc_admit_control_writer;
 ALTER TABLE "command-delivery".control_writer_admission ENABLE ALWAYS TRIGGER dc_no_truncate_writer_floor;
 ALTER TABLE "command-delivery".control_writer_admission ENABLE ALWAYS TRIGGER dc_preserve_writer_floor;
@@ -236,7 +239,7 @@ BEGIN
  SELECT count(*), string_agg(tgrelid::pg_catalog.regclass::text, ', ' ORDER BY tgrelid) INTO guards, guarded
  FROM pg_catalog.pg_trigger
  WHERE tgfoid = '"command-delivery".dc_admit_control_writer'::pg_catalog.regproc AND tgenabled = 'A';
- IF guards <> 19 THEN
+ IF guards <> 22 THEN
  RAISE EXCEPTION 'the control writer interlock does not guard every table' USING ERRCODE = 'DCA02';
  END IF;
  NEW.raised_at := clock_timestamp();
@@ -1389,13 +1392,16 @@ CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUN
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_aborts FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_identities FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_releases FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_rounds FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_stages FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_activation_undo FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_admission_journal FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_admission_policies FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_budget_scopes FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_delivery_holds FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_external_route_history FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_handoff_receipts FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
+CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_http_pull_exclusions FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_admit_control_writer BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON "command-delivery".control_route_exclusions FOR EACH STATEMENT WHEN ((to_regclass('"command-delivery".control_writer_floor_raised'::text) IS NOT NULL)) EXECUTE FUNCTION "command-delivery".dc_admit_control_writer();
 CREATE TRIGGER dc_change_writer_registration AFTER INSERT OR DELETE OR UPDATE ON "command-delivery".control_writer_generations FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_change_writer_registration();
 CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();

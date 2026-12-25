@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,7 @@ import (
 // The real chain and a certificate revocation upload, which stages its entries in a temporary table,
 // run as a login that acts as the schema's NOLOGIN owner and has only what dcctl grants: CONNECT for
 // the login, TEMPORARY for the owner. The chain gives the tenant deletion login its rows, which is
-// enough for a whole sweep, and no rights on the two writer floors.
+// enough for a whole sweep above the raised writer floor, which it may only read.
 func TestSchemaOwnerLoginRunsTheChainAndImportsACrl(t *testing.T) {
 	ctx := t.Context()
 	id := fmt.Sprintf("dcown%d", time.Now().UnixNano())
@@ -41,6 +42,7 @@ func TestSchemaOwnerLoginRunsTheChainAndImportsACrl(t *testing.T) {
 		return db
 	}
 	const pw = "owner-login-pw"
+	mgr.AfterMigrations = schema.ControlWriterFloor.AfterMigrations(id)
 	owner, serve, purge := id+"_dm-migrate", id+"_dm-serve", id+"_tenant-purge"
 	q := rdb.QuoteIdentifier
 	super := open(fmt.Sprint(conf["username"]), fmt.Sprint(conf["password"]))
@@ -87,6 +89,9 @@ func TestSchemaOwnerLoginRunsTheChainAndImportsACrl(t *testing.T) {
 	require.Equal(t, "42501", rdb.SQLState(err), "control: the import needs the grant: %v", err)
 
 	eraser := open(purge, pw)
+	raised := controljournal.ReadinessEvidence{}
+	require.NoError(t, raised.ProveComponents(super, "device-management"))
+	require.True(t, raised.WriterFloorRaised, "the deletion must run above the floor")
 	plan, err := tenantpurge.Classify(ctx, eraser)
 	require.NoError(t, err)
 	attrprotocol.RegisterPurge(plan)
@@ -100,7 +105,8 @@ func TestSchemaOwnerLoginRunsTheChainAndImportsACrl(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, left.Rows)
 	for _, floor := range []string{"control_writer_admission", "control_writer_generations"} {
-		require.Equal(t, "42501", rdb.SQLState(eraser.Exec(`SELECT FROM "device-management".`+floor).Error), floor)
+		require.NoError(t, eraser.Exec(`SELECT FROM "device-management".`+floor).Error, floor)
+		require.Equal(t, "42501", rdb.SQLState(eraser.Exec(`DELETE FROM "device-management".`+floor).Error), floor)
 	}
 	require.NoError(t, schema.CheckControlWriterAdmission(super), "the grants break the check that later migrations and a raise repeat")
 	require.Equal(t, "42501", rdb.SQLState(eraser.Exec(`CREATE TABLE "device-management".mine (id int)`).Error))

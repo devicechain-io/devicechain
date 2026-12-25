@@ -36,6 +36,13 @@ const (
 // protocol, tenant activation and qualification of the actual write paths.
 const WriterProtocol int32 = 3
 
+// WriterFloorProtocol is the floor each owner raises when it starts (WriterFloor.Ensure). It is not
+// WriterProtocol, and must not follow it. A new pod raises the floor while pods of the previous
+// release still serve, so it may only name a protocol that the PREVIOUS supported release already
+// speaks, or the upgrade locks its own old pods out. Raise it one release after WriterProtocol.
+// v2.0 is the exception, both start at 3: its upgrade stops every older pod first.
+const WriterFloorProtocol int64 = 3
+
 // RouteEvidence belongs to one full tenant store read. Excluded requires
 // proof of both prior drain and a fence against reopening. A missing row,
 // an empty subject or an idle device alone never constitutes that proof.
@@ -76,20 +83,21 @@ type RouteComponentEvidence struct {
 }
 
 // ProveComponents appends the parts a verified closure establishes. Until the
-// area's writer floor is raised to this protocol, an older login can still
-// write past the closure, so nothing is reported.
+// area's writer floor is raised, an older login can still
+// write past the closure, so no part is reported and WriterFloorRaised is false.
 func (e *ReadinessEvidence) ProveComponents(tx *gorm.DB, area string, parts ...RouteComponentEvidence) error {
 	if area != DeviceManagement && area != CommandDelivery {
 		return errors.New("control writer floor: unknown owner " + strconv.Quote(area))
 	}
-	if len(parts) == 0 || tx.Dialector.Name() != "postgres" {
+	if tx.Dialector.Name() != "postgres" {
 		return nil
 	}
 	var admission []int64
 	if err := tx.Raw(`SELECT generation FROM "`+area+`".control_writer_admission WHERE singleton AND minimum_protocol >= ?`,
-		WriterProtocol).Scan(&admission).Error; err != nil || len(admission) != 1 {
+		WriterFloorProtocol).Scan(&admission).Error; err != nil || len(admission) != 1 {
 		return err
 	}
+	e.WriterFloorRaised = true
 	for _, p := range parts {
 		p.AdmissionGeneration = admission[0]
 		e.RouteComponents = append(e.RouteComponents, p)
@@ -111,6 +119,8 @@ type ReadinessEvidence struct {
 	Floor           string
 	FloorCurrent    bool
 	VerdictsCurrent bool
+	// WriterFloorRaised: the database refuses every writer below WriterFloorProtocol.
+	WriterFloorRaised bool
 }
 
 // ReadinessProbe identifies the process addressed by the writer census. The
@@ -186,6 +196,9 @@ func assessReadiness(tenant, revision string, evidence map[string]ReadinessEvide
 			add(area, "DATABASE_GUARD_MISSING", "")
 		default:
 			add(area, "DATABASE_GUARD_INCORRECT", "")
+		}
+		if !owner.WriterFloorRaised {
+			add(area, "WRITER_FLOOR_NOT_RAISED", "")
 		}
 		if owner.PolicyRevision == "" || owner.PolicyRevision != revision {
 			add(area, "POLICY_FLOOR_STALE", "")
