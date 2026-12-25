@@ -15,7 +15,6 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
@@ -200,18 +199,8 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 		}
 		return "", fmt.Errorf("event identity conflict could not be verified")
 	}
-	written, err := ep.writeEventWithParent(ctx, tx, base, event, true)
-	if err != nil {
+	if _, err := ep.writeEventWithParent(ctx, tx, base, event, true); err != nil {
 		return "", err
-	}
-	if written.Deduped && event.EventType == eventtype.StateChange {
-		// The presence child has its own stable identity. Remove the new envelope
-		// when that identity already belongs to an existing transition.
-		if err := tx.WithContext(ctx).Where("event_id = ? AND occurred_time = ?", base.EventId, base.OccurredTime).
-			Delete(&model.Event{}).Error; err != nil {
-			return "", err
-		}
-		return model.ReplayDuplicate, nil
 	}
 	return model.ReplayReplayed, nil
 }
