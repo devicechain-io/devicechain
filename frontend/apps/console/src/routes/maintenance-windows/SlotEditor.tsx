@@ -20,8 +20,9 @@ import {
   DAYS,
   MAX_SLOTS,
   MAX_DURATION_MINUTES,
-  newSlot,
+  nextSlot,
   parseDuration,
+  repeatsSlot,
   slotProblems,
   splitDuration,
   type Day,
@@ -119,6 +120,11 @@ export function SlotEditor({
                   t('maintenanceWindowHintDuration', { max: MAX_DURATION_MINUTES })}
               </p>
             )}
+            {repeatsSlot(slots, i) && (
+              <p role="status" className="basis-full text-xs text-amber-600 dark:text-amber-500">
+                {t('maintenanceWindowHintDuplicate')}
+              </p>
+            )}
           </div>
         );
       })}
@@ -127,7 +133,7 @@ export function SlotEditor({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => onChange([...slots, newSlot()])}
+            onClick={() => onChange([...slots, nextSlot(slots)])}
             disabled={slots.length >= MAX_SLOTS}
           >
             <Plus size={14} /> {t('maintenanceWindowSlotAdd')}

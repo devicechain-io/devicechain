@@ -582,7 +582,10 @@ openssl pkeyutl -sign -rawin -inkey k.pem -in digest | base64 | tr -d '\n'
 带有[维护窗口](../concepts/over-the-air-updates.md#rollout-windows)的更新，其 `update.assignment` 会多出两个字段，且总是同时出现：`{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`。它们只限制何时**开始安装**：
 
 1. 将这两个时间与更新一起保存。下载和校验可随时进行，随后报告 `VERIFIED`。
-2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且必须在 `opensAt` **之后**收到过带有这些时间的分配。如果分配到达得更早，请在窗口打开后发送 `sync` 并等待答复：再次发来的分配；如果更新在此期间已被取消，则是 `update.cancel`。每隔几分钟重复发送 `sync`，直到得到答复。离线期间请继续等待。
+2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且只依据您在该窗口内所提问题的答复。镜像校验完成且窗口已打开时，发送一个带有未曾用过的 `syncId` 的 `sync`：`{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}`（最多 128 个字母、数字、`-` 和 `_`，以字母或数字开头）。重复您**最近一次** `syncId` 的分配即允许安装。`update.cancel` 表示更新在此期间已被取消。
+   - 其他任何分配只告知时间，不允许安装，即使它在窗口打开期间到达：没有 `syncId` 的、带有较早 `syncId` 的，或对您在 `opensAt` 之前所发 `sync` 的答复。它可能在更新被取消之前就已在途中。
+   - 每隔几分钟重复提问，每次使用新的 `syncId`，直到得到答复。离线期间请继续等待。
+   - 同一分配可能到达多次。只要 `assignmentId` 相同，就是同一次更新。
 3. 在第一个无法撤销的步骤之前，再次检查时钟。
 4. `closesAt` 过后，对 `sync` 的答复会带有下一个窗口的时间。
 

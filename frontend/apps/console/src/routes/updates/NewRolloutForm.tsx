@@ -195,15 +195,16 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
           <p className="text-sm text-destructive">{t('rolloutRateInvalid', { minutes: MAX_RATE_MINUTES, samples: MAX_RATE_SAMPLES })}</p>
         )}
       </div>
-      <div className="space-y-3">
-        <label className="flex items-center gap-2 text-sm font-medium">
+      <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />
+      <section aria-labelledby="rollout-stages" className="space-y-3 border-t pt-4">
+        <h3 id="rollout-stages" className="text-sm font-semibold">{t('rolloutStagesTitle')}</h3>
+        <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={staged} onCheckedChange={(on) => toggleStaged(on === true)} />
           {t('rolloutStagedToggle')}
         </label>
         <HintText size="md">{t('rolloutStagedHelp')}</HintText>
         {staged && <CohortEditor cohorts={cohorts} groupOptions={groupOptions} onChange={setCohorts} />}
-      </div>
-      <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />
+      </section>
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
       <Button onClick={submit} loading={busy} disabled={!ready || busy}>
         {t('rolloutCreate')}

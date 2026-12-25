@@ -158,6 +158,15 @@ describe('NewRolloutForm', () => {
     fireEvent.change(screen.getByLabelText('Start no earlier than'), { target: { value: formatDateTime('2027-03-05T09:30', 'datetime', 'en') } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'Update only in a maintenance window' }));
     fireEvent.click(screen.getByRole('checkbox', { name: "Use each device's own time zone" }));
+    for (const heading of ['Stages', 'Maintenance window']) expect(screen.getByRole('heading', { name: heading })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add slot' }));
+    const second = screen.getAllByTestId('slot-row')[1];
+    const same = 'Another slot has the same day, start and duration.';
+    expect(within(second).queryByText(same)).toBeNull();
+    fireEvent.click(within(second).getByRole('button', { name: /^Day/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Saturday' }));
+    expect(within(second).getByText(same)).toBeTruthy();
+    fireEvent.click(within(second).getByRole('button', { name: 'Remove slot' }));
     fireEvent.change(screen.getByLabelText('Closed dates'), { target: { value: formatDateTime('2027-03-06', 'date', 'en') } });
     fireEvent.click(screen.getByRole('button', { name: 'Add date' }));
     const create = screen.getByRole('button', { name: 'Create rollout' }) as HTMLButtonElement;
@@ -170,7 +179,7 @@ describe('NewRolloutForm', () => {
     const sent = gqlMock.mock.calls.find((c) => opName(c) === 'CreateUpdateRollout')![2] as { request: Record<string, unknown> };
     expect(sent.request.cohorts).toEqual([
       { name: 'Canary group 1', manualPromotion: true, groupToken: 'lab' },
-      { name: 'Cohort 1', manualPromotion: true, percentage: 10 },
+      { name: 'Stage 1', manualPromotion: true, percentage: 10 },
       { name: 'All remaining devices', percentage: 100 },
     ]);
     expect(sent.request.startAt).toBe(new Date('2027-03-05T09:30').toISOString());

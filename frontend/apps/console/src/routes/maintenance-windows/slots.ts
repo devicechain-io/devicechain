@@ -42,6 +42,20 @@ export function newSlot(): SlotDraft {
   return { day: 'SATURDAY', start: '02:00', duration: '120' };
 }
 
+/** The slot added after `slots`: like the last one, on the next day that has no such slot yet. */
+export function nextSlot(slots: readonly SlotDraft[]): SlotDraft {
+  const last = slots[slots.length - 1];
+  if (!last) return newSlot();
+  const from = DAYS.indexOf(last.day) + 1;
+  const week = DAYS.map((_, i) => ({ ...last, day: DAYS[(from + i) % DAYS.length] }));
+  return week.find((s) => !slots.some((o) => slotsEqual([s], [o]))) ?? week[0];
+}
+
+/** Whether row `i` repeats an earlier row. A repeated slot opens nothing more. */
+export function repeatsSlot(slots: readonly SlotDraft[], i: number): boolean {
+  return slots.slice(0, i).some((s) => slotsEqual([s], [slots[i]]));
+}
+
 /**
  * The canonical `slots` document the server expects: a JSON array of
  * `{day, start, durationMinutes}`, in the order the operator listed them. A duration that

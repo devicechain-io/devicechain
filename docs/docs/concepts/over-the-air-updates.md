@@ -219,7 +219,7 @@ retired, or loses the signature this instance requires, while it runs.
 
 A rollout can move through **cohorts** instead of treating the group as one: a few canary devices first,
 then a growing share, then everything. Define them when you create the rollout, in the console or as
-`cohorts` in `createUpdateRollout`. A cohort is one of three things:
+`cohorts` in `createUpdateRollout`. The console calls a cohort a **stage**. A cohort is one of three things:
 
 - `deviceTokens`, a list of canary devices, each a member of the rollout's group.
 - `groupToken`, a second group whose devices are the canaries. Its published version is read once, when you create the
@@ -278,7 +278,7 @@ While the rollout is paused, a device that has not answered is not offered the u
 such a device. A device that is already working on it carries on in its own window, as without one.
 
 **The device keeps the window, so it must know how.** The assignment carries the opening and closing time, and a device begins to install
-only between them. At the opening it asks the platform once more and installs after the answer, so an update that was
+only between them. Once the window is open it asks the platform and installs only on the answer to that question, so an update that was
 cancelled while the device was offline is not installed; a device that stays offline keeps waiting. See
 [what the device does](../guides/connecting-a-device.md#update-window). A device needs a correct clock.
 

@@ -591,7 +591,10 @@ El `sync` que un dispositivo envía en cada conexión (consulta [Topics de entre
 Una actualización con [ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) lleva dos campos más en su `update.assignment`, siempre los dos: `{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`. Limitan cuándo **empiezas a instalar**, y nada más:
 
 1. Guarda las dos horas con la actualización. Descarga y verifica en cualquier momento, y después informa `VERIFIED`.
-2. Empieza a instalar solo desde `opensAt` hasta `closesAt`, y solo si una asignación con estas horas llegó **después** de `opensAt`. Si llegó antes, envía `sync` cuando la ventana esté abierta y espera la respuesta: la asignación otra vez, o un `update.cancel` si la actualización se canceló entretanto. Repite el `sync` cada pocos minutos hasta que haya respuesta. Mientras no tengas conexión, sigue esperando.
+2. Empieza a instalar solo desde `opensAt` hasta `closesAt`, y solo con la respuesta a una pregunta hecha en esa ventana. Cuando la imagen esté verificada y la ventana abierta, envía un `sync` con un `syncId` que no hayas usado antes: `{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}` (como máximo 128 letras, dígitos, `-` y `_`, empezando por una letra o un dígito). La asignación que repite tu **último** `syncId` permite la instalación. Un `update.cancel` significa que la actualización se canceló entretanto.
+   - Cualquier otra asignación te da las horas y no permite nada, aunque llegue con la ventana abierta: una sin `syncId`, una con un `syncId` anterior, o la respuesta a un `sync` que enviaste antes de `opensAt`. Puede estar en camino desde antes de que se cancelara la actualización.
+   - Repite la pregunta cada pocos minutos, cada vez con un `syncId` nuevo, hasta que haya respuesta. Mientras no tengas conexión, sigue esperando.
+   - La misma asignación puede llegar más de una vez. Es la misma actualización mientras su `assignmentId` sea el mismo.
 3. Comprueba de nuevo el reloj justo antes del primer paso que no puedas deshacer.
 4. Pasado `closesAt`, la respuesta a un `sync` lleva las horas de la ventana siguiente.
 
