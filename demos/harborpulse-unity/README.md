@@ -185,6 +185,9 @@ The shared observer also checks the active-alarm snapshot every five seconds to 
 U2b also reads notification attempts by alarm token, alarm suppression stamps/status, the replacement
 journal and retired credentials' tokens and `enabled` flags, artifact trust/signers, rollout targets and
 assignment attempts, quay `anchorDevices`, and bounded measurement history for replacement and restore.
+The director also reads the service hours of the pumps' device type (`devicesByToken` with its
+`maintenanceWindow`, device management) and the evening's lighting campaign with its cycles (`campaign` and
+`campaignCycles`, command delivery); its command read names the window that holds a command and the instant it is held until.
 Credential reads select no secret or credential material. There are no mutations, device sessions or command submissions.
 
 The portable compile checker accepts `--no-restore` when projects have already been restored. For a
@@ -1455,6 +1458,16 @@ and a trigger chosen later in the cut could license an earlier instant: a claim 
 observed, and a trigger is used only from the instant the recording holds it. And a scenario trigger row ("East Quay loses
 power") never drew on a live day, because its record is stamped at the instant its page's window opens and read a moment before:
 those rows now read from a little earlier.
+
+**The additions** (`-hp-cut additions`, 54 s, no voice) are two chapters to be cut into the film from a day that holds their
+records: a flush that is ordered in the afternoon and goes out when the crew's hours begin (page `10`), and one order that dims
+East Quay late in the evening (page `11`). Both pages play in cuts only, never in live direction. The recording keeps the answers
+as `maintenance` and `campaign` records; a day recorded before those reads has neither, so none of these claims is shown over it
+and the other two cuts are what they were. A card whose rows name the scene's own time of day carries no seconds beside them.
+The return to full light is stated from the lamps' own readings, not credited to the campaign that dimmed them: the simulator's
+dusk campaign brings them back, at the real sunset of the day of the run, so a run has to start about 17 minutes before it.
+`HARBORPULSE_SAMPLE=<file> dotnet test --filter FullyQualifiedName~WriteTheMadeUpRecording` writes a made-up recording that
+holds both, for layout work only.
 
 **The grade.** The town, the quays and the water are lifted by 0.35 stops at night and 0.2 under the storm
 (`DayLighting.NightStoryLift`, `StormStoryLift`); the sky is held back by exactly as much, so it is the sky it was.
