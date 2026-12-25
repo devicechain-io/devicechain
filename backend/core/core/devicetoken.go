@@ -15,6 +15,12 @@ import (
 // odds negligible at any realistic fleet size.
 const tokenHashLen = 12
 
+// The prefixes of the devices that the LwM2M and Sparkplug adapters register themselves.
+const (
+	LwM2MTokenPrefix     = "lw-"
+	SparkplugTokenPrefix = "sp-"
+)
+
 // DeriveDeviceToken maps a raw source external id to a DeviceChain token that
 // satisfies the global token grammar (ADR-042: letters, digits, '-' and '_',
 // alphanumeric first). A source external id routinely contains '/', '.', spaces, or
@@ -26,7 +32,7 @@ const tokenHashLen = 12
 // reading "sp-…" vs "lw-…" knows where a device came from) AND guarantees an
 // alphanumeric-adjacent start; slug is the id with every unsafe character mapped to
 // '-'; and hash is a prefix of sha256(rawId). The prefix MUST itself satisfy the
-// grammar's alphanumeric-first rule (callers pass "sp-" / "lw-"). Two properties
+// grammar's alphanumeric-first rule (callers pass SparkplugTokenPrefix / LwM2MTokenPrefix). Two properties
 // matter:
 //   - Deterministic: the same (external id, prefix) always derives the same token, so a
 //     create/create race between two concurrent bursts collides on the token unique

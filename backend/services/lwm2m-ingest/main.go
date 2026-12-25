@@ -587,7 +587,7 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// write, so it cannot re-create a projection row for a tenant whose data has been
 	// reclaimed.
 	tenantGate := governance.NewTenantLifecycleGateFor(peers, safetyGates)
-	registrar := adapter.NewRegistrar(client, ingestURL, "lw-", tenantGate)
+	registrar := adapter.NewRegistrar(client, ingestURL, core.LwM2MTokenPrefix, tenantGate)
 	// authenticatedTransport=true: LwM2M devices authenticate at the DTLS-PSK
 	// handshake, and the device token is bound to that authenticated PSK identity
 	// (ADR-075 D1), so emitted events carry no per-event credential but the resolver
