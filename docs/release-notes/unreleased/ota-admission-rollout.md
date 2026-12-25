@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **Los despliegues de firmware añaden un Secret y un segundo reinicio.** Cuando update-management está instalado, `dcctl install` y `dcctl upgrade` crean un Secret más (la credencial con la que device-management accede a update-management) y lo montan en device-management y user-management. Al final de una actualización, cuando los pods nuevos están listos y los antiguos se han detenido, dcctl envía la versión una segunda vez, lo que reinicia device-management una vez más y abre la admisión de despliegues de firmware. Hasta entonces los despliegues de firmware no están disponibles; si dcctl se interrumpe entre los dos pasos, la admisión permanece cerrada y el siguiente `dcctl upgrade` la abre.
+- **Los despliegues de firmware añaden un Secret y un segundo reinicio.** Cuando update-management está instalado, `dcctl install` y `dcctl upgrade` crean un Secret más (la credencial con la que device-management accede a update-management) y lo montan en device-management y user-management. Al final de una actualización, cuando los pods nuevos están listos y los antiguos se han detenido, dcctl envía el release una segunda vez, lo que reinicia device-management una vez más y abre la admisión de despliegues de firmware. Hasta entonces los despliegues de firmware no están disponibles; si dcctl se interrumpe entre los dos pasos, la admisión permanece cerrada y el siguiente `dcctl upgrade` la abre.
 
 ## zh-CN
 

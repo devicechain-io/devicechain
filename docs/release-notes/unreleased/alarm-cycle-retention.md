@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **Historial de alarmas.** Durante las actualizaciones graduales, Device Management registra los nuevos ciclos de alarma. Solo puede recuperar el último ciclo que aún se conserva de cada alarma. Omite las alarmas resueltas cuyas horas de inicio y resolución coinciden, porque la resolución pudo llegar primero. Los ciclos anteriores sobrescritos no se pueden recuperar. De forma predeterminada, la limpieza en segundo plano elimina el historial de cada ciclo una vez transcurridos más de 30 días desde su resolución. Conserva los ciclos abiertos y deja intacta la alarma operativa. Configure `functionalAreas.device-management.config.alarmCycleRetentionDays` en una actualización posterior de Helm cuando todos los pods de Device Management admitan la clave.
+- **Historial de alarmas.** Durante las actualizaciones graduales, Device Management registra los nuevos ciclos de alarma. Solo puede recuperar el último ciclo que aún se conserva de cada alarma. Omite las alarmas resueltas cuyas horas de inicio y resolución coinciden, porque la resolución pudo llegar primero. Los ciclos anteriores sobrescritos no se pueden recuperar. De forma predeterminada, la limpieza en segundo plano elimina el historial de cada ciclo una vez transcurridos más de 30 días desde su resolución. Conserva los ciclos abiertos y deja intacta la alarma operativa. Configure `functionalAreas.device-management.config.alarmCycleRetentionDays` solo en una actualización posterior de Helm, cuando todos los pods de Device Management admitan la clave.
 
 ## zh-CN
 

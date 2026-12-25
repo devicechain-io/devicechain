@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Credenciales de base de datos.** Al inicializar o actualizar la instancia, dcctl prepara seis roles inactivos para atender solicitudes, ejecutar migraciones y purgar inquilinos en Device Management y Command Delivery. Los pods conservan su acceso actual. Para rotar una contraseña nueva, elimina solo su Secret del espacio de nombres de la instancia y ejecuta `dcctl upgrade`. Los nombres siguen el patrón `dci-<instance>-rdb-<area>-<purpose>`, con `dm` o `cd` y `serve`, `migrate` o `purge`.
+- **Credenciales de base de datos.** Al inicializar o actualizar la instancia, dcctl prepara seis roles inactivos para atender solicitudes, ejecutar migraciones y purgar inquilinos en Device Management y Command Delivery. Los pods conservan su acceso actual. Para rotar una de las contraseñas preparadas, elimina solo su Secret del espacio de nombres de la instancia y ejecuta `dcctl upgrade`. Los nombres siguen el patrón `dci-<instance>-rdb-<area>-<purpose>`, con `dm` o `cd` y `serve`, `migrate` o `purge`.
 
 ## zh-CN
 

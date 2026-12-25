@@ -10,7 +10,7 @@ section: whats-new
 
 ## es
 
-- **Simulador de carreras de drones.** El manifiesto `drone-race` del simulador ejecuta una carrera reproducible de ocho drones con telemetría 3D y tiempos de referencia por puerta y por vuelta. Para un archivo de configuración de `drone-race`, ejecuta `dc-simulator --handshake <file> --race-output <new-directory>`. El directorio de salida debe ser nuevo. Allí se guardan `telemetry.ndjson` y `truth.json`. Las grabaciones del panel conservan la elevación cuando está disponible.
+- **Simulador de carreras de drones.** El manifiesto `drone-race` del simulador ejecuta una carrera reproducible de ocho drones con telemetría 3D y tiempos de referencia por puerta y por vuelta. Para un archivo de handshake de `drone-race`, ejecuta `dc-simulator --handshake <file> --race-output <new-directory>`. El directorio de salida debe ser nuevo. Allí se guardan `telemetry.ndjson` y `truth.json`. Las grabaciones del panel conservan la elevación cuando está disponible.
 
 ## zh-CN
 

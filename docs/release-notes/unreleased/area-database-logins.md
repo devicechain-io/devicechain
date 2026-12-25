@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **device-management y command-delivery inician sesión en la base de datos con sus propios roles.** Mientras los servicios están detenidos, `dcctl upgrade` pasa cada uno de los dos esquemas a un rol propio y da al servicio un inicio de sesión que actúa como ese rol. Los inicios de sesión son `<id>_dm-serve` y `<id>_cd-serve`. El inicio de sesión de la instancia, `<id>`, ya no puede leer ni escribir estos dos esquemas, así que cambia cualquier script o informe que los lea con él. Los dos toman sus conexiones del límite que ya tenía la instancia. Una instancia nueva empieza con los mismos inicios de sesión. Si restauras una copia de seguridad anterior a este cambio, `dcctl bootstrap` hace el traspaso antes de iniciar los servicios.
+- **device-management y command-delivery usan sus propios inicios de sesión en la base de datos.** Mientras los servicios están detenidos, `dcctl upgrade` pasa cada uno de los dos esquemas a un rol propio y da al servicio un inicio de sesión que actúa como ese rol. Los inicios de sesión son `<id>_dm-serve` y `<id>_cd-serve`. El inicio de sesión de la instancia, `<id>`, ya no puede leer ni escribir estos dos esquemas, así que cambia cualquier script o informe que los lea con él. Los dos toman sus conexiones del límite que ya tenía la instancia. Una instancia nueva empieza con los mismos inicios de sesión. Si restauras una copia de seguridad anterior a este cambio, `dcctl bootstrap` hace el traspaso antes de iniciar los servicios.
 
 ## zh-CN
 

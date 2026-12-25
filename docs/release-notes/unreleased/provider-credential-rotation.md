@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Consola del proveedor (vista previa)**. Usa `dcctl fleet-manager provider rotate` para sustituir la confianza del emisor, la contraseña de ejecución de cualquiera de las dos bases, la clave de adopción del proyecto o la clave de firma integrada. Programa una pausa del acceso. Si sospechas una filtración, añade `--compromised` y revisa los permisos de cuentas integradas antes de restituirlos. Rotar una contraseña de base de datos termina todas las demás sesiones de ese usuario de ejecución, y una rotación comprometida también acepta una contraseña que un administrador de base de datos ya haya puesto. La rotación y la actualización pueden seguirse en cualquier orden.
+- **Consola del proveedor (vista previa)**. Usa `dcctl fleet-manager provider rotate` para sustituir la confianza del emisor, la contraseña de ejecución de cualquiera de las dos bases, la clave de adopción del proyecto o la clave de firma integrada. Programa una pausa del acceso. Si sospechas una filtración, añade `--compromised` y revisa los permisos de cuentas integradas antes de restituirlos. Rotar una contraseña de base de datos termina todas las demás sesiones de ese usuario de ejecución, y una rotación con `--compromised` también acepta una contraseña que un administrador de base de datos ya haya puesto. La rotación y la actualización pueden seguirse en cualquier orden.
 
 ## zh-CN
 

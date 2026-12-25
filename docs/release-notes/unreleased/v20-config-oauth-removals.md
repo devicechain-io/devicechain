@@ -21,7 +21,7 @@ order: 30
   - Actualiza primero los clientes OAuth. Desde v1.2 está obsoleto indicar un `resource` con `scope` vacío o ausente en una solicitud `client_credentials`. En v2.0, `/oauth/token` la rechaza con `invalid_scope`. Envía un ámbito explícito, como `read-only`, u omite `resource` si el cliente necesita un token de escritura sin vincular.
   - Configura `functionalAreas.user-management.unscopedClientCredentials` como `enforce` en los valores que conservarás para la actualización.
   - Si la instancia se instaló con dcctl, aplica los valores con `dcctl upgrade` de v1.18. Espera a que todas las réplicas de user-management terminen el despliegue con la regla activa antes de ejecutar `dcctl install` de v2.0, que comprueba las cargas de v1.18 de cada instancia declarada.
-  - Si la instancia ya se instaló con Helm, ejecuta `helm upgrade` sobre la versión desplegada, con el chart y las imágenes de v1.18 y esos valores. Espera a que todas las réplicas de user-management terminen el despliegue con la regla activa y luego actualiza al chart de v2.0.
+  - Si la instancia ya se instaló con Helm, ejecuta `helm upgrade` sobre el release existente, con el chart y las imágenes de v1.18 y esos valores. Espera a que todas las réplicas de user-management terminen el despliegue con la regla activa y luego actualiza al chart de v2.0.
   - En v2.0, `observe` emite un aviso al arrancar y se aplica la regla de ámbitos.
   - En las consultas de `devicechain_usermanagement_oauth_unscoped_client_credentials_total`, usa `verdict="rejected"` en lugar de `verdict="would_reject"`.
 

@@ -12,4 +12,4 @@ section: whats-new
 
 ## zh-CN
 
-- **返回 SHADOW 前需要确认（预览）。** `tenantControlClaims` 列出租户中正在阻止命令的控制占用。`confirmTenantControlClaims` 记录操作员已查看这些占用，并同意在退出强制执行后它们不再生效，同时保存原因和事件编号。此构建已关闭强制执行，因此目前这两个操作都会被拒绝。
+- **返回 SHADOW 前需要确认（预览）。** `tenantControlClaims` 列出租户中正在阻止命令的控制声明。`confirmTenantControlClaims` 记录操作员已查看这些声明，并同意在退出强制执行后它们不再生效，同时保存原因和事件编号。此构建已关闭强制执行，因此目前这两个操作都会被拒绝。

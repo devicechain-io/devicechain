@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Consola del proveedor (vista previa)**. `dcctl fleet-manager provider rotate --abort` deshace una rotación de credenciales sin terminar antes de que cambie ninguna credencial. Ejecútalo con la misma solicitud, el mismo plan y el mismo depósito de claves y con los archivos de CA y de puntos de conexión actuales, sin candidato. dcctl comprueba primero que las bases de datos y la clave de firma siguen usando las credenciales actuales, después elimina solo los Secrets que preparó la rotación, reinicia la consola con las credenciales actuales y reabre el acceso. Una rotación comprometida no se puede abortar, y una solicitud abortada no se puede reutilizar.
+- **Consola del proveedor (vista previa)**. `dcctl fleet-manager provider rotate --abort` deshace una rotación de credenciales sin terminar antes de que cambie ninguna credencial. Ejecútalo con la misma solicitud, el mismo plan y el mismo archivo de custodia y con los archivos de CA y de pines de endpoint actuales, sin candidato. dcctl comprueba primero que las bases de datos y la clave de firma siguen usando las credenciales actuales, después elimina solo los Secrets que preparó la rotación, reinicia la consola con las credenciales actuales y reabre el acceso. Una rotación por sospecha de filtración no se puede abortar, y una solicitud abortada no se puede reutilizar.
 
 ## zh-CN
 

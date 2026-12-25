@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Eventos sujetos al bloqueo de escritura de un inquilino.** La persistencia retiene los eventos sin confirmarlos mientras el inquilino esté activo o no se pueda verificar su estado. La alerta `EventPersistenceFenceConflict` avisa al operador. Los eventos en cola se siguen dando por borrados cuando se confirma la purga o la ausencia del inquilino.
+- **Eventos sujetos al bloqueo de escritura de un inquilino.** La persistencia retiene los eventos sin confirmarlos mientras el inquilino esté activo o no se pueda verificar su estado. La alerta `EventPersistenceFenceConflict` avisa al operador para que investigue. Los eventos en cola se siguen dando por borrados cuando se confirma la purga o se constata que el inquilino no existe.
 
 ## zh-CN
 

@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **Respuestas de comandos perdidas.** Los pods actualizados comprueban el dispositivo y el identificador único del envío antes de marcar un comando como fallido. Las respuestas sin identificador, y las de v1.18 cuyo identificador se perdió al truncarlas, quedan en la cola de mensajes no entregados sin modificar el comando. Mientras haya consumidores de v1.18, un pod antiguo aún puede marcar un envío posterior como fallido basándose solo en el token del comando.
+- **Respuestas de comandos perdidas.** Los pods actualizados del servicio de entrega de comandos comprueban el dispositivo y el identificador único del envío antes de marcar un comando como fallido. Las respuestas sin identificador, y las de v1.18 cuyo identificador se perdió al truncarlas, quedan en la cola de mensajes no entregados sin modificar el comando. Mientras haya consumidores de v1.18, un pod antiguo aún puede marcar un envío posterior como fallido basándose solo en el token del comando.
 
 ## zh-CN
 

@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **Usa la clave de alarma si falta el nombre durante el despliegue.** Cuando un pod de v1.18 actualiza una alarma a partir de una regla, es posible que el nombre y los detalles de la lectura dejen de estar disponibles. El inicio de la consola y los widgets de alarmas muestran la clave si falta el nombre. Una nueva activación en v2.0 con los detalles de la regla recupera el nombre. La métrica y la unidad pueden volver cuando una nueva activación incluya una lectura. Las alarmas se siguen activando y despejando como de costumbre.
+- **Usa la clave de alarma si falta el nombre durante el despliegue.** Cuando un pod de v1.18 actualiza una alarma a partir de una regla, es posible que el nombre y los detalles de la lectura dejen de estar disponibles. El inicio de la consola y los widgets de alarmas de los paneles muestran la clave si falta el nombre. Una nueva activación en v2.0 con los detalles de la regla recupera el nombre. La métrica y la unidad pueden volver cuando una nueva activación incluya una lectura. Las alarmas se siguen activando y despejando como de costumbre.
 
 ## zh-CN
 

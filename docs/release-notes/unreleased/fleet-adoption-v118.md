@@ -15,4 +15,4 @@ section: whats-new
 ## zh-CN
 
 - **Fleet 支持纳管 v1.18.0 实例。** v2.0 Fleet 提供程序可以为运行 v1.18.0 的实例创建纳管计划，并在提供程序升级后接受 v1.18.0 提供程序签发且尚未过期的计划。
-  - 候选版本还可以为使用同一预发布标签的实例创建计划。如果记录的标签与提供方候选版本的基础版本号相同，但标签不同，纳管计划 API 会返回 HTTP 422，并给出 `code: ReleaseCatalogUnavailable` 和 `reason: PrereleaseCatalogMismatch`。通过浏览器会话调用项目 API 时，如果提供方无法核查该会话的当前状态，可能返回 HTTP 503 `StandingUnavailable`。
+  - 候选版本还可以为使用同一预发布标签的实例创建计划。如果记录的标签与提供方候选标签的基础版本号相同，但并非同一标签，纳管计划 API 会返回 HTTP 422，并给出 `code: ReleaseCatalogUnavailable` 和 `reason: PrereleaseCatalogMismatch`。通过浏览器会话调用项目 API 时，如果提供方无法核查该会话的当前状态，可能返回 HTTP 503 `StandingUnavailable`。

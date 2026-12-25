@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Revisión de promoción de intenciones (versión preliminar).** Los entornos pueden habilitar la revisión de una versión publicada concreta tras observar durante al menos 24 horas lo que haría su plan. La aprobación dura siete días. Solicita la renovación a partir del último día. Requiere nuevos votos independientes sobre el mismo plan vigente y no puede prolongar la aprobación más allá de 90 días desde la solicitud original. Mientras la renovación esté pendiente, la aprobación anterior sigue visible hasta que caduque. La activación de intenciones no está disponible en esta versión preliminar.
+- **Revisión de promoción de intenciones (versión preliminar).** Los inquilinos pueden habilitar la revisión de una intención publicada concreta tras observar durante al menos 24 horas lo que haría su plan. La aprobación dura siete días. Solicita la renovación a partir del último día. Requiere nuevos votos independientes sobre el mismo plan vigente y no puede prolongar la aprobación más allá de 90 días desde la solicitud original. Mientras la renovación esté pendiente, la aprobación anterior sigue visible hasta que caduque. La activación de intenciones no está disponible en esta versión preliminar.
 
 ## zh-CN
 

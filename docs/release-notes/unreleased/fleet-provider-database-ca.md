@@ -9,7 +9,7 @@ order: 65
 
 ## es
 
-- **Actualiza un proveedor de Fleet habilitado con su chart de Helm.** `dcctl fleet-manager install` rechaza la actualización de una versión con `provider.enabled`. Antes de actualizar el chart, crea un Secret de base de datos nuevo con `ca.crt` y un `dsn` que use `sslmode=verify-full` y un nombre de host que coincida con el certificado del servidor. Configura `provider.databaseSecretName` con el Secret nuevo y conserva el anterior hasta que termine el despliegue.
+- **Actualiza un proveedor de Fleet habilitado con su chart de Helm.** `dcctl fleet-manager install` rechaza la actualización de un release con `provider.enabled`. Antes de actualizar el chart, crea un Secret de base de datos nuevo con `ca.crt` y un `dsn` que use `sslmode=verify-full` y un nombre de host que coincida con el certificado del servidor. Configura `provider.databaseSecretName` con el Secret nuevo y conserva el anterior hasta que termine el despliegue.
 
 ## zh-CN
 

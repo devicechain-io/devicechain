@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **Informes de eSIM para equipos sustituidos antes de actualizar.** Cuando se hayan actualizado todas las réplicas, vuelva a conectar la unidad nueva y reenvíe su inventario de eSIM. Si guardó el último `replacement.id`, añada `~{replacementId}` al tema de informes para identificar la unidad de inmediato. En el tema habitual, publique con QoS 0 o 1 cuando hayan pasado más de 13 horas desde la sustitución o desde que se deshabilitó, eliminó o trasladó la última credencial habilitada de un equipo anterior, lo que haya ocurrido más tarde. El tema habitual exige que el broker registre la hora original de publicación y sigue bloqueado mientras haya alguna credencial habilitada de un equipo anterior. Los informes rechazados por este motivo se cuentan como `replaced_unit` y se envían al flujo de mensajes fallidos del dispositivo.
+- **Informes de eSIM para equipos sustituidos antes de actualizar.** Cuando se hayan actualizado todas las réplicas, vuelva a conectar la unidad nueva y reenvíe su inventario de eSIM. Si guardó el último `replacement.id`, añada `~{replacementId}` al tema de informes para identificar la unidad de inmediato. En el tema habitual, publique con QoS 0 o 1 cuando hayan pasado más de 13 horas desde la sustitución o desde que se deshabilitó, eliminó o trasladó la última credencial habilitada de un equipo anterior, lo que haya ocurrido más tarde. El tema habitual requiere que el broker tenga registrada la hora original de publicación y sigue bloqueado mientras haya alguna credencial habilitada de un equipo anterior. Los informes rechazados por este motivo se cuentan como `replaced_unit` y se envían al flujo de mensajes fallidos del dispositivo.
 
 ## zh-CN
 

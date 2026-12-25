@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Los cambios del observador de flota usan el bloqueo de clúster de dcctl.** La instalación, la actualización y la desinstalación indican quién tiene el bloqueo activo. La actualización y la desinstalación se detienen si la versión de Helm cambió después de la comprobación. En un clúster de gestión nuevo, dcctl crea el espacio de nombres del operador para guardar el bloqueo. Una cuenta que no puede crear el espacio de nombres del operador recibe una advertencia y continúa sin el bloqueo.
+- **Los cambios del observador de flota usan el bloqueo de clúster de dcctl.** La instalación, la actualización y la desinstalación indican quién tiene el bloqueo activo. La actualización y la desinstalación se detienen si el release de Helm cambió después de la comprobación. En un clúster de gestión nuevo, dcctl crea el espacio de nombres del operador para guardar el bloqueo. Una cuenta que no puede crear el espacio de nombres del operador recibe una advertencia y continúa sin el bloqueo.
 
 ## zh-CN
 
