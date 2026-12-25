@@ -85,17 +85,18 @@ func TestViewsArePinned(t *testing.T) {
 }
 
 var (
+	viewHash   = regexp.MustCompile(`'sha256-[A-Za-z0-9+/=]{44}'`)
 	viewOrigin = regexp.MustCompile(`(?i)(https?:|wss?:)?//[a-z0-9]|@import|url\(|\bimport\b\s*[('"{]`)
 	viewSink   = regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|Function\(|srcdoc|DOMParser|createContextualFragment|\bon[a-z]+\s*=\s*["']|setAttribute\(['"]on|\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|localStorage|ui/message|ui/update-model-context|\.(title|href|src)\s*=`)
 	viewAction = regexp.MustCompile(`(?i)['"](approve|reject|execute|start|promote|abort)_[a-z_]+['"]`)
 	toolCall   = regexp.MustCompile(`'((?:get|list|query|aggregate|propose)_[a-z_]+)'`)
 )
 
-// viewProblems is what a view's source may not hold. The one origin-like string allowed is the
-// SVG namespace, which names an element type and is never fetched.
+// viewProblems is what a view's source may not hold. Two origin-like strings are allowed: the
+// SVG namespace, which names an element type and is never fetched, and a base64 hash.
 func viewProblems(source string, served []string) []string {
 	var problems []string
-	source = strings.ReplaceAll(source, "'http://www.w3.org/2000/svg'", "")
+	source = viewHash.ReplaceAllString(strings.ReplaceAll(source, "'http://www.w3.org/2000/svg'", ""), "")
 	for what, pattern := range map[string]*regexp.Regexp{"an external origin": viewOrigin, "a banned sink": viewSink, "a deciding tool": viewAction} {
 		if m := pattern.FindString(source); m != "" {
 			problems = append(problems, what+": "+m)

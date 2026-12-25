@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zGhueLGQ+tdj//bZYG6TVLzhENd8gos3e3RH0xGoeJ4='; style-src 'sha256-uH2WCCY/a+i9+e4WAY3oBNFX8+BRVPItnnSA/m0S1tM='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<title>DeviceChain: Device status</title>
+<style>/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The console's own colours (frontend/apps/console/src/index.css), light and dark. */
+:root {
+  color-scheme: light;
+  --card: hsl(0 0% 100%);
+  --ink: hsl(240 10% 3.9%);
+  --muted: hsl(240 3.8% 41%);
+  --soft: hsl(240 4.8% 95.9%);
+  --border: hsl(240 5.9% 90%);
+  --control: hsl(240 5.9% 59%);
+  --brand: hsl(197 71% 34%);
+  --good: hsl(142 71% 29%);
+  --warn: hsl(38 92% 31%);
+  --bad: hsl(0 72.2% 43%);
+  --series: hsl(220 70% 50%);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --card: hsl(210 24% 11%);
+  --ink: hsl(210 16% 96%);
+  --muted: hsl(210 12% 66%);
+  --soft: hsl(210 20% 16%);
+  --border: hsl(210 20% 22%);
+  --control: hsl(210 22% 42%);
+  --good: hsl(142 71% 45%);
+  --warn: hsl(38 92% 55%);
+  --bad: hsl(0 72.2% 65%);
+  --series: hsl(220 80% 65%);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--card);
+  color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+main { padding: 16px; min-width: 288px; }
+h1 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+h2 { margin: 16px 0 4px; font-size: 13px; font-weight: 600; }
+p { margin: 4px 0; overflow-wrap: anywhere; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.tag { flex: none; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); font-size: 13px; }
+.error { color: var(--bad); white-space: pre-wrap; }
+/* Text a device, a person or an assistant wrote. */
+.said { text-decoration: underline dotted var(--control); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 14px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+button:hover { background: var(--soft); }
+button:focus-visible, svg:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: default; }
+button[aria-pressed='true'] { border-color: var(--series); box-shadow: inset 0 0 0 1px var(--series); font-weight: 600; }
+button.primary { border-color: var(--brand); background: hsl(197 71% 34%); color: hsl(0 0% 100%); font-weight: 600; }
+button.primary:hover { background: hsl(197 71% 29%); }
+table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+th { color: var(--muted); font-weight: 500; }
+th:first-child, td:first-child { padding-left: 0; text-align: left; }
+/* Chart */
+svg { display: block; width: 100%; margin-top: 4px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--border); stroke-width: 1; }
+.cross { stroke: var(--control); stroke-width: 1; }
+.line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill: var(--series); fill-opacity: 0.18; }
+.dot { fill: var(--series); stroke: var(--card); stroke-width: 2; }
+.readout { min-height: 21px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 16px; margin-right: 6px; vertical-align: middle; background: var(--series); }
+.key.avg { height: 2px; }
+.key.range { height: 10px; opacity: 0.3; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+/* Cards */
+.badge { display: inline-block; padding: 2px 10px; border: 1px solid; border-radius: 999px; font-weight: 600; }
+.badge.inferred { border-style: dashed; }
+.badge.unknown { color: var(--muted); }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.when { color: var(--muted); white-space: nowrap; }
+ul { margin: 4px 0; padding: 0; list-style: none; }
+li { padding: 4px 0; overflow-wrap: anywhere; }
+[aria-disabled='true'] { opacity: 0.6; cursor: default; }
+</style>
+</head>
+<body>
+<main id="view"></main>
+<script>// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+'use strict';
+
+// The host connection every view shares: JSON-RPC over postMessage, MCP Apps 2026-01-26. It
+// speaks only to the window that embeds it, and has no other way out.
+const root = document.getElementById('view');
+const host = { capabilities: {}, context: {} };
+const pending = new Map();
+let lastId = 0;
+
+const post = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = ++lastId;
+  pending.set(id, { resolve, reject });
+  post({ id, method, params });
+});
+
+const callTool = async (name, args) => {
+  const result = await request('tools/call', { name, arguments: args });
+  if (result.isError) throw new Error(resultText(result) || 'The request was refused.');
+  return result;
+};
+
+const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
+  .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A host may pass on only the text, which holds the same JSON.
+const resultData = (result) => {
+  if (result.structuredContent) return result.structuredContent;
+  try { return JSON.parse(resultText(result)); } catch { return null; }
+};
+
+const setContext = (context) => {
+  Object.assign(host.context, context);
+  const dark = host.context.theme ? host.context.theme === 'dark'
+    : !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+};
+
+// start connects a view. draw(data, args) gets a successful result; every other end is words.
+const start = (draw) => {
+  let args = {};
+  const handlers = {
+    'ui/notifications/tool-input': (p) => { args = p.arguments || {}; },
+    'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
+    'ui/notifications/tool-result': (p) => {
+      const data = p.isError ? null : resultData(p);
+      if (!data) return say(resultText(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data, args);
+    },
+    'ui/notifications/host-context-changed': setContext,
+  };
+  window.addEventListener('message', (event) => {
+    const m = event.data;
+    if (event.source !== window.parent || !m || m.jsonrpc !== '2.0') return;
+    if (m.method) {
+      if (Object.hasOwn(handlers, m.method)) handlers[m.method](m.params || {});
+      if (m.id !== undefined) post({ id: m.id, result: {} });
+      return;
+    }
+    const waiting = pending.get(m.id);
+    if (!waiting) return;
+    pending.delete(m.id);
+    if (m.error) waiting.reject(new Error(String(m.error.message || 'The assistant refused the request.')));
+    else waiting.resolve(m.result || {});
+  });
+  setContext({});
+  say('Waiting for the answer…');
+  let height = 0;
+  new ResizeObserver(() => {
+    const now = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (now === height) return;
+    height = now;
+    post({ method: 'ui/notifications/size-changed', params: { height } });
+  }).observe(document.documentElement);
+  request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    appInfo: { name: 'devicechain', version: '1' },
+    clientInfo: { name: 'devicechain', version: '1' },
+    appCapabilities: { availableDisplayModes: ['inline'] },
+  }).then((result) => {
+    host.capabilities = result.hostCapabilities || {};
+    setContext(result.hostContext || {});
+    post({ method: 'ui/notifications/initialized', params: {} });
+  }, (error) => say(error.message, 'error'));
+};
+
+// Nodes. Children are nodes or strings, and a string is only ever a text node.
+const SVG = 'http://www.w3.org/2000/svg';
+const fill = (node, attrs, children) => {
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
+  return node;
+};
+const el = (tag, attrs, ...children) => fill(document.createElement(tag), attrs, children);
+const svg = (tag, attrs, ...children) => fill(document.createElementNS(SVG, tag), attrs, children);
+const button = (label, onClick, attrs) => {
+  const node = el('button', { type: 'button', ...attrs }, label);
+  node.addEventListener('click', onClick);
+  return node;
+};
+const say = (text, kind) => root.replaceChildren(el('p', { class: kind || 'muted', role: 'status' }, clean(text, 2000)));
+
+// Control and direction-override characters are shown as a mark, so text cannot hide or reorder.
+const clean = (value, limit = 200) => {
+  const text = String(value).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
+  return text.length > limit ? text.slice(0, limit) + '…' : text;
+};
+// said draws a value from an `untrusted` member, in the style the note below explains.
+const said = (marked, limit) => (marked && marked.value ? el('bdi', { class: 'said' }, clean(marked.value, limit)) : '');
+const saidNote = () => el('p', { class: 'muted' }, 'Dotted text was written by a device, a person or an assistant.');
+const heading = (...title) => el('div', { class: 'head' }, el('h1', null, ...title), el('span', { class: 'tag' }, 'Preview'));
+
+// Numbers and times. English in this Preview; the time zone is the host's.
+const number = (value) => {
+  if (typeof value !== 'number') return '–';
+  const size = Math.abs(value);
+  return size !== 0 && (size < 0.001 || size >= 1e9) ? value.toExponential(2)
+    : value.toLocaleString('en-US', size < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: size < 1000 ? 2 : 1 });
+};
+const timeZone = () => {
+  try { return new Intl.DateTimeFormat('en-GB', { timeZone: host.context.timeZone }).resolvedOptions().timeZone; } catch { return 'UTC'; }
+};
+const time = (value, options) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'unknown time' : new Intl.DateTimeFormat('en-GB', {
+    ...(options || { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }), timeZone: timeZone(),
+  }).format(date);
+};
+const duration = (seconds) => {
+  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute']]) {
+    if (seconds >= size && seconds % size === 0) return seconds === size ? name : `${seconds / size} ${name}s`;
+  }
+  return `${seconds} seconds`;
+};
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The card of one get_device_status result.
+const FIRST = 5; // readings before "Show all"
+
+// Only ASSERTED is a statement about the connection. Everything else is silence or its absence.
+const presence = (data) => {
+  const s = data.state;
+  if (data.unavailable.includes('state')) return ['unknown', 'Unknown', 'The connection state could not be read.'];
+  if (!s) return ['unknown', 'Never reported', 'No data has arrived from this device yet.'];
+  if (s.presenceSource === 'ASSERTED') {
+    return s.active ? ['good', 'Connected', s.lastConnectTime && `Since ${time(s.lastConnectTime)}.`]
+      : ['bad', 'Disconnected', s.lastDisconnectTime && `Since ${time(s.lastDisconnectTime)}.`];
+  }
+  const within = s.inactivityTimeout > 0 ? ` within ${duration(s.inactivityTimeout)}` : ' recently';
+  return s.active ? ['good inferred', 'Reporting', `Inferred: data arrived${within}.`]
+    : ['warn inferred', 'Not reporting', `Inferred: no data arrived${within}. The device may still be connected.`];
+};
+
+const reading = (m, textUnavailable) => {
+  const text = m.untrusted && m.untrusted.text;
+  if (text) return said(text, 60);
+  if (typeof m.value !== 'number') return m.dataType === 'STRING' && textUnavailable ? 'text not available' : 'no value';
+  if (m.dataType === 'BOOLEAN') return m.value ? 'true' : 'false';
+  return [number(m.value), m.untrusted && m.untrusted.unit ? [' ', said(m.untrusted.unit, 24)] : ''];
+};
+
+start((first) => {
+  let data = first;
+  let all = false;
+  let busy = false;
+  let failed = '';
+
+  const measurements = () => {
+    if (data.unavailable.includes('measurements')) return el('p', { class: 'error' }, 'The readings could not be read.');
+    if (!data.measurements.length) return el('p', { class: 'muted' }, 'No readings yet.');
+    return [el('table', null,
+      el('thead', null, el('tr', null, ['Metric', 'Value', 'Time'].map((h) => el('th', { scope: 'col' }, h)))),
+      el('tbody', null, data.measurements.slice(0, all ? undefined : FIRST).map((m) => el('tr', null,
+        el('td', null, said(m.untrusted && m.untrusted.name, 60) || 'Unnamed metric'), el('td', null, reading(m, data.textUnavailable)),
+        el('td', { class: 'when' }, m.occurredTime ? time(m.occurredTime, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–'))))),
+    all && data.measurementsTotal > data.measurements.length
+      && el('p', { class: 'muted' }, `${data.measurements.length} of ${data.measurementsTotal} readings.`)];
+  };
+
+  const alarms = () => {
+    if (data.unavailable.includes('alarms')) return el('p', { class: 'error' }, 'The alarms could not be read.');
+    if (!data.openAlarms.length) return el('p', { class: 'muted' }, 'No open alarms.');
+    return [el('ul', null, data.openAlarms.map((a) => el('li', null,
+      el('strong', { class: a.severity === 'CRITICAL' || a.severity === 'MAJOR' ? 'bad' : 'warn' }, clean(a.severity)), ' ',
+      said(a.untrusted && a.untrusted.alarmKey, 80) || clean(a.token),
+      el('span', { class: 'muted' }, `${a.raisedTime ? ` · since ${time(a.raisedTime)}` : ''}${a.acknowledged ? ' · acknowledged' : ''}`)))),
+    data.openAlarmsTotal > data.openAlarms.length && el('p', { class: 'muted' }, `${data.openAlarms.length} of ${data.openAlarmsTotal} open alarms.`)];
+  };
+
+  const render = (focus) => {
+    const d = data.device;
+    const [look, word, why] = presence(data);
+    const name = said(d.untrusted && d.untrusted.name);
+    root.replaceChildren();
+    fill(root, null, [
+      heading(name || clean(d.token)),
+      el('p', { class: 'muted' }, [name && `Device ${clean(d.token)}`, d.deviceType && `Type ${clean(d.deviceType)}`].filter(Boolean).join(' · ')),
+      el('p', null, el('span', { class: `badge ${look}` }, word)), why && el('p', { class: 'muted' }, why),
+      data.state && data.state.lastActivityTime && el('p', { class: 'muted' }, `Last data: ${time(data.state.lastActivityTime)}`),
+      el('h2', null, 'Open alarms'), alarms(),
+      el('h2', null, 'Latest readings'), measurements(),
+      saidNote(),
+      el('p', { class: 'muted', role: 'status' }, busy ? 'Reading…' : `Read ${time(data.readAt)} (${timeZone()})`),
+      failed && el('p', { class: 'error', role: 'alert' }, `Not refreshed; this is the earlier answer. ${clean(failed, 500)}`),
+      el('div', { class: 'row' },
+        host.capabilities.serverTools && button('Refresh', refresh, { id: 'refresh', ...(busy ? { 'aria-disabled': 'true' } : {}) }),
+        data.measurements.length > FIRST && button(all ? 'Show fewer' : `Show all ${data.measurements.length} readings`,
+          () => { all = !all; render('#all'); }, { id: 'all', 'aria-expanded': String(all) }))]);
+    if (focus && root.querySelector(focus)) root.querySelector(focus).focus();
+  };
+
+  async function refresh() {
+    if (busy) return;
+    [busy, failed] = [true, ''];
+    render('#refresh');
+    try {
+      const fresh = resultData(await callTool('get_device_status', { deviceToken: data.device.token }));
+      if (!fresh || !fresh.device) throw new Error('The answer cannot be shown here.');
+      data = fresh;
+    } catch (error) { failed = error.message; }
+    busy = false;
+    render('#refresh');
+  }
+
+  if (!data.device || !Array.isArray(data.unavailable)) return say('This view does not know this answer. Read the text instead.', 'error');
+  return render();
+});
+</script>
+</body>
+</html>
