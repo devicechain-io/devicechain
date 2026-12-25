@@ -374,7 +374,44 @@ func TestBrowserClaims(t *testing.T) {
 	x = c.start("builtin")
 	x.claims["amr"] = auth.AmrPasswordRecovery()
 	x.claims["exp"] = time.Now().Unix() + 50
-	x.complete("")
+	recovery, _ := x.complete("")
+	// A recovery code signs in, and is no evidence for an approval.
+	code, _ := c.start("builtin").complete("")
+	for cookie, proves := range map[*http.Cookie]bool{recovery: false, code: true} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(cookie)
+		var s browserSession
+		require.NoError(t, c.browser.open(r, sessionCookie, &s))
+		require.Equal(t, proves, s.StepUp != 0)
+	}
+}
+
+// Only a built-in console session, which is asked about on every request, manages an instance or
+// changes one. A bearer token and an external sign-in hold the same grants here and are refused.
+func TestChangesNeedTheConsoleSignIn(t *testing.T) {
+	f := fixture.New(t)
+	c := newConsoleTest(t, f, true)
+	c.store.all = true
+	const instance = projectPath + "instances/instance-1/"
+	routes := []string{"management", "operations", "operations/op/approvals", "operations/op/cancel", "operations/op/close"}
+	const refused = `{"code":"BuiltinSignInRequired"}` + "\n"
+	session, binding := c.start("builtin").complete("")
+	for _, route := range routes {
+		w := c.request("POST", instance+route, nil, "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.BuiltinBearer) })
+		require.Equal(t, 403, w.Code, route)
+		require.Equal(t, refused, w.Body.String(), route)
+		w = c.request("POST", instance+route, session, binding)
+		require.NotEqual(t, 403, w.Code, route)
+		require.NotEqual(t, 404, w.Code, route)
+	}
+	c.store.grantee = Actor{Issuer: fixture.ExternalIssuer, Subject: fixture.ExternalSub,
+		Incarnation: ExternalIdentityIncarnationPrefix + fixture.ClientID}
+	session, binding = c.start("external").complete("")
+	for _, route := range routes {
+		w := c.request("POST", instance+route, session, binding)
+		require.Equal(t, 403, w.Code, route)
+		require.Equal(t, refused, w.Body.String(), route)
+	}
 }
 
 func TestBrowserGrants(t *testing.T) {
@@ -508,9 +545,8 @@ func TestProviderBrowser(t *testing.T) {
 	c.store.record.CurrentEnrollmentUID = "replacement"
 	require.Equal(t, 409, plan().Code)
 	require.Equal(t, 404, c.request("POST", projectPath+"instance-adoptions", session, binding).Code)
-	for _, path := range []string{list, list + "/instance-1/operations"} {
-		require.Equal(t, 501, c.request("POST", path, session, binding).Code)
-	}
+	require.Equal(t, 501, c.request("POST", list, session, binding).Code)
+	require.Equal(t, 404, c.request("POST", list+"/instance-1/operations", session, binding).Code, "planning does not allow a change")
 
 	r := httptest.NewRequest("GET", "/", nil)
 	r.AddCookie(session)

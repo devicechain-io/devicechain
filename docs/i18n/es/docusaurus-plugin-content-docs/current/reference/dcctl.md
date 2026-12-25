@@ -2829,7 +2829,7 @@ dcctl fleet-manager provider grant [flags]
       --incarnation string       Preview. Exact built-in incarnation from resolve
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -2981,7 +2981,7 @@ dcctl fleet-manager provider regrant [flags]
   -h, --help[=true|false]        help for regrant
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -3142,7 +3142,7 @@ dcctl fleet-manager provider revoke [flags]
       --incarnation string       Preview. Exact built-in incarnation from resolve
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
