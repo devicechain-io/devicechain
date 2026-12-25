@@ -23,7 +23,9 @@ de tu instancia puede cambiar ese número para el nivel de tu inquilino, o desac
   juntos en una sola medición, otras métricas **calculadas** del mismo perfil (consulta [Encadenar
   métricas calculadas](#chaining-calculated-metrics)) y, opcionalmente, números que lleva el
   **propio dispositivo**, como un factor de calibración (consulta [Constantes del
-  dispositivo](#device-constants)). Nunca lee una lectura anterior, otro dispositivo ni el reloj.
+  dispositivo](#device-constants)). Con una [función de tiempo](#time-functions) lee también el pasado
+  reciente del mismo dispositivo, como la media de los últimos diez minutos. Nunca lee otro
+  dispositivo ni el reloj.
 - Una **lectura** (una muestra) son todas las mediciones que un mensaje trae para el mismo instante,
   sin importar cómo las haya dividido el dispositivo en entradas. Un dispositivo que envía una
   métrica por entrada, como los dispositivos Sparkplug y LwM2M, también obtiene el cálculo de una
@@ -33,7 +35,8 @@ de tu instancia puede cambiar ese número para el nivel de tu inquilino, o desac
   Una fórmula además solo lee las métricas que trae ese mensaje, así que un dispositivo que informa
   solo lo que cambió (como suelen hacer los nodos Sparkplug) obtiene un valor solo cuando todas las
   entradas llegan juntas. Si la misma métrica aparece dos veces en un instante, la fórmula usa el
-  primero de los dos; ambos valores se siguen almacenando tal como se enviaron.
+  primero de los dos; ambos valores se siguen almacenando tal como se enviaron. Para combinar
+  métricas que llegan por separado, lee una de ellas con [`window.last`](#time-functions).
 - El resultado se **calcula una sola vez, cuando llega la lectura** (o más tarde mediante un
   [relleno](#backfilling-history), para las lecturas que no tienen valor), y se almacena como una
   medición normal junto a los valores que envió el dispositivo. Los paneles, el historial, las
@@ -95,8 +98,9 @@ cadena: las calculadas se obtienen de tu muestra, en orden, exactamente como cua
 lectura. Si la fórmula lee [constantes del
 dispositivo](#device-constants), un grupo **Constantes del dispositivo** las enumera también:
 escribe el número que contendrían los metadatos del dispositivo para cada una, o deja una en blanco
-para ver qué obtiene un dispositivo que no la tiene. La muestra se escribe a mano y no se almacena
-nada.
+para ver qué obtiene un dispositivo que no la tiene. Si usa [funciones de tiempo](#time-functions),
+un grupo **Funciones de tiempo** las enumera: escribe un valor que sustituya a cada una, o deja una en
+blanco para una ventana sin lecturas. La muestra se escribe a mano y no se almacena nada.
 
 ### Probar una fórmula con el historial reciente
 
@@ -122,6 +126,8 @@ se almacena nada.
   metadatos **actuales** del dispositivo indicado, en todas las muestras: no los valores que tenía
   el dispositivo cuando se registró cada lectura. Lo indica bajo el resultado. Una constante que no
   tienen los metadatos del dispositivo deja sus muestras en `missing_input`.
+- Una [función de tiempo](#time-functions) se obtiene de las lecturas almacenadas del dispositivo,
+  incluidas las inmediatamente anteriores a la ventana que elegiste.
 - Una ventana abarca como máximo 7 días. Una con más de 50.000 muestras, o más de 250.000 valores
   de entrada, se rechaza en lugar de recortarse. Elige una ventana más corta.
 - Necesita permiso para leer los eventos del dispositivo. Un miembro limitado a algunos clientes ve
@@ -140,6 +146,9 @@ problemas a la vez. Se rechaza un perfil cuando:
 - una fórmula no lee ninguna métrica (una constante del dispositivo no es una métrica);
 - una fórmula lee más de 8 constantes del dispositivo, o las fórmulas de un mismo perfil leen juntas
   más de 32;
+- una fórmula usa una [función de tiempo](#time-functions) de una forma no disponible, por ejemplo
+  sobre una métrica de texto, o las fórmulas de un mismo perfil usan juntas más de 8 ventanas
+  distintas;
 - una fórmula supera los 1024 bytes, su coste estimado es superior a 100, o las fórmulas de un
   mismo perfil cuestan juntas más de 1000. Las fórmulas de una cadena se evalúan todas en cada
   lectura, así que una cadena cuesta la suma de sus fórmulas;
@@ -167,6 +176,11 @@ valor que se almacenó entonces. Un dispositivo cuyos metadatos no tienen una co
 ningún valor para sus lecturas. Si no se pueden leer las constantes, o el perfil tiene más de
 10.000 dispositivos, el resultado lo dice en lugar de calcular con valores por defecto.
 
+Una métrica cuya fórmula usa una [función de tiempo](#time-functions) no se recalcula. La vista previa
+usa los valores que se almacenaron para ella cuando llegaron las lecturas, y lo indica. Si la métrica
+no estaba publicada entonces, no tiene valor en la vista previa: usa
+[Pruébala con el historial reciente](#trying-a-formula-on-recent-history) para ver qué da su fórmula.
+
 El recálculo lee los valores de cada lectura tal como los envió el dispositivo, con precisión
 completa, así que da el mismo valor que calcularía la fórmula publicada para esa lectura. Hay dos
 cosas que no puede reconstruir: un valor que se descartó cuando llegó la lectura (por ejemplo, uno
@@ -177,7 +191,7 @@ que calcula una vista previa se almacena ni llega a las reglas activas.
 ## El lenguaje de las fórmulas
 
 Las fórmulas se escriben en un lenguaje de expresiones pequeño. No tiene bucles, cadenas de texto
-ni estado, de modo que cada fórmula se ejecuta en un tiempo pequeño y acotado.
+ni variables propias, de modo que cada fórmula se ejecuta en un tiempo pequeño y acotado.
 
 ### Entradas
 
@@ -287,6 +301,61 @@ metadatos del dispositivo como un número JSON con el mismo nombre, mediante el 
 - Cada dispositivo tiene sus propias constantes, así que dos dispositivos del mismo tipo pueden
   tener valores distintos, y la misma fórmula da a cada uno su propio resultado.
 
+### Funciones de tiempo {#time-functions}
+
+:::note Vista previa
+Las funciones de tiempo están en vista previa: los detalles pueden cambiar en una versión menor.
+:::
+
+Una función de tiempo lee el pasado reciente de una métrica del mismo dispositivo, hasta la lectura
+para la que se calcula la fórmula, incluida.
+
+| Función | Valor |
+| --- | --- |
+| `window.avg(temp, "10m")` | La media de los valores de los últimos 10 minutos. |
+| `window.min(temp, "10m")` | El valor más pequeño. |
+| `window.max(temp, "10m")` | El valor más grande. |
+| `window.change(temp, "10m")` | El valor más nuevo menos el más antiguo. Necesita al menos dos valores. |
+| `window.last(temp, "10m")` | El valor más nuevo, para una métrica que llega en otro mensaje. |
+
+Por ejemplo, `temp - window.avg(temp, "10m")` es cuánto se aleja una temperatura de su media reciente,
+`window.change(energy_kwh, "1h")` es la energía usada en una hora, y
+`voltage * window.last(current, "1m")` sirve para un dispositivo que envía las dos en mensajes
+separados.
+
+- **La ventana** es un número entero de minutos u horas entre comillas, de `"1m"` a `"24h"`. Avanza en
+  20 pasos iguales, así que una ventana de 10 minutos abarca entre los últimos 9,5 y 10 minutos.
+- **Qué puede leer.** Las métricas Double e Integer del perfil, medidas o calculadas. No puede leer
+  una métrica cuya propia fórmula usa una función de tiempo, ninguna otra fórmula puede leer esa
+  métrica, y una fórmula no puede combinar una función de tiempo con una [constante del
+  dispositivo](#device-constants).
+- **Cuántas.** Una fórmula usa como máximo 4 funciones de tiempo, y las fórmulas de un mismo perfil,
+  como máximo 8 ventanas distintas en conjunto. Dos funciones sobre la misma métrica y duración
+  comparten una ventana.
+- **Cuándo se calcula.** Para cada lectura que trae al menos una métrica que la fórmula lee, sea
+  directamente o a través de una ventana.
+- **El valor aparece unos segundos después de la lectura.** La plataforma espera la tolerancia de
+  retraso del motor de detección (5 segundos salvo que tu operador la haya cambiado), para ordenar
+  antes las lecturas que llegan ligeramente desordenadas. El valor se almacena con la hora de la
+  propia lectura.
+- **Lecturas tardías.** Una lectura que llega más tarde que eso, cuando ya se calculó una más nueva
+  del dispositivo, se almacena y se grafica como siempre, pero no cambia ninguna ventana ni recibe
+  valor. Los valores almacenados nunca se corrigen. Un dispositivo que sube de golpe horas de
+  lecturas guardadas obtiene valores para las de menos de 24 horas, siempre que lleguen en orden.
+- **Lecturas que faltan.** Una ventana vacía es una entrada ausente, así que la métrica no recibe
+  valor para esa lectura. Compruébala para dar un valor por defecto:
+  `has(window.avg(temp, "10m")) ? window.avg(temp, "10m") : temp`. Un hueco en las lecturas no se
+  rellena: la media es la de los valores que sí llegaron.
+- **Publicar reinicia las ventanas.** Cada versión recién publicada empieza con las ventanas vacías,
+  así que sus primeros valores abarcan menos que la ventana completa. No se leen las lecturas
+  almacenadas antes de la versión.
+- **En las reglas de detección** el valor llega como una lectura propia, justo después de aquella de
+  la que se calculó. Una regla sobre esta métrica funciona como siempre. Una sola condición que la
+  necesita **junto con** otra métrica nunca se cumple: pon la comparación en la fórmula, por ejemplo
+  `temp > 80.0 && window.change(temp, "10m") > 5.0` como métrica Boolean.
+- **Una repetición da los mismos valores.** Tras un reinicio, la plataforma vuelve a leer las lecturas
+  recientes y calcula los mismos valores, que se almacenan una sola vez.
+
 ### Tipos {#types}
 
 Una fórmula se comprueba contra el tipo de datos de la métrica, y las comprobaciones son estrictas:
@@ -304,8 +373,9 @@ Una fórmula se comprueba contra el tipo de datos de la métrica, y las comproba
 
 ### No disponible
 
-Cadenas de texto (salvo como clave en `m["clave"]`), listas, mapas, tiempo y duraciones,
-aleatoriedad, comprensiones, expresiones regulares y cualquier cosa que mire fuera de la lectura.
+Cadenas de texto (salvo como clave en `m["clave"]` y como duración de una ventana), listas, mapas, la
+hora actual y las duraciones, aleatoriedad, comprensiones, expresiones regulares y cualquier cosa que
+mire fuera de la lectura salvo una [función de tiempo](#time-functions).
 
 ## Cuando una fórmula no produce valor {#when-a-formula-produces-no-value}
 
@@ -315,7 +385,7 @@ por defecto ni cero. Los motivos son:
 
 | Motivo | Significado |
 | --- | --- |
-| `missing_input` | Una entrada que lee la fórmula no estaba en la lectura, o una constante del dispositivo que lee no está en los metadatos del dispositivo. Una entrada o constante es obligatoria salvo que la fórmula la compruebe con `has()` o `in`. |
+| `missing_input` | Una entrada que lee la fórmula no estaba en la lectura, una constante del dispositivo que lee no está en los metadatos del dispositivo, o la ventana de una función de tiempo no contiene ningún valor. Una entrada o constante es obligatoria salvo que la fórmula la compruebe con `has()` o `in`. |
 | `invalid_input` | Una entrada estaba presente pero no es un valor válido para su tipo, o una constante del dispositivo está presente pero no es un número. |
 | `non_finite` | Un número no era finito: una entrada o constante del dispositivo que no era un número finito, una división entre cero, un resultado demasiado grande para un double o la raíz cuadrada de un número negativo. |
 | `div_zero` | Una división o un resto de enteros entre cero. |
@@ -377,7 +447,9 @@ la consola pregunta una sola vez si quieres rellenar el historial de esa métric
    esta versión a las lecturas que no tienen ninguno, mientras que las lecturas almacenadas con la
    fórmula anterior conservan la suya. Una métrica que lee otra métrica calculada que no
    seleccionaste también recibe una advertencia: esa otra métrica puede contener valores de una
-   fórmula anterior, y los valores nuevos se calcularían a partir de ellos.
+   fórmula anterior, y los valores nuevos se calcularían a partir de ellos. Una métrica cuya fórmula
+   usa una [función de tiempo](#time-functions) no se puede rellenar y no se ofrece: sus valores
+   empiezan cuando se publica la versión.
 3. **Desde y Hasta.** El intervalo a rellenar. Se abre en los 30 días anteriores a la activación de
    la versión, que es donde empieza el cálculo en vivo. Un intervalo dura como máximo **90 días**;
    rellena un historial más largo con varios rellenos.
@@ -486,4 +558,5 @@ Cuando el límite es mayor que cero pero inferior al número que tiene el perfil
 cuántas permite el nivel por perfil. El máximo que puede conceder un nivel es 32. Pide a tu
 operador que suba el límite si necesitas más. Cada métrica calculada almacena una medición más por cada
 lectura a la que se aplica; consulta el [dimensionamiento del almacén de
-eventos](../deployment/tuning-an-instance.md#event-store-sizing).
+eventos](../deployment/tuning-an-instance.md#event-store-sizing). Las métricas con una función de
+tiempo se almacenan juntas como un evento más por cada lectura, que cuenta como un evento en tu uso.

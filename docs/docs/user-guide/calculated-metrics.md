@@ -21,8 +21,9 @@ change that number for your tenant's tier, or turn them off. See
 - A formula reads the metrics of **one reading**: the **measured** values a device reports together
   in a single measurement, other **calculated** metrics of the same profile (see
   [Chaining calculated metrics](#chaining-calculated-metrics)), and optionally numbers the **device
-  itself** carries, such as a calibration factor (see [Device constants](#device-constants)). It
-  never reads an earlier reading, another device, or the clock.
+  itself** carries, such as a calibration factor (see [Device constants](#device-constants)). With a
+  [time function](#time-functions) it also reads the recent past of the same device, such as the
+  average of the last ten minutes. It never reads another device or the clock.
 - A **reading** (a sample) is every measurement one message carries for the same instant, however
   the device split them into entries. A device that sends one metric per entry, as Sparkplug and
   LwM2M devices do, still gets a formula over two of those metrics computed, as long as they share
@@ -31,7 +32,8 @@ change that number for your tenant's tier, or turn them off. See
   reads only the metrics that message carries, so a device that reports only what changed (as
   Sparkplug nodes usually do) gets a value only when every input arrives together. If the same
   metric appears twice at one instant, the formula uses the first of the two; both values are
-  still stored as sent.
+  still stored as sent. To combine metrics that arrive apart, read one of them with
+  [`window.last`](#time-functions).
 - The result is **computed once, when the reading arrives** (or later by a
   [backfill](#backfilling-history), for readings that have none), and stored as a normal
   measurement next to the values the device sent. Dashboards, history, exports, the device's
@@ -85,8 +87,9 @@ would produce none. If the formula reads other calculated metrics, the panel als
 **chain** it builds on, and asks for the measured metrics the whole chain reads: the calculated
 ones are computed from your sample, in order, exactly as they are when a reading arrives. If the formula reads [device constants](#device-constants), a **Device
 constants** group lists them too: type the number the device's metadata would hold for each, and
-leave one blank to see what a device without it gets. The sample is hand-typed, and nothing is
-stored.
+leave one blank to see what a device without it gets. If it uses [time functions](#time-functions),
+a **Time functions** group lists them: type a value to stand in for each, and leave one blank for a
+window with no reading. The sample is hand-typed, and nothing is stored.
 
 ### Trying a formula on recent history
 
@@ -109,6 +112,8 @@ sees when readings arrive. Nothing is stored.
   **current** metadata for them, for every sample: not the values the device had when each reading
   was recorded. It says so under the result. A constant the device's metadata lacks makes its
   samples `missing_input`.
+- A [time function](#time-functions) is worked out from the device's stored readings, including those
+  just before the window you chose.
 - A window is at most 7 days. One holding more than 50,000 samples, or more than 250,000 input
   values, is refused rather than cut short. Choose a shorter window.
 - It needs permission to read the device's events. A member limited to some customers sees only
@@ -127,6 +132,8 @@ refuses a profile when:
 - a formula reads no metric at all (a device constant is not a metric);
 - a formula reads more than 8 device constants, or the formulas of one profile together read more
   than 32;
+- a formula uses a [time function](#time-functions) in a way that is not available, for example over
+  a text metric, or the formulas of one profile together use more than 8 different windows;
 - a formula is longer than 1,024 bytes, its estimated cost is above 100, or the formulas of one
   profile together cost more than 1,000. The formulas of a chain are all evaluated for each reading,
   so a chain costs the sum of its formulas;
@@ -153,6 +160,11 @@ whose metadata lacks a constant gets no value for its readings. If the constants
 or the profile has more than 10,000 devices, the result says so rather than computing with
 defaults.
 
+A metric whose formula uses a [time function](#time-functions) is not recomputed. The preview uses
+the values that were stored for it when the readings arrived, and says so. If the metric was not
+published then, it has no value in the preview: use
+[Try it on recent history](#trying-a-formula-on-recent-history) to see what its formula gives.
+
 The recomputation reads each reading's values as the device sent them, at full precision, so it
 gives the same value the published formula would compute for that reading. Two things it cannot
 reconstruct: a value that was dropped when the reading arrived (for example one a device sent under
@@ -163,7 +175,7 @@ it reaches the live rules.
 ## The formula language
 
 Formulas are written in a small expression language. It has no loops, no strings and no
-state, so every formula runs in a small, bounded amount of time.
+variables of its own, so every formula runs in a small, bounded amount of time.
 
 ### Inputs
 
@@ -267,6 +279,55 @@ API (the console's device form does not edit metadata):
 - Each device has its own constants, so two devices of one type can have different values, and the
   same formula gives each its own result.
 
+### Time functions {#time-functions}
+
+:::note Preview
+Time functions are in preview: details may change in a minor release.
+:::
+
+A time function reads the recent past of one metric of the same device, up to and including the
+reading the formula is computed for.
+
+| Function | Value |
+| --- | --- |
+| `window.avg(temp, "10m")` | The average of the values in the last 10 minutes. |
+| `window.min(temp, "10m")` | The smallest value. |
+| `window.max(temp, "10m")` | The largest value. |
+| `window.change(temp, "10m")` | The newest value minus the oldest. It needs at least two values. |
+| `window.last(temp, "10m")` | The newest value, for a metric that arrives in another message. |
+
+For example, `temp - window.avg(temp, "10m")` is how far a temperature is from its recent average,
+`window.change(energy_kwh, "1h")` is the energy used in an hour, and
+`voltage * window.last(current, "1m")` works for a device that sends the two in separate messages.
+
+- **The window** is a whole number of minutes or hours in quotes, from `"1m"` to `"24h"`. It moves in
+  20 equal steps, so a 10-minute window covers between the last 9.5 and 10 minutes.
+- **What it can read.** The Double and Integer metrics of the profile, measured or calculated. It
+  cannot read a metric whose own formula uses a time function, no other formula can read such a
+  metric, and a formula cannot combine a time function with a [device constant](#device-constants).
+- **How many.** A formula uses at most 4 time functions, and the formulas of one profile together at
+  most 8 different windows. Two functions over the same metric and length share one window.
+- **When it is computed.** For each reading that carries at least one metric the formula reads,
+  whether directly or through a window.
+- **The value appears a few seconds after the reading.** The platform waits for the detection
+  engine's lateness tolerance (5 seconds unless your operator changed it), so that readings arriving
+  slightly out of order are put in order first. The value is stored at the reading's own time.
+- **Late readings.** A reading that arrives later than that, after a newer reading of the device has
+  been computed, is stored and charted as usual but changes no window and gets no value. Stored
+  values are never corrected. A device that uploads hours of buffered readings at once gets values
+  for those less than 24 hours old, as long as they arrive in order.
+- **Missing readings.** An empty window is a missing input, so the metric gets no value for that
+  reading. Test for it to give a default: `has(window.avg(temp, "10m")) ? window.avg(temp, "10m") :
+  temp`. A gap in the readings is not filled in: an average is over the values that did arrive.
+- **Publishing starts the windows again.** Every newly published version starts with empty windows, so
+  its first values cover less than the full window. Readings stored before the version are not read.
+- **In detection rules** the value arrives as a reading of its own, just after the one it was computed
+  from. A rule over this metric works as usual. A single condition that needs it **and** another
+  metric at once never matches: put the comparison in the formula instead, for example
+  `temp > 80.0 && window.change(temp, "10m") > 5.0` as a Boolean metric.
+- **Replays give the same values.** After a restart the platform reads recent readings again and
+  computes the same values, which are stored once.
+
 ### Types
 
 A formula is checked against the metric's data type, and the checks are strict:
@@ -283,8 +344,9 @@ A formula is checked against the metric's data type, and the checks are strict:
 
 ### Not available
 
-Strings (except as the key in `m["key"]`), lists, maps, time and durations, randomness,
-comprehensions, regular expressions, and anything that looks outside the reading.
+Strings (except as the key in `m["key"]` and the length of a window), lists, maps, the current time
+and durations, randomness, comprehensions, regular expressions, and anything that looks outside the
+reading other than a [time function](#time-functions).
 
 ## When a formula produces no value
 
@@ -294,7 +356,7 @@ default value and no zero. The reasons are:
 
 | Reason | Meaning |
 | --- | --- |
-| `missing_input` | An input the formula reads was not in the reading, or a device constant it reads is not in the device's metadata. An input or constant is required unless the formula tests for it with `has()` or `in`. |
+| `missing_input` | An input the formula reads was not in the reading, a device constant it reads is not in the device's metadata, or the window of a time function holds no value. An input or constant is required unless the formula tests for it with `has()` or `in`. |
 | `invalid_input` | An input was present but is not a valid value for its type, or a device constant is present but is not a number. |
 | `non_finite` | A number was not finite: an input or device constant that was not a finite number, a division by zero, a result too large for a double, or the square root of a negative number. |
 | `div_zero` | An integer division or remainder by zero. |
@@ -357,6 +419,8 @@ metric, the console asks once whether to fill the history for it.
    keep theirs. A metric that reads another calculated metric you did not select gets a warning
    too: that other metric may hold values from an older formula, and the new values would be
    computed from them.
+   A metric whose formula uses a [time function](#time-functions) cannot be filled, and is not
+   offered: its values start when the version is published.
 3. **From and To.** The range to fill. It opens on the 30 days before the version became active,
    which is where the live computation takes over. A range is at most **90 days**; fill a longer
    history in several backfills.
@@ -459,4 +523,6 @@ Lowering the number changes what can be published next; a version already publis
 When the ceiling is above zero but below the number the profile has, the message says how many the
 tier allows per profile. The most any tier can grant is 32. Ask your operator to raise the ceiling
 if you need more. Each calculated metric stores one more measurement for every reading it applies
-to; see [event store sizing](../deployment/tuning-an-instance.md#event-store-sizing).
+to; see [event store sizing](../deployment/tuning-an-instance.md#event-store-sizing). The metrics
+with a time function are stored together as one more event for each reading, which counts as an
+event in your usage.
