@@ -29,9 +29,9 @@ type lostReply struct {
 	notSent bool
 }
 
-func (p *lostReply) PublishDesired(ctx context.Context, token string, body []byte) error {
+func (p *lostReply) PublishDesired(ctx context.Context, token string, body []byte, check func() error) error {
 	if !p.notSent {
-		if err := p.recorder.PublishDesired(ctx, token, body); err != nil {
+		if err := p.recorder.PublishDesired(ctx, token, body, check); err != nil {
 			return err
 		}
 	}

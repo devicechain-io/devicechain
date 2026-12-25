@@ -112,27 +112,27 @@ type attempt struct {
 	FailCode       string `json:"failCode,omitempty"`
 	FailDetail     string `json:"failDetail,omitempty"`
 	RunDigest      string `json:"runDigest,omitempty"`
-	// Window is the maintenance window the install may begin in; nil, at any time. WindowSent says the
-	// platform sent it while it was open.
-	Window     *wire.Window `json:"window,omitempty"`
-	WindowSent bool         `json:"windowSent,omitempty"`
+	// Window is the maintenance window the install may begin in; nil, at any time. permitted is set
+	// only while the platform's answer to a question asked in that window is handled.
+	Window    *wire.Window `json:"window,omitempty"`
+	permitted bool
 }
 
-// mayInstall reports whether the install may begin now. Bounds sent before the window opened are not
-// enough: the update may have been cancelled since, so Tick asks the platform once it is open.
+// mayInstall reports whether the install may begin now. The bounds alone are not enough: the update
+// may have been cancelled since they were sent, so the platform is asked once the window is open.
 func (at *attempt) mayInstall(now time.Time) bool {
-	return at.Window == nil || at.WindowSent && at.Window.Open(now)
+	return at.Window == nil || at.permitted && at.Window.Open(now)
 }
 
 // setWindow takes the bounds of an assignment. One without bounds leaves those already held, because a
 // platform release that does not know windows may be the one answering. It reports whether they moved.
-func (at *attempt) setWindow(asg wire.Assignment, now time.Time) bool {
+func (at *attempt) setWindow(asg wire.Assignment) bool {
 	w, err := asg.Window()
 	if err != nil || w == nil {
 		return false
 	}
 	moved := at.Window == nil || *at.Window != *w
-	at.Window, at.WindowSent = w, w.Open(now)
+	at.Window = w
 	return moved
 }
 
@@ -147,6 +147,9 @@ type Agent struct {
 	gen      uint64 // bumped whenever the attempt a download belongs to is ended or replaced
 	cancelDL context.CancelFunc
 	asks     int
+	askID    string    // the latest question whether an install may begin, sent at askedAt
+	askedAt  time.Time // by this device's clock
+	askCount int
 	lastProg time.Time
 	nextAsk  time.Time
 	backoff  time.Duration
@@ -500,14 +503,18 @@ func (a *Agent) OnAssignment(ctx context.Context, asg wire.Assignment) {
 			if wire.Terminal(at.Stage) || wire.StageRank(at.Stage) >= wire.StageRank(wire.StageInstalling) {
 				return // done, or past the point of recall
 			}
-			if at.setWindow(asg, a.cfg.Now()) {
+			if at.setWindow(asg) {
 				a.nextAsk, a.backoff = time.Time{}, 0
 			}
 			if err := a.saveLocked(); err != nil {
 				a.cfg.Log("persist the maintenance window: %v", err)
 			}
 			if !a.busy {
+				// An answer to an older question, or one asked before the window opened, permits nothing.
+				at.permitted = at.Stage == wire.StageVerified && at.Window != nil && a.askID != "" && asg.SyncID == a.askID &&
+					!a.askedAt.Before(at.Window.Opens)
 				a.resumeLocked(ctx, asg)
+				at.permitted = false
 			}
 			return
 		}
@@ -523,8 +530,8 @@ func (a *Agent) OnAssignment(ctx context.Context, asg wire.Assignment) {
 		Trust: asg.Trust, Signature: asg.Signature, KeyID: asg.KeyID, Algorithm: asg.Algorithm,
 		RequiresReboot: asg.Artifact.RequiresReboot,
 	}
-	a.at.setWindow(asg, a.cfg.Now())
-	a.asks, a.backoff = 0, 0
+	a.at.setWindow(asg)
+	a.asks, a.backoff, a.askID = 0, 0, ""
 	if err := a.saveLocked(); err != nil {
 		a.cfg.Log("cannot persist the attempt, refusing it: %v", err)
 		a.at = nil
@@ -770,15 +777,7 @@ func (a *Agent) Tick(ctx context.Context) {
 	defer a.mu.Unlock()
 	at, now := a.at, a.cfg.Now()
 	if at != nil && !a.busy && at.Stage == wire.StageVerified && at.Window != nil {
-		switch {
-		case at.mayInstall(now):
-			a.verifyAndInstallLocked(ctx)
-		case !now.Before(at.Window.Opens) && !now.Before(a.nextAsk):
-			if err := a.sendFrame(wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID}); err != nil {
-				a.cfg.Log("sync: %v", err)
-			}
-			a.scheduleAskLocked()
-		}
+		a.askToInstallLocked()
 		return
 	}
 	if at == nil || a.busy || (at.Stage != wire.StageReceived && at.Stage != wire.StageDownloading) ||
@@ -787,6 +786,21 @@ func (a *Agent) Tick(ctx context.Context) {
 	}
 	if err := a.requestGrantLocked(); err != nil {
 		a.cfg.Log("download.request: %v", err)
+	}
+	a.scheduleAskLocked()
+}
+
+// askToInstallLocked asks the platform whether the verified image may be installed now, once its window
+// is open. The answer lets it install, or cancels it.
+func (a *Agent) askToInstallLocked() {
+	now := a.cfg.Now()
+	if now.Before(a.at.Window.Opens) || now.Before(a.nextAsk) {
+		return
+	}
+	a.askCount++
+	a.askID, a.askedAt = fmt.Sprintf("%s-%d", a.cfg.BootID, a.askCount), now
+	if err := a.sendFrame(wire.Sync{V: wire.Version, Kind: wire.KindSync, BootID: a.cfg.BootID, SyncID: a.askID}); err != nil {
+		a.cfg.Log("sync: %v", err)
 	}
 	a.scheduleAskLocked()
 }
@@ -843,6 +857,7 @@ func (a *Agent) verifyAndInstallLocked(ctx context.Context) {
 	if !at.mayInstall(a.cfg.Now()) {
 		a.cfg.Log("update %s is verified and waits for its maintenance window (%s to %s)", at.AttemptID,
 			at.Window.Opens.Format(time.RFC3339), at.Window.Closes.Format(time.RFC3339))
+		a.askToInstallLocked()
 		return
 	}
 	// 3. identity. The image is run for the first time, and only because 1 and 2 passed.

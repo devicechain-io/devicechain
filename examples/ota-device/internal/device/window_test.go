@@ -5,6 +5,7 @@ package device_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -16,6 +17,25 @@ import (
 func scheduled(a wire.Assignment, opens time.Time, length time.Duration) wire.Assignment {
 	a.OpensAt, a.ClosesAt = opens.UTC().Format(time.RFC3339), opens.Add(length).UTC().Format(time.RFC3339)
 	return a
+}
+
+// asked are the ids of the questions whether an install may begin, in order.
+func (e *env) asked() (ids []string) {
+	for _, f := range e.rec.all() {
+		var s wire.Sync
+		require.NoError(e.t, json.Unmarshal(f, &s))
+		if s.Kind == wire.KindSync && s.SyncID != "" {
+			ids = append(ids, s.SyncID)
+		}
+	}
+	return ids
+}
+
+// permit answers the latest question.
+func (e *env) permit(asg wire.Assignment) wire.Assignment {
+	require.NotEmpty(e.t, e.asked(), "the device asked nothing")
+	asg.SyncID = e.asked()[len(e.asked())-1]
+	return asg
 }
 
 // waiting is a device that verified an image after its window closed and holds the bounds of the next
@@ -37,42 +57,80 @@ func waiting(t *testing.T) (e *env, asg wire.Assignment, next time.Time, set fun
 }
 
 // The window closes while the image is on its way: the download is finished and verified, nothing
-// is installed, not even after a restart, and the install begins when the platform confirms the next
-// window. An assignment without bounds, as an older platform release sends it, opens nothing.
+// is installed, not even after a restart, and the install begins when the platform answers what the
+// device asks in the next window. An assignment without bounds, as an older platform release sends it,
+// opens nothing.
 func TestAnInstallWaitsForItsMaintenanceWindow(t *testing.T) {
 	e, asg, next, set := waiting(t)
 	e.agent = e.newAgent("a", "1.0.0", "boot-2")
 	set(next.Add(-time.Second))
 	e.agent.Tick(context.Background())
-	require.Zero(t, e.rec.count(t, wire.KindSync), "the window is not open yet, so there is nothing to ask")
+	require.Len(t, e.asked(), 1, "one ask in the window that had closed, none before the next opens")
 	set(next)
 	e.deliver(asg)
 	require.False(t, e.didReboot())
 
-	e.deliver(scheduled(asg, next, time.Hour))
+	e.agent.Tick(context.Background())
+	e.deliver(e.permit(scheduled(asg, next, time.Hour)))
 	require.True(t, e.didReboot())
 	require.Equal(t, []string{"INSTALLING", "REBOOTING"}, e.rec.stages(t)[4:])
 }
 
-// Bounds sent before the window opened do not permit an install: the update was cancelled while the
-// device was offline. It asks once the window is open, and until it is answered it holds.
-func TestAnUpdateCancelledWhileTheDeviceWasOfflineIsNotInstalled(t *testing.T) {
+// Messages that waited for a device that was offline: the offer repeated in the window, and the answers
+// to a question from before the opening and to one without an id. The update was cancelled after they
+// were sent, so none of them permits the install.
+func TestAMessageThatWaitedOnTheWayPermitsNoInstall(t *testing.T) {
 	e, asg, next, set := waiting(t)
-	set(next)
+	before := e.permit(scheduled(asg, next, time.Hour))
+	set(next.Add(time.Minute))
+	e.deliver(before) // still the latest question: the device has not asked in this window yet
+	e.deliver(scheduled(asg, next, time.Hour))
+	first := e.permit(scheduled(asg, next, time.Hour))
+	require.NotEqual(t, before.SyncID, first.SyncID, "asked again in the open window")
+	set(next.Add(20 * time.Minute))
 	e.agent.Tick(context.Background())
-	e.agent.Tick(context.Background())
-	require.Equal(t, 1, e.rec.count(t, wire.KindSync), "one ask, then the usual pause before the next")
-	set(next.Add(10 * time.Minute))
-	e.agent.Tick(context.Background())
-	require.Equal(t, 2, e.rec.count(t, wire.KindSync))
-	require.False(t, e.didReboot())
+	e.deliver(first)
+	require.False(t, e.didReboot(), "an answer to an older question")
 	require.Empty(t, e.marker("b"))
 
 	e.deliver(wire.Cancel{V: 1, Kind: wire.KindCancel, AttemptID: asg.AttemptID, AssignmentID: asg.AssignmentID})
-	set(next.Add(20 * time.Minute))
+	set(next.Add(40 * time.Minute))
 	e.agent.Tick(context.Background())
 	require.Equal(t, "ABANDONED", e.rec.stages(t)[4])
 	require.False(t, e.didReboot())
+}
+
+// Until it is answered the device holds, and asks again with the usual pause.
+func TestAnUnansweredDeviceAsksAgain(t *testing.T) {
+	e, _, next, set := waiting(t)
+	n := len(e.asked())
+	set(next)
+	e.agent.Tick(context.Background())
+	e.agent.Tick(context.Background())
+	require.Len(t, e.asked(), n+1)
+	set(next.Add(10 * time.Minute))
+	e.agent.Tick(context.Background())
+	require.Len(t, e.asked(), n+2)
+	require.False(t, e.didReboot())
+}
+
+// Two platform replicas may both send an offer. It is the same assignment, so it is one download and one
+// install.
+func TestTheSameOfferTwiceIsOneInstall(t *testing.T) {
+	e := newEnv(t)
+	img := mkImage(t, "new", "1.1.0", product, "good")
+	asg := scheduled(e.publish(img, img.bytes, e.signer, nil), time.Now().Add(-time.Hour), 2*time.Hour)
+	e.deliver(asg)
+	e.deliver(asg)
+	e.deliver(e.grantFor(asg, "new"))
+	e.deliver(asg)
+	answer := e.permit(asg)
+	e.deliver(answer)
+	e.deliver(answer)
+	e.deliver(asg)
+	require.True(t, e.didReboot())
+	require.Len(t, e.ranges(), 1, "one download")
+	require.Equal(t, []string{"RECEIVED", "DOWNLOADING", "DOWNLOADED", "VERIFIED", "INSTALLING", "REBOOTING"}, e.rec.stages(t))
 }
 
 // The window closes while the image is asked what it is, the last thing before the install.
@@ -88,7 +146,9 @@ func TestAnInstallDoesNotBeginOnceTheWindowClosedDuringTheIdentityCheck(t *testi
 	e.agent = e.newAgent("a", "1.0.0", "boot-1")
 	img := mkImage(t, "new", "1.1.0", product, "good")
 	asg := e.publish(img, img.bytes, e.signer, nil)
-	e.run(scheduled(asg, closes.Add(-time.Hour), time.Hour), "new")
+	asg = scheduled(asg, closes.Add(-time.Hour), time.Hour)
+	e.run(asg, "new")
+	e.deliver(e.permit(asg))
 	require.NotEmpty(t, e.marker("b"), "the image was asked")
 	require.Equal(t, "VERIFIED", e.rec.stages(t)[len(e.rec.stages(t))-1])
 	require.False(t, e.didReboot())
@@ -99,5 +159,6 @@ func TestAnOpenWindowDoesNotDelayTheInstall(t *testing.T) {
 	img := mkImage(t, "new", "1.1.0", product, "good")
 	asg := scheduled(e.publish(img, img.bytes, e.signer, nil), time.Now().Add(-time.Hour), 2*time.Hour)
 	e.run(asg, "new")
+	e.deliver(e.permit(asg)) // asked at once, not at the next tick
 	require.True(t, e.didReboot())
 }

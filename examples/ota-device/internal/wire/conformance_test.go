@@ -87,7 +87,7 @@ func TestDesiredFixturesDecode(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, wantWindow == nil, window == nil)
 			if window != nil {
-				assert.Equal(t, *wantWindow, ota.InstallWindow(*window))
+				assert.Equal(t, *wantWindow, ota.InstallWindow{Opens: window.Opens, Closes: window.Closes, SyncID: got.Assignment.SyncID})
 			}
 		case wire.KindGrant:
 			assert.Equal(t, want.Grant.URL, got.Grant.URL)

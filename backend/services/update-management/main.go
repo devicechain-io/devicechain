@@ -100,11 +100,14 @@ var (
 	// RolloutStats and Rollouts are the group-rollout driver and its instruments.
 	RolloutStats *processor.RolloutMetrics
 	Rollouts     *processor.RolloutDriver
+	// WindowOffers makes the offers of updates that have a maintenance window.
+	WindowOffers *processor.RolloutDriver
 
 	// Pass metrics are built on initialization because the loops are rebuilt on every start.
 	SweepPassMetrics    *core.PeriodicTaskMetrics
 	DeletionPassMetrics *core.PeriodicTaskMetrics
 	RolloutPassMetrics  *core.PeriodicTaskMetrics
+	OfferPassMetrics    *core.PeriodicTaskMetrics
 )
 
 func main() {
@@ -213,6 +216,7 @@ func buildMetrics() {
 	SweepPassMetrics = Microservice.NewPeriodicTaskMetrics("deadline_sweep")
 	DeletionPassMetrics = Microservice.NewPeriodicTaskMetrics("deletion_sweep")
 	RolloutPassMetrics = Microservice.NewPeriodicTaskMetrics("rollout_driver")
+	OfferPassMetrics = Microservice.NewPeriodicTaskMetrics("window_offers")
 	DownloadStats = &download.Metrics{
 		Requests: Microservice.NewCounterVec("update_downloads_total",
 			"Artifact download requests, by outcome: served, aborted (the client went away or the object "+
@@ -255,10 +259,14 @@ func startDeletionSweep() error {
 	return DeletionSweep.Start(ctx)
 }
 
-// startRolloutDriver starts the group-rollout driver.
+// startRolloutDriver starts the group-rollout driver and, beside it, the window offers.
 func startRolloutDriver() error {
 	Rollouts = processor.NewRolloutDriver(Api, processor.RolloutInterval, RolloutPassMetrics)
-	return Rollouts.Start(context.Background())
+	if err := Rollouts.Start(context.Background()); err != nil {
+		return err
+	}
+	WindowOffers = processor.NewOfferDriver(Api, processor.RolloutInterval, OfferPassMetrics)
+	return WindowOffers.Start(context.Background())
 }
 
 // registerDownloadHandler mounts the artifact download endpoint on the microservice own mux.
@@ -467,6 +475,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 // Called before microservice has been stopped. The sweep and the consumer, then the managers in
 // their reverse order.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if WindowOffers != nil {
+		if err := WindowOffers.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if Rollouts != nil {
 		if err := Rollouts.Stop(ctx); err != nil {
 			return err

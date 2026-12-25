@@ -129,12 +129,29 @@ func NewRolloutDriver(api *model.Api, interval time.Duration, passMetrics *core.
 		panic("processor.NewRolloutDriver: pass metrics are required")
 	}
 	d := &RolloutDriver{api: api}
-	// A fresh lifecycle per start preserves the wrapper's ability to restart after Stop.
-	d.makeTask = func() *core.PeriodicTask {
-		return core.NewPeriodicTask("update-management", "rollout-driver", interval,
-			d.runOnce, core.NewNoOpLifecycleCallbacks(), passMetrics)
-	}
+	d.setTask("rollout-driver", interval, d.runOnce, passMetrics)
 	return d
+}
+
+// NewOfferDriver builds the loop that makes the offers of updates with a maintenance window. It is
+// its own loop, so a slow rollout step cannot use up a window.
+func NewOfferDriver(api *model.Api, interval time.Duration, passMetrics *core.PeriodicTaskMetrics) *RolloutDriver {
+	d := &RolloutDriver{api: api}
+	d.setTask("window-offers", interval, func(ctx context.Context) error {
+		res, err := api.AdvanceWindows(ctx)
+		if err != nil {
+			return fmt.Errorf("the updates due in a maintenance window could not be read: %w", err)
+		}
+		return rolloutPassResult(res)
+	}, passMetrics)
+	return d
+}
+
+// setTask makes a fresh lifecycle per start, which preserves the ability to restart after Stop.
+func (d *RolloutDriver) setTask(name string, interval time.Duration, run func(context.Context) error, passMetrics *core.PeriodicTaskMetrics) {
+	d.makeTask = func() *core.PeriodicTask {
+		return core.NewPeriodicTask("update-management", name, interval, run, core.NewNoOpLifecycleCallbacks(), passMetrics)
+	}
 }
 
 // Start launches the loop. It is idempotent. It has the lifecycle-verb signature so the service's
@@ -174,16 +191,9 @@ func (d *RolloutDriver) Stop(ctx context.Context) error {
 // core.PassResult, so a driver whose every step fails does not read as healthy.
 func (d *RolloutDriver) runOnce(ctx context.Context) error {
 	res, err := d.api.AdvanceRollouts(ctx)
-	// The windows are told even when the rollouts could not be listed: they are separate work.
-	windows, windowErr := d.api.AdvanceWindows(ctx)
 	if err != nil {
 		return fmt.Errorf("the rollout driver could not list running rollouts: %w", err)
 	}
-	if windowErr != nil {
-		return fmt.Errorf("the rollout driver could not list due maintenance windows: %w", windowErr)
-	}
-	res.Stepped += windows.Stepped
-	res.Failed += windows.Failed
 	return rolloutPassResult(res)
 }
 
@@ -191,7 +201,7 @@ func (d *RolloutDriver) runOnce(ctx context.Context) error {
 func rolloutPassResult(res model.AdvanceResult) error {
 	var lastErr error
 	if res.Failed > 0 {
-		lastErr = fmt.Errorf("%d of %d rollout and window steps failed", res.Failed, res.Stepped)
+		lastErr = fmt.Errorf("%d of %d steps failed", res.Failed, res.Stepped)
 	}
 	return core.PassResult(res.Stepped, res.Failed, lastErr)
 }

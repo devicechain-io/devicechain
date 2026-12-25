@@ -7,8 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/graphql/schemaplane"
+	gqlgo "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,4 +69,46 @@ func TestDeviceTimezones(t *testing.T) {
 
 	_, err = New(&zoneAnswers{}, "http://dm/graphql").DeviceTimezones(context.Background(), "acme", []string{"d"})
 	require.Error(t, err, "an answer that could not be read is not 'no zone'")
+}
+
+// checkedAnswers refuses a query that device-management's own schema and limits would refuse.
+type checkedAnswers struct {
+	zoneAnswers
+	limits *graphql.Schema
+	schema *gqlgo.Schema
+}
+
+func (c *checkedAnswers) Query(ctx context.Context, url, tenant, query string, vars map[string]any, out any) error {
+	if err := c.limits.CheckWork(query, vars); err != nil {
+		return err
+	}
+	var sent map[string]any
+	if b, err := json.Marshal(vars); err != nil || json.Unmarshal(b, &sent) != nil {
+		return errors.New("variables are not JSON")
+	}
+	if errs := c.schema.ValidateWithVariables(query, sent); len(errs) > 0 {
+		return errs[0]
+	}
+	return c.zoneAnswers.Query(ctx, url, tenant, query, vars, out)
+}
+
+// A step asks for the zones of up to a hundred devices, each of which may be in an area of its own.
+func TestDeviceTimezonesStaysWithinTheServersLimits(t *testing.T) {
+	sdl, served, err := schemaplane.SDLAt(filepath.Join("..", "..", "device-management", "graphql"), schemaplane.MountTenant)
+	require.NoError(t, err)
+	require.True(t, served)
+	schema, err := gqlgo.ParseSchema(sdl, nil, gqlgo.UseFieldResolvers())
+	require.NoError(t, err)
+	c := &checkedAnswers{limits: graphql.MustParseSchema(sdl, nil), schema: schema, zoneAnswers: zoneAnswers{zones: map[string]string{}, anchors: map[string][]string{}}}
+	var devices []string
+	want := map[string]string{}
+	for i := range 100 {
+		d := fmt.Sprintf("d%d", i)
+		devices, want[d] = append(devices, d), "Asia/Tokyo"
+		c.zones["device:"+d], c.anchors[d] = "", []string{"area:a" + d}
+		c.zones["area:a"+d] = `{"scope":"SHARED","value":"Asia/Tokyo"}`
+	}
+	got, err := New(c, "http://dm/graphql").DeviceTimezones(context.Background(), "acme", devices)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }

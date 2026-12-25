@@ -127,6 +127,7 @@ type Assignment struct {
 	Algorithm    string   `json:"algorithm,omitempty"`
 	OpensAt      string   `json:"opensAt,omitempty"`
 	ClosesAt     string   `json:"closesAt,omitempty"`
+	SyncID       string   `json:"syncId,omitempty"` // repeats Sync.SyncID: the install may begin now
 }
 
 // Window is the opening an install may begin in, from Opens until Closes, exclusive.
@@ -192,6 +193,7 @@ type Sync struct {
 	Kind   string     `json:"kind"`
 	BootID string     `json:"bootId,omitempty"`
 	Config SyncConfig `json:"config"`
+	SyncID string     `json:"syncId,omitempty"` // only to ask whether an install may begin now
 }
 
 // Progress is bytes held and the total, when known.
@@ -248,7 +250,7 @@ type shape map[string]shape
 var anyShape = shape{
 	"v": nil, "kind": nil, "attemptId": nil, "assignmentId": nil, "component": nil,
 	"artifactDigest": nil, "seq": nil, "stage": nil, "bootId": nil, "url": nil, "expiresAt": nil,
-	"opensAt": nil, "closesAt": nil,
+	"opensAt": nil, "closesAt": nil, "syncId": nil,
 	"trust": nil, "signature": nil, "keyId": nil, "algorithm": nil,
 	"revision": nil, "digest": nil, "document": nil,
 	"progress": {"bytes": nil, "total": nil},

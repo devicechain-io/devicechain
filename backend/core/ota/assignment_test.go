@@ -65,6 +65,7 @@ func TestDesiredUpdateFixturesAreWhatTheEncodersProduce(t *testing.T) {
 	for name, trust := range map[string]string{
 		"update-assignment.json":                TrustUnverified,
 		"update-assignment-scheduled.json":      TrustUnverified,
+		"update-assignment-permitted.json":      TrustUnverified,
 		"update-assignment-signed-ecdsa.json":   TrustSigned,
 		"update-assignment-signed-ed25519.json": TrustSigned,
 	} {
@@ -79,7 +80,7 @@ func TestDesiredUpdateFixturesAreWhatTheEncodersProduce(t *testing.T) {
 		}
 		window, err := m.Assignment.Window()
 		require.NoError(t, err, name)
-		require.Equal(t, name == "update-assignment-scheduled.json", window != nil, name)
+		require.Equal(t, name == "update-assignment-scheduled.json" || name == "update-assignment-permitted.json", window != nil, name)
 		got, err := EncodeUpdateAssignment(m.Assignment.AttemptID, m.Assignment.AssignmentID, m.Assignment.Component, trust, sig, m.Assignment.Artifact, window)
 		require.NoError(t, err, name)
 		assert.Equal(t, string(want), string(got), name)
@@ -154,6 +155,14 @@ func TestAnAssignmentWithHalfAWindowIsRefused(t *testing.T) {
 		_, err := DecodeDesiredUpdate([]byte(half))
 		assert.ErrorContains(t, err, strings.TrimPrefix(name, "no "), name)
 	}
+}
+
+// syncId permits an install in a window, so it means nothing without one.
+func TestASyncIdNeedsAWindow(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "update", "desired", "update-assignment.json"))
+	require.NoError(t, err)
+	_, err = DecodeDesiredUpdate([]byte(strings.Replace(string(b), `"v":1,`, `"v":1,"syncId":"boot-1-7",`, 1)))
+	assert.ErrorContains(t, err, "syncId requires")
 }
 
 func TestSignedAssignmentGrammar(t *testing.T) {

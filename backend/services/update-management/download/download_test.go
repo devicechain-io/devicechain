@@ -114,7 +114,7 @@ func (f *fakeDevices) DeviceOf(_ context.Context, tenant, device string) (model.
 
 type nullDesired struct{}
 
-func (nullDesired) PublishDesired(context.Context, string, []byte) error { return nil }
+func (nullDesired) PublishDesired(context.Context, string, []byte, func() error) error { return nil }
 
 type profiles struct{}
 

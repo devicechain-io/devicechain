@@ -36,10 +36,11 @@ import (
 //
 // An assignment with a maintenance window also carries "opensAt" and "closesAt": the device may BEGIN
 // to install from opensAt until closesAt, exclusive. They limit only that step: a device downloads and
-// verifies outside the window, then waits, and an install begun inside it runs to its end. A device
-// begins only on bounds the platform sent during that same opening, so at opensAt it sends a sync and
-// waits for the answer. Without that a device that lost its link would install an update that was
-// cancelled meanwhile. An assignment without bounds does not remove bounds the device already has.
+// verifies outside the window, then waits, and an install begun inside it runs to its end. The bounds
+// permit nothing by themselves: once the window is open and the image is verified, the device sends a
+// sync with a "syncId" it has not used before, and begins only on the assignment that repeats it. Any
+// other assignment, an answer to an older sync included, may have waited on the way since before the
+// update was cancelled. An assignment without bounds does not remove bounds the device already has.
 const (
 	KindDownloadRequest  = "download.request"
 	KindUpdateAssignment = "update.assignment"
@@ -118,10 +119,17 @@ type UpdateAssignment struct {
 	// OpensAt and ClosesAt (RFC 3339) are both present or both absent: see Window.
 	OpensAt  string `json:"opensAt,omitempty"`
 	ClosesAt string `json:"closesAt,omitempty"`
+	// SyncID repeats the syncId of the sync this assignment answers, only while the window is open. It is
+	// what permits a device to begin the install; an assignment without it only tells the bounds.
+	SyncID string `json:"syncId,omitempty"`
 }
 
 // InstallWindow is the opening a device may begin to install in: from Opens until Closes, exclusive.
-type InstallWindow struct{ Opens, Closes time.Time }
+// SyncID is set on the answer that permits the install now.
+type InstallWindow struct {
+	Opens, Closes time.Time
+	SyncID        string
+}
 
 // Window parses opensAt and closesAt, nil when the assignment has none.
 func (u UpdateAssignment) Window() (*InstallWindow, error) {
@@ -139,7 +147,7 @@ func (u UpdateAssignment) Window() (*InstallWindow, error) {
 	if !closes.After(opens) {
 		return nil, fmt.Errorf("ota: closesAt must be after opensAt")
 	}
-	return &InstallWindow{Opens: opens.UTC(), Closes: closes.UTC()}, nil
+	return &InstallWindow{Opens: opens.UTC(), Closes: closes.UTC(), SyncID: u.SyncID}, nil
 }
 
 // AssignmentSignature is the signature block of a SIGNED assignment.
@@ -226,8 +234,14 @@ func (u UpdateAssignment) Validate() error {
 	if a.Size < 1 {
 		return fmt.Errorf("ota: artifact.size must be at least 1")
 	}
-	_, err := u.Window()
-	return err
+	w, err := u.Window()
+	if err != nil || u.SyncID == "" {
+		return err
+	}
+	if w == nil {
+		return fmt.Errorf("ota: syncId requires opensAt and closesAt")
+	}
+	return checkID("syncId", u.SyncID)
 }
 
 // DownloadGrant is the platform's answer to a download.request.
@@ -320,6 +334,7 @@ func EncodeUpdateAssignment(attemptID, assignmentID, component, trust string, si
 	}
 	if w != nil {
 		m.OpensAt, m.ClosesAt = w.Opens.UTC().Format(time.RFC3339), w.Closes.UTC().Format(time.RFC3339)
+		m.SyncID = w.SyncID
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err

@@ -6,11 +6,13 @@ package messaging
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -579,4 +581,48 @@ func TestDesiredContentionBoundsSerialConsumers(t *testing.T) {
 		m.device.desiredMu.Unlock()
 		require.Zero(t, idle)
 	})
+}
+
+type countingJetStream struct {
+	*latencyJetStream
+	sent atomic.Int64
+}
+
+func (j *countingJetStream) PublishMsg(m *nats.Msg, o ...nats.PubOpt) (*nats.PubAck, error) {
+	j.sent.Add(1)
+	return j.latencyJetStream.PublishMsg(m, o...)
+}
+
+// The check runs when the device's turn has come, not when the caller asked: what it sees is what holds
+// at the send. A refusal sends nothing and is known to have sent nothing.
+func TestTheSendCheckRunsAfterTheDevicesTurn(t *testing.T) {
+	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	js := &countingJetStream{latencyJetStream: &latencyJetStream{latency: time.Second}}
+	m.device.js = js
+	stopped, refusal := false, errors.New("stopped")
+	check := func() error {
+		if stopped {
+			return refusal
+		}
+		return nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := w.WriteToDevice(orderedCtx(), "pump", Message{Value: []byte("first")}.WithSendCheck(check)); err != nil {
+				t.Errorf("an allowed message was not sent: %v", err)
+			}
+		})
+		synctest.Wait()
+		wg.Go(func() {
+			_, notSent, err := WriteTracked(orderedCtx(), w, "pump", Message{Value: []byte("second")}.WithSendCheck(check))
+			if !errors.Is(err, refusal) || !notSent {
+				t.Errorf("got notSent=%v err=%v", notSent, err)
+			}
+		})
+		synctest.Wait()
+		stopped = true // while the second waits for its turn
+		wg.Wait()
+	})
+	require.EqualValues(t, 1, js.sent.Load())
 }

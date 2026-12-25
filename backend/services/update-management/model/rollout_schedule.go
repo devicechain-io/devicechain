@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -27,10 +26,10 @@ import (
 const CodeInvalidTimezone = "INVALID_TIMEZONE"
 
 const (
-	// offersPerTenant bounds the offers one pass makes for one tenant, and offerWorkers how many
-	// tenants it works on at once, so a tenant with many waiting devices does not use up another's window.
+	// offersPerTenant bounds the offers one pass makes for one tenant, and offerWorkers how many it
+	// makes at once, each for another tenant.
 	offersPerTenant = 50
-	offerWorkers    = 4
+	offerWorkers    = 8
 	// windowLease is how long a replica that claimed an offer has before another may try.
 	windowLease = time.Minute
 )
@@ -243,47 +242,49 @@ func dueOffers(q *gorm.DB, now time.Time) *gorm.DB {
 	return q.Where("window_due_at <= ? AND "+offerAllowed, now)
 }
 
-// AdvanceWindows offers updates to devices that have not been heard from: at the next opening, and a
-// minute after an offer that was not sent. Every replica runs it: an offer is claimed by moving its
-// due time, so one replica sends it, and one that could not be sent is due again after windowLease.
-// Each pass starts with another tenant.
+// AdvanceWindows makes the first offers of updates that have a maintenance window: to a device just
+// assigned, a minute after an offer that was not sent, and at the next opening to a device that has not
+// answered. It is their only sender. Every replica runs it: an offer is claimed by moving its due time,
+// directly before it is sent. Each round makes one offer per tenant, so no tenant waits for the
+// batch of another.
 func (api *Api) AdvanceWindows(ctx context.Context) (AdvanceResult, error) {
 	var out AdvanceResult
-	tenants, err := api.RDB.TenantsWithMatching(ctx, &assignmentWindowDue{}, func(q *gorm.DB) *gorm.DB { return dueOffers(q, api.now()) })
-	if err != nil || len(tenants) == 0 {
-		return out, err
-	}
-	first := int(api.offerTurn.Add(1) % uint64(len(tenants)))
 	var mu sync.Mutex
-	_, err = core.ForEachTenantN(ctx, slices.Concat(tenants[first:], tenants[:first]), offerWorkers, func(ctx context.Context, tenant string) error {
-		if api.TenantDeleted != nil && api.TenantDeleted(tenant) {
-			return nil
+	for range offersPerTenant {
+		tenants, err := api.RDB.TenantsWithMatching(ctx, &assignmentWindowDue{}, func(q *gorm.DB) *gorm.DB { return dueOffers(q, api.now()) })
+		if err != nil || len(tenants) == 0 {
+			return out, err
 		}
-		var due []assignmentWindowDue
-		if err := dueOffers(api.RDB.DB(ctx).Select("id"), api.now()).Order("window_due_at ASC, id ASC").Limit(offersPerTenant).Find(&due).Error; err != nil {
-			return err
-		}
-		for _, d := range due {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		before := out.Stepped
+		if _, err := core.ForEachTenantN(ctx, tenants, offerWorkers, func(ctx context.Context, tenant string) error {
+			if api.TenantDeleted != nil && api.TenantDeleted(tenant) {
+				return nil
 			}
-			err := api.advanceWindow(ctx, d.ID)
+			var due []assignmentWindowDue
+			if err := dueOffers(api.RDB.DB(ctx).Select("id"), api.now()).Order("window_due_at ASC, id ASC").Limit(1).Find(&due).Error; err != nil || len(due) == 0 {
+				return err
+			}
+			err := api.advanceWindow(ctx, due[0].ID)
 			mu.Lock()
+			defer mu.Unlock()
 			out.Stepped++
-			if err != nil {
+			if err != nil && !errors.Is(err, errOfferHeld) {
 				out.Failed++
-				log.Warn().Err(err).Uint("assignment", d.ID).Msg("An update could not be offered in its maintenance window; it is retried.")
+				log.Warn().Err(err).Uint("assignment", due[0].ID).Msg("An update could not be offered in its maintenance window; it is retried.")
 			}
-			mu.Unlock()
+			return nil
+		}); err != nil || out.Stepped == before {
+			return out, err
 		}
-		return nil
-	})
-	return out, err
+	}
+	return out, nil
 }
 
+// advanceWindow claims one due offer and sends it. Only a send that happened moves the next one
+// away, to the close of the opening it was made in: read before the send, which may end after it.
 func (api *Api) advanceWindow(ctx context.Context, id uint) error {
 	now := api.now()
-	lease := dueAfterLease(now)
+	lease := now.Add(windowLease).UTC().Truncate(time.Microsecond) // compared for equality below
 	claim := dueOffers(api.RDB.DB(ctx).Model(&assignmentWindowDue{}).Where("id = ?", id), now).Update("window_due_at", lease)
 	if claim.Error != nil || claim.RowsAffected == 0 {
 		return claim.Error
@@ -316,37 +317,16 @@ func (api *Api) advanceWindow(ctx context.Context, id uint) error {
 		}
 		next = sql.NullTime{Time: opening.End.UTC(), Valid: true}
 	}
-	return api.moveDue(ctx, id, lease, next)
-}
-
-// dueAfterLease is stored and compared for equality, so it has the database's precision.
-func dueAfterLease(now time.Time) time.Time {
-	return now.Add(windowLease).UTC().Truncate(time.Microsecond)
-}
-
-// moveDue sets when an assignment is offered next, unless someone else moved it since `from`.
-func (api *Api) moveDue(ctx context.Context, id uint, from time.Time, next sql.NullTime) error {
-	return api.RDB.DB(ctx).Model(&assignmentWindowDue{}).Where("id = ? AND window_due_at = ?", id, from).
+	// Unless another replica took the lease over meanwhile.
+	return api.RDB.DB(ctx).Model(&assignmentWindowDue{}).Where("id = ? AND window_due_at = ?", id, lease).
 		Update("window_due_at", next).Error
 }
 
-// offerFirst sends a new assignment and, once it is sent, moves its next offer from "soon", which
-// covers a crash before this point, to the end of the opening.
-func (api *Api) offerFirst(ctx context.Context, v *UpdateAssignmentView, scope issuerScope) {
-	err := api.publishCurrentAssignment(ctx, v, scope)
-	due := v.Assignment.WindowDueAt
-	if err != nil || !due.Valid {
-		return
-	}
-	if opening, err := v.InstallOpening(api.now()); err == nil && opening != nil {
-		if err := api.moveDue(ctx, v.Assignment.ID, due.Time, sql.NullTime{Time: opening.End.UTC(), Valid: true}); err != nil {
-			log.Warn().Err(err).Str("assignment", v.Assignment.Token).Msg("The next offer of an update could not be moved; it is offered again in a minute.")
-		}
-	}
-}
+// errNotSent: nothing was sent to the device.
+var errNotSent = errors.New("the update was not sent")
 
 // errOfferHeld: a device that has not been heard from is not offered the update now.
-var errOfferHeld = errors.New("the update is not offered now: its maintenance window is closed or its rollout is not running")
+var errOfferHeld = fmt.Errorf("%w: its maintenance window is closed, its rollout is not running or the device is disabled", errNotSent)
 
 // sendableOpening returns the bounds an assignment goes out with now, nil when it has none. It refuses
 // a first offer outside the window or for a rollout that is not running.

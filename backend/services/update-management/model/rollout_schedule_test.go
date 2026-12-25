@@ -69,8 +69,8 @@ func (e *rolloutEnv) pass(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// lastWindow is the window of the newest assignment sent to a device.
-func (e *rolloutEnv) lastWindow(t *testing.T, device string) (opensAt, closesAt time.Time) {
+// lastAssignment is the newest assignment sent to a device.
+func (e *rolloutEnv) lastAssignment(t *testing.T, device string) *ota.UpdateAssignment {
 	t.Helper()
 	for i := len(e.desired.sent) - 1; i >= 0; i-- {
 		if e.desired.sent[i].device != device {
@@ -78,13 +78,18 @@ func (e *rolloutEnv) lastWindow(t *testing.T, device string) (opensAt, closesAt 
 		}
 		m, err := ota.DecodeDesiredUpdate(e.desired.sent[i].body)
 		require.NoError(t, err)
-		w, err := m.Assignment.Window()
-		require.NoError(t, err)
-		require.NotNil(t, w, "the assignment carries no window")
-		return w.Opens, w.Closes
+		return m.Assignment
 	}
 	t.Fatalf("nothing was sent to %s", device)
-	return
+	return nil
+}
+
+func (e *rolloutEnv) lastWindow(t *testing.T, device string) (opensAt, closesAt time.Time) {
+	t.Helper()
+	w, err := e.lastAssignment(t, device).Window()
+	require.NoError(t, err)
+	require.NotNil(t, w, "the assignment carries no window")
+	return w.Opens, w.Closes
 }
 
 // sync is a device that connects, or asks at the opening of its window.
@@ -230,29 +235,75 @@ func TestADeviceThatWasAwayIsOfferedTheUpdateAtTheNextOpening(t *testing.T) {
 	require.Equal(t, []string{ota.KindUpdateAssignment}, e.desired.kinds(t, "dev-0"))
 }
 
-// The first offer is not sent: the process dies after the commit, or the broker is away. It is made
-// again within a lease and not only at the end of the opening, which may be after the deadline.
+// Nothing was sent: the broker is away, or the policy that admits the update cannot be read. Both are
+// failures, and the offer is made again within a lease, not only when the opening ends.
 func TestAnOfferThatWasNotSentIsMadeAgainWithinALease(t *testing.T) {
-	e := newRolloutEnv(t, 1)
-	e.schedule(t, 1, nil, utcWindow())
-	e.clock = opens
-	e.desired.err = errors.New("broker away")
-	e.step(t, "r1")
-	id := e.current(t, "dev-0").Assignment.ID
-	require.Equal(t, opens.Add(windowLease), e.due(t, id))
+	for name, breakIt := range map[string]func(*rolloutEnv, error){
+		"broker": func(e *rolloutEnv, err error) { e.desired.err = err },
+		"policy": func(e *rolloutEnv, err error) {
+			e.api.updateControl = func(_ context.Context, tenant, _, _ string) (updateAdmission, error) {
+				return updateAdmission{active: control.Activation{Mode: control.ModeShadow, Verified: true, PolicyStamp: control.PolicyStamp{Tenant: tenant}}}, err
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id := unsentOffer(t)
+			require.Equal(t, opens, e.due(t, id), "due from the moment it was assigned")
+			breakIt(e, errors.New("away"))
+			res, err := e.api.AdvanceWindows(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, AdvanceResult{Stepped: 1, Failed: 1}, res)
+			breakIt(e, nil)
+			e.pass(t)
+			require.Empty(t, e.desired.sent, "the claim holds until its lease ends")
+			e.advance(windowLease)
+			e.pass(t)
+			e.pass(t)
+			require.Len(t, e.desired.sent, 1)
+			require.Equal(t, closes, e.due(t, id))
+		})
+	}
+}
 
-	e.advance(windowLease)
-	res, err := e.api.AdvanceWindows(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, AdvanceResult{Stepped: 1, Failed: 1}, res)
-	e.desired.err = nil
+// The broker acknowledges only after the close. The device may not have got it in time, so it is
+// offered the update at the next opening, not the one after.
+func TestASendThatEndsAfterTheCloseDoesNotSkipTheNextOpening(t *testing.T) {
+	e, id := unsentOffer(t)
+	e.clock = closes.Add(-time.Second)
+	e.api.Desired = publishFunc(func(context.Context, string, []byte) error { e.clock = closes.Add(time.Second); return nil })
+	require.NoError(t, e.api.advanceWindow(tenantCtx("acme"), id))
+	e.api.Desired = e.desired
 	e.pass(t)
-	require.Empty(t, e.desired.sent, "the claim holds until its lease ends")
-	e.advance(windowLease)
-	e.pass(t)
+	require.Empty(t, e.desired.sent)
+	e.clock = opensAgain
 	e.pass(t)
 	require.Len(t, e.desired.sent, 1)
-	require.Equal(t, closes, e.due(t, id))
+}
+
+// The rollout is paused, or aborted, while the writer waits for the device's turn: nothing goes out.
+func TestAnOfferIsNotSentOnceItsRolloutStoppedDuringTheWritersWait(t *testing.T) {
+	for name, stop := range map[string]func(*Api, context.Context, string) (*UpdateRolloutView, error){
+		"paused": (*Api).PauseRollout, "aborted": (*Api).AbortRollout,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id := unsentOffer(t)
+			e.desired.wait = func() {
+				_, err := stop(e.api, tenantCtx("acme"), "r1")
+				require.NoError(t, err)
+			}
+			require.ErrorIs(t, e.api.advanceWindow(tenantCtx("acme"), id), errOfferHeld)
+			require.Empty(t, e.desired.sent)
+			if name == "aborted" {
+				return
+			}
+			e.desired.wait = nil
+			_, err := e.api.ResumeRollout(tenantCtx("acme"), "r1", nil)
+			require.NoError(t, err)
+			e.advance(windowLease)
+			e.pass(t)
+			require.Len(t, e.desired.sent, 1)
+		})
+	}
 }
 
 // Two replicas list the same assignment as due; the second finds it claimed.
@@ -264,21 +315,52 @@ func TestADueOfferIsClaimedOnce(t *testing.T) {
 	require.Len(t, e.desired.sent, 1)
 }
 
-// unsentOffer is a rollout r1 whose device dev-0 was dispatched to but never told, due again now.
+// A send that outlasts its lease lets a second replica send too. Both send the same assignment, the
+// same bytes, which a device takes as one update (examples/ota-device: TestTheSameOfferTwiceIsOneInstall).
+func TestASecondReplicaSendsTheSameAssignment(t *testing.T) {
+	e, id := unsentOffer(t)
+	e.desired.wait = func() {
+		e.desired.wait = nil
+		e.advance(windowLease)
+		require.NoError(t, e.api.advanceWindow(tenantCtx("acme"), id))
+	}
+	require.NoError(t, e.api.advanceWindow(tenantCtx("acme"), id))
+	require.Len(t, e.desired.sent, 2)
+	require.Equal(t, string(e.desired.sent[0].body), string(e.desired.sent[1].body))
+	require.EqualValues(t, 1, e.assignmentCount(t, "dev-0"))
+	require.Equal(t, closes, e.due(t, id))
+}
+
+// The answer to a sync permits the install only while the window is open by the platform's clock.
+func TestASyncIsAnsweredWithItsIdOnlyWhileTheWindowIsOpen(t *testing.T) {
+	e := newRolloutEnv(t, 1)
+	e.schedule(t, 1, nil, utcWindow())
+	e.clock = opens
+	e.pass(t)
+	require.Empty(t, e.lastAssignment(t, "dev-0").SyncID, "an offer answers no question")
+	e.mustApply(t, "acme", "dev-0", progress(e.current(t, "dev-0"), 1, ota.StageDownloading, "b1"), ota.VerdictApplied)
+	for at, want := range map[time.Time]string{closes.Add(-time.Second): "ask-1", closes: "", opensAgain: "ask-1"} {
+		e.clock = at
+		v := e.current(t, "dev-0")
+		v.SyncID = "ask-1"
+		require.NoError(t, e.api.PublishSyncAnswer(tenantCtx("acme"), "dev-0", []UpdateAssignmentView{*v}))
+		require.Equal(t, want, e.lastAssignment(t, "dev-0").SyncID, at)
+	}
+}
+
+// unsentOffer is a rollout r1 whose device dev-0 was dispatched to but not told yet: due now.
 func unsentOffer(t *testing.T) (*rolloutEnv, uint) {
 	e := newRolloutEnv(t, 1)
 	e.schedule(t, 1, nil, utcWindow())
 	e.clock = opens
-	e.desired.err = errors.New("broker away")
 	e.step(t, "r1")
-	e.desired.err = nil
-	e.advance(windowLease)
+	require.Empty(t, e.desired.sent, "only the offer loop sends it")
 	return e, e.current(t, "dev-0").Assignment.ID
 }
 
 type publishFunc func(ctx context.Context, device string, body []byte) error
 
-func (f publishFunc) PublishDesired(ctx context.Context, device string, body []byte) error {
+func (f publishFunc) PublishDesired(ctx context.Context, device string, body []byte, _ func() error) error {
 	return f(ctx, device, body)
 }
 
@@ -379,44 +461,44 @@ func TestOneTenantDoesNotUseUpAnothersWindow(t *testing.T) {
 
 	e.advance(2 * windowLease)
 	var mu sync.Mutex
-	sent := map[string]int{}
+	var sent []string
 	e.api.Desired = publishFunc(func(ctx context.Context, _ string, _ []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
 		tenant, _ := core.TenantFromContext(ctx)
-		sent[tenant]++
+		sent = append(sent, tenant)
 		return nil
 	})
 	_, err = e.api.AdvanceWindows(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, map[string]int{"acme": offersPerTenant, "globex": 1}, sent)
+	require.Len(t, sent, offersPerTenant+1)
+	require.Contains(t, sent[:2], "globex", "its offer is in the first round, not after the other tenant's")
 	_, err = e.api.AdvanceWindows(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, offersPerTenant+10, sent["acme"], "the rest follows in the next pass")
+	require.Len(t, sent, offersPerTenant+11, "the rest follows in the next pass")
 }
 
 // A pass may be slow. Each claim is leased from the clock at that moment, and a replica whose lease
 // was taken over does not write the due time the other one set.
 func TestALeaseIsCurrentAndItsOwnersToWrite(t *testing.T) {
 	e := newRolloutEnv(t, 2)
-	broker := func(context.Context, string, []byte) error { return errors.New("broker away") }
-	e.api.Desired = publishFunc(func(ctx context.Context, d string, b []byte) error { return broker(ctx, d, b) })
 	e.schedule(t, 2, nil, utcWindow())
 	e.clock = opens
 	e.step(t, "r1")
 	first, second := e.current(t, "dev-0").Assignment.ID, e.current(t, "dev-1").Assignment.ID
-	e.advance(windowLease)
-	broker = func(context.Context, string, []byte) error {
+	broker := func(context.Context) error {
 		e.advance(2 * windowLease)
 		return errors.New("broker slow")
 	}
-	_, err := e.api.AdvanceWindows(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, opens.Add(2*windowLease), e.due(t, first))
-	require.Equal(t, opens.Add(4*windowLease), e.due(t, second), "the lease starts when the claim is made")
+	e.api.Desired = publishFunc(func(ctx context.Context, _ string, _ []byte) error { return broker(ctx) })
+	for _, id := range []uint{first, second} {
+		require.Error(t, e.api.advanceWindow(tenantCtx("acme"), id))
+	}
+	require.Equal(t, opens.Add(windowLease), e.due(t, first))
+	require.Equal(t, opens.Add(3*windowLease), e.due(t, second), "the lease starts when the claim is made")
 
 	theirs := closes.Add(-time.Minute)
-	broker = func(ctx context.Context, _ string, _ []byte) error {
+	broker = func(ctx context.Context) error {
 		return e.api.RDB.DB(ctx).Model(&assignmentWindowDue{}).Where("id = ?", first).Update("window_due_at", theirs).Error
 	}
 	require.NoError(t, e.api.advanceWindow(tenantCtx("acme"), first))

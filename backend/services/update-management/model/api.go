@@ -168,8 +168,6 @@ type Api struct {
 	Incarnations DeviceIncarnationLookup
 	// Timezones reads a device's own time zone for a rollout window that asks for it.
 	Timezones TimezoneLookup
-	// offerTurn moves the tenant AdvanceWindows starts with.
-	offerTurn atomic.Uint64
 	// OnRolloutStep observes every rollout step (the driver's and the inline one after a start or
 	// resume): the service records its metrics through it. Nil observes nothing.
 	OnRolloutStep func(res RolloutStepResult, err error)

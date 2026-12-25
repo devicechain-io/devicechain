@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-update-management/model"
@@ -330,8 +331,9 @@ func (c *Checker) TokenIncarnationOpened(ctx context.Context, tenant, deviceToke
 // timezoneAttribute is the attribute that names a device's or an area's IANA time zone.
 const timezoneAttribute = "timezone"
 
-// timezoneBatch is how many entities one request names (the caller asks for at most that many devices).
-const timezoneBatch = 100
+// timezoneBatch is how many entities one request names: each is an alias of one root field, and the
+// server refuses a query over either limit.
+const timezoneBatch = min(graphql.DefaultGraphQLMaxFieldAliases, graphql.DefaultGraphQLMaxQueryRootFields)
 
 var _ model.TimezoneLookup = (*Checker)(nil)
 
