@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/incluster"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/usagereport"
 )
 
@@ -125,6 +129,45 @@ func TestATenantStartsOnTheDayItWasCreated(t *testing.T) {
 	require.Len(t, slots.day(t, created.Truncate(24*time.Hour)).Tenants, 2)
 }
 
+func TestTheTenantListIsReadToItsLastPageOrNotAtAll(t *testing.T) {
+	var asked []any
+	failing := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == auth.ServiceTokenPath {
+			_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "t", ExpiresAt: 1 << 40})
+			return
+		}
+		var body struct{ Variables map[string]any }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		asked = append(asked, body.Variables["after"])
+		switch {
+		case body.Variables["after"] == nil:
+			_, _ = io.WriteString(w, `{"data":{"tenantAdmissions":{"entries":[{"token":"north","createdAt":"2026-06-01T08:00:00Z"}],"nextCursor":"n1"}}}`)
+		case failing:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			_, _ = io.WriteString(w, `{"data":{"tenantAdmissions":{"entries":[{"token":"south","createdAt":"2026-12-20T08:00:00Z"}],"nextCursor":null}}}`)
+		}
+	}))
+	defer srv.Close()
+	host, portText, err := net.SplitHostPort(srv.Listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.ParseUint(portText, 10, 32)
+	require.NoError(t, err)
+	um := svcclient.Seam{URL: srv.URL, Client: svcclient.New(config.UserManagementConfiguration{Hostname: host, Port: uint32(port), InternalPort: uint32(port)},
+		"s", "event-management", []string{string(auth.TenantRead)})}
+	p, slots, _, _ := fixture()
+	p.tenants = func(ctx context.Context) ([]admission, error) { return admissions(ctx, um, "acme") }
+	failing = true
+	require.Error(t, p.publish(t.Context()))
+	require.Zero(t, slots.writes)
+	failing, asked = false, nil
+	require.NoError(t, p.publish(t.Context()))
+	require.Equal(t, []any{nil, "n1"}, asked)
+	require.Len(t, slots.day(t, time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)).Tenants, 1)
+	require.Len(t, slots.day(t, time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)).Tenants, 2)
+}
+
 func TestTheWholeWindowIsAskedForUntilEveryPeerAnswered(t *testing.T) {
 	p, _, usage, _ := fixture()
 	first := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
@@ -161,6 +204,21 @@ func TestADocumentDatedFarAheadIsReplaced(t *testing.T) {
 	usage.events = 6
 	require.NoError(t, p.publish(t.Context()))
 	require.EqualValues(t, 6, *slots.day(t, yesterday).Tenants[0].EventsIngested)
+}
+
+func TestAFarDateIsRepairedWhenTheFiguresAreRight(t *testing.T) {
+	p, slots, _, now := fixture()
+	yesterday := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, p.publish(t.Context()))
+	report := slots.day(t, yesterday)
+	report.PublishedAt = time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	raw, err := usagereport.Encode(report)
+	require.NoError(t, err)
+	slots.docs[usagereport.Slot(yesterday)] = raw
+	*now = now.Add(time.Hour)
+	require.NoError(t, p.publish(t.Context()))
+	require.Equal(t, *now, slots.day(t, yesterday).PublishedAt)
+	require.Equal(t, usagereport.Slots+1, slots.writes, "the other days keep their date")
 }
 
 func TestPublishDropsPurgedTenantsAndKeepsReusedNamesApart(t *testing.T) {

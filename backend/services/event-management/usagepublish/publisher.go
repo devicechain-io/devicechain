@@ -86,9 +86,7 @@ func New(ms *core.Microservice, db *rdb.RdbManager, api *model.Api, um svcclient
 		instance: ms.InstanceId,
 		usage:    api,
 		tenants: func(ctx context.Context) ([]admission, error) {
-			var out struct{ TenantAdmissions []admission }
-			err := um.Client.Query(ctx, um.URL, ms.InstanceId, "query { tenantAdmissions { token createdAt } }", nil, &out)
-			return out.TenantAdmissions, err
+			return admissions(ctx, um, ms.InstanceId)
 		},
 		epoch: func(ctx context.Context, tenant string) (time.Time, error) {
 			current, err := usagefeed.Incarnation(db.DB(core.WithTenant(ctx, tenant)), tenant)
@@ -110,6 +108,31 @@ func New(ms *core.Microservice, db *rdb.RdbManager, api *model.Api, um svcclient
 		return db.SingletonPass(ctx, lockName, func() error { return p.publish(ctx) })
 	}, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("usage_publish"), core.WithImmediateFirstPass())
 	return p
+}
+
+// admissions walks every page of the tenant list. The pages follow the token, so a tenant that
+// exists throughout is always listed. One created or deleted during the walk may be left out: it
+// is then absent from this pass, never zero.
+func admissions(ctx context.Context, um svcclient.Seam, instance string) ([]admission, error) {
+	var all []admission
+	var after *string
+	for {
+		var out struct {
+			TenantAdmissions struct {
+				Entries    []admission
+				NextCursor *string
+			}
+		}
+		if err := um.Client.Query(ctx, um.URL, instance, `query($after: String) {
+			tenantAdmissions(after: $after) { entries { token createdAt } nextCursor }
+		}`, map[string]any{"after": after}, &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.TenantAdmissions.Entries...)
+		if after = out.TenantAdmissions.NextCursor; after == nil {
+			return all, nil
+		}
+	}
 }
 
 func (p *Publisher) publish(ctx context.Context) error {
@@ -213,13 +236,13 @@ func (p *Publisher) publishDay(ctx context.Context, store slotStore, report usag
 	report.PublishedAt = now.UTC().Truncate(time.Microsecond)
 	// An unreadable document is replaced like an empty one.
 	if previous, err := usagereport.Decode(raw, p.instance, slot); err == nil {
-		if previous.Day == report.Day && slices.EqualFunc(previous.Tenants, report.Tenants, sameFigures) {
-			return nil
-		}
+		// The date comes first: a reader refuses a wrong one, so the figures under it never arrived.
 		if !report.PublishedAt.After(previous.PublishedAt) {
 			if current, err := p.now(ctx); err != nil || !previous.PublishedAt.After(current.Add(wrongDate)) {
 				return err
 			}
+		} else if previous.Day == report.Day && slices.EqualFunc(previous.Tenants, report.Tenants, sameFigures) {
+			return nil
 		}
 	}
 	next, err := usagereport.Encode(report)

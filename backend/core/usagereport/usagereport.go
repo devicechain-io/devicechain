@@ -37,7 +37,7 @@ const (
 	// the longest rows take 3 MiB; the rest is room for later fields.
 	maxDecoded = 8 << 20
 	// maxCount is over a million a second for a whole day. MaxTenants of them for 31 days sum to
-	// 3.1e16, so an instance's month, and a day of 9,000 instances, stay exact in 64 bits.
+	// 3.1e16, which leaves a reader room in 64 bits for tenants it keeps from earlier reports.
 	maxCount = int64(100_000_000_000)
 	// MaxClockSkew is how far PublishedAt may be ahead of the reader's clock.
 	MaxClockSkew = 5 * time.Minute

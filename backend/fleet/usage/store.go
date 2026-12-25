@@ -137,6 +137,11 @@ func (s *Store) Sources(ctx context.Context, project, cluster string) ([]Source,
 // under. What was read may come from another cluster and is not stored.
 var errEnrollmentChanged = errors.New("the enrollment changed while usage was collected")
 
+// maxHeld bounds one instance's day together with the tenants that later reports no longer name.
+// It is far above what one report holds, so those do not block a correction. With the largest
+// valid figures a full month still sums to 3.1e17, which is exact in 64 bits.
+const maxHeld = 10 * usagereport.MaxTenants
+
 var (
 	errNotVerified = errors.New("the cluster's live enrollment could not be verified")
 	// errRefused means the report can never be stored as it is.
@@ -189,9 +194,8 @@ func (s *Store) Checked(ctx context.Context, source Source, problem Problem) err
 
 // Apply stores one day's report unless the store already holds this publication or a later one.
 // A sealed figure is only ever replaced by another sealed figure, and the change is recorded.
-// The source must be registered. A report from the future is refused, and so is one that would
-// take the day past usagereport.MaxTenants together with the tenants it no longer names: that
-// bound is what keeps the sums inside 64 bits.
+// The source must be registered. A report from the future is refused, and so is one with more
+// than usagereport.MaxTenants tenants or one that would take the day past maxHeld.
 func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Report) error {
 	return s.enrolled(ctx, source, func(tx *gorm.DB) error {
 		now, err := rdb.WallNow(tx, s.now)
@@ -230,7 +234,7 @@ func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Rep
 				added++
 			}
 		}
-		if len(held)+added > usagereport.MaxTenants {
+		if len(held)+added > maxHeld {
 			return errRefused
 		}
 		var rows []dayRow

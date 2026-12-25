@@ -386,6 +386,14 @@ type TenantAdmission {
     createdAt: String!
 }
 
+"""(Preview: may change in a minor release.) One page of tenants, in token order."""
+type TenantAdmissionPage {
+    """(Preview: may change in a minor release.) At most 1000 tenants."""
+    entries: [TenantAdmission!]!
+    """(Preview: may change in a minor release.) Pass it as `after` to read the next page; null on the last page."""
+    nextCursor: String
+}
+
 """Effective tenant-wide agent actuation from the policy owner."""
 type TenantAgentActuationState {
     """The tenant token requested by the caller."""
@@ -1374,11 +1382,14 @@ type Query {
     # nameable only from a list. Tokens only: an iteration key, not tenant records.
     tenantTokens: [String!]!
     """
-    (Preview: may change in a minor release.) Service-only: the token and creation time of every
-    tenant on the instance, so that a service reporting on all tenants starts each one on the day
-    it was created. Requires a service token with tenant:read.
+    (Preview: may change in a minor release.) Service-only: one page of the token and creation time
+    of every tenant on the instance, so that a service reporting on all tenants starts each one on
+    the day it was created. Requires a service token with tenant:read.
     """
-    tenantAdmissions: [TenantAdmission!]!
+    tenantAdmissions(
+        """The nextCursor of the previous page; omit for the first page. A malformed cursor fails the request."""
+        after: String
+    ): TenantAdmissionPage!
     """
     The user the access token belongs to. Fails with an authentication error if the request
     carries no valid access token.

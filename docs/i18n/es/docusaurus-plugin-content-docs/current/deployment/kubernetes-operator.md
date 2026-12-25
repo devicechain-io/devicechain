@@ -484,6 +484,8 @@ Una solicitud lleva un token de identidad del emisor configurado del proveedor, 
 
 El proveedor puede recopilar el uso diario cerrado de cada instancia inscrita y sumarlo por instancia, inquilino y mes. El propietario de cada instancia tiene que [publicar las cifras](./running-as-a-service.md#publishing-usage) y dar acceso a ellas a la identidad de Kubernetes del proveedor. El observador del clúster las lee entonces cada diez minutos con el mismo kubeconfig que usa para el inventario y las conserva en la base de datos del proveedor cuando la instancia ya no las tiene.
 
+El endpoint de ese kubeconfig tiene que llegar siempre al mismo clúster. No pongas ahí un balanceador de carga ni un nombre DNS que apunte a varios clústeres. El proveedor detecta que el endpoint ha pasado a otro clúster, pero no puede detectar un endpoint que envía cada petición a uno distinto, y entonces podría guardar el uso de una instancia con el mismo nombre en el clúster equivocado.
+
 Leer el uso requiere el permiso de proyecto `usage:read`. Un proveedor nuevo se lo concede a su primer administrador. En un proveedor existente, concédelo con [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant).
 
 En la [consola del proveedor](./fleet-manager.md#provider-console), abre tu proyecto y elige **Ver el uso**. La página muestra los totales del mes, un gráfico por día y una tabla de instancias. Selecciona una instancia para ver sus inquilinos, y un inquilino para ver sus días y correcciones. Un día pendiente aparece rayado en el gráfico, y un día que alguna instancia aún no ha cerrado se dibuja más claro. Dos botones descargan el mes en CSV.
@@ -504,7 +506,7 @@ Cómo leer las cifras:
 - El día de un inquilino es `absent` cuando la instancia informó de ese día y el inquilino no estaba en ella. No es un día pendiente ni un cero.
 - Si la instancia cambia más tarde una cifra cerrada, la nueva sustituye a la anterior. Las `corrections` del inquilino conservan ambas.
 - Cuando no se puede leer una instancia, se conservan sus últimas cifras. `ageSeconds` es el tiempo desde la última recopilación completa y `problem` indica qué ocurre: `off` (la instancia no publica nada), `denied`, `unreachable`, `unverified` (el clúster responde, pero su registro no es el que consta en el proveedor o no está verificado) o `damaged`.
-- `damaged` significa que faltan algunos informes o que se rechazaron. Los demás se guardaron. Un informe se rechaza si su día aún no ha terminado, si según el reloj del proveedor tiene una fecha futura o si el día llegaría a tener más de 10.000 inquilinos, incluidos los eliminados que el proveedor aún conserva.
+- `damaged` significa que faltan algunos informes o que se rechazaron. Los demás se guardaron. Un informe se rechaza si su día aún no ha terminado, si según el reloj del proveedor tiene una fecha futura, si contiene más de 10.000 inquilinos o si con él el día llegaría a tener más de 100.000, incluidos los eliminados que el proveedor aún conserva.
 - Las llamadas de IA, los envíos de conectores y los bytes almacenados aparecen en `notAvailable`, porque las instancias no los cierran.
 
 Una instancia conserva 62 días. Si el proveedor estuvo ausente más tiempo, los días intermedios quedan pendientes. Una instancia se identifica por el ID de su clúster y su nombre, así que una que restaures en un clúster registrado con otro ID cuenta como una segunda instancia.

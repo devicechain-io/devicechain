@@ -6,7 +6,6 @@ package usage
 import (
 	"context"
 	"errors"
-	"strconv"
 	"testing"
 	"time"
 
@@ -250,24 +249,41 @@ func TestAReportFromTheFutureDoesNotFreezeTheDay(t *testing.T) {
 }
 
 // Each publication names other tenants, and the store keeps those it no longer names.
+func TestTenantsKeptFromEarlierReportsDoNotBlockACorrection(t *testing.T) {
+	f := newFixture(t)
+	f.seed(t, usagereport.MaxTenants)
+	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a0", EventsIngested: count(7)}, usagereport.Tenant{Token: "b", EventsIngested: count(3)})
+	f.collect()
+	got := f.month().Instances[0]
+	require.EqualValues(t, usagereport.MaxTenants+1, f.rows())
+	require.EqualValues(t, 999_900_000_000_010, *got.Totals.EventsIngested.Total)
+	require.NotEqual(t, ProblemDamaged, got.Problem)
+}
+
 func TestOneDayNeverHoldsMoreThanTheTenantLimit(t *testing.T) {
 	f := newFixture(t)
-	var full []dayRow
-	for i := range usagereport.MaxTenants {
-		full = append(full, dayRow{ProjectID: "p", ClusterID: "east", InstanceName: "acme", Day: "2026-12-01",
-			Tenant: "a" + strconv.Itoa(i), EventsIngested: count(100_000_000_000)})
-	}
-	require.NoError(t, f.row.CreateInBatches(&full, 1000).Error)
+	f.seed(t, maxHeld)
 	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "b", EventsIngested: count(1)})
 	f.collect()
-	require.EqualValues(t, usagereport.MaxTenants, f.rows())
+	require.EqualValues(t, maxHeld, f.rows())
 	got := f.month().Instances[0]
 	require.Equal(t, ProblemDamaged, got.Problem)
-	require.EqualValues(t, 1_000_000_000_000_000, *got.Totals.EventsIngested.Total)
+	require.EqualValues(t, 10_000_000_000_000_000, *got.Totals.EventsIngested.Total)
+	source := Source{ProjectID: "p", ClusterID: "east", InstanceName: "acme", EnrollmentUID: "e1"}
+	require.ErrorIs(t, f.Apply(t.Context(), source, usagereport.Report{Instance: "acme", Day: "2026-12-02", PublishedAt: f.at,
+		Tenants: make([]usagereport.Tenant, usagereport.MaxTenants+1)}), errRefused)
 	// A tenant that is already held is still corrected.
 	f.publish(t, "2026-12-01", f.at, usagereport.Tenant{Token: "a0", EventsIngested: count(0)})
 	f.collect()
-	require.EqualValues(t, 999_900_000_000_000, *f.month().Instances[0].Totals.EventsIngested.Total)
+	require.EqualValues(t, 9_999_900_000_000_000, *f.month().Instances[0].Totals.EventsIngested.Total)
+}
+
+// seed stores a day that already holds n tenants with the highest valid figure.
+func (f *usageFixture) seed(t *testing.T, n int) {
+	t.Helper()
+	require.NoError(t, f.row.Exec(`INSERT INTO provider_usage_days (project_id, cluster_id, instance_name, tenant, epoch, day, events_ingested)
+		WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
+		SELECT 'p', 'east', 'acme', 'a' || i, '', '2026-12-01', 100000000000 FROM n`, n).Error)
 }
 
 func TestReusedTenantNameIsAnotherTenant(t *testing.T) {

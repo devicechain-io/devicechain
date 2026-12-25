@@ -397,13 +397,26 @@ func (r *TenantAdmissionResolver) CreatedAt() string {
 	return r.tenant.CreatedAt.UTC().Format(time.RFC3339Nano)
 }
 
-// TenantAdmissions lists every tenant with its creation time. Services only: like TenantTokens it
-// names tenants other than the caller's.
-func (r *SchemaResolver) TenantAdmissions(ctx context.Context) ([]*TenantAdmissionResolver, error) {
+// TenantAdmissionPageResolver resolves the TenantAdmissionPage GraphQL type.
+type TenantAdmissionPageResolver struct {
+	entries []*TenantAdmissionResolver
+	next    *string
+}
+
+func (r *TenantAdmissionPageResolver) Entries() []*TenantAdmissionResolver { return r.entries }
+func (r *TenantAdmissionPageResolver) NextCursor() *string                 { return r.next }
+
+// TenantAdmissions pages through every tenant with its creation time. Services only: like
+// TenantTokens it names tenants other than the caller's.
+func (r *SchemaResolver) TenantAdmissions(ctx context.Context, args struct{ After *string }) (*TenantAdmissionPageResolver, error) {
 	if err := auth.AuthorizeService(ctx, auth.TenantRead); err != nil {
 		return nil, err
 	}
-	tenants, err := r.getIdentityManager(ctx).TenantAdmissions(ctx)
+	var after string
+	if args.After != nil {
+		after = *args.After
+	}
+	tenants, next, err := r.getIdentityManager(ctx).TenantAdmissions(ctx, after)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +424,7 @@ func (r *SchemaResolver) TenantAdmissions(ctx context.Context) ([]*TenantAdmissi
 	for _, tenant := range tenants {
 		out = append(out, &TenantAdmissionResolver{tenant: tenant})
 	}
-	return out, nil
+	return &TenantAdmissionPageResolver{entries: out, next: next}, nil
 }
 
 // CurrentIdentityResolver resolves the CurrentIdentity GraphQL type: the global

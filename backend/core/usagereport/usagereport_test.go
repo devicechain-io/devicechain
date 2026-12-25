@@ -114,8 +114,7 @@ func TestAFullReportOfTheLongestRowsFitsTheExpansionLimit(t *testing.T) {
 		EventsIngested: count(maxCount), RegisteredDevices: count(maxCount), CommandsAccepted: count(maxCount)})
 	require.NoError(t, err)
 	require.Less(t, len(row)*MaxTenants, maxDecoded/2)
-	require.Positive(t, 31*maxCount*MaxTenants)
-	require.Less(t, maxCount*MaxTenants, math.MaxInt64/int64(9000))
+	require.Less(t, 31*maxCount*MaxTenants, math.MaxInt64/int64(200))
 }
 
 func TestCheckTimeRefusesTheFuture(t *testing.T) {

@@ -912,10 +912,10 @@ func (m *Manager) ListTenantTokens(ctx context.Context) ([]string, error) {
 	return tokens, nil
 }
 
-// TenantAdmissions lists every tenant's token and creation time, for a service that reports on
-// all of them.
-func (m *Manager) TenantAdmissions(ctx context.Context) ([]iam.Tenant, error) {
-	return m.iam.TenantAdmissions(ctx)
+// TenantAdmissions pages through every tenant's token and creation time, for a service that
+// reports on all of them.
+func (m *Manager) TenantAdmissions(ctx context.Context, after string) ([]iam.Tenant, *string, error) {
+	return m.iam.TenantAdmissions(ctx, after)
 }
 
 // SetTenantLogo writes ONLY the caller's own branding_logo column and returns its
