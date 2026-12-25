@@ -134,5 +134,8 @@ func TestClaimsV20CDStageDuringDispatch(t *testing.T) {
 	require.EqualValues(t, 1, <-claimed)
 	if !control.Enforced {
 		require.Equal(t, 1, writer.count(), "the dropped trigger must break the fence")
+	} else {
+		// The stand-in for the previous release claims and publishes nothing.
+		require.Zero(t, writer.count())
 	}
 }
