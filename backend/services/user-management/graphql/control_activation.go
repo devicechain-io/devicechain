@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -137,6 +139,104 @@ func (*AdminResolver) AbortTenantControlActivation(ctx context.Context, args str
 		return nil, err
 	}
 	status, err := c.Abort(ctx, iam.ControlAbort{Tenant: in.Tenant, RequestID: in.RequestID, ExpectedEpoch: epoch, ExpectedIncarnation: uint(incarnation), Actor: operator.Username, Reason: in.Reason})
+	if err != nil {
+		return nil, err
+	}
+	return &controlActivationStatus{status}, nil
+}
+
+type tenantControlClaims struct{ claims *iam.ControlClaims }
+
+func (r *tenantControlClaims) Generation() string { return strconv.FormatInt(r.claims.Generation, 10) }
+func (r *tenantControlClaims) Live() string       { return strconv.FormatInt(r.claims.Live, 10) }
+func (r *tenantControlClaims) Incarnation() string {
+	return strconv.FormatUint(uint64(r.claims.Incarnation), 10)
+}
+func (r *tenantControlClaims) Confirmed() bool { return r.claims.Confirmed }
+func (r *tenantControlClaims) RequestID() *string {
+	if r.claims.Epoch == 0 {
+		return nil
+	}
+	return &r.claims.RequestID
+}
+func (r *tenantControlClaims) Epoch() *string {
+	if r.claims.Epoch == 0 {
+		return nil
+	}
+	epoch := strconv.FormatInt(r.claims.Epoch, 10)
+	return &epoch
+}
+func (r *tenantControlClaims) NextAfter() *string {
+	if r.claims.Next == 0 {
+		return nil
+	}
+	next := strconv.FormatUint(r.claims.Next, 10)
+	return &next
+}
+func (r *tenantControlClaims) Claims() []*tenantControlClaim {
+	out := make([]*tenantControlClaim, 0, len(r.claims.Claims))
+	for _, c := range r.claims.Claims {
+		out = append(out, &tenantControlClaim{c})
+	}
+	return out
+}
+
+type tenantControlClaim struct{ claim cj.LiveClaim }
+
+func (r *tenantControlClaim) Token() string     { return r.claim.Token }
+func (r *tenantControlClaim) Holder() string    { return r.claim.Holder }
+func (r *tenantControlClaim) ScopeKind() string { return r.claim.ScopeKind }
+func (r *tenantControlClaim) Scope() string     { return r.claim.Scope }
+func (r *tenantControlClaim) Reason() string    { return r.claim.Reason }
+func (r *tenantControlClaim) ExpiresAt() string { return r.claim.ExpiresAt.Format(time.RFC3339Nano) }
+
+func (*AdminResolver) TenantControlClaims(ctx context.Context, args struct {
+	Tenant string
+	After  *string
+}) (*tenantControlClaims, error) {
+	if _, err := controlOperator(ctx, auth.TenantRead); err != nil {
+		return nil, err
+	}
+	var after uint64
+	if args.After != nil {
+		var err error
+		if after, err = strconv.ParseUint(*args.After, 10, 63); err != nil {
+			return nil, integrity.NewRefusal(integrity.ClassInvalid, "invalid control claims cursor")
+		}
+	}
+	c, err := coordinator(ctx)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := c.Claims(ctx, args.Tenant, after)
+	if err != nil {
+		return nil, err
+	}
+	return &tenantControlClaims{claims}, nil
+}
+
+func (*AdminResolver) ConfirmTenantControlClaims(ctx context.Context, args struct {
+	Request struct {
+		Tenant, RequestID, ExpectedIncarnation, ExpectedEpoch, ClaimGeneration, Reason, Incident string
+	}
+}) (*controlActivationStatus, error) {
+	operator, err := controlOperator(ctx, auth.TenantWrite)
+	if err != nil {
+		return nil, err
+	}
+	in := args.Request
+	incarnation, err := strconv.ParseUint(in.ExpectedIncarnation, 10, strconv.IntSize)
+	epoch, other := strconv.ParseInt(in.ExpectedEpoch, 10, 64)
+	generation, last := strconv.ParseInt(in.ClaimGeneration, 10, 64)
+	if err != nil || other != nil || last != nil || incarnation == 0 || epoch <= 0 || generation < 0 {
+		return nil, integrity.NewRefusal(integrity.ClassInvalid, "invalid control return identity or claim generation")
+	}
+	c, err := coordinator(ctx)
+	if err != nil {
+		return nil, err
+	}
+	status, err := c.ConfirmClaims(ctx, iam.ControlConfirmation{Tenant: in.Tenant, RequestID: in.RequestID, ExpectedIncarnation: uint(incarnation),
+		ExpectedEpoch: epoch, ClaimGeneration: generation, Actor: operator.Username, Reason: in.Reason, Incident: in.Incident})
 	if err != nil {
 		return nil, err
 	}

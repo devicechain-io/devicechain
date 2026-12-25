@@ -27,6 +27,7 @@ type OwnerChallengeRequest struct {
 	Continuity []byte
 	BrokerLook *PublisherBrokerLook `json:",omitempty"`
 	Review     *PublisherReview     `json:",omitempty"`
+	Claims     *ClaimsLook          `json:",omitempty"`
 }
 
 // PublisherBrokerLook asks DM for topology only, even if the publisher is
@@ -114,6 +115,7 @@ type ownerAcknowledgement struct {
 	Protocol    int32
 	Brokers     *ShadowBrokerObservation `json:",omitempty"`
 	Review      *PublisherReviewed       `json:",omitempty"`
+	Claims      *ClaimsSeen              `json:",omitempty"`
 }
 
 func challengePurposes(renew bool) (ActivationPurpose, ActivationPurpose) {
@@ -145,6 +147,9 @@ func openOwnerChallenge(raw []byte, boot OwnerBoot, renew bool, live KeyLookup, 
 		return q, ErrOwnerProof
 	}
 	if q.Review != nil && (renew || boot.Area != CommandDelivery || q.BrokerLook != nil || !q.Review.valid()) {
+		return q, ErrOwnerProof
+	}
+	if q.Claims != nil && (renew || boot.Area != DeviceManagement || q.BrokerLook != nil || q.Claims.Tenant == "") {
 		return q, ErrOwnerProof
 	}
 	return q, nil
@@ -188,7 +193,8 @@ func verifyOwnerChallenge(boot OwnerBoot, renew bool, request, answer []byte, li
 	var a ownerAcknowledgement
 	if len(answer) <= activationEvidenceHeader || decodeOwner(answer[activationEvidenceHeader:], &a) != nil ||
 		a.Protocol != WriterProtocol || a.Request != sha256.Sum256(request) || (a.Brokers != nil) != (q.BrokerLook != nil) ||
-		(a.Review != nil) != (q.Review != nil) || a.Review != nil && !a.Review.answers(*q.Review) {
+		(a.Review != nil) != (q.Review != nil) || a.Review != nil && !a.Review.answers(*q.Review) ||
+		(a.Claims != nil) != (q.Claims != nil) || a.Claims != nil && !a.Claims.answers(*q.Claims) {
 		return none, ErrOwnerProof
 	}
 	c, err := VerifyOwnerEndorsement(boot, a.Endorsement, live, now)
@@ -262,6 +268,17 @@ func (t *OwnerTransport) challenge(ctx context.Context, raw []byte, renew bool) 
 			return nil, err
 		}
 		a.Review = &r
+	}
+	if q.Claims != nil {
+		dm, ok := t.api.(claimsReader)
+		if !ok {
+			return nil, ErrStoreUnavailable
+		}
+		seen, err := dm.LookAtClaims(ctx, *q.Claims)
+		if err != nil {
+			return nil, err
+		}
+		a.Claims = &seen
 	}
 	_, purpose := challengePurposes(renew)
 	data, err := ownerBytes(a)

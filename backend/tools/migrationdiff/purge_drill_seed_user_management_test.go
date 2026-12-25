@@ -17,6 +17,9 @@ func seedTenantUserManagement(t *testing.T, db *gorm.DB, tenant string, base int
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_shadow_receipts
 		(tenant_id, incarnation, request_id, request_hash, revision)
 		VALUES (?, ?, 'noop', sha256('noop'), 1)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "user-management".iam_control_return_confirmations
+		(tenant_id, incarnation, request_id, claim_generation, epoch, actor, reason, incident, created_at)
+		VALUES (?, ?, 'back', 0, 2, 'operator', 'purge', 'INC-1', now())`, tenant, base)
 	mustExec(t, db, `INSERT INTO "user-management".iam_control_delivery_recovery
 		(tenant_id, incarnation, epoch, request_id, target, revision, placement_group, placement_epoch,
 		 proof_round, census_hash, device_floor, command_floor, reason, created_at, device_hold_ack)

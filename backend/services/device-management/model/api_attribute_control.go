@@ -156,9 +156,12 @@ func (api *Api) readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement
 		if err != nil {
 			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
 		}
-		live, err = api.controlWritePlacement(db.Statement.Context, i.binding(), route, now)
-		if err != nil {
-			return active, errControlDeferred
+		// A tenant whose return to SHADOW is released has no signed placement any more.
+		// Like one that never enforced, it writes wherever its rows are.
+		if policy.Effective != control.ModeShadow {
+			if live, err = api.controlWritePlacement(db.Statement.Context, i.binding(), route, now); err != nil {
+				return active, errControlDeferred
+			}
 		}
 		epoch, err := controlEpoch(db, tenant, now)
 		if err != nil || epoch != i.ErasureEpoch {
