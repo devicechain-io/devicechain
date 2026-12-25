@@ -579,5 +579,8 @@ func (api *Api) move(ctx context.Context, token string, op Op, actor string, not
 	if err != nil {
 		return nil, err
 	}
+	if op != OpResume {
+		api.stopActing(ctx, tenant, token)
+	}
 	return in, nil
 }

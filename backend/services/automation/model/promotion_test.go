@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -21,8 +22,12 @@ import (
 
 type promotionStandingFunc func(context.Context, []PromotionSession) error
 
-func (f promotionStandingFunc) CheckIntentReviewers(ctx context.Context, sessions []PromotionSession) error {
-	return f(ctx, sessions)
+func (f promotionStandingFunc) CheckIntentReviewers(ctx context.Context, sessions []PromotionSession) ([]PromotionReviewer, error) {
+	var out []PromotionReviewer
+	for i, session := range sessions {
+		out = append(out, PromotionReviewer{session.Principal, fmt.Sprintf("identity-%d", i+1)})
+	}
+	return out, f(ctx, sessions)
 }
 
 func reviewContext(tenant, username string, at time.Time) context.Context {

@@ -13,60 +13,58 @@ import (
 	"github.com/devicechain-io/dc-automation/seamclient/seamtest"
 )
 
-const executionBody = `{"state":"ACTIVE","termsDigest":"t","approvalDigest":"a","approvalRound":2}`
-
 func TestTheExecutionCallsCarryTheExactTerms(t *testing.T) {
 	wave := seamtest.Data("runIntentWave", `{"code":null}`)
 	dm := seamtest.NewDeviceManagement(t, func(r seamtest.Request) seamtest.Reply {
 		switch r.Field() {
-		case "intentExecution":
-			return seamtest.Data("intentExecution", executionBody)
+		case "intentPermits":
+			return seamtest.Data("intentPermits", `[{"permitId":"7","intentToken":"lights","approvalDigest":"a","approvalRound":2}]`)
 		case "offerIntentExecution":
-			return seamtest.Data("offerIntentExecution", executionBody)
+			return seamtest.Data("offerIntentExecution", `{"state":"OFFERED","termsDigest":"t"}`)
 		}
 		return wave
 	})
 	c := newClient(t, dm)
-	want := &model.ExecutionState{State: "ACTIVE", TermsDigest: "t", ApprovalDigest: "a", ApprovalRound: 2}
-	got, err := c.Execution(tenantCtx(t), "lights")
+	permits, err := c.Permits(tenantCtx(t))
 	require.NoError(t, err)
-	require.Equal(t, want, got)
+	require.Equal(t, []model.ExecutionPermit{{ID: "7", Token: "lights", ApprovalDigest: "a", ApprovalRound: 2}}, permits)
 
-	got, err = c.OfferExecution(tenantCtx(t), model.ExecutionOffer{IntentID: 9, Token: "lights", Version: 3, Epoch: 4, CompilerBuild: "b",
-		Spec: "{}", SpecDigest: "s", ApprovalDigest: "a", ApprovalRound: 2, ExpiresAt: time.Unix(0, 0), Members: []byte{1, 2}})
+	got, err := c.OfferExecution(tenantCtx(t), model.ExecutionOffer{IntentID: 9, Token: "lights", Version: 3, Epoch: 4, CompilerBuild: "b",
+		Spec: "{}", SpecDigest: "s", ApprovalDigest: "a", ApprovalRound: 2, ExpiresAt: time.Unix(0, 0), Members: []byte{1, 2},
+		Reviewers: []model.PromotionReviewer{{Principal: "rae", Incarnation: "i"}}})
 	require.NoError(t, err)
-	require.Equal(t, want, got)
+	require.Equal(t, &model.ExecutionState{State: "OFFERED", TermsDigest: "t"}, got)
 
-	code, err := c.RunWave(tenantCtx(t), model.ExecutionWave{IntentID: 9, Token: "lights", Version: 3, Epoch: 4, SpecDigest: "s",
-		ApprovalDigest: "a", ApprovalRound: 2})
+	code, err := c.RunWave(tenantCtx(t), "7", "")
 	require.NoError(t, err)
 	require.Empty(t, code)
-	wave = seamtest.Data("runIntentWave", `{"code":"WAVE_NOT_DUE"}`)
-	code, err = c.RunWave(tenantCtx(t), model.ExecutionWave{Token: "lights"})
+	wave = seamtest.Data("runIntentWave", `{"code":"PLAN_CHANGED"}`)
+	code, err = c.RunWave(tenantCtx(t), "7", "PLAN_CHANGED")
 	require.NoError(t, err)
-	require.Equal(t, "WAVE_NOT_DUE", code)
+	require.Equal(t, "PLAN_CHANGED", code)
 
 	reqs := dm.Requests()
 	require.Len(t, reqs, 4)
 	require.Equal(t, map[string]any{"input": map[string]any{"intentId": "9", "intentToken": "lights", "version": float64(3), "epoch": "4",
 		"compilerBuild": "b", "spec": "{}", "specDigest": "s", "approvalDigest": "a", "approvalRound": float64(2),
-		"expiresAt": "1970-01-01T00:00:00Z", "members": "AQI="}}, reqs[1].Variables)
-	require.Equal(t, map[string]any{"input": map[string]any{"intentId": "9", "intentToken": "lights", "version": float64(3), "epoch": "4",
-		"specDigest": "s", "approvalDigest": "a", "approvalRound": float64(2), "standing": false}}, reqs[2].Variables)
+		"expiresAt": "1970-01-01T00:00:00Z", "members": "AQI=", "reviewers": []any{map[string]any{"principal": "rae", "incarnation": "i"}}}}, reqs[1].Variables)
+	require.Equal(t, map[string]any{"permitId": "7"}, reqs[2].Variables)
+	require.Equal(t, map[string]any{"permitId": "7", "stopCode": "PLAN_CHANGED"}, reqs[3].Variables)
 }
 
 func TestAnIncompleteExecutionAnswerIsNoAnswer(t *testing.T) {
-	reply := seamtest.Data("intentExecution", "null")
+	var reply seamtest.Reply
 	dm := seamtest.NewDeviceManagement(t, func(seamtest.Request) seamtest.Reply { return reply })
 	c := newClient(t, dm)
-	got, err := c.Execution(tenantCtx(t), "lights")
-	require.NoError(t, err)
-	require.Nil(t, got, "null is device-management saying it holds none")
-
-	reply = seamtest.Data("intentExecution", `{"state":"ACTIVE","termsDigest":"t","approvalDigest":"a","approvalRound":null}`)
-	_, err = c.Execution(tenantCtx(t), "lights")
+	for _, body := range []string{"null", `[{"permitId":"7","intentToken":"lights","approvalDigest":null}]`} {
+		reply = seamtest.Data("intentPermits", body)
+		_, err := c.Permits(tenantCtx(t))
+		require.Error(t, err)
+	}
+	reply = seamtest.Data("offerIntentExecution", `{"state":"OFFERED","termsDigest":null}`)
+	_, err := c.OfferExecution(tenantCtx(t), model.ExecutionOffer{})
 	require.Error(t, err)
 	reply = seamtest.Data("runIntentWave", "null")
-	_, err = c.RunWave(tenantCtx(t), model.ExecutionWave{Token: "lights"})
+	_, err = c.RunWave(tenantCtx(t), "7", "")
 	require.Error(t, err)
 }

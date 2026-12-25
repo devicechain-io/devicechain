@@ -35,6 +35,9 @@ import (
 // hack/check-dashboards.sh resolves an alert's series to the registration by reading one.
 const reconcilerTask = "intent-reconciler"
 
+// permitTask is the pass that confirms each acting intent's approval, by the same naming rule.
+const permitTask = "intent-permits"
+
 // The outcome label of intent_evaluations_total: how one evaluation a pass started ended.
 const (
 	// evalRecorded, evalUnchanged, evalDiscarded and evalDependencyFailure are the four ways an
@@ -165,7 +168,9 @@ var Reconciler *intentReconciler
 type intentReconciler struct {
 	reconciler *model.Reconciler
 	task       *core.PeriodicTask
-	metrics    *evaluationMetrics
+	// permits confirms, once a minute, the approval behind every permit to act.
+	permits *core.PeriodicTask
+	metrics *evaluationMetrics
 }
 
 // observerOf is the evaluation's view of device-management over its client, or none.
@@ -205,12 +210,6 @@ func buildIntentReconciler(ms *core.Microservice, store *model.Api, device *svcc
 	}
 	metrics := newEvaluationMetrics(ms)
 	reconciler.Report = metrics.observe
-	reconciler.Wave = func(cand model.TickCandidate, code string, err error) {
-		if err != nil {
-			log.Warn().Err(err).Str("tenant", cand.TenantID).Int64("intent", cand.IntentID).Str("code", code).
-				Msg("An acting intent's next bulk change could not be requested; its next evaluation asks again.")
-		}
-	}
 	backlog := ms.NewGauge("intent_due_backlog", "Number of due intents in the bounded pending-work sample.")
 	oldest := ms.NewGauge("intent_oldest_due_seconds", "Seconds since the oldest pending intent became due.")
 	reconciler.Backlog = func(stats model.DueBacklog) {
@@ -222,6 +221,15 @@ func buildIntentReconciler(ms *core.Microservice, store *model.Api, device *svcc
 		core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("intent_reconciler"))
 	if err := r.task.Initialize(context.Background()); err != nil {
 		return nil, fmt.Errorf("automation: initializing the intent reconciler: %w", err)
+	}
+	r.permits = core.NewPeriodicTask(area, permitTask, model.PermitInterval, func(ctx context.Context) error {
+		if !held() {
+			return core.ErrPassSkipped
+		}
+		return store.ConfirmPermits(ctx)
+	}, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("intent_permits"))
+	if err := r.permits.Initialize(context.Background()); err != nil {
+		return nil, fmt.Errorf("automation: initializing the permit pass: %w", err)
 	}
 	return r, nil
 }
@@ -236,7 +244,7 @@ func (r *intentReconciler) Start(ctx context.Context) error {
 	if r == nil {
 		return errNoReconciler
 	}
-	return r.task.Start(ctx)
+	return errors.Join(r.task.Start(ctx), r.permits.Start(ctx))
 }
 
 // Stop ends the passes and then waits for the evaluations they started.
@@ -252,7 +260,7 @@ func (r *intentReconciler) Stop(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
-	err := r.task.Stop(ctx)
+	err := errors.Join(r.task.Stop(ctx), r.permits.Stop(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -271,5 +279,5 @@ func (r *intentReconciler) terminate(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
-	return r.task.Terminate(ctx)
+	return errors.Join(r.task.Terminate(ctx), r.permits.Terminate(ctx))
 }

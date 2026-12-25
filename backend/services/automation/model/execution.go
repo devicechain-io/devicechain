@@ -6,24 +6,42 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
 // CodeApprovalNotCurrent refuses terms whose review is not approved, or no longer covers the intent.
 const CodeApprovalNotCurrent = "APPROVAL_NOT_CURRENT"
 
-// executionActive is the one state of device-management's permission in which an intent acts.
-const executionActive = "ACTIVE"
+// Why the approval behind a permit no longer stands. device-management closes the permit with it.
+const (
+	permitWithdrawn   = "APPROVAL_WITHDRAWN"
+	permitSuspended   = "INTENT_SUSPENDED"
+	permitRetired     = "INTENT_RETIRED"
+	permitPlanChanged = "PLAN_CHANGED"
+)
 
-// ExecutionState is what device-management holds about one intent's permission to act.
-type ExecutionState struct {
-	State, TermsDigest, ApprovalDigest string
-	ApprovalRound                      int32
+const (
+	// PermitInterval is how often each open permit's approval is confirmed. device-management lets a
+	// permit post for five minutes after each confirmation.
+	PermitInterval = time.Minute
+	permitWorkers  = 4
+	permitBudget   = 45 * time.Second
+)
+
+// ExecutionState is what device-management holds once the terms were offered.
+type ExecutionState struct{ State, TermsDigest string }
+
+// ExecutionPermit is one open permit in device-management: a person let this approval act.
+type ExecutionPermit struct {
+	ID, Token, ApprovalDigest string
+	ApprovalRound             int32
 }
 
 // ExecutionOffer is the terms of one finished review.
@@ -37,28 +55,17 @@ type ExecutionOffer struct {
 	ApprovalRound                   int32
 	ExpiresAt                       time.Time
 	Members                         []byte
-}
-
-// ExecutionWave asks for the next bulk change under one approval.
-type ExecutionWave struct {
-	IntentID       int64
-	Token          string
-	Version        int32
-	Epoch          int64
-	SpecDigest     string
-	ApprovalDigest string
-	ApprovalRound  int32
-	Standing       bool
+	Reviewers                       []PromotionReviewer
 }
 
 // Executor is device-management's side of an acting intent. 🔴 This area holds no authority over a
-// device: it offers terms a person must start there, and asks there for the next wave.
+// device: it offers terms a person must start there, and confirms there that an approval still stands.
 type Executor interface {
-	// Execution answers nil when device-management holds no permission for the intent.
-	Execution(ctx context.Context, token string) (*ExecutionState, error)
+	Permits(ctx context.Context) ([]ExecutionPermit, error)
 	OfferExecution(ctx context.Context, o ExecutionOffer) (*ExecutionState, error)
-	// RunWave answers why no bulk change was made, or empty when one was.
-	RunWave(ctx context.Context, w ExecutionWave) (string, error)
+	// RunWave confirms the permit, or closes it when stop says why its approval no longer stands. It
+	// answers why no bulk change was made, or empty when one was.
+	RunWave(ctx context.Context, permit, stop string) (string, error)
 }
 
 // approvedTerms reads the exact approval and judges it against the intent as it is now. standing is
@@ -122,7 +129,11 @@ func (api *Api) PrepareIntentExecution(ctx context.Context, token string, versio
 	for _, vote := range round.Votes {
 		sessions = append(sessions, vote.PromotionSession)
 	}
-	if api.PromotionStanding == nil || api.PromotionStanding.CheckIntentReviewers(ctx, sessions) != nil {
+	if api.PromotionStanding == nil {
+		return nil, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
+	}
+	reviewers, err := api.PromotionStanding.CheckIntentReviewers(ctx, sessions)
+	if err != nil {
 		return nil, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
 	}
 	v, err := versionOf(db, tenant, int64(in.ID), version)
@@ -134,49 +145,101 @@ func (api *Api) PrepareIntentExecution(ctx context.Context, token string, versio
 	}
 	return api.Execution.OfferExecution(ctx, ExecutionOffer{IntentID: int64(in.ID), Token: token, Version: version, Epoch: in.Epoch,
 		CompilerBuild: v.CompilerBuild, Spec: v.Spec, SpecDigest: v.SpecDigest, ApprovalDigest: digest, ApprovalRound: receipt.Round,
-		ExpiresAt: *round.ExpiresAt, Members: evidence.Subject.Members})
+		ExpiresAt: *round.ExpiresAt, Members: evidence.Subject.Members, Reviewers: reviewers})
 }
 
-// requestWave follows a completed evaluation. For a tenant that never opted into review it sends
-// nothing. For an intent device-management says is acting, it confirms the approval here and asks for
-// the next wave there; an approval that no longer stands is reported as such, which stops the intent.
-func (api *Api) requestWave(ctx context.Context, cand TickCandidate) (string, error) {
-	ctx = core.WithTenant(ctx, cand.TenantID)
-	db := api.RDB.DB(ctx)
-	policy, err := readActuationPolicy(db, cand.TenantID)
-	if err != nil || policy.Generation == 0 || api.Execution == nil {
-		return "", err
-	}
-	var in Intent
-	if err := db.Where("tenant_id = ? AND id = ?", cand.TenantID, cand.IntentID).Take(&in).Error; err != nil {
-		return "", err
-	}
-	state, err := api.Execution.Execution(ctx, in.Token)
-	if err != nil || state == nil || state.State != executionActive {
-		return "", err
-	}
-	_, _, standing, err := api.approvedTerms(db, &in, state.ApprovalDigest, state.ApprovalRound)
+// permitStop answers why the approval behind a permit no longer stands, or empty when it does. An error
+// means that is not known: the permit is neither confirmed nor closed, and it stops posting by itself.
+func (api *Api) permitStop(db *gorm.DB, tenant string, permit ExecutionPermit) (string, error) {
+	in, err := findIntent(db, tenant, permit.Token)
 	if err != nil {
 		return "", err
 	}
+	switch in.Lifecycle {
+	case string(intent.LifecycleSuspended):
+		return permitSuspended, nil
+	case string(intent.LifecycleRetired):
+		return permitRetired, nil
+	}
+	evidence, _, standing, err := api.approvedTerms(db, in, permit.ApprovalDigest, permit.ApprovalRound)
+	if err != nil {
+		return "", err
+	}
+	if !standing {
+		return permitWithdrawn, nil
+	}
 	var rt IntentRuntime
-	if err := db.Select("owner_qualifies").Where("tenant_id = ? AND intent_id = ?", cand.TenantID, cand.IntentID).Take(&rt).Error; err != nil {
+	if err := db.Select("owner_qualifies").Where("tenant_id = ? AND intent_id = ?", tenant, in.ID).Take(&rt).Error; err != nil {
 		return "", err
 	}
 	if !rt.OwnerQualifies.Valid {
-		return "", nil // The owner's standing is unknown: ask for nothing, and stop nothing.
+		return "", errors.New("the intent owner's standing is not known")
 	}
-	digest, err := publishedDigestOf(db, &in)
-	if err != nil {
-		return "", err
+	if !rt.OwnerQualifies.Bool {
+		return permitWithdrawn, nil
 	}
-	return api.Execution.RunWave(ctx, ExecutionWave{IntentID: int64(in.ID), Token: in.Token, Version: in.PublishedVersion.Int32,
-		Epoch: in.Epoch, SpecDigest: digest, ApprovalDigest: state.ApprovalDigest, ApprovalRound: state.ApprovalRound,
-		Standing: standing && rt.OwnerQualifies.Bool})
+	// device-management heeds this until the permit's first bulk change, which itself changes the plan.
+	current, err := api.promotionStillCurrent(db, evidence.Subject)
+	if err == nil && !current {
+		return permitPlanChanged, nil
+	}
+	return "", err
 }
 
-// waveDue says whether an evaluation observed the intent well enough to ask for a wave.
-func waveDue(ev Evaluation, err error) bool {
-	return err == nil && !ev.Result.Parked && !ev.Result.EpochMoved &&
-		(ev.Outcome == intent.OutcomeRecorded || ev.Outcome == intent.OutcomeUnchanged)
+// ConfirmPermits is one pass: for every tenant that ever opted into review it asks device-management for
+// the open permits, judges each approval here, and reports the answer there.
+func (api *Api) ConfirmPermits(ctx context.Context) error {
+	if api.Execution == nil {
+		return nil
+	}
+	tenants, err := api.RDB.TenantsWith(ctx, &IntentActuationPolicy{})
+	if err != nil {
+		return err
+	}
+	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
+		ctx, cancel := context.WithTimeout(ctx, permitBudget)
+		defer cancel()
+		return api.reportPermits(ctx, tenant, "")
+	})
+	return err
+}
+
+// reportPermits reports the tenant's permits: all of them, or, right after a person changed the intent
+// token names, only that its permit no longer stands.
+func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
+	permits, err := api.Execution.Permits(ctx)
+	if errors.Is(err, ErrSeamUnserved) {
+		return nil // An older device-management holds no permits.
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, permit := range permits {
+		if token != "" && permit.Token != token {
+			continue
+		}
+		stop, err := api.permitStop(api.RDB.DB(ctx), tenant, permit)
+		if err == nil && (token == "" || stop != "") {
+			_, err = api.Execution.RunWave(ctx, permit.ID, stop)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the permit of intent %s: %w", permit.Token, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// stopActing tells device-management at once that a person suspended, retired or revoked. It is best
+// effort: the next pass says it again, and with neither the permit stops posting by itself.
+func (api *Api) stopActing(ctx context.Context, tenant, token string) {
+	if api.Execution == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := api.reportPermits(ctx, tenant, token); err != nil {
+		log.Warn().Err(err).Str("tenant", tenant).Str("intent", token).
+			Msg("Unable to tell device-management at once that an intent may no longer act; the next pass tells it again")
+	}
 }

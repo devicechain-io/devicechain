@@ -32,7 +32,7 @@ func TestReviewStandingUsesOnlyTheReadQueryAndRefusesIncompleteAnswers(t *testin
 	require.Empty(t, validationErrors(schema, reviewStandingQuery))
 	sessions := []model.PromotionSession{{Principal: "first", Sid: "1"}, {Principal: "second", Sid: "2"}}
 	ctx := core.WithTenant(context.Background(), "acme")
-	first := `{"principal":"first","sid":"1","qualifies":true}`
+	first := `{"principal":"first","sid":"1","qualifies":true,"incarnation":"i1"}`
 	second := `{"principal":"second","sid":"2","qualifies":true}`
 	for _, tc := range []struct{ name, body string }{
 		{"transport", ""},
@@ -58,9 +58,10 @@ func TestReviewStandingUsesOnlyTheReadQueryAndRefusesIncompleteAnswers(t *testin
 					}
 					return json.Unmarshal([]byte(tc.body), out)
 				})}
-			err := client.CheckIntentReviewers(ctx, sessions)
+			reviewers, err := client.CheckIntentReviewers(ctx, sessions)
 			if tc.name == "qualified" {
 				require.NoError(t, err)
+				require.Equal(t, []model.PromotionReviewer{{Principal: "second"}, {Principal: "first", Incarnation: "i1"}}, reviewers)
 			} else {
 				require.Error(t, err)
 			}

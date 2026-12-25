@@ -28,35 +28,38 @@ func NewPromotionStandingWith(q Querier, url string) *PromotionStanding {
 }
 
 const reviewStandingQuery = `query IntentReviewStanding($sessions: [PrincipalSessionInput!]!) {
-	intentReviewStanding(sessions: $sessions) { principal sid qualifies }
+	intentReviewStanding(sessions: $sessions) { principal sid qualifies incarnation }
 }`
 
-func (c *PromotionStanding) CheckIntentReviewers(ctx context.Context, sessions []model.PromotionSession) error {
+func (c *PromotionStanding) CheckIntentReviewers(ctx context.Context, sessions []model.PromotionSession) ([]model.PromotionReviewer, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
-		return core.ErrNoTenant
+		return nil, core.ErrNoTenant
 	}
 	var answer struct {
 		Standing []struct {
 			model.PromotionSession
-			Qualifies bool `json:"qualifies"`
+			Qualifies   bool   `json:"qualifies"`
+			Incarnation string `json:"incarnation"`
 		} `json:"intentReviewStanding"`
 	}
 	if err := c.q.Query(ctx, c.url, tenant, reviewStandingQuery, map[string]any{"sessions": sessions}, &answer); err != nil {
-		return err
+		return nil, err
 	}
 	pending := make(map[model.PromotionSession]bool, len(sessions))
 	for _, s := range sessions {
 		pending[s] = true
 	}
+	reviewers := make([]model.PromotionReviewer, 0, len(sessions))
 	for _, row := range answer.Standing {
 		if !row.Qualifies || !pending[row.PromotionSession] {
-			return errors.New("user-management did not confirm reviewer standing")
+			return nil, errors.New("user-management did not confirm reviewer standing")
 		}
 		delete(pending, row.PromotionSession)
+		reviewers = append(reviewers, model.PromotionReviewer{Principal: row.Principal, Incarnation: row.Incarnation})
 	}
 	if len(pending) != 0 {
-		return errors.New("user-management did not answer for every reviewer")
+		return nil, errors.New("user-management did not answer for every reviewer")
 	}
-	return nil
+	return reviewers, nil
 }

@@ -102,10 +102,10 @@ const (
   }
 }`
 
-	executionQuery = `query IntentExecution($intentToken: String!) {
-  intentExecution(intentToken: $intentToken) {
-    state
-    termsDigest
+	permitsQuery = `query IntentPermits {
+  intentPermits {
+    permitId
+    intentToken
     approvalDigest
     approvalRound
   }
@@ -115,13 +115,11 @@ const (
   offerIntentExecution(input: $input) {
     state
     termsDigest
-    approvalDigest
-    approvalRound
   }
 }`
 
-	waveMutation = `mutation RunIntentWave($input: IntentWaveInput!) {
-  runIntentWave(input: $input) {
+	waveMutation = `mutation RunIntentWave($permitId: String!, $stopCode: String) {
+  runIntentWave(permitId: $permitId, stopCode: $stopCode) {
     code
   }
 }`
@@ -136,7 +134,7 @@ var (
 	previewDocument         = Document{Op: OpPreview, Field: "previewIntentBulkChange", Text: previewQuery}
 	standingDocument        = Document{Op: OpStanding, Field: "bulkChangeGranteeStanding", Text: standingQuery}
 	readinessDocument       = Document{Op: OpReadiness, Field: "intentBulkChangeReadiness", Text: readinessQuery}
-	executionDocument       = Document{Op: OpExecution, Field: "intentExecution", Text: executionQuery}
+	permitsDocument         = Document{Op: OpPermits, Field: "intentPermits", Text: permitsQuery}
 	offerDocument           = Document{Op: OpOffer, Field: "offerIntentExecution", Text: offerMutation}
 	waveDocument            = Document{Op: OpWave, Field: "runIntentWave", Text: waveMutation}
 )
@@ -147,8 +145,8 @@ var (
 // not serve the size fields.
 //
 // Exactly two are mutations. Neither confers authority: device-management keeps the first until a
-// person starts it, and judges the second on what that person started.
+// person starts it, and judges the second on the permit that person opened.
 func Documents() []Document {
 	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument, countsDocument,
-		executionDocument, offerDocument, waveDocument}
+		permitsDocument, offerDocument, waveDocument}
 }
