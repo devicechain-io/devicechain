@@ -112,6 +112,8 @@ DeviceChain avanza hacia permitir que un asistente actúe, no solo lea: reconoce
 | `act:rules` | Proponer reglas de detección para que una persona las revise. |
 | `act:updates` | Proponer despliegues de firmware para que una persona los revise. |
 | `act:annotate` | Añadir notas marcadas como escritas por el asistente. |
+| `act:bulk-changes` | Proponer un cambio masivo sobre una lista de dispositivos. Requiere `fleet:operate` y `device:write`. |
+| `act:intents` | Proponer una intención nueva, que una vez aprobada solo observa. Requiere `intent:write` y `device:read`. |
 
 **Tres interruptores, todos apagados por defecto.** Un alcance de acción se concede solo cuando se cumplen los tres. Se comprueban de nuevo al canjear el código de autorización y en cada renovación, así que apagar cualquiera de ellos termina las sesiones de asistente existentes en su siguiente renovación:
 
@@ -122,6 +124,8 @@ DeviceChain avanza hacia permitir que un asistente actúe, no solo lea: reconoce
 La sesión de un superusuario nunca recibe un alcance de acción. Un operador que quiera que un asistente actúe en un inquilino lo hace mediante una membresía en ese inquilino, como cualquier otra persona.
 
 **La política de agentes** es un documento JSON, en el formato `v1alpha1` (la clave `version`; un documento sin ella se lee como `v1alpha1`), que se guarda como borrador (`saveAgentPolicyDraft`) y se publica como una versión numerada (`publishAgentPolicy`). Las claves desconocidas y los valores no válidos se rechazan, y cada entrada de una lista (clientes, roles, comandos, grupos, permisos) solo puede contener letras, dígitos y `.` `_` `:` `-`. El interruptor de parada nunca se rechaza, contenga lo que contenga la política vigente. Publicar nunca edita una versión anterior: una reversión (`rollbackAgentPolicy`) vuelve a publicar un documento anterior como una versión nueva. Un cambio que **relaja** la política (habilitarla, añadir un cliente, más acciones automáticas, límites mayores, más aprobadores, menos aprobaciones, una antigüedad de verificación más larga) necesita un segundo factor verificado dentro de la antigüedad de verificación de la política, 15 minutos por defecto, y se rechaza con `STEP_UP_REQUIRED` en caso contrario. Un inicio de sesión completado con un código de recuperación solo cuenta cuando la política lo indica. Endurecer la política no necesita verificación adicional. Cada escritura queda registrada en el diario de auditoría, y ninguna puede hacerla un asistente ni una cuenta de servicio.
+
+**Los cambios masivos y las intenciones se rechazan hasta que la política los nombre**, de modo que una política publicada antes de que existieran no permite ninguno. `tools.bulkChanges` admite `mode` (`approve` o `refuse`), `maxDevices` y `twoPersonOverDevices`; `tools.intents` admite `mode`. Ninguno puede ser `auto`, y un cambio masivo sobre más de 100 dispositivos siempre necesita dos personas. Un documento que usa cualquiera de esas claves se guarda en el formato `v1alpha2`. Publíquelo solo cuando todos los pods ejecuten la v2.1: un pod de la v2.0 no conoce el formato y desactiva las acciones de agentes en el tenant hasta que se reemplaza.
 
 ```json
 {
