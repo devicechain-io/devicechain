@@ -16,7 +16,7 @@ import (
 	graphql "github.com/graph-gophers/graphql-go"
 )
 
-const documentResponse = `{"resolveDeviceGroupTargets":{"rejected":false,"deviceTokens":[]}}`
+const documentResponse = `{"resolveDeviceGroupTargets":{"rejected":false,"deviceTokens":[]},"entityAttributes":{"results":[]}}`
 
 // The target SDL is outside this module; Go's test cache does not track it.
 // Run these contract tests with -count=1.
@@ -100,6 +100,9 @@ func TestEveryCrossServiceDocumentValidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, _, err := c.TokenIncarnationOpened(ctx, "tenant", "device"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeviceTimezone(ctx, "tenant", "device", []string{"customer:c", "area:a"}); err != nil {
 		t.Fatal(err)
 	}
 	version := int32(2)

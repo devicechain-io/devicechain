@@ -174,9 +174,16 @@ func (d *RolloutDriver) Stop(ctx context.Context) error {
 // core.PassResult, so a driver whose every step fails does not read as healthy.
 func (d *RolloutDriver) runOnce(ctx context.Context) error {
 	res, err := d.api.AdvanceRollouts(ctx)
+	// The windows are told even when the rollouts could not be listed: they are separate work.
+	windows, windowErr := d.api.AdvanceWindows(ctx)
 	if err != nil {
 		return fmt.Errorf("the rollout driver could not list running rollouts: %w", err)
 	}
+	if windowErr != nil {
+		return fmt.Errorf("the rollout driver could not list due maintenance windows: %w", windowErr)
+	}
+	res.Stepped += windows.Stepped
+	res.Failed += windows.Failed
 	return rolloutPassResult(res)
 }
 
@@ -184,7 +191,7 @@ func (d *RolloutDriver) runOnce(ctx context.Context) error {
 func rolloutPassResult(res model.AdvanceResult) error {
 	var lastErr error
 	if res.Failed > 0 {
-		lastErr = fmt.Errorf("%d of %d rollout steps failed", res.Failed, res.Stepped)
+		lastErr = fmt.Errorf("%d of %d rollout and window steps failed", res.Failed, res.Stepped)
 	}
 	return core.PassResult(res.Stepped, res.Failed, lastErr)
 }

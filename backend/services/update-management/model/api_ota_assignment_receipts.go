@@ -412,7 +412,7 @@ func (api *Api) assignOTAInTx(ctx context.Context, tx *gorm.DB, req OTAAssignmen
 	if req.MinimumTrust == TrustSigned {
 		mode = assignmentCreateSigned
 	}
-	return api.assignInTx(ctx, tx, req.DeviceToken, artifact, facts, mode, req.SignerToken)
+	return api.assignInTx(ctx, tx, req.DeviceToken, artifact, facts, mode, nil, req.SignerToken)
 }
 
 // OTAAssignmentEligibility reads the artifact contract and compatible profiles for preview.

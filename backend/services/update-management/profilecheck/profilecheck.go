@@ -6,10 +6,12 @@
 package profilecheck
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -323,4 +325,58 @@ func (c *Checker) TokenIncarnationOpened(ctx context.Context, tenant, deviceToke
 		return id, &opened, true, nil
 	}
 	return 0, nil, false, nil
+}
+
+// timezoneAttribute is the attribute that names a device's or an area's IANA time zone.
+const timezoneAttribute = "timezone"
+
+const entityTimezone = `query($entityType: String!, $entity: String!, $keys: [String!]!) {
+  entityAttributes(criteria: {pageNumber: 1, pageSize: 10, entityType: $entityType, entity: $entity, attrKeys: $keys}) { results { scope value } }
+}`
+
+var _ model.TimezoneLookup = (*Checker)(nil)
+
+// DeviceTimezone implements model.TimezoneLookup: the timezone attribute of the device, else of the
+// first area (by token) that has one, else "". Only values the platform sets count, SERVER before
+// SHARED; one the device reports about itself does not decide when it is updated.
+func (c *Checker) DeviceTimezone(ctx context.Context, tenant, deviceToken string, anchors []string) (string, error) {
+	zone, err := c.timezoneOf(ctx, tenant, "device", deviceToken)
+	if err != nil || zone != "" {
+		return zone, err
+	}
+	for _, anchor := range slices.Sorted(slices.Values(anchors)) {
+		area, ok := strings.CutPrefix(anchor, "area:")
+		if !ok {
+			continue
+		}
+		if zone, err = c.timezoneOf(ctx, tenant, "area", area); err != nil || zone != "" {
+			return zone, err
+		}
+	}
+	return "", nil
+}
+
+func (c *Checker) timezoneOf(ctx context.Context, tenant, entityType, entity string) (string, error) {
+	var out struct {
+		EntityAttributes *struct {
+			Results []struct {
+				Scope string  `json:"scope"`
+				Value *string `json:"value"`
+			} `json:"results"`
+		} `json:"entityAttributes"`
+	}
+	if err := c.client.Query(ctx, c.url, tenant, entityTimezone, map[string]any{
+		"entityType": entityType, "entity": entity, "keys": []string{timezoneAttribute}}, &out); err != nil {
+		return "", fmt.Errorf("device-management time zone lookup: %w", err)
+	}
+	if out.EntityAttributes == nil {
+		return "", errors.New("device-management time zone lookup: the answer carries no attributes")
+	}
+	byScope := map[string]string{}
+	for _, a := range out.EntityAttributes.Results {
+		if a.Value != nil {
+			byScope[a.Scope] = strings.TrimSpace(*a.Value)
+		}
+	}
+	return cmp.Or(byScope["SERVER"], byScope["SHARED"]), nil
 }
