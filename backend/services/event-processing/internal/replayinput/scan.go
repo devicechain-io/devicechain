@@ -123,6 +123,9 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 				c.Disabled++
 				continue
 			}
+			if ev.Computed {
+				continue // values event-processing stored for a reading that is in the stream itself
+			}
 			if adm.AdmitVersion != nil && !adm.AdmitVersion(ev.ProfileVersionToken) {
 				continue
 			}
@@ -146,6 +149,13 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 		}
 	}
 }
+
+// Before reports whether all of the event's samples were taken before at.
+func Before(event *resolvedevent.ResolvedEvent, at time.Time) bool {
+	_, last := occurredSpan(event)
+	return last.Before(at)
+}
+
 func occurredSpan(event *resolvedevent.ResolvedEvent) (time.Time, time.Time) {
 	first, last := event.OccurredTime, event.OccurredTime
 	observe := func(at time.Time) {

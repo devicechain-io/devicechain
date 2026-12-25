@@ -45,10 +45,7 @@ func TestAWindowedMetricIsPublishedWithTheRulesAndNotComputedByTheResolver(t *te
 	assert.Equal(t, "twice", out[0].Name)
 	assert.Empty(t, obs.skipped, "a windowed metric is not a skip of the resolver's")
 
-	kept := res.Recalculate([]resolvedevent.ResolvedMeasurementEntry{
-		{Name: "trend", Value: "1.5", Derived: true}, {Name: "gone", Value: "1", Derived: true}}, nil, obs)
-	require.Len(t, kept, 1, "a draft preview keeps the recorded windowed value and drops the rest")
-	assert.Equal(t, "trend", kept[0].Name)
+	assert.Empty(t, res.Recalculate([]resolvedevent.ResolvedMeasurementEntry{{Name: "trend", Value: "1.5", Derived: true}}, nil, obs))
 
 	plan, err := f.api.CalculatedMetricPlan(f.ctx, "meter", nil)
 	require.NoError(t, err)
@@ -59,15 +56,17 @@ func TestAWindowedMetricIsPublishedWithTheRulesAndNotComputedByTheResolver(t *te
 	}
 }
 
-// TestWindowedKeysHandsOutACopy backs the exemption of WindowedKeys in
+// TestWindowedRuleHandsOutACopy backs the exemption of WindowedRule in
 // TestAResolutionHandsOutNothingWritable: what it returns is the caller's to change.
-func TestWindowedKeysHandsOutACopy(t *testing.T) {
+func TestWindowedRuleHandsOutACopy(t *testing.T) {
 	r := NewProfileResolution(ProfileScope{}, constDefs(`voltage - window.avg(voltage, "10m")`))
-	keys := r.WindowedKeys()
-	require.Len(t, keys, 1)
-	want := keys[0]
-	keys[0] = "mutated"
-	assert.Equal(t, []string{want}, r.WindowedKeys())
+	entry, err := r.WindowedRule()
+	require.NoError(t, err)
+	want := *entry
+	entry.Definition = "mutated"
+	again, err := r.WindowedRule()
+	require.NoError(t, err)
+	assert.Equal(t, want, *again)
 }
 
 func TestThePublishGateRefusesWhatAWindowCannotDo(t *testing.T) {

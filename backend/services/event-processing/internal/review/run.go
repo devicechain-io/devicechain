@@ -155,7 +155,7 @@ func prepare(p Params, env *RuleEnvelope, name string) (side, error) {
 		for _, constant := range p.ConstantMetrics {
 			if m == constant {
 				s.fidelity.Supported = false
-				s.fidelity.Reasons = append(s.fidelity.Reasons, "the rule reads calculated metric "+m+", whose formula reads device constants")
+				s.fidelity.Reasons = append(s.fidelity.Reasons, "the rule reads calculated metric "+m+", whose formula reads device constants or uses a time function")
 			}
 		}
 	}

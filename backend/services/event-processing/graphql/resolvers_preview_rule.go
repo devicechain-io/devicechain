@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	dmmodel "github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-event-processing/internal/preview"
 	tracepkg "github.com/devicechain-io/dc-event-processing/internal/preview/trace"
@@ -95,6 +96,35 @@ func draftResolution(in *[]previewMetricInput) (*dmmodel.ProfileResolution, []gr
 	}
 	r := dmmodel.NewProfileResolution(dmmodel.ProfileScope{}, defs)
 	return &r, nil
+}
+
+// windowedRule is the calculated metrics with a time function that the replay computes again from
+// the readings, as live detection does: the draft's when there is one, else the published version's.
+// It is nil when there are none.
+func (r *SchemaResolver) windowedRule(ctx context.Context, tenant, version string, draft *dmmodel.ProfileResolution) (*runtime.ScopedRule, error) {
+	var entry *dmmodel.PublishedDetectionRule
+	if draft != nil {
+		var err error
+		if entry, err = draft.WindowedRule(); err != nil {
+			return nil, err
+		}
+	} else if r.DetectRules != nil {
+		row, found, err := r.DetectRules.LoadByID(ctx, runtime.PublishedRuleID(tenant, version, dmcontract.WindowedMetricsToken))
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			entry = &dmmodel.PublishedDetectionRule{Token: row.RuleToken, Definition: row.Definition}
+		}
+	}
+	if entry == nil {
+		return nil, nil
+	}
+	scoped, failed := runtime.CompilePublishedRules(tenant, version, []dmmodel.PublishedDetectionRule{*entry})
+	if failed > 0 {
+		return nil, fmt.Errorf("the calculated metrics that use a time function do not compile")
+	}
+	return &scoped[0], nil
 }
 
 // draftConstants reads the current per-device constants the draft's formulas name, for the
@@ -260,6 +290,14 @@ func (r *SchemaResolver) PreviewRule(ctx context.Context, args struct{ Input pre
 		Compiled:            compiled,
 		Definition:          definition,
 	}})
+
+	windowed, err := r.windowedRule(ctx, tenant, active.ActiveVersionToken, draft)
+	if err != nil {
+		return nil, err
+	}
+	if windowed != nil {
+		reg.Upsert(*windowed)
+	}
 
 	startedAt := time.Now()
 	// The fence source is what makes a geofence preview CORRECT rather than vacuous (ADR-078). A

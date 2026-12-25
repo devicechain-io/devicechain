@@ -4,11 +4,14 @@
 package graphql
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 )
 
 // previewRule's draftMetrics (ADR-082 preview parity): a draft profile's formulas are checked
@@ -88,6 +91,42 @@ func TestTheSchemaCarriesDraftMetrics(t *testing.T) {
 		"recalculatedSamples: Int!", "calculatedSkips: Int!"} {
 		if !strings.Contains(SchemaContent, want) {
 			t.Errorf("schema lacks %q", want)
+		}
+	}
+}
+
+// The formulas with a time function a preview computes: the draft's when it brings a metric list,
+// else the published version's.
+func TestAPreviewComputesTheTimeFunctionsOfItsDraft(t *testing.T) {
+	rs, ps := evStores(t)
+	published, err := dmcontract.WindowedMetrics{
+		Inputs:  []dmcontract.WindowedMetricInput{{Key: "temperature", DataType: "DOUBLE"}},
+		Metrics: []dmcontract.WindowedMetric{{Key: "live", DataType: "DOUBLE", Expression: `window.max(temperature, "5m")`}},
+	}.PublishedRule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evPublish(t, rs, ps, "acme", "boiler", "3", model.DetectRule{RuleToken: published.Token, Definition: published.Definition})
+	r := &SchemaResolver{DetectRules: rs}
+	ctx := core.WithTenant(context.Background(), "acme")
+	for name, c := range map[string]struct {
+		draft *[]previewMetricInput
+		want  string
+	}{
+		"no draft":                 {nil, "live"},
+		"a draft with one":         {&[]previewMetricInput{draftTemp, {MetricKey: "drafted", DataType: "DOUBLE", Expression: strp(`window.min(temperature, "5m")`)}}, "drafted"},
+		"a draft that removed all": {&[]previewMetricInput{draftTemp}, ""},
+	} {
+		draft, problems := draftResolution(c.draft)
+		if len(problems) > 0 {
+			t.Fatalf("%s: %v", name, problems)
+		}
+		got, err := r.windowedRule(ctx, "acme", "boiler@3", draft)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if (got == nil) != (c.want == "") || got != nil && !strings.Contains(got.Definition, `"key":"`+c.want+`"`) {
+			t.Errorf("%s: got %+v, want %q", name, got, c.want)
 		}
 	}
 }

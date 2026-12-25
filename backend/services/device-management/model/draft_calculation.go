@@ -22,10 +22,7 @@ import (
 // values of the version that resolved it, as Derived entries. Recalculate re-derives them
 // under another resolution, the draft's:
 //
-//   - an entry under a key whose DRAFT formula uses a time function is kept as recorded: such a
-//     metric is computed from a window, not from this sample, so the draft's formula cannot be
-//     applied here and the preview shows the value that was stored;
-//   - every other Derived entry is removed, whatever its key: the draft's formulas are the whole
+//   - every Derived entry is removed, whatever its key: the draft's formulas are the whole
 //     set, so a formula the draft deleted produces nothing, as it would once published;
 //   - a raw entry under a key the draft declares CALCULATED is removed, exactly as the
 //     resolver drops a device-sent value under a calculated key;
@@ -51,9 +48,10 @@ import (
 // event DROPPED (an undeclared non-numeric value, a device-sent value under a key that was
 // calculated then) is not in the event, so a draft that would have kept it computes without
 // it; and raw entries keep the classifier, unit and data type they were stamped with. Only
-// calculated values are re-derived. When the draft's measured metrics equal the version's —
-// the case of a draft that adds or edits formulas — the result equals what the resolver
-// computes from the device's reading under the draft
+// calculated values are re-derived, and of those not the ones whose formula uses a time function:
+// the preview computes them from the readings it replays (WindowedRule). When the draft's
+// measured metrics equal the version's — the case of a draft that adds or edits formulas — the
+// result equals what the resolver computes from the device's reading under the draft
 // (TestRecalculateEqualsResolvingUnderTheDraft).
 
 // CheckDraftCalculatedMetrics runs the publish gate's checks on a draft's metric
@@ -82,9 +80,6 @@ func (r ProfileResolution) Recalculate(entries []resolvedevent.ResolvedMeasureme
 	defer calc.Release()
 	for _, e := range entries {
 		if e.Derived {
-			if r.windowed(e.Name) {
-				out = append(out, e)
-			}
 			continue
 		}
 		def, declared := r.Metric(e.Name)

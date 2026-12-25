@@ -107,7 +107,7 @@ func protectionIneligibility(snap *ProfileSnapshot) []string {
 		deps := reviewDependencies(&ProfileSnapshot{Metrics: snap.Metrics, Commands: snap.Commands, Rules: []*DetectionRule{rule}})
 		for _, key := range constants {
 			if deps[key] {
-				reasons = append(reasons, fmt.Sprintf("rule %s depends on constant-reading calculated metric %s", rule.Token, key))
+				reasons = append(reasons, fmt.Sprintf("rule %s depends on calculated metric %s, which reads a device constant or uses a time function", rule.Token, key))
 			}
 		}
 	}

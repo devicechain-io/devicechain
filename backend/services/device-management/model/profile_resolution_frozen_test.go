@@ -124,8 +124,8 @@ func TestAResolutionHandsOutNothingWritable(t *testing.T) {
 				// stamped derived ones (TestRecalculatedEntriesAreTheCallers).
 				continue
 			}
-			if m.Name == "WindowedKeys" {
-				// A new slice of names each call (TestWindowedKeysHandsOutACopy).
+			if m.Name == "WindowedRule" {
+				// A new entry of strings each call (TestWindowedRuleHandsOutACopy).
 				continue
 			}
 			if m.Name == "ConstantKeys" || m.Name == "DeviceConstants" {

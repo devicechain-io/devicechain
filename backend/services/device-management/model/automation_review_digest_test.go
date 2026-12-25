@@ -148,12 +148,13 @@ func TestConstantMetricsFailClosedAndCloseAcrossVersions(t *testing.T) {
 		{MetricKey: "next", DataType: "DOUBLE", Expression: sql.NullString{String: "scaled + 1.0", Valid: true}},
 		{MetricKey: "broken", DataType: "DOUBLE", Expression: sql.NullString{String: "!!!", Valid: true}},
 		{MetricKey: "plain", DataType: "DOUBLE", Expression: sql.NullString{String: "raw + 2.0", Valid: true}},
+		{MetricKey: "smooth", DataType: "DOUBLE", Expression: sql.NullString{String: `window.avg(raw, "10m")`, Valid: true}},
 	}}
 	draft := &ProfileSnapshot{Metrics: []*MetricDefinition{
 		{MetricKey: "next", DataType: "DOUBLE"},
 		{MetricKey: "later", DataType: "DOUBLE", Expression: sql.NullString{String: "next * 2.0", Valid: true}},
 	}}
-	require.Equal(t, []string{"broken", "later", "next", "scaled"}, constantMetrics(base, draft))
+	require.Equal(t, []string{"broken", "later", "next", "scaled", "smooth"}, constantMetrics(base, draft))
 }
 
 // This value pins the approval binding independently of the implementation's encoder.

@@ -26,15 +26,25 @@ func publishedRules(snapshot datatypes.JSON) ([]PublishedDetectionRule, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := NewProfileResolution(ProfileScope{}, snap.Metrics).windowedMetrics()
+	entry, err := NewProfileResolution(ProfileScope{}, snap.Metrics).WindowedRule()
+	if err != nil || entry == nil {
+		return rules, err
+	}
+	return append(rules, *entry), nil
+}
+
+// WindowedRule is the entry that carries the version's formulas with a time function, or nil when
+// it has none. A rule preview builds it from a draft.
+func (r ProfileResolution) WindowedRule() (*PublishedDetectionRule, error) {
+	w := r.windowedMetrics()
 	if w == nil {
-		return rules, nil
+		return nil, nil
 	}
 	entry, err := w.PublishedRule()
 	if err != nil {
 		return nil, fmt.Errorf("the windowed calculated metrics cannot be published: %w", err)
 	}
-	return append(rules, entry), nil
+	return &entry, nil
 }
 
 // windowedMetrics describes the version's runnable formulas that use a time function, in
@@ -66,12 +76,6 @@ func (r ProfileResolution) windowedMetrics() *contract.WindowedMetrics {
 	return &w
 }
 
-// windowed reports whether key is a calculated metric of this version that event-processing
-// computes.
-func (r ProfileResolution) windowed(key string) bool {
-	return r.calc != nil && slices.ContainsFunc(r.calc.metas, func(m calcMeta) bool { return m.windowed && m.key == key })
-}
-
 // useWindows names the time functions f uses in the result, and gives each the value typed for it.
 // One with no value is a missing input, as an empty window is.
 func (result *MetricFormulaTestResult) useWindows(f *calcfield.Formula, typed []MetricValueInput) ([]calcfield.Constant, error) {
@@ -81,9 +85,8 @@ func (result *MetricFormulaTestResult) useWindows(f *calcfield.Formula, typed []
 		result.Windows = append(result.Windows, r.String())
 	}
 	if len(byText) > 0 {
-		result.Warnings = append(result.Warnings, "the formula uses a time function: its value appears "+
-			"a few seconds after the reading, once an earlier reading can no longer arrive, and a window "+
-			"starts empty when the profile is published")
+		result.Warnings = append(result.Warnings, "the formula uses a time function: a window "+
+			"holds the readings that have arrived, and starts empty when the profile is published")
 	}
 	var out []calcfield.Constant
 	seen := map[string]bool{}

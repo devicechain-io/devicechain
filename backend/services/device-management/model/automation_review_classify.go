@@ -372,7 +372,8 @@ func reviewChangeType(baseAbsent, draftAbsent bool) string {
 }
 
 // constantMetrics is the calculated metrics a replay cannot recompute: those that read a device
-// constant or use a time function. It includes broken formulas, whose dependencies are unknown, and closes transitively across both versions before replay eligibility.
+// constant or use a time function. It includes broken formulas, whose
+// dependencies are unknown, and closes transitively across both versions before replay eligibility.
 func constantMetrics(snapshots ...*ProfileSnapshot) []string {
 	found := map[string]bool{}
 	var metrics []*MetricDefinition

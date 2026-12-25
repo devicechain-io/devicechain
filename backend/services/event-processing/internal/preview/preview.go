@@ -214,28 +214,45 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	if manager, ok := opener.(*messaging.NatsManager); ok {
 		opener = replayinput.TenantPreview(ctx, manager, suffix)
 	}
-	reader, firstTime, err := opener.NewReplayReaderFromTime(suffix, tr.Start)
+	var res Result
+	inWindow := false
+	windows := runtime.NewWindowStore(reg, runtime.WindowBytesPerPartition, func(outcome string) {
+		if inWindow && outcome != runtime.WindowedComputed {
+			res.Stats.CalculatedSkips++
+		}
+	}, func() {})
+	// Readings before the start only fill the windows of calculated metrics with a time function.
+	readFrom := tr.Start.Add(-windows.LeadIn(tenant, profileVersion))
+	leadIn := 0
+	reader, firstTime, err := opener.NewReplayReaderFromTime(suffix, readFrom)
 	if err != nil {
 		return Result{}, err
 	}
 	defer reader.Close()
 
-	var res Result
 	// Aged-out: the window starts before the earliest retained event, so history is evicted below it.
 	// JetStream clamps the start to the first retained message; report the truncation rather than a
 	// misleadingly-empty preview (spec §7.3 — degrade, don't error/hang).
 	if !firstTime.IsZero() && tr.Start.Before(firstTime) {
 		addDegraded(&res.Degraded, "history before the earliest retained event is unavailable; previewing from the earliest retained event")
+	} else if !firstTime.IsZero() && readFrom.Before(firstTime) {
+		addDegraded(&res.Degraded, "the readings before the start are not all retained, so the first values of metrics with a time function differ from those that were computed")
 	}
 
 	counts, stop, err := replayinput.Scan(ctx, reader, replayinput.Admission{
 		Tenant: tenant, AdmitVersion: func(v string) bool { return v == profileVersion },
-		Span: replayinput.TimeRange{Start: tr.Start, End: tr.End}, MaxScan: maxScan, MaxRead: maxRead, AppliedGuard: o.appliedGuard,
+		Span: replayinput.TimeRange{Start: readFrom, End: tr.End}, MaxScan: maxScan, MaxRead: maxRead, AppliedGuard: o.appliedGuard,
 	}, func(msg messaging.Message, event *resolvedevent.ResolvedEvent, enveloped bool) {
 		occurred := event.OccurredTime
+		if inWindow = !replayinput.Before(event, tr.Start); !inWindow {
+			leadIn++
+			windows.Apply(tenant, event, msg.AppendTime)
+			return
+		}
 		if draft != nil {
 			event = recalculated(event, *draft, o.constants[event.SourceDeviceToken], &res.Stats)
 		}
+		windows.Apply(tenant, event, msg.AppendTime)
 		// nil attr: a preview resolves no device attributes, so every device previews as having none.
 		// A structured dynamic threshold therefore does not fire (its positive presence guard reads
 		// absent state as a non-match), while a raw-CEL leaf written with a fallback for a missing
@@ -263,7 +280,7 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	if err != nil {
 		return Result{}, err
 	}
-	res.Stats.EventsScanned = counts.Scanned
+	res.Stats.EventsScanned = counts.Scanned - leadIn
 	switch stop {
 	case replayinput.StopReadCap:
 		addDegraded(&res.Degraded, "the window spans more history than the preview read limit; the result is truncated")

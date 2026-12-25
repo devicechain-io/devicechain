@@ -228,11 +228,10 @@ type storedInputRow struct {
 // caller's scope rule apply as they do to measurementEvents: a sample is wholly visible or
 // wholly invisible, since scope is per event.
 //
-// A formula with a time function is evaluated as event-processing computes it: the readings of
-// one instant are ONE sample whatever events carried them, and the read starts one window before
-// From, so the first samples of the range find their windows filled. Those earlier readings fill
-// the windows and are not samples of the result. What it cannot show is a reading that arrived
-// too late to be used when it was sent: here every stored reading is in its place.
+// A formula with a time function is evaluated with the windows event-processing keeps, and the read
+// starts one window before From, so the first samples of the range find them filled. Those earlier
+// readings fill the windows and are not samples of the result. Readings are taken in the order of
+// their own time, so a value differs from the stored one where a reading arrived late.
 //
 // The read is bounded three ways, and refuses rather than truncates at each: the range is at
 // most MaxCalculatedSpan, checked before the query; the cap+1'th sample, and the input value
@@ -265,7 +264,6 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 	if err != nil {
 		return nil, err
 	}
-	windowed := formula.Windowed()
 	from := req.From
 	for _, r := range formula.Windows() {
 		if start := req.From.Add(-r.Length); start.Before(from) {
@@ -296,7 +294,7 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 		if err := rows.Scan(&row.EventId, &row.OccurredTime, &row.Name, &row.Value); err != nil {
 			return nil, err
 		}
-		if cur == nil || !row.OccurredTime.Equal(cur.OccurredTime) || !windowed && !bytes.Equal(row.EventId, cur.EventId) {
+		if cur == nil || !row.OccurredTime.Equal(cur.OccurredTime) || !bytes.Equal(row.EventId, cur.EventId) {
 			if cur != nil {
 				ev.finish(req.From)
 			}
