@@ -196,7 +196,7 @@
   "cohortFailedHint": "Fehlgeschlagene oder unbekannte Geräte hindern diese Kohorte am Weitergehen. Die Freigabe trotz dieser Geräte ist Ihre ausdrückliche Entscheidung.",
   "cohortOverrideConfirmTitle": "Kohorte {{cohort}} trotz Fehlern überspringen?",
   "cohortOverrideConfirmBody": "{{failures}} Gerät(e) dieser Kohorte sind fehlgeschlagen oder haben ein unbekanntes Ergebnis. Die Freigabe akzeptiert diese Ergebnisse und gibt die nächste Kohorte frei. Grenzen für Fehleranzahl und Fehlerrate gelten weiterhin.",
-  "cohortHaltOverride": "Halt wegen Fehlerrate überschreiben und fortsetzen",
+  "cohortHaltOverride": "Halt aufheben und fortsetzen",
   "cohortHaltHint": "{{failures}} von {{samples}} jüngsten Geräten hatten ein schlechtes Ergebnis, über der Grenze von {{percentage}} %. Das Fortsetzen überschreibt nur diesen Halt; ein neues schlechtes Ergebnis kann ihn erneut auslösen.",
   "cohortHaltConfirmTitle": "Halt wegen Fehlerrate überschreiben?",
   "cohortHaltConfirmBody": "{{failures}} von {{samples}} jüngsten Geräten hatten ein schlechtes Ergebnis, über der Grenze von {{percentage}} %. Der Rollout wird fortgesetzt und läuft weiter, sofern weitere schlechte Ergebnisse ihn nicht erneut anhalten.",
