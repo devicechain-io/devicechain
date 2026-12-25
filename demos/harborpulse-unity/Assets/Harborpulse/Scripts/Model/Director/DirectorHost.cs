@@ -46,6 +46,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         /// <summary>When the chain card starts to fade (the view's own clock), or null while it stays.</summary>
         public double? CardExitAtS { get; internal set; }
         public CardDock CardDock { get; internal set; } = CardDock.BottomRight;
+        /// <summary>The page's line chart as the record stands, or null.</summary>
+        public LineChart Chart { get; internal set; }
         /// <summary>The devices the shot is about: the only names written in the world.</summary>
         public IReadOnlyList<string> Tags { get; internal set; } = Array.Empty<string>();
         /// <summary>The top strip's chips: a shot that does not run at the recorded rate, and one shown out of order.</summary>
@@ -63,7 +65,7 @@ namespace DeviceChain.Harborpulse.Model.Director
             Page = frame.Page.Id, Shot = frame.Shot.Id, From = frame.From, To = frame.To, MoveS = frame.Authored.MoveS, ShotAtS = frame.ShowS - frame.IntoS,
             Caption = frame.Caption, CaptionKind = frame.CaptionKind, CaptionAtS = frame.CaptionAtS, Rail = frame.Rail, Links = frame.Links,
             Banner = "", Problem = "", UpNext = "", Mode = DirectorMode.Active, DirectorWeight = 1, Overlay = frame.Overlay, Context = frame.Page.ContextLine,
-            Kicker = frame.Kicker, Note = frame.Note, EndCard = frame.EndCard, CardExitAtS = frame.CardExitAtS, Tags = frame.Tags, RateChip = frame.RateChip, Chip = frame.BorrowedChip,
+            Kicker = frame.Kicker, Note = frame.Note, EndCard = frame.EndCard, CardExitAtS = frame.CardExitAtS, Chart = frame.Chart, Tags = frame.Tags, RateChip = frame.RateChip, Chip = frame.BorrowedChip,
             CardDock = frame.Authored.CardDock == "tr" ? CardDock.TopRight : frame.Authored.CardDock == "bl" ? CardDock.BottomLeft : CardDock.BottomRight
         };
     }
@@ -84,6 +86,7 @@ namespace DeviceChain.Harborpulse.Model.Director
         }
         readonly IDirectorFeed feed;
         readonly HudModel hud = new HudModel();
+        readonly StoryChartReader charts = new StoryChartReader();
         string railPage;
         int consumedCount = -1;
         string feedFailure;
@@ -133,6 +136,9 @@ namespace DeviceChain.Harborpulse.Model.Director
             view.Page = Scheduler.ActivePage;
             view.Context = view.Page == null ? "" : story.Page(view.Page).ContextLine; view.Kicker = view.Context;
             view.Tags = view.Page == null || view.Shot == null ? Array.Empty<string>() : story.Page(view.Page).Shots.First(s => s.Id == view.Shot).Tags;
+            var page = view.Page == null || view.Shot == null ? null : story.Page(view.Page);
+            view.Chart = page != null && page.Shots.First(s => s.Id == view.Shot).Chart
+                ? charts.At(page.Chart, Store, new EvidenceContext(sample.Run, page.FromSim, page.ToSim, sample.MonotonicS, nowSim: sample.Sim, dayLengthSeconds: map.Layout.DayLengthSeconds), map.Layout) : null;
             view.Caption = hud.Caption; view.CaptionKind = hud.CaptionKind; view.CaptionAtS = hud.CaptionAtS;
             view.Rail = hud.Rail; view.Links = hud.Links;
             view.Banner = HudModel.Banner(sample.DigestMatches, sample.Stale, sample.Defects);

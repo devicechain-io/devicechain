@@ -1516,3 +1516,17 @@ Harborpulse.exe -hp-resolution 1920x1080 -hp-replay <day.ndjson> -hp-look views.
 # 01-home-noon 12.4 pose:home
 # 07-corner 17.7 40/6/80/52/4/92/45
 ```
+
+## The two charts
+
+The shared HUD's line chart answers two questions the scene alone cannot. A page of `storyboard.json` may have a `chart` (the devices,
+the metric, the hours, the level it is judged against, the marks), and a shot or a cut's segment shows it with `"chart": true`.
+
+- **See why the alarm went off** (page 4). The North Quay well climbs to its alarm level; marks stand where the alarm was raised, the
+  pump was told to start and the alarm cleared.
+- **The gap that fills itself** (page 7). The connector temperature of the two East Quay chargers has a hole from the power cut. The
+  readings they kept arrive after it, and each goes in at the time it was taken.
+
+`StoryChartReader` takes every point and mark from the platform's record as it stood at the frame's instant, live or in a cut. The
+limit is the layout's, and a mark is a predicate like a caption's; the storyboard holds no reading. A title, a label or a gap's
+words with a digit in them are refused.
