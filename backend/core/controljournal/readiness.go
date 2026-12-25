@@ -274,27 +274,43 @@ const (
 	// caller that loops (or a peer that can mint the evidence subject) cannot keep
 	// the pool busy: reads use at most a third of it.
 	ReadinessSpacing = time.Second
+	// ReadinessWait is the longest a read waits for its turn, and readinessQueue the
+	// most reads that wait. Every user-management pod keeps reviewing the tenants that
+	// enforce, one read at a time, so an activation often finds a few reads ahead of it.
+	ReadinessWait  = 4 * time.Second
+	readinessQueue = 8
 )
 
-// ErrReadinessBusy refuses an evidence read while another runs or the last one
-// finished less than ReadinessSpacing ago. The caller reports the evidence as
+// ErrReadinessBusy refuses an evidence read that got no turn: too many reads were
+// waiting, or it waited ReadinessWait. The caller reports the evidence as
 // unavailable; it is never read as an empty store.
 var ErrReadinessBusy = errors.New("control admission readiness evidence is busy")
 
 // admitReadiness lets one evidence read run at a time, spaced ReadinessSpacing
-// apart. The returned release must be called when the read ends.
-func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool) {
-	if !j.readinessBusy.CompareAndSwap(false, true) {
-		return nil, false
+// apart. Others wait in order. The returned release must be called when the read ends.
+func (j *Journal) admitReadiness(ctx context.Context) (release func(), err error) {
+	j.readinessOnce.Do(func() { j.readinessTurn = make(chan struct{}, 1) })
+	defer j.readinessQueued.Add(-1)
+	if j.readinessQueued.Add(1) > readinessQueue {
+		return nil, ErrReadinessBusy
 	}
-	if now().UnixNano() < j.readinessNext.Load() {
-		j.readinessBusy.Store(false)
-		return nil, false
+	ctx, cancel := context.WithTimeout(ctx, ReadinessWait)
+	defer cancel()
+	select {
+	case j.readinessTurn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ErrReadinessBusy
 	}
-	return func() {
-		j.readinessNext.Store(now().Add(ReadinessSpacing).UnixNano())
-		j.readinessBusy.Store(false)
-	}, true
+	select {
+	case <-time.After(time.Until(j.readinessNext)):
+		return func() {
+			j.readinessNext = time.Now().Add(ReadinessSpacing)
+			<-j.readinessTurn
+		}, nil
+	case <-ctx.Done():
+		<-j.readinessTurn
+		return nil, ErrReadinessBusy
+	}
 }
 
 // ReadReadiness uses the same routed, capped pool as the observational journal.
@@ -307,9 +323,9 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 	if routed, ok := core.TenantFromContext(ctx); !ok || tenant == "" || routed != tenant || core.IsSystemContext(ctx) {
 		return out, core.ErrNoTenant
 	}
-	release, ok := j.admitReadiness(time.Now)
-	if !ok {
-		return out, ErrReadinessBusy
+	release, err := j.admitReadiness(ctx)
+	if err != nil {
+		return out, err
 	}
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, readinessBudget)
@@ -319,7 +335,7 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 		return out, ErrStoreUnavailable
 	}
 	j.refreshIdlePolicy(ctx, db, tenant)
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL statement_timeout = 450").Error; err != nil {
 			return err
 		}

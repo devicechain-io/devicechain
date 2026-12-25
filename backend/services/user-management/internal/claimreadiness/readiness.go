@@ -116,7 +116,7 @@ func NewCapabilities(client querier, issue issueEvidenceToken, inventory Invento
 
 func NewScanner(client querier, issue issueEvidenceToken, inventory Inventory, dm, cd config.ServiceEndpoint) Scanner {
 	return func(ctx context.Context, tenant, revision string) Census {
-		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, controljournal.ReadinessWait+2*time.Second)
 		defer cancel()
 		var writers map[string][]Writer
 		if inventory != nil {
@@ -233,7 +233,8 @@ func inspectArea(ctx context.Context, client querier, issue issueEvidenceToken, 
 			// A writer that fails the full read stays unverified even if another
 			// replica supplies the store evidence. Only trusted replicas supply it:
 			// any other writer is probed, never trusted for the store.
-			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+			// The owner may keep the read waiting for its turn before those 900ms start.
+			readCtx, cancel := context.WithTimeout(ctx, controljournal.ReadinessWait+900*time.Millisecond)
 			full, err := readEvidence(readCtx, client, url, tenant, token.Token, false)
 			cancel()
 			if err != nil || full.WriterUID != writer.UID || full.WriterProtocol != probe.WriterProtocol ||

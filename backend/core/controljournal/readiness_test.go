@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -238,21 +239,61 @@ func TestReadinessPathCountsADispatchAheadOfItsVerdict(t *testing.T) {
 }
 
 func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
-	var j Journal
-	clock := time.Unix(1000, 0)
-	now := func() time.Time { return clock }
-	release, ok := j.admitReadiness(now)
-	require.True(t, ok)
-	_, ok = j.admitReadiness(now)
-	require.False(t, ok, "a second read while one runs")
-	release()
-	clock = clock.Add(ReadinessSpacing - time.Millisecond)
-	_, ok = j.admitReadiness(now)
-	require.False(t, ok, "a read before the spacing has passed")
-	clock = clock.Add(time.Millisecond)
-	release, ok = j.admitReadiness(now)
-	require.True(t, ok, "a read once the spacing has passed")
-	release()
+	synctest.Test(t, func(t *testing.T) {
+		var j Journal
+		start := time.Now()
+		release, err := j.admitReadiness(t.Context())
+		require.NoError(t, err)
+		require.Zero(t, time.Since(start), "the first read does not wait")
+		var order []int
+		for i := range 3 {
+			go func() {
+				release, err := j.admitReadiness(t.Context())
+				require.NoError(t, err)
+				order = append(order, i)
+				require.Equal(t, time.Duration(i+1)*(ReadinessSpacing+100*time.Millisecond), time.Since(start))
+				time.Sleep(100 * time.Millisecond)
+				release()
+			}()
+			synctest.Wait()
+		}
+		time.Sleep(100 * time.Millisecond)
+		release()
+		time.Sleep(5 * time.Second)
+		require.Equal(t, []int{0, 1, 2}, order, "in the order they came")
+	})
+}
+
+// A read that gets no turn is refused in time, and does not keep the turn or a place.
+func TestReadinessWaitIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var j Journal
+		release, err := j.admitReadiness(t.Context())
+		require.NoError(t, err)
+		start, refused := time.Now(), 0
+		for range readinessQueue {
+			go func() {
+				_, err := j.admitReadiness(t.Context())
+				require.ErrorIs(t, err, ErrReadinessBusy)
+				require.Equal(t, ReadinessWait, time.Since(start))
+				refused++
+			}()
+		}
+		synctest.Wait()
+		_, err = j.admitReadiness(t.Context())
+		require.ErrorIs(t, err, ErrReadinessBusy)
+		require.Zero(t, time.Since(start), "a full queue refuses at once")
+		time.Sleep(ReadinessWait + time.Millisecond)
+		require.Equal(t, readinessQueue, refused)
+		release()
+		gone, cancel := context.WithTimeout(t.Context(), ReadinessSpacing/2)
+		defer cancel()
+		_, err = j.admitReadiness(gone)
+		require.ErrorIs(t, err, ErrReadinessBusy, "the caller's own deadline ends the wait")
+		release, err = j.admitReadiness(t.Context())
+		require.NoError(t, err)
+		release()
+	})
 }
 
 type readinessTransactionBeginner struct {
