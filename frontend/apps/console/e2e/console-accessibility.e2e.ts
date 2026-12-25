@@ -75,7 +75,7 @@ for (const theme of ['light', 'dark']) {
           await expect(page.getByRole('combobox', { name: 'Search console' })).toBeFocused();
         }
         if (name === 'rules-canvas') {
-          await page.getByRole('tab', { name: 'Detection Rules', exact: true }).click();
+          await page.getByRole('tab', { name: 'Detection rules', exact: true }).click();
           await page.locator('[data-shot="definition-add"]').click();
           await page.getByRole('radio', { name: 'Canvas' }).click();
           await expect(page.locator('.react-flow')).toBeVisible();
@@ -244,7 +244,7 @@ test('keyboard moves a dashboard widget, undoes the move and leaves edit mode', 
 
 test('keyboard wires and unwires a node on the rules canvas', async ({ page, baseURL }) => {
   const session = await open(page, baseURL!, '/device-profiles/cold-chain', 'light');
-  await page.getByRole('tab', { name: 'Detection Rules', exact: true }).click();
+  await page.getByRole('tab', { name: 'Detection rules', exact: true }).click();
   await page.locator('[data-shot="definition-add"]').click();
   await page.getByRole('radio', { name: 'Canvas' }).click();
   await expect(page.locator('.react-flow')).toBeVisible();

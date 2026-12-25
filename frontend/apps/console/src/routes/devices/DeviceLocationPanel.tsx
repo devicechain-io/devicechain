@@ -37,6 +37,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { getLatestLocation, type LatestLocation, type LatestLocationResult } from '@/lib/api/device-state';
 import { getDeviceLocationDeclaration, type DeviceLocationCapability } from '@/lib/api/device-management';
 import { formatTime } from '@/lib/utils';
@@ -183,16 +184,14 @@ function LocationFix({ fix }: { fix: LatestLocation }) {
   }
 
   return (
-    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+    <DetailList>
       {rows.map((row) => (
         <div key={row.labelKey} className="contents">
-          <dt className="text-muted-foreground">{t(row.labelKey)}</dt>
-          <dd className="font-mono text-foreground">{row.value}</dd>
+          <Detail label={t(row.labelKey)} className="font-mono">{row.value}</Detail>
         </div>
       ))}
-      <dt className="text-muted-foreground">{t('locationReportedAt')}</dt>
-      <dd className="text-foreground">{formatTime(fix.occurredTime)}</dd>
-    </dl>
+      <Detail label={t('locationReportedAt')}>{formatTime(fix.occurredTime)}</Detail>
+    </DetailList>
   );
 }
 

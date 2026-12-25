@@ -215,14 +215,14 @@ describe('console search', () => {
     expect(screen.queryByRole('option', { name: 'Assets' })).toBeNull();
   });
 
-  it('finds Device Profiles by what people do there, not only by its title', async () => {
+  it('finds Device profiles by what people do there, not only by its title', async () => {
     renderPage();
     await open();
     for (const word of ['rules', 'metrics', 'commands']) {
       type(word);
-      expect(screen.getByRole('option', { name: 'Device Profiles' })).toBeTruthy();
+      expect(screen.getByRole('option', { name: 'Device profiles' })).toBeTruthy();
     }
     type('zzzz');
-    expect(screen.queryByRole('option', { name: 'Device Profiles' })).toBeNull();
+    expect(screen.queryByRole('option', { name: 'Device profiles' })).toBeNull();
   });
 });

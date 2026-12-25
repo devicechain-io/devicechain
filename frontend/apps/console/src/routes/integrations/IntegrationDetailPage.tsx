@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
@@ -141,24 +142,19 @@ function IntegrationDetail({
         {refreshError && <ErrorBanner message={refreshError} />}
         {actionError && <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} />}
         <SectionPanel title={t('healthTitle')} description={t('healthDescription')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">{t('healthUndecoded')}</dt>
-            <dd className="tabular-nums text-foreground">{integration.undecodedCount}</dd>
-            <dt className="text-muted-foreground">{t('healthLastUndecoded')}</dt>
-            <dd className="text-foreground">{formatTime(integration.lastUndecodedAt)}</dd>
+          <DetailList>
+            <Detail label={t('healthUndecoded')} className="tabular-nums">{integration.undecodedCount}</Detail>
+            <Detail label={t('healthLastUndecoded')}>{formatTime(integration.lastUndecodedAt)}</Detail>
             {integration.lastUndecodedSample && (
               <>
-                <dt className="text-muted-foreground">{t('healthSample')}</dt>
-                <dd className="break-all font-mono text-xs text-foreground" data-testid="undecoded-sample" data-shot-mask>
+                <Detail label={t('healthSample')} className="break-all font-mono text-xs" data-testid="undecoded-sample" data-shot-mask>
                   {integration.lastUndecodedSample}
-                </dd>
+                </Detail>
               </>
             )}
-            <dt className="text-muted-foreground">{t('healthLastAuthFailure')}</dt>
-            <dd className="text-foreground">{formatTime(integration.lastAuthFailureAt)}</dd>
-            <dt className="text-muted-foreground">{t('healthTokenIssued')}</dt>
-            <dd className="text-foreground">{formatTime(integration.tokenIssuedAt)}</dd>
-          </dl>
+            <Detail label={t('healthLastAuthFailure')}>{formatTime(integration.lastAuthFailureAt)}</Detail>
+            <Detail label={t('healthTokenIssued')}>{formatTime(integration.tokenIssuedAt)}</Detail>
+          </DetailList>
           {integration.undecodedCount > 0 && <p className="mt-3 text-xs text-muted-foreground">{t('healthUndecodedNote')}</p>}
         </SectionPanel>
         <SectionPanel title={t('connectTitle')} description={t('connectDescription')}>

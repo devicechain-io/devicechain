@@ -110,7 +110,7 @@ rules reach live readings only when the profile is published, and the platform c
 that moment, so a rule it cannot compile is refused there rather than failing silently later. A
 profile that declares commands accepts only those commands.
 
-In the console: **Devices → Device Profiles** (rules, metrics and commands) and **Devices → Device
+In the console: **Devices → Device profiles** (rules, metrics and commands) and **Devices → Device
 Types**. See [Device types and profiles](/user-guide/device-types-and-profiles) and
 [Detection rules](/user-guide/detection-rules).
 
@@ -161,7 +161,7 @@ shows the two calls that get one.
 A dashboard is a JSON definition of widgets bound to a **slot**, such as "the device being looked at".
 There are two ways to make the first one, and the tour uses both.
 
-**In the console, from the device type.** Open **Devices → Device Types → Cold room**, choose the
+**In the console, from the device type.** Open **Devices → Device types → Cold room**, choose the
 **Profile** tab, and choose **Create dashboard**. The drawer reads what the profile declares and
 previews a board: a device selector, a card for each measurement, a chart, an alarm table and a
 button for each command that is safe to send from a board. Give it a token, choose **Create draft and
@@ -291,7 +291,7 @@ says whether a stock install already runs the feature, or whether you must turn 
 
 | Chapter | What it adds | Prerequisites | On by default? | Start here |
 | --- | --- | --- | --- | --- |
-| Enrollment and self-registration | Devices introduce themselves with a shared provisioning key, and make their own credential, instead of being created first. | A provisioning profile (**Connect → Provisioning Profiles**). Devices register over HTTPS through the instance's API ingress, so they need a route to it. | The capability is part of the standard install. Nothing registers until you create a provisioning profile. | [Device self-registration](../guides/device-self-registration.md) |
+| Enrollment and self-registration | Devices introduce themselves with a shared provisioning key, and make their own credential, instead of being created first. | A provisioning profile (**Connect → Provisioning profiles**). Devices register over HTTPS through the instance's API ingress, so they need a route to it. | The capability is part of the standard install. Nothing registers until you create a provisioning profile. | [Device self-registration](../guides/device-self-registration.md) |
 | X.509 client certificates | Devices authenticate to the broker with a certificate, either pinned to a device or trusted through a CA that registers devices on first connect. | `openssl` and a CA you trust (the guide mints a throwaway one). MQTT only; revocation lists are uploaded; an optional per-anchor OCSP check is off by default. The repository's `examples/x509-device` runs the whole path. | Nothing to enable. Trust exists only once you add a trust anchor or pin a certificate. | [Connecting with a certificate](../guides/device-x509.md) |
 | Two-factor authentication | A code from an authenticator app on password sign-ins, for one account or required for a tenant. | A person's authenticator app; correct clocks on every node. | Built in and **not required**: each person opts in under **Account security**, and a tenant administrator can require it. | [Two-factor authentication](../guides/two-factor-authentication.md) |
 | Device configuration | A desired configuration, built from the profile's declared shared attributes, delivered to the device with revisions and an applied or rejected report. | Declare the keys on the profile and publish it. The device must be on MQTT; devices that speak only HTTP are not served. | Available on every install. A device receives nothing until the profile declares keys. | [Connecting a device](../guides/connecting-a-device.md#reserved-device-topics) |

@@ -105,7 +105,7 @@
   "credentialTypeHint": "Cómo demuestra su identidad el dispositivo.",
   "credentialTypeLabel": "Tipo",
   "delete": "Eliminar",
-  "deleteCredentialConfirm": "¿Eliminar esta credencial de {{credentialType}}? El dispositivo ya no podrá autenticarse con ella.",
+  "deleteCredentialConfirm": "¿Eliminar esta credencial ({{credentialType}})? El dispositivo ya no podrá autenticarse con ella.",
   "deleteCredentialTitle": "Eliminar credencial",
   "deleteDeviceConfirm": "¿Eliminar {{token}}? Esto no se puede deshacer.",
   "deleteDeviceTitle": "Eliminar dispositivo",
@@ -122,14 +122,12 @@
   "disableDevice": "Deshabilitar",
   "disableDeviceConfirm": "¿Deshabilitar {{token}}? Sus eventos se descartarán en lugar de almacenarse, no podrá abrir una conexión nueva y se rechazarán los comandos que se le envíen. Los comandos que ya tenga en cola se retienen hasta que lo habilites de nuevo. Una conexión que ya tenga sigue abierta hasta que termine. Sus datos, credenciales y configuración se conservan, y puedes volver a habilitarlo en cualquier momento.",
   "disableDeviceTitle": "Deshabilitar dispositivo",
-  "disabledBadge": "deshabilitado",
   "disabledSince": "Deshabilitado desde {{time}}",
   "disconnected": "Desconectado",
   "empty": "Aún no hay dispositivos registrados.",
   "enableDevice": "Habilitar",
   "enableDeviceConfirm": "¿Habilitar {{token}}? Sus eventos volverán a almacenarse y podrá conectarse y recibir comandos. Los eventos que envió mientras estaba deshabilitado se descartaron y no se recuperan.",
   "enableDeviceTitle": "Habilitar dispositivo",
-  "enabledBadge": "habilitado",
   "enabledColumn": "Habilitado",
   "expiresColumn": "Vence",
   "externalIdTemplateHint": "Id. de negocio opcional. Admite {n}, {n:0Wd} y {random} para un id aleatorio por dispositivo.",
@@ -718,5 +716,8 @@
   "eventHistoryTitle": "Historial de eventos",
   "eventHistoryTo": "Hasta",
   "eventHistoryTypesLabel": "Tipos de evento",
-  "eventHistoryRangeProblem": "Introduce un inicio y un fin completos, con el inicio primero."
+  "eventHistoryRangeProblem": "Introduce un inicio y un fin completos, con el inicio primero.",
+  "credentialType_ACCESS_TOKEN": "Token de acceso",
+  "credentialType_MQTT_BASIC": "Contraseña MQTT",
+  "credentialType_X509_CERTIFICATE": "Certificado X.509"
 }

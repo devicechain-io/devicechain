@@ -27,7 +27,7 @@ page header. Its entries, under **Platform**, are:
 
 - **Tenants**, with **List**, **Tiers** and **Deletions**.
 - **Identities**, with **List**, **Roles** and **Identity providers**.
-- **AI Providers**, **Audit** and **Settings**.
+- **AI providers**, **Audit** and **Settings**.
 
 ## Tenants
 
@@ -319,7 +319,7 @@ for how it behaves, [Single sign-on](/concepts/single-sign-on).
 
 ## AI providers
 
-**AI Providers** registers the AI models the instance can use for drafting detection rules in plain
+**AI providers** registers the AI models the instance can use for drafting detection rules in plain
 language. Each provider has a kind, a model, an API key and, where needed, an endpoint. The key is write-only: it is
 never shown again. A provider's page has **Basic**, **Connection** and **Test** tabs, and **Test
 provider** runs a prompt through it to check the connection. Registering a provider offers it to
@@ -328,7 +328,7 @@ nobody: you grant it to a tier, under **Packaging**, to put it on those tenants'
 The AI providers screens need the optional AI service. The instance in these screenshots does not run
 it, so the page reports the area as not deployed:
 
-<GuideShot id="console-area-unavailable" alt="The AI Providers page of the admin console showing an empty state titled 'Not deployed'. The text explains that the instance was deployed without the ai-inference service, so the feature is unavailable, that nothing is wrong with the session, and that an administrator chooses which services an instance runs." />
+<GuideShot id="console-area-unavailable" alt="The AI providers page of the admin console showing an empty state titled 'Not deployed'. The text explains that the instance was deployed without the ai-inference service, so the feature is unavailable, that nothing is wrong with the session, and that an administrator chooses which services an instance runs." />
 
 See [AI providers](/concepts/ai-authoring#ai-providers-are-operator-configuration).
 

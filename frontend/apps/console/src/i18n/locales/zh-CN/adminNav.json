@@ -11,5 +11,5 @@
   "adminSettings": "设置",
   "adminBadge": "管理员",
   "adminTooltip": "DeviceChain 管理员",
-  "adminDeletions": "删除记录"
+  "adminDeletions": "租户删除记录"
 }

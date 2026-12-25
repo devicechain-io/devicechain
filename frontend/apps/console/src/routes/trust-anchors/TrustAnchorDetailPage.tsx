@@ -24,6 +24,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { Notice } from '@/components/ui/notice';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
@@ -151,26 +152,19 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
           </Notice>
         )}
         <SectionPanel title={t('certificateTitle')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">{t('fingerprintLabel')}</dt>
-            <dd className="break-all font-mono text-xs text-foreground">{anchor.fingerprintSha256}</dd>
-            <dt className="text-muted-foreground">{t('subjectLabel')}</dt>
-            <dd className="break-all text-foreground">{anchor.subject}</dd>
-            <dt className="text-muted-foreground">{t('issuerLabel')}</dt>
-            <dd className="break-all text-foreground">{anchor.issuer}</dd>
-            <dt className="text-muted-foreground">{t('validFromLabel')}</dt>
-            <dd className="text-foreground">{formatTime(anchor.notBefore)}</dd>
-            <dt className="text-muted-foreground">{t('validUntilLabel')}</dt>
-            <dd className="text-foreground">{formatTime(anchor.notAfter)}</dd>
-          </dl>
+          <DetailList>
+            <Detail label={t('fingerprintLabel')} className="break-all font-mono text-xs">{anchor.fingerprintSha256}</Detail>
+            <Detail label={t('subjectLabel')} className="break-all">{anchor.subject}</Detail>
+            <Detail label={t('issuerLabel')} className="break-all">{anchor.issuer}</Detail>
+            <Detail label={t('validFromLabel')}>{formatTime(anchor.notBefore)}</Detail>
+            <Detail label={t('validUntilLabel')}>{formatTime(anchor.notAfter)}</Detail>
+          </DetailList>
         </SectionPanel>
         <SectionPanel title={t('inUseTitle')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">{t('credentialsLabel')}</dt>
-            <dd className="text-foreground tabular-nums">{anchor.credentialCount}</dd>
-            <dt className="text-muted-foreground">{t('profilesLabel')}</dt>
-            <dd className="text-foreground tabular-nums">{anchor.profileCount}</dd>
-          </dl>
+          <DetailList>
+            <Detail label={t('credentialsLabel')} className="tabular-nums">{anchor.credentialCount}</Detail>
+            <Detail label={t('profilesLabel')} className="tabular-nums">{anchor.profileCount}</Detail>
+          </DetailList>
           <p className="mt-3 text-xs text-muted-foreground">{t('inUseNote')}</p>
         </SectionPanel>
         <SectionPanel title={t('pemTitle')}>

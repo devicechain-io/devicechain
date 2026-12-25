@@ -4,10 +4,10 @@
 // The device-profile registry resource (ADR-045). A profile is the reusable
 // capability contract a device type adopts: it owns the metric and command
 // definitions, versioned as one unit. The Basic tab edits the profile header; the
-// Metrics / Commands / Decoder / Detection Rules tabs author its draft definitions; the Versions
+// Metrics / Commands / Decoder / Detection rules tabs author its draft definitions; the Versions
 // tab publishes/rolls back what devices actually resolve. Alarm authoring moved off the
 // profile-owned AlarmDefinition to the DETECT DetectionRule path (ADR-057); the
-// Detection Rules tab is that path's console form (slice 7a).
+// Detection rules tab is that path's console form (slice 7a).
 
 import { Suspense, useState } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';

@@ -23,8 +23,8 @@ export const PAGE_TITLES: { pattern: string; key: string }[] = [
   { pattern: '/admin/roles', key: 'adminNav:adminRoles' },
   { pattern: '/admin/identity-providers', key: 'adminNav:adminIdentityProviders' },
   { pattern: '/admin/ai-providers', key: 'adminNav:adminAiProviders' },
-  // Reached from the AI Providers screen (not a sidebar entry); listed so its top-bar
-  // title reads "AI Packaging" rather than the generic "Admin". Not a detail route, so it
+  // Reached from the AI providers screen (not a sidebar entry); listed so its top-bar
+  // title reads "AI packaging" rather than the generic "Admin". Not a detail route, so it
   // gets no back-link.
   { pattern: '/admin/ai-packaging', key: 'adminNav:adminAiPackaging' },
   { pattern: '/admin/audit', key: 'nav:audit' },

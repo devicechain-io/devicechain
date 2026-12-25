@@ -147,7 +147,7 @@ export const NAV: NavNode[] = [
       { labelKey: 'devices', href: '/devices', icon: Cpu, requires: 'device:read', scoped: true },
       { labelKey: 'deviceTypes', href: '/device-types', icon: Boxes, requires: 'device:read' },
       // Detection rules, calculated metrics and commands exist only as tabs INSIDE a profile, so
-      // the entry says so: nobody looks for a rule editor under "Device Profiles".
+      // the entry says so: nobody looks for a rule editor under "Device profiles".
       {
         labelKey: 'deviceProfiles',
         href: '/device-profiles',

@@ -170,7 +170,7 @@ export function BackfillJobs({
                 </div>
               </DataTableCell>
               <DataTableCell className="text-xs tabular-nums">
-                <div>{t('backfillWritten', { count: formatNumber(j.written) })}</div>
+                <div>{t('backfillWritten', { count: j.written })}</div>
                 <div className="text-muted-foreground">
                   {t('backfillSamplesPresent', { samples: formatNumber(j.samples), present: formatNumber(j.alreadyPresent) })}
                 </div>
@@ -183,11 +183,11 @@ export function BackfillJobs({
                   </div>
                 ))}
                 {j.windowsCompressed > 0 && (
-                  <div className="text-muted-foreground">{t('backfillCompressed', { count: formatNumber(j.windowsCompressed) })}</div>
+                  <div className="text-muted-foreground">{t('backfillCompressed', { count: j.windowsCompressed })}</div>
                 )}
                 {j.windowsBeyondRetention > 0 && (
                   <div className="text-muted-foreground">
-                    {t('backfillBeyondRetention', { count: formatNumber(j.windowsBeyondRetention) })}
+                    {t('backfillBeyondRetention', { count: j.windowsBeyondRetention })}
                   </div>
                 )}
               </DataTableCell>

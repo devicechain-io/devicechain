@@ -1,9 +1,9 @@
 ---
 sidebar_position: 8
-title: Maintenance Windows
+title: Maintenance windows
 ---
 
-# Maintenance Windows
+# Maintenance windows
 
 A maintenance window keeps disruptive commands, such as a reboot, from starting at the wrong time.
 This guide walks through setting one up and watching a command wait for it. The reasoning behind it

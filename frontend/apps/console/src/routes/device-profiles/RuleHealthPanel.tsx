@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The rule-health view rendered in a device-profile detail tab (ADR-051 slice 7c): the
-// "Observe" companion to the Detection Rules authoring tab. It answers "is my rule firing?"
+// "Observe" companion to the Detection rules authoring tab. It answers "is my rule firing?"
 // with two joined surfaces — a per-rule health table (status / last-fired / lifetime fire
 // count, from the durable ruleHealth query over the profile's ACTIVE version) and a live
 // detection feed (the detectionStream subscription, every firing raised or resolved). The
@@ -37,7 +37,7 @@ const FEED_CAP = 50;
 
 type FeedItem = DetectionEvent & { key: number };
 
-function StatusBadge({ status }: { status: string }) {
+function RuleStatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('deviceProfiles');
   if (status === 'ACTIVE') return <Badge variant="success">{t('healthStatusActive')}</Badge>;
   if (status === 'COMPILE_ERROR') return <Badge variant="destructive">{t('healthStatusCompileError')}</Badge>;
@@ -124,7 +124,7 @@ export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
                     )}
                   </DataTableCell>
                   <DataTableCell>
-                    <StatusBadge status={r.status} />
+                    <RuleStatusBadge status={r.status} />
                   </DataTableCell>
                   <DataTableCell>
                     {r.lastFiredAt ? (

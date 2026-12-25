@@ -5,11 +5,11 @@ sidebar_position: 12.8
 
 # API explorer {#api-explorer}
 
-The **API Explorer** page runs a GraphQL query or mutation against one area of your instance, with your own sign-in. Use it to try a call before you write it into a script or an integration, or to read something the console has no screen for. This chapter is for members and operators who work with the API.
+The **API explorer** page runs a GraphQL query or mutation against one area of your instance, with your own sign-in. Use it to try a call before you write it into a script or an integration, or to read something the console has no screen for. This chapter is for members and operators who work with the API.
 
 ## Open the page {#open}
 
-Choose **Connect → API Explorer** in the sidebar. It is offered to every member who can read the device registry. The page itself grants nothing: each area checks every request it receives against your role, exactly as it does for the rest of the console.
+Choose **Connect → API explorer** in the sidebar. It is offered to every member who can read the device registry. The page itself grants nothing: each area checks every request it receives against your role, exactly as it does for the rest of the console.
 
 ## Choose an area {#area}
 
@@ -24,7 +24,7 @@ If the area is not deployed on your installation, the page says so and does not 
 
 Type the query or mutation in **Document**. Press **Ctrl+Space** to see what can go at the cursor: the fields of the selection you are in, the arguments of a field, the values of an enumeration, or a type name. Use the arrow keys and **Enter** or **Tab** to insert a suggestion.
 
-Suggestions and checks use the area's published schema from the [GraphQL API reference](../reference/graphql-api.md). They work with server introspection disabled, the default. API Explorer uses that schema locally and refuses to send documents containing `__schema` or `__type`, even when server developer tooling is enabled.
+Suggestions and checks use the area's published schema from the [GraphQL API reference](../reference/graphql-api.md). They work with server introspection disabled, the default. API explorer uses that schema locally and refuses to send documents containing `__schema` or `__type`, even when server developer tooling is enabled.
 
 Under the editor, the page says whether the document matches the published schema, and lists each problem with its line and column. **Run** stays unavailable until the document is a single valid query or mutation. Subscriptions cannot be run here.
 

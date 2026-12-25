@@ -109,7 +109,7 @@ function renderPanel() {
 async function chooseCertificateType() {
   fireEvent.click(screen.getByLabelText('Type'));
   // Rows of this type also carry the name as a badge; the open list renders last, in a portal.
-  const matches = await screen.findAllByText('X509_CERTIFICATE');
+  const matches = await screen.findAllByText('X.509 certificate');
   fireEvent.click(matches[matches.length - 1]);
 }
 
@@ -216,7 +216,7 @@ describe('the cap of three certificate credentials per device', () => {
   it('blocks a fourth with an explanation, before any request', async () => {
     rows = [certRow(1), certRow(2), certRow(3)];
     renderPanel();
-    await screen.findAllByText('X509_CERTIFICATE');
+    await screen.findAllByText('X.509 certificate');
     await chooseCertificateType();
     expect(await screen.findByText(/already holds 3 certificate credentials/)).toBeTruthy();
     expect(addButton().disabled).toBe(true);
@@ -226,7 +226,7 @@ describe('the cap of three certificate credentials per device', () => {
   it('does not count other credential types toward the cap', async () => {
     rows = [certRow(1), certRow(2), { ...certRow(3), credentialType: 'MQTT_BASIC', certificate: null }];
     renderPanel();
-    await screen.findAllByText('X509_CERTIFICATE');
+    await screen.findAllByText('X.509 certificate');
     await chooseCertificateType();
     expect(screen.queryByText(/already holds/)).toBeNull();
   });

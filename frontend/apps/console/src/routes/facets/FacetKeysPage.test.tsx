@@ -71,7 +71,7 @@ function openForm(key = 'climate') {
   choose('Value type', 'LONG');
 }
 
-const warning = () => screen.queryByText(/Changing the declaration from STRING to LONG/);
+const warning = () => screen.queryByText(/Changing the type from STRING to LONG/);
 
 async function checked() {
   await waitFor(() => expect(lookupPages).toHaveBeenCalledWith('area', 1, 500));
@@ -81,9 +81,9 @@ async function checked() {
 describe('Facet declaration type warning', () => {
   it('warns before Save without mutating, then saves the requested type', async () => {
     openForm('  climate  ');
-    const message = await screen.findByText(/Changing the declaration from STRING to LONG/);
-    expect(message.textContent).toContain('retains existing stored values');
-    expect(message.textContent).toContain('may no longer match the declared axis');
+    const message = await screen.findByText(/Changing the type from STRING to LONG/);
+    expect(message.textContent).toContain('keeps the stored values');
+    expect(message.textContent).toContain('may no longer find them');
     expect(transport.setFacetKey).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Save facet' }));
     await waitFor(() => expect(transport.setFacetKey).toHaveBeenCalledWith({
@@ -93,7 +93,7 @@ describe('Facet declaration type warning', () => {
 
   it('removes the warning when returning to the declared type without refetching', async () => {
     openForm();
-    await screen.findByText(/Changing the declaration from STRING to LONG/);
+    await screen.findByText(/Changing the type from STRING to LONG/);
     const calls = lookupPages.mock.calls.length;
     choose('Value type', 'STRING');
     expect(warning()).toBeNull();
@@ -115,7 +115,7 @@ describe('Facet declaration type warning', () => {
       ...declaration, id: `other-${i}`, key: `other-${i}`,
     })), [declaration]];
     openForm();
-    await screen.findByText(/Changing the declaration from STRING to LONG/);
+    await screen.findByText(/Changing the type from STRING to LONG/);
     expect(lookupPages).toHaveBeenCalledWith('area', 1, 500);
     expect(lookupPages).toHaveBeenCalledWith('area', 2, 500);
     expect(transport.setFacetKey).not.toHaveBeenCalled();

@@ -25,7 +25,7 @@ For the ideas behind these screens, see [Domain model](/concepts/domain-model).
 
 ## Device types
 
-Open **Devices** in the sidebar, then **Device Types**. The list shows each type's name in its
+Open **Devices** in the sidebar, then **Device types**. The list shows each type's name in its
 badge, its ID, description and creation date. **New device type** creates one: give it an ID, a name
 and, optionally, a description and a maintenance window.
 
@@ -79,13 +79,13 @@ that, attach an existing profile or choose **Create a profile for this type**.
 
 ## Device profiles
 
-Open **Devices** in the sidebar, then **Device Profiles**. The list shows each profile's name and ID,
+Open **Devices** in the sidebar, then **Device profiles**. The list shows each profile's name and ID,
 category, how many device types use it, its description and its creation date. **New device profile** creates one,
 with an ID, a name, a **Category** (a functional class such as thermostat or meter) and a
 description.
 
 Select a profile to open it. Its tabs are **Basic**, **Metrics**, **Commands**,
-**Configuration**, **Decoder**, **Detection Rules**, **Rule Health** and **Versions**. Detection rules and
+**Configuration**, **Decoder**, **Detection rules**, **Rule health** and **Versions**. Detection rules and
 rule health are covered in their own chapter.
 
 ### Drafts and versions
@@ -99,7 +99,7 @@ publish the profile. See [Publishing a version](#publishing-a-version).
 
 **Metrics** lists the typed measurements a device of this profile reports.
 
-<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Detection Rules, Rule Health and Versions. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
+<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Detection rules, Rule health and Versions. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
 
 Choose **New metric** to add one, or **Edit** on a row to change it. A metric has:
 

@@ -67,6 +67,6 @@
   "tenantRequireLabel": "要求双因素身份验证",
   "tenantRequires": "{{tenant}} 要求双因素身份验证。请先设置以继续。",
   "tenantSsoNote": "单点登录由其连接自身的要求决定，不受此设置影响。",
-  "tenantTitle": "安全",
+  "tenantTitle": "登录安全",
   "title": "账号安全"
 }

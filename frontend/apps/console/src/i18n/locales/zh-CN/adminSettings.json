@@ -1,7 +1,7 @@
 {
   "brandingIssueHeightNotANumber": "徽标高度必须是数字。",
   "defaultBadge": "默认",
-  "description": "实例级配置。默认值内置于代码中，只存储您的覆盖值，因此即使从未设置过，设置也始终有确定的值。",
+  "description": "整个实例的设置。未更改过的设置使用默认值。",
   "loadingSettings": "正在加载设置…",
   "localeIssueNotATag": "“{{tag}}”不是语言标记。请使用 BCP-47 标记，例如 en、es 或 pt-BR。",
   "localeIssueRequired": "此处需要语言标记。若不想设置任何实例级默认值，请清空该字段，而不是存储空白值。",

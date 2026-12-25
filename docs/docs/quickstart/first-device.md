@@ -411,12 +411,12 @@ commands. Refresh `DC_TOKEN` with step 3 if it has expired.
 
 ### Raise your first alarm {#first-alarm}
 
-1. Under **Devices → Device Profiles**, create a profile with token `temp-probe-profile`, name
+1. Under **Devices → Device profiles**, create a profile with token `temp-probe-profile`, name
    **Temperature probe profile** and category **sensor**. In **Metrics**, add a metric with token
    and key `temperature`, data type **Double** and unit `Cel`.
-2. Under **Devices → Device Types**, open `temp-probe`. On **Profile**, attach
+2. Under **Devices → Device types**, open `temp-probe`. On **Profile**, attach
    `temp-probe-profile`. See [Device types and profiles](../user-guide/device-types-and-profiles.md).
-3. On the profile's **Detection Rules** tab, choose **New detection rule → Form**. Set token
+3. On the profile's **Detection rules** tab, choose **New detection rule → Form**. Set token
    `temperature-high`, name **Temperature high**, type **Threshold**, severity **Warning** and
    **Enabled**. Set the condition to `temperature > 25` and add a **Raise alarm** action with alarm
    key `temperature-high`. Save the rule, then **Publish** from **Versions**. A saved draft does

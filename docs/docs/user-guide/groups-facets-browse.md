@@ -22,11 +22,11 @@ It is for tenant users and administrators who organize a fleet. For the model be
 
 ## Groups
 
-Each family has its own group screen: **Devices → Device Groups**, **Organization → Assets → Asset Groups**,
-**Organization → Customers → Customer Groups** and **Organization → Areas → Area Groups**. A group holds members of one family
+Each family has its own group screen: **Devices → Device groups**, **Organization → Assets → Asset groups**,
+**Organization → Customers → Customer groups** and **Organization → Areas → Area groups**. A group holds members of one family
 only. The list shows each group's name and ID, description and creation date.
 
-<GuideShot id="device-groups-list" alt="The Device Groups list under the Devices menu, with one group, rooftop-units, named Rooftop units and described as every thermostat on the roof. A New device group button is at the top right." />
+<GuideShot id="device-groups-list" alt="The Device groups list under the Devices menu, with one group, rooftop-units, named Rooftop units and described as every thermostat on the roof. A New device group button is at the top right." />
 
 There are two kinds of group:
 

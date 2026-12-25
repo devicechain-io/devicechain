@@ -105,7 +105,7 @@
   "credentialTypeHint": "设备证明自身身份的方式。",
   "credentialTypeLabel": "类型",
   "delete": "删除",
-  "deleteCredentialConfirm": "删除此 {{credentialType}} 凭据？设备将无法再使用它进行认证。",
+  "deleteCredentialConfirm": "删除此凭据（{{credentialType}}）？设备将无法再使用它进行认证。",
   "deleteCredentialTitle": "删除凭据",
   "deleteDeviceConfirm": "删除{{token}}？此操作无法撤销。",
   "deleteDeviceTitle": "删除设备",
@@ -122,14 +122,12 @@
   "disableDevice": "禁用",
   "disableDeviceConfirm": "禁用{{token}}？其事件将被丢弃而不会存储，它无法建立新连接，发给它的命令也会被拒绝。已为它排队的命令会被暂存，直到您再次启用它。它已有的连接会保持打开，直到连接结束。其数据、凭据和配置都会保留，您可以随时再次启用它。",
   "disableDeviceTitle": "禁用设备",
-  "disabledBadge": "已禁用",
   "disabledSince": "自 {{time}} 起禁用",
   "disconnected": "已断开",
   "empty": "尚未注册任何设备。",
   "enableDevice": "启用",
   "enableDeviceConfirm": "启用{{token}}？其事件将重新被存储，它可以连接并接收命令。它在禁用期间发送的事件已被丢弃，不会恢复。",
   "enableDeviceTitle": "启用设备",
-  "enabledBadge": "已启用",
   "enabledColumn": "已启用",
   "expiresColumn": "过期时间",
   "externalIdTemplateHint": "可选的业务 ID。支持 {n}、{n:0Wd}，以及为每台设备生成随机 ID 的 {random}。",
@@ -718,5 +716,8 @@
   "eventHistoryTitle": "事件历史",
   "eventHistoryTo": "至",
   "eventHistoryTypesLabel": "事件类型",
-  "eventHistoryRangeProblem": "请输入完整的开始和结束时间，且开始早于结束。"
+  "eventHistoryRangeProblem": "请输入完整的开始和结束时间，且开始早于结束。",
+  "credentialType_ACCESS_TOKEN": "访问令牌",
+  "credentialType_MQTT_BASIC": "MQTT 密码",
+  "credentialType_X509_CERTIFICATE": "X.509 证书"
 }

@@ -36,7 +36,7 @@ import { Select, SelectItem } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
-import { errMessage, useReload } from '@/routes/common';
+import { StatusBadge, errMessage, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
   DataTable,
@@ -176,7 +176,7 @@ export default function NotificationChannelsPage() {
                     <RecordCell record={c} onOpen={() => setEditing(c)} />
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{labelOf(c.channelType)}</DataTableCell>
-                  <DataTableCell>{c.enabled ? t('common:enabled') : t('common:disabled')}</DataTableCell>
+                  <DataTableCell><StatusBadge enabled={c.enabled} /></DataTableCell>
                   <DataTableCell className="text-muted-foreground">
                     {c.hasSecret ? t('entities:notificationChannelSecretStored') : '—'}
                   </DataTableCell>

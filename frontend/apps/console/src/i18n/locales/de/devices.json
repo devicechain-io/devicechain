@@ -36,7 +36,7 @@
   "overviewCommandActivity": "{{name}} · {{status}}",
   "overviewAlarmRaised": "Alarm ausgelöst · {{name}}",
   "overviewAlarmAcked": "Alarm quittiert · {{name}}",
-  "overviewAlarmCleared": "Alarm beendet · {{name}}",
+  "overviewAlarmCleared": "Alarm zurückgesetzt · {{name}}",
   "overviewConfigReport": "Konfigurationsmeldung empfangen",
   "overviewConfigChanged": "Konfiguration geändert",
   "accessTokenHint": "Das Token, das das Gerät vorlegt. Erzeugen Sie eines oder fügen Sie ein eigenes ein. Es wird einmalig direkt nach dem Hinzufügen der Zugangsdaten angezeigt; die Plattform speichert nur einen Einweg-Digest und kann es daher nie wieder anzeigen.",
@@ -122,14 +122,12 @@
   "disableDevice": "Deaktivieren",
   "disableDeviceConfirm": "{{token}} deaktivieren? Seine Ereignisse werden verworfen statt gespeichert, es kann keine neue Verbindung öffnen, und Befehle an es werden abgelehnt. Bereits in die Warteschlange gestellte Befehle werden zurückgehalten, bis Sie es wieder aktivieren. Eine bereits bestehende Verbindung bleibt bis zu ihrem Ende offen. Seine Daten, Zugangsdaten und Konfiguration bleiben erhalten, und Sie können es jederzeit wieder aktivieren.",
   "disableDeviceTitle": "Gerät deaktivieren",
-  "disabledBadge": "deaktiviert",
   "disabledSince": "Deaktiviert seit {{time}}",
   "disconnected": "Getrennt",
   "empty": "Noch keine Geräte registriert.",
   "enableDevice": "Aktivieren",
   "enableDeviceConfirm": "{{token}} aktivieren? Seine Ereignisse werden wieder gespeichert, und es kann sich verbinden und Befehle empfangen. Ereignisse, die es im deaktivierten Zustand gesendet hat, wurden verworfen und kehren nicht zurück.",
   "enableDeviceTitle": "Gerät aktivieren",
-  "enabledBadge": "aktiviert",
   "enabledColumn": "Aktiviert",
   "expiresColumn": "Läuft ab",
   "externalIdTemplateHint": "Optionale geschäftliche ID. Unterstützt {n}, {n:0Wd} und {random} für eine zufällige ID pro Gerät.",
@@ -718,5 +716,8 @@
   "eventHistoryTitle": "Ereignisverlauf",
   "eventHistoryTo": "Bis",
   "eventHistoryTypesLabel": "Ereignistypen",
-  "eventHistoryRangeProblem": "Geben Sie einen vollständigen Start und ein vollständiges Ende an, den Start zuerst."
+  "eventHistoryRangeProblem": "Geben Sie einen vollständigen Start und ein vollständiges Ende an, den Start zuerst.",
+  "credentialType_ACCESS_TOKEN": "Zugriffstoken",
+  "credentialType_MQTT_BASIC": "MQTT-Passwort",
+  "credentialType_X509_CERTIFICATE": "X.509-Zertifikat"
 }

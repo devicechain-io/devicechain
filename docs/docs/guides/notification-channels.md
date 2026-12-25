@@ -1,9 +1,9 @@
 ---
 sidebar_position: 6
-title: Configuring Notification Channels
+title: Configuring notification channels
 ---
 
-# Configuring Notification Channels
+# Configuring notification channels
 
 Notifications carry a raised **alarm** the last mile, to a person. When a detection rule's actions raise an alarm, a per-tenant **policy** routes it by severity to the **channels** you configure: email over SMTP, a webhook, or a native Slack, Microsoft Teams or PagerDuty channel. Policies add throttling and **escalation** of unacknowledged alarms.
 
@@ -169,7 +169,7 @@ mutation {
 
 ### In the console {#channels-in-the-console}
 
-**Notification Channels**, next to **Notification Policies** in the sidebar, lists, creates, edits and deletes channels of every type with a form for each. The credential box is write-only: on an existing channel it shows that a credential is stored, and leaving it empty keeps it.
+**Notification channels**, next to **Notification policies** in the sidebar, lists, creates, edits and deletes channels of every type with a form for each. The credential box is write-only: on an existing channel it shows that a credential is stored, and leaving it empty keeps it.
 
 A webhook channel can also **sign** its deliveries so the receiver can verify them. It is off unless you ask for it, by adding `"signing":true` to the channel's `config` once you have generated a signing secret for it. A channel set to sign that holds no secret is refused, not sent unsigned, and counted with `reason="signing"`. See [Signing Outbound Webhooks](signed-webhooks.md).
 
@@ -337,7 +337,7 @@ The counter `devicechain_notificationmanagement_quiet_hours_total` counts what q
 | `dropped_exhausted` | A held notification was dropped after 5 releases reached no channel. It is also recorded as a dead letter. |
 | `superseded` | A held notification was dropped because the policy paged a newer event for the same alarm. |
 
-In the console, quiet hours are edited on the **Monitor → Notification Policies** page; see [Notification policies](../user-guide/notification-policies.md).
+In the console, quiet hours are edited on the **Monitor → Notification policies** page; see [Notification policies](../user-guide/notification-policies.md).
 
 ## Delivery ledger {#delivery-ledger}
 

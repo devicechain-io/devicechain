@@ -42,6 +42,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useToast } from '@/components/ui/toast';
+import { formatTime } from '@/lib/utils';
 import { errMessage, useReload } from '@/routes/common';
 import '@/i18n/lazy/identityProviders';
 
@@ -181,7 +182,7 @@ function LinkRequestRow({
       <DataTableCell className="break-all font-mono text-xs text-muted-foreground">
         {r.subject}
       </DataTableCell>
-      <DataTableCell className="text-muted-foreground">{r.createdAt ?? ''}</DataTableCell>
+      <DataTableCell className="text-muted-foreground">{formatTime(r.createdAt)}</DataTableCell>
       <DataTableCell>
         {hasManual ? (
           <div className="space-y-1">

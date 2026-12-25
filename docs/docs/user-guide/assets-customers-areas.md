@@ -17,9 +17,9 @@ screens under **Organization** in the sidebar:
 
 | Family | Instances | Templates | Collections |
 | --- | --- | --- | --- |
-| Assets | Assets | Asset Types | Asset Groups |
-| Customers | Customers | Customer Types | Customer Groups |
-| Areas | Areas | Area Types | Area Groups |
+| Assets | Assets | Asset types | Asset groups |
+| Customers | Customers | Customer types | Customer groups |
+| Areas | Areas | Area types | Area groups |
 
 A **type** classifies instances, for example "HVAC Unit" for assets or "Building" for areas. A
 **group** is a named collection of instances of one family. The Areas menu also holds Geofences,
@@ -41,7 +41,7 @@ can change it at any time.
 
 <GuideShot id="customers-list" alt="The Customers list with one customer, Acme Properties, whose type is Facility Owner." />
 
-<GuideShot id="areas-list" alt="The Areas list with three buildings, each of the Building area type. The expanded Areas menu shows Areas, Area Types, Area Groups and Geofences." />
+<GuideShot id="areas-list" alt="The Areas list with three buildings, each of the Building area type. The expanded Areas menu shows Areas, Area types, Area groups and Geofences." />
 
 ## Creating an instance
 
@@ -145,7 +145,7 @@ Browse and dynamic groups are covered in [Groups, facets and Browse](/user-guide
 Types are templates that classify instances. Each type list shows the name (in the badge
 the type is drawn with) and the ID under it, a description and the creation date.
 
-<GuideShot id="area-types-list" alt="The Area Types list with one type, Building, ID bp-building. A New area type button is at the top right." />
+<GuideShot id="area-types-list" alt="The Area types list with one type, Building, ID bp-building. A New area type button is at the top right." />
 
 A type's detail page has a **Basic** tab for its name and description and an **Appearance** tab for
 the icon and colors of its badge. The badge appears wherever an instance of that type is shown.
@@ -184,8 +184,8 @@ Publishing, rolling back and editing a property contract need `device:write` too
 
 ## Groups
 
-A group collects instances of one family: Asset Groups hold assets, Customer Groups hold
-customers, and Area Groups hold areas. A group's list and detail pages work like the others. Its
+A group collects instances of one family: Asset groups hold assets, Customer groups hold
+customers, and Area groups hold areas. A group's list and detail pages work like the others. Its
 detail page has a **Members** tab where you add instances to the group and remove them.
 
 Groups can also be **dynamic**: instead of a list you maintain by hand, the group is a saved filter

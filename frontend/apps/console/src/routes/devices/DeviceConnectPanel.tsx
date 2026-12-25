@@ -143,7 +143,7 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
           <div className="w-72">
             <FormField label={t('connectCredentialLabel')}>
               <Combobox
-                options={usable.map((c) => ({ value: c.token, label: `${c.token} (${c.credentialType})` }))}
+                options={usable.map((c) => ({ value: c.token, label: `${c.token} (${t(`credentialType_${c.credentialType}`)})` }))}
                 value={chosen.token}
                 onChange={setPicked}
                 allowClear={false}

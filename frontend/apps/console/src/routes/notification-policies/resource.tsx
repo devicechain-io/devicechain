@@ -1,7 +1,6 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useTranslation } from 'react-i18next';
 import {
   recordColumn,
   type RegistryResource,
@@ -13,12 +12,8 @@ import {
   type NotificationPolicyRecord,
 } from '@/lib/api/notifications';
 import { AREA } from '@/lib/capabilities';
+import { StatusBadge } from '@/routes/common';
 import { NotificationPolicyForm } from './NotificationPolicyForm';
-
-function EnabledCell({ enabled }: { enabled: boolean }) {
-  const { t } = useTranslation('common');
-  return <span>{enabled ? t('enabled') : t('disabled')}</span>;
-}
 
 // The notification-policy registry, described once for the generic list/detail/new pages.
 export const notificationPolicyResource: RegistryResource<NotificationPolicyRecord> = {
@@ -37,7 +32,7 @@ export const notificationPolicyResource: RegistryResource<NotificationPolicyReco
     recordColumn<NotificationPolicyRecord>(),
     {
       header: 'entities:notificationPolicyColEnabled',
-      cell: (p) => <EnabledCell enabled={p.enabled} />,
+      cell: (p) => <StatusBadge enabled={p.enabled} />,
     },
     {
       header: 'entities:notificationPolicyColRules',

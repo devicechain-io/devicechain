@@ -13,7 +13,7 @@ raise an alarm, send a command back to the device, call a webhook or publish to 
 
 This chapter is for anyone who writes or maintains rules. It covers the rule list, the three ways
 to author a rule (the form, the canvas and a plain-language description), previewing a rule against
-recorded history, and the **Rule Health** tab that tells you whether published rules are firing.
+recorded history, and the **Rule health** tab that tells you whether published rules are firing.
 For the rule types and actions in depth, see [Event processing and alarms](/concepts/event-processing).
 
 :::note Rules run only after the profile is published
@@ -24,11 +24,11 @@ and profiles* chapter covers.
 
 ## The rule list
 
-Open a device profile from **Devices → Device Profiles** and choose the **Detection Rules** tab. The
+Open a device profile from **Devices → Device profiles** and choose the **Detection rules** tab. The
 list shows each rule's name, its type and whether it is enabled. **Edit** opens a rule, and the bin
 icon deletes it after you confirm. **New detection rule** starts a new one.
 
-<GuideShot id="rules-list" alt="The Detection Rules tab of the Building Pulse Thermostat Profile, listing two enabled threshold rules, Early heat warning and Building Pulse over-temperature, each with Edit and delete actions, and a New detection rule button." />
+<GuideShot id="rules-list" alt="The Detection rules tab of the Building Pulse Thermostat Profile, listing two enabled threshold rules, Early heat warning and Building Pulse over-temperature, each with Edit and delete actions, and a New detection rule button." />
 
 A disabled rule stays with the profile but does not run. Use that to park a rule rather than delete
 it.
@@ -167,9 +167,9 @@ To check a rule against events you describe instead of history, including a rule
 
 ## Rule health and the live feed
 
-The **Rule Health** tab answers "is my rule working?" for the profile's active published version.
+The **Rule health** tab answers "is my rule working?" for the profile's active published version.
 
-<GuideShot id="rule-health" alt="The Rule Health tab of the Building Pulse Thermostat Profile. A table lists the rule Building Pulse over-temperature with status Active, no last-fired time and 0 fires. Below, a Live detections section marked live reads: Waiting for detections… firings appear here as rules trigger." />
+<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rule Building Pulse over-temperature with status Active, no last-fired time and 0 fires. Below, a Live detections section marked live reads: Waiting for detections… firings appear here as rules trigger." />
 
 - The table lists each enabled rule of the active published version with its **Status**, when it **Last fired** and
   how many times it **Fires**. The count is approximate: it is written asynchronously, so a crash, overload or a failed write can lose counts, and a replay can count a republished detection again. **Active** means the rule is running. **Compile error** means the

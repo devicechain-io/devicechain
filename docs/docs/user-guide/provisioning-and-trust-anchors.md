@@ -11,8 +11,8 @@ This chapter is for **tenant administrators** who bring fleets of devices onto D
 creating and configuring every device by hand. It covers three things under **Connect** in the
 sidebar and on the device page:
 
-- **Provisioning Profiles**: the shared entry point a fleet registers itself through.
-- **Trust Anchors**: the certificate authorities your tenant trusts to vouch for device certificates.
+- **Provisioning profiles**: the shared entry point a fleet registers itself through.
+- **Trust anchors**: the certificate authorities your tenant trusts to vouch for device certificates.
 - **Certificate credentials**: a device that signs in with a client certificate instead of a token
   or password.
 
@@ -34,7 +34,7 @@ key and secret, and introduces itself the first time it powers on; you do not cr
 first. This chapter is the console side. How the firmware makes the request, and what it can be
 answered, is in [Device self-registration](/guides/device-self-registration).
 
-Open **Connect → Provisioning Profiles**. The list shows each profile's name, ID, device type and
+Open **Connect → Provisioning profiles**. The list shows each profile's name, ID, device type and
 strategy, how many devices it has registered (against its limit, if it has one), and its status, with
 badges for a profile that is **Disabled**, **Expired**, or marked **Rotate required**.
 
@@ -94,7 +94,7 @@ revoked device, or one that lost its credential, register again.
 ## Trust anchors {#trust-anchors}
 
 A **trust anchor** is a certificate authority (CA) certificate. A device certificate is accepted only
-if its chain leads to a trust anchor you have registered. Open **Connect → Trust Anchors**. The list
+if its chain leads to a trust anchor you have registered. Open **Connect → Trust anchors**. The list
 shows each anchor's subject, expiry and how many credentials and profiles use it, with badges for an
 anchor that is **Disabled**, **Expired** or **Expires in N d**.
 

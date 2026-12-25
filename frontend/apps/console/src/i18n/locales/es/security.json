@@ -67,6 +67,6 @@
   "tenantRequireLabel": "Exigir autenticación en dos pasos",
   "tenantRequires": "{{tenant}} exige autenticación en dos pasos. Configúrala para continuar.",
   "tenantSsoNote": "El inicio de sesión único se rige por los requisitos de su conexión y este ajuste no lo afecta.",
-  "tenantTitle": "Seguridad",
+  "tenantTitle": "Seguridad de inicio de sesión",
   "title": "Seguridad de la cuenta"
 }

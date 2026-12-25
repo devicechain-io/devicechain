@@ -20,6 +20,7 @@ import {
   DataTableHeaderCell,
   DataTableRow,
 } from '@/components/ui/data-table';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { formatTime } from '@/lib/utils';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
@@ -288,9 +289,8 @@ function ConfigurationStatus({ cfg, loading }: { cfg: DeviceConfiguration; loadi
       )}
       {cfg.stale && <p className="text-sm text-muted-foreground">{t('configStaleBody')}</p>}
 
-      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-        <dt className="text-muted-foreground">{t('configDesiredRevision')}</dt>
-        <dd className="text-foreground">
+      <DetailList>
+        <Detail label={t('configDesiredRevision')}>
           {cfg.desired ? (
             <>
               <span className="font-medium">#{cfg.desired.revision}</span>{' '}
@@ -301,9 +301,8 @@ function ConfigurationStatus({ cfg, loading }: { cfg: DeviceConfiguration; loadi
           ) : (
             '—'
           )}
-        </dd>
-        <dt className="text-muted-foreground">{t('configReportedRevision')}</dt>
-        <dd className="text-foreground">
+        </Detail>
+        <Detail label={t('configReportedRevision')}>
           {reported?.revision != null ? (
             <>
               <span className="font-medium">#{reported.revision}</span>{' '}
@@ -316,16 +315,13 @@ function ConfigurationStatus({ cfg, loading }: { cfg: DeviceConfiguration; loadi
           ) : (
             t('configNeverReported')
           )}
-        </dd>
-        <dt className="text-muted-foreground">{t('configReportStatus')}</dt>
-        <dd className="text-foreground">
+        </Detail>
+        <Detail label={t('configReportStatus')}>
           {reported?.status ? <ReportStatusBadge status={reported.status} /> : '—'}
-        </dd>
-        <dt className="text-muted-foreground">{t('configReportedAt')}</dt>
-        <dd className="text-foreground">{formatTime(reported?.reportedAt)}</dd>
-        <dt className="text-muted-foreground">{t('configLastSync')}</dt>
-        <dd className="text-foreground">{formatTime(reported?.lastSyncAt)}</dd>
-      </dl>
+        </Detail>
+        <Detail label={t('configReportedAt')}>{formatTime(reported?.reportedAt)}</Detail>
+        <Detail label={t('configLastSync')}>{formatTime(reported?.lastSyncAt)}</Detail>
+      </DetailList>
 
       {reported && reported.errors.length > 0 && (
         <Notice tone="error" title={t('configReportErrors')}>

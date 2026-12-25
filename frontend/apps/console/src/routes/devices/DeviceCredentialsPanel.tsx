@@ -26,7 +26,7 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { formatTime } from '@/lib/utils';
 import { useNoAutofill } from '@/lib/hooks/use-no-autofill';
 import { useQuery } from '@/lib/hooks/use-query';
-import { errMessage, useReload } from '@/routes/common';
+import { StatusBadge, errMessage, useReload } from '@/routes/common';
 import { generatePassword, passwordBelowMinimum, MIN_PASSWORD_BYTES } from '@/lib/credentialPassword';
 import {
   listDeviceCredentials,
@@ -206,7 +206,7 @@ export function DeviceCredentialsPanel({ deviceToken }: { deviceToken: string })
     if (
       !(await confirm({
         title: t('deleteCredentialTitle'),
-        description: t('deleteCredentialConfirm', { credentialType: c.credentialType }),
+        description: t('deleteCredentialConfirm', { credentialType: t(`credentialType_${c.credentialType}`) }),
         confirmLabel: t('delete'),
       }))
     ) {
@@ -279,7 +279,7 @@ export function DeviceCredentialsPanel({ deviceToken }: { deviceToken: string })
         <div className="max-w-52">
           <FormField label={t('credentialTypeLabel')} description={t('credentialTypeHint')}>
             <Combobox
-              options={CREDENTIAL_TYPES.map((ct) => ({ value: ct }))}
+              options={CREDENTIAL_TYPES.map((ct) => ({ value: ct, label: t(`credentialType_${ct}`) }))}
               value={type}
               onChange={(v) => changeType(v as CredentialType)}
               allowClear={false}
@@ -370,7 +370,7 @@ export function DeviceCredentialsPanel({ deviceToken }: { deviceToken: string })
             {credentials.map((c) => (
               <DataTableRow key={c.id}>
                 <DataTableCell>
-                  <Badge variant="secondary">{c.credentialType}</Badge>
+                  <Badge variant="secondary">{t(`credentialType_${c.credentialType}`)}</Badge>
                 </DataTableCell>
                 <DataTableCell>
                   {c.credentialType === 'ACCESS_TOKEN' ? (
@@ -442,13 +442,7 @@ export function DeviceCredentialsPanel({ deviceToken }: { deviceToken: string })
                   )}
                 </DataTableCell>
                 <DataTableCell>
-                  {c.enabled ? (
-                    <Badge variant="success">{t('enabledBadge')}</Badge>
-                  ) : (
-                    <Badge variant="outline" className="text-muted-foreground">
-                      {t('disabledBadge')}
-                    </Badge>
-                  )}
+                  <StatusBadge enabled={c.enabled} />
                 </DataTableCell>
                 <DataTableCell className="text-muted-foreground">
                   {c.credentialType === 'X509_CERTIFICATE' ? (

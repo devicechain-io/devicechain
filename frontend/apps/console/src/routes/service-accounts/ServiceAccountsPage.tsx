@@ -48,7 +48,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { isScoped } from '@devicechain/client';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
-import { useReload } from '@/routes/common';
+import { StatusBadge, useReload } from '@/routes/common';
 import { listCustomers } from '@/lib/api/customers';
 import { listAccessScopeGroups } from '@/lib/api/device-management';
 import { customerAnchor, groupAnchor, listTenantRoles } from '@/lib/api/members';
@@ -210,13 +210,7 @@ export default function ServiceAccountsPage() {
                       <SecretsSummary account={a} />
                     </DataTableCell>
                     <DataTableCell>
-                      {a.enabled ? (
-                        <Badge variant="success">{t('common:enabled')}</Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-muted-foreground">
-                          {t('common:disabled')}
-                        </Badge>
-                      )}
+                      <StatusBadge enabled={a.enabled} />
                     </DataTableCell>
                     {canWrite && (
                       <DataTableCell className="text-right">

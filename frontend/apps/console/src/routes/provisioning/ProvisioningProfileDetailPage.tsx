@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
@@ -180,22 +181,20 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
       <div className="max-w-3xl space-y-4">
         {actionError && <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} />}
         <SectionPanel title={t('summaryTitle')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+          <DetailList>
             {profile.trustAnchor && (
               <>
-                <dt className="text-muted-foreground">{t('trustAnchors:summaryAnchor')}</dt>
-                <dd className="text-foreground">
+                <Detail label={t('trustAnchors:summaryAnchor')}>
                   <Link
                     className="text-primary underline-offset-2 hover:underline"
                     to={`/trust-anchors/${encodeURIComponent(profile.trustAnchor.token)}`}
                   >
                     {profile.trustAnchor.name || profile.trustAnchor.token}
                   </Link>
-                </dd>
+                </Detail>
               </>
             )}
-            <dt className="text-muted-foreground">{t('summaryRegistered')}</dt>
-            <dd className="text-foreground tabular-nums">
+            <Detail label={t('summaryRegistered')} className="tabular-nums">
               {profile.maxDevices == null
                 ? t('registeredUncapped', { count: profile.provisionedDeviceCount })
                 : t('registeredOfCap', { count: profile.provisionedDeviceCount, max: profile.maxDevices })}
@@ -207,9 +206,8 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
                   </Link>
                 </>
               )}
-            </dd>
-            <dt className="text-muted-foreground">{t('summaryEarmarked')}</dt>
-            <dd className="text-foreground tabular-nums">
+            </Detail>
+            <Detail label={t('summaryEarmarked')} className="tabular-nums">
               {earmarked ?? '—'}
               {(earmarked ?? 0) > 0 && (
                 <>
@@ -219,8 +217,8 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
                   </Link>
                 </>
               )}
-            </dd>
-          </dl>
+            </Detail>
+          </DetailList>
           <p className="mt-3 text-xs text-muted-foreground">
             {isCertificate ? t('trustAnchors:summaryNoteCertificate', { prefix: DERIVED_TOKEN_PREFIX }) : t('summaryNote')}
           </p>

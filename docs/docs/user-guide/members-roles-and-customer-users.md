@@ -86,11 +86,11 @@ one.
 
 ### Two-factor authentication {#member-two-factor}
 
-The **Two-factor** column of the Members list shows whether each person has turned on two-factor authentication. The tenant can require it of everyone who signs in with a password; see [Sign-in Security](#sign-in-security). Resetting a person who has lost their phone is an operator's job, because the account is shared by every tenant. See [Two-factor authentication](/guides/two-factor-authentication#require).
+The **Two-factor** column of the Members list shows whether each person has turned on two-factor authentication. The tenant can require it of everyone who signs in with a password; see [Sign-in security](#sign-in-security). Resetting a person who has lost their phone is an operator's job, because the account is shared by every tenant. See [Two-factor authentication](/guides/two-factor-authentication#require).
 
-### Sign-in Security {#sign-in-security}
+### Sign-in security {#sign-in-security}
 
-**Access → Sign-in Security** holds the sign-in requirements for your tenant's people. Its **Two-factor
+**Access → Sign-in security** holds the sign-in requirements for your tenant's people. Its **Two-factor
 authentication** panel has one setting, **Require two-factor authentication**: members who sign in with
 a password must use a code from an authenticator app, and anyone without one is asked to set it up the
 next time they enter the tenant.
@@ -242,7 +242,7 @@ has to be an **access scope** first, which you set on the group itself:
 1. The group must be a **dynamic** group of devices: one whose members are chosen by a filter on
    their attributes. Save one from the **Browse** screen, as described in
    [Groups, facets and Browse](/user-guide/groups-facets-browse).
-2. Open the group under **Device Groups** and choose its **Access scope** tab.
+2. Open the group under **Device groups** and choose its **Access scope** tab.
 3. A dynamic group that has never been published shows **Publish filter**. Choose it to publish
    the group's filter as its first version. An access scope follows the group's published version,
    so the filter has to be published before the group can be one. If someone else publishes the

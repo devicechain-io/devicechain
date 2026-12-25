@@ -124,9 +124,9 @@ export function TokenField({
       try {
         const free = await checkAvailability(value);
         if (!alive) return;
-        setAvailability(free ? 'available' : 'taken');
         // "pump-4" exists: offer "pump-4-2" rather than leave the user to think of one.
         if (!free && value === minted.current && attempt.current < MAX_ATTEMPTS) fill(attempt.current + 1);
+        else setAvailability(free ? 'available' : 'taken');
       } catch {
         if (alive) setAvailability('idle');
       }

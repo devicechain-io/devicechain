@@ -9,7 +9,7 @@ A webhook receiver has one question it cannot answer from the network alone: did
 
 Signing is **off by default**. A webhook you have not asked to sign is delivered exactly as before, byte for byte. You can sign two kinds of delivery:
 
-- a **notification webhook channel**, which pages a person or a chat tool when an alarm is raised (see [Configuring Notification Channels](notification-channels.md));
+- a **notification webhook channel**, which pages a person or a chat tool when an alarm is raised (see [Configuring notification channels](notification-channels.md));
 - an **`httpCall` action** on a detection rule, which sends a payload you shape to a system (see [Outbound Connectors](../concepts/outbound-connectors.md)).
 
 The request body is the same either way. Signing adds headers and changes nothing else.

@@ -57,6 +57,7 @@ import { DroppedMeasurementsNotice, DroppedMeasurementsTable } from '@/routes/de
 import { mayWrite } from '@/lib/scope';
 import { useUpdateAccess } from '@/lib/updateAuthority';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { DeviceOverviewHeader, getOverviewAssignments } from './DeviceOverviewHeader';
 import { OVERVIEW_REFRESH_MS, useOverviewQuery } from './device-overview-data';
 import { recordName, quotedRecord } from '@/lib/record-name';
@@ -430,34 +431,28 @@ function DeviceStatePanel({ presence }: {
       {kind === 'quiet' && (
         <Notice title={t('quietPresenceTitle')}>{t('quietPresenceBody')}</Notice>
       )}
-      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-        <dt className="text-muted-foreground">{t('presenceSourceLabel')}</dt>
+      <DetailList>
         {/*
           An unrecognised source is shown verbatim rather than worded as one of the
           two we know. presenceKind has already treated it conservatively; dressing it
           up as "Inferred" would hide the disagreement worth seeing.
         */}
-        <dd className="text-foreground">{sourceKey ? t(sourceKey) : state.presenceSource}</dd>
+        <Detail label={t('presenceSourceLabel')}>{sourceKey ? t(sourceKey) : state.presenceSource}</Detail>
         {/*
           The last-applied presence transition's stamp. Null until any source has spoken
           for this device; a demoted (INFERRED) row still carries the stamp of the release.
           Session 0 means the transport reported none, which is not worth a row.
         */}
-        <dt className="text-muted-foreground">{t('presenceTimeLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.presenceTime)}</dd>
+        <Detail label={t('presenceTimeLabel')} data-shot-mask>{formatTime(state.presenceTime)}</Detail>
         {state.sessionId !== '0' && (
           <>
-            <dt className="text-muted-foreground">{t('presenceSessionLabel')}</dt>
-            <dd className="text-foreground" data-shot-mask>{state.sessionId}</dd>
+            <Detail label={t('presenceSessionLabel')} data-shot-mask>{state.sessionId}</Detail>
           </>
         )}
-        <dt className="text-muted-foreground">{t('lastConnectLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.lastConnectTime)}</dd>
-        <dt className="text-muted-foreground">{t('lastActivityLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.lastActivityTime)}</dd>
-        <dt className="text-muted-foreground">{t('lastDisconnectLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.lastDisconnectTime)}</dd>
-      </dl>
+        <Detail label={t('lastConnectLabel')} data-shot-mask>{formatTime(state.lastConnectTime)}</Detail>
+        <Detail label={t('lastActivityLabel')} data-shot-mask>{formatTime(state.lastActivityTime)}</Detail>
+        <Detail label={t('lastDisconnectLabel')} data-shot-mask>{formatTime(state.lastDisconnectTime)}</Detail>
+      </DetailList>
     </div>
   );
 }

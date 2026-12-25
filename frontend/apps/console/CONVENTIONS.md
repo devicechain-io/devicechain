@@ -99,6 +99,10 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 - **Something to know before going on is a [`Notice`](src/components/ui/notice.tsx)** (`warning` or
   `error`), with its one remedy in `action`. Don't colour a box by hand, and use `text-warning`,
   never a raw amber.
+- **On or off is [`StatusBadge`](src/routes/common.tsx)**, in every list and header. A value the server
+  sends in capitals (`ACCESS_TOKEN`) gets words of its own and is never shown raw.
+- **The facts of a record are a [`DetailList`](src/components/ui/detail-list.tsx)** of `Detail`s; a
+  value that is missing reads "—".
 - **A value to take away is a [`CopyField`](src/components/CopyField.tsx)**; one that is shown only
   once goes in a `RevealOnceDialog` with its `warning`.
 - **Fields side by side go in a [`FormRow`](src/components/ui/form-row.tsx)**, which keeps their
@@ -168,6 +172,8 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 
 ## Navigation (admin sidebar)
 
+- **Names are in sentence case** ("Device types"), and a sidebar entry has the same words as the
+  title of the page it opens.
 - **Groups** are collapsible via `SidebarMenuSub`. Nest a screen under a parent when it is
   configuration *of* that parent's domain, and give the parent an explicit **List** child
   for its own list page. Established instances: Tiers under Tenants (a tier is packaging of

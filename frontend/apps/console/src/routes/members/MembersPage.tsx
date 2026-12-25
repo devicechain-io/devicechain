@@ -34,7 +34,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
-import { useReload } from '@/routes/common';
+import { StatusBadge, useReload } from '@/routes/common';
 import {
   listInvitations,
   listMembers,
@@ -129,12 +129,8 @@ export function MemberStatus({ member }: { member: Member }) {
     <div className="flex flex-wrap items-center gap-1">
       {member.invitationPending ? (
         <Badge variant="warning">{t('statusInvited')}</Badge>
-      ) : member.enabled ? (
-        <Badge variant="success">{t('common:enabled')}</Badge>
       ) : (
-        <Badge variant="outline" className="text-muted-foreground">
-          {t('common:disabled')}
-        </Badge>
+        <StatusBadge enabled={member.enabled} />
       )}
       {member.managedByIdentityProvider && (
         <Badge variant="secondary" className="gap-1" tooltip={t('managedByIdpHint')}>
