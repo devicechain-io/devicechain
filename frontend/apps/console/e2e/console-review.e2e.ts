@@ -126,6 +126,8 @@ const comparison = new Set([
 ]);
 
 const mode = process.env.CONSOLE_REVIEW;
+// A tall window shows a whole page in one picture; pages scroll inside the shell, so fullPage would not.
+const tall = Number(process.env.CONSOLE_REVIEW_HEIGHT) || null;
 
 async function capture(page: Page, session: Awaited<ReturnType<typeof prepareReview>>, route: string,
   state: ReviewState, width: number, theme: string, language: string, navigateInApp = false,
@@ -246,7 +248,54 @@ if (mode === 'checks') {
   });
 }
 
-if (mode && mode !== 'checks') {
+// `surfaces` opens what the route matrix never shows: every tab of a detail page, the create
+// drawer of a list and the confirmation behind each delete button.
+if (mode === 'surfaces') {
+  const width = Number(process.env.CONSOLE_REVIEW_WIDTH) || 1440;
+  const directory = path.join(process.env.CONSOLE_REVIEW_DIR ?? path.resolve('review-evidence'),
+    process.env.CONSOLE_REVIEW_PHASE ?? mode);
+  for (const route of reviewRoutes.filter((candidate) => !publicRoutes.has(candidate))) {
+    test(`surfaces ${route}`, async ({ page, baseURL }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: tall ?? 970 });
+      const session = await prepareReview(page, route, 'populated', 'en', 'light', baseURL!);
+      await mkdir(directory, { recursive: true });
+      session.begin(route);
+      const slug = route === '/' ? 'home' : route.slice(1).replace(/\//g, '--').replace(/:/g, '');
+      const settle = async () => {
+        await expect.poll(session.quiet, { intervals: [75, 150, 250] }).toBe(true);
+        await page.waitForFunction(() => {
+          const content = document.querySelector('[data-shot="page"]') ?? document.getElementById('root');
+          return content?.textContent?.trim() && !document.querySelector('[data-shot="loading"]');
+        }, undefined, { timeout: 8_000 }).catch(() => undefined);
+        await expect.poll(session.quiet, { intervals: [75, 150, 250] }).toBe(true);
+        await page.waitForTimeout(250);
+      };
+      const shoot = (name: string) => page.screenshot({ animations: 'disabled',
+        path: path.join(directory, `${slug}.${name}.${width}.light.en.png`) });
+      await navigateReview(page, reviewPath(route, 'populated'), false);
+      await settle();
+      const tabs = await page.locator('[data-shot-tab]').evaluateAll((items) => items.map((item) => item.getAttribute('data-shot-tab')!));
+      for (const tab of tabs.slice(1)) {
+        await page.locator(`[data-shot-tab="${tab}"]`).click();
+        await settle();
+        await shoot(`tab-${tab.replace(/[^a-z0-9-]/gi, '_')}`);
+      }
+      for (const [name, icon] of [['create', 'plus'], ['confirm', 'trash-2']]) {
+        const button = page.locator(`[data-shot="page"] button:not([disabled]):has(svg.lucide-${icon})`).first();
+        if (!(await button.count())) continue;
+        await button.click();
+        await settle();
+        if (!(await page.locator('[role="dialog"],[role="alertdialog"]').count())) continue;
+        await shoot(name);
+        await page.keyboard.press('Escape');
+        await settle();
+      }
+    });
+  }
+}
+
+if (mode && !['checks', 'surfaces'].includes(mode)) {
   const compare = mode === 'comparison';
   const phone = mode === 'phone';
   // `headers` measures every page header at the two desktop widths and writes JSON only.
@@ -268,7 +317,7 @@ if (mode && mode !== 'checks') {
       const label = routes.length === 1 ? first : first.startsWith('/admin') ? 'admin routes' : 'tenant routes';
       test(`${label} ${state} ${width} ${theme} ${language}`, async ({ page, baseURL }) => {
         test.setTimeout(Math.max(30_000, routes.length * 12_000));
-        await page.setViewportSize({ width, height: width === 390 ? 844 : 970 });
+        await page.setViewportSize({ width, height: tall ?? (width === 390 ? 844 : 970) });
         const session = await prepareReview(page, first, state, language, theme, baseURL!);
         for (const [index, route] of routes.entries()) {
           await test.step(route, () => capture(page, session, route, state, width, theme, language, index > 0));
