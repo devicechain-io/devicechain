@@ -61,7 +61,7 @@ export async function listAgentProposals(first: AgentProposalSearchCriteria | Pr
     return listCommandProposals({ ...criteria, kind: kind || undefined });
   }
   if (first === 'automation') return listIntentProposals(criteria);
-  if (kind && kind !== 'ALARM_ACK' && kind !== 'ALARM_CLEAR' && kind !== 'BULK_CHANGE') throw new Error('Invalid proposal kind');
+  if (kind && kind !== 'ALARM_ACK' && kind !== 'ALARM_CLEAR') throw new Error('Invalid proposal kind');
   return (await gql('device-management', LIST, { criteria: { ...criteria, kind: kind || undefined } })).agentProposals;
 }
 export async function getAgentProposal(token: string): Promise<AgentProposal>;

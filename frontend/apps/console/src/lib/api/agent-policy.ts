@@ -4,6 +4,7 @@
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/user-management';
 import type { AgentPolicyQuery } from '@/gql/user-management/graphql';
+import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
 
 const APPROVAL_ACCESS = graphql(`
   query AgentApprovalAccess {
@@ -18,9 +19,15 @@ export async function getAgentApprovalAccess() {
 const APPROVAL_KINDS = graphql(`
   query AgentApprovalKinds { agentApprovalAccess { canApproveKinds } }
 `);
-/** Every kind of proposal the signed-in person may approve now. */
+const KINDS_UNSERVED = [unservedField('AgentApprovalAccess', 'canApproveKinds')];
+/** Every kind of proposal the signed-in person may approve now. An older server names none: the newer kinds stay read-only until it is upgraded. */
 export async function getApprovableKinds(): Promise<string[]> {
-  return (await gql('user-management', APPROVAL_KINDS)).agentApprovalAccess.canApproveKinds;
+  try {
+    return (await gql('user-management', APPROVAL_KINDS)).agentApprovalAccess.canApproveKinds;
+  } catch (err) {
+    if (!refusedAsUnserved(err, KINDS_UNSERVED)) throw err;
+    return [];
+  }
 }
 
 export type AgentPolicy = AgentPolicyQuery['agentPolicy'];

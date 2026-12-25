@@ -4,6 +4,7 @@
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type { BulkChangeProposalQuery } from '@/gql/device-management/graphql';
+import { orStillUpgrading, unservedField } from '@/lib/api/rolling-upgrade';
 
 export type BulkChangeProposal = NonNullable<BulkChangeProposalQuery['agentProposal']['bulkChange']>;
 
@@ -18,7 +19,9 @@ const BULK = graphql(`
   }
 `);
 
+const BULK_UNSERVED = [unservedField('AgentProposal', 'resultRef'), unservedField('AgentProposal', 'bulkChange')];
+
 /** The platform's own plan behind a bulk-change proposal, and the bulk change it became. */
 export async function getBulkChangeProposal(token: string) {
-  return (await gql('device-management', BULK, { token })).agentProposal;
+  return (await orStillUpgrading(gql('device-management', BULK, { token }), BULK_UNSERVED)).agentProposal;
 }

@@ -4,6 +4,7 @@
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/automation';
 import type { IntentAgentProposalDetailQuery, AgentProposalSearchCriteria } from '@/gql/automation/graphql';
+import { orStillUpgrading, unservedField } from '@/lib/api/rolling-upgrade';
 
 /** An intent an agent proposed, with the document a person reviews. */
 export type IntentAgentProposal = IntentAgentProposalDetailQuery['agentProposal'];
@@ -30,15 +31,21 @@ const REJECT = graphql(`
     rejectAgentProposal(token: $token, note: $note) { token }
   }
 `);
+// An older automation pod serves none of these four operations and refuses the document before it
+// runs anything, so nothing is decided there. The page says so rather than showing an empty inbox.
+const INTENT_PROPOSALS_UNSERVED = [
+  unservedField('Query', 'agentProposals'), unservedField('Query', 'agentProposal'),
+  unservedField('Mutation', 'approveAgentProposal'), unservedField('Mutation', 'rejectAgentProposal'),
+];
 export async function listIntentProposals(criteria: AgentProposalSearchCriteria) {
-  return (await gql('automation', LIST, { criteria })).agentProposals;
+  return (await orStillUpgrading(gql('automation', LIST, { criteria }), INTENT_PROPOSALS_UNSERVED)).agentProposals;
 }
 export async function getIntentProposal(token: string): Promise<IntentAgentProposal> {
-  return (await gql('automation', DETAIL, { token })).agentProposal;
+  return (await orStillUpgrading(gql('automation', DETAIL, { token }), INTENT_PROPOSALS_UNSERVED)).agentProposal;
 }
 export async function approveIntentProposal(token: string, digest: string) {
-  return (await gql('automation', APPROVE, { token, digest })).approveAgentProposal;
+  return (await orStillUpgrading(gql('automation', APPROVE, { token, digest }), INTENT_PROPOSALS_UNSERVED)).approveAgentProposal;
 }
 export async function rejectIntentProposal(token: string, note?: string): Promise<void> {
-  await gql('automation', REJECT, { token, note });
+  await orStillUpgrading(gql('automation', REJECT, { token, note }), INTENT_PROPOSALS_UNSERVED);
 }

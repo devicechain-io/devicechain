@@ -59,6 +59,41 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "listAgentProposals",
+		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChangeProposal": {
+		Probe:  "frontend/apps/console/src/lib/api/change-proposals.ts",
+		Symbol: "BULK_UNSERVED",
+		Why:    "Sent only for a BULK_CHANGE proposal. An older pod refuses the document; orStillUpgrading recognises that and the page says the service is still upgrading, with no decision offered beside a missing plan.",
+	},
+	"frontend/apps/console/src/gql/user-management/graphql.ts#AgentApprovalKinds": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-policy.ts",
+		Symbol: "KINDS_UNSERVED",
+		Why:    "An older pod does not serve canApproveKinds. getApprovableKinds recognises that refusal and reads as no kinds, so a bulk change or intent stays read-only until the upgrade completes; alarm approvals use their own query.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#IntentAgentProposals": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
+		Symbol: "INTENT_PROPOSALS_UNSERVED",
+		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the tab says the service is still upgrading rather than reading as an empty inbox.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#IntentAgentProposalDetail": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
+		Symbol: "INTENT_PROPOSALS_UNSERVED",
+		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the page says the service is still upgrading.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#ApproveIntentAgentProposal": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
+		Symbol: "INTENT_PROPOSALS_UNSERVED",
+		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the person is told to approve again after the upgrade; nothing was approved on the old pod.",
+	},
+	"frontend/apps/console/src/gql/automation/graphql.ts#RejectIntentAgentProposal": {
+		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
+		Symbol: "INTENT_PROPOSALS_UNSERVED",
+		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the person is told to reject again after the upgrade; nothing was decided on the old pod.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
