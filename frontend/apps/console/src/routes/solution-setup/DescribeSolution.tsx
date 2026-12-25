@@ -13,7 +13,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { draftSolutionFromText, setupNotServedYet, type SolutionDraft } from '@/lib/api/solution-setup';
 import { errMessage } from '@/routes/common';
 import '@/i18n/lazy/solutionSetup';
-import { Diagnostics } from './Diagnostics';
 import type { Recipe } from './recipe';
 
 /** The service's own limit on a description, in bytes. */
@@ -33,6 +32,8 @@ export function DescribeSolution({ onDraft }: { onDraft: (recipe: Recipe) => voi
   }, []);
 
   const tooLong = new TextEncoder().encode(text.trim()).length > MAX_BYTES;
+  // Every other diagnostic is about an answer the person never saw and cannot fix.
+  const limitMissing = draft?.status === 'NEEDS_DETAIL' && draft.diagnostics.some((d) => d.code === 'UNSTATED_LIMIT');
   const submit = async () => {
     setBusy(true);
     setDraft(null);
@@ -55,7 +56,8 @@ export function DescribeSolution({ onDraft }: { onDraft: (recipe: Recipe) => voi
         <FormField label={t('describeLabel')} htmlFor="solution-text" description={t(tooLong ? 'describeTooLong' : 'describePrivacy')}>
           <Textarea
             id="solution-text"
-            className="font-sans"
+            className="min-h-32"
+            style={{ fontFamily: 'inherit' }} // Prose, in the page's own font.
             value={text}
             disabled={busy}
             aria-invalid={tooLong || undefined}
@@ -67,15 +69,11 @@ export function DescribeSolution({ onDraft }: { onDraft: (recipe: Recipe) => voi
         {busy && <p role="status" className="text-sm text-muted-foreground">{t('describeBusy')}</p>}
         {error && <ErrorBanner message={error} />}
         {draft && (
-          <>
-            <div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
-              <p>{t(`draft_${draft.status}`)}</p>
-              {/* The model's own words, set apart from the console's. */}
-              {draft.question && <p className="mt-1">{t('describeQuestion', { question: draft.question })}</p>}
-            </div>
-            {/* Otherwise they are about an answer the person never saw and cannot fix. */}
-            {draft.status === 'NEEDS_DETAIL' && <Diagnostics diagnostics={draft.diagnostics} />}
-          </>
+          <div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+            <p>{t(`draft_${limitMissing ? 'UNSTATED_LIMIT' : draft.status}`)}</p>
+            {/* The model's own words, set apart from the console's. */}
+            {draft.question && <p className="mt-1">{t('describeQuestion', { question: draft.question })}</p>}
+          </div>
         )}
       </div>
     </SectionPanel>

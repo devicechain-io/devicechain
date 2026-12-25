@@ -6,7 +6,7 @@ import { unresolvedWidgets } from '@devicechain/dashboards';
 import { validateDefinitionOptions } from '@devicechain/widgets';
 import en from '@/i18n/locales/en/solutionSetup.json';
 import served from '../../../../../../backend/services/event-processing/internal/solution/testdata/templates.json';
-import { changeReading, LAYOUTS, newAlarm, newReading, recipeDashboard, templateRecipe, TEMPLATES } from './recipe';
+import { changeReading, idSeed, LAYOUTS, newAlarm, newReading, recipeDashboard, templateRecipe, TEMPLATES } from './recipe';
 
 const t = (key: string) => (en as Record<string, string>)[key] ?? `missing ${key}`;
 
@@ -52,3 +52,7 @@ describe('editing a recipe', () => {
     expect(newAlarm(recipe)).toMatchObject({ key: 'alarm-1', metric: 'temperature', threshold: null });
   });
 });
+
+it.each([['Kühlraum Straße', 'kuehlraum strasse'], ['Cámara frigorífica', 'camara frigorifica'], ['Cold room', 'cold room']])(
+  'spells %s for the ID generator', (name, seed) => expect(idSeed(name)).toBe(seed),
+);

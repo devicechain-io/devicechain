@@ -12,10 +12,12 @@ import { NumberField } from '@/components/ui/number-field';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Select, SelectItem } from '@/components/ui/select';
 import { TokenField } from '@/components/ui/token-field';
+import { formatDuration } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import '@/i18n/lazy/solutionSetup';
 import { idInUse } from './attempt';
 import {
-  changeReading, COMPARISONS, DATA_TYPES, LAYOUTS, MAX_ALARMS, MAX_READINGS, newAlarm, newReading, SEVERITIES, watch,
+  changeReading, COMPARISONS, DATA_TYPES, idSeed, LAYOUTS, MAX_ALARMS, MAX_READINGS, newAlarm, newReading, SEVERITIES, watch,
   type Alarm, type Reading, type Recipe,
 } from './recipe';
 
@@ -37,7 +39,7 @@ export function RecipeForm({ recipe, onChange }: { recipe: Recipe; onChange: (re
             <TokenField
               entityType="device-profile"
               value={recipe.token}
-              seed={recipe.name}
+              seed={idSeed(recipe.name)}
               autoGenerate
               checkAvailability={async (token) => !(await idInUse(token))}
               onChange={(token) => onChange({ ...recipe, token })}
@@ -204,7 +206,7 @@ function AlarmRow({ alarm, number, readings, onChange, onRemove }: {
           </FormField>
         </>
       )}
-      <FormField label={t('forSeconds')} description={t('forSecondsHelp')}>
+      <FormField label={t('forSeconds')} description={alarm.forSeconds ? t('forSecondsIs', { duration: formatDuration(alarm.forSeconds) }) : t('forSecondsHelp')}>
         <NumberField
           value={alarm.forSeconds ?? 0}
           min={0}
@@ -213,8 +215,10 @@ function AlarmRow({ alarm, number, readings, onChange, onRemove }: {
           onValueChange={(text) => onChange({ ...alarm, forSeconds: Number(text) })}
         />
       </FormField>
-      <div className="flex items-end gap-2">
-        <div className="flex-1">
+      {/* On a wide row the bin stands under the readings' bins, at the end of the line. An on/off
+          alarm has no limit, so its first line also holds the duration and this one starts the next. */}
+      <div className={cn('flex items-end justify-between gap-2 lg:col-span-full', alarm.op !== 'eq' && 'lg:col-start-2')}>
+        <div className={cn('flex-1', alarm.op === 'eq' ? 'lg:max-w-[calc((100%-2.25rem)/4)]' : 'lg:max-w-[calc((100%-1.5rem)/3)]')}>
           <FormField label={t('severity')}>
             <Select value={alarm.severity} onChange={(severity) => onChange({ ...alarm, severity })}>
               {SEVERITIES.map((v) => <SelectItem key={v} value={v}>{t(`severity_${v}`)}</SelectItem>)}

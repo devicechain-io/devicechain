@@ -12,6 +12,7 @@ import { createDashboard, getDashboard } from '@/lib/api/dashboards';
 import { getDeviceProfile, getDeviceType } from '@/lib/api/device-management';
 import { stageSolutionDevices } from '@/lib/api/solution-devices';
 import { newUuid } from '@/lib/uuid';
+import { isEditConflict } from '@/routes/admin/useEditFields';
 import { stableStringify } from '@/routes/device-profiles/rule-equal';
 import type { Recipe } from './recipe';
 
@@ -67,11 +68,20 @@ export async function idInUse(token: string): Promise<boolean> {
 /** A dashboard with the plan's ID exists and is not the one in the plan. */
 export class DashboardDiffersError extends Error {}
 
+/** The ID was taken between the review and the approval, so this plan created nothing. */
+export class IdTakenError extends Error {}
+
 /** Creates what is not created yet. `save` is given the plan after each step that finished. */
 export async function createSolution(plan: ApprovedPlan, save: (plan: ApprovedPlan) => void): Promise<ApprovedPlan> {
   let current = plan;
   if (!current.devicesDone) {
-    await stageSolutionDevices(current.requestId, current.deviceBundleJson);
+    try {
+      await stageSolutionDevices(current.requestId, current.deviceBundleJson);
+    } catch (err) {
+      // All or nothing, and a repeat of this request would have been answered from its receipt.
+      if (isEditConflict(err) && await idInUse(current.dashboard.token).catch(() => false)) throw new IdTakenError(current.dashboard.token);
+      throw err;
+    }
     current = { ...current, devicesDone: true };
     save(current);
   }

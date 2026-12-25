@@ -63,7 +63,7 @@ describe('setting up a solution', () => {
   it('creates nothing before approval, then exactly what was shown', async () => {
     await toReview();
     expect(JSON.parse(h.compile.mock.calls[0][0])).toMatchObject({ token: 'cold-1', dashboard: 'overview' });
-    expect(screen.getByText('8.1 °C for 600 s: alarm raised')).toBeTruthy();
+    expect(screen.getByText('8.1 °C for 10 minutes: alarm raised')).toBeTruthy();
     expect(screen.getByText('board preview')).toBeTruthy();
     expect(h.stage).not.toHaveBeenCalled();
     expect(h.create).not.toHaveBeenCalled();
@@ -82,11 +82,48 @@ describe('setting up a solution', () => {
     await screen.findByText('connection lost');
     cleanup();
     page();
-    expect(screen.getByText(/You approved Cold room/)).toBeTruthy();
+    expect(screen.getByText(/of Cold room are created. The dashboard is not confirmed yet/)).toBeTruthy();
     press('Finish creating');
     await screen.findByText('Cold room is ready as a draft');
     expect(h.stage).toHaveBeenCalledTimes(1);
     expect(h.create.mock.calls[0]).toEqual(h.create.mock.calls[1]);
+  });
+
+  it('goes back to the form when the ID was taken after the review', async () => {
+    h.stage.mockRejectedValueOnce(new GraphQLRequestError('taken', 200, [{ message: 'taken', extensions: { code: 'CONFLICT' } }]));
+    await toReview();
+    h.type.mockResolvedValue({ token: 'cold-1' });
+    press('Approve and create');
+    expect(await screen.findByText(/cold-1 is already used by .* Choose another ID/)).toBeTruthy();
+    expect(screen.getByLabelText('ID')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Finish creating' })).toBeNull();
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the setup when a conflict is not about the ID', async () => {
+    h.stage.mockRejectedValueOnce(new GraphQLRequestError('start a new setup', 200, [{ message: 'x', extensions: { code: 'CONFLICT' } }]));
+    await toReview();
+    press('Approve and create');
+    await screen.findByText('start a new setup');
+    expect(screen.getByRole('button', { name: 'Finish creating' })).toBeTruthy();
+  });
+
+  it('brings the review and what must be fixed into view, and leaves typing alone', async () => {
+    const seen = vi.fn();
+    Element.prototype.scrollIntoView = seen;
+    h.compile.mockResolvedValueOnce({ deviceBundleJson: null, checks: [], diagnostics: [{ path: 'alarms[1].threshold', code: 'REQUIRED' }] });
+    page();
+    press('Cold room');
+    seen.mockClear();
+    press('Test and review');
+    await screen.findByRole('alert');
+    expect(seen).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'cold-1' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'cold-2' } });
+    expect(seen).toHaveBeenCalledTimes(1);
+    press('Test and review');
+    await screen.findByRole('button', { name: 'Approve and create' });
+    expect(seen).toHaveBeenCalledTimes(2);
   });
 
   it('refuses to create when an alarm failed its test', async () => {
@@ -164,7 +201,7 @@ describe('describing a solution', () => {
     }));
     describeIt('warn me when it is warm');
     await screen.findByText('The model asks: How warm?');
-    expect(screen.getByRole('alert').textContent).toContain('Alarm 1 · Limit: The description does not state this limit.');
+    expect(screen.getByText(/does not say at which value/)).toBeTruthy();
     expect(screen.getByDisplayValue('warn me when it is warm')).toBeTruthy();
   });
 

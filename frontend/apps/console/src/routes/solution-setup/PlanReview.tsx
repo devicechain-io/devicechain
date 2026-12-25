@@ -11,11 +11,11 @@ import { DashboardRenderer } from '@devicechain/widgets';
 import { Disclosure } from '@/components/ui/disclosure';
 import { SectionPanel } from '@/components/ui/section-panel';
 import type { SolutionCheck } from '@/lib/api/solution-setup';
-import { formatNumber } from '@/lib/format';
+import { formatDuration, formatNumber } from '@/lib/format';
 import { defaultWidgetRegistry } from '@/routes/dashboards/editor/widgetRegistry';
 import '@/i18n/lazy/solutionSetup';
 import type { ApprovedPlan } from './attempt';
-import { PREVIEW_BINDINGS, type Alarm, type Recipe } from './recipe';
+import { previewBindings, type Alarm, type Recipe } from './recipe';
 
 export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: ApprovedPlan; checks: readonly SolutionCheck[] }) {
   const { t } = useTranslation('solutionSetup');
@@ -24,6 +24,7 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
     () => parseDashboardDefinition(JSON.parse(plan.dashboard.definition), { catalog: registry.catalog }),
     [plan.dashboard.definition, registry],
   );
+  const bindings = useMemo(() => previewBindings(t('sampleDevice')), [t]);
   const hub = useMemo(() => new SyntheticDataSource(), []);
   useEffect(() => () => hub.disposeAll(), [hub]);
 
@@ -34,7 +35,7 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
           <Item label={t('resProfile')} value={recipe.name} token={recipe.token} />
           <dt className="font-medium">{t('readings')}</dt>
           <dd>
-            <ul role="list">
+            <ul role="list" className="space-y-1">
               {recipe.metrics.map((m) => (
                 <li key={m.key}>
                   {m.name} <Token value={m.key} /> · {t(`type_${m.dataType}`)}{m.unit ? ` · ${m.unit}` : ''}
@@ -45,7 +46,7 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
           <dt className="font-medium">{t('alarms')}</dt>
           <dd>
             {recipe.alarms.length === 0 ? t('noAlarms') : (
-              <ul role="list">
+              <ul role="list" className="space-y-1">
                 {recipe.alarms.map((a) => <li key={a.key}><AlarmSentence alarm={a} recipe={recipe} /></li>)}
               </ul>
             )}
@@ -69,14 +70,15 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
             {recipe.alarms.map((a) => (
               <li key={a.key}>
                 <p className="font-medium">{a.name}</p>
-                <ul role="list">
+                <ul role="list" className="space-y-1">
                   {checks.filter((c) => c.alarmKey === a.key).map((c, i) => (
-                    <li key={i} className="flex items-center gap-2">
+                    <li key={i} className="flex items-start gap-2">
                       {c.passed
-                        ? <CheckCircle2 role="img" aria-label={t('passed')} className="size-4 shrink-0 text-success" />
-                        : <XCircle role="img" aria-label={t('failed')} className="size-4 shrink-0 text-destructive" />}
+                        ? <CheckCircle2 role="img" aria-label={t('passed')} className="mt-0.5 size-4 shrink-0 text-success" />
+                        : <XCircle role="img" aria-label={t('failed')} className="mt-0.5 size-4 shrink-0 text-destructive" />}
                       {t(`check_${c.expect}${c.seconds > 0 ? '_held' : ''}`, {
-                        value: readingText(a, recipe, c.value), seconds: c.seconds,
+                        value: a.op === 'eq' ? t(c.value === 1 ? 'valueOn' : 'valueOff') : readingText(a, recipe, c.value),
+                        duration: formatDuration(c.seconds),
                       })}
                     </li>
                   ))}
@@ -88,10 +90,9 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
       )}
 
       <SectionPanel title={t('previewTitle')} description={t('previewHelp')}>
-        <div className="max-h-[44rem] overflow-auto rounded-md border border-border p-2">
-          <div className="h-[42rem]" inert>
-            <DashboardRenderer definition={definition} hub={hub} registry={registry} bindings={PREVIEW_BINDINGS} seedHistory={false} />
-          </div>
+        {/* As tall as the board: it takes no input, so nothing in it could be scrolled into view. */}
+        <div className="rounded-md border border-border p-2" inert>
+          <DashboardRenderer definition={definition} hub={hub} registry={registry} bindings={bindings} seedHistory={false} />
         </div>
       </SectionPanel>
     </div>
@@ -113,21 +114,21 @@ function Item({ label, value, token }: { label: string; value: string; token: st
 
 function readingText(alarm: Alarm, recipe: Recipe, value: number): string {
   const unit = recipe.metrics.find((m) => m.key === alarm.metric)?.unit;
-  return unit ? `${formatNumber(value)} ${unit}` : formatNumber(value);
+  return unit ? `${formatNumber(value)}\u00a0${unit}` : formatNumber(value);
 }
 
 function AlarmSentence({ alarm, recipe }: { alarm: Alarm; recipe: Recipe }) {
   const { t } = useTranslation('solutionSetup');
   const condition = alarm.op === 'eq'
-    ? t(alarm.threshold === 1 ? 'isOn' : 'isOff')
-    : `${t(`op_${alarm.op}`)} ${readingText(alarm, recipe, alarm.threshold ?? 0)}`;
+    ? t(alarm.threshold === 1 ? 'whenOn' : 'whenOff')
+    : `${t(`when_${alarm.op}`)} ${readingText(alarm, recipe, alarm.threshold ?? 0)}`;
   return (
     <>
       {t(alarm.forSeconds ? 'alarmSentenceFor' : 'alarmSentence', {
         name: alarm.name,
         reading: recipe.metrics.find((m) => m.key === alarm.metric)?.name,
         condition,
-        seconds: alarm.forSeconds,
+        duration: formatDuration(alarm.forSeconds ?? 0),
         severity: t(`severity_${alarm.severity}`),
       })}
     </>

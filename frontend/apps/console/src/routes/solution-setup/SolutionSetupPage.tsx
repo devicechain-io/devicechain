@@ -4,9 +4,9 @@
 // Set up a solution: choose a starting point, fill it in, see it tested, approve exactly what was
 // shown, and create it as drafts. The page is a view over one saved setup (see attempt.ts), so a
 // reload lands where the person left off and a setup cut short is finished rather than repeated.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Circle, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
@@ -18,10 +18,11 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { compileSolution, setupNotServedYet, type SolutionCheck, type SolutionDiagnostic } from '@/lib/api/solution-setup';
 import { useFunctionalAreaStatus } from '@/lib/capabilities';
 import { mayWrite } from '@/lib/scope';
+import { cn } from '@/lib/utils';
 import { errMessage } from '@/routes/common';
 import '@/i18n/lazy/solutionSetup';
 import {
-  approve, createSolution, DashboardDiffersError, idInUse, loadSetup, saveSetup, setupKey, type ApprovedPlan, type SavedSetup,
+  approve, createSolution, DashboardDiffersError, IdTakenError, idInUse, loadSetup, saveSetup, setupKey, type ApprovedPlan, type SavedSetup,
 } from './attempt';
 import { DescribeSolution } from './DescribeSolution';
 import { Diagnostics } from './Diagnostics';
@@ -61,6 +62,18 @@ function Setup({ storageKey }: { storageKey: string }) {
   const offersAi = useFunctionalAreaStatus('ai-inference') !== 'absent';
   const numbers = useNumberValidity();
 
+  // The buttons are below a long form, so what replaces it, and what must be fixed, is brought into view.
+  const top = useRef<HTMLDivElement>(null);
+  const view = !setup ? 'choose' : setup.approved ? 'create' : proposal ? 'review' : 'form';
+  const shownView = useRef(view);
+  const attention = error ?? (diagnostics.length > 0 ? diagnostics : null);
+  useEffect(() => {
+    if (shownView.current === view && !attention) return;
+    shownView.current = view;
+    top.current?.focus({ preventScroll: true });
+    top.current?.scrollIntoView?.({ block: 'start' });
+  }, [view, attention]);
+
   const keep = (next: SavedSetup | null) => {
     saveSetup(storageKey, next);
     setSetup(next);
@@ -79,6 +92,7 @@ function Setup({ storageKey }: { storageKey: string }) {
     } catch (err) {
       setError(
         setupNotServedYet(err) ? t('stillUpgrading')
+          : err instanceof IdTakenError ? t('idInUse', { id: err.message })
           : err instanceof DashboardDiffersError ? t('dashboardDiffers', { id: err.message })
             : errMessage(err),
       );
@@ -105,15 +119,20 @@ function Setup({ storageKey }: { storageKey: string }) {
   const create = (recipe: Recipe, plan: ApprovedPlan) => run(async () => {
     keep({ recipe, approved: plan });
     setProposal(null);
-    await createSolution(plan, (approved) => keep({ recipe, approved }));
+    try {
+      await createSolution(plan, (approved) => keep({ recipe, approved }));
+    } catch (err) {
+      if (err instanceof IdTakenError) keep({ recipe }); // Back to the form: finishing could never succeed.
+      throw err;
+    }
   });
 
-  const body = 'mx-auto w-full max-w-6xl space-y-4 px-4 pb-6 sm:px-6';
+  const body = 'outline-none mx-auto w-full max-w-6xl space-y-4 px-4 pb-6 sm:px-6';
   const banner = error && <ErrorBanner message={error} />;
 
   if (!setup) {
     return (
-      <div className={body}>
+      <div ref={top} tabIndex={-1} className={body}>
         <TemplateChoice onChoose={(recipe) => { setDrafted(false); edit(recipe); }} />
         {offersAi && <DescribeSolution onDraft={(recipe) => { setDrafted(true); edit(recipe); }} />}
       </div>
@@ -123,20 +142,20 @@ function Setup({ storageKey }: { storageKey: string }) {
   if (approved) {
     const done = approved.devicesDone && approved.dashboardDone;
     return (
-      <div className={body}>
+      <div ref={top} tabIndex={-1} className={body}>
         {banner}
         {done ? <Done recipe={recipe} onAnother={() => keep(null)} /> : (
-          <SectionPanel title={busy ? t('creating') : t('unfinishedTitle')} description={busy ? undefined : t('unfinishedHelp', { name: recipe.name })}>
-            <ul role="list" className="mb-4 text-sm">
-              <li>{t(approved.devicesDone ? 'stepDevicesDone' : 'stepDevices')}</li>
-              <li>{t('stepDashboard')}</li>
+          <SectionPanel title={busy ? t('creating') : t('unfinishedTitle')} description={busy ? undefined : t(approved.devicesDone ? 'unfinishedDashboard' : 'unfinishedHelp', { name: recipe.name })}>
+            <ul role="list" aria-live="polite" className="space-y-1 text-sm">
+              <Step label={t('stepDevices')} done={approved.devicesDone} busy={busy} />
+              <Step label={t('stepDashboard')} waiting={!approved.devicesDone} busy={busy} />
             </ul>
-            <div className="flex flex-wrap gap-2">
-              <Button loading={busy} onClick={() => void create(recipe, approved)}>{t('finish')}</Button>
+            {!busy && <div className="mt-4 flex flex-wrap gap-2">
+              <Button onClick={() => void create(recipe, approved)}>{t('finish')}</Button>
               {approved.devicesDone
-                ? <Button variant="outline" disabled={busy} onClick={() => keep(null)}>{t('stopHere')}</Button>
-                : <Button variant="outline" disabled={busy} onClick={() => edit(recipe)}>{t('changePlan')}</Button>}
-            </div>
+                ? <Button variant="outline" onClick={() => keep(null)}>{t('stopHere')}</Button>
+                : <Button variant="outline" onClick={() => edit(recipe)}>{t('changePlan')}</Button>}
+            </div>}
           </SectionPanel>
         )}
       </div>
@@ -145,7 +164,7 @@ function Setup({ storageKey }: { storageKey: string }) {
   if (proposal) {
     const failed = proposal.checks.some((c) => !c.passed);
     return (
-      <div className={body}>
+      <div ref={top} tabIndex={-1} className={body}>
         {banner}
         <PlanReview recipe={recipe} plan={proposal.plan} checks={proposal.checks} />
         <div className="flex flex-wrap items-center gap-2">
@@ -159,7 +178,7 @@ function Setup({ storageKey }: { storageKey: string }) {
     );
   }
   return (
-    <div className={body}>
+    <div ref={top} tabIndex={-1} className={body}>
       {banner}
       {drafted && <p role="status" className="rounded-md border border-border bg-muted/40 px-4 py-3 text-sm">{t('draftedNote')}</p>}
       <Diagnostics diagnostics={diagnostics} />
@@ -178,6 +197,20 @@ function Setup({ storageKey }: { storageKey: string }) {
         <Button variant="outline" disabled={busy} onClick={() => { edit(recipe); keep(null); }}>{t('startOver')}</Button>
       </div>
     </div>
+  );
+}
+
+function Step({ label, done, busy, waiting }: { label: string; done?: boolean; busy: boolean; waiting?: boolean }) {
+  const { t } = useTranslation('solutionSetup');
+  const active = busy && !done && !waiting;
+  const Icon = done ? CheckCircle2 : active ? Loader2 : Circle;
+  return (
+    <li className="flex items-start gap-2">
+      <Icon aria-hidden className={cn('mt-0.5 size-4 shrink-0 text-muted-foreground', done && 'text-success', active && 'animate-spin text-primary')} />
+      <span>
+        {label} <span className="text-muted-foreground">· {t(done ? 'stepDone' : active ? 'stepBusy' : waiting ? 'stepOpen' : 'stepUnknown')}</span>
+      </span>
+    </li>
   );
 }
 

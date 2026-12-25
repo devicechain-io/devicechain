@@ -7,12 +7,12 @@ import '@/i18n/lazy/solutionSetup';
 
 const KNOWN_CODES = new Set([
   'REQUIRED', 'INVALID_KEY', 'DUPLICATE', 'TOO_MANY', 'TOO_LONG', 'NOT_PLAIN_TEXT', 'UNKNOWN_VALUE', 'UNKNOWN_METRIC',
-  'WRONG_COMPARISON', 'OUT_OF_RANGE', 'RULE_REJECTED', 'BUSY', 'UNSTATED_LIMIT',
+  'WRONG_COMPARISON', 'OUT_OF_RANGE', 'RULE_REJECTED', 'BUSY',
 ]);
 const FIELD_LABELS: Record<string, string> = {
   token: 'id', name: 'name', description: 'description', dashboard: 'dashboard', metrics: 'readings', alarms: 'alarms',
   key: 'readingKey', unit: 'unit', dataType: 'readingType', metric: 'alarmReading', op: 'condition', threshold: 'limit',
-  forSeconds: 'forSeconds', severity: 'severity', text: 'describeLabel',
+  forSeconds: 'forSeconds', severity: 'severity',
 };
 
 /** What the service refused, in the form's own field names. */

@@ -41,6 +41,13 @@ export interface Recipe {
   dashboard: string;
 }
 
+const SPELLED: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' };
+
+/** A name as the ID generator can use it. It drops accented letters: Kühlraum gives kuehlraum, not khlraum. */
+export function idSeed(name: string): string {
+  return name.toLowerCase().normalize('NFC').replace(/[äöüß]/g, (c) => SPELLED[c]).normalize('NFD').replace(/\p{M}/gu, '');
+}
+
 type Translate = (key: string) => string;
 
 export const TEMPLATES = [
@@ -129,8 +136,8 @@ export function newAlarm(recipe: Recipe): Alarm {
 
 const SLOT = 'device';
 
-/** The bindings a preview draws the board with: a sample device in its one slot. */
-export const PREVIEW_BINDINGS = { [SLOT]: { kind: 'device' as const, deviceToken: 'sample' } };
+/** The bindings a preview draws the board with: a sample device, by the name it is shown under. */
+export const previewBindings = (deviceToken: string) => ({ [SLOT]: { kind: 'device' as const, deviceToken } });
 
 /** The dashboard a recipe asks for, as the definition that is previewed and then created. */
 export function recipeDashboard(recipe: Recipe, t: Translate): DashboardDefinition {
@@ -160,10 +167,11 @@ export function recipeDashboard(recipe: Recipe, t: Translate): DashboardDefiniti
       ...(m.unit && { unit: m.unit }),
       precision: m.dataType === 'DOUBLE' ? 1 : 0,
     });
-    // Three cards and the alarm count to a row.
+    // One card a reading and the alarm count, filling the row; four to a row when there are more.
     const cards: (Reading | null)[] = [...recipe.metrics, null];
+    const width = 12 / Math.min(cards.length, 4);
     cards.forEach((m, i) => {
-      const box: [number, number, number, number] = [(i % 4) * 3, Math.floor(i / 4) * 2, 3, 2];
+      const box: [number, number, number, number] = [(i % 4) * width, Math.floor(i / 4) * 2, width, 2];
       if (m) add('latest-card', box, card(m), [m.key]);
       else add('alarm-count', box, { title: t('widgetActiveAlarms'), state: 'ACTIVE' }, []);
     });
@@ -174,7 +182,7 @@ export function recipeDashboard(recipe: Recipe, t: Translate): DashboardDefiniti
     add('timeseries-chart', [0, row, wide ? 12 : 8, 4], { title: t('widgetOverTime') }, keys);
     if (!wide) add('table', [8, row, 4, 4], { title: t('widgetLatestValues'), precision: 2 }, []);
     row += 4;
-    add('alarm-table', [0, row, 12, 3], alarmList, []);
+    add('alarm-table', [0, row, 12, 4], alarmList, []);
   }
   return parseDashboardDefinition(
     {
