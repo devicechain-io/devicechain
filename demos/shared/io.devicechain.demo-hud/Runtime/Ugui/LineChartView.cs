@@ -50,9 +50,9 @@ namespace DeviceChain.Demos.Hud
     public sealed class LineChartView
     {
         public const float PadX = 16;
-        const float PadTop = 14, PadBottom = 12, TitleH = 32, LegendH = 26, MarkH = 26, TimeH = 26, StackGap = 12;
-        /// <summary>The size of every small word on the chart: a step over the kickers', so it is read on a phone.</summary>
-        public const int SmallPx = 18;
+        const float PadTop = 14, PadBottom = 12, TitleH = 32, LegendH = 28, MarkH = 28, TimeH = 28, StackGap = 12;
+        /// <summary>The size of every small word on the chart: well over the kickers', so it is read on a phone.</summary>
+        public const int SmallPx = 20;
         readonly StoryHud hud; readonly RectTransform box, plot; readonly CanvasGroup group; readonly HudLines lines;
         readonly Text title, reading, limit, gap, from, to; readonly Text[] legend = new Text[LineChart.MaxSeries], marks = new Text[LineChart.MaxMarks];
         readonly Image[] legendDots = new Image[LineChart.MaxSeries], markIcons = new Image[LineChart.MaxMarks], plates = new Image[LineChart.MaxMarks];
@@ -66,7 +66,7 @@ namespace DeviceChain.Demos.Hud
         public float BottomPx { get; set; } = -1;
         public float WidthPx { get; set; } = -1;
         /// <summary>The height of the plot itself.</summary>
-        public float PlotPx { get; set; } = 130;
+        public float PlotPx { get; set; } = 150;
 
         public LineChartView(StoryHud hud)
         {
@@ -126,12 +126,12 @@ namespace DeviceChain.Demos.Hud
                 for (var x = g.X0 * inner + 3; x < g.X1 * inner - 2; x += 7) lines.Line(new Vector2(x, 2), new Vector2(x, PlotPx), 1.5f, HudSprites.C(HudTheme.Dim, 0.2f));
             }
             var gapW = HudUi.Fit(gap, chart.GapLabel, inner).Width; gap.gameObject.SetActive(chart.GapLabel.Length > 0 && (widest.X1 - widest.X0) * inner > gapW + 8);
-            if (gap.gameObject.activeSelf) HudUi.Pin(gap.rectTransform, Vector2.zero, new Vector2(0.5f, 0.5f), new Vector2((widest.X0 + widest.X1) / 2 * inner, PlotPx * 0.5f), new Vector2(gapW, 24));
+            if (gap.gameObject.activeSelf) HudUi.Pin(gap.rectTransform, Vector2.zero, new Vector2(0.5f, 1), new Vector2((widest.X0 + widest.X1) / 2 * inner, PlotPx - 2), new Vector2(gapW, 26));
             limit.gameObject.SetActive(draw.LimitY.HasValue && chart.LimitLabel.Length > 0);
             if (draw.LimitY.HasValue)
             {
                 var h = P(0, draw.LimitY.Value).y; for (var x = 0f; x < inner; x += 14) lines.Line(new Vector2(x, h), new Vector2(Mathf.Min(inner, x + 8), h), 2, HudSprites.C(HudTheme.Amber));
-                if (limit.gameObject.activeSelf) HudUi.Pin(limit.rectTransform, Vector2.zero, Vector2.zero, new Vector2(0, h + 3), new Vector2(HudUi.Fit(limit, chart.LimitLabel, inner).Width, 22));
+                if (limit.gameObject.activeSelf) HudUi.Pin(limit.rectTransform, Vector2.zero, Vector2.zero, new Vector2(0, h + 3), new Vector2(HudUi.Fit(limit, chart.LimitLabel, inner).Width, 26));
             }
             var xs = new List<float>(); var widths = new List<float>();
             for (var i = 0; i < draw.Marks.Count; i++) { xs.Add(draw.Marks[i].X * inner); widths.Add(HudUi.Fit(marks[i], draw.Marks[i].Mark.Label, inner - 22).Width + 22); }
