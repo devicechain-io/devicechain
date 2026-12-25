@@ -8,7 +8,8 @@ acceptance.sh provisions a fresh sim, launches the player (the 31 devices), and 
 
     ready      --runner URL                      wait for the sim to be converged and its config served
     rules      --runner URL --out DIR disable    disable rule R1 (zone-hot) on the VAV profile, publish, prove the engine dropped it
-    annotate   --runner URL --recording DIR      write the platform's rule and profile versions into the recording's towerpulse.json
+    annotate   --runner URL --recording DIR      write the platform's rule and profile versions into the recording's towerpulse.json, and the
+               platform's own times for the hot room's alarm and boost (platformTimes: what the website loop's chain card cues are measured from)
     counters   --out DIR --name before|after     snapshot the calculated-metric counters (kubectl, no credentials)
     segment-a  --runner URL --out DIR --mode control|rule-disabled --since ISO --quit-file F
                the F4-East beat: alarm, boost SENT, SUCCESSFUL only at setpoint, clear (control); or no alarm, no boost, and an overheated room (rule-disabled)
@@ -604,11 +605,46 @@ def stamp_platform_version(recording, namespace):
         f.write("\n")
 
 
+def platform_times(alarms, commands, start, end):
+    """
+    The platform's own times for the hot room in one run: its zone-hot alarm (the first raised in [start, end]) and its boost-cooling command (the first
+    queued in that window). `alarms` are the hot room's alarm rows, `commands` its command rows. A field the platform has not set is left out, never guessed.
+    """
+    def inside(text):
+        t = parse_time(text)
+        return t is not None and start <= t and (end is None or t <= end)
+
+    out = {}
+    zone = sorted((r for r in alarms if r.get("alarmKey") == ZONE_HOT_KEY and inside(r.get("raisedTime"))), key=lambda r: parse_time(r["raisedTime"]))
+    if zone:
+        z = zone[0]
+        out["zoneHot"] = {k: z[k] for k in ("raisedTime", "clearedTime", "severity", "state") if z.get(k)}
+    boost = sorted((c for c in commands if c.get("name") == BOOST and inside(c.get("queuedTime"))), key=lambda c: parse_time(c["queuedTime"]))
+    if boost:
+        b = boost[0]
+        out["boostCooling"] = {k: b[k] for k in ("queuedTime", "sentTime", "respondedTime", "status") if b.get(k)}
+    return out
+
+
+def run_window(recording):
+    """The run's start and end (UTC) from its run.json; the end is None while the header has none."""
+    with open(os.path.join(recording, "run.json"), encoding="utf-8") as f:
+        run = json.load(f)
+    start = parse_time(run["startedAtUtc"])
+    ended = run.get("endedAtUtc") or (run.get("end") or {}).get("endedAtUtc")
+    return start, parse_time(ended) if ended else None
+
+
 def cmd_annotate(a):
     p = Platform(a.runner)
     path = os.path.join(a.recording, "towerpulse.json")
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
+    start, end = run_window(a.recording)
+    hot_tok = p.devices().get(HOT_DEVICE)
+    if hot_tok:
+        rows = [r for r in p.alarms(iso(start)) if r.get("originatorToken") == hot_tok]
+        doc["platformTimes"] = platform_times(rows, p.commands(hot_tok), start, end)
     doc.setdefault("ruleVersions", {})
     doc.setdefault("ruleEnabled", {})
     doc.setdefault("profileVersions", {})
