@@ -389,6 +389,26 @@ func TestAWaveWithTooManyFailuresStopsTheIntent(t *testing.T) {
 	require.Equal(t, []int32{5, 25}, []int32{failed, unanswered})
 }
 
+// The failure that stopped one approval is not held against the next one, which people gave knowing it.
+func TestANewReviewStartsAfresh(t *testing.T) {
+	e := actingFixture(t, 4)
+	e.start(t)
+	e.run(t, "")
+	e.finish(t, "FAILED", 1)
+	e.now = e.now.Add(time.Hour)
+	require.Equal(t, IntentExecutionStopped, e.run(t, FleetPauseFailureThreshold).State)
+
+	e.offer.ApprovalRound++
+	e.wave.ApprovalRound++
+	first := e.row(t).LastWaveToken
+	e.start(t)
+	db := e.api.RDB.DB(e.ctx).Model(&FleetOperation{ID: e.operation(t).ID})
+	require.NoError(t, db.Update("evidence", FleetEvidenceOpen).Error)
+	e.run(t, IntentWaveOpen)
+	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperation{ID: e.operation(t).ID}).Update("evidence", "CLOSED").Error)
+	require.NotEqual(t, first, e.run(t, "").LastWaveToken)
+}
+
 func TestAPausedOrAbortedWaveDecidesTheIntent(t *testing.T) {
 	for name, tc := range map[string]struct {
 		dispatch, reason, code string

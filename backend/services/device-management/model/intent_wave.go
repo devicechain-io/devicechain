@@ -149,6 +149,13 @@ func (api *Api) judgeLastIntentWave(ctx context.Context, row *IntentExecution) (
 		// Reserved, but never started: a crash between the two. Nobody else can start it.
 		return false, "", err
 	}
+	if row.StartedAt != nil && row.LastWaveAt != nil && row.LastWaveAt.Before(*row.StartedAt) {
+		// It ran under an earlier approval, which it already stopped or outlived. Only wait for it to end.
+		if op.Dispatch == FleetDispatchRunning || op.Dispatch == FleetDispatchPaused || op.Evidence == FleetEvidenceOpen {
+			return false, IntentWaveOpen, nil
+		}
+		return false, "", nil
+	}
 	db := api.RDB.DB(ctx)
 	failed, err := fleetFailureCount(db, op)
 	if err != nil {
