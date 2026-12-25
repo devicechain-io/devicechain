@@ -4,6 +4,7 @@
 import '@/i18n/config';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { formatTime } from '@/lib/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
@@ -144,7 +145,7 @@ describe('command proposals in the same approvals inbox', () => {
     expect(payload.textContent).toBe(JSON.stringify(commandPayload.intent.payload, null, 2));
     expect(screen.getByText('42')).toBeTruthy();
     expect(screen.getByText(commandPayload.effective.definition)).toBeTruthy();
-    expect(screen.getByText(commandPayload.effective.cutoff)).toBeTruthy();
+    expect(document.querySelector(`dd time[datetime="${commandPayload.effective.cutoff}"]`)?.textContent).toBe(formatTime(commandPayload.effective.cutoff));
     expect(screen.getByText(/Sent commands cannot be recalled/)).toBeTruthy();
     expect(screen.getByText(proposal.rationale!).querySelector('a')).toBeNull();
     expect(h.get).toHaveBeenCalledWith('command-delivery', 'proposal-17');

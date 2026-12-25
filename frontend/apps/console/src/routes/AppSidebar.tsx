@@ -479,16 +479,15 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const active = isActive(pathname, leaf.href);
   const hintId = useId();
   const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
+  const preview = <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>;
   const link = (
     <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
         <span>{t(leaf.labelKey)}</span>
         {leaf.labelKey === 'approvals' && (
-          <>
-            <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>
-            <ErrorBoundary fallback={() => null}><Suspense fallback={null}><WaitingCount /></Suspense></ErrorBoundary>
-          </>
+          // The count takes the badge's place: German and Spanish do not fit both on one line.
+          <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
       </Link>
     </SidebarMenuSubButton>

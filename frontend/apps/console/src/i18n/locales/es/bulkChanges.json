@@ -147,6 +147,8 @@
   "create": "Crear cambio",
   "planChanged": "El plan cambió desde la vista previa. Vuelve a revisar el contrato sellado y las líneas antes de iniciar.",
   "reviewed": "He revisado este contrato y sus destinos.",
+  "startEffect_one": "Al iniciar, este cambio se envía a {{count}} destino dentro de los límites anteriores. Puede detenerlo después, pero lo ya enviado no se deshace.",
+  "startEffect_other": "Al iniciar, este cambio se envía a {{count}} destinos dentro de los límites anteriores. Puede detenerlo después, pero lo ya enviado no se deshace.",
   "start": "Iniciar cambio",
   "pause": "Pausar",
   "abort": "Abortar",

@@ -13,6 +13,8 @@ export interface EmbeddedReviewValue {
   /** Called after the review changed something, so the list is read again. */
   onChanged: () => void;
 }
+/** The facts of a review: a quiet name beside its value, or above it on a phone. */
+export const FACTS = 'grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-[12rem_1fr] [&>dt]:text-muted-foreground';
 const noop = () => {};
 export const EmbeddedReview = createContext<EmbeddedReviewValue | null>(null);
 export const useEmbedded = () => useContext(EmbeddedReview) !== null;

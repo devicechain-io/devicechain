@@ -71,7 +71,7 @@ export default function IntentReview({ id }: { id: string }) {
     {message && <p role="status">{message}</p>}
   </>}>
     <SectionPanel title={t('intentEvidence')}>
-      <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Fact label={t('intentDevices')}>{formatNumber(evidence.cohortSize)}</Fact>
         <Fact label={t('intentPerWave')}>{formatNumber(evidence.maxDevicesPerWave)}</Fact>
         <Fact label={t('intentWavesPerHour')}>{formatNumber(evidence.maxWavesPerHour)}</Fact>

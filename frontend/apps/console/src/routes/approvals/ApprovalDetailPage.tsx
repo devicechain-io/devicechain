@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/approvalsInbox';
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +18,7 @@ import { CopyToken } from '@/components/ui/copy-token';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
-import { ReviewFrame, useReviewChanged } from './ReviewFrame';
+import { FACTS, ReviewFrame, useReviewChanged } from './ReviewFrame';
 import { UntrustedText } from './UntrustedText';
 import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from './shared';
 
@@ -54,6 +55,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   // Decide only what this person may decide: a command with a verified snapshot and command:write,
   // an alarm only as an approver. Otherwise the page is read-only, never an offer the server refuses.
   const decision = command ? (snapshot && hasAuthority(claims, 'command:write') ? current : undefined) : (canApprove ? current : undefined);
+  const mayDecide = command ? hasAuthority(claims, 'command:write') : canApprove;
   // The proposer's own principal may not approve a proposal that is not NORMAL; the server refuses
   // it (SELF_APPROVAL), so the button is disabled here with the reason shown.
   const selfApproval = !!proposal && proposal.proposerPrincipal === claims?.username && proposal.impact !== 'NORMAL';
@@ -71,16 +73,20 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
       {stepUp && <StepUpPrompt path={proposalPath(area, token)} />}
       {info && <p role="status">{info}</p>}
       {selfApproval && proposal.state === 'PROPOSED' && <p role="note">{t('selfApprovalNotAllowed')}</p>}
+      {mayDecide === false && proposal.state === 'PROPOSED' && <p role="note">{t('approvalsInbox:mayNotDecide')}</p>}
       {expired && proposal.state === 'PROPOSED' && <p role="note">{t('approvalExpired', { seconds: 0 })}</p>}
       {rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>
+        <p className="text-sm text-muted-foreground">{t('approvalsInbox:rejectEffect')}</p>
         <label htmlFor="reject-note">{t('note')}</label>
         <Input id="reject-note" value={note} onChange={e => setNote(e.target.value)} />
         {noteTooLong && <p role="alert">{t('noteTooLong')}</p>}
-        <Button type="submit" disabled={!canAct || noteTooLong}>{t('submitReject')}</Button>
-        <Button variant="outline" disabled={busy} onClick={() => setRejecting(false)}>{t('common:cancel')}</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={!canAct || noteTooLong}>{t('submitReject')}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => setRejecting(false)}>{t('common:cancel')}</Button>
+        </div>
       </form></SectionPanel>}
     </>}>
-      {command && proposal.kind === 'COMMAND_SEND' ? <CommandProposalReview proposal={proposal} snapshot={snapshot} /> : <SectionPanel title={t('action')}><dl className="space-y-3">
+      {command && proposal.kind === 'COMMAND_SEND' ? <CommandProposalReview proposal={proposal} snapshot={snapshot} /> : <SectionPanel title={t('action')}><dl className={FACTS}>
         <dt>{t('kind')}</dt><dd>{t(proposal.kind)}</dd>
         <dt>{t('targets')}</dt><dd>{proposal.targetCount}<ul>{proposal.targets.map(target => <li className="font-mono break-all" key={target}>{target}</li>)}</ul></dd>
         <dt>{t('impact')}</dt><dd><Badge variant="outline">{proposal.impact}</Badge></dd>
@@ -96,16 +102,18 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
         {command && <p>{t('policyVersion')}: {proposal.policyVersion}</p>}
         {!command && <><h3 className="mt-3 font-medium">{t('agentRationale')}</h3><UntrustedText value={proposal.rationale ?? ''} /></>}
       </SectionPanel>
-      <SectionPanel title={t('decision')}><dl className="space-y-3">
+      <SectionPanel title={t('decision')}><dl className={FACTS}>
         <dt>{t('state')}</dt><dd>{t(proposal.state)}</dd>
         {(proposal.state === 'EXECUTED' || proposal.state === 'REFUSED') && <>
           <dt>{t('result')}</dt><dd><ProposalResult proposal={proposal} /></dd>
         </>}
         <dt>{t('created')}</dt><dd>{formatTime(proposal.createdAt)}</dd>
         <dt>{t('expires')}</dt><dd>{formatTime(proposal.expiresAt)}</dd>
-        <dt>{t('decided')}</dt><dd>{formatTime(proposal.decidedAt)}</dd>
-        <dt>{t('decidedBy')}</dt><dd>{proposal.decidedBy}</dd>
-        <dt>{t('note')}</dt><dd className="whitespace-pre-wrap">{proposal.note}</dd>
+        {(proposal.decidedAt || proposal.decidedBy) && <>
+          <dt>{t('decided')}</dt><dd>{formatTime(proposal.decidedAt)}</dd>
+          <dt>{t('decidedBy')}</dt><dd>{proposal.decidedBy}</dd>
+        </>}
+        {proposal.note && <><dt>{t('note')}</dt><dd className="whitespace-pre-wrap">{proposal.note}</dd></>}
         <dt>{t('approvals')}</dt><dd>{t('approvalCount', { done: proposal.approvals.length, required: proposal.requiredApprovals })}
           <ul>{proposal.approvals.map(a => <li key={a.principal}>{t('recordedApproval', { principal: a.principal, when: formatTime(a.approvedAt) })}</li>)}</ul>
         </dd>

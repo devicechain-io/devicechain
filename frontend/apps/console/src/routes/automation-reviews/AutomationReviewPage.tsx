@@ -19,7 +19,7 @@ import { useToast } from '@/components/ui/toast';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
-import { ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
+import { FACTS, ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { Outcome, ReviewTable, reviewErrorKey, reviewPath } from './shared';
 
@@ -85,16 +85,19 @@ function Detail({ token }: { token: string }) {
     notices={<>
       {error && <ErrorState description={error} />}{mutationError && <ErrorState description={mutationError} />}
       {stepUp && <StepUpPrompt path={reviewPath(token)} />}
+      {write && approvable(review) && !rejecting && <p className="text-sm text-muted-foreground">{t('decisionEffect', { count: review.requiredApprovals })}</p>}
       {write && rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>
         <label htmlFor="review-note">{t('note')}</label><Input id="review-note" value={note} onChange={e => setNote(e.target.value)} />
-        <Button type="submit" disabled={!current || busy}>{t('submitReject')}</Button>
-        <Button type="button" variant="outline" onClick={() => setRejecting(false)}>{t('cancel')}</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={!current || busy}>{t('submitReject')}</Button>
+          <Button type="button" variant="outline" onClick={() => setRejecting(false)}>{t('cancel')}</Button>
+        </div>
       </form></SectionPanel>}
     </>}>
       <div className={`rounded-md border p-4 ${outcomeStyle}`} role="status"><Outcome outcome={review.outcome} /></div>
       {review.consumedVersion != null && <p>{t('consumedVersion', { version: review.consumedVersion })}</p>}
       {review.matchesCurrentDraft === false && <div role="status" className="rounded-md border border-warning p-4">{t('stale')}</div>}
-      <SectionPanel title={t('summary')}><dl className="grid gap-2 sm:grid-cols-2">
+      <SectionPanel title={t('summary')}><dl className={FACTS}>
         <dt>{t('profile')}</dt><dd>{review.profileToken && <Link className="text-primary underline" to={`/device-profiles/${encodeURIComponent(review.profileToken)}`}>{review.profileToken}</Link>}</dd>
         <dt>{t('rule')}</dt><dd>{review.ruleToken}</dd><dt>{t('kind')}</dt><dd>{t(review.kind)}</dd>
         <dt>{t('state')}</dt><dd>{t(review.state)}</dd>
@@ -109,7 +112,7 @@ function Detail({ token }: { token: string }) {
           <td>{e.evidence.map((r, i) => <p key={i}>{r.device} · {formatTime(r.at)} · {r.value ?? '—'}</p>)}</td></tr>)}
       </ReviewTable></SectionPanel>
       {review.windowResults?.map(w => <WindowResult key={w.role} window={w} />)}
-      <SectionPanel title={t('provenance')}><dl className="grid gap-2 break-all sm:grid-cols-2">
+      <SectionPanel title={t('provenance')}><dl className={`${FACTS} wrap-anywhere`}>
         <dt>{t('draftDigest')}</dt><dd>{review.draftDigest}</dd><dt>{t('baselineVersion')}</dt><dd>{review.baselineVersion}</dd>
         <dt>{t('baselineDigest')}</dt><dd>{review.baselineDigest}</dd><dt>{t('reviewDigest')}</dt><dd>{review.reviewDigest}</dd>
         <dt>{t('inputDigest')}</dt><dd>{review.inputDigest}</dd><dt>{t('engineBuild')}</dt><dd>{review.engineBuild}</dd>
@@ -120,7 +123,7 @@ function Detail({ token }: { token: string }) {
       </SectionPanel>
       <SectionPanel title={t('approvals')}><p>{t('approvalCount', { done: review.approvals?.length ?? 0, required: review.requiredApprovals })}</p>
         <ul>{review.approvals?.map(a => <li key={a.principal}>{a.principal} · {formatTime(a.approvedAt)}</li>)}</ul>
-        <p>{review.decidedBy} {formatTime(review.decidedAt)} {review.note}</p>
+        {review.decidedAt && <p>{review.decidedBy} {formatTime(review.decidedAt)} {review.note}</p>}
       </SectionPanel>
   </ReviewFrame>;
 }
@@ -149,13 +152,13 @@ function WindowResult({ window: w }: { window: NonNullable<AutomationReview['win
     <ReviewTable headings={CHANGE_COLUMNS.map(k => t(k))}>
       {w.changes.map((c, i) => <tr key={i}><td>{c.device}</td><td>{t(c.kind)}</td><td>{c.subject} · {c.discriminator}</td>
         <td>{formatTime(c.baseAt)}</td><td>{formatTime(c.draftAt)}</td><td>{t('seconds', { count: c.shiftSeconds })}</td>
-        <td className="min-w-64 max-w-lg break-all"><div className="grid gap-3">
+        <td className="min-w-40 max-w-lg break-all"><div className="grid gap-3">
           <div><p className="font-medium">{t('base')}</p>{content(c.baseContent)}</div>
           <div><p className="font-medium">{t('draft')}</p>{content(c.draftContent)}</div>
         </div></td>
         <td>{t(c.afterDivergence ? 'yes' : 'no')}</td><td>{c.reading.device} · {c.reading.value ?? '—'} · {formatTime(c.reading.at)}</td></tr>)}
     </ReviewTable>
-    <dl className="grid gap-2 break-all sm:grid-cols-2"><dt>{t('stream')}</dt><dd>{w.stream}</dd>
+    <dl className={`${FACTS} wrap-anywhere`}><dt>{t('stream')}</dt><dd>{w.stream}</dd>
       <dt>{t('streamBounds')}</dt><dd>{w.firstSeq} → {w.lastSeq}</dd><dt>{t('inputDigest')}</dt><dd>{w.inputDigest}</dd></dl>
   </div></SectionPanel>;
 }

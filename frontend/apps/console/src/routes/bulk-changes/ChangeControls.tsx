@@ -36,6 +36,7 @@ export function StartReady({ change, refresh, action }: Props) {
       <Checkbox checked={reviewed} onCheckedChange={value => setReviewed(value === true)} />
       {t('reviewed')}
     </label>
+    <p className="text-muted-foreground">{t('startEffect', { count: change.targetCount })}</p>
     <Button disabled={!reviewed || action.busy}
       onClick={() => action.runControl(() => startBulkChange(change.token, change.contractDigest), refresh)}>{t('start')}</Button>
   </div>;

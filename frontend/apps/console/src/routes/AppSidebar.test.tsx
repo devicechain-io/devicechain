@@ -17,6 +17,7 @@
 // is not ceremony: without it, "renders nothing for anyone" would satisfy most of the
 // cases above it.
 
+import type { ReactNode } from 'react';
 import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -44,7 +45,8 @@ vi.mock('@/lib/capabilities', async (importOriginal) => {
   return { ...actual, useAreaStatus: () => area.status };
 });
 vi.mock('@/lib/useBrandingLogo', () => ({ useBrandingLogoSrc: () => null }));
-vi.mock('@/routes/approvals/inbox/WaitingCount', () => ({ default: () => null }));
+// Nothing waits: the count gives its place back to what it was given.
+vi.mock('@/routes/approvals/inbox/WaitingCount', () => ({ default: ({ children }: { children?: ReactNode }) => children }));
 vi.mock('@/routes/NavUser', () => ({ NavUser: () => null }));
 
 import { SidebarProvider } from '@/components/ui/sidebar';

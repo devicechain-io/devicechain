@@ -58,10 +58,11 @@ export function PolicyChangeReview({ policy, onDone }: { policy: AutomationRevie
     onDone(t(approve ? 'policyApplied' : 'policyCancelled'));
   });
   return <div className="space-y-2">
-    <h3>{t('pendingProtection')}</h3>{pending.proposed && <SettingsSummary settings={pending.proposed} />}
+    <h3 className="font-medium">{t('pendingProtection')}</h3>{pending.proposed && <SettingsSummary settings={pending.proposed} />}
     <p>{pending.proposedBy} · {formatTime(pending.proposedAt)}</p><p>{policyNotice(t, policy)}</p>
     {failure && <ErrorState description={failure} />}
     {stepUp && <StepUpPrompt path={protectionPath(policy.profileToken)} />}
+    {write && pending.proposedBy !== claims?.username && <p className="text-sm text-muted-foreground">{t('policyEffect')}</p>}
     {write && <div className="flex flex-wrap gap-2">
       {pending.proposedBy !== claims?.username && <Button disabled={busy} onClick={() => void decide(true)}>{t('approve')}</Button>}
       <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>{t('cancelPolicyChange')}</Button>
@@ -80,8 +81,8 @@ export function ProtectionChangeReview({ profileToken }: { profileToken: string 
     {message && <p role="status">{message}</p>}
     {loading ? <LoadingState description={t('loading')} /> : !policy ? <ErrorState description={error || t('notFound')} /> : <>
       <Link className="text-primary underline" to={protectionPath(profileToken)}>{profileToken}</Link>
-      <h3>{t('currentProtection')}</h3>
-      <SettingsSummary settings={policy.effective} />
+      <div className="space-y-2"><h3 className="font-medium">{t('currentProtection')}</h3>
+        <SettingsSummary settings={policy.effective} /></div>
       <PolicyChangeReview policy={policy} onDone={text => { setMessage(text); reload(); changed(); }} />
     </>}
   </ReviewFrame>;

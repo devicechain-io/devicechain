@@ -66,8 +66,8 @@ export function StepUpPrompt({ path }: { path: string }) {
 }
 
 /** What the signed-in person may decide, as established by the gate: whether they are an alarm
- * approver (the policy's approver role); command decisions are judged on command:write. */
-const ApprovalAccess = createContext<{ canApprove: boolean }>({ canApprove: false });
+ * approver (the policy's approver role), undefined until that is read; command decisions are judged on command:write. */
+const ApprovalAccess = createContext<{ canApprove?: boolean }>({ canApprove: false });
 export const useApprovalAccess = () => useContext(ApprovalAccess);
 
 export function ApprovalsGate({ children }: { children: ReactNode }) {
@@ -94,7 +94,7 @@ function InstanceGate({ children }: { children: ReactNode }) {
     {error ? <ErrorState description={error} /> : <EmptyState description={t('notEnabled')} />}
   </ReviewFrame>;
   // An instance administrator reaches the inbox through the policy, as before.
-  return <ApprovalAccess.Provider value={{ canApprove: !!access?.canApprove }}>{children}</ApprovalAccess.Provider>;
+  return <ApprovalAccess.Provider value={{ canApprove: access?.canApprove }}>{children}</ApprovalAccess.Provider>;
 }
 
 function ApproverGate({ children }: { children: ReactNode }) {
