@@ -119,12 +119,13 @@ func (r *CalculatedMetricPlanMetricResolver) NameSharedWithOtherProfiles() bool 
 	return r.M.NameSharedWithOtherProfiles
 }
 
-// Inputs, MeasuredInputs and Constants are null for a metric that cannot run in the version.
+// Inputs, MeasuredInputs, Constants and Windows are null for a metric that cannot run in the version.
 func (r *CalculatedMetricPlanMetricResolver) Inputs() *[]string { return nilOrList(r.M.Inputs) }
 func (r *CalculatedMetricPlanMetricResolver) MeasuredInputs() *[]string {
 	return nilOrList(r.M.MeasuredInputs)
 }
 func (r *CalculatedMetricPlanMetricResolver) Constants() *[]string { return nilOrList(r.M.Constants) }
+func (r *CalculatedMetricPlanMetricResolver) Windows() *[]string   { return nilOrList(r.M.Windows) }
 
 func nilOrList(v []string) *[]string {
 	if v == nil {

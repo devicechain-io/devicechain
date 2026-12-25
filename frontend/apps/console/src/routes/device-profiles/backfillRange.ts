@@ -15,6 +15,11 @@ export const BACKFILL_MAX_DEVICES = 1000;
 
 const DAY_MS = 86_400_000;
 
+/** Whether a backfill can compute the metric: it fills one reading at a time, so not one with a time function. */
+export function fillable(m: { windows?: string[] | null }): boolean {
+  return !m.windows?.length;
+}
+
 /**
  * The default [from, to): `to` is when the version became active (what the live path already
  * covers from then on), or now for a version that is not active; `from` is 30 days before it.

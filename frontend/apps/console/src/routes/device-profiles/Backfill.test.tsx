@@ -192,6 +192,19 @@ describe('the backfill dialog', () => {
     expect(screen.getByText(/At most 90 days per backfill/)).toBeTruthy();
   });
 
+  it('cannot pick a metric with a time function, and says why', async () => {
+    const calculated = [
+      ...plan.calculatedMetricPlan.calculated,
+      { key: 'rise', newInVersion: true, changedSinceEarlier: false, windows: ['window.avg(temp, "10m")'] },
+    ];
+    install({ plan: { calculatedMetricPlan: { ...plan.calculatedMetricPlan, calculated } } });
+    drawer();
+    const rise = await screen.findByRole('checkbox', { name: 'rise' });
+    expect(rise).toHaveProperty('ariaChecked', 'false');
+    expect(rise).toHaveProperty('disabled', true);
+    expect(screen.getByTestId('bf-windowed-rise').textContent).toContain('time function');
+  });
+
   it('refuses a range longer than 90 days before asking the server', async () => {
     install();
     drawer();

@@ -1512,6 +1512,7 @@ const TEST_METRIC_FORMULA = graphql(`
     $maxValue: Float
     $sample: [MetricValueInput!]!
     $constants: [MetricValueInput!]
+    $windows: [MetricValueInput!]
   ) {
     testMetricFormula(
       profileToken: $profileToken
@@ -1522,6 +1523,7 @@ const TEST_METRIC_FORMULA = graphql(`
       maxValue: $maxValue
       sample: $sample
       constants: $constants
+      windows: $windows
     ) {
       compileError
       value
@@ -1530,6 +1532,7 @@ const TEST_METRIC_FORMULA = graphql(`
       chain
       measuredInputs
       constants
+      windows
       warnings
       estimatedCost
     }
@@ -1931,6 +1934,7 @@ const CALCULATED_METRIC_PLAN = graphql(`
         inputs
         measuredInputs
         constants
+        windows
       }
       measured {
         key

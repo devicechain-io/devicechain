@@ -67,6 +67,8 @@ export function FormulaEditor({
   // The hand-typed values of the device constants the formula reads (`device.name`): the numbers
   // a device's metadata would hold. Sent with the sample; nothing is stored.
   const [constants, setConstants] = useState<Record<string, string>>({});
+  // The hand-typed value of each time function the formula uses, keyed as the server writes it.
+  const [windows, setWindows] = useState<Record<string, string>>({});
   const [result, setResult] = useState<MetricFormulaTest | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -78,6 +80,7 @@ export function FormulaEditor({
   const tooLong = new TextEncoder().encode(expression).length > FORMULA_MAX_BYTES;
   const sampleKey = JSON.stringify(sample);
   const constantsKey = JSON.stringify(constants);
+  const windowsKey = JSON.stringify(windows);
 
   useEffect(() => {
     if (!trimmed || tooLong) {
@@ -100,12 +103,9 @@ export function FormulaEditor({
           metricKey: metricKey.trim() || null,
           minValue: min,
           maxValue: max,
-          sample: Object.entries(JSON.parse(sampleKey) as Record<string, string>)
-            .filter(([, v]) => v.trim() !== '')
-            .map(([key, value]) => ({ key, value: value.trim() })),
-          constants: Object.entries(JSON.parse(constantsKey) as Record<string, string>)
-            .filter(([, v]) => v.trim() !== '')
-            .map(([key, value]) => ({ key, value: value.trim() })),
+          sample: typedValues(sampleKey),
+          constants: typedValues(constantsKey),
+          windows: typedValues(windowsKey),
         });
         if (mine !== latest.current) return;
         setResult(answer);
@@ -119,14 +119,18 @@ export function FormulaEditor({
       }
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [profileToken, trimmed, tooLong, dataType, metricKey, minValue, maxValue, sampleKey, constantsKey]);
+  }, [profileToken, trimmed, tooLong, dataType, metricKey, minValue, maxValue, sampleKey, constantsKey, windowsKey]);
 
   const inputs = result?.compileError ? [] : (result?.inputs ?? []);
   // A formula may read other calculated metrics. The sample supplies the MEASURED metrics the whole
   // chain reads (the server computes the calculated ones from them, in order, as it does when a
   // reading arrives), and the chain is shown so the author can see what the formula rests on.
   const chain = result?.compileError ? [] : (result?.chain ?? []);
-  const sampleInputs = result?.compileError ? [] : result?.measuredInputs?.length ? result.measuredInputs : inputs;
+  const timeFunctions = result?.compileError ? [] : (result?.windows ?? []);
+  const measuredInputs = result?.measuredInputs ?? [];
+  const sampleInputs = result?.compileError ? [] : measuredInputs.length || timeFunctions.length ? measuredInputs : inputs;
+  // Metrics read only through a time function: a reading without one of them lacks nothing.
+  const windowOnly = timeFunctions.length ? inputs.filter((k) => !measuredInputs.includes(k) && !chain.includes(k)) : [];
   const constantNames = result?.compileError ? [] : (result?.constants ?? []);
   const cost = result?.estimatedCost ?? null;
 
@@ -220,6 +224,24 @@ export function FormulaEditor({
                   </div>
                 </div>
               )}
+              {timeFunctions.length > 0 && (
+                <div className="space-y-2" data-testid="formula-windows">
+                  <p className="text-sm font-medium">{t('formulaWindowsTitle')}</p>
+                  <HintText size="md">{t('formulaWindowsHint')}</HintText>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {timeFunctions.map((name, i) => (
+                      <FormField key={name} label={name} htmlFor={`m-window-${i}`}>
+                        <Input
+                          id={`m-window-${i}`}
+                          value={windows[name] ?? ''}
+                          onChange={(e) => setWindows((s) => ({ ...s, [name]: e.target.value }))}
+                          inputMode="decimal"
+                        />
+                      </FormField>
+                    ))}
+                  </div>
+                </div>
+              )}
               <p className="text-sm" data-testid="formula-outcome">
                 {result.value != null
                   ? t('formulaValue', { value: result.value })
@@ -235,6 +257,7 @@ export function FormulaEditor({
                 maxValue={maxValue}
                 inputs={inputs}
                 constants={constantNames}
+                windowOnly={windowOnly}
                 skipLabel={(reason) => skipLabel(t, reason)}
               />
             </div>
@@ -243,6 +266,13 @@ export function FormulaEditor({
       )}
     </div>
   );
+}
+
+/** The typed values that are not blank, as the API takes them. */
+function typedValues(json: string): { key: string; value: string }[] {
+  return Object.entries(JSON.parse(json) as Record<string, string>)
+    .filter(([, v]) => v.trim() !== '')
+    .map(([key, value]) => ({ key, value: value.trim() }));
 }
 
 export function skipLabel(t: (key: string) => string, reason: string): string {

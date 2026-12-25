@@ -30,6 +30,7 @@ import { serverErrorCode } from '@/i18n/signInError';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useBreakGlass } from '@/routes/automation-reviews/use-break-glass';
 import { BackfillSection } from './BackfillSection';
+import { fillable } from './backfillRange';
 import { CalculatedHealthSection } from './CalculatedHealthSection';
 import { ThingModelDownload } from './ThingModelDownload';
 import '@/i18n/lazy/deviceProfiles';
@@ -92,7 +93,7 @@ export function VersionsPanel({
   const offerBackfill = async (token: string, version: number) => {
     try {
       const plan = await getCalculatedMetricPlan(token, version);
-      const added = plan.calculated.filter((m) => m.newInVersion).map((m) => m.key);
+      const added = plan.calculated.filter((m) => m.newInVersion && fillable(m)).map((m) => m.key);
       if (added.length === 0) return;
       const yes = await confirm({
         title: t('deviceProfiles:backfillPromptTitle'),

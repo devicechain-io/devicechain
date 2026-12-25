@@ -138,6 +138,7 @@ func TestPlanDoorListsEachMetricsInputsFromTheVersion(t *testing.T) {
 	f.metric("kw", "DOUBLE", "power / 1000.0 * device.gain")
 	f.metric("power", "DOUBLE", "voltage * current * device.scale")
 	f.metric("hot", "BOOLEAN", "temp > 80.0")
+	f.metric("rise", "DOUBLE", `power - window.avg(temp, "10m")`)
 	require.NoError(t, f.publish())
 	// The draft diverges: hot now reads current. The published version still reads temp.
 	f.setExpression("hot", "current > 80.0")
@@ -146,13 +147,18 @@ func TestPlanDoorListsEachMetricsInputsFromTheVersion(t *testing.T) {
 	require.NoError(t, err)
 	type reads struct{ inputs, measured, constants []string }
 	byKey := map[string]reads{}
+	windows := map[string][]string{}
 	for _, m := range got.Calculated {
+		windows[m.Key] = m.Windows
 		byKey[m.Key] = reads{m.Inputs, m.MeasuredInputs, m.Constants}
 	}
 	assert.Equal(t, reads{[]string{"power"}, []string{"voltage", "current"}, []string{"gain", "scale"}}, byKey["kw"],
 		"through the chain: power's inputs and constants are kw's")
 	assert.Equal(t, reads{[]string{"voltage", "current"}, []string{"voltage", "current"}, []string{"scale"}}, byKey["power"])
 	assert.Equal(t, reads{[]string{"temp"}, []string{"temp"}, []string{}}, byKey["hot"], "the version's formula, not the draft's")
+	assert.Equal(t, reads{[]string{"power", "temp"}, []string{"voltage", "current", "temp"}, []string{"scale"}}, byKey["rise"])
+	assert.Equal(t, []string{`window.avg(temp, "10m")`}, windows["rise"])
+	assert.Equal(t, []string{}, windows["hot"])
 }
 
 // A metric that cannot run in the version (its published formula does not compile under this
