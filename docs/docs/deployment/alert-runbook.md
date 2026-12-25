@@ -795,7 +795,7 @@ the platform has been refusing more than one event a second for the same reason 
 
 the failed-event replay resolver probe was denied
 
-**What it means and what to do.** Failed-event replay is disabled in this release, so the resolver probe does not run. No replay grant changes are needed.
+**What it means and what to do.** The broker refuses the login that failed-event replay uses, so replays wait and none is written. Live events are not affected. Run dcctl upgrade for this instance without --skip-infrastructure, which writes the grants again, or switch replay off with --failed-event-replay=false.
 
 ## `devicechain.event-processing`
 

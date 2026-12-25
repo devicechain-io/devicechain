@@ -69,9 +69,42 @@ These records are not dead letters. An ingest failure is an event refused at the
 
 ## Failed-event replay Preview {#replay}
 
-Failed-event replay is not available: no instance accepts replays, dry runs included, and the release's replay manifest artifacts do not activate it. Leave `infrastructure.messaging.failedEventReplay` and the reserved chart value `failedEventReplayEnabled` false or unset; `dcctl` and the chart refuse to enable them. While replay is off, **Ingest Failures** shows no replay controls and `dcctl events failed replay` stops without sending anything. The GraphQL query `failedEventReplayAvailable` returns whether an instance accepts replays.
+Replay writes a failed event to the tenant's history once the cause is corrected. It never raises an alarm, sends a command or changes the last known state. It is off until an operator switches it on.
 
-Use **Ingest Failures** in the console or `dcctl events failed` to list and filter failures. Add `--provenance` to inspect the recorded principal kind, target device and processing stage. After correcting the cause, ask the sender to resend the data if it is still available.
+### Switch it on {#replay-switch}
+
+```bash
+dcctl upgrade <provider> <instance> --failed-event-replay
+```
+
+The upgrade stops `device-management` and `event-management` together before it starts them again. Devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. Later upgrades keep replay on and are ordinary rolling upgrades. `--failed-event-replay=false` switches it off, with the same short stop. Do not set it through Helm values or `--values`: both are refused.
+
+Only events that fail after the switch can be replayed. Switching off and on again starts over: failures from before the last switch can no longer be replayed.
+
+### Replay events {#replay-events}
+
+1. Correct the cause: the metric's type, the decoder, the missing device setting.
+2. In **Ingest failures**, tick events, or set the filters to match up to 100 events. You need `device:write` for the whole tenant.
+3. Choose **Preview**. Each event gets a result, and a reason when it cannot be replayed.
+4. Choose **Replay** and follow the results. Earlier replays stay listed under **Recent replays**.
+
+The same from a terminal: `dcctl events failed replay --reason INVALID --since 24h --dry-run`, then without `--dry-run`.
+
+### What can be replayed {#replay-limits}
+
+| Event | Replayed |
+| --- | --- |
+| A reading, position or alert a device sent itself, over MQTT or HTTP | Yes |
+| A raw payload a device sent itself, through its payload decoder | Yes |
+| Anything sent through a gateway or an integration | No |
+| Connect and disconnect events, and events the platform made | No |
+| A message whose sender was not verified | No |
+| A message received before the device was created, or from a device that was deleted since | No |
+
+- An event that is already stored is reported as **Already stored** and is not added again.
+- Each tenant can have 100 events waiting, and at most 10 a second are replayed.
+- Replayed readings do not count against the tenant's ingest limit a second time.
+- A reading that failed before it reached its device is filed under the customers and groups the device has at the time of the replay.
 
 ## Related {#related}
 

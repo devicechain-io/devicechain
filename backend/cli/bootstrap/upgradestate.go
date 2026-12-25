@@ -151,6 +151,13 @@ func hydrateUpgradeState(
 	if err := applyUpgradeDeclaration(st, inst, opts); err != nil {
 		return nil, err
 	}
+	replay, err := recordedFailedReplay(inst.Annotations)
+	if err != nil {
+		return nil, err
+	}
+	if err := settleFailedReplay(ctx, typed, st, replay, opts.FailedEventReplay); err != nil {
+		return nil, err
+	}
 	// The trusted proxies: this run's flag, else the declaration's explicit list, else the
 	// cluster's pod range as the nodes report it now. Settled while nothing has been written.
 	if err := applyTrustedProxies(ctx, st, typed, inst.Spec.TrustedProxies, inst.Spec.TrustedProxiesExplicit,
@@ -269,6 +276,9 @@ func hydrateUpgradeState(
 	if err := checkSharedLoginHasSuccessors(st); err != nil {
 		return nil, fmt.Errorf("instance %q: %w. Nothing has been changed", opts.Instance, err)
 	}
+	if err := refuseFailedReplayWithoutItsBroker(st); err != nil {
+		return nil, fmt.Errorf("instance %q: %w", opts.Instance, err)
+	}
 
 	// 3. THE SECRETS.
 	//
@@ -325,7 +335,7 @@ type upgradeDeclarationInputs struct {
 // planAnnotationKeys are the declaration annotations an upgrade plan is built from.
 var planAnnotationKeys = []string{
 	AnnotationValuesOverlay, AnnotationDevAllowEgress, AnnotationIngressController,
-	AnnotationEnvelopesEnabledAt, AnnotationEnvelopesOffMarks,
+	AnnotationEnvelopesEnabledAt, AnnotationEnvelopesOffMarks, AnnotationFailedReplayActivation,
 }
 
 // planAnnotationsOf is the subset of a declaration's annotations an upgrade plan read.

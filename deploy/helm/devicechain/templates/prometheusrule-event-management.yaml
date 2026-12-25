@@ -59,11 +59,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#failedreplayresolverpermissiondenied"
             summary: "the failed-event replay resolver probe was denied"
-            description: "Failed-event replay is disabled in this release, so the resolver probe does not run. No replay grant changes are needed."
+            description: "The broker refuses the login that failed-event replay uses, so replays wait and none is written. Live events are not affected. Run dcctl upgrade for this instance without --skip-infrastructure, which writes the grants again, or switch replay off with --failed-event-replay=false."
             # runbook_summary_es: el broker denegó la comprobación del resolvedor de repetición de eventos fallidos
-            # runbook_description_es: La repetición de eventos fallidos está deshabilitada en esta versión, por lo que no se ejecuta la comprobación del resolvedor. No es necesario cambiar los permisos de repetición.
+            # runbook_description_es: El broker rechaza la credencial que usa la reproducción de eventos fallidos, así que las reproducciones esperan y no se escribe ninguna. Los eventos en vivo no se ven afectados. Ejecuta dcctl upgrade en esta instancia sin --skip-infrastructure, que vuelve a escribir los permisos, o desactiva la reproducción con --failed-event-replay=false.
             # runbook_summary_zh-CN: 消息代理拒绝了失败事件重放解析器的探测请求
-            # runbook_description_zh-CN: 本版本已禁用失败事件重放，因此不会运行解析器探测。无需更改重放权限。
+            # runbook_description_zh-CN: 消息代理拒绝了失败事件重放所用的登录，因此重放会等待，不会写入任何事件。实时事件不受影响。请对该实例运行 dcctl upgrade（不带 --skip-infrastructure）以重新写入权限，或使用 --failed-event-replay=false 关闭重放。
         - alert: FailedEventsSustained
           expr: sum by (reason) (rate(devicechain_eventmanagement_failed_events_recorded_total{namespace="{{ $ns }}"}[5m])) > 1
           for: 15m

@@ -795,7 +795,7 @@ la plataforma lleva 15 minutos rechazando más de un evento por segundo por el m
 
 el broker denegó la comprobación del resolvedor de repetición de eventos fallidos
 
-**Qué significa y qué hacer.** La repetición de eventos fallidos está deshabilitada en esta versión, por lo que no se ejecuta la comprobación del resolvedor. No es necesario cambiar los permisos de repetición.
+**Qué significa y qué hacer.** El broker rechaza la credencial que usa la reproducción de eventos fallidos, así que las reproducciones esperan y no se escribe ninguna. Los eventos en vivo no se ven afectados. Ejecuta dcctl upgrade en esta instancia sin --skip-infrastructure, que vuelve a escribir los permisos, o desactiva la reproducción con --failed-event-replay=false.
 
 ## `devicechain.event-processing`
 

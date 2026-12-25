@@ -1123,8 +1123,8 @@ extend type Query {
 
 extend type Mutation {
     """
-    Preview. Failed-event replay submissions and dry runs are unavailable in this release.
-    The failedEventReplay query still reads stored jobs.
+    Preview. Replays failed events into the tenant's history, or with dryRun only says what would
+    happen to each. Refused while failedEventReplayAvailable is false; stored jobs stay readable.
     Requires tenant-wide device:write.
     """
     replayFailedEvents(

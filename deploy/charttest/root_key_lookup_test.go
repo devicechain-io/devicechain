@@ -432,30 +432,6 @@ functionalAreas:
 	}
 }
 
-// DC_REPLAY_WRITER_ROLLOUT tells event-management how its writers are rolled, from the
-// Deployment's own strategy; an extraEnv entry of the same name would replace it. Another area
-// may still use the name: only event-management reads it.
-func TestExtraEnvCannotReplaceTheWriterRollout(t *testing.T) {
-	render := func(area string) (map[string]string, error) {
-		return renderWithRootKeyLookup(t, `
-instance:
-  config:
-    infrastructure:
-      secrets: {rootKey: `+rootKeyFixture+`}
-functionalAreas:
-  `+area+`:
-    extraEnv:
-      - {name: DC_REPLAY_WRITER_ROLLOUT, value: Recreate}
-`, nil)
-	}
-	if _, err := render("event-management"); err == nil || !strings.Contains(err.Error(), "functionalAreas.event-management.extraEnv sets DC_REPLAY_WRITER_ROLLOUT") {
-		t.Fatalf("an extraEnv DC_REPLAY_WRITER_ROLLOUT was accepted: %v", err)
-	}
-	if files, err := render("device-state"); err != nil || !strings.Contains(files["devicechain/templates/deployment.yaml"], "DC_REPLAY_WRITER_ROLLOUT") {
-		t.Fatalf("another area's DC_REPLAY_WRITER_ROLLOUT was refused: %v", err)
-	}
-}
-
 // A configMountSecret is what every pod that does not use the root key mounts instead of the
 // canonical instance config Secret, so the copy gets the canonical Secret's checks: a key-free
 // instance-runtime entry (in any spelling the runtime decoder accepts) and an instance entry

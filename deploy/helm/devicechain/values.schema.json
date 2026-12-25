@@ -261,7 +261,7 @@
                   "properties": {
                     "failedEventReplay": {
                       "type": "boolean",
-                      "description": "Reserved. Failed-event replay is planned for a later release."
+                      "description": "Leave unset. Failed-event replay is switched on with dcctl upgrade --failed-event-replay."
                     },
                     "envelopes": {
                       "type": "object",
@@ -473,7 +473,12 @@
     },
     "failedEventReplayEnabled": {
       "type": "boolean",
-      "description": "Reserved. Leave false in this release."
+      "description": "Not used. Leave false. Failed-event replay is switched on with dcctl upgrade --failed-event-replay."
+    },
+    "failedEventReplayActivation": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]{0,18})?$",
+      "description": "The number of the current failed-event replay activation, or empty when replay is off. dcctl issues it after stopping device-management and event-management; do not set it by hand."
     },
     "metrics": {
       "type": "object",

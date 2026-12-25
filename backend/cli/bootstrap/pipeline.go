@@ -277,6 +277,11 @@ type State struct {
 	DevAllowEgressGiven    []string
 	DevAllowEgressRecorded []string
 	DevAllowEgressChange   bool
+	// FailedReplayActivation is the settled failed-event replay number (0: off), rendered as an
+	// environment variable of the two areas that must agree; FailedReplayChange says the
+	// declaration must record it. See failedreplay.go.
+	FailedReplayActivation int64
+	FailedReplayChange     bool
 	// BrokerMaxConnections is the settled cap on broker connections (0: the server's own limit),
 	// BrokerMaxConnectionsGiven this run's flag, and BrokerMaxConnectionsChange says an upgrade
 	// must record it.

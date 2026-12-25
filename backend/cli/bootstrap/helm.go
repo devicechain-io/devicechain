@@ -639,6 +639,7 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		return nil, nil, err
 	}
 	withAreaConfigChecksums(vals, set)
+	vals[failedReplayActivationValue] = formatActivation(st.FailedReplayActivation)
 	// Before helmInstall's config check rather than after it, so what is validated is
 	// what is installed. A carried block that the chart refuses should fail there,
 	// named, and not ten minutes later as a rollout that never became ready.
@@ -1664,6 +1665,10 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	started := time.Now()
 	var releaseErr error
 	if !replay {
+		// Last before the submit, so the two areas are down only for the release itself.
+		if err := drainForFailedReplay(ctx, typed, st, failedReplayDrainTimeout, time.Second); err != nil {
+			return err
+		}
 		releaseErr = submit(ctx, vals)
 	}
 	if releaseErr == nil {

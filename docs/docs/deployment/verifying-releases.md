@@ -142,7 +142,7 @@ with an admission policy such as [Sigstore's policy controller](https://docs.sig
   and was produced from one platform.
 - **Provenance names the builder, not the contents.** It lets you confirm the commit and workflow;
   it is not a substitute for reading the SBOM.
-- **Replay manifest publication and approval are signed separately.** A release publishes a signed replay manifest, and the release maintainer approves it in a second signed step. Failed-event replay itself remains locked off in this release: the manifest is groundwork for a later release, and nothing in it turns replay on.
+- **Replay manifest publication and approval are signed separately.** A release publishes a signed replay manifest, and the release maintainer approves it in a second signed step. Nothing in the manifest turns [failed-event replay](../user-guide/ingest-failures.md#replay) on, and switching it on does not need the manifest.
 - **Verification trusts the public Sigstore infrastructure** (the certificate authority and the
   transparency log) and GitHub's identity tokens. If you cannot reach them from where you verify, do
   the verification where you can, and carry the digests across.

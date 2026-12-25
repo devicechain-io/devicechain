@@ -123,8 +123,7 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		if err != nil {
 			return err
 		}
-		// Failed-event replay is locked off (refused above), so its grants are never rendered.
-		users, err := brokerPermissions(st.Instance, sharedLoginRetainedFor(st), shards, false, affinity)
+		users, err := brokerPermissions(st.Instance, sharedLoginRetainedFor(st), shards, st.FailedReplayActivation != 0, affinity)
 		if err != nil {
 			return err
 		}

@@ -1184,8 +1184,13 @@ goMemLimit: ""
 # instance.config.
 eventEnvelopesEnabled: false
 
-# Reserved for failed-event replay. Leave false in this release.
+# Not used. Leave false. Failed-event replay is switched on with
+# dcctl upgrade --failed-event-replay.
 failedEventReplayEnabled: false
+# The current failed-event replay activation, "" when replay is off. dcctl issues the number
+# after it has stopped device-management and event-management together. Do not set it by hand: a
+# release that changes it while old pods still run can store a replayed event twice.
+failedEventReplayActivation: ""
 
 # eventSources groups settings that belong to the event-sources area alone.
 eventSources:

@@ -23,9 +23,10 @@ func init() {
 		Short: "Replay failed events into a tenant's history (Preview)",
 		Long: `Replay failed events into a tenant's history, after the cause of the failure is corrected.
 
-Preview. The command first asks the instance whether it accepts replays and stops before
-sending anything when it does not. No instance accepts them in this release, dry runs
-included.
+Preview. Off until an operator runs "dcctl upgrade PROVIDER INSTANCE --failed-event-replay".
+The command first asks the instance whether it accepts replays and stops before sending
+anything when it does not, dry runs included. Only events that failed after replay was
+switched on can be replayed.
 
 At least one selector is required, and all selectors must match. Use --dry-run to see what
 would happen to each event. A submitted job is followed until every event has a result; its

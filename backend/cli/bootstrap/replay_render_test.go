@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,26 +16,13 @@ import (
 	"helm.sh/helm/v3/pkg/releaseutil"
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/devicechain-io/dc-microservice/config"
 )
 
-// Failed-event replay is locked off in this release: the chart refuses any request for it
-// (devicechain.lockFailedEventReplay). These tests pin what the chart renders for the two
-// replay writer areas while the lock is in place AND what it will render once a later
-// release lifts it, so the activation slice inherits a chart whose replay output is already
-// deterministic. "Lifted" below is the shipped chart with exactly that one refusal removed,
-// nothing else.
-
-const replayLockFail = `{{- fail "Failed-event replay is not available in this release; it is planned for a later release." -}}`
-
-// replayChart is the shipped chart, or the shipped chart with the release lock lifted.
-func replayChart(t *testing.T, lifted bool) *chart.Chart {
-	t.Helper()
-	ch := chartForTest(t)
-	if lifted {
-		tamperChart(t, ch, "templates/_helpers.tpl", replayLockFail, "")
-	}
-	return ch
-}
+// Failed-event replay renders from one value, the activation number dcctl issues after it has
+// stopped both writer areas (failedreplay.go). These tests pin what it renders in the two areas,
+// that nothing else can switch it on, and that the output is the same in every render context.
 
 // tamperChart replaces old with new in one template, and fails unless old occurs exactly
 // once: a tamper that silently matched nothing would make its negative control vacuous.
@@ -63,7 +51,7 @@ func replayValues(external, intent bool, strategies map[string]string) map[strin
 		vals = withBrokerAuth(inlineValues())
 	}
 	if intent {
-		vals["failedEventReplayEnabled"] = true
+		vals[failedReplayActivationValue] = "1766700000123"
 	}
 	areas := map[string]interface{}{}
 	for area, strategy := range strategies {
@@ -178,19 +166,18 @@ func deploymentStrategy(doc string) (string, error) {
 }
 
 // The writer areas render the strategy the operator (or dcctl) supplied, whatever the
-// replay intent. The decision to recreate the event writers belongs to dcctl, which can see
-// whether the identity watermark is already sealed; the chart cannot, and a chart that
-// derived Recreate from the intent would recreate both areas on every rollout forever.
+// replay intent: dcctl stops both areas itself when it changes the number, and a chart that
+// derived Recreate from it would stop both on every rollout for as long as replay is on.
 func TestReplayWritersRenderTheSuppliedStrategy(t *testing.T) {
 	t.Parallel()
 	for _, external := range []bool{false, true} {
 		for _, intent := range []bool{false, true} {
-			for _, area := range replayWriterAreas {
+			for _, area := range failedReplayAreas {
 				for _, strategy := range []string{"RollingUpdate", "Recreate"} {
 					name := fmt.Sprintf("external=%v/intent=%v/%s/%s", external, intent, area, strategy)
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
-						got, err := renderedStrategy(replayChart(t, intent), replayValues(external, intent, map[string]string{area: strategy}), area)
+						got, err := renderedStrategy(chartForTest(t), replayValues(external, intent, map[string]string{area: strategy}), area)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -216,80 +203,57 @@ func renderedStrategy(ch *chart.Chart, vals map[string]interface{}, area string)
 	return deploymentStrategy(doc)
 }
 
-func TestReplayIntentAllowsAnExplicitMultiReplicaRecreate(t *testing.T) {
+// The number reaches both writer areas and no other, with the broker login each needs, and an
+// instance without one gives them nothing.
+func TestReplayActivationReachesTheTwoWriterAreas(t *testing.T) {
 	t.Parallel()
-	const area = "event-management"
-	values := func(intent bool) map[string]interface{} {
-		vals := replayValues(false, intent, nil)
-		vals["functionalAreas"] = map[string]interface{}{
-			area: map[string]interface{}{"replicas": 2, "strategy": "Recreate"},
-		}
-		return vals
-	}
-	rc := replayRenderContexts()[0]
-	docs, err := renderInContext(replayChart(t, true), values(true), rc)
-	if err != nil {
-		t.Fatalf("render with replay intent and two Recreate replicas: %v", err)
-	}
-	var deployment appsv1.Deployment
-	if err := yaml.Unmarshal([]byte(docs["Deployment/"+area]), &deployment); err != nil {
-		t.Fatal(err)
-	}
-	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 2 || deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
-		t.Fatalf("want the requested two Recreate replicas, rendered:\n%s", docs["Deployment/"+area])
-	}
-
-	_, err = renderInContext(replayChart(t, true), values(false), rc)
-	if err == nil || !strings.Contains(err.Error(), "functionalAreas."+area+": strategy Recreate stops every pod") ||
-		!strings.Contains(err.Error(), "got replicas:2") {
-		t.Fatalf("render without replay intent = %v, want the Recreate replica guard", err)
-	}
-}
-
-func TestReplayWriterRolloutMarkerMatchesDeploymentStrategy(t *testing.T) {
-	t.Parallel()
-	const area = "event-management"
-	for _, strategy := range []appsv1.DeploymentStrategyType{appsv1.RollingUpdateDeploymentStrategyType, appsv1.RecreateDeploymentStrategyType} {
-		t.Run(string(strategy), func(t *testing.T) {
-			ch := replayChart(t, true)
-			vals := replayValues(false, true, map[string]string{area: string(strategy)})
-			docs, err := renderInContext(ch, vals, replayRenderContexts()[0])
+	for _, external := range []bool{false, true} {
+		for _, intent := range []bool{false, true} {
+			docs, err := renderInContext(chartForTest(t), replayValues(external, intent, nil), replayRenderContexts()[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			var deployment appsv1.Deployment
-			if err := yaml.Unmarshal([]byte(docs["Deployment/"+area]), &deployment); err != nil {
-				t.Fatal(err)
-			}
-			if got := deployment.Spec.Strategy.Type; got != strategy {
-				t.Fatalf("Deployment strategy = %q, want %q", got, strategy)
-			}
-			var markers []string
-			for _, container := range deployment.Spec.Template.Spec.Containers {
-				if container.Name != area {
+			for name, doc := range docs {
+				if !strings.HasPrefix(name, "Deployment/") {
 					continue
 				}
-				for _, env := range container.Env {
-					if env.Name == "DC_REPLAY_WRITER_ROLLOUT" {
-						markers = append(markers, env.Value)
-					}
+				var d appsv1.Deployment
+				if err := yaml.Unmarshal([]byte(doc), &d); err != nil {
+					t.Fatal(err)
+				}
+				area := strings.TrimPrefix(name, "Deployment/")
+				want := int64(0)
+				if intent && slices.Contains(failedReplayAreas, area) {
+					want = 1766700000123
+				}
+				if got := liveActivation(&d); got != want {
+					t.Errorf("external=%v intent=%v: %s runs activation %d, want %d", external, intent, area, got, want)
+				}
+				if got := strings.Contains(doc, "DC_NATS_REPLAY_USER") && strings.Contains(doc, "DC_REPLAY_CAPABILITY_KEY"); got != (want != 0) {
+					t.Errorf("external=%v intent=%v: %s has the replay login: %v", external, intent, area, got)
 				}
 			}
-			if len(markers) != 1 || markers[0] != string(deployment.Spec.Strategy.Type) {
-				t.Fatalf("DC_REPLAY_WRITER_ROLLOUT = %q, want one value matching Deployment strategy %q", markers, deployment.Spec.Strategy.Type)
-			}
-		})
+		}
 	}
 }
 
-// While the lock is in place, any request for replay refuses the render, on both paths.
-func TestReplayIntentIsRefusedWhileLocked(t *testing.T) {
+// The value and the setting an operator could reach for by hand refuse the render.
+func TestReplayIsNotSwitchedOnByAnotherValue(t *testing.T) {
 	t.Parallel()
 	for _, external := range []bool{false, true} {
-		_, err := renderInContext(replayChart(t, false), replayValues(external, true, nil), replayRenderContexts()[0])
-		if err == nil || !strings.Contains(err.Error(), "Failed-event replay is not available in this release") {
-			t.Fatalf("external=%v: replay intent rendered while locked: %v", external, err)
+		vals := replayValues(external, false, nil)
+		vals["failedEventReplayEnabled"] = true
+		_, err := renderInContext(chartForTest(t), vals, replayRenderContexts()[0])
+		if err == nil || !strings.Contains(err.Error(), config.FailedEventReplaySettingMessage) {
+			t.Fatalf("external=%v: failedEventReplayEnabled rendered: %v", external, err)
 		}
+	}
+	vals := replayValues(false, false, nil)
+	vals["functionalAreas"] = map[string]interface{}{"event-management": map[string]interface{}{
+		"extraEnv": []interface{}{map[string]interface{}{"name": "DC_FAILED_REPLAY_ACTIVATION", "value": "5"}}}}
+	_, err := renderInContext(chartForTest(t), vals, replayRenderContexts()[0])
+	if err == nil || !strings.Contains(err.Error(), "extraEnv sets DC_FAILED_REPLAY_ACTIVATION") {
+		t.Fatalf("an extraEnv activation rendered: %v", err)
 	}
 }
 
@@ -297,7 +261,7 @@ func TestReplayIntentIsRefusedWhileLocked(t *testing.T) {
 func TestReplayIntentDoesNotLetEventSourcesRecreate(t *testing.T) {
 	t.Parallel()
 	for _, intent := range []bool{false, true} {
-		_, err := renderInContext(replayChart(t, true), replayValues(false, intent, map[string]string{"event-sources": "Recreate"}), replayRenderContexts()[0])
+		_, err := renderInContext(chartForTest(t), replayValues(false, intent, map[string]string{"event-sources": "Recreate"}), replayRenderContexts()[0])
 		if err == nil || !strings.Contains(err.Error(), "functionalAreas.event-sources: strategy Recreate") {
 			t.Fatalf("intent=%v: event-sources rendered with Recreate: %v", intent, err)
 		}
@@ -316,7 +280,7 @@ func TestReplayOutputIsInvariantAcrossRenderContexts(t *testing.T) {
 			t.Run(fmt.Sprintf("external=%v/intent=%v", external, intent), func(t *testing.T) {
 				t.Parallel()
 				vals := replayValues(external, intent, map[string]string{"event-management": "Recreate", "device-management": "RollingUpdate"})
-				if err := checkReplayContextInvariant(replayChart(t, intent), vals); err != nil {
+				if err := checkReplayContextInvariant(chartForTest(t), vals); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -329,7 +293,7 @@ func TestReplayOutputIsInvariantAcrossRenderContexts(t *testing.T) {
 // check must refuse it.
 func TestReplayContextInvarianceCatchesPlantedBranches(t *testing.T) {
 	t.Parallel()
-	anchor := `{{- $replayArea := and $root.Values.failedEventReplayEnabled (has $area (list "event-management" "device-management")) }}`
+	anchor := `{{- $replayArea := and $root.Values.failedEventReplayActivation (has $area (list "event-management" "device-management")) }}`
 	for name, plant := range map[string]string{
 		"IsUpgrade":   `{{- if $root.Release.IsUpgrade }}{{- $replayArea = false }}{{- end }}`,
 		"IsInstall":   `{{- if $root.Release.IsInstall }}{{- $replayArea = false }}{{- end }}`,
@@ -339,7 +303,7 @@ func TestReplayContextInvarianceCatchesPlantedBranches(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ch := replayChart(t, true)
+			ch := chartForTest(t)
 			tamperChart(t, ch, "templates/deployment.yaml", anchor, anchor+"\n  "+plant)
 			err := checkReplayContextInvariant(ch, replayValues(false, true, map[string]string{"event-management": "Recreate"}))
 			if err == nil || !strings.Contains(err.Error(), "Deployment/") {
@@ -454,10 +418,14 @@ func replayFalseValues(external bool) map[string]interface{} {
 func TestReplayWritersMountTheExpectedConfigEntries(t *testing.T) {
 	t.Parallel()
 	for _, external := range []bool{false, true} {
-		for _, lifted := range []bool{false, true} {
-			t.Run(fmt.Sprintf("external=%v/lifted=%v", external, lifted), func(t *testing.T) {
+		for _, on := range []bool{false, true} {
+			t.Run(fmt.Sprintf("external=%v/on=%v", external, on), func(t *testing.T) {
 				t.Parallel()
-				docs, err := renderInContext(replayChart(t, lifted), replayFalseValues(external), replayRenderContexts()[0])
+				vals := replayFalseValues(external)
+				if on {
+					vals[failedReplayActivationValue] = "1766700000123"
+				}
+				docs, err := renderInContext(chartForTest(t), vals, replayRenderContexts()[0])
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -492,7 +460,7 @@ func TestReplayProjectionCatchesPlantedDefects(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ch := replayChart(t, false)
+			ch := chartForTest(t)
 			if p.file != "" {
 				tamperChart(t, ch, p.file, p.old, p.new)
 			}

@@ -94,8 +94,8 @@ func TestEventsFailedReplayHelp(t *testing.T) {
 		t.Fatalf("events failed replay not found: %v", err)
 	}
 	if !strings.Contains(cmd.Short, "(Preview)") ||
-		!strings.Contains(cmd.Long, "No instance accepts them in this release, dry runs\nincluded") {
-		t.Errorf("replay help must describe the release lock: %q / %q", cmd.Short, cmd.Long)
+		!strings.Contains(cmd.Long, "--failed-event-replay") {
+		t.Errorf("replay help must say how it is switched on: %q / %q", cmd.Short, cmd.Long)
 	}
 	for _, name := range []string{"id", "reason", "device", "source-area", "since", "until", "limit", "dry-run", "request-id", "output"} {
 		if cmd.Flags().Lookup(name) == nil {
@@ -254,7 +254,7 @@ func TestEventsFailedReplaysListsAndShowsJobs(t *testing.T) {
 
 func TestBrokerReplayGrantsHelp(t *testing.T) {
 	flag := brokerPermissionsCmd.Flags().Lookup("failed-event-replay")
-	if flag == nil || !strings.Contains(flag.Usage, "do not unlock replay in this release") {
-		t.Errorf("broker grants help must describe the release lock: %v", flag)
+	if flag == nil || !strings.Contains(flag.Usage, "dcctl upgrade --failed-event-replay") {
+		t.Errorf("broker grants help must say what switches replay on: %v", flag)
 	}
 }

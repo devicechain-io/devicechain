@@ -530,7 +530,7 @@ dcctl broker permissions [flags]
 ```
       --device-state-affinity[=true|false]   include the broker grants for device-state affinity
       --enable-area stringArray              also include this area's login on top of --profile; repeat for more
-      --failed-event-replay[=true|false]     include the dedicated broker grants for failed-event replay (grants do not unlock replay in this release)
+      --failed-event-replay[=true|false]     include the dedicated broker grants for failed-event replay (they do not switch replay on: that is dcctl upgrade --failed-event-replay)
   -h, --help[=true|false]                    help for permissions
       --instance-id string                   the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string                       limit the output to the areas of this deployment profile (default: every area)
@@ -2173,9 +2173,10 @@ Replay failed events into a tenant's history (Preview)
 
 Replay failed events into a tenant's history, after the cause of the failure is corrected.
 
-Preview. The command first asks the instance whether it accepts replays and stops before
-sending anything when it does not. No instance accepts them in this release, dry runs
-included.
+Preview. Off until an operator runs "dcctl upgrade PROVIDER INSTANCE --failed-event-replay".
+The command first asks the instance whether it accepts replays and stops before sending
+anything when it does not, dry runs included. Only events that failed after replay was
+switched on can be replayed.
 
 At least one selector is required, and all selectors must match. Use --dry-run to see what
 would happen to each event. A submitted job is followed until every event has a result; its
@@ -6300,6 +6301,7 @@ dcctl upgrade <provider> <instance> [flags]
       --escrow-passphrase-file string             read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
       --event-store-checkpoint-timeout string     set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
       --event-store-max-wal-mib int               set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
+      --failed-event-replay[=true|false]          let members replay failed events (Preview). Off by default. Switching it on or off stops device-management and event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted
   -h, --help[=true|false]                         help for upgrade
       --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement
       --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)

@@ -67,6 +67,8 @@ type Options struct {
 	// DevAllowEgress is --dev-allow-egress: nil when not given (keep what the declaration
 	// records), an empty non-nil list to clear it. Local clusters only; see devegress.go.
 	DevAllowEgress []string
+	// FailedEventReplay is --failed-event-replay, or nil when omitted (keep what is recorded).
+	FailedEventReplay *bool
 	// BrokerMaxConnections is --broker-max-connections: nil when not given (keep what is recorded),
 	// 0 to clear it. See mqttexposure.go.
 	BrokerMaxConnections *int

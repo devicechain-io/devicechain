@@ -795,7 +795,7 @@ the table that remembers deleted entities is over 1 GiB
 
 消息代理拒绝了失败事件重放解析器的探测请求
 
-**含义与处理方式.** 本版本已禁用失败事件重放，因此不会运行解析器探测。无需更改重放权限。
+**含义与处理方式.** 消息代理拒绝了失败事件重放所用的登录，因此重放会等待，不会写入任何事件。实时事件不受影响。请对该实例运行 dcctl upgrade（不带 --skip-infrastructure）以重新写入权限，或使用 --failed-event-replay=false 关闭重放。
 
 ## `devicechain.event-processing`
 

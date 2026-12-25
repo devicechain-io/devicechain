@@ -139,6 +139,16 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 		return err
 	}
 	sayDevAllowEgress(out(ctx), st)
+	if existing != nil {
+		recorded, err := recordedFailedReplay(existing.Annotations)
+		if err != nil {
+			return err
+		}
+		if err := settleBootstrapFailedReplay(ctx, st, recorded); err != nil {
+			return err
+		}
+	}
+	sayFailedReplay(out(ctx), st)
 	var recordedCap int32
 	if existing != nil {
 		recordedCap = existing.Spec.BrokerMaxConnections
@@ -194,6 +204,11 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 	}
 	if st.DevAllowEgressChange {
 		if err := recordDevAllowEgressFor(ctx, st.KubeContext, st.Instance, st.DevAllowEgress, lockFence(st, "recording the development egress allowance")); err != nil {
+			return err
+		}
+	}
+	if st.FailedReplayChange {
+		if err := recordFailedReplayFor(ctx, st.KubeContext, st.Instance, st.FailedReplayActivation, lockFence(st, "recording failed-event replay")); err != nil {
 			return err
 		}
 	}

@@ -2308,7 +2308,7 @@ so a restarting v1.11 pod can still read them during the roll. */}}
   {{- end -}}
 {{- end -}}
 {{- if $requested -}}
-  {{- fail "Failed-event replay is not available in this release; it is planned for a later release." -}}
+  {{- fail "Failed-event replay cannot be set in the configuration document, Helm values or a values overlay. Switch it on with dcctl upgrade --failed-event-replay." -}}
 {{- end -}}
 {{- end -}}
 
