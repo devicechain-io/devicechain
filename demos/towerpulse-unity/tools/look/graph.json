@@ -1,0 +1,134 @@
+{
+ "version": 1,
+ "look": "story",
+ "place": "simulated campus",
+ "note": "The meeting room's graph over an offline day (LookRenderer): for judging the words, the graph and the layout. The strip says OFFLINE PREVIEW on every frame.",
+ "shots": [
+  {
+   "id": "graph-warm",
+   "caption": "A full meeting room warms up in the afternoon sun",
+   "captionTone": "scenario",
+   "pin": "TP-VAV-T-F4-E",
+   "graph": "TP-VAV-T-F4-E",
+   "startS": 0,
+   "durationS": 8,
+   "ease": "linear",
+   "modelFromHour": 14.08,
+   "modelToHour": 14.205,
+   "from": {
+    "pos": [
+     36.5,
+     15.4,
+     -10.5
+    ],
+    "look": [
+     25,
+     12.2,
+     5.5
+    ],
+    "fov": 34
+   },
+   "to": {
+    "pos": [
+     34.6,
+     14.4,
+     -8
+    ],
+    "look": [
+     23.8,
+     12,
+     5.5
+    ],
+    "fov": 34
+   }
+  },
+  {
+   "id": "graph-cooled",
+   "caption": "DeviceChain sees it and cools that one room",
+   "captionTone": "platform",
+   "captionFact": {
+    "k": "command",
+    "dev": "TP-VAV-T-F4-E",
+    "key": "boost-cooling",
+    "status": "SENT"
+   },
+   "pin": "TP-VAV-T-F4-E",
+   "graph": "TP-VAV-T-F4-E",
+   "startS": 8,
+   "durationS": 6,
+   "ease": "linear",
+   "modelFromHour": 14.205,
+   "modelToHour": 14.235,
+   "from": {
+    "pos": [
+     34.6,
+     14.4,
+     -8
+    ],
+    "look": [
+     23.8,
+     12,
+     5.5
+    ],
+    "fov": 34
+   },
+   "to": {
+    "pos": [
+     34.1,
+     14.1,
+     -7.2
+    ],
+    "look": [
+     23.5,
+     11.8,
+     5.5
+    ],
+    "fov": 33
+   }
+  },
+  {
+   "id": "graph-comfortable",
+   "caption": "Comfortable again, and nobody had to call",
+   "captionTone": "platform",
+   "captionFact": {
+    "k": "alarm",
+    "dev": "TP-VAV-T-F4-E",
+    "key": "zone-hot",
+    "state": "cleared"
+   },
+   "pin": "TP-VAV-T-F4-E",
+   "graph": "TP-VAV-T-F4-E",
+   "startS": 14,
+   "durationS": 8,
+   "ease": "linear",
+   "modelFromHour": 14.235,
+   "modelToHour": 14.3,
+   "from": {
+    "pos": [
+     34.1,
+     14.1,
+     -7.2
+    ],
+    "look": [
+     23.5,
+     11.8,
+     5.5
+    ],
+    "fov": 33
+   },
+   "to": {
+    "pos": [
+     33.5,
+     14,
+     -6.5
+    ],
+    "look": [
+     23.5,
+     11.8,
+     5.5
+    ],
+    "fov": 32
+   }
+  }
+ ]
+}

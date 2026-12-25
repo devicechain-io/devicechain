@@ -70,6 +70,12 @@ namespace DeviceChain.Towerpulse.DevicePlane
 
         public TowerpulseRecorder Recorder => recorder;
 
+        /// <summary>Seconds between a controller's readings on the model clock: the pace a live or recorded run was set to, or the stand-in's.</summary>
+        public double ReadingEveryS => ReplaySource != null ? ReplaySource.Info.IntervalSeconds * speed : Offline ? OfflinePreview.ReadingS : intervalS * speed;
+
+        /// <summary>The temperature the platform's rule finds a room too warm above: read from the platform (live) or from the recording's header; offline, the stand-in's own. NaN when not known.</summary>
+        public double ComfortLimitC { get; private set; } = double.NaN;
+
         /// <summary>Keeps a story fact in the recording (when one is being made). The caller has already applied the fact to its boards.</summary>
         public void RecordFact(StoryFact f) { recorder?.Fact(f); }
 
@@ -164,6 +170,7 @@ namespace DeviceChain.Towerpulse.DevicePlane
             Offline = true;
             var clock = PlaneClock.FromHour(hour, speed);
             plane = new TowerPlane((ulong)seed, clock);
+            ComfortLimitC = OfflinePreview.HotC;
             banner = "OFFLINE PREVIEW · " + clock.Label;
             status = "offline";
             PlatformLog.Info("offline preview · no platform · " + clock.Label);
@@ -178,6 +185,7 @@ namespace DeviceChain.Towerpulse.DevicePlane
                 Offline = true;
                 seed = rec.Info.Seed;
                 speed = rec.Info.Speed;
+                ComfortLimitC = rec.Info.ComfortLimitC;
                 var clock = PlaneClock.FromHour(rec.Info.StartHour, speed);
                 plane = new TowerPlane(rec.Info.Seed, clock);
                 banner = "REPLAY OF " + rec.Header.RunId + " · " + rec.Info.ModelVersion + " · " + clock.Label;
@@ -251,6 +259,8 @@ namespace DeviceChain.Towerpulse.DevicePlane
                 PlatformLog.Info("bind complete · " + board.Summary());
                 ct.ThrowIfCancellationRequested();
 
+                await ReadComfortLimit(queries, ct);
+
                 runner = new PlaneRunner(plane, board, credentials, new SdkDeviceLinkFactory(cfg.Value, caPem), interval, Ledger);
                 if (!StartRecorder(cfg.Value, hour)) return;
                 status = "connecting";
@@ -267,6 +277,15 @@ namespace DeviceChain.Towerpulse.DevicePlane
             }
         }
 
+        // The limit line of the room's graph is the platform's rule, asked for once. Without an answer the graph has no such line; the run goes on.
+        async Task ReadComfortLimit(OperatorQueries queries, CancellationToken ct)
+        {
+            try { ComfortLimitC = ComfortRule.LimitC(await queries.AsQueryFn()(ComfortRule.Query, VarsJson.StringList("t", new[] { ComfortRule.ProfileToken }), ct)); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception e) { PlatformLog.Info("the comfort limit could not be read: " + e.GetType().Name); }
+            if (double.IsNaN(ComfortLimitC)) PlatformLog.Info("no comfort limit: the room's graph is drawn without its line");
+        }
+
         // Opened before the sessions start, so the first reading is in it. A recording that cannot be made refuses the run: a take nobody can replay is not a take.
         bool StartRecorder(RunnerConfig cfg, double hour)
         {
@@ -280,7 +299,7 @@ namespace DeviceChain.Towerpulse.DevicePlane
                 header.Clock.Add(new ClockSegment { From = 0, Mode = speed > 1.0000001 ? ClockSegment.Accelerated : ClockSegment.Real, Scale = speed });
                 var info = new TowerpulseRunInfo
                 {
-                    ModelVersion = TowerDay.ModelVersion, ManifestId = TowerpulseScene.DemoName, Seed = (ulong)seed, StartHour = hour, Speed = speed, IntervalSeconds = intervalS, Label = runLabel,
+                    ModelVersion = TowerDay.ModelVersion, ManifestId = TowerpulseScene.DemoName, Seed = (ulong)seed, StartHour = hour, Speed = speed, IntervalSeconds = intervalS, Label = runLabel, ComfortLimitC = ComfortLimitC,
                 };
                 recorder = TowerpulseRecorder.Create(recordBase, header, info);
                 foreach (var d in board.Devices)
