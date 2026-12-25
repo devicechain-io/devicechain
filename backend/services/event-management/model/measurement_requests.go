@@ -25,11 +25,19 @@ func ParseNullableFloat64(val *string) (*float64, error) {
 	if val == nil {
 		return nil, nil
 	}
-	parsed, err := strconv.ParseFloat(*val, 64)
+	parsed, err := parseFloat64(*val)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %q is not numeric: %v", ErrDeterministic, *val, err)
+		return nil, err
 	}
 	return &parsed, nil
+}
+
+func parseFloat64(val string) (float64, error) {
+	parsed, err := strconv.ParseFloat(val, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %q is not numeric: %v", ErrDeterministic, val, err)
+	}
+	return parsed, nil
 }
 
 // MeasurementReading is one reading of a resolved measurements entry, as the resolved event
@@ -84,49 +92,83 @@ func checkTextValue(name, v string) error {
 // read as transient and the message was redelivered until its budget ran out. No delivery can
 // change the bytes.
 func MeasurementRequestFor(event Event, at time.Time, mx MeasurementReading) (*MeasurementEventCreateRequest, error) {
-	val := mx.Value
+	slot := &measurementRequestSlot{}
+	if err := slot.fill(&event, at, mx); err != nil {
+		return nil, err
+	}
+	return &slot.request, nil
+}
+
+// measurementRequestSlot is a request together with the values its pointers name, so that a
+// reading's request is one allocation, and an event's requests can share one.
+type measurementRequestSlot struct {
+	request    MeasurementEventCreateRequest
+	value      float64
+	classifier uint
+	text       string
+}
+
+// MeasurementRequests builds the requests of ONE event, in the order they are added, from one
+// allocation. Any of them keeps all of them in memory, so it is not for a set that outlives
+// the event's own write.
+type MeasurementRequests struct {
+	slots    []measurementRequestSlot
+	requests []*MeasurementEventCreateRequest
+}
+
+// NewMeasurementRequests holds at most n requests, the event's number of readings.
+func NewMeasurementRequests(n int) *MeasurementRequests {
+	return &MeasurementRequests{
+		slots:    make([]measurementRequestSlot, n),
+		requests: make([]*MeasurementEventCreateRequest, 0, n),
+	}
+}
+
+// Add appends the request MeasurementRequestFor builds, or refuses the reading as it does.
+func (r *MeasurementRequests) Add(event *Event, at time.Time, mx MeasurementReading) error {
+	slot := &r.slots[len(r.requests)]
+	if err := slot.fill(event, at, mx); err != nil {
+		return err
+	}
+	r.requests = append(r.requests, &slot.request)
+	return nil
+}
+
+// All is every request added, in order.
+func (r *MeasurementRequests) All() []*MeasurementEventCreateRequest { return r.requests }
+
+func (s *measurementRequestSlot) fill(event *Event, at time.Time, mx MeasurementReading) error {
+	s.request = MeasurementEventCreateRequest{
+		Event:             *event,
+		EntryOccurredTime: at,
+		Name:              mx.Name,
+		Unit:              mx.Unit,
+		DataType:          mx.DataType,
+	}
+	if mx.Classifier != nil {
+		s.classifier = uint(*mx.Classifier)
+		s.request.Classifier = &s.classifier
+	}
 	// A STRING reading is not a number: its value is stored as text and Value stays nil, so
 	// nothing that aggregates the numeric column sees it. Only a STRING one — a numeric type
 	// whose value does not parse is still a refusal below.
 	if mx.DataType != nil && *mx.DataType == DataTypeString && !mx.Derived {
-		if err := checkTextValue(mx.Name, val); err != nil {
-			return nil, err
+		if err := checkTextValue(mx.Name, mx.Value); err != nil {
+			return err
 		}
-		var classifier *uint
-		if mx.Classifier != nil {
-			c := uint(*mx.Classifier)
-			classifier = &c
-		}
-		return &MeasurementEventCreateRequest{
-			Event:             event,
-			EntryOccurredTime: at,
-			Name:              mx.Name,
-			Classifier:        classifier,
-			Unit:              mx.Unit,
-			DataType:          mx.DataType,
-			TextValue:         &val,
-		}, nil
+		s.text = mx.Value
+		s.request.TextValue = &s.text
+		return nil
 	}
-	fval, err := ParseNullableFloat64(&val)
+	value, err := parseFloat64(mx.Value)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if math.IsNaN(*fval) || math.IsInf(*fval, 0) {
-		return nil, fmt.Errorf("%w: measurement %q: %q is not a finite number", ErrDeterministic, mx.Name, val)
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return fmt.Errorf("%w: measurement %q: %q is not a finite number", ErrDeterministic, mx.Name, mx.Value)
 	}
-	var classifier *uint
-	if mx.Classifier != nil {
-		c := uint(*mx.Classifier)
-		classifier = &c
-	}
-	return &MeasurementEventCreateRequest{
-		Event:             event,
-		EntryOccurredTime: at,
-		Name:              mx.Name,
-		Value:             fval,
-		Classifier:        classifier,
-		Unit:              mx.Unit,
-		DataType:          mx.DataType,
-		Derived:           mx.Derived,
-	}, nil
+	s.value = value
+	s.request.Value = &s.value
+	s.request.Derived = mx.Derived
+	return nil
 }

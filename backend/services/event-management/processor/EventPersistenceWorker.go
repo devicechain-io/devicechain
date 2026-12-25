@@ -263,17 +263,19 @@ func locationRequests(event model.Event, payload resolvedevent.ResolvedLocations
 // every entry, each mapped by model.MeasurementRequestFor. The conversion of the wire entry to a
 // model.MeasurementReading is a plain Go conversion, so it stops compiling if the two diverge.
 func measurementRequests(event model.Event, payload resolvedevent.ResolvedMeasurementsPayload) ([]*model.MeasurementEventCreateRequest, error) {
-	requests := make([]*model.MeasurementEventCreateRequest, 0)
+	readings := 0
+	for _, mxentry := range payload.Entries {
+		readings += len(mxentry.Entries)
+	}
+	requests := model.NewMeasurementRequests(readings)
 	for _, mxentry := range payload.Entries {
 		for _, mx := range mxentry.Entries {
-			req, err := model.MeasurementRequestFor(event, mxentry.OccurredTime, model.MeasurementReading(mx))
-			if err != nil {
+			if err := requests.Add(&event, mxentry.OccurredTime, model.MeasurementReading(mx)); err != nil {
 				return nil, err
 			}
-			requests = append(requests, req)
 		}
 	}
-	return requests, nil
+	return requests.All(), nil
 }
 
 // alertRequests is locationRequests for an alert payload, which has nothing to parse.
