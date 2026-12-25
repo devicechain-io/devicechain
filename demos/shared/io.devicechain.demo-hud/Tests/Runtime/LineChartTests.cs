@@ -102,8 +102,17 @@ namespace DeviceChain.Demos.Hud.Tests
         }
 
         [Test]
-        public void MarkLabelsStayInsideThePlot()
-            => Assert.That(LineChartState.LabelLefts(new[] { 100f, 350f, 5f }, new[] { 120f, 120f, 120f }, 400, -7), Is.EqualTo(new[] { 93f, 280f, 0f }));
+        public void MarkLabelsStayInsideThePlotAndClearOfTheirIcons()
+        {
+            float[] marks = { 100, 380, 200, 0, 400 }, words = { 120, 120, 330, 120, 120 };
+            var lefts = LineChartState.LabelLefts(marks, words, 400, 13);
+            Assert.That(lefts, Is.EqualTo(new[] { 113f, 247f, 70f, 13f, 267f }), "right of the mark; left of it when the right is full; inside the plot when neither side has room");
+            for (var i = 0; i < marks.Length; i++)
+            {
+                var icon = LineChartState.IconX(marks[i], lefts[i], words[i], 13);
+                Assert.That(icon, Is.EqualTo(i == 2 ? 57 : marks[i])); Assert.That(icon + 7 <= lefts[i] || icon - 7 >= lefts[i] + words[i], Is.True, "no icon on the words of label " + i);
+            }
+        }
 
         [Test]
         public void AChartThatCannotBeDrawnIsRefused()

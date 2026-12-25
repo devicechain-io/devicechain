@@ -50,7 +50,7 @@ namespace DeviceChain.Demos.Hud
     public sealed class LineChartView
     {
         public const float PadX = 16;
-        const float PadTop = 14, PadBottom = 12, TitleH = 32, LegendH = 28, MarkH = 28, TimeH = 28, StackGap = 12;
+        const float PadTop = 14, PadBottom = 12, TitleH = 32, LegendH = 28, MarkH = 28, TimeH = 28, StackGap = 12, IconRoom = 13;
         /// <summary>The size of every small word on the chart: well over the kickers', so it is read on a phone.</summary>
         public const int SmallPx = 20;
         readonly StoryHud hud; readonly RectTransform box, plot; readonly CanvasGroup group; readonly HudLines lines;
@@ -134,15 +134,15 @@ namespace DeviceChain.Demos.Hud
                 if (limit.gameObject.activeSelf) HudUi.Pin(limit.rectTransform, Vector2.zero, Vector2.zero, new Vector2(0, h + 3), new Vector2(HudUi.Fit(limit, chart.LimitLabel, inner).Width, 26));
             }
             var xs = new List<float>(); var widths = new List<float>();
-            for (var i = 0; i < draw.Marks.Count; i++) { xs.Add(draw.Marks[i].X * inner); widths.Add(HudUi.Fit(marks[i], draw.Marks[i].Mark.Label, inner - 22).Width + 22); }
-            var lefts = LineChartState.LabelLefts(xs, widths, inner, -7);
+            for (var i = 0; i < draw.Marks.Count; i++) { xs.Add(draw.Marks[i].X * inner); widths.Add(HudUi.Fit(marks[i], draw.Marks[i].Mark.Label, inner - IconRoom).Width); }
+            var lefts = LineChartState.LabelLefts(xs, widths, inner, IconRoom);
             for (var i = 0; i < marks.Length; i++)
             {
                 var shown = i < draw.Marks.Count; marks[i].gameObject.SetActive(shown); markIcons[i].gameObject.SetActive(shown); plates[i].gameObject.SetActive(shown);
                 if (!shown) continue;
                 var m = draw.Marks[i]; var colour = Colour(m.Mark.Kind); colour.a *= m.Alpha; var top = y + i * MarkH;
                 lines.Line(new Vector2(xs[i], 0), new Vector2(xs[i], PlotPx + plotTop - top - MarkH / 2), 2, colour);
-                Put(plates[i], PadX + lefts[i] + 14, top + 2, widths[i] - 12, MarkH - 4); Put(markIcons[i], PadX + xs[i] - 7, top + MarkH / 2 - 7, 14, 14); Put(marks[i], PadX + lefts[i] + 20, top, widths[i] - 20, MarkH);
+                Put(plates[i], PadX + lefts[i] - 5, top + 2, widths[i] + 10, MarkH - 4); Put(markIcons[i], PadX + LineChartState.IconX(xs[i], lefts[i], widths[i], IconRoom) - 7, top + MarkH / 2 - 7, 14, 14); Put(marks[i], PadX + lefts[i], top, widths[i], MarkH);
                 markIcons[i].color = colour; var ink = HudSprites.C(HudTheme.Ink, m.Alpha); marks[i].color = ink; plates[i].color = HudSprites.C(HudTheme.Scrim.WithAlpha(m.Alpha));
             }
             foreach (var s in draw.Strokes) { var c = Colour(s.Series); c.a *= s.Alpha; lines.Line(P(s.X0, s.Y0), P(s.X1, s.Y1), 3.5f + 3.5f * s.Fresh, c); }

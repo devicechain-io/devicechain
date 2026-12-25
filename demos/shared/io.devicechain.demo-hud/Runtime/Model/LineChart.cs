@@ -208,11 +208,16 @@ namespace DeviceChain.Demos.Hud
         }
 
         /// <summary>
-        /// Where the marks' labels start, in pixels across a plot <paramref name="width"/> wide. Each label has a row of its own, the
-        /// earliest event at the top, and stands to the right of its mark: a later mark's line ends below the labels before it, so no
-        /// line runs through a label. A label with no room on the right is moved left until it fits.
+        /// Where the words of each mark's label start, in pixels across a plot <paramref name="width"/> wide, <paramref name="offset"/> from
+        /// the mark so its icon is never under them. Each label has a row of its own, the earliest event at the top. The words stand to the
+        /// right of their mark, or to its left when the right has no room. Words too long for either side are kept inside the plot, with
+        /// room for the icon before them (see <see cref="IconX"/>).
         /// </summary>
-        public static float[] LabelLefts(IReadOnlyList<float> markX, IReadOnlyList<float> labelWidths, float width, float offset)
-            => markX.Select((x, i) => Math.Max(0, Math.Min(x + offset, width - labelWidths[i]))).ToArray();
+        public static float[] LabelLefts(IReadOnlyList<float> markX, IReadOnlyList<float> wordWidths, float width, float offset)
+            => markX.Select((x, i) => x + offset + wordWidths[i] <= width ? x + offset : x - offset - wordWidths[i] >= 0 ? x - offset - wordWidths[i] : Math.Max(offset, width - wordWidths[i])).ToArray();
+
+        /// <summary>Where a mark's icon stands: at the mark, or just before its words when they had to be laid over the mark.</summary>
+        public static float IconX(float markX, float wordsLeft, float wordsWidth, float offset)
+            => markX > wordsLeft - offset + 0.01f && markX < wordsLeft + wordsWidth + offset - 0.01f ? wordsLeft - offset : markX;
     }
 }
