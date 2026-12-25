@@ -12,6 +12,9 @@ const DispatchReconcilerCaller = "dispatch-reconciler"
 // FleetOTACaller is device-management's bound subject for the tenant OTA peer.
 const FleetOTACaller = "fleet-ota"
 
+// FleetCommandsCaller is device-management's bound subject for bulk command changes.
+const FleetCommandsCaller = "fleet-commands"
+
 // The BOUND SERVICE callers: callers that obtain service tokens only through the bound mint
 // (AreaServiceTokenPath), under the same three rules as an area-bound area (the subject is the
 // caller whose mounted credential matched, the ceiling is enforced, the shared secret is not read),
@@ -33,10 +36,11 @@ const FleetOTACaller = "fleet-ota"
 // are still to be built. Until then nothing can mint as it, which is the point of listing it: the
 // shared secret must never be the way.
 //
-// svcclient permits tenant queries for the OTA peer. Other bound callers use explicit tokens.
+// svcclient permits tenant queries for the two fleet peers. Other bound callers use explicit tokens.
 var boundServiceCallers = map[string]struct{}{
 	FleetManagerCaller:       {},
 	FleetOTACaller:           {},
+	FleetCommandsCaller:      {},
 	DispatchReconcilerCaller: {},
 }
 
@@ -62,6 +66,12 @@ func BoundCallerNames() []string {
 // IsBoundCaller reports whether name mints only through the bound mint. The match is exact.
 func IsBoundCaller(name string) bool {
 	return IsAreaBoundCaller(name) || IsBoundServiceCaller(name)
+}
+
+// IsFleetPeer reports whether name is one of device-management's bound peers on another area's
+// tenant plane.
+func IsFleetPeer(name string) bool {
+	return name == FleetOTACaller || name == FleetCommandsCaller
 }
 
 func sortedNames(set map[string]struct{}) []string {

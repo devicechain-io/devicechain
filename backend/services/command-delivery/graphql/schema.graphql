@@ -1228,7 +1228,88 @@ type CampaignRetryResult {
     held: Int!
 }
 
+"""One bulk change of this instance, as device-management recorded it. Service use only."""
+input BulkCommandOperationInput {
+    """The instance that holds the bulk change."""
+    sourceInstance: String!
+    """The bulk change's ID."""
+    operationID: String!
+    """The tenant life the change was approved in, as an RFC3339 timestamp."""
+    tenantEpoch: String!
+}
+
+"""One approved line of a bulk command change. Service use only."""
+input BulkCommandRequestInput {
+    """The bulk change the line belongs to."""
+    operation: BulkCommandOperationInput!
+    """The line's ID."""
+    lineID: String!
+    """The bulk change's token, recorded in the command's metadata."""
+    changeToken: String!
+    """The person who approved the change. The command is sent in their name."""
+    approver: String!
+    """Token of the device."""
+    deviceToken: String!
+    """The exact device the person approved, so a new device under the same token is refused."""
+    deviceIncarnation: String!
+    """The physical unit the person approved, when units are tracked."""
+    unitGeneration: String
+    """The command's key in the device's profile."""
+    command: String!
+    """The command's parameters, as a JSON object."""
+    payload: String
+    """How long the command may wait for the device, in seconds."""
+    ttlSeconds: Int!
+}
+
+"""What device-management asks for a line that may be decided already. Service use only."""
+enum BulkCommandAction {
+    """Send the command."""
+    SEND
+    """Never send it: the change was aborted."""
+    WITHDRAW
+    """Only read the decision: the change is paused."""
+    LOOKUP
+}
+
+"""The first and only decision on one line of a bulk command change."""
+type BulkCommandDecision {
+    """Token of the command that was created, or empty when it was refused."""
+    commandToken: String!
+    """Why no command was created, or empty."""
+    refusalCode: String!
+    """The refusal in words."""
+    refusalDetail: String!
+}
+
+"""What is known of one decided line of a bulk command change."""
+type BulkCommandOutcome {
+    """The line's ID."""
+    lineID: String!
+    """Token of the command that was created, or empty when it was refused."""
+    commandToken: String!
+    """Why no command was created, or empty."""
+    refusalCode: String!
+    """The refusal in words."""
+    refusalDetail: String!
+    """The command's status, or empty when there is no command."""
+    status: String!
+    """How the command ended, or empty while it is unfinished."""
+    outcome: String!
+    """The error recorded on the command, or empty."""
+    detail: String!
+    """Grows as more is known, so an older answer can be told from a newer one."""
+    version: String!
+}
+
 type Query {
+    """What became of the named lines of a bulk change. Lines never handed over are left out. Only device-management's own peer may ask."""
+    bulkCommandOutcomes(
+        """The bulk change."""
+        operation: BulkCommandOperationInput!
+        """IDs of its lines."""
+        lineIDs: [String!]!
+    ): [BulkCommandOutcome!]!
     """Read claims readiness evidence on behalf of user-management's service identity."""
     controlAdmissionReadinessEvidence(
         """Check this writer's evidence protocol without reading its store."""
@@ -1459,6 +1540,13 @@ input SparkplugRepairInput {
 }
 
 type Mutation {
+    """Decide one line of a bulk change: create its command, or record why none is sent. Repeating a line returns its first decision. Null means nothing is decided yet, which only LOOKUP answers. Only device-management's own peer may ask."""
+    decideBulkCommand(
+        """The approved line."""
+        request: BulkCommandRequestInput!
+        """What to do if the line is not decided yet."""
+        action: BulkCommandAction!
+    ): BulkCommandDecision
     """Authorize one automatic rebirth for sparkplug-ingest and return the digest of the granted request."""
     authorizeSparkplugRepair(
         """Exact rebirth to authorize.""" repair: SparkplugRepairInput!

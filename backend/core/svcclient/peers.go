@@ -130,3 +130,9 @@ func NewFleetOTASeam(um config.UserManagementConfiguration, url string) Seam {
 		URL:    url,
 	}
 }
+
+// NewFleetCommandsSeam is device-management's peer for command-delivery's tenant plane, under the
+// bound fleet-commands subject and its single authority.
+func NewFleetCommandsSeam(um config.UserManagementConfiguration, url string) Seam {
+	return Seam{Client: New(um, "", auth.FleetCommandsCaller, []string{string(auth.CommandFleetHandoff)}), URL: url}
+}

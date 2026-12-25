@@ -101,6 +101,7 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "graphql/mutations.go", "SchemaResolver.CreateCommand", "CreateCommand", "", nil},
 	{claimsCD + "graphql/mutations.go", "SchemaResolver.ReissueCommand", "ReissueCommand", "", nil},
 	{claimsCD + "model/api_reissue.go", "Api.ReissueCommand", "CreateCommand", "", nil},
+	{claimsCD + "model/bulk_command_receipts.go", "Api.sendBulkCommand", "CreateCommand", "", nil},
 	{claimsCD + "model/unit_closure.go", "closeReplacedCommands", "write Command", "",
 		&claimsException{1, "Terminalizes existing commands under the closed replacement gate."}},
 	{claimsCD + "model/api.go", "Api.CreateCommand", "write Command", "admitEnqueue", nil},

@@ -68,6 +68,7 @@ var serviceCallers = map[string][]Authority{
 	"event-management":        {DeviceRead, TenantRead, UsageRead},
 	"event-processing":        {CommandWrite, TenantRead, DeviceRead, AIInfer},
 	"event-sources":           {DeviceRead, TenantRead, StateRead, CommandWake, CommandClaim},
+	"fleet-commands":          {CommandFleetHandoff},
 	"fleet-manager":           {IdentitySessionStanding},
 	"fleet-ota":               {OTAEligibilityRead, OTAFleetHandoff},
 	"lwm2m-ingest":            {DeviceRead, DeviceWrite, StateRead, TenantRead, CommandRead, CommandClaim, CommandPark},
