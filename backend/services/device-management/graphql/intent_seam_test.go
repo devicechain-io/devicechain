@@ -95,6 +95,14 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				_, err := r.PreviewIntentExecution(ctx, executionArgs{})
 				return err
 			},
+			"offerIntentExecution": func() error {
+				_, err := r.OfferIntentExecution(ctx, struct{ Input IntentExecutionOfferInput }{})
+				return err
+			},
+			"runIntentWave": func() error {
+				_, err := r.RunIntentWave(ctx, struct{ Input IntentWaveInput }{})
+				return err
+			},
 			"previewIntentBulkChange": func() error {
 				_, err := r.PreviewIntentBulkChange(ctx, struct {
 					Kind         string

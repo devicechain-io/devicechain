@@ -24,15 +24,19 @@ import (
 var automationAuthorities = []auth.Authority{auth.DeviceRead, auth.TenantRead}
 
 // automationReachableWrites is every device-management mutation a service token holding
-// automationAuthorities gets past. All three are the service plane of inbound
+// automationAuthorities gets past. Three are the service plane of inbound
 // integrations, gated AuthorizeService(device:read) on purpose: the ingest path's token
 // must not hold device:write. They check an integration's secret and stamp observation
-// markers; none changes a device. Anything else appearing here is a write the automation
-// area can make, and needs a decision before it is accepted.
+// markers; none changes a device. The other two belong to acting intents: one stores terms a
+// person must start, the other is judged on the permission that person gave. Anything else
+// appearing here is a write the automation area can make, and needs a decision before it is
+// accepted.
 var automationReachableWrites = []string{
+	"offerIntentExecution",
 	"recordIntegrationAuthFailure",
 	"recordIntegrationUndecoded",
 	"resolveIntegrationDevice",
+	"runIntentWave",
 }
 
 // automationRefusalCodes are the codes, beyond FORBIDDEN, with which device-management
