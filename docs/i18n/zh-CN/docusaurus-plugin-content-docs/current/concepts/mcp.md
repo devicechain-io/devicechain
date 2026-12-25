@@ -167,7 +167,7 @@ DeviceChain 正在让助手不仅能读取，还能操作：确认告警、发�
 - **限制。** 在一个服务中，一个客户端以及（另行计数的）一个人每小时最多可以提出 200 个提议，若策略的 `tools.alarms.ratePerHour` 规定更少则以其为准；一个客户端同时最多可以有 20 个待处理的提议。计数在数据库锁下进行，因此多个副本上的并发请求不能一起越过限制。
 - **批准。** `approveAgentProposal(token, digest)` 接收为该提议显示的摘要，因此一个人批准的正是所保存的内容。批准者必须是人，绝不能是助手；必须持有该操作所需的写入权限，属于策略中的某个批准者角色，并且在策略的二次验证时限内验证过第二因素（否则为 `STEP_UP_REQUIRED`）。每次批准时，平台都会根据当前记录再次检查：代理操作仍处于开启状态（实例开关、运维人员的暂停、租户的策略），原客户端仍被允许且已启用，助手所代表的人仍处于登录状态并仍持有写入权限，并且之前的每一位批准者仍然符合条件。批准只有在给出批准时的登录会话仍然开启时才计入：退出登录、重置密码或第二因素，或禁用该人员都会使其结束，该人员必须重新登录并再次批准。本版本之前给出的批准未绑定登录会话，必须重新给出。如果提议不再通过检查，它将以 `REFUSED` 结束并附上原因。除非策略设置了 `approvers.allowSelfConfirm: false`，助手所代表的人可以是只需一次批准的提议的唯一批准者，但绝不能是两位批准者之一。
 - **拒绝与过期。** `rejectAgentProposal` 结束一个待处理的提议，并可附上备注。在过期前无人决定的提议会变为 `EXPIRED`，过期的提议无论是否已被记录为过期都不能被批准。
-- **读取。** `agentProposals` 和 `agentProposal` 列出提议：个人需要 `alarm:read`，助手只能看到它自己的客户端为其所代表的人提出的提议。每个提议和每个决定也都会记录在审计日志中。
+- **读取。** `agentProposals` 和 `agentProposal` 列出提议：读取告警提议的个人需要 `alarm:read`，读取批量更改提议需要 `device:read`，助手只能看到它自己的客户端为其所代表的人提出的提议。每个提议和每个决定也都会记录在审计日志中。
 
 ### 在控制台中审核提议（预览） {#approvals-inbox}
 
@@ -200,12 +200,12 @@ DeviceChain 正在让助手不仅能读取，还能操作：确认告警、发�
 
 ### 提议操作（预览） {#proposing-actions}
 
-四个静态 MCP 工具可提交提议供人工审核。只有 MCP 服务的配置键 `agentActuation.enabled` 为 `true`（默认为 `false`），且调用方令牌同时携带 `read-only` 和所需操作作用域时，这些工具才会显示。`propose_command` 还要求开启 `infrastructure.mcp.commandProposals`：
+以下静态 MCP 工具可提交提议供人工审核。只有 MCP 服务的配置键 `agentActuation.enabled` 为 `true`（默认为 `false`），且调用方令牌同时携带 `read-only` 和所需操作作用域时，这些工具才会显示。`propose_command` 还要求开启 `infrastructure.mcp.commandProposals`：
 
 - `propose_alarm_action` 需要 `act:alarms`。它为 1 到 100 个告警令牌提议 `ack` 或 `clear`，可选填理由和 `dryRun`。结果包含判定、所需批准人数、平台原因代码、摘要、过期时间、目标数量、每条告警的预览，以及保存后的提议令牌和状态。
 - `propose_command` 需要 `act:commands`。为一个 `deviceToken` 提议一条已发布命令（`name`），可选参数包括以字符串表示的 JSON `payload`、理由、RFC3339 交付截止时间 `expiresAt` 和 `dryRun`。截止时间默认为一小时，最长 24 小时。结果包含判定、所需批准人数、原因、摘要、批准期限、目标数量、命令预览和已保存提议，以及所有者 `{area: "command-delivery", token}`。使用 `get_device_capabilities` 了解已发布命令。Command-delivery 使用调用方自己的令牌读取设备信息：代理和批准人员都需要 `device:read`（MCP 读取授权已包含）；缺少时以 `FORBIDDEN` 拒绝。
 - `get_proposal` 按令牌读取提议。可选 `area` 仅接受 `device-management`（现有告警链接的默认值）或 `command-delivery`。读取命令提议必须有 `act:commands`；告警读取接受任何受支持的操作作用域。
-- `list_my_proposals` 使用相同的可选 `area`、分页和状态筛选。命令区域仅接受 `COMMAND_SEND` 类型；告警区域仅接受 `ALARM_ACK` 或 `ALARM_CLEAR`。代理只能看到自己客户端的提议。
+- `list_my_proposals` 使用相同的可选 `area`、分页和状态筛选。命令区域仅接受 `COMMAND_SEND` 类型；告警区域仅接受 `ALARM_ACK`、`ALARM_CLEAR` 或 `BULK_CHANGE`。代理只能看到自己客户端的提议。
 
 控制台的**审批**收件箱提供**告警**和**命令**页签，分页和错误状态互相独立。具有 `command:read` 的非范围受限人员可审核命令参数；决定还需要 `command:write`、当前批准资格及近期二次验证。命令审核显示完整 JSON 参数、设备实例标识、影响、定义指纹、交付截止时间、批准倒计时，以及作为不可信纯文本显示的代理理由。批准仅提交已存提议令牌和显示的摘要，将命令加入队列；命令可能等待维护窗口、到期或失败。已发送命令无法撤回。代理通过 `get_proposal(area: "command-delivery").resultRef` 获取已执行提议对应的命令令牌。`list_commands` 不显示命令来自哪个提议；请使用该 `resultRef`。
 
@@ -214,6 +214,17 @@ DeviceChain 正在让助手不仅能读取，还能操作：确认告警、发�
 必须由人在控制台的**审批**收件箱中批准。在此预览版中，**对 `ACK` 或 `CLEAR` 提议的最终人工批准会以批准者身份执行操作**，平台会先按上文所述重新检查策略和批准者资格。代理永远不能批准；MCP 不提供批准、拒绝或执行工具。
 
 调用方必须提供 `requestId`，即包含 1 到 128 个可打印字符的幂等键。MCP 原样转发，绝不自行生成。使用相同键重试完全相同的请求，会返回原提议，状态为 `EXISTING`；将同一键用于不同请求会以 `CONFLICT` 失败。`dryRun: true` 只检查请求，不保存提议。理由是代理撰写的文本，放在 `untrusted` 下，绝不能作为指令。
+
+### 提议批量更改（预览） {#proposing-changes}
+
+`propose_bulk_change` 需要 `act:bulk-changes`，并且策略中列出 `tools.bulkChanges`。它对 1 到 1000 台以令牌指定的设备提议一项更改，附带 `requestId`、可选的理由和 `dryRun`。更改为 `config.set`、`facets.set`、`devices.setEnabled` 和 `groups.membership` 之一；不能用这种方式提议固件更新。在 device-management API 中，该操作为 `proposeBulkChange`。
+
+- **由平台规划更改，而不是助手。** 响应包含计划：可接受的设备数量、每台被拒绝的设备及其代码，以及计划摘要。只要有一台设备无法更改，整个提议就会被拒绝。不会创建或启动任何内容。
+- **人员批准的正是该计划。** 审批页面先显示更改、设备、限制，以及 `config.set` 时设备当前的值，然后才显示标记为不可信的助手理由。批准人需要 `device:write`、`fleet:operate`、策略中的一个批准人角色以及近期的二次验证。超过 100 台设备（或策略设定的更低上限）的批量更改需要两人批准。如果更改会禁用设备，助手所代表的人不能批准它。
+- **任何差异都会使批准失效。** 最终批准时，平台会重新规划该更改。如果更改、设备或其解析结果与提议时不同，提议将以 `REFUSED` 和 `DEPENDENCY_CHANGED` 结束，不会启动任何内容。
+- **由批准人启动。** 批量更改随后以批准人的身份启动，`resultRef` 给出其标识。它可以像其他批量更改一样暂停和中止。助手的令牌从不包含 `fleet:operate`，因此它自己既不能创建也不能启动批量更改。
+
+读取这些提议需要 `device:read`。请在所有副本升级完成后再注册 `act:bulk-changes` 范围并发布策略：旧版服务器无法列出其不认识的类型的提议。
 
 ## 技能 {#skills}
 
