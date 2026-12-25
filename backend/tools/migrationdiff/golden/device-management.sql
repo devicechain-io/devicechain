@@ -420,6 +420,10 @@ ALTER TABLE ONLY "device-management".integration_unregistered_devices ALTER COLU
 ALTER TABLE ONLY "device-management".integrations
  ADD CONSTRAINT integrations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".integrations ALTER COLUMN id SET DEFAULT nextval('"device-management".integrations_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".intent_execution_policies
+ ADD CONSTRAINT intent_execution_policies_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "device-management".intent_executions
+ ADD CONSTRAINT intent_executions_pkey PRIMARY KEY (tenant_id, intent_token);
 ALTER TABLE ONLY "device-management".issued_customer_tokens
  ADD CONSTRAINT issued_customer_tokens_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".issued_group_tokens
@@ -3649,6 +3653,38 @@ CREATE TABLE "device-management".integrations (
  last_undecoded_at timestamp with time zone,
  last_undecoded_sample character varying(1024),
  last_auth_failure_at timestamp with time zone
+);
+CREATE TABLE "device-management".intent_execution_policies (
+ tenant_id character varying(128) NOT NULL,
+ enabled boolean NOT NULL,
+ changed_at timestamp with time zone NOT NULL,
+ changed_by character varying(320) NOT NULL
+);
+CREATE TABLE "device-management".intent_executions (
+ tenant_id character varying(128) NOT NULL,
+ intent_token character varying(128) NOT NULL,
+ intent_id bigint NOT NULL,
+ version integer NOT NULL,
+ epoch bigint NOT NULL,
+ compiler_build character varying(64) NOT NULL,
+ spec text NOT NULL,
+ spec_digest character varying(71) NOT NULL,
+ approval_digest character varying(71) NOT NULL,
+ approval_round integer NOT NULL,
+ reviewed text NOT NULL,
+ terms_digest character varying(71) NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ offered_at timestamp with time zone NOT NULL,
+ state character varying(16) NOT NULL,
+ stop_code character varying(64) DEFAULT ''::character varying NOT NULL,
+ started_by character varying(320) DEFAULT ''::character varying NOT NULL,
+ started_session character varying(128) DEFAULT ''::character varying NOT NULL,
+ started_at timestamp with time zone,
+ stopped_by character varying(320) DEFAULT ''::character varying NOT NULL,
+ stopped_at timestamp with time zone,
+ last_wave_at timestamp with time zone,
+ last_wave_token character varying(128) DEFAULT ''::character varying NOT NULL,
+ last_code character varying(64) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "device-management".issued_customer_tokens (
  tenant_id character varying(128) NOT NULL,
