@@ -69,7 +69,9 @@ borradores: nada se ejecuta hasta que los publiques.
 Si el navegador se cierra o se corta la conexión mientras tanto, abre la página de nuevo en el
 mismo navegador. Muestra la configuración sin terminar, y **Terminar de crear** crea solo lo que
 falta. Nunca crea nada dos veces ni sobrescribe un panel que otra persona haya creado con el mismo
-ID. Si alguien cambió o eliminó mientras tanto las partes creadas, se detiene y lo indica.
+ID. Si el perfil de dispositivo, el tipo de dispositivo o una alarma ya no existe, se detiene y lo
+indica. Los demás cambios que alguien haya hecho en ellos mientras tanto se conservan, así que revisa
+los borradores antes de publicar.
 
 ## 5. Ponla en marcha {#next}
 

@@ -70,7 +70,8 @@ are drafts: nothing runs until you publish them.
 If the browser closes or the connection drops while this happens, open the page again in the same
 browser. It shows the unfinished setup, and **Finish creating** creates only what is missing. It
 never creates anything twice and never overwrites a dashboard that someone else made with the same
-ID. If someone changed or deleted the created parts in the meantime, it stops and says so.
+ID. If the device profile, the device type or an alarm is gone by then, it stops and says so. Other
+changes someone made to them in the meantime are kept, so check the drafts before you publish.
 
 ## 5. Make it live {#next}
 
