@@ -124,7 +124,7 @@ operations (`agentPolicy`, `agentPolicyVersions`, `saveAgentPolicyDraft`, `publi
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` and `agentProposal`
 (see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **targeted for v2.1, after approvals move to a common approval model**.
 When enabled, MCP serves the Preview proposal tools `propose_alarm_action`, `propose_command`
-(which calls `proposeCommand`) and `propose_bulk_change` (which calls `proposeBulkChange`), plus `get_proposal` and `list_my_proposals` for reading proposals.
+(which calls `proposeCommand`), `propose_bulk_change` (which calls `proposeBulkChange`) and `propose_intent` (which calls `proposeIntent`), plus `get_proposal` and `list_my_proposals` for reading proposals.
 Their promotion condition is **targeted for v2.1, after approvals move to a common approval model**. People approve in the
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.

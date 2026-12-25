@@ -204,8 +204,8 @@ DeviceChain 正在让助手不仅能读取，还能操作：确认告警、发�
 
 - `propose_alarm_action` 需要 `act:alarms`。它为 1 到 100 个告警令牌提议 `ack` 或 `clear`，可选填理由和 `dryRun`。结果包含判定、所需批准人数、平台原因代码、摘要、过期时间、目标数量、每条告警的预览，以及保存后的提议令牌和状态。
 - `propose_command` 需要 `act:commands`。为一个 `deviceToken` 提议一条已发布命令（`name`），可选参数包括以字符串表示的 JSON `payload`、理由、RFC3339 交付截止时间 `expiresAt` 和 `dryRun`。截止时间默认为一小时，最长 24 小时。结果包含判定、所需批准人数、原因、摘要、批准期限、目标数量、命令预览和已保存提议，以及所有者 `{area: "command-delivery", token}`。使用 `get_device_capabilities` 了解已发布命令。Command-delivery 使用调用方自己的令牌读取设备信息：代理和批准人员都需要 `device:read`（MCP 读取授权已包含）；缺少时以 `FORBIDDEN` 拒绝。
-- `get_proposal` 按令牌读取提议。可选 `area` 仅接受 `device-management`（现有告警链接的默认值）或 `command-delivery`。读取命令提议必须有 `act:commands`；告警读取接受任何受支持的操作作用域。
-- `list_my_proposals` 使用相同的可选 `area`、分页和状态筛选。命令区域仅接受 `COMMAND_SEND` 类型；告警区域仅接受 `ALARM_ACK`、`ALARM_CLEAR` 或 `BULK_CHANGE`。代理只能看到自己客户端的提议。
+- `get_proposal` 按令牌读取提议。可选 `area` 仅接受 `device-management`（现有告警链接的默认值）、`command-delivery` 或 `automation`。读取命令提议必须有 `act:commands`，读取意图提议必须有 `act:intents`；告警读取接受任何受支持的操作作用域。
+- `list_my_proposals` 使用相同的可选 `area`、分页和状态筛选。命令区域仅接受 `COMMAND_SEND` 类型；告警区域仅接受 `ALARM_ACK`、`ALARM_CLEAR` 或 `BULK_CHANGE`；自动化区域仅接受 `INTENT_PUBLISH`。代理只能看到自己客户端的提议。
 
 控制台的**审批**收件箱提供**告警**和**命令**页签，分页和错误状态互相独立。具有 `command:read` 的非范围受限人员可审核命令参数；决定还需要 `command:write`、当前批准资格及近期二次验证。命令审核显示完整 JSON 参数、设备实例标识、影响、定义指纹、交付截止时间、批准倒计时，以及作为不可信纯文本显示的代理理由。批准仅提交已存提议令牌和显示的摘要，将命令加入队列；命令可能等待维护窗口、到期或失败。已发送命令无法撤回。代理通过 `get_proposal(area: "command-delivery").resultRef` 获取已执行提议对应的命令令牌。`list_commands` 不显示命令来自哪个提议；请使用该 `resultRef`。
 
@@ -225,6 +225,15 @@ DeviceChain 正在让助手不仅能读取，还能操作：确认告警、发�
 - **由批准人启动。** 批量更改随后以批准人的身份启动，`resultRef` 给出其标识。它可以像其他批量更改一样暂停和中止。助手的令牌从不包含 `fleet:operate`，因此它自己既不能创建也不能启动批量更改。
 
 读取这些提议需要 `device:read`。请在所有副本升级完成后再注册 `act:bulk-changes` 范围并发布策略：旧版服务器无法列出其不认识的类型的提议。
+
+### 提议意图（预览） {#proposing-an-intent}
+
+`propose_intent` 需要 `act:intents`、列出 `tools.intents` 的策略，以及运行[自动化区域](../deployment/automation-area.md)的实例。它提议一个新的[意图](../guides/intents.md)：令牌、名称、意图文档、`requestId`、可选的理由和 `dryRun`。在自动化 API 中，该操作为 `proposeIntent`。助手不能提议更改已存在的意图。
+
+- **由平台检查文档。** 响应包含 `previewIntent` 报告的内容：文档能否发布、组中有多少台设备，以及这些设备如何声明该键。无法发布的文档会被拒绝，租户曾经使用过的令牌也会被拒绝（`TOKEN_IN_USE`）。
+- **人员批准的是针对这些设备的这份文档。** 它位于控制台**审批**收件箱的**意图**选项卡。批准人需要 `intent:read` 才能打开，需要 `intent:write` 和 `device:read` 才能作出决定，还需要策略中的一个批准人角色以及近期的二次验证。无论组的规模大小，一个人批准即可，因为该意图只进行观察。
+- **任何差异都会使批准失效。** 最终批准时，平台会重新读取这些设备。如果组中的设备或其为该键持有的值与提议时不同，提议将以 `REFUSED` 和 `DEPENDENCY_CHANGED` 结束，不会创建任何意图。
+- **批准后的意图只进行观察。** 它在一个步骤中创建并发布，归批准人所有，并在 `SHADOW` 模式下评估：不会更改任何设备。请求激活它需要另行审查；在该审查中，批准人和助手所代表的人都算作其作者。
 
 ## 技能 {#skills}
 

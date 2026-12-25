@@ -125,7 +125,7 @@ servicio de agentes (`ServiceAccountCreateRequest.agent`) y los permisos de sus 
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` y `agentProposal` de command-delivery
 (consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Cuando están habilitadas, MCP ofrece las herramientas de propuesta en vista previa `propose_alarm_action`
-`propose_command` (que llama a `proposeCommand`) y `propose_bulk_change` (que llama a `proposeBulkChange`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
+`propose_command` (que llama a `proposeCommand`), `propose_bulk_change` (que llama a `proposeBulkChange`) y `propose_intent` (que llama a `proposeIntent`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
 Su condición de promoción es **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.

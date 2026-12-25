@@ -185,7 +185,7 @@ available when a profile breakdown exceeds its own cap.
 
 ## Author and publish through GraphQL {#author-and-publish}
 
-Intents are written against the automation area's GraphQL endpoint, `/api/automation/graphql`, as a signed-in person: every mutation is refused to an agent or a service token (`AGENT_NOT_PERMITTED`) and to a member limited to part of the tenant. `createIntent` needs `intent:write`; `publishIntent` and `rollbackIntent` also need `device:read`. The spec is one JSON document passed as a string. This one asks the devices of version 3 of the published dynamic group `quay-lamps` to hold the configuration value `dim` = `40`:
+Intents are written against the automation area's GraphQL endpoint, `/api/automation/graphql`, as a signed-in person: every mutation is refused to an agent or a service token (`AGENT_NOT_PERMITTED`) and to a member limited to part of the tenant. An agent can only [propose a new intent](../concepts/mcp.md#proposing-an-intent) for people to approve. `createIntent` needs `intent:write`; `publishIntent` and `rollbackIntent` also need `device:read`. The spec is one JSON document passed as a string. This one asks the devices of version 3 of the published dynamic group `quay-lamps` to hold the configuration value `dim` = `40`:
 
 ```json
 {

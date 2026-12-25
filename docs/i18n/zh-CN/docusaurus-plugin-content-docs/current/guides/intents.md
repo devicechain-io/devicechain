@@ -178,7 +178,7 @@ MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profil
 
 ## 通过 GraphQL 编写和发布 {#author-and-publish}
 
-意图通过自动化区域的 GraphQL 端点 `/api/automation/graphql` 编写，须以已登录的人员身份进行：所有变更都会拒绝代理或服务令牌（`AGENT_NOT_PERMITTED`），也会拒绝仅限于租户部分范围的成员。`createIntent` 需要 `intent:write`；`publishIntent` 和 `rollbackIntent` 还需要 `device:read`。规格是一个以字符串形式传入的 JSON 文档。下面这个示例要求已发布动态组 `quay-lamps` 第 3 版中的设备持有配置值 `dim` = `40`：
+意图通过自动化区域的 GraphQL 端点 `/api/automation/graphql` 编写，须以已登录的人员身份进行：所有变更都会拒绝代理或服务令牌（`AGENT_NOT_PERMITTED`），也会拒绝仅限于租户部分范围的成员。代理只能[提议新意图](../concepts/mcp.md#proposing-an-intent)，由人员批准。`createIntent` 需要 `intent:write`；`publishIntent` 和 `rollbackIntent` 还需要 `device:read`。规格是一个以字符串形式传入的 JSON 文档。下面这个示例要求已发布动态组 `quay-lamps` 第 3 版中的设备持有配置值 `dim` = `40`：
 
 ```json
 {
