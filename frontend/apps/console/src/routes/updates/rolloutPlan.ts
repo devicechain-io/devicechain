@@ -5,12 +5,53 @@
 // becomes. The service validates the same plan again; these checks exist so that a plan it would
 // refuse is refused here, beside the field that is wrong.
 
-import type { UpdateRolloutCohortInput } from '@/gql/update-management/graphql';
+import type { UpdateRolloutCohortInput, UpdateRolloutWindowInput } from '@/gql/update-management/graphql';
+import { formatDateTime } from '@/components/ui/date-time-value';
+import { browserTimeZone, newSlot, slotProblems, type SlotDraft } from '@/routes/maintenance-windows/slots';
 
 /** The service's bound on cohorts, the closing one included. */
 export const MAX_COHORTS = 20;
 export const MAX_RATE_MINUTES = 1440;
 export const MAX_RATE_SAMPLES = 10_000;
+
+/** The service's bound on the dates a window lists. */
+export const MAX_HOLIDAYS = 400;
+
+/** A closed date as this language writes it. */
+export const holidayText = (date: string, locale: string) => formatDateTime(date, 'date', locale);
+
+/** When the rollout may work. `startAt` is a wall-clock time in this browser's zone, '' for none. */
+export interface ScheduleDraft {
+  startAt: string;
+  windowed: boolean;
+  timezone: string;
+  useDeviceTimezone: boolean;
+  slots: SlotDraft[];
+  holidays: string[];
+}
+
+export function newSchedule(): ScheduleDraft {
+  return { startAt: '', windowed: false, timezone: browserTimeZone(), useDeviceTimezone: false, slots: [newSlot()], holidays: [] };
+}
+
+export function scheduleOk(s: ScheduleDraft): boolean {
+  return !s.windowed || slotProblems(s.slots).ok;
+}
+
+/** The request's schedule fields. Call it only when `scheduleOk`. */
+export function buildSchedule(s: ScheduleDraft): { startAt?: string; window?: UpdateRolloutWindowInput } {
+  return {
+    startAt: s.startAt ? new Date(s.startAt).toISOString() : undefined,
+    window: s.windowed
+      ? {
+          timezone: s.timezone,
+          useDeviceTimezone: s.useDeviceTimezone,
+          slots: s.slots.map(({ day, start, duration }) => ({ day, start, durationMinutes: Number(duration) })),
+          holidays: s.holidays,
+        }
+      : undefined,
+  };
+}
 
 /** One cohort before the closing one, which always covers every remaining device. */
 export interface CohortDraft {

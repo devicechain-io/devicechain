@@ -283,6 +283,23 @@ recientes que fallaron, además o en lugar de un **Umbral de fallos** fijo.
 La página del despliegue muestra entonces **Cohortes y barreras de seguridad**: cada cohorte, por dónde va el
 despliegue y el botón para promoverla.
 
+### Definir cuándo puede trabajar un despliegue {#rollout-schedule}
+
+- **No empezar antes de** es una fecha y hora en tu hora local. El despliegue la espera después de que elijas **Iniciar**.
+- **Actualizar solo en una ventana de mantenimiento** muestra el resto: la **Zona horaria**, las aperturas semanales (un
+  día, una hora de inicio y una duración en minutos) y las **Fechas cerradas**, en las que no empieza ninguna apertura.
+- **Usar la zona horaria de cada dispositivo** lee las aperturas en la zona que indica el atributo `timezone` de cada
+  dispositivo o de su área. La zona que elegiste se usa para un dispositivo que no tiene ninguno.
+
+Fuera de la ventana, ningún dispositivo recibe la orden de actualizar y ninguno empieza a instalar. Un dispositivo que está
+descargando cuando la ventana se cierra termina la descarga y espera a la siguiente apertura. La programación no se puede cambiar una vez creado el
+despliegue. Consulta [Una hora de inicio y una ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) para los
+detalles y para lo que un dispositivo debe admitir.
+
+La página del despliegue muestra la **Programación** y, mientras espera, **En espera hasta** junto a su estado. Con las zonas
+horarias de los dispositivos, esa espera se muestra para cada uno en la tabla **Dispositivos**. La [pestaña Actualizaciones](#assigning-an-update-to-a-device)
+de un dispositivo dice cuándo se abre o se cierra su ventana.
+
 ### Controlar un despliegue {#controlling-a-rollout}
 
 En la página del despliegue:

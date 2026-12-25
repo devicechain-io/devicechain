@@ -478,3 +478,20 @@ describe('a disabled device', () => {
     expect(screen.queryByTestId('updates-device-disabled')).toBeNull();
   });
 });
+
+describe('maintenance window', () => {
+  const opening = (from: number, to: number) => ({
+    timezone: 'UTC',
+    opensAt: new Date(Date.now() + from * 3_600_000).toISOString(),
+    closesAt: new Date(Date.now() + to * 3_600_000).toISOString(),
+  });
+  it('says when a waiting device may install', async () => {
+    serve({ current: [assignment({ installWindow: opening(5, 7) }, { state: 'VERIFIED' })] });
+    render(<DeviceUpdatesPanel deviceToken="dev-1" deviceEnabled canWrite />);
+    expect(await screen.findByText(/does not begin to install before then/)).toBeTruthy();
+    cleanup();
+    serve({ current: [assignment({ installWindow: opening(-1, 1) })] });
+    render(<DeviceUpdatesPanel deviceToken="dev-1" deviceEnabled canWrite />);
+    expect(await screen.findByText(/The maintenance window is open until/)).toBeTruthy();
+  });
+});

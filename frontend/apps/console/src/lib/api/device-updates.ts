@@ -56,6 +56,11 @@ const DEVICE_UPDATE_ASSIGNMENTS = graphql(`
         actor
         supersededAt
         current
+        installWindow {
+          timezone
+          opensAt
+          closesAt
+        }
         attempt {
           token
           state
@@ -109,6 +114,11 @@ const DEVICE_UPDATE_ASSIGNMENTS_SCOPED = graphql(`
         }
         supersededAt
         current
+        installWindow {
+          timezone
+          opensAt
+          closesAt
+        }
         attempt {
           token
           state

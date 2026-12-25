@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Declare a group rollout: an AVAILABLE artifact, a device group, how many devices may be
-// updating at once, and optionally the cohorts it moves through and the failures that pause it.
+// updating at once, and optionally the cohorts it moves through, the failures that pause it and when
+// it may work.
 //
 // The rollout is created DRAFT and tells no device anything; the detail page starts it. That
 // keeps the one irreversible-looking step (freezing the group and dispatching the first
@@ -26,13 +27,17 @@ import { listDeviceGroupTargets } from '@/lib/api/device-management';
 import { listGroupMemberTokens } from '@/lib/api/browse';
 import { createRollout, listArtifacts } from '@/lib/api/update-management';
 import { CohortEditor } from './CohortEditor';
+import { ScheduleEditor } from './ScheduleEditor';
 import {
   addCohort,
   buildCohorts,
+  buildSchedule,
   CanaryError,
   cohortProblems,
   MAX_RATE_MINUTES,
   MAX_RATE_SAMPLES,
+  newSchedule,
+  scheduleOk,
   type CohortDraft,
 } from './rolloutPlan';
 import '@/i18n/lazy/updates';
@@ -58,6 +63,8 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
   const [cohorts, setCohorts] = useState<CohortDraft[]>([]);
   const [rateOn, setRateOn] = useState(false);
   const [rate, setRate] = useState({ percentage: 10, minutes: 60, minimumSamples: 10 });
+  const [schedule, setSchedule] = useState(newSchedule);
+  const [startInvalid, setStartInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A token is spent once: a double click must not send the create twice.
@@ -93,7 +100,8 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
     !rateOn ||
     (rate.percentage >= 1 && rate.percentage <= 99 && rate.minutes >= 1 && rate.minutes <= MAX_RATE_MINUTES &&
       rate.minimumSamples >= 1 && rate.minimumSamples <= MAX_RATE_SAMPLES);
-  const ready = !!artifacts.current && !!groups.current && tokenOk && !!artifactToken && !!groupToken && capOk && thresholdOk && cohortsOk && rateOk;
+  const ready = !!artifacts.current && !!groups.current && tokenOk && !!artifactToken && !!groupToken && capOk && thresholdOk && cohortsOk && rateOk &&
+    !startInvalid && scheduleOk(schedule);
 
   const toggleStaged = (on: boolean) => {
     setStaged(on);
@@ -117,6 +125,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
         failureRate: rateOn
           ? { percentage: rate.percentage, windowSeconds: rate.minutes * 60, minimumSamples: rate.minimumSamples }
           : undefined,
+        ...buildSchedule(schedule),
       });
       onCreated(created.token);
     } catch (err) {
@@ -196,6 +205,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
         <HintText>{t('rolloutStagedHelp')}</HintText>
         {staged && <CohortEditor cohorts={cohorts} groupOptions={groupOptions} onChange={setCohorts} />}
       </div>
+      <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
       <Button onClick={submit} loading={busy} disabled={!ready || busy}>
         {t('rolloutCreate')}

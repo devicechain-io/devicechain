@@ -687,6 +687,18 @@ graphql(`
       windowSeconds
       minimumSamples
     }
+    startAt
+    window {
+      timezone
+      useDeviceTimezone
+      slots {
+        day
+        start
+        durationMinutes
+      }
+      holidays
+    }
+    waitingUntil
     haltSequence
     haltFailures
     haltSamples
@@ -737,6 +749,7 @@ const ROLLOUT_TARGETS = graphql(`
         skipCode
         skipDetail
         dispatchedAt
+        notBefore
       }
       pagination {
         pageStart

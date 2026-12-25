@@ -227,3 +227,13 @@ export function timeZoneChoices(current?: string | null): string[] {
   if (current) set.add(current);
   return [...set].sort();
 }
+
+/** The zone a new schedule starts from: this browser's, or UTC when it does not say. */
+export function browserTimeZone(): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return zone && zone !== 'Local' ? zone : 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
