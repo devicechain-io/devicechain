@@ -5,11 +5,13 @@ package graphql
 
 import (
 	"context"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 )
 
@@ -36,6 +38,37 @@ func (r *ControlAdmissionReadinessResolver) Blockers() []*ControlAdmissionBlocke
 		result = append(result, &ControlAdmissionBlockerResolver{blocker})
 	}
 	return result
+}
+
+type controlClosedRoute struct{ route iam.ClosedRoute }
+
+func (r *controlClosedRoute) Area() string  { return r.route.Area }
+func (r *controlClosedRoute) Route() string { return r.route.Route }
+func (r *controlClosedRoute) State() string { return r.route.State }
+func (r *controlClosedRoute) Cost() string  { return r.route.Cost }
+func (r *controlClosedRoute) Since() *string {
+	if r.route.Since.IsZero() {
+		return nil
+	}
+	since := r.route.Since.Format(time.RFC3339)
+	return &since
+}
+
+// ClosedRoutes is asked of the owners only when a caller selects it.
+func (r *ControlAdmissionReadinessResolver) ClosedRoutes(ctx context.Context) ([]*controlClosedRoute, error) {
+	out := []*controlClosedRoute{}
+	c, _ := ctx.Value(ContextControlCoordinatorKey).(*iam.Coordinator)
+	if c == nil {
+		return out, nil
+	}
+	routes, err := c.ClosedRoutes(ctx, r.tenant)
+	if err != nil {
+		return nil, err
+	}
+	for _, route := range routes {
+		out = append(out, &controlClosedRoute{route})
+	}
+	return out, nil
 }
 
 type ControlAdmissionBlockerResolver struct {

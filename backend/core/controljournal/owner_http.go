@@ -165,6 +165,13 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 	if strings.HasPrefix(r.URL.Path, gatePrefix) {
 		return t.handleGate(ctx, r.URL.Path, raw)
 	}
+	if r.URL.Path == ownerPrefix+"routes" {
+		if t.Routes == nil {
+			return nil, 404
+		}
+		result, err := t.Routes(ctx, t.process, raw)
+		return ownerReply(ctx, result, err)
+	}
 	boot, key, _, err := t.process.endorsed(time.Now())
 	if err != nil {
 		return nil, 503
@@ -208,6 +215,10 @@ func (t *OwnerTransport) handle(ctx context.Context, w http.ResponseWriter, r *h
 		return nil, 400
 	}
 	result, err := answer(ctx, t.process, raw)
+	return ownerReply(ctx, result, err)
+}
+
+func ownerReply(ctx context.Context, result []byte, err error) ([]byte, int) {
 	if errors.Is(err, ErrActivationEvidence) {
 		return nil, 413
 	}
@@ -238,7 +249,7 @@ func CallOwner(ctx context.Context, ip string, boot OwnerBoot, keys CollectorKey
 func callOwner(ctx context.Context, address string, boot OwnerBoot, keys CollectorKeys, action string, request []byte) ([]byte, OwnerBoot, error) {
 	var peer OwnerBoot
 	switch action {
-	case "identify", "renew", "registered", "operation", "route-operation", "delivery", "floor":
+	case "identify", "renew", "registered", "operation", "route-operation", "delivery", "floor", "routes":
 	default:
 		return nil, peer, ErrOwnerProof
 	}
@@ -280,6 +291,9 @@ func callOwner(ctx context.Context, address string, boot OwnerBoot, keys Collect
 
 func verifyWireReply(peer OwnerBoot, keys CollectorKeys, conn *tls.ConnectionState, action string, request, answer []byte, now time.Time) error {
 	switch action {
+	case "routes":
+		_, err := OpenRouteControlAnswer(request, answer)
+		return err
 	case "identify", "renew":
 		_, err := VerifyOwnerChallenge(peer, action == "renew", request, answer, keys.Live, now)
 		return err

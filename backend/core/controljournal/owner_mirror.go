@@ -32,6 +32,9 @@ type OwnerTransport struct {
 	// parts of the manifest and applies the operation under its lock.
 	RouteOperation func(context.Context, *OwnerProcess, []byte) ([]byte, error)
 
+	// Routes is the owner's AnswerRoutes.
+	Routes RouteControlFunc
+
 	process  *OwnerProcess
 	listen   func(string, string) (net.Listener, error)
 	api      OwnerAPI

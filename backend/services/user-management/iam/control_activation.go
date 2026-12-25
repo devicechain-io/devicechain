@@ -56,6 +56,8 @@ type ControlRequest struct {
 	Tenant, RequestID, Reason, Actor            string
 	ExpectedRevision, ExpectedEffectiveRevision int64
 	Target                                      control.Mode
+	// Not hashed: the repeat that confirms is the same request.
+	ConfirmRouteClosures bool `json:"-"`
 }
 
 type ControlStatus struct {
@@ -82,6 +84,7 @@ type Coordinator struct {
 	discovery  claimreadiness.RecoveryTransport
 	registered func(context.Context, claimreadiness.Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 	keys       claimreadiness.Keys
+	routes     claimreadiness.RouteControls
 	worker     string
 	canEnforce bool
 
@@ -95,7 +98,7 @@ func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.
 	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, losses: &lossWatch{clock: time.Now}}
 	if owners != nil {
 		c.discovery, c.capable = owners.Abort, owners.Capabilities
-		c.owners, c.registered, c.abort = owners.Collect, owners.Registered, owners.Abort
+		c.owners, c.registered, c.abort, c.routes = owners.Collect, owners.Registered, owners.Abort, owners.Routes
 	}
 	return c
 }
@@ -244,7 +247,18 @@ func (c *Coordinator) signerBlockers(ctx context.Context) ([]cj.ReadinessBlocker
 	return blockers, nil
 }
 
+// Request records an operator's request. A return that needs no owner to finish
+// it also reopens the routes an abandoned request for enforcement left closed;
+// repeating it finishes a reopening that was cut short.
 func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlStatus, error) {
+	out, err := c.request(ctx, in)
+	if err != nil || in.Target != control.ModeShadow || out.Phase != completeActivation {
+		return out, err
+	}
+	return out, c.reopenRoutes(ctx, in.Tenant, in.Actor, in.RequestID, in.Reason, out.Revision)
+}
+
+func (c *Coordinator) request(ctx context.Context, in ControlRequest) (*ControlStatus, error) {
 	reason, err := controlAuditReason(in.Actor, in.Reason)
 	if err != nil {
 		return nil, err
@@ -303,6 +317,15 @@ func (c *Coordinator) Request(ctx context.Context, in ControlRequest) (*ControlS
 				return nil, err
 			}
 			blockers = append(blockers, signer...)
+		}
+		if c.armed() && c.routes != nil && closableBlockers(blockers) {
+			waiting, err := c.closeRoutes(ctx, in, key, blockers)
+			if err != nil || waiting != nil {
+				return waiting, err
+			}
+			// Readiness is judged again on what the owners now report.
+			census = c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).ForIncarnation(key.incarnation)
+			blockers = census.ActivationBlockers(in.Tenant)
 		}
 		if len(blockers) > 0 {
 			return &ControlStatus{Tenant: in.Tenant, RequestID: in.RequestID, Phase: "BLOCKED", Target: in.Target, Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: blockers}, nil

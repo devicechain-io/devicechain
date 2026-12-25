@@ -275,6 +275,14 @@ A control admission adapter returned an enforcement action in shadow mode
 
 **What it means and what to do.** The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action.
 
+### ControlRoutesLeftClosed {#controlroutesleftclosed}
+
+**Severity:** `warning` · **Rule group:** `devicechain.control-admission`
+
+Command routes are closed for a tenant that does not enforce claims
+
+**What it means and what to do.** A request for claims enforcement closed command routes and the tenant still does not enforce, so what those routes carry is off for it. Break the `control_routes_left_closed` series down by `route`. Ask `tenantControlAdmissionReadiness` for the tenant's `closedRoutes`. Repeat the request to finish the activation, or return the tenant to SHADOW, which reopens them.
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}
