@@ -523,7 +523,7 @@ IN_MODULE = {
 # ---------------------------------------------------------------------------------------------
 SPLITS = {
     "backend/core": {"messaging": 3},
-    "backend/services/device-management": {"processor": 3, "model": 2},
+    "backend/services/device-management": {"processor": 3, "model": 3},
     # The three bootstrap PR legs took 26.7, 20.1 and 23.6 minutes at p50. With
     # 2–4 minutes of setup per runner, six evenly loaded legs model at 13–14 minutes.
     "backend/cli": {"bootstrap": 6},

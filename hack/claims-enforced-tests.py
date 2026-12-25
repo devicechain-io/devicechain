@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LIST = ROOT / "hack" / "claims-enforced-tests.txt"
 MODULES = ("backend/core", "backend/services/command-delivery", "backend/services/device-management",
+           "backend/services/event-processing", "backend/services/lwm2m-ingest",
            "backend/services/event-sources", "backend/services/outbound-connectors",
            "backend/services/sparkplug-ingest", "backend/services/update-management",
            "backend/services/user-management")
@@ -141,7 +142,7 @@ def main(argv):
         self_test()
         return 0
     if len(argv) == 2 and argv[0] == "--twice":
-        print("true" if enforced() and argv[1] in MODULES else "false")
+        print("true" if argv[1] in MODULES and enforced() else "false")
         return 0
     listed = entries(LIST.read_text(encoding="utf-8"))
     if argv == ["--check"]:
