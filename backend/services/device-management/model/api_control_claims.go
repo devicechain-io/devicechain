@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/integrity"
@@ -1058,4 +1059,68 @@ func (api *Api) ControlClaims(ctx context.Context, criteria ControlClaimSearchCr
 		return nil, db.Error
 	}
 	return &ControlClaimSearchResults{Results: results, Pagination: pag}, nil
+}
+
+// maxClaimsLookBytes keeps a page of claims inside one signed owner answer.
+const maxClaimsLookBytes = 32 << 10
+
+// LookAtClaims shows user-management the tenant's live claims and the generation they were
+// read at, in one snapshot. The answer is signed for the operator who confirms a return.
+func (api *Api) LookAtClaims(ctx context.Context, q controljournal.ClaimsLook) (controljournal.ClaimsSeen, error) {
+	ctx = controlFactContext(core.WithTenant(ctx, q.Tenant))
+	var out controljournal.ClaimsSeen
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{Timeout: rdb.SnapshotTimeoutForCaller(ctx)}, func(ctx context.Context, tx *gorm.DB) error {
+		var err error
+		if out.Generation, err = api.ControlClaimGeneration(ctx); err != nil {
+			return err
+		}
+		now, err := controlClaimNow(tx)
+		if err != nil {
+			return err
+		}
+		live := func() *gorm.DB {
+			return tx.Model(&ControlClaim{}).Where("released_at IS NULL AND lease_until > ?", now)
+		}
+		if err := live().Count(&out.Live).Error; err != nil {
+			return err
+		}
+		var rows []ControlClaim
+		if err := live().Where("id > ?", q.After).Order("id").Limit(controljournal.MaxClaimsPage + 1).Find(&rows).Error; err != nil {
+			return err
+		}
+		var ids []uint
+		for _, c := range rows {
+			if id, err := strconv.ParseUint(c.ScopeRef, 10, strconv.IntSize); err == nil && c.ScopeKind == string(ControlScopeDevice) {
+				ids = append(ids, uint(id))
+			}
+		}
+		devices, err := api.DevicesById(ctx, ids)
+		if err != nil {
+			return err
+		}
+		tokens := make(map[string]string, len(devices))
+		for _, d := range devices {
+			tokens[controlDeviceScopeRef(d.ID)] = d.Token
+		}
+		size := 0
+		for i, c := range rows {
+			seen := controljournal.LiveClaim{ID: uint64(c.ID), Token: c.Token, Holder: c.HolderRef, ScopeKind: c.ScopeKind,
+				Scope: c.ScopeRef, Reason: c.Reason, ExpiresAt: c.LeaseUntil.UTC()}
+			if token, ok := tokens[c.ScopeRef]; ok && c.ScopeKind == string(ControlScopeDevice) {
+				seen.Scope = token
+			}
+			raw, err := json.Marshal(seen)
+			if err != nil {
+				return err
+			}
+			size += len(raw)
+			if i == controljournal.MaxClaimsPage || i > 0 && size > maxClaimsLookBytes {
+				out.Next = uint64(rows[i-1].ID)
+				break
+			}
+			out.Claims = append(out.Claims, seen)
+		}
+		return nil
+	})
+	return out, err
 }

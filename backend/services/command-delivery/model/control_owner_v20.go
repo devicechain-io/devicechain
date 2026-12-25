@@ -127,9 +127,11 @@ func (api *Api) checkRelease(tx *gorm.DB, tenant string, p commandProjection, pr
 	if historical {
 		// Settlement and status name a verified historical gate. They cannot
 		// grant a send. Do not strand them when the global generation advances.
+		// A released SHADOW projection names no placement to keep at all.
 		place := api.RDB.EvidencePlacementOf(tx.Statement.Context)
 		inc, err := controljournal.EvidenceIncarnation(tx, tenant, now)
-		if err != nil || !inc.Known || !place.Known || place.Group != 0 || i.PlacementGroup != 0 || i.ErasureEpoch == nil || dispatchEpoch(tenant, place, inc).epoch != *i.ErasureEpoch {
+		if err != nil || !inc.Known || i.ErasureEpoch == nil || dispatchEpoch(tenant, place, inc).epoch != *i.ErasureEpoch ||
+			p.Effective == control.ModeEnforce && (!place.Known || place.Group != 0 || i.PlacementGroup != 0) {
 			return errControlDeferred
 		}
 		return nil

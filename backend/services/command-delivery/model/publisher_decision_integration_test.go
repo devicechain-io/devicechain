@@ -314,6 +314,7 @@ func TestPublisherDecisionEndsSendsPG(t *testing.T) {
 // review must survive the owner listener, which signs only a canonical one.
 func TestPublisherAnswersOnListenerPG(t *testing.T) {
 	api, sys := decisionApi(t, "dcpublisheranswers")
+	require.NoError(t, sys.Exec("TRUNCATE command_shadow_observations, command_shadow_boots CASCADE").Error)
 	boot := commandOwnerFixture(control.ModeShadow, time.Now().UTC()).Boot
 	boot.ImageDigest = fmt.Sprintf("sha256:%064x", 1)
 	owner := ownerqual.New(t, boot)

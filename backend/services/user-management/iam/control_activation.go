@@ -83,6 +83,7 @@ type Coordinator struct {
 	abort      claimreadiness.AbortTransport
 	discovery  claimreadiness.RecoveryTransport
 	registered func(context.Context, claimreadiness.Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
+	claims     func(context.Context, claimreadiness.Census, cj.ClaimsLook) (cj.ClaimsSeen, error)
 	keys       claimreadiness.Keys
 	routes     claimreadiness.RouteControls
 	worker     string
@@ -98,7 +99,7 @@ func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.
 	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, losses: &lossWatch{clock: time.Now}}
 	if owners != nil {
 		c.discovery, c.capable = owners.Abort, owners.Capabilities
-		c.owners, c.registered, c.abort, c.routes = owners.Collect, owners.Registered, owners.Abort, owners.Routes
+		c.owners, c.registered, c.abort, c.claims, c.routes = owners.Collect, owners.Registered, owners.Abort, owners.Claims, owners.Routes
 	}
 	return c
 }

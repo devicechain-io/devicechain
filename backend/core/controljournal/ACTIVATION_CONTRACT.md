@@ -261,9 +261,20 @@ nothing calls the route protocol. Each must be closed before it is enabled.
   its own operation format, or an extension of the boot area, floor matching
   and the ABORTED and ACK vocabulary. Today's validators and SQL exclude those
   outcomes.
-* **SHADOW return (7e).** An operator must confirm that claims will stop holding
-  commands back, and confirm again if a claim was added since. Nothing asks for
-  that yet. An ABORT before CENSUS needs an explicit path of its own.
+* **SHADOW return (7e).** An ABORT before CENSUS needs an explicit path of its
+  own.
+
+A return from ENFORCE waits in PREPARE until an operator confirms that claims
+stop holding commands back. The operator reads the live claims and their
+generation from device-management through a signed look, and
+`iam_control_return_confirmations` keeps who confirmed which generation of which
+return, why and for which incident. Rows are only added. The coordinator reads
+the generation before it opens a round, again once device-management is STAGED,
+and again before COMMIT. A claim changed since is not confirmed, so the return
+waits for another confirmation. A stage refuses changes of claims, so after
+STAGED the generation the operator reads can no longer move. A lease that runs
+out does not move it either: that claim holds nothing any more. Until the stage
+is lifted by COMMIT or ABORT nobody can release or place a claim.
 
 ## Owner enrolment
 
@@ -340,7 +351,7 @@ the database clock, measured from before the query on a monotonic clock.
 | Coordinator | Wire authenticated discovery, both owner adapters, collection, resume and periodic renewal to qualified boots. Verify hold and lift over the wire, including independent recovery with one peer absent. Refuse non-home placement before queuing a new return while preserving recovery of existing epochs. |
 | Inventory and admission | Bound the registry scan before serialization. Reconcile every signed row with the live census, companion runtime pin and historical publishers, including replacement and retirement. A CD inventory cannot clear DM's outstanding desired publishes or other publisher boots. Protocol 3 is also reported by builds with `CanEnforce=false`. Require the positive writer admission described below. |
 | Effect boundaries | Revalidate DM's cached activation at the write after later locks, preserving unit-generation lock order. Qualify CD verdict and reservation waits against expiry. Separate DM claim-seal settlement (`delivery=false`) from live renewal and review CD's historical exemption for Seal and Reopen. |
-| Placement after return | A released SHADOW identity can strand writes when physical generation advances or is zero. Readiness may use the physical floor instead of the pin. Bind observation routing to durable release identity beyond the effective policy and qualify every delivery and refresh path. Non-home stores still need per-shard purge and migration guarantees. |
+| Placement after return | A released SHADOW projection admits commands and SHARED writes without a placement check, like a tenant that never enforced, so a later move or a single database at physical generation zero does not strand it. The release, revision and erasure epoch are still checked. Readiness may use the physical floor instead of the pin. Non-home stores still need per-shard purge and migration guarantees. |
 
 ## Cancel an uncommitted epoch
 

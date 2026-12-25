@@ -266,6 +266,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 		{"20270410000011", "CREATE TRIGGER guard_control_policy_epoch", "ALTER TABLE iam_control_admission_policy_revisions DISABLE TRIGGER guard_control_policy_epoch"},
 		{"20270410000021", "ALTER TABLE iam_control_activation_receipts", "DROP INDEX ux_control_epoch_decision"},
 		{"20270414000103", "CREATE TABLE iam_control_delivery_recovery", "ALTER TABLE iam_control_delivery_recovery ALTER COLUMN reason DROP NOT NULL"},
+		{"20270420000103", "CREATE TABLE iam_control_return_confirmations", "ALTER TABLE iam_control_return_confirmations ALTER COLUMN incident DROP NOT NULL"},
 	} {
 		id, prefix := tc.id, tc.prefix
 		i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == id })
@@ -331,6 +332,13 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 			Target: control.ModeEnforce, Revision: 2, ProofRound: 1, CensusHash: fixtureHash, Reason: "EXCLUSION_LOST"}).Error)
 		require.NoError(t, db.Create(&shadowReceipt{TenantId: token, Incarnation: row.ID, RequestID: "noop", RequestHash: fixtureHash, Revision: 1}).Error)
 		require.NoError(t, db.Create(&pendingReturn{TenantId: token, Incarnation: row.ID, AfterEpoch: 1, RequestID: "return", RequestHash: fixtureHash, Actor: "operator", Reason: "purge"}).Error)
+		confirmation := returnConfirmation{TenantId: token, Incarnation: row.ID, Epoch: 2, RequestID: "return", ClaimGeneration: 0,
+			Actor: "operator", Reason: "purge", Incident: "INC-1", CreatedAt: time.Now().UTC()}
+		require.NoError(t, db.Create(&confirmation).Error)
+		confirmation.Reason = "again"
+		require.Equal(t, "23505", rdb.SQLState(db.Create(&confirmation).Error), "one row for a repeated confirmation")
+		confirmation.ClaimGeneration, confirmation.Incident = 1, " "
+		require.Equal(t, "23514", rdb.SQLState(db.Create(&confirmation).Error))
 		require.NoError(t, db.Exec(insertRequestV20, token, row.ID, 1, key.id, fixtureHash).Error)
 		require.NoError(t, db.Exec(insertReceiptV20, token, row.ID, 1, key.id, 1, "user-management", "store", "RELEASE", nil, fixtureHash, fixtureHash, []byte("decision")).Error)
 	}
@@ -341,7 +349,7 @@ func TestClaimsV20UMCrashReplayAndTenantErasure(t *testing.T) {
 	var versions int64
 	require.NoError(t, db.Table("iam_control_policy_epoch_version").Where("tenant_id IS NULL").Count(&versions).Error)
 	require.EqualValues(t, 1, versions)
-	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns", "iam_control_shadow_receipts", "iam_control_delivery_recovery"} {
+	for _, table := range []string{"iam_control_activation_requests", "iam_control_activation_receipts", "iam_control_activation_returns", "iam_control_shadow_receipts", "iam_control_delivery_recovery", "iam_control_return_confirmations"} {
 		var survivors []string
 		require.NoError(t, db.Table(table).Pluck("tenant_id", &survivors).Error)
 		require.Equal(t, []string{"peer"}, survivors)
