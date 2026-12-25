@@ -1758,6 +1758,14 @@ type Query {
         """Tenant token."""
         tenant: String!
     ): ControlActivationStatus
+    """
+    Command-delivery processes that stopped without a confirmed end, or are still being reviewed, and the command
+    sends each one holds open. Requires tenant:read, and a build that enforces claims.
+    """
+    blockedCommandPublishers(
+        """Cursor from the previous page."""
+        after: String
+    ): BlockedCommandPublisherPage!
     """Read the instance default for control admission. Requires settings:read."""
     instanceControlAdmissionPolicy: ControlAdmissionInstancePolicy!
     """
@@ -1910,6 +1918,86 @@ input ControlActivationAbortRequest {
     expectedEpoch: String!
     """Reason for cancellation recorded in the signed decision."""
     reason: String!
+}
+
+"""A page of blocked command-delivery processes. A page can be empty and still have a next cursor."""
+type BlockedCommandPublisherPage {
+    """The blocked processes on this page."""
+    publishers: [BlockedCommandPublisher!]!
+    """Cursor for the next page, null after the last."""
+    nextCursor: String
+}
+
+"""One command-delivery process whose end is not confirmed."""
+type BlockedCommandPublisher {
+    """Identity of this one run of the process."""
+    bootId: String!
+    """Pod it ran in."""
+    podName: String!
+    """UID of that pod."""
+    podUid: String!
+    """Node it ran on."""
+    nodeName: String!
+    """
+    POD_GONE, NODE_GONE or BROKERS_CHANGED: no automatic review can confirm its end, so an operator can decide with
+    assumeCommandPublisherSends. UNDER_REVIEW: the review may still
+    do so. DECISION_PENDING: a recorded decision has not ended every send yet.
+    """
+    cause: String!
+    """Hash of everything this process holds. A decision must repeat it."""
+    scopeHash: String!
+    """Total sends without a known outcome."""
+    openSends: Int!
+    """Open sends for each tenant, for the first 200 entries. openSends covers all of them."""
+    tenants: [BlockedCommandPublisherTenant!]!
+}
+
+"""The open sends of one process in one tenant."""
+type BlockedCommandPublisherTenant {
+    """Tenant token."""
+    tenant: String!
+    """Decimal incarnation recorded with the sends."""
+    incarnation: String!
+    """The kind of sender. One process can have two kinds in one tenant."""
+    sender: String!
+    """Sends without a known outcome."""
+    openSends: Int!
+}
+
+"""A platform operator's decision about one stopped command-delivery process."""
+input CommandPublisherDecisionRequest {
+    """Unique ID for this decision. Repeat it unchanged to continue or retry."""
+    decisionId: String!
+    """The process to decide about."""
+    bootId: String!
+    """UID of the pod it ran in."""
+    podUid: String!
+    """The scopeHash that was read with the process."""
+    scopeHash: String!
+    """
+    Your statement that the pod or its node was stopped, or cut off from the network for good. A pod that is no longer
+    listed can still run on a node that lost its connection. Must be true.
+    """
+    podOrNodeStoppedOrIsolated: Boolean!
+    """Why the sends are ended by decision."""
+    reason: String!
+    """Incident or change reference."""
+    incident: String!
+    """What you checked, and how."""
+    evidenceChecked: String!
+}
+
+"""Result of a decision."""
+type CommandPublisherDecisionResult {
+    """
+    OPERATOR_ASSUMED: every open send is recorded as possibly delivered, by the operator's assumption. PENDING: the
+    decision is recorded and some sends are still open. REFUSED: nothing was recorded or changed.
+    """
+    state: String!
+    """The tenant that reason is about, if it is about one."""
+    tenant: String
+    """Why the decision was refused or is pending, and what to do next."""
+    reason: String
 }
 
 """Progress of one operator request. A blocked preflight allocates no epoch."""
@@ -2680,6 +2768,16 @@ type Mutation {
         """Audited request with the current policy revisions."""
         request: ControlActivationRequest!
     ): ControlActivationStatus!
+    """
+    Decide that every open send of a stopped command-delivery process may have been delivered. The commands are never
+    sent again and end by their own timeout, with an unknown outcome. Refused while the automatic review can still
+    confirm the process's end, or while the process still answers. The operator, reason and time are kept. Requires
+    tenant:write, and a build that enforces claims.
+    """
+    assumeCommandPublisherSends(
+        """The decision."""
+        request: CommandPublisherDecisionRequest!
+    ): CommandPublisherDecisionResult!
     """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
     setTenantControlAdmissionPolicy(
         """The tenant whose policy to update."""

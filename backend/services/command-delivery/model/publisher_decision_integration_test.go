@@ -6,8 +6,12 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
+	"net"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +19,7 @@ import (
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -192,6 +197,15 @@ func TestPublisherDecisionEndsSendsPG(t *testing.T) {
 	refusedReview, err := review(cj.PublisherReview{Finish: &absent})
 	require.ErrorContains(t, err, "pod absence")
 	require.Equal(t, cj.PublisherReviewed{}, refusedReview)
+	boots := []cj.ShadowBoot{gone.ShadowBoot, peer.ShadowBoot}
+	slices.SortFunc(boots, func(a, b cj.ShadowBoot) int { return strings.Compare(a.BootID, b.BootID) })
+	require.NoError(t, sys.Create(&shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: "aaa"}, ProcessKeyID: "aaa", StartedAt: time.Now()}).Error)
+	page, err := review(cj.PublisherReview{})
+	require.NoError(t, err)
+	require.Equal(t, boots, page.Boots, "a row without a pod hides no other")
+	page, err = review(cj.PublisherReview{After: boots[0].BootID})
+	require.NoError(t, err)
+	require.Equal(t, boots[1:], page.Boots)
 	require.Equal(t, "UNKNOWN", state(first.CommandID))
 
 	// A right lasts under two seconds, so this one is taken just before the decision.
@@ -294,4 +308,43 @@ func TestPublisherDecisionEndsSendsPG(t *testing.T) {
 	_, _, err = api.ExpireStale(f.ctx, expiry.Add(time.Second))
 	require.NoError(t, err)
 	require.Equal(t, OutcomeUnknown.String(), loadOrFail(t, api, f.ctx, first.CommandID).Outcome.String)
+}
+
+// Every answer user-management reads for a list of blocked publishers and for a
+// review must survive the owner listener, which signs only a canonical one.
+func TestPublisherAnswersOnListenerPG(t *testing.T) {
+	api, sys := decisionApi(t, "dcpublisheranswers")
+	boot := commandOwnerFixture(control.ModeShadow, time.Now().UTC()).Boot
+	boot.ImageDigest = fmt.Sprintf("sha256:%064x", 1)
+	owner := ownerqual.New(t, boot)
+	tr := cj.NewOwnerTransport(owner.OwnerProcess, api)
+	srv := tr.OwnerServerForTest(t, owner.Table)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.ServeTLS(cj.LimitOwnerConnections(l), "", "") }()
+	t.Cleanup(func() { _ = srv.Close() })
+	ask := func(q cj.PublisherReview) cj.PublisherReviewed {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), cj.OwnerRPCTimeout)
+		defer cancel()
+		end, _ := ctx.Deadline()
+		raw, err := cj.NewPublisherReviewChallenge(owner.Boot, end.UTC(), q)
+		require.NoError(t, err)
+		request := owner.Sign(t, cj.PurposeIdentify, raw)
+		answer, peer, err := cj.CallOwnerForTest(ctx, l.Addr().String(), owner.Boot, cj.CollectorKeys{Live: owner.Live}, "identify", request)
+		require.NoError(t, err)
+		out, err := cj.VerifyPublisherReview(peer, request, answer, owner.Live, time.Now())
+		require.NoError(t, err)
+		return out
+	}
+
+	require.Equal(t, cj.PublisherReviewed{}, ask(cj.PublisherReview{}), "nothing is registered")
+	stopped := registerReviewBoot(t, sys, "old")
+	require.Equal(t, []cj.ShadowBoot{stopped.ShadowBoot}, ask(cj.PublisherReview{}).Boots)
+	require.Equal(t, cj.PublisherReviewed{}, ask(cj.PublisherReview{After: stopped.BootID}), "the page after the last boot")
+	blocked := ask(cj.PublisherReview{Inspect: stopped.BootID}).Blocked
+	require.Equal(t, stopped.ShadowBoot, blocked.ShadowBoot)
+	require.Empty(t, blocked.Scopes, "it holds no send")
+	require.Equal(t, cj.PublisherReviewed{}, ask(cj.PublisherReview{Inspect: "gone"}))
+	require.Equal(t, stopped.ShadowBoot, ask(cj.PublisherReview{Begin: stopped.BootID}).Look.ShadowBoot)
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -26,7 +27,10 @@ import (
 // podName keeps a caller's text from naming another API path.
 var podName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 
-var errReview = errors.New("owner enrolment: projection or live workload refused")
+var (
+	errReview         = errors.New("owner enrolment: projection or live workload refused")
+	errReviewNotFound = fmt.Errorf("%w: not found", errReview)
+)
 
 // Use the census credential and catalogue. Neither the account nor the API
 // endpoint, namespace or image pin comes from the caller.
@@ -123,6 +127,9 @@ func (r ownerReviewer) api(ctx context.Context, path string, post []byte, out an
 		return errReview
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errReviewNotFound
+	}
 	if resp.StatusCode != http.StatusOK && !(post != nil && resp.StatusCode == http.StatusCreated) {
 		return errReview
 	}
