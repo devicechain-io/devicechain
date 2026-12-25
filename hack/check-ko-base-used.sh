@@ -47,9 +47,9 @@ cd "$(git rev-parse --show-toplevel)"
 # Callers of the wrapper, counted by file: release.yml, ci.yml, ko-base-image.yml,
 # deploy/local/build-images.sh, deploy/local/bounce.sh, hack/broker-image-reproducible.sh,
 # hack/outage-rig.sh, hack/harborpulse-rig.sh (builds the scenario-sink image),
-# hack/sharelink-rig.sh (builds its planted dashboard-management images). Adding a
-# caller means raising this.
-EXPECTED_WRAPPER_CALLERS=9
+# hack/sharelink-rig.sh (builds its planted dashboard-management images),
+# hack/unit-swap-rig.sh (builds its planted owner images). Adding a caller means raising this.
+EXPECTED_WRAPPER_CALLERS=10
 
 # logical_lines FILE — whole-line comments dropped, backslash continuations joined, so a
 # `ko \` / `build` split across lines is one line to the matcher.
