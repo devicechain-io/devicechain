@@ -20,6 +20,11 @@ import (
 func TestEdgeGatewaysShowTheNewestReport(t *testing.T) {
 	api, ctx := gatewayFixture(t, "gw", "silent", "c1", "c2", "c3", "alone")
 	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&EdgeAgent{}))
+	checkEdgeGateways(t, api, ctx)
+}
+
+func checkEdgeGateways(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
 	for child, gateway := range map[string]string{"c1": "gw", "c2": "gw", "c3": "silent"} {
 		_, err := api.AssignDeviceGateway(ctx, child, gateway)
 		require.NoError(t, err)
