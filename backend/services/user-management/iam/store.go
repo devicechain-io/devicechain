@@ -155,9 +155,9 @@ func (Tenant) DefaultOrder() string { return "iam_tenants.token" }
 
 // TenantAdmissions returns one page of every tenant's token and creation time, in token order,
 // and the cursor of the next page if there is one. Like LiveTenantChoices it reads no more of the
-// row than that.
+// row than that. The table has no tenant column, so the caller's context reads all of it.
 func (s *Store) TenantAdmissions(ctx context.Context, after string) ([]Tenant, *string, error) {
-	tenants, page, next, err := rdb.FindKeysetPage(core.WithSystemContext(ctx), s.db, &Tenant{},
+	tenants, page, next, err := rdb.FindKeysetPage(ctx, s.db, &Tenant{},
 		func(db *gorm.DB) *gorm.DB { return db.Select("iam_tenants.token", "iam_tenants.created_at") },
 		rdb.KeysetPage{After: after, Feed: "tenant-admissions", PageSize: rdb.MaxPageSize},
 		func(tenant Tenant) string { return tenant.Token },
