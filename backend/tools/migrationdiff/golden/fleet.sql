@@ -120,6 +120,13 @@ ALTER TABLE ONLY fleet.writer_slots
  ADD CONSTRAINT fk_writer_slots_cluster_uid FOREIGN KEY (cluster_uid) REFERENCES fleet.cloud_identities(cluster_uid);
 ALTER TABLE ONLY fleet.writer_slots
  ADD CONSTRAINT writer_slots_pkey PRIMARY KEY (cluster_uid);
+ALTER TABLE fleet.provider_instance_operation_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operation_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operation_dispatches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operation_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_instance_operations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_management_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_management_authorizations ENABLE ROW LEVEL SECURITY;
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_dispatched AFTER UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_dispatched();
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_journalled();
 CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
@@ -292,8 +299,8 @@ CREATE FUNCTION fleet.provider_management_approvals_guard() RETURNS trigger
  AS $$
  BEGIN
  IF TG_OP = 'UPDATE' AND OLD.revoked_at IS NULL
- AND (NEW.id, NEW.plan_digest, NEW.instance_uid, NEW.enrollment_uid)
- = (OLD.id, OLD.plan_digest, OLD.instance_uid, OLD.enrollment_uid)
+ AND (NEW.id, NEW.project_id, NEW.plan_digest, NEW.instance_uid, NEW.enrollment_uid)
+ = (OLD.id, OLD.project_id, OLD.plan_digest, OLD.instance_uid, OLD.enrollment_uid)
  AND (OLD.consumed_at IS NULL OR NEW.consumed_at IS NOT DISTINCT FROM OLD.consumed_at) THEN
  RETURN NEW;
  END IF;
@@ -322,6 +329,37 @@ CREATE POLICY adoption_project ON fleet.provider_adoption_plans USING ((project_
 CREATE POLICY adoption_project ON fleet.provider_adoptions USING ((project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
  WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_approvals USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_deliveries USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_dispatches USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operation_events USING ((operation_id IN ( SELECT o.id
+ FROM fleet.provider_instance_operations o
+ WHERE (o.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_instance_operations USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_management_approvals USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY adoption_project ON fleet.provider_management_authorizations USING ((plan_digest IN ( SELECT a.plan_digest
+ FROM fleet.provider_adoptions a
+ WHERE (a.project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
@@ -632,6 +670,7 @@ CREATE TABLE fleet.provider_instances (
 );
 CREATE TABLE fleet.provider_management_approvals (
  id text NOT NULL,
+ project_id text NOT NULL,
  plan_digest text NOT NULL,
  instance_uid text NOT NULL,
  enrollment_uid text NOT NULL,

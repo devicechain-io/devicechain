@@ -62,7 +62,8 @@ phrase. Nobody receives these permissions automatically: grant them with
 The API process has no cluster credential. An observer started with `"operate": true` for a cluster
 sends its approved changes as `InstanceOperation` objects. That entry's kubeconfig also needs the
 `dc-executor-requester` ClusterRole, and the process needs `DC_PROVIDER_ADOPTION_KEYS` and a
-database login that can write the operation tables. Row security is on for the management and
+database login that, beside the inventory, can write the operation tables and lock (`UPDATE`)
+`provider_adoptions` and the two management tables. Use another login than the API's. Row security is on for the management and
 operation tables from their migration: a login that does not own them sees and writes only the
 project whose adoption key it holds, and an observer without that key records no approval. Removing the entry, or the field, stops new
 changes. A change is written once: the reservation is in the database before the write.

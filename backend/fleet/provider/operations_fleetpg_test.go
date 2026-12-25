@@ -215,8 +215,10 @@ func TestFleetPGChangesStayInTheirProject(t *testing.T) {
 	require.Equal(t, "DISPATCHED", op.State)
 	require.Len(t, op.Events, 3)
 
-	// Delivery under a login the policies apply to needs the key as well.
-	require.NoError(t, env.Gorm.Exec("GRANT INSERT, UPDATE ON provider_instance_operation_deliveries, provider_clusters TO "+role).Error)
+	// Delivery under a login the policies apply to needs the key as well. It locks the adoption rows,
+	// for which PostgreSQL asks an UPDATE privilege.
+	require.NoError(t, env.Gorm.Exec("GRANT INSERT, UPDATE ON provider_instance_operation_deliveries, provider_clusters, "+
+		"provider_adoptions, provider_management_authorizations TO "+role).Error)
 	blind := *f.delivery
 	blind.store = NewPostgresStore(db)
 	require.NoError(t, blind.Run(ctx))
@@ -224,7 +226,10 @@ func TestFleetPGChangesStayInTheirProject(t *testing.T) {
 	blind.store = own
 	require.NoError(t, blind.Run(ctx))
 	require.Equal(t, 1, f.kube.creates)
-	require.Equal(t, "Pending", f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK).Progress.Phase)
+	now := metav1.Now()
+	f.kube.object.Status = api.InstanceOperationStatus{Phase: api.OperationRunning, Step: "services", ReportedAt: &now}
+	require.NoError(t, blind.Run(ctx))
+	require.Equal(t, string(api.OperationRunning), f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK).Progress.Phase)
 
 	tables := []string{"provider_management_approvals", "provider_management_authorizations", "provider_instance_operations",
 		"provider_instance_operation_events", "provider_instance_operation_approvals", "provider_instance_operation_dispatches",
