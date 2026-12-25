@@ -82,13 +82,11 @@ func TestWriterCapabilities(t *testing.T) {
 		require.Equal(t, "WRITER_PROTOCOL_UNSUPPORTED", probe.WriterBlocker(DeviceManagement))
 	}
 	probe.WriterProtocol = WriterProtocol
-	all := []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}
-	for i, missing := range all {
-		probe.Transports = append([]string{"unknown"}, all[:i]...)
-		probe.Transports = append(probe.Transports, all[i+1:]...)
-		require.Equal(t, "WRITER_TRANSPORT_UNSUPPORTED", probe.WriterBlocker(CommandDelivery), missing)
+	for _, without := range [][]string{nil, {"unknown"}, {"lwm2m", "http_pull", "sparkplug", "lpwan"}} {
+		probe.Transports = without
+		require.Equal(t, "WRITER_TRANSPORT_UNSUPPORTED", probe.WriterBlocker(CommandDelivery), without)
 	}
-	probe.Transports = all
+	probe.Transports = []string{"mqtt"} // the manifest excludes every other one
 	require.Empty(t, probe.WriterBlocker(CommandDelivery))
 }
 

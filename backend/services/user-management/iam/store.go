@@ -402,6 +402,15 @@ func (s *Store) TenantByToken(ctx context.Context, token string) (*Tenant, error
 	return &t, nil
 }
 
+// TenantIncarnation is the row ID that holds the token now. A recreated tenant has another.
+func (s *Store) TenantIncarnation(ctx context.Context, token string) (uint, error) {
+	t, err := s.TenantByToken(ctx, token)
+	if err != nil {
+		return 0, err
+	}
+	return t.ID, nil
+}
+
 // MembershipTenants reads the tenant fields used by the sign-in roster in one
 // statement. The membership subquery keeps the SQL parameter count fixed.
 func (s *Store) MembershipTenants(ctx context.Context, identityID uint) (map[string]*Tenant, error) {
