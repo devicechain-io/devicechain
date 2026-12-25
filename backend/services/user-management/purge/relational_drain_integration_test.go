@@ -16,8 +16,7 @@ import (
 // The relational sweep ends command delivery before its fence, where claims
 // enforcement is compiled in, and never looks otherwise.
 func TestRelationalPurgeWaitsForOpenSendsBeforeItsFence(t *testing.T) {
-	require.False(t, control.Enforced)
-	require.False(t, NewRelational(StoreRelational, nil, StillPurging).drainSends)
+	require.Equal(t, control.Enforced, NewRelational(StoreRelational, nil, StillPurging).drainSends)
 
 	for _, drain := range []bool{true, false} {
 		h := twoSlotPurge(t)
