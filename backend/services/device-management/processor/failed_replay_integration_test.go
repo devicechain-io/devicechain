@@ -24,7 +24,7 @@ func TestIntegrationReplayResolverDiscardsNonInboxReplies(t *testing.T) {
 		func(context.Context, uint64) (messaging.StoredMessage, error) {
 			t.Error("the resolver read the archive for a non-inbox reply")
 			return messaging.StoredMessage{}, nats.ErrMsgNotFound
-		}, "test-capability-key", nil))
+		}, "test-capability-key"))
 	conn, err := nats.Connect(url)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)

@@ -318,9 +318,12 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true}
 	parent, err := worker.baseEvent(ctx, *event)
 	if err == nil {
+		var rows model.EventRows
 		var exists bool
-		exists, err = r.API.ReplayEventExists(ctx, r.API.RDB.DB(ctx), &parent, event.AltId)
-		if exists && err == nil && (preview || event.RecoverySource == "") {
+		if err = buildRows(parent, *event, &rows); err == nil {
+			exists, err = r.API.ReplayEventExists(ctx, r.API.RDB.DB(ctx), &parent, rows.Measurements, event.AltId)
+		}
+		if exists && err == nil && preview {
 			return finish(model.ReplayDuplicate, "EVENT_ALREADY_STORED")
 		}
 	}

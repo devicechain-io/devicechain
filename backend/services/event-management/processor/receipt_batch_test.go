@@ -15,15 +15,20 @@ import (
 	"gorm.io/gorm"
 )
 
-// trackedBatch is n device events of tenant with a recovery source each.
+// trackedBatch is n device events of tenant with a recovery source each, from a payload decoder:
+// the only events that claim a receipt when they are stored live.
 func trackedBatch(tenant string, n int) []pendingEvent {
+	return trackedBatchFrom("integration-uplinks", tenant, n)
+}
+
+func trackedBatchFrom(route, tenant string, n int) []pendingEvent {
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	ctx := core.WithTenant(context.Background(), tenant)
 	batch := make([]pendingEvent, n)
 	for i := range batch {
 		event := batchEvent(i+1, false, batchT0)
 		event.DeviceIncarnation, event.SenderPrincipalKind = 7, &direct
-		event.RecoverySource = fmt.Sprintf("inbound-events:1:%x:0", i+1)
+		event.RecoverySource = fmt.Sprintf("%s:1:%x:0", route, i+1)
 		batch[i] = pendingEvent{ctx: ctx, tenant: tenant, event: &event}
 	}
 	return batch
@@ -53,7 +58,7 @@ func changeReading(batch []pendingEvent) {
 func TestReceiptBatchCostDoesNotGrowWithTheBatch(t *testing.T) {
 	cost := func(n int, on bool) int64 {
 		worker, db, statements := newFencedPersistenceWorker(t)
-		require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+		require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 		worker.replayEnabled = on
 		statements.Arm(true)
 		require.NoError(t, writeTracked(t, worker, trackedBatch("acme", n)))
@@ -71,7 +76,7 @@ func TestReceiptBatchCostDoesNotGrowWithTheBatch(t *testing.T) {
 
 func TestReceiptBatchSkipsClaimedSources(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
-	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 	worker.replayEnabled = true
 	require.NoError(t, writeTracked(t, worker, trackedBatch("acme", 3)))
 
@@ -94,7 +99,7 @@ func TestReceiptBatchSkipsClaimedSources(t *testing.T) {
 
 func TestReceiptBatchBlamesTheMessageWithABadSource(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
-	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 	worker.replayEnabled = true
 	batch := trackedBatch("acme", 3)
 	batch[1].event.RecoverySource = "elsewhere:1:2:0"
@@ -105,4 +110,30 @@ func TestReceiptBatchBlamesTheMessageWithABadSource(t *testing.T) {
 		return nil
 	}))
 	require.Zero(t, countReceipts(t, db, "acme"))
+}
+
+// An ordinary reading stores no receipt. It asks once per batch whether its tenant ever
+// replayed, and only then which of its sources a replay has written.
+func TestOrdinaryReadingsOnlyLookForAReplay(t *testing.T) {
+	cost := func(n int, on, replayed bool) int64 {
+		worker, db, statements := newFencedPersistenceWorker(t)
+		require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
+		worker.replayEnabled = on
+		batch := trackedBatchFrom("inbound-events", "acme", n)
+		if replayed {
+			require.NoError(t, db.WithContext(batch[0].ctx).Create(&model.ReplayBudget{TenantId: "acme"}).Error)
+		}
+		statements.Reset()
+		statements.Arm(true)
+		require.NoError(t, writeTracked(t, worker, batch))
+		statements.Arm(false)
+		require.Zero(t, countReceipts(t, db, "acme"))
+		require.EqualValues(t, n, tenantEvents(t, db, "acme"))
+		total, _ := statements.Counts()
+		return total
+	}
+	off := cost(64, false, false)
+	require.Equal(t, off+1, cost(64, true, false))
+	require.Equal(t, off+2, cost(64, true, true))
+	require.Equal(t, off+2, cost(2, true, true), "the lookup is per batch, not per event")
 }

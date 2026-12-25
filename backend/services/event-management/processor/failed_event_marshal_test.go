@@ -184,8 +184,7 @@ func TestPersistenceFailureProvenance(t *testing.T) {
 				eligible, reason := resolvedevent.ReplayEligible(recordedReplayProvenance(row), resolvedevent.ReplayDevice{
 					Token: "verified", Incarnation: 72,
 				})
-				require.False(t, eligible)
-				require.Equal(t, resolvedevent.ReplayBrokerAsserted, reason)
+				require.True(t, eligible, reason)
 			}
 			if tc.wantKind == direct {
 				require.Equal(t, "verified", rec.Provenance.PrincipalId)

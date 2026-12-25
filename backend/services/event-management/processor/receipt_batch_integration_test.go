@@ -26,8 +26,8 @@ func TestIntegrationReceiptBatch(t *testing.T) {
 	}
 	name := func(prefix string) string { return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano()) }
 
-	cost := func(on bool) int64 {
-		batch := trackedBatch(name("cost"), 64)
+	cost := func(route string, on bool) int64 {
+		batch := trackedBatchFrom(route, name("cost"), 64)
 		before, _ := statements.Counts()
 		statements.Arm(true)
 		require.NoError(t, writeTracked(t, worker(on), batch))
@@ -35,9 +35,11 @@ func TestIntegrationReceiptBatch(t *testing.T) {
 		after, _ := statements.Counts()
 		return after - before
 	}
-	cost(false) // the first write validates the column tables
-	cost(true)
-	require.Equal(t, cost(false)+1, cost(true), "one INSERT for 64 receipts")
+	const decoded, ordinary = "integration-uplinks", "inbound-events"
+	cost(decoded, false) // the first write validates the column tables
+	cost(decoded, true)
+	require.Equal(t, cost(decoded, false)+1, cost(decoded, true), "one INSERT for 64 receipts")
+	require.Equal(t, cost(ordinary, false)+1, cost(ordinary, true), "one read for a tenant that never replayed")
 
 	tenant := name("race")
 	require.NoError(t, writeTracked(t, worker(true), trackedBatch(tenant, 8)))

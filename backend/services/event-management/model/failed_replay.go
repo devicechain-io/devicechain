@@ -4,6 +4,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"gorm.io/gorm"
@@ -216,6 +218,30 @@ func ReplayReceiptsHeld(ctx context.Context, tx *gorm.DB, receipts []*ReplayRece
 		held[r.Key()] = true
 	}
 	return held, nil
+}
+
+// ReplayedSources returns which of a live batch's sources a replay has already written, for the
+// tenant in ctx. It holds the tenant's budget row shared until tx ends, and a replay writes
+// under LockReplayWrites, so a live write and a replay of one source are never both undecided.
+// A tenant that never asked for a replay has no such row, and costs this one read.
+func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, core.ErrNoTenant
+	}
+	var row []string
+	if err := tx.WithContext(ctx).Model(&ReplayBudget{}).Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("tenant_id = ?", tenant).Pluck("tenant_id", &row).Error; err != nil || len(row) == 0 {
+		return nil, err
+	}
+	return ReplayReceiptsHeld(ctx, tx, receipts)
+}
+
+// LockReplayWrites waits for the tenant's live batches that looked at the receipts, and holds
+// back later ones, until tx ends.
+func LockReplayWrites(ctx context.Context, tx *gorm.DB) error {
+	_, _, err := lockReplayBudget(ctx, tx)
+	return err
 }
 
 // ReplayReceiptRetention keeps source receipts through the latest broker retry
@@ -530,12 +556,68 @@ func (api *Api) HasRecoveredFailure(ctx context.Context, id string) (bool, error
 	return res.RowsAffected == 1, res.Error
 }
 
-func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Event, altID *string) (bool, error) {
-	var found Event
+// ReplayEventExists reports whether the message parent was made from is stored. A changed profile
+// can give the same message another event ID, so it is also recognised by the time the platform
+// received it: every delivery of a message carries the same one. The pieces of one long device
+// report carry the same one too, so readings are only stored when one of them is.
+func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Event, readings []*MeasurementEvent, altID *string) (bool, error) {
+	var found []Event
 	res := tx.WithContext(ctx).Select("event_id").
-		Where("event_id = ? AND occurred_time = ?", parent.EventId, parent.OccurredTime).Limit(1).Find(&found)
-	if res.Error != nil || res.RowsAffected != 0 || altID == nil {
-		return res.RowsAffected != 0, res.Error
+		Where("(occurred_time = ? AND (event_id = ? OR (device_token = ? AND processed_time = ? AND event_type = ?)))",
+			parent.OccurredTime, parent.EventId, parent.DeviceToken, parent.ProcessedTime, parent.EventType).
+		Find(&found)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if len(found) > 0 {
+		stored, err := replayReadingsStored(ctx, tx, parent, readings, found)
+		if stored || err != nil {
+			return stored, err
+		}
+	}
+	if altID == nil {
+		return false, nil
 	}
 	return api.EventExistsByAltId(ctx, tx, parent.DeviceToken, *altID, parent.OccurredTime)
+}
+
+// replayReadingsStored reports whether the found events hold parent or one of its readings.
+func replayReadingsStored(ctx context.Context, tx *gorm.DB, parent *Event, readings []*MeasurementEvent, found []Event) (bool, error) {
+	ids := make([][]byte, len(found))
+	for i := range found {
+		if ids[i] = found[i].EventId; bytes.Equal(ids[i], parent.EventId) {
+			return true, nil
+		}
+	}
+	if len(readings) == 0 {
+		return parent.EventType != eventtype.Measurement, nil
+	}
+	type reading struct {
+		name string
+		at   int64
+	}
+	own := make(map[reading]bool, len(readings))
+	from, to := readings[0].OccurredTime, readings[0].OccurredTime
+	for _, r := range readings {
+		own[reading{r.Name, r.OccurredTime.UnixMicro()}] = true
+		if r.OccurredTime.Before(from) {
+			from = r.OccurredTime
+		}
+		if r.OccurredTime.After(to) {
+			to = r.OccurredTime
+		}
+	}
+	var stored []MeasurementEvent
+	// The found events are the pieces of one message, so the list is short.
+	if err := tx.WithContext(ctx).Select("name", "occurred_time").
+		Where("device_token = ? AND event_id IN ? AND occurred_time BETWEEN ? AND ?", parent.DeviceToken, ids, from, to).
+		Find(&stored).Error; err != nil {
+		return false, err
+	}
+	for _, r := range stored {
+		if own[reading{r.Name, r.OccurredTime.UnixMicro()}] {
+			return true, nil
+		}
+	}
+	return false, nil
 }

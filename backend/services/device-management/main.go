@@ -1038,7 +1038,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	InboundEventsProcessor = newInboundEventsProcessor()
 	if replayEnabled && fenceErr == nil && ttl >= messaging.ReplayDeviceFenceMinTTL {
 		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
-		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
+		resolver := processor.NewReplayResolver(Api, eventTime)
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
 		if key == "" {
 			return fmt.Errorf("failed-event replay is missing its capability key")

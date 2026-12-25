@@ -120,7 +120,7 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 		}
 	}
 	// Receipts begin at replay activation: with replay off there are none and no statement.
-	receipts, failedAt, err := ep.batchReceipts(batch)
+	receipts, lookups, failedAt, err := ep.batchReceipts(batch)
 	if err != nil {
 		return failedAt, err
 	}
@@ -129,7 +129,11 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 		return failedAt, err
 	}
 	if tx.Dialector.Name() != "postgres" {
-		return ep.writeArbitrated(tx, batch, receipts, groups, seq)
+		skipped, failedAt, err := replayedMessages(tx, lookups)
+		if err != nil {
+			return failedAt, err
+		}
+		return ep.writeArbitrated(tx, batch, receipts, skipped, groups, seq)
 	}
 	// The fence is read BEFORE the savepoint, never inside it: the read's share lock on the
 	// fence table is kept to the end of the transaction only if it is taken outside the
@@ -147,6 +151,14 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 		if err := rdb.ReadFenceIfEnforced(g.ctx, tx, tenant); err != nil {
 			return blame(g, nil, err)
 		}
+	}
+	// Looked up before the savepoint too, for the same reason: its lock must last.
+	skipped, failedAt, err := replayedMessages(tx, lookups)
+	if err != nil {
+		return failedAt, err
+	}
+	if len(skipped) > 0 {
+		return ep.writeArbitrated(tx, batch, receipts, skipped, groups, seq)
 	}
 	// Optimistic first pass: plain INSERTs, no ON CONFLICT arbiter (see optimisticSavepoint).
 	if err := tx.SavePoint(optimisticSavepoint).Error; err != nil {
@@ -169,22 +181,20 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 	if err := tx.RollbackTo(optimisticSavepoint).Error; err != nil {
 		return -1, err
 	}
-	return ep.writeArbitrated(tx, batch, receipts, groups, seq)
+	return ep.writeArbitrated(tx, batch, receipts, nil, groups, seq)
 }
 
-// writeArbitrated writes a batch that may hold what is already stored: it skips the messages
-// whose recovery source is claimed, then writes the rest with the ON CONFLICT arbiter.
+// writeArbitrated writes a batch that may hold what is already stored: it skips the given
+// messages and those whose recovery source is claimed, then writes the rest with the ON CONFLICT arbiter.
 func (ep *EventPersistenceWorker) writeArbitrated(tx *gorm.DB, batch []pendingEvent, receipts []*receiptGroup,
-	groups []*tenantGroup, seq []sequentialMessage) (int, error) {
-	if len(receipts) > 0 {
-		skipped, failedAt, err := claimFreeReceipts(tx, receipts)
-		if err != nil {
+	skipped map[int]bool, groups []*tenantGroup, seq []sequentialMessage) (int, error) {
+	skipped, failedAt, err := claimFreeReceipts(tx, receipts, skipped)
+	if err != nil {
+		return failedAt, err
+	}
+	if len(skipped) > 0 {
+		if groups, seq, failedAt, err = ep.groupBatch(batch, skipped); err != nil {
 			return failedAt, err
-		}
-		if len(skipped) > 0 {
-			if groups, seq, failedAt, err = ep.groupBatch(batch, skipped); err != nil {
-				return failedAt, err
-			}
 		}
 	}
 	return ep.writeGroups(tx, batch, groups, seq, false)

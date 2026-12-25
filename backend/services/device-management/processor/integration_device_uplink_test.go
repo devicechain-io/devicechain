@@ -147,11 +147,10 @@ func TestADeviceUplinkForATypeWithoutADecoderFailsNoDecoder(t *testing.T) {
 	require.ErrorIs(t, err, ErrDecodeFailed)
 	assert.Equal(t, uint(resolvedevent.FailureReason_DecodeFailed), reason)
 	require.Equal(t, resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, provenance.PrincipalKind)
-	eligible, detail := resolvedevent.ReplayEligible(provenance, resolvedevent.ReplayDevice{
+	eligible, _ := resolvedevent.ReplayEligible(provenance, resolvedevent.ReplayDevice{
 		Token: "dev", Incarnation: provenance.TargetDeviceIncarnation,
 	})
-	require.False(t, eligible)
-	require.Equal(t, resolvedevent.ReplayBrokerAsserted, detail)
+	require.True(t, eligible, "a decoder added later can still store it")
 	require.Empty(t, provenance.PrincipalId, "the broker asserted only the device token")
 	require.NotZero(t, provenance.TargetDeviceIncarnation)
 	require.Equal(t, resolvedevent.FailureStage_POST_AUTH_DECODE, provenance.Stage)
