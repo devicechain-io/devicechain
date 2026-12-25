@@ -33,9 +33,12 @@ func (p pullResolver) PullDevices(_ context.Context, tokens []string) (map[strin
 	return out, nil
 }
 
+// newPullStore is the store pullApi opens: SQLite, unless a PostgreSQL wrapper swaps it.
+var newPullStore = newTestApi
+
 func pullApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
-	api := newTestApi(t)
+	api := newPullStore(t)
 	api.PullChannels = pullResolver{pull: map[string]bool{"d": true}}
 	return api, core.WithTenant(context.Background(), "A")
 }

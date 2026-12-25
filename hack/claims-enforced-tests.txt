@@ -17,6 +17,7 @@ backend/services/command-delivery model TestALostFloorPageCostsNoOtherPage enfor
 backend/services/command-delivery model TestARefusedFloorFailsAlone enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestASlowStoreIsNoFailedTurn enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestATurnCutShortIsNoFailure enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestAcknowledgementLosingConditionalUpdate needs-pg:TestPullAckRaceOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery model TestBrokerProofs enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestBrokerProofsFollowTheServersIssuerName enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestBrokerProofsRefuseAnotherProducerOperationAndKey enforce  # its setup writes an ENFORCE policy or stage
