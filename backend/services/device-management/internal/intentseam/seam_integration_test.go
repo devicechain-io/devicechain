@@ -549,6 +549,27 @@ func TestOversizeValuesAreReportedByLengthNotHashed(t *testing.T) {
 	if same := f.digest("g", v, "doc"); same.Digest != d.Digest {
 		t.Error("a same-length oversize change moved the digest; the value was read")
 	}
+	// The oversize digest is what tells the two apart, and it covers the oversize values alone.
+	oversize := func(key string) string {
+		t.Helper()
+		out, err := api.IntentSeam.OversizeDigest(f.ctx, api.RDB.DB(f.ctx), model.IntentSeamTarget{GroupToken: "g", Version: v}, key)
+		f.must(err, "oversize digest")
+		return out
+	}
+	was := oversize("doc")
+	if was == "" || oversize("zone") != "" {
+		t.Fatalf("oversize digests: %q for the large values, %q for a key without any", was, oversize("zone"))
+	}
+	f.attr("at", "doc", "STRING", strings.Repeat("z", intent.MaxIntentValueBytes))
+	if oversize("doc") != was {
+		t.Error("a value within the bound moved the oversize digest")
+	}
+	f.attr("over", "doc", "STRING", strings.Repeat("d", 60<<10))
+	if oversize("doc") == was {
+		t.Error("a same-length change did not move the oversize digest")
+	}
+	f.attr("over", "doc", "STRING", strings.Repeat("c", 60<<10))
+	f.attr("at", "doc", "STRING", at)
 	f.attr("over", "doc", "STRING", strings.Repeat("c", 60<<10-1))
 	if moved := f.digest("g", v, "doc"); moved.Digest == d.Digest {
 		t.Error("a change of oversize length did not move the digest")

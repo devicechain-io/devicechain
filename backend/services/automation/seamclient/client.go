@@ -3,7 +3,7 @@
 
 // Package seamclient is the automation area's client of device-management's intent observation
 // seam: the model.Seam that publish and rollback ask about a target and about every overlap
-// candidate, and the model.Observer an evaluation reads (observe.go). It sends the six documents
+// candidate, and the model.Observer an evaluation reads (observe.go). It sends the documents
 // registered by Documents. The separate promotion client sends a fixed read to user-management.
 // The observation client owns no identity and no mint. It sends through the area-bound
 // device:read client main.go builds (svcclient.Seam), under the caller's tenant.
@@ -26,6 +26,7 @@ import (
 
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -130,6 +131,31 @@ func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) 
 		a.Declarations = append(a.Declarations, model.Declaration{DeclaredValueType: d.DeclaredValueType, Count: *d.Count})
 	}
 	return a, nil
+}
+
+// OversizeDigest asks for the digest of the values the target digest reports by length alone, ""
+// when no member holds one any more.
+func (c *Client) OversizeDigest(ctx context.Context, target model.Target, key string) (string, error) {
+	var w struct {
+		Rejected       *bool   `json:"rejected"`
+		OversizeCount  *int64  `json:"oversizeCount"`
+		OversizeDigest *string `json:"oversizeDigest"`
+	}
+	doc := oversizeDigestDocument
+	err := c.query(ctx, doc, map[string]any{"target": targetVar(target), "key": key, "observationBound": intent.MaxCompatibleDevicesPerIntent}, &w,
+		func(present bool) (bool, error) {
+			switch {
+			case !present, w.Rejected == nil, w.OversizeCount == nil:
+				return false, malformed(doc, "a field is null or absent")
+			case *w.OversizeCount > 0 && w.OversizeDigest == nil:
+				return false, malformed(doc, "oversizeDigest is missing")
+			}
+			return *w.Rejected, nil
+		})
+	if err != nil || w.OversizeDigest == nil {
+		return "", err
+	}
+	return *w.OversizeDigest, nil
 }
 
 // Intersect asks groupTargetsIntersect about a and b. Intersects stays nil when the served field

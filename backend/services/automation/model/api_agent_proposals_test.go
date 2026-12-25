@@ -133,6 +133,22 @@ func agentIntents(t *testing.T, st storage) {
 	require.Contains(t, string(ended.Reasons), actiongate.ReasonDependencyChanged)
 	noIntent("p2")
 
+	// A large value replaced by another of the same length is a change too: its digest line only
+	// says how long it is.
+	large := func(v string) { seam.mu.Lock(); defer seam.mu.Unlock(); seam.large = v }
+	large("aaaa")
+	kept, swapped := propose(ask("p2k", "r3k")), propose(ask("p2l", "r3l"))
+	require.Equal(t, actiongate.StatusPending, swapped.Status)
+	ended, err = api.ApproveAgentProposal(ctx, jane, kept.Proposal.Token, kept.Proposal.Digest)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), ended.State, "control: nothing changed")
+	large("bbbb")
+	ended, err = api.ApproveAgentProposal(ctx, jane, swapped.Proposal.Token, swapped.Proposal.Digest)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateRefused), ended.State)
+	noIntent("p2l")
+	large("")
+
 	// The same when somebody took the token between the last check and the write.
 	taken := propose(ask("p3", "r4"))
 	d.finals, d.atFinal = 0, func(n int) {

@@ -135,6 +135,28 @@ func TestTheClientSendsTheRegisteredDocumentsAndReadsTheAnswers(t *testing.T) {
 	}, reqs[1].Variables)
 }
 
+// The digest of large values is one more document, and an answer that says there are some without
+// it is no answer.
+func TestTheOversizeDigestIsAskedApart(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"rejected":false,"oversizeCount":2,"oversizeDigest":"sha256:1"}`: "sha256:1",
+		`{"rejected":false,"oversizeCount":0,"oversizeDigest":null}`:       "",
+		`{"rejected":false,"oversizeCount":2,"oversizeDigest":null}`:       "malformed",
+		`{"rejected":false,"oversizeDigest":"sha256:1"}`:                   "malformed",
+		`null`: "malformed",
+	} {
+		dm := seamtest.NewDeviceManagement(t, byField(seamtest.Data("configurationKeyStateDigest", body), seamtest.Intersects(false)))
+		got, err := newClient(t, dm).OversizeDigest(tenantCtx(t), self, "dim")
+		require.Equal(t, seamclient.Documents()[7].Text, dm.Requests()[0].Query)
+		if want == "malformed" {
+			require.Error(t, err, body)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 func TestARejectionIsReadAsOne(t *testing.T) {
 	dm := seamtest.NewDeviceManagement(t, byField(
 		seamtest.Data("configurationKeyStateDigest", `{"rejected":true,"code":"GROUP_NOT_VERSIONED","reason":"static","resolvedVersion":0,"memberCount":0,"digest":null,"declarations":[],"presentCount":0,"oversizeCount":0}`),

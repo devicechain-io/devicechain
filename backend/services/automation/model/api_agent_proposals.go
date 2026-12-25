@@ -77,6 +77,8 @@ type ProposedIntent struct {
 	// StateDigest is what device-management answered about the target's devices: which they are and
 	// what they hold for the key.
 	StateDigest string `json:"stateDigest"`
+	// OversizeDigest covers the values StateDigest reports by length alone, when there are any.
+	OversizeDigest string `json:"oversizeDigest,omitempty"`
 }
 
 // ProposedIntentOf decodes the action of p.
@@ -154,6 +156,13 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 			ask.TargetCount = int(o.MemberCount)
 			if o.Digest != nil {
 				stored.StateDigest = *o.Digest
+			}
+			if o.OversizeCount > 0 && len(ask.Refusals) == 0 {
+				octx, cancel := WithPublishDeadline(ctx)
+				defer cancel()
+				if stored.OversizeDigest, err = api.oversizeDigest(octx, spec); err != nil {
+					return err
+				}
 			}
 		}
 		return seal(ask)
@@ -317,6 +326,13 @@ func (api *Api) publishProposed(ctx context.Context, stored *ProposedIntent, pro
 	}
 	if prep.StateDigest != stored.StateDigest {
 		return errProposalMoved
+	}
+	if stored.OversizeDigest != "" {
+		if large, err := api.oversizeDigest(ctx, spec); err != nil {
+			return err
+		} else if large != stored.OversizeDigest {
+			return errProposalMoved
+		}
 	}
 	consume, err := decide(ctx)
 	if err != nil {

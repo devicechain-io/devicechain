@@ -382,6 +382,39 @@ func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bo
 	return out, nil
 }
 
+// oversizeSQL is SHA-256 over the members' values the digest reports by length alone, each hashed
+// whole, in ascending id order; NULL when there are none. It is kept out of digestSQL, which every
+// evaluation runs.
+func oversizeSQL(tenant, key string, t *frozenTarget) (string, []any) {
+	from, args := memberPredicate(tenant, t)
+	return `WITH m AS MATERIALIZED (SELECT devices.id ` + from + `)
+SELECT 'sha256:' || encode(sha256(convert_to(string_agg(ea.entity_id::text || E'\t' || ea.value_type || E'\t' || encode(sha256(convert_to(ea.value, 'UTF8')), 'hex') || E'\n', '' ORDER BY ea.entity_id), 'UTF8')), 'hex') AS digest
+FROM m JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND ea.entity_type = ? AND ea.entity_id = m.id AND ea.scope = ? AND ea.attr_key = ?
+WHERE octet_length(ea.value) > ` + fmt.Sprint(intent.MaxIntentValueBytes), append(args, tenant, deviceMemberType, sharedScope, key)
+}
+
+// OversizeDigest answers the digest of a target's oversize values, "" when it has none or cannot
+// be observed (Digest says why).
+func (s *Seam) OversizeDigest(ctx context.Context, db *gorm.DB, t Target, key string) (string, error) {
+	tenant, err := tenantOf(ctx, db)
+	if err != nil {
+		return "", err
+	}
+	var digest *string
+	err = s.Run(ctx, db, OpDigest, func(tx *gorm.DB) (bool, error) {
+		frozen, rej, err := resolveTarget(tx, tenant, t)
+		if err != nil || rej.Rejected {
+			return rej.Rejected, err
+		}
+		q, args := oversizeSQL(tenant, key, frozen)
+		return false, tx.Raw(q, args...).Scan(&digest).Error
+	})
+	if err != nil || digest == nil {
+		return "", err
+	}
+	return *digest, nil
+}
+
 // parseDeclarations decodes the statement's declaration counts, the undeclared count first and
 // the declared types in byte order, so the answer is deterministic.
 func parseDeclarations(raw string) ([]DeclarationCount, error) {

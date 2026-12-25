@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/devicechain-io/dc-microservice/intent"
 )
 
 // implicitDigestBound is the v1.12 observation bound when the request omits observationBound.
@@ -116,6 +118,26 @@ func digestAtBound(ctx context.Context, seam Seam, target Target, key string, bo
 		return DigestAnswer{}, ErrSeamUnserved
 	}
 	return bounded.DigestBounded(ctx, target, key, bound)
+}
+
+type oversizeDigester interface {
+	OversizeDigest(ctx context.Context, target Target, key string) (string, error)
+}
+
+// oversizeDigest is the digest of the values DigestAnswer.Digest reports by length alone. Only a
+// proposal asks: its approval covers the values themselves.
+func (api *Api) oversizeDigest(ctx context.Context, s intent.Spec) (string, error) {
+	seam, ok := api.Seam.(oversizeDigester)
+	if !ok {
+		return "", unavailable(ctx, "the large values", ErrSeamUnserved)
+	}
+	digest, err := callSeam(ctx, api.Rulings.SeamBusyRetries, func() (string, error) {
+		return seam.OversizeDigest(ctx, Target{s.Target.GroupToken, s.Target.GroupVersion}, s.Point.ConfigKey)
+	})
+	if err != nil {
+		return "", unavailable(ctx, "the large values", err)
+	}
+	return digest, nil
 }
 
 // callSeam runs one seam call, retrying it while it answers SEAM_BUSY, at most busyRetries more

@@ -53,7 +53,20 @@ func (r *ConfigurationKeyDeclarationCountResolver) DeclaredValueType() *string {
 }
 func (r *ConfigurationKeyDeclarationCountResolver) Count() int32 { return int32(r.M.Count) }
 
-type ConfigurationKeyStateDigestResolver struct{ M intentseam.DigestAnswer }
+type ConfigurationKeyStateDigestResolver struct {
+	M        intentseam.DigestAnswer
+	oversize func(context.Context) (string, error)
+}
+
+// OversizeDigest reads every oversize value whole, so it costs a statement of its own and only a
+// document that selects it pays for it.
+func (r *ConfigurationKeyStateDigestResolver) OversizeDigest(ctx context.Context) (*string, error) {
+	if r.M.OversizeCount == 0 {
+		return nil, nil
+	}
+	digest, err := r.oversize(ctx)
+	return optional(digest), err
+}
 
 func (r *ConfigurationKeyStateDigestResolver) Rejected() bool  { return r.M.Rejected }
 func (r *ConfigurationKeyStateDigestResolver) Code() *string   { return optional(r.M.Code) }
@@ -171,7 +184,9 @@ func (r *SchemaResolver) ConfigurationKeyStateDigest(ctx context.Context, args s
 	if err != nil {
 		return nil, err
 	}
-	return &ConfigurationKeyStateDigestResolver{M: *out}, nil
+	return &ConfigurationKeyStateDigestResolver{M: *out, oversize: func(ctx context.Context) (string, error) {
+		return api.IntentSeam.OversizeDigest(ctx, api.RDB.DB(ctx), target, args.Key)
+	}}, nil
 }
 
 func (r *SchemaResolver) ConfigurationKeyState(ctx context.Context, args struct {

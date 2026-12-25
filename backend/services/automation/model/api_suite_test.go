@@ -47,6 +47,15 @@ type storeSeam struct {
 	calls    int
 	// state changes the digest every target answers.
 	state int
+	// large, when set, is what one member of every target holds: a value the digest reports by its
+	// length alone, and OversizeDigest reads.
+	large string
+}
+
+func (s *storeSeam) OversizeDigest(context.Context, Target, string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return "sha256:" + s.large, s.fail
 }
 
 func newStoreSeam() *storeSeam {
@@ -71,6 +80,9 @@ func (s *storeSeam) Digest(_ context.Context, t Target, _ string) (DigestAnswer,
 		n = 5
 	}
 	a := DigestAnswer{ResolvedVersion: t.Version, MemberCount: n, PresentCount: 0, Digest: ptr("sha256:" + fmt.Sprintf("%064d", s.state))}
+	if s.large != "" {
+		a.PresentCount, a.OversizeCount = 1, 1
+	}
 	if n > 0 {
 		a.Declarations = []Declaration{{DeclaredValueType: ptr(intent.ValueTypeLong), Count: n}}
 	}
