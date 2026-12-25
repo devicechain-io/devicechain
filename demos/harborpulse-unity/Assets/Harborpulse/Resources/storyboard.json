@@ -1663,7 +1663,8 @@
           "captions": [
             "well"
           ],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "4e",
@@ -1704,7 +1705,8 @@
             "float",
             "before-float"
           ],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "4f",
@@ -1716,7 +1718,8 @@
           "cueSim": 17.65,
           "until": null,
           "captions": [],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "4g",
@@ -2028,7 +2031,70 @@
           ]
         ]
       },
-      "context": "North Quay · the storm drain pump and its well"
+      "context": "North Quay · the storm drain pump and its well",
+      "chart": {
+        "id": "well",
+        "title": "Water in the well",
+        "unit": "m",
+        "metric": "wet_well_m",
+        "devices": [
+          "hp-pump-north"
+        ],
+        "fromSim": 16.75,
+        "toSim": 18,
+        "min": 1.4,
+        "max": 2.8,
+        "limit": "wetWellHighM",
+        "limitLabel": "Alarm level {limit}",
+        "gapSimMin": 8,
+        "marks": [
+          {
+            "id": "raised",
+            "label": "Alarm raised",
+            "kind": "alarm",
+            "needs": {
+              "alarm": {
+                "device": "hp-pump-north",
+                "key": "wet-well-high",
+                "status": "RAISED",
+                "mode": "occurred",
+                "fromSim": 17,
+                "toSim": 18.6
+              }
+            }
+          },
+          {
+            "id": "start",
+            "label": "Pump told to start",
+            "kind": "action",
+            "needs": {
+              "command": {
+                "device": "hp-pump-north",
+                "key": "start-pump",
+                "status": "SENT",
+                "mode": "occurred",
+                "fromSim": 17,
+                "toSim": 18.6
+              }
+            }
+          },
+          {
+            "id": "cleared",
+            "label": "Alarm cleared",
+            "kind": "cleared",
+            "needs": {
+              "alarm": {
+                "device": "hp-pump-north",
+                "key": "wet-well-high",
+                "status": "CLEARED",
+                "mode": "occurred",
+                "fromSim": 17,
+                "toSim": 18.6
+              }
+            }
+          }
+        ]
+      }
     },
     {
       "id": "5",
@@ -2659,7 +2725,8 @@
           "captions": [
             "power-back"
           ],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "7b",
@@ -2673,7 +2740,8 @@
           "captions": [
             "backdated"
           ],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "7c",
@@ -2687,7 +2755,8 @@
           "captions": [
             "pace"
           ],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "7d",
@@ -2702,7 +2771,8 @@
             "all-buffered",
             "arriving"
           ],
-          "followDeviceFromTrigger": "none"
+          "followDeviceFromTrigger": "none",
+          "chart": true
         },
         {
           "id": "7e",
@@ -2749,8 +2819,8 @@
           "source": "PLATFORM",
           "slot": "backdated",
           "lines": [
-            "Buffered readings arrive",
-            "with their original timestamps."
+            "Saved readings fill the gap,",
+            "each at its own time."
           ],
           "needs": {
             "measure": {
@@ -3024,7 +3094,24 @@
           ]
         ]
       },
-      "context": "East Quay · power returns, the chargers catch up"
+      "context": "East Quay · power returns, the chargers catch up",
+      "chart": {
+        "id": "catch-up",
+        "title": "Plug temperature, °C",
+        "unit": "°C",
+        "metric": "connector_temp_c",
+        "devices": [
+          "hp-charger-east-1",
+          "hp-charger-east-2"
+        ],
+        "fromSim": 19,
+        "toSim": 22,
+        "min": 18,
+        "max": 40,
+        "gapSimMin": 8,
+        "gapLabel": "No readings yet",
+        "marks": []
+      }
     },
     {
       "id": "8",
@@ -4342,7 +4429,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "4",
@@ -4424,7 +4512,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "4",
@@ -4475,7 +4564,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "4",
@@ -4819,7 +4909,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "7",
@@ -4901,7 +4992,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "7",
@@ -5502,7 +5594,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "4",
@@ -5579,7 +5672,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "4",
@@ -5630,7 +5724,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "6",
@@ -5788,7 +5883,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "7",
@@ -5865,7 +5961,8 @@
                 "claims": []
               }
             ]
-          }
+          },
+          "chart": true
         },
         {
           "page": "8",

@@ -89,7 +89,9 @@ namespace DeviceChain.Harborpulse.Model.Director
         public double LoopSeam { get; internal set; }
         public IReadOnlyList<RailNode> Rail { get; internal set; } = Array.Empty<RailNode>();
         public IReadOnlyCollection<string> Links { get; internal set; } = Array.Empty<string>();
-        /// <summary>The show second at which the chain card starts to fade, or null while it stays.</summary>
+        /// <summary>The page's chart as the recording held it at this instant, or null when the shot shows none.</summary>
+        public LineChart Chart { get; internal set; }
+        /// <summary>The show second at which the chain card and the chart start to fade, or null while it stays.</summary>
         public double? CardExitAtS { get; internal set; }
         /// <summary>The device tokens named in the world in this shot.</summary>
         public IReadOnlyList<string> Tags { get; internal set; } = Array.Empty<string>();
@@ -124,6 +126,7 @@ namespace DeviceChain.Harborpulse.Model.Director
         readonly RecordedDay day;
         readonly PresentationMap map;
         readonly HarborLayout layout;
+        readonly StoryChartReader charts = new StoryChartReader();
         readonly List<Plan> plans = new List<Plan>();
         readonly List<CutTraceEntry> trace = new List<CutTraceEntry>();
         readonly List<VoCue> cues = new List<VoCue>();
@@ -356,6 +359,7 @@ namespace DeviceChain.Harborpulse.Model.Director
             if (index > 0 && segment.DissolveS > 0 && into < segment.DissolveS) frame.Dissolve = 1 - into / segment.DissolveS;
             if (Cut.LoopSeamS > 0 && showS > DurationS - Cut.LoopSeamS) frame.LoopSeam = Math.Min(1, (showS - (DurationS - Cut.LoopSeamS)) / Cut.LoopSeamS);
             if (plan.Vo != null && showS >= plan.Vo.ShowS && showS < plan.Vo.EndS) frame.Vo = plan.Vo;
+            if (segment.Chart) frame.Chart = charts.At(plan.Page.Chart, day.Store, Context(plan.Page, wallS, EvidenceSource.Platform, null), layout);
             Rail(frame, index, plan, wallS);
             return frame;
         }
