@@ -11,6 +11,7 @@ import {
   History,
   BellRing,
   Megaphone,
+  Axis3d,
   Boxes,
   Building2,
   ChevronRight,
@@ -239,6 +240,7 @@ export const NAV: NavNode[] = [
           // answer the same question this group answers — where — and they are served
           // by device-management under the same authority.
           { labelKey: 'geofences', href: '/geofences', icon: Pentagon, requires: 'device:read' },
+          { labelKey: 'localFrames', href: '/local-frames', icon: Axis3d, requires: 'device:read' },
         ],
       },
       // Facets classify every member family (ADR-061), so they are one cross-cutting

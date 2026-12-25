@@ -59,6 +59,7 @@ export const NAV_SECTION_KEY: Record<string, string> = {
   'area-types': 'areaTypes',
   'area-groups': 'areaGroups',
   geofences: 'geofences',
+  'local-frames': 'localFrames',
   facets: 'facets',
   browse: 'browse',
   audit: 'audit',

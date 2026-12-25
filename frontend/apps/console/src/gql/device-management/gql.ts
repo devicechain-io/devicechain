@@ -178,6 +178,12 @@ type Documents = {
     "\n  mutation DeleteIntegration($token: String!) {\n    deleteIntegration(token: $token)\n  }\n": typeof types.DeleteIntegrationDocument,
     "\n  query UnregisteredIntegrationDevices($criteria: UnregisteredIntegrationDeviceSearchCriteria!) {\n    unregisteredIntegrationDevices(criteria: $criteria) {\n      results {\n        id\n        integration\n        scheme\n        value\n        firstSeen\n        lastSeen\n        count\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.UnregisteredIntegrationDevicesDocument,
     "\n  mutation ClearUnregisteredIntegrationDevices($integration: String!) {\n    clearUnregisteredIntegrationDevices(integration: $integration)\n  }\n": typeof types.ClearUnregisteredIntegrationDevicesDocument,
+    "\n  query LocalFrames($criteria: LocalFrameSearchCriteria!) {\n    localFrames(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        revision\n        latitude\n        longitude\n        elevationMeters\n        yawDegrees\n        createdAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.LocalFramesDocument,
+    "\n  query LocalFrameByToken($tokens: [String!]!) {\n    localFramesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      revision\n      latitude\n      longitude\n      elevationMeters\n      yawDegrees\n      createdAt\n    }\n  }\n": typeof types.LocalFrameByTokenDocument,
+    "\n  query LocalFrameRevisions($token: String!) {\n    localFrameRevisions(token: $token) {\n      revision\n      createdAt\n      latitude\n      longitude\n      elevationMeters\n      yawDegrees\n    }\n  }\n": typeof types.LocalFrameRevisionsDocument,
+    "\n  mutation CreateLocalFrame($request: LocalFrameCreateRequest!) {\n    createLocalFrame(request: $request) {\n      token\n    }\n  }\n": typeof types.CreateLocalFrameDocument,
+    "\n  mutation UpdateLocalFrame($token: String!, $request: LocalFrameUpdateRequest!) {\n    updateLocalFrame(token: $token, request: $request) {\n      token\n      revision\n    }\n  }\n": typeof types.UpdateLocalFrameDocument,
+    "\n  mutation DeleteLocalFrame($token: String!) {\n    deleteLocalFrame(token: $token)\n  }\n": typeof types.DeleteLocalFrameDocument,
     "\n  query MaintenanceWindows($criteria: MaintenanceWindowSearchCriteria!) {\n    maintenanceWindows(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        timezone\n        slots\n        metadata\n        createdAt\n        updatedAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.MaintenanceWindowsDocument,
     "\n  query MaintenanceWindowByToken($tokens: [String!]!) {\n    maintenanceWindowsByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      timezone\n      slots\n      metadata\n      createdAt\n      updatedAt\n    }\n  }\n": typeof types.MaintenanceWindowByTokenDocument,
     "\n  mutation CreateMaintenanceWindow($request: MaintenanceWindowCreateRequest!) {\n    createMaintenanceWindow(request: $request) {\n      id\n      token\n      name\n      description\n      timezone\n      slots\n      metadata\n      createdAt\n      updatedAt\n    }\n  }\n": typeof types.CreateMaintenanceWindowDocument,
@@ -382,6 +388,12 @@ const documents: Documents = {
     "\n  mutation DeleteIntegration($token: String!) {\n    deleteIntegration(token: $token)\n  }\n": types.DeleteIntegrationDocument,
     "\n  query UnregisteredIntegrationDevices($criteria: UnregisteredIntegrationDeviceSearchCriteria!) {\n    unregisteredIntegrationDevices(criteria: $criteria) {\n      results {\n        id\n        integration\n        scheme\n        value\n        firstSeen\n        lastSeen\n        count\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.UnregisteredIntegrationDevicesDocument,
     "\n  mutation ClearUnregisteredIntegrationDevices($integration: String!) {\n    clearUnregisteredIntegrationDevices(integration: $integration)\n  }\n": types.ClearUnregisteredIntegrationDevicesDocument,
+    "\n  query LocalFrames($criteria: LocalFrameSearchCriteria!) {\n    localFrames(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        revision\n        latitude\n        longitude\n        elevationMeters\n        yawDegrees\n        createdAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.LocalFramesDocument,
+    "\n  query LocalFrameByToken($tokens: [String!]!) {\n    localFramesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      revision\n      latitude\n      longitude\n      elevationMeters\n      yawDegrees\n      createdAt\n    }\n  }\n": types.LocalFrameByTokenDocument,
+    "\n  query LocalFrameRevisions($token: String!) {\n    localFrameRevisions(token: $token) {\n      revision\n      createdAt\n      latitude\n      longitude\n      elevationMeters\n      yawDegrees\n    }\n  }\n": types.LocalFrameRevisionsDocument,
+    "\n  mutation CreateLocalFrame($request: LocalFrameCreateRequest!) {\n    createLocalFrame(request: $request) {\n      token\n    }\n  }\n": types.CreateLocalFrameDocument,
+    "\n  mutation UpdateLocalFrame($token: String!, $request: LocalFrameUpdateRequest!) {\n    updateLocalFrame(token: $token, request: $request) {\n      token\n      revision\n    }\n  }\n": types.UpdateLocalFrameDocument,
+    "\n  mutation DeleteLocalFrame($token: String!) {\n    deleteLocalFrame(token: $token)\n  }\n": types.DeleteLocalFrameDocument,
     "\n  query MaintenanceWindows($criteria: MaintenanceWindowSearchCriteria!) {\n    maintenanceWindows(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        timezone\n        slots\n        metadata\n        createdAt\n        updatedAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.MaintenanceWindowsDocument,
     "\n  query MaintenanceWindowByToken($tokens: [String!]!) {\n    maintenanceWindowsByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      timezone\n      slots\n      metadata\n      createdAt\n      updatedAt\n    }\n  }\n": types.MaintenanceWindowByTokenDocument,
     "\n  mutation CreateMaintenanceWindow($request: MaintenanceWindowCreateRequest!) {\n    createMaintenanceWindow(request: $request) {\n      id\n      token\n      name\n      description\n      timezone\n      slots\n      metadata\n      createdAt\n      updatedAt\n    }\n  }\n": types.CreateMaintenanceWindowDocument,
@@ -1075,6 +1087,30 @@ export function graphql(source: "\n  query UnregisteredIntegrationDevices($crite
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation ClearUnregisteredIntegrationDevices($integration: String!) {\n    clearUnregisteredIntegrationDevices(integration: $integration)\n  }\n"): typeof import('./graphql').ClearUnregisteredIntegrationDevicesDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query LocalFrames($criteria: LocalFrameSearchCriteria!) {\n    localFrames(criteria: $criteria) {\n      results {\n        id\n        token\n        name\n        description\n        revision\n        latitude\n        longitude\n        elevationMeters\n        yawDegrees\n        createdAt\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n"): typeof import('./graphql').LocalFramesDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query LocalFrameByToken($tokens: [String!]!) {\n    localFramesByToken(tokens: $tokens) {\n      id\n      token\n      name\n      description\n      revision\n      latitude\n      longitude\n      elevationMeters\n      yawDegrees\n      createdAt\n    }\n  }\n"): typeof import('./graphql').LocalFrameByTokenDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query LocalFrameRevisions($token: String!) {\n    localFrameRevisions(token: $token) {\n      revision\n      createdAt\n      latitude\n      longitude\n      elevationMeters\n      yawDegrees\n    }\n  }\n"): typeof import('./graphql').LocalFrameRevisionsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation CreateLocalFrame($request: LocalFrameCreateRequest!) {\n    createLocalFrame(request: $request) {\n      token\n    }\n  }\n"): typeof import('./graphql').CreateLocalFrameDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation UpdateLocalFrame($token: String!, $request: LocalFrameUpdateRequest!) {\n    updateLocalFrame(token: $token, request: $request) {\n      token\n      revision\n    }\n  }\n"): typeof import('./graphql').UpdateLocalFrameDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation DeleteLocalFrame($token: String!) {\n    deleteLocalFrame(token: $token)\n  }\n"): typeof import('./graphql').DeleteLocalFrameDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

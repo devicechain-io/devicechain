@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`) y [cajas en un marco local](#boxes) (`BOX_3D`), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -107,6 +107,39 @@ areas3dPreview:
 
 La consulta `geoFenceKinds` enumera los tipos que acepta una instancia, y la consola muestra el control solo cuando el tipo está ahí. Volver a desactivar el ajuste rechaza nuevos rangos de altura; los guardados siguen en vigor y se pueden renombrar o eliminar.
 
+## Cajas en un marco local (vista previa) {#boxes}
+
+Algunos lugares son más fáciles de describir en metros que en grados: una puerta de un circuito de carreras, un muelle de carga, un nivel de estanterías. Un **marco local** da a un sitio sus propias coordenadas, y una **caja** es una geocerca situada en ellas.
+
+### Marcos locales {#local-frames}
+
+Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha y z hacia arriba. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
+
+Cada cambio del origen o del rumbo añade una **revisión**, y las anteriores siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+
+### Dibujar una caja {#box-fence}
+
+En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e introduce el centro, el rumbo y el tamaño. El contorno aparece en el mapa mientras escribes. A través de GraphQL, el tipo es `BOX_3D`:
+
+```json
+{
+  "kind": "BOX_3D",
+  "box": {
+    "frame": { "token": "race-course" },
+    "center": { "x": 40, "y": 0, "z": 3 },
+    "headingDegrees": 90,
+    "size": { "depth": 1.4, "width": 9, "height": 6 }
+  }
+}
+```
+
+- La **profundidad** se mide a lo largo del rumbo de la caja, la **anchura** a través de él y la **altura** hacia arriba. El rumbo gira en el sentido de las agujas del reloj desde el eje y del marco.
+- El centro es el punto medio de la caja, así que la puerta anterior va desde el suelo hasta los 6 m.
+- Cada lado mide entre 0,1 m y 10 000 m, y el centro está a menos de 10 000 m del origen.
+- La plataforma añade al documento guardado la posición del marco y el contorno. Lo que envíes en su lugar se reemplaza.
+
+Las reglas usan el mismo `geo.inFence("token")`. Una caja necesita la altura de cada posición cercana a su contorno, igual que un [rango de altura](#height-range), y el [mismo ajuste](#height-range-turn-on) permite guardarla.
+
 ## Contención esférica {#the-maths-is-spherical}
 
 La contención se calcula sobre una esfera, no sobre un mapa plano, y eso no es un refinamiento. Tratar la longitud y la latitud como `x` e `y` da respuestas equivocadas en dos lugares donde se sitúan geocercas reales:
@@ -193,6 +226,28 @@ No se pierde nada del historial cuando eso ocurre. La instantánea de cada versi
 El motor también vuelve a leer el conjunto de geocercas actual de cada inquilino desde el historial almacenado cada pocos minutos. Normalmente eso no cambia nada, porque una edición de geocerca se le anuncia al motor en el momento. Importa en un caso poco común: guardar una geocerca nunca falla porque no se haya podido enviar el anuncio, así que si ese anuncio se pierde, el motor seguiría evaluando contra la versión anterior hasta su siguiente reinicio. La relectura periódica cierra ese hueco, así que **una edición de geocerca surte efecto en unos pocos minutos como mucho, incluso si su anuncio nunca llega** — sin reinicio y sin necesidad de volver a guardar la geocerca.
 
 Para saber cómo se autoran y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
+
+## Leer la trayectoria de un dispositivo (vista previa) {#device-path}
+
+`devicePath`, en event-management, devuelve dónde estuvo un dispositivo durante un intervalo, empezando por lo más antiguo. Si le das un marco local, cada posición se devuelve también en metros de ese marco:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copia los números del marco local o de una de sus revisiones. `z` es null cuando el dispositivo no informó su elevación. Para leer la página siguiente, pasa `endCursor` como `after`. La consulta requiere `location:read`.
 
 ## Permisos {#permissions}
 

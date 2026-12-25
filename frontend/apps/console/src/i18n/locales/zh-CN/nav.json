@@ -25,6 +25,7 @@
   "areaTypes": "区域类型",
   "areaGroups": "区域组",
   "geofences": "地理围栏",
+  "localFrames": "局部坐标系",
   "maintenanceWindows": "命令维护窗口",
   "facets": "分面",
   "browse": "浏览",

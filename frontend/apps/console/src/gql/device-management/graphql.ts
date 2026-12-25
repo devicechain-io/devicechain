@@ -1929,6 +1929,48 @@ export type IntegrationUpdateRequest = {
   name?: string | null | undefined;
 };
 
+/** Preview. Fields for a new local frame. */
+export type LocalFrameCreateRequest = {
+  /** Free-text description, up to 1024 characters. */
+  description?: string | null | undefined;
+  /** Height of the origin in metres above the WGS84 ellipsoid, within 100000 of zero. */
+  elevationMeters: number;
+  /** Latitude of the origin, WGS84 decimal degrees. */
+  latitude: number;
+  /** Longitude of the origin, WGS84 decimal degrees. */
+  longitude: number;
+  /** Human-readable name, up to 128 characters. */
+  name?: string | null | undefined;
+  /** Identifier for the new frame. A token already in use in the tenant is refused with CONFLICT. */
+  token: string;
+  /** The compass heading the y axis points at, 0 up to but not including 360. Omitted means 0. */
+  yawDegrees?: number | null | undefined;
+};
+
+/** Preview. Criteria for searching local frames. Results are newest first. */
+export type LocalFrameSearchCriteria = {
+  /** Page to return, starting at 1. Values below 1 are read as 1. */
+  pageNumber: number;
+  /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */
+  pageSize: number;
+};
+
+/** Preview. A partial update to a local frame: omit a field to leave it alone. */
+export type LocalFrameUpdateRequest = {
+  /** New description, or null to clear it. */
+  description?: string | null | undefined;
+  /** New height of the origin above the ellipsoid, in metres. An explicit null is refused. */
+  elevationMeters?: number | null | undefined;
+  /** New latitude of the origin. An explicit null is refused. */
+  latitude?: number | null | undefined;
+  /** New longitude of the origin. An explicit null is refused. */
+  longitude?: number | null | undefined;
+  /** New name, or null to clear it. */
+  name?: string | null | undefined;
+  /** New heading of the y axis. An explicit null is refused. */
+  yawDegrees?: number | null | undefined;
+};
+
 /** Fields for a new maintenance window. */
 export type MaintenanceWindowCreateRequest = {
   /** Free-text description, up to 1024 characters. */
@@ -3533,6 +3575,49 @@ export type ClearUnregisteredIntegrationDevicesMutationVariables = Exact<{
 
 
 export type ClearUnregisteredIntegrationDevicesMutation = { clearUnregisteredIntegrationDevices: number };
+
+export type LocalFramesQueryVariables = Exact<{
+  criteria: LocalFrameSearchCriteria;
+}>;
+
+
+export type LocalFramesQuery = { localFrames: { results: Array<{ id: string, token: string, name: string | null, description: string | null, revision: number, latitude: number, longitude: number, elevationMeters: number, yawDegrees: number, createdAt: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type LocalFrameByTokenQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type LocalFrameByTokenQuery = { localFramesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, revision: number, latitude: number, longitude: number, elevationMeters: number, yawDegrees: number, createdAt: string | null }> };
+
+export type LocalFrameRevisionsQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type LocalFrameRevisionsQuery = { localFrameRevisions: Array<{ revision: number, createdAt: string | null, latitude: number, longitude: number, elevationMeters: number, yawDegrees: number }> };
+
+export type CreateLocalFrameMutationVariables = Exact<{
+  request: LocalFrameCreateRequest;
+}>;
+
+
+export type CreateLocalFrameMutation = { createLocalFrame: { token: string } };
+
+export type UpdateLocalFrameMutationVariables = Exact<{
+  token: string;
+  request: LocalFrameUpdateRequest;
+}>;
+
+
+export type UpdateLocalFrameMutation = { updateLocalFrame: { token: string, revision: number } };
+
+export type DeleteLocalFrameMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type DeleteLocalFrameMutation = { deleteLocalFrame: boolean };
 
 export type MaintenanceWindowsQueryVariables = Exact<{
   criteria: MaintenanceWindowSearchCriteria;
@@ -6628,6 +6713,77 @@ export const ClearUnregisteredIntegrationDevicesDocument = new TypedDocumentStri
   clearUnregisteredIntegrationDevices(integration: $integration)
 }
     `) as unknown as TypedDocumentString<ClearUnregisteredIntegrationDevicesMutation, ClearUnregisteredIntegrationDevicesMutationVariables>;
+export const LocalFramesDocument = new TypedDocumentString(`
+    query LocalFrames($criteria: LocalFrameSearchCriteria!) {
+  localFrames(criteria: $criteria) {
+    results {
+      id
+      token
+      name
+      description
+      revision
+      latitude
+      longitude
+      elevationMeters
+      yawDegrees
+      createdAt
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<LocalFramesQuery, LocalFramesQueryVariables>;
+export const LocalFrameByTokenDocument = new TypedDocumentString(`
+    query LocalFrameByToken($tokens: [String!]!) {
+  localFramesByToken(tokens: $tokens) {
+    id
+    token
+    name
+    description
+    revision
+    latitude
+    longitude
+    elevationMeters
+    yawDegrees
+    createdAt
+  }
+}
+    `) as unknown as TypedDocumentString<LocalFrameByTokenQuery, LocalFrameByTokenQueryVariables>;
+export const LocalFrameRevisionsDocument = new TypedDocumentString(`
+    query LocalFrameRevisions($token: String!) {
+  localFrameRevisions(token: $token) {
+    revision
+    createdAt
+    latitude
+    longitude
+    elevationMeters
+    yawDegrees
+  }
+}
+    `) as unknown as TypedDocumentString<LocalFrameRevisionsQuery, LocalFrameRevisionsQueryVariables>;
+export const CreateLocalFrameDocument = new TypedDocumentString(`
+    mutation CreateLocalFrame($request: LocalFrameCreateRequest!) {
+  createLocalFrame(request: $request) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<CreateLocalFrameMutation, CreateLocalFrameMutationVariables>;
+export const UpdateLocalFrameDocument = new TypedDocumentString(`
+    mutation UpdateLocalFrame($token: String!, $request: LocalFrameUpdateRequest!) {
+  updateLocalFrame(token: $token, request: $request) {
+    token
+    revision
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateLocalFrameMutation, UpdateLocalFrameMutationVariables>;
+export const DeleteLocalFrameDocument = new TypedDocumentString(`
+    mutation DeleteLocalFrame($token: String!) {
+  deleteLocalFrame(token: $token)
+}
+    `) as unknown as TypedDocumentString<DeleteLocalFrameMutation, DeleteLocalFrameMutationVariables>;
 export const MaintenanceWindowsDocument = new TypedDocumentString(`
     query MaintenanceWindows($criteria: MaintenanceWindowSearchCriteria!) {
   maintenanceWindows(criteria: $criteria) {

@@ -106,6 +106,8 @@ export function RegistryTypeForm<T extends NamedEntity>({
   create,
   update,
   onDone,
+  renderExtra,
+  extraInvalid = false,
 }: {
   entity?: T;
   /** Family prefix in the `entities` catalog, e.g. "deviceType". */
@@ -116,6 +118,10 @@ export function RegistryTypeForm<T extends NamedEntity>({
   create: (req: TypeRequest) => Promise<unknown>;
   update: (token: string, req: TypeRequest) => Promise<unknown>;
   onDone: (message: string) => void;
+  /** Extra fields under the description. The family keeps their values and reads them in create and update. */
+  renderExtra?: (disabled: boolean) => ReactNode;
+  /** Extra save-blockers the family computes from its own extra fields. */
+  extraInvalid?: boolean;
 }) {
   const { t } = useTranslation(['entities', 'common']);
   const e = (suffix: string, opts: Record<string, unknown> = {}) =>
@@ -177,8 +183,9 @@ export function RegistryTypeForm<T extends NamedEntity>({
       <FormField label={t('common:colDescription')} htmlFor="r-description">
         <Textarea id="r-description" value={description} onChange={(ev) => setDescription(ev.target.value)} />
       </FormField>
+      {renderExtra?.(busy)}
       <div className="flex gap-2">
-        <Button onClick={submit} loading={busy} disabled={busy || (!editing && !token.trim())}>
+        <Button onClick={submit} loading={busy} disabled={busy || extraInvalid || (!editing && !token.trim())}>
           {editing ? t('common:saveChanges') : e('CreateAction')}
         </Button>
       </div>
