@@ -342,7 +342,7 @@ func TestApprovalDigestMismatchRefused(t *testing.T) {
 	r.decider.exec = execApprove(2, "boss")
 	_, err := r.api.ApproveAgentProposal(tenantCtx(rigTenant), approver("boss", time.Now()), out.Proposal.Token,
 		actiongate.Digest(actiongate.KindAlarmClear, []byte(`{"action":"CLEAR","alarms":["a2"]}`), []byte(`["a2"]`)))
-	require.ErrorIs(t, err, ErrProposalDigestMismatch)
+	require.ErrorIs(t, err, actiongate.ErrDigestMismatch)
 	require.Empty(t, r.decider.execReqs, "nothing is asked for a proposal the approver was not shown")
 }
 

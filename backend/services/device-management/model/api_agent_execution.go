@@ -26,8 +26,6 @@ const (
 	statementTimeout = 8 * time.Second
 )
 
-var errRefusedAtCommitPoint = errors.New("agent proposal refused at commit point")
-
 // executeAlarmProposal consumes the final approval and its effects atomically. willRetry says the
 // caller decides again on NOT_PENDING (another decision moved the row first); that attempt is not
 // an execution and is not counted, so a final approval is counted once, by the attempt that ends it.
@@ -53,7 +51,6 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 	attrCtx := rdb.WithAgentAttribution(ctx, rdb.AgentAttribution{ClientID: p.ProposerClient, OnBehalfOf: p.ProposerSub, Proposal: p.Token})
 	reenableGeneration := 0
 	dependencyRefused := false
-	var reasons []string
 	decisionAsked := false
 	err := api.RDB.DB(attrCtx).Transaction(func(tx *gorm.DB) error {
 		if err := actiongate.SetExecutionTimeouts(tx, lockTimeout, statementTimeout); err != nil {
@@ -187,26 +184,16 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 				}
 			}
 		}
-		raw, err := json.Marshal(next)
+		now = time.Now().UTC()
+		set, err := p.ExecutedSet(approver, next, preRequired, p.EffectToken, now)
 		if err != nil {
 			return err
 		}
-		now = time.Now().UTC()
-		if err := actiongate.Transition(tx, &AgentProposal{}, p.Token, actiongate.StateProposed, actiongate.StateExecuted, now, map[string]any{
-			"decided_at": now, "decided_by": approver.Principal, "executed_at": now, "result_ref": p.EffectToken,
-			"approvals": datatypes.JSON(raw), "revision": p.Revision + 1, "required_approvals": preRequired,
-		}); err != nil {
+		if err := actiongate.Transition(tx, &AgentProposal{}, p.Token, actiongate.StateProposed, actiongate.StateExecuted, now, set); err != nil {
 			return err
 		}
-		sid := ""
-		if p.ProposerSid != nil {
-			sid = *p.ProposerSid
-		}
 		fresh, err := actiongate.CommitPoint(ctx, tx, func(dctx context.Context) (actiongate.ExecutionDecision, error) {
-			return api.AgentDecider.Execution(dctx, actiongate.ExecutionRequest{
-				ProposalToken: p.Token, Kind: actiongate.Kind(p.Kind), Impact: p.Impact, TargetCount: p.TargetCount,
-				ProposerPrincipal: p.ProposerSub, ProposerClient: p.ProposerClient, ProposerSid: sid, Approvers: actiongate.Principals(next), ApproverSessions: actiongate.ApproverSessions(next),
-			})
+			return api.AgentDecider.Execution(dctx, p.ExecutionQuestion(actiongate.Principals(next), actiongate.ApproverSessions(next)))
 		})
 		decisionAsked = !errors.Is(err, actiongate.ErrCommitPointSetup)
 		if api.afterDecisionForTest != nil {
@@ -221,31 +208,8 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 			}
 			return actiongate.ErrPolicyUnavailable
 		}
-		if fresh.Verdict != actiongate.VerdictApprove {
-			reasons = actiongate.PersistedReasons(fresh.Reasons)
-			if fresh.Verdict == actiongate.VerdictAuto {
-				reasons = append(reasons, actiongate.ReasonAutoNotAvailable)
-			}
-			return errRefusedAtCommitPoint
-		}
-		if !slices.Contains(fresh.ValidApprovers, approver.Principal) {
-			return errNotAnApprover
-		}
-		if err := actiongate.CheckStepUp(approver, fresh.StepUp, time.Now().UTC()); err != nil {
+		if err := p.CheckFinal(fresh, approver, next, preRequired, time.Now().UTC()); err != nil {
 			return err
-		}
-		if approver.Principal == p.ProposerSub && (!fresh.AllowSelfConfirm || fresh.RequiredApprovals > 1) {
-			return errSelfApproval
-		}
-		if fresh.RequiredApprovals < 1 || fresh.RequiredApprovals != preRequired {
-			return errConcurrentApproval
-		}
-		now2 := time.Now().UTC()
-		if actiongate.Tally(next, fresh.ValidApprovers, p.ProposerSub, fresh.RequiredApprovals, fresh.AllowSelfConfirm, fresh.StepUp, now2) < fresh.RequiredApprovals {
-			return errConcurrentApproval
-		}
-		if !p.ExpiresAt.After(now2) {
-			return errProposalExpired
 		}
 		if api.KillFeed == nil || !api.KillFeed.Fresh(api.KillFeed.Now()) {
 			return actiongate.ErrFenceUnavailable
@@ -271,8 +235,9 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 		}
 		return api.executeAlarmProposalAttempt(ctx, approver, p, next, preRequired, true, committed)
 	}
-	if errors.Is(err, errRefusedAtCommitPoint) {
-		ended, err := api.endProposal(attrCtx, p.Token, actiongate.StateRefused, approver.Principal, nil, reasons, time.Now().UTC())
+	var refused *actiongate.RefusedByPolicy
+	if errors.As(err, &refused) {
+		ended, err := api.agentBook().End(attrCtx, p.Token, actiongate.StateRefused, approver.Principal, nil, refused.Reasons, time.Now().UTC())
 		if err == nil {
 			*committed = "policy_refused"
 		}
