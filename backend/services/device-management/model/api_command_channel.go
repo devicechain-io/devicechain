@@ -173,6 +173,8 @@ func (api *Api) PullDevices(ctx context.Context, deviceTokens []string) ([]strin
 // CommandGateway is a device behind a gateway, and that gateway.
 type CommandGateway struct {
 	DeviceToken, GatewayToken string
+	// GatewayID is the gateway's device row: a token used again names another gateway.
+	GatewayID uint
 	// Enabled is false while an operator has disabled the gateway.
 	Enabled bool
 }
@@ -212,7 +214,7 @@ func (api *Api) CommandGateways(ctx context.Context, deviceTokens []string) ([]C
 		}
 		for i := range children {
 			if g := byID[*children[i].GatewayId]; g != nil {
-				out = append(out, CommandGateway{DeviceToken: children[i].Token, GatewayToken: g.Token, Enabled: !g.IsDisabled()})
+				out = append(out, CommandGateway{DeviceToken: children[i].Token, GatewayToken: g.Token, GatewayID: g.ID, Enabled: !g.IsDisabled()})
 			}
 		}
 	}

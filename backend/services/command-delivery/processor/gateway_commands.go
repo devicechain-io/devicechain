@@ -29,9 +29,11 @@ type GatewayCommandSender interface {
 type gatewayStore interface {
 	GatewayPublishUncertain(ctx context.Context, id uint, nonce string) error
 	GatewayFirstSent(ctx context.Context, id uint) (sql.NullTime, error)
-	DueGatewayRepeats(ctx context.Context, now time.Time, limit int) ([]model.CommandGatewayDispatch, error)
-	ClaimGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, now time.Time) (*model.GatewayRepeat, error)
-	RescheduleGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, repeats int, at *time.Time) error
+	DueGatewayRepeats(ctx context.Context, now time.Time, perTenant, limit int) ([]model.CommandGatewayDispatch, error)
+	ReadyGatewayRepeats(ctx context.Context, due []model.CommandGatewayDispatch, now time.Time) ([]model.GatewayRepeat, error)
+	ClaimGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, now time.Time) (bool, error)
+	ReturnGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, at time.Time) error
+	RescheduleGatewayRepeats(ctx context.Context, ds []model.CommandGatewayDispatch, at *time.Time) error
 	MarkGatewayResponse(ctx context.Context, gateway, commandToken, child, dispatchNonce string,
 		success bool, reach model.Reach, payload, errMsg *string) (*model.Command, error)
 	BrokerDispatchEnforced(ctx context.Context) (bool, error)
@@ -92,8 +94,12 @@ func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, c
 	return err
 }
 
-// gatewayRepeatLimit bounds one sweep's repeats. The rest are the longest overdue next time.
-const gatewayRepeatLimit = 200
+// One sweep repeats at most this many commands, and at most this many of one tenant. The rest are
+// the longest overdue next time.
+const (
+	gatewayRepeatLimit       = 500
+	gatewayRepeatTenantLimit = 100
+)
 
 // repeatGatewayCommands sends commands to their gateways again when no answer has come.
 //
@@ -107,61 +113,101 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommands(ctx context.Context
 		return
 	}
 	// System context: this finds overdue dispatches of every tenant. Each is then handled in its own.
-	due, err := store.DueGatewayRepeats(core.WithSystemContext(ctx), now, gatewayRepeatLimit)
+	due, err := store.DueGatewayRepeats(core.WithSystemContext(ctx), now, gatewayRepeatTenantLimit, gatewayRepeatLimit)
 	if err != nil {
 		log.Error().Err(err).Msg("Could not read the gateway commands to send again; the next sweep will.")
 		return
 	}
-	silent := map[string]bool{}
+	var tenants []string
+	byTenant := map[string][]model.CommandGatewayDispatch{}
 	for _, d := range due {
+		if byTenant[d.TenantId] == nil {
+			tenants = append(tenants, d.TenantId)
+		}
+		byTenant[d.TenantId] = append(byTenant[d.TenantId], d)
+	}
+	for _, tenant := range tenants {
 		if ctx.Err() != nil {
 			return
 		}
-		if cproc.tenantDeleted(d.TenantId) {
+		if cproc.tenantDeleted(tenant) {
 			continue
 		}
-		if err := cproc.repeatGatewayCommand(core.WithTenant(ctx, d.TenantId), store, d, now, silent); err != nil {
-			log.Warn().Err(err).Str("tenant", d.TenantId).Str("gateway", d.Gateway).Uint("command", d.CommandID).
-				Msg("Could not send a command to its gateway again; a later sweep will.")
+		if err := cproc.repeatTenantGatewayCommands(core.WithTenant(ctx, tenant), store, byTenant[tenant], now); err != nil {
+			log.Warn().Err(err).Str("tenant", tenant).
+				Msg("Could not send every overdue command to its gateway again; a later sweep will.")
 		}
 	}
 }
 
-func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context, store gatewayStore,
-	d model.CommandGatewayDispatch, now time.Time, silent map[string]bool) error {
+// repeatTenantGatewayCommands repeats one tenant's overdue dispatches. A dispatch is repeated only
+// to the gateway its device is behind now: a device that moved, or whose gateway was replaced
+// under the same token, keeps waiting for the answer to what was sent.
+func (cproc *CommandDeliveryProcessor) repeatTenantGatewayCommands(ctx context.Context, store gatewayStore,
+	due []model.CommandGatewayDispatch, now time.Time) error {
 	later := now.Add(model.GatewayRepeatAfter)
-	link := d.TenantId + "/" + d.Gateway
 	enforced, err := store.BrokerDispatchEnforced(ctx)
 	if err != nil {
 		return err
 	}
-	if enforced || silent[link] {
-		return store.RescheduleGatewayRepeat(ctx, d, d.Repeats, &later)
+	if enforced {
+		return store.RescheduleGatewayRepeats(ctx, due, &later)
 	}
-	repeat, err := store.ClaimGatewayRepeat(ctx, d, now)
-	if err != nil || repeat == nil {
-		return err
-	}
-	msg, err := cproc.commandMessage(repeat.Command, d.DispatchNonce, routing{gateway: d.Gateway})
+	ready, err := store.ReadyGatewayRepeats(ctx, due, now)
 	if err != nil {
 		return err
+	}
+	commands := make([]*model.Command, len(ready))
+	for i := range ready {
+		commands[i] = ready[i].Command
+	}
+	states := cproc.presenceStates(ctx, distinctDevices(commands))
+	var waiting []model.CommandGatewayDispatch
+	var failed error
+	silent := map[string]bool{}
+	for _, repeat := range ready {
+		d, state := repeat.Dispatch, states[repeat.Command.DeviceToken]
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if silent[d.Gateway] || state.GatewayUnavailable || state.Gateway != d.Gateway || state.GatewayID != d.GatewayId {
+			waiting = append(waiting, d)
+			continue
+		}
+		answering, err := cproc.repeatGatewayCommand(ctx, store, repeat, now, later)
+		silent[d.Gateway] = !answering
+		failed = errors.Join(failed, err)
+	}
+	return errors.Join(failed, store.RescheduleGatewayRepeats(ctx, waiting, &later))
+}
+
+// repeatGatewayCommand sends one dispatch again. It answers false when the gateway did not take
+// it, which speaks for everything else due at that gateway.
+func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context, store gatewayStore,
+	repeat model.GatewayRepeat, now, later time.Time) (bool, error) {
+	d := repeat.Dispatch
+	msg, err := cproc.commandMessage(repeat.Command, d.DispatchNonce, routing{gateway: d.Gateway})
+	if err != nil {
+		return true, err
 	}
 	body, err := withGatewayFields(msg.Value, repeat.Command.ExpiresAt, repeat.FirstSentAt)
 	if err != nil {
-		return err
+		return true, err
+	}
+	if claimed, err := store.ClaimGatewayRepeat(ctx, d, now); err != nil || !claimed {
+		return true, err
 	}
 	err = cproc.GatewayCommands.PublishGatewayCommand(ctx, d.TenantId, d.Gateway, repeat.Command.DeviceToken, body)
 	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
-		silent[link] = true
 		incrLabel(cproc.GatewayCommandsTotal, "not_listening")
-		return store.RescheduleGatewayRepeat(ctx, d, d.Repeats, &later)
+		return false, store.ReturnGatewayRepeat(ctx, d, later)
 	}
 	if err != nil {
 		incrLabel(cproc.GatewayCommandsTotal, "unconfirmed")
-		return err
+		return false, err
 	}
 	incrLabel(cproc.GatewayCommandsTotal, "repeated")
-	return nil
+	return true, nil
 }
 
 // HandleGatewayResponse records one answer a gateway sent for a device behind it. A failure is

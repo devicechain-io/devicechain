@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/devicechain-io/dc-command-delivery/presence"
 )
@@ -29,7 +30,7 @@ func NewGateways(client queryClient, graphqlURL string) *Gateways {
 }
 
 const commandGateways = `query($deviceTokens: [String!]!) {
-  commandGateways(deviceTokens: $deviceTokens) { deviceToken gatewayToken enabled }
+  commandGateways(deviceTokens: $deviceTokens) { deviceToken gatewayToken gatewayId enabled }
 }`
 
 // ErrGatewaysUnsupported is the answer of a device-management of the previous release, which a
@@ -46,6 +47,7 @@ func (g *Gateways) DeviceGateways(ctx context.Context, devices []string) (map[st
 			CommandGateways *[]struct {
 				DeviceToken  string `json:"deviceToken"`
 				GatewayToken string `json:"gatewayToken"`
+				GatewayID    string `json:"gatewayId"`
 				Enabled      bool   `json:"enabled"`
 			} `json:"commandGateways"`
 		}
@@ -61,7 +63,11 @@ func (g *Gateways) DeviceGateways(ctx context.Context, devices []string) (map[st
 		}
 		told := make(map[string]presence.Gateway, len(*resp.CommandGateways))
 		for _, row := range *resp.CommandGateways {
-			told[row.DeviceToken] = presence.Gateway{Token: row.GatewayToken, Enabled: row.Enabled}
+			id, err := strconv.ParseUint(row.GatewayID, 10, 64)
+			if err != nil || id == 0 {
+				return nil, fmt.Errorf("verify: device-management named gateway %q without an identity", row.GatewayToken)
+			}
+			told[row.DeviceToken] = presence.Gateway{Token: row.GatewayToken, ID: id, Enabled: row.Enabled}
 		}
 		return told, nil
 	})

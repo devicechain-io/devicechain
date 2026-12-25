@@ -18,6 +18,7 @@ type gatewayDispatchSnapshot struct {
 	CommandID     uint       `gorm:"primaryKey;autoIncrement:false"`
 	DispatchNonce string     `gorm:"not null"`
 	Gateway       string     `gorm:"not null;size:128"`
+	GatewayId     uint64     `gorm:"not null;default:0"`
 	Repeats       int        `gorm:"not null;default:0"`
 	RepeatAt      *time.Time `gorm:"index:idx_command_gateway_dispatches_due,where:repeat_at IS NOT NULL"`
 	FirstSentAt   *time.Time

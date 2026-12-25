@@ -967,6 +967,7 @@ CREATE TABLE "command-delivery".command_gateway_dispatches (
  command_id bigint NOT NULL,
  dispatch_nonce text NOT NULL,
  gateway character varying(128) NOT NULL,
+ gateway_id bigint DEFAULT 0 NOT NULL,
  repeats bigint DEFAULT 0 NOT NULL,
  repeat_at timestamp with time zone,
  first_sent_at timestamp with time zone

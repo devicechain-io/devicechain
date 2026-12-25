@@ -318,7 +318,8 @@ func TestCommandGatewaysNamesEachChildsGateway(t *testing.T) {
 	got, err := api.CommandGateways(ctx, ask)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []CommandGateway{
-		{DeviceToken: "c1", GatewayToken: "gw", Enabled: true}, {DeviceToken: "c2", GatewayToken: "gw2"}}, got)
+		{DeviceToken: "c1", GatewayToken: "gw", GatewayID: deviceOf(t, api, ctx, "gw").ID, Enabled: true},
+		{DeviceToken: "c2", GatewayToken: "gw2", GatewayID: deviceOf(t, api, ctx, "gw2").ID}}, got)
 
 	got, err = api.CommandGateways(core.WithTenant(context.Background(), "other"), ask)
 	require.NoError(t, err)

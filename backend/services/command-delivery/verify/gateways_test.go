@@ -29,12 +29,12 @@ func (q *gatewayQuery) Query(_ context.Context, _, _, _ string, _ map[string]any
 }
 
 func TestGatewaysNamesTheGatewayAndRemembersIt(t *testing.T) {
-	q := &gatewayQuery{body: `{"commandGateways":[{"deviceToken":"c1","gatewayToken":"gw","enabled":true}]}`}
+	q := &gatewayQuery{body: `{"commandGateways":[{"deviceToken":"c1","gatewayToken":"gw","gatewayId":"7","enabled":true}]}`}
 	g := NewGateways(q, "http://dm")
 	for range 2 {
 		got, err := g.DeviceGateways(tenantCtx(), []string{"c1", "alone"})
 		require.NoError(t, err)
-		require.Equal(t, map[string]presence.Gateway{"c1": {Token: "gw", Enabled: true}, "alone": {}}, got)
+		require.Equal(t, map[string]presence.Gateway{"c1": {Token: "gw", ID: 7, Enabled: true}, "alone": {}}, got)
 	}
 	require.Equal(t, 1, q.calls)
 }

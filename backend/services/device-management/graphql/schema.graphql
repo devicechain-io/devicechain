@@ -1317,6 +1317,8 @@ type CommandGateway {
     deviceToken: String!
     """Token of the gateway device."""
     gatewayToken: String!
+    """Identity of the gateway device, in decimal. A gateway deleted and created again under the same token has another."""
+    gatewayId: String!
     """False while the gateway is disabled: nothing is sent through it."""
     enabled: Boolean!
 }

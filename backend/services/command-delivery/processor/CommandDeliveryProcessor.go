@@ -906,7 +906,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		claimCtx = model.WithLwM2MBroker(claimCtx)
 	}
 	if route.gateway != "" {
-		claimCtx = model.WithGatewayDispatch(claimCtx, route.gateway)
+		claimCtx = model.WithGatewayDispatch(claimCtx, route.gateway, route.gatewayID)
 	}
 	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(claimCtx, string(path)), cmd.ID)
 	if err != nil {

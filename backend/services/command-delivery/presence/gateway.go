@@ -11,7 +11,9 @@ import (
 
 // Gateway is the device that carries another device's commands. The zero value is none.
 type Gateway struct {
-	Token   string
+	Token string
+	// ID is the gateway's device identity: a token used again names another gateway.
+	ID      uint64
 	Enabled bool
 }
 
@@ -56,7 +58,7 @@ func (r *gatewayReader) StatesFor(ctx context.Context, deviceTokens []string) (m
 		states = map[string]State{}
 	}
 	gateways, gerr := r.resolver.DeviceGateways(ctx, deviceTokens)
-	behind := map[string]string{}
+	behind := map[string]Gateway{}
 	var ask []string
 	asked := map[string]bool{}
 	for _, token := range deviceTokens {
@@ -73,7 +75,7 @@ func (r *gatewayReader) StatesFor(ctx context.Context, deviceTokens []string) (m
 		if g.Token == "" {
 			continue
 		}
-		behind[token] = g.Token
+		behind[token] = g
 		if !asked[g.Token] {
 			asked[g.Token] = true
 			ask = append(ask, g.Token)
@@ -84,9 +86,9 @@ func (r *gatewayReader) StatesFor(ctx context.Context, deviceTokens []string) (m
 		for child, gateway := range behind {
 			// An unread gateway is dispatched to, like an unread device: the broker itself says
 			// whether the gateway is listening before the command is spent.
-			g := found[gateway]
+			g := found[gateway.Token]
 			states[child] = State{Known: g.Known, Active: g.Active, Asserted: g.Asserted, Source: g.Source,
-				PullUnknown: states[child].PullUnknown, Gateway: gateway}
+				PullUnknown: states[child].PullUnknown, Gateway: gateway.Token, GatewayID: gateway.ID}
 		}
 		if err == nil {
 			err = ferr

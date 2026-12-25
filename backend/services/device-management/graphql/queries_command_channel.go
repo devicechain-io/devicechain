@@ -74,7 +74,10 @@ type CommandGatewayResolver struct{ M model.CommandGateway }
 
 func (r *CommandGatewayResolver) DeviceToken() string  { return r.M.DeviceToken }
 func (r *CommandGatewayResolver) GatewayToken() string { return r.M.GatewayToken }
-func (r *CommandGatewayResolver) Enabled() bool        { return r.M.Enabled }
+func (r *CommandGatewayResolver) GatewayId() string {
+	return strconv.FormatUint(uint64(r.M.GatewayID), 10)
+}
+func (r *CommandGatewayResolver) Enabled() bool { return r.M.Enabled }
 
 // CommandGateways names the gateway of each given device that is behind one.
 func (r *SchemaResolver) CommandGateways(ctx context.Context, args struct {

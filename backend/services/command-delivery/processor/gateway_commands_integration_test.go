@@ -45,7 +45,7 @@ func (b behind) DeviceGateways(_ context.Context, tokens []string) (map[string]p
 	out := map[string]presence.Gateway{}
 	for _, t := range tokens {
 		if g := b[t]; g != "" {
-			out[t] = presence.Gateway{Token: g, Enabled: true}
+			out[t] = presence.Gateway{Token: g, ID: 7, Enabled: true}
 		}
 	}
 	return out, nil
@@ -148,7 +148,7 @@ func TestAnUnansweredGatewayCommandIsRepeatedUntilItEnds(t *testing.T) {
 	gatewayAnswer(proc, "gw", "child", "c-1", first["dispatchNonce"].(string))
 	proc.repeatGatewayCommands(context.Background(), at)
 	require.Len(t, gateways.sends, 2, "an answered command is not sent again")
-	left, err := api.DueGatewayRepeats(core.WithSystemContext(context.Background()), at.Add(24*time.Hour), 10)
+	left, err := api.DueGatewayRepeats(core.WithSystemContext(context.Background()), at.Add(24*time.Hour), 10, 10)
 	require.NoError(t, err)
 	require.Empty(t, left)
 }
@@ -170,4 +170,80 @@ func TestARepeatWaitsForAnAbsentGateway(t *testing.T) {
 	gateways.err = nil
 	proc.repeatGatewayCommands(context.Background(), at.Add(model.GatewayRepeatAfter+time.Second))
 	require.Len(t, gateways.sends, 2+12+2)
+}
+
+// GUARD: kills a repeat to a gateway the device has left, or to another gateway that was created
+// under the same token.
+func TestARepeatGoesOnlyToTheGatewayTheDeviceIsBehindNow(t *testing.T) {
+	for name, now := range map[string]presence.Gateway{
+		"moved":     {Token: "gw-2", ID: 8, Enabled: true},
+		"recreated": {Token: "gw", ID: 8, Enabled: true},
+		"disabled":  {Token: "gw", ID: 7},
+		"none":      {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, proc, gateways, _ := gatewayProc(t)
+			queueFor(t, api, "c-1", "child")
+			sweepOnce(t, proc)
+			require.Len(t, gateways.sends, 1)
+			stays := proc.Presence
+			proc.Presence = presence.WithGateways(nil, oneGateway(now))
+			at := time.Now().Add(model.GatewayRepeatAfter + time.Second)
+			proc.repeatGatewayCommands(context.Background(), at)
+			require.Len(t, gateways.sends, 1)
+			proc.Presence = stays
+			proc.repeatGatewayCommands(context.Background(), at.Add(model.GatewayRepeatAfter+time.Second))
+			require.Len(t, gateways.sends, 2, "it waited, and was not given up")
+		})
+	}
+}
+
+type oneGateway presence.Gateway
+
+func (g oneGateway) DeviceGateways(_ context.Context, tokens []string) (map[string]presence.Gateway, error) {
+	out := map[string]presence.Gateway{}
+	for _, t := range tokens {
+		out[t] = presence.Gateway(g)
+	}
+	return out, nil
+}
+
+// GUARD: kills claiming a repeat on what an earlier read said of the command.
+func TestARepeatIsDecidedAgainWhenItIsClaimed(t *testing.T) {
+	api, proc, gateways, _ := gatewayProc(t)
+	queueFor(t, api, "c-1", "child")
+	sweepOnce(t, proc)
+	ctx := core.WithTenant(context.Background(), "acme")
+	at := time.Now().Add(model.GatewayRepeatAfter + time.Second)
+	due, err := api.DueGatewayRepeats(ctx, at, 10, 10)
+	require.NoError(t, err)
+	ready, err := api.ReadyGatewayRepeats(ctx, due, at)
+	require.NoError(t, err)
+	require.Len(t, ready, 1)
+	gatewayAnswer(proc, "gw", "child", "c-1", gateways.sends[0].fields["dispatchNonce"].(string))
+	claimed, err := api.ClaimGatewayRepeat(ctx, ready[0].Dispatch, at)
+	require.NoError(t, err)
+	require.False(t, claimed, "the answer came after the read")
+}
+
+// GUARD: kills one tenant's older backlog taking every place of a sweep.
+func TestTenantsTakeTurnsWithOverdueRepeats(t *testing.T) {
+	api, _, _, _ := gatewayProc(t)
+	now := time.Now()
+	system := core.WithSystemContext(context.Background())
+	for i, tenant := range []string{"busy", "busy", "busy", "busy", "quiet"} {
+		at := now.Add(time.Duration(i-10) * time.Minute)
+		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&model.CommandGatewayDispatch{
+			TenantId: tenant, CommandID: uint(i + 1), DispatchNonce: "n", Gateway: "gw", RepeatAt: &at}).Error)
+	}
+	tenants := func(perTenant, limit int) (out []string) {
+		due, err := api.DueGatewayRepeats(system, now, perTenant, limit)
+		require.NoError(t, err)
+		for _, d := range due {
+			out = append(out, d.TenantId)
+		}
+		return out
+	}
+	require.Equal(t, []string{"busy", "quiet"}, tenants(10, 2))
+	require.Equal(t, []string{"busy", "quiet", "busy"}, tenants(2, 10))
 }
