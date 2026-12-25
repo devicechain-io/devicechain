@@ -205,6 +205,35 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 	}
 }
 
+// redeliverWindow bounds one redelivery of a tenant's configurations.
+const redeliverWindow = 5 * time.Minute
+
+// redeliverConfiguration sends every device of the context's tenant its latest
+// revision, the way an enable does. A closed route published nothing, so a
+// revision saved meanwhile would otherwise wait for the device's next sync. It
+// runs beside the request that reopened the route; a sync repairs a miss.
+func (api *Api) redeliverConfiguration(ctx context.Context) {
+	if api.DeviceDesiredPublisher == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), redeliverWindow)
+	go func() {
+		defer cancel()
+		db := api.RDB.DB(ctx)
+		var devices []Device
+		err := db.Select("id", "token").Where("id IN (?)", db.Model(&DeviceConfigurationRevision{}).Select("device_id")).
+			FindInBatches(&devices, 200, func(*gorm.DB, int) error {
+				for i := range devices {
+					api.publishLatestConfiguration(ctx, &devices[i])
+				}
+				return ctx.Err()
+			}).Error
+		if err != nil {
+			log.Warn().Err(err).Msg("Configurations not all redelivered; the other devices get theirs at their next sync.")
+		}
+	}()
+}
+
 type deviceReportAppendTimeKey struct{}
 
 type deviceReportPublishTimeKey struct{}

@@ -135,3 +135,32 @@ tests:
       - eval_time: 20m
         alertname: CommandControlFloorStale
         exp_alerts: []
+  # Routes a request closed, for a tenant that does not enforce: fires only once
+  # they have stayed closed for 30 minutes. One service's series is enough.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_control_routes_left_closed{namespace="dci-devicechain",route="MQTT5"}'
+        values: '1+0x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ControlRoutesLeftClosed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controlroutesleftclosed
+              summary: "Command routes are closed for a tenant that does not enforce claims"
+              description: "A request for claims enforcement closed command routes and the tenant still does not enforce, so what those routes carry is off for it. Break the `control_routes_left_closed` series down by `route`. Ask `tenantControlAdmissionReadiness` for the tenant's `closedRoutes`. Repeat the request to finish the activation, or return the tenant to SHADOW, which reopens them."
+      - eval_time: 20m
+        alertname: ControlRoutesLeftClosed
+        exp_alerts: []
+  # Every route open: no series at all, and another instance's closures are not ours.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_commanddelivery_control_routes_left_closed{namespace="other-instance",route="HTTP_PULL"}'
+        values: '1+0x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ControlRoutesLeftClosed
+        exp_alerts: []

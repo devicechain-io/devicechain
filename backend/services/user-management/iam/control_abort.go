@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -249,6 +250,13 @@ func (c *Coordinator) resumeAbort(ctx context.Context, row journalRequest, gener
 	}
 	if pending != nil {
 		return pending
+	}
+	// Aborting a return to SHADOW restores ENFORCE, which still relies on the
+	// closed routes and whose owners would refuse to open them.
+	if row.Target == control.ModeEnforce {
+		if err := c.reopenRoutes(ctx, row.TenantId, row.Actor, row.RequestID, row.Reason, row.ExpectedEffectiveRevision); err != nil {
+			return err
+		}
 	}
 	return locked(true)
 }

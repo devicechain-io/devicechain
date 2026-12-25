@@ -1556,6 +1556,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			}
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
 			ownerTransport.RouteOperation = Api.AnswerRouteOperation
+			ownerTransport.Routes = Api.AnswerRoutes
+			if control.Enforced {
+				Microservice.NewScrapedGaugeVec("control_routes_left_closed",
+					"Command routes a claims request closed whose tenant does not enforce, by route.",
+					[]string{"route"}, Api.SampleRoutesLeftClosed)
+			}
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
 			if err = wireControlHolds(); err != nil {
