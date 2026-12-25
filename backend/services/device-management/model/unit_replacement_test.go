@@ -36,9 +36,11 @@ func (f testBoundary) Exchange(_ context.Context, owner string, b unitswap.Bindi
 	}
 	return ack, nil
 }
-func (f testBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) { return control.PolicyStamp{}, nil }
-func (f testBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error {
-	return f.drain
+func (f testBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
+	return control.PolicyStamp{Epoch: 1, Revision: 1}, nil
+}
+func (f testBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return nil, f.drain
 }
 func (f testBoundary) ClearMQTT(_ context.Context, b unitswap.Binding, _ string, _ func(context.Context) error) error {
 	if f.clear != nil {
@@ -61,7 +63,7 @@ func TestReplacementOffSkipsRouteSQL(t *testing.T) {
 	d := seedReplacementDevice(t, api, ctx, "off")
 	api.Replacement = nil
 	stmts := countQueries(t, api)
-	_, err := api.prepareUnit(ctx, d, "operator", nil)
+	_, err := api.prepareUnit(ctx, d, "operator", nil, nil)
 	require.ErrorIs(t, err, unitswap.ErrUnavailable)
 	require.Empty(t, stmts.taken())
 }

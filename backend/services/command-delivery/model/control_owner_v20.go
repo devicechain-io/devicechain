@@ -192,12 +192,10 @@ func (api *Api) AnswerRouteOperation(ctx context.Context, process *controljourna
 }
 
 // ownRouteParts reads this store's parts at the placement the activation pinned.
-// No build proves HTTP_PULL RESPONSES_CLEAR yet, so CheckRound refuses every
-// real manifest here. Tests supply the missing part.
-var ownRouteParts = func(tx *gorm.DB, b controljournal.ActivationBinding) ([]controljournal.RouteComponentEvidence, error) {
+func (api *Api) ownRouteParts(tx *gorm.DB, b controljournal.ActivationBinding) ([]controljournal.RouteComponentEvidence, error) {
 	key := dispatchTenantEpoch{tenant: b.TenantId, epoch: *b.ErasureEpoch, known: true, pin: uint64(b.PlacementEpoch),
-		placement: rdb.EvidencePlacement{Known: true, Group: int(b.PlacementGroup), Generation: uint64(b.PlacementEpoch)}}
-	own := controljournal.ReadinessProbe(b.TenantId)
+		placement: controljournal.StoredPlacement(api.RDB.EvidencePlacementOf(tx.Statement.Context), uint64(b.PlacementEpoch))}
+	own := ReadinessProbe(b.TenantId)
 	err := commandRouteEvidence(tx, &own, key)
 	return own.RouteComponents, err
 }
@@ -408,7 +406,7 @@ func (api *Api) applyCommandOperation(ctx context.Context, op commandOperation) 
 			return err
 		}
 		if err := controljournal.CheckRound(ctx, tx, controljournal.CommandDelivery, !same,
-			func() ([]controljournal.RouteComponentEvidence, error) { return ownRouteParts(tx, b) }); err != nil {
+			func() ([]controljournal.RouteComponentEvidence, error) { return api.ownRouteParts(tx, b) }); err != nil {
 			return errors.Join(errControlDeferred, err)
 		}
 		if delivery := op.Delivery; delivery != nil {

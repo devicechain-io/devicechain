@@ -153,7 +153,7 @@ DeviceChain 的命令是**双向且持久化**的。发出的命令会根据设�
 | 请求 | 含义 | 应答 |
 | --- | --- | --- |
 | `GET /{instanceId}/{tenant}/devices/{device}/commands?wait=25` | 领取等待该设备的命令。`wait` 是在没有命令时保持请求打开的秒数：0 到 30，默认 25。 | 带 `{"commands": [...]}` 的 `200`，没有命令到达时为 `204`。 |
-| `POST .../commands/{command}/ack` | 命令已到达设备。请在执行命令**之前**发送。 | `204`。 |
+| `POST .../commands/{command}/ack` | 命令已到达设备。请在执行命令**之前**发送，并且仅在确认被接受后才执行。 | `204`。 |
 | `POST .../commands/{command}/response` | 设备做了什么：`{"success": true, "payload": ..., "error": "..."}`。 | `204`。 |
 
 `200` 的正文和响应的正文发布为 [command-pull.schema.json](pathname:///schema/device/command-pull.schema.json) 和 [command-pull-response.schema.json](pathname:///schema/device/command-pull-response.schema.json)。`401` 表示令牌未被接受，`403` 表示令牌属于另一台设备或该设备的类型未启用此通道，`404` 表示该命令不属于此设备，`409` 表示该命令并不在等待这个请求，`429` 表示租户或设备保持打开的请求已达上限（请在 `Retry-After` 即 5 秒之后重试）或来源地址的请求过多。`503` 表示请重试。
@@ -167,6 +167,8 @@ DeviceChain 的命令是**双向且持久化**的。发出的命令会根据设�
 无法确定命令通道时，命令保持 `QUEUED`，等待下次投递扫描；已有的 `HELD` 命令继续保留。协调器会在持续释放时继续读取页面，最多使用协调间隔的一半，并在第一个没有释放的页面停止。
 
 **确认。** 60 秒内没有收到确认的命令，会在下一次拉取时以更高的 `attempt` 再次交出，直到用完其 `maxAttempts`（默认 3，命令可另行设置，最多 10）。之后它以结果 [`NOT_DELIVERED`](#outcome) 失败，并且没有投递时间。这依赖于设备在执行之前先确认：未确认的命令是尚未发现设备对其执行过任何动作的命令，因此再次发送是安全的。先执行后确认的设备可能被交出两次同一条命令，不应依赖确认来避免这一点。
+
+**仅在确认以 `204` 被接受之后才执行命令。** 请求超时，或收到 `429` 或 `5xx` 时，请重新发送确认。收到 `401` 时，请先更新凭据。收到 `403`、`404` 或 `409` 时，请停止并丢弃该命令。重复发送先前已被接受的确认，也可能得到 `409`。如果该命令是单向命令，其状态会变为 `FAILED`，结果为 [`UNKNOWN`](#outcome)，因为平台无法判断设备是否已执行该命令。
 
 **单向命令。** 以 `deliveryMode: ONEWAY` 创建的命令由其确认完成：它变为 `SUCCESSFUL`，设备不发送响应。`deliveryMode` 和 `maxAttempts` 只对 `HTTP_PULL` 通道上的设备接受；对任何其他设备，该命令会被以 `DELIVERY_OPTION_NOT_APPLICABLE` 拒绝。
 

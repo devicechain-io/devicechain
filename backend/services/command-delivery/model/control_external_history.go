@@ -67,8 +67,8 @@ func initializeCleanHistory(tx *gorm.DB, key dispatchTenantEpoch) error {
 }
 
 // applyTenantCreation runs after the owner has authenticated UM's restricted
-// birth. Both closures and history commit together. The owner lock also joins
-// HTTP pull, so a grant already in flight is visible before history is read.
+// birth. Both closures and history commit together. A legacy grant already in
+// flight holds its route lock, so it is visible before history is read.
 func (api *Api) applyTenantCreation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
 	var observed time.Time
 	routes := []string{RouteMarkCommandSent, RouteConfirmCommandDispatch}
@@ -98,7 +98,7 @@ func (api *Api) applyTenantCreation(ctx context.Context, op controljournal.Owner
 				return err
 			}
 			if len(history) == 0 {
-				if err := closeCommandRoute(route, controljournal.UserManagement, "restricted tenant creation")(tx, &row, now, key); err != nil {
+				if err := closeCommandRoute(route, controljournal.UserManagement, "restricted tenant creation", true)(tx, &row, now, key); err != nil {
 					return err
 				}
 			} else if row.State != RouteClosed {

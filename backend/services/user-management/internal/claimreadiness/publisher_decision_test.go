@@ -215,3 +215,11 @@ func TestNodeGoneAndPublisherAbsent(t *testing.T) {
 	require.ErrorContains(t, answer(false, false), "disconnect")
 	require.ErrorIs(t, answer(true, true), errInconclusive)
 }
+
+func TestNoBlockedPublisherIsAnEmptyPage(t *testing.T) {
+	f := newDecisions()
+	blocks, next, err := f.Blocked(t.Context(), f.boot.BootID)
+	require.NoError(t, err)
+	require.Empty(t, blocks)
+	require.Empty(t, next, "a cursor here would never end the listing")
+}

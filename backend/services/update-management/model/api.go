@@ -19,6 +19,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -94,6 +95,8 @@ type Limits struct {
 // Api is the artifact catalogue's persistence and verification surface.
 type Api struct {
 	updateControl updateControlReader
+	// controlPolicy is the same source unresolved, for ReopenFirmware.
+	controlPolicy controljournal.PolicySource
 	// Fixed before the serving process accepts work.
 	issuerBoot           issuerBoot
 	issuerEnabledForTest bool

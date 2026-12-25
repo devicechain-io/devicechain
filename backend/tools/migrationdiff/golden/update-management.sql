@@ -20,6 +20,8 @@ ALTER TABLE ONLY "update-management".artifacts ALTER COLUMN id SET DEFAULT nextv
 ALTER TABLE ONLY "update-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"update-management".audit_events_id_seq'::regclass);
+ALTER TABLE ONLY "update-management".control_firmware_closures
+ ADD CONSTRAINT control_firmware_closures_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "update-management".control_issuer_boots
  ADD CONSTRAINT control_issuer_boots_generation_key UNIQUE (generation);
 ALTER TABLE ONLY "update-management".control_issuer_boots
@@ -205,6 +207,25 @@ CREATE TABLE "update-management".audit_events (
  session_id text,
  on_behalf_of text,
  proposal text
+);
+CREATE TABLE "update-management".control_firmware_closures (
+ tenant_id character varying(128) NOT NULL,
+ state text NOT NULL,
+ withdrawn boolean NOT NULL,
+ generation bigint NOT NULL,
+ placement_group bigint NOT NULL,
+ placement_epoch bigint NOT NULL,
+ erasure_epoch bigint NOT NULL,
+ closed_at timestamp with time zone NOT NULL,
+ reopened_at timestamp with time zone,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ CONSTRAINT control_firmware_closures_erasure_epoch_check CHECK ((erasure_epoch >= 0)),
+ CONSTRAINT control_firmware_closures_generation_check CHECK ((generation > 0)),
+ CONSTRAINT control_firmware_closures_placement_epoch_check CHECK ((placement_epoch >= 0)),
+ CONSTRAINT control_firmware_closures_placement_group_check CHECK ((placement_group >= 0)),
+ CONSTRAINT control_firmware_closures_state_check CHECK ((state = ANY (ARRAY['OPEN'::text, 'CLOSED'::text]))),
+ CONSTRAINT control_firmware_closures_tenant_id_check CHECK ((length(btrim((tenant_id)::text)) > 0))
 );
 CREATE TABLE "update-management".control_issuer_boots (
  tenant_id character varying(128),

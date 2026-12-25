@@ -65,6 +65,8 @@ func (p *modelPass) Send(s []byte) {
 	}
 }
 
+func (p *modelPass) Answered() map[string][]cr.Writer { return nil }
+
 func (p *modelPass) Close() error {
 	for _, q := range p.queues {
 		close(q)

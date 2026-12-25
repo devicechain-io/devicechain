@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -51,10 +53,9 @@ type shadowReview struct {
 }
 
 var (
-	errReviewChanged     = errors.New("boot or observation changed, start a fresh census")
-	errReviewGone        = errors.New("this boot is no longer registered, so there is nothing to clear")
-	errReviewUnsupported = errors.New("this build cannot review a stopped publisher, it can only show what one holds and apply an operator's decision")
-	errReviewBrokers     = errors.New("broker membership differs from the publisher's registration")
+	errReviewChanged = errors.New("boot or observation changed, start a fresh census")
+	errReviewGone    = errors.New("this boot is no longer registered, so there is nothing to clear")
+	errReviewBrokers = errors.New("broker membership differs from the publisher's registration")
 )
 
 // Serialize replicas on the registration itself, including the first
@@ -228,6 +229,15 @@ func checkShadowLook(look cj.ShadowLook, e cj.ShadowCensusObservation) error {
 	return nil
 }
 
+// sendsRemain means that both looks are clean and that only the boot's own
+// unresolved sends keep its registration. The digest covers both looks.
+type sendsRemain struct {
+	error
+	looks h.Digest
+}
+
+func (e sendsRemain) Unwrap() error { return e.error }
+
 // endStoppedSends ends every send this boot left open, batch by batch, in every
 // tenant and incarnation. The caller holds evidence or a recorded decision that
 // nothing more can leave the boot. The boot stays fenced and registered until
@@ -275,19 +285,32 @@ func (api *Api) ReviewPublisher(ctx context.Context, q cj.PublisherReview) (cj.P
 	if !api.checksControl() || api.RDB.ShardingEnabled() {
 		return out, errControlDeferred
 	}
+	s := shadowReview{db: api.RDB.Database}
 	var err error
 	switch {
 	case q.Inspect != "":
 		out.Blocked, err = api.inspectPublisher(ctx, q.Instance, q.Inspect)
 	case q.Decide != nil:
 		out.Decided, err = api.decidePublisher(ctx, q.Decided, q.Decide)
-	case q.Begin != "" || q.Finish != nil:
-		// The review itself needs signed evidence, which this build cannot check.
-		err = errReviewUnsupported
+	case q.Finish != nil:
+		err = s.finish(ctx, q.Finish.ShadowLook, *q.Finish)
+		if remain := (sendsRemain{}); errors.As(err, &remain) {
+			if err = api.endStoppedSends(ctx, q.Finish.ShadowBoot, stoppedBoot{digest: remain.looks}); err == nil {
+				err = s.finish(ctx, q.Finish.ShadowLook, *q.Finish)
+			}
+		}
+	case q.Begin != "":
+		var look cj.ShadowLook
+		if look, err = s.begin(ctx, q.Begin); err == nil && look.LookID != "" {
+			out.Look = &look
+		}
 	default:
 		// A row without a pod can never be reviewed, and must not hide the rest.
-		err = api.RDB.Database.WithContext(ctx).Model(&shadowBoot{}).Where("boot_id > ? AND pod_name <> '' AND pod_uid <> ''", q.After).
+		err = s.db.WithContext(ctx).Model(&shadowBoot{}).Where("boot_id > ? AND pod_name <> '' AND pod_uid <> ''", q.After).
 			Order("boot_id").Limit(publisherReviewPage).Find(&out.Boots).Error
+		if len(out.Boots) == 0 {
+			out.Boots = nil // the signed form omits an empty list, and refuses one that is not nil
+		}
 	}
 	if err != nil {
 		log.Info().Err(err).Msg("Publisher review step refused")
@@ -367,7 +390,10 @@ func (s shadowReview) finish(ctx context.Context, look cj.ShadowLook, e cj.Shado
 			return nil
 		}
 		if tx.Dialector.Name() == "postgres" {
-			if blocked = checkShadowDispatches(tx, b.BootID); blocked != nil {
+			if open := checkShadowDispatches(tx, b.BootID); open != nil {
+				// Both looks stand. Keep this one open for its budget, so that
+				// the same evidence can finish once those sends have ended.
+				r.State, blocked = "CHECKING", sendsRemain{open, sha256.Sum256(append([]byte(r.FirstLook), raw...))}
 				return nil
 			}
 		}

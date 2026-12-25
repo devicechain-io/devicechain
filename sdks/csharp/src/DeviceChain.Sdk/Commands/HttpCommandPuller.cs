@@ -148,10 +148,12 @@ public sealed class HttpCommandPuller
     }
 
     /// <summary>
-    /// Tells the platform the command reached the device. Send it <i>before</i> acting on the command.
-    /// A repeated acknowledgement is accepted. Throws <see cref="GraphQlRequestException"/> on any
-    /// answer but 204: 404 (not this device's command), 409 (the command is no longer waiting for an
-    /// acknowledgement, for instance because it already failed as not delivered).
+    /// Tells the platform the command reached the device. Send it <i>before</i> acting on the command,
+    /// and act only when this returns. Throws <see cref="GraphQlRequestException"/> on any answer but
+    /// 204. On a timeout, 429 or a 5xx, acknowledge again. On 401, refresh the credential first. On
+    /// 403 (the device type left the pull channel), 404 (not this device's command) or 409 (the
+    /// command is no longer waiting for an acknowledgement), stop and discard the command. A
+    /// repeated acknowledgement is normally accepted.
     /// </summary>
     public async Task AcknowledgeAsync(string commandToken, CancellationToken cancellationToken = default)
     {

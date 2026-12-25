@@ -125,6 +125,22 @@ type lossWatch struct {
 	mu            sync.Mutex
 	unknownRoutes string                                   // last reported and not judged
 	silence       map[string]map[cr.SilentWriter]time.Time // tenant -> writer -> first silent review
+
+	reviewed string // ReviewReleased's last tenant. Only that task uses it.
+}
+
+// answered ends the silence of writers that renewed a release, for every tenant: the same
+// process takes part for all of them. A listed one also ends the silence of an empty area.
+func (l *lossWatch) answered(writers map[string][]cr.Writer) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, silent := range l.silence {
+		for w := range silent {
+			if slices.ContainsFunc(writers[w.Area], func(v cr.Writer) bool { return w.UID == "" || w.UID == v.UID }) {
+				delete(silent, w)
+			}
+		}
+	}
 }
 
 func (l *lossWatch) unjudged(tenant, routes string) {

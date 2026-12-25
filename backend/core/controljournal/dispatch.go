@@ -29,12 +29,28 @@ func (s DispatchScope) Expected(p h.Producer) h.Certification {
 	return h.Certification{Producer: p, Tenant: s.Tenant, Incarnation: s.Incarnation, Operation: s.Operation, Audience: s.Audience}
 }
 
+// DispatchTenant is what the credentials of one request share.
+type DispatchTenant struct {
+	Tenant      string
+	Incarnation uint
+	Audience    string
+}
+
+func (t DispatchTenant) Scope(op h.Operation) DispatchScope {
+	return DispatchScope{Tenant: t.Tenant, Incarnation: t.Incarnation, Operation: op, Audience: t.Audience}
+}
+
+// DispatchRequest asks for all credentials one tenant needs. It gets every one or none.
 type DispatchRequest struct {
 	OwnerHello
-	DispatchScope
+	DispatchTenant
+	Operations  []h.Operation
 	Producer    h.Producer
 	Endorsement []byte
 }
+
+// DispatchAnswer has one credential for each operation, in the order asked.
+type DispatchAnswer struct{ Credentials []h.Certification }
 
 // DispatchBoot returns only the public identity of a currently endorsed process.
 func (p *OwnerProcess) DispatchBoot(now time.Time) (OwnerBoot, ed25519.PublicKey, error) {
@@ -60,21 +76,21 @@ func (s DispatchSigner) Sign(_ io.Reader, input []byte, _ crypto.SignerOpts) ([]
 }
 
 // RequestDispatch uses the same bounded TLS channel and projection as renewal.
-func (p *OwnerProcess) RequestDispatch(ctx context.Context, s DispatchScope, producer h.Producer) (h.Certification, error) {
-	var cert h.Certification
+func (p *OwnerProcess) RequestDispatch(ctx context.Context, t DispatchTenant, ops []h.Operation, producer h.Producer) ([]h.Certification, error) {
 	if !control.Enforced {
-		return cert, ErrOwnerProof
+		return nil, ErrOwnerProof
 	}
 	proof, err := p.Endorsement(time.Now())
 	if err != nil {
-		return cert, err
+		return nil, err
 	}
-	body, err := ownerBytes(DispatchRequest{p.hello, s, producer, proof})
+	body, err := ownerBytes(DispatchRequest{p.hello, t, ops, producer, proof})
 	if err != nil {
-		return cert, err
+		return nil, err
 	}
+	var answer DispatchAnswer
 	err = ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) error {
-		return postOwner(ctx, client, base+DispatchPath, token, body, &cert)
+		return postOwner(ctx, client, base+DispatchPath, token, body, &answer)
 	})
-	return cert, err
+	return answer.Credentials, err
 }

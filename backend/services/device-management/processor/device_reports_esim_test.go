@@ -131,10 +131,10 @@ func (acceptingReplacementBoundary) Exchange(_ context.Context, owner string, b 
 	return unitswap.NewReceipt(b, owner, g), nil
 }
 func (acceptingReplacementBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
-	return control.PolicyStamp{}, nil
+	return control.PolicyStamp{Epoch: 1, Revision: 1}, nil
 }
-func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error {
-	return nil
+func (acceptingReplacementBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return nil, nil
 }
 func (acceptingReplacementBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	return nil

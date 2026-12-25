@@ -61,6 +61,9 @@ func TestPublisherDecisionWire(t *testing.T) {
 	require.JSONEq(t, `{"blockedCommandPublishers":{"nextCursor":"b","publishers":[{"bootId":"b","podName":"cd","podUid":"u","nodeName":"n","cause":"POD_GONE",
 		"scopeHash":"`+hash+`","openSends":3,
 		"tenants":[{"tenant":"acme","incarnation":"7","sender":"command-delivery","openSends":3}]}]}}`, data)
+	data, msg = call(strings.Replace(query, "Publishers{", `Publishers(after:"b"){`, 1), operator, true)
+	require.Empty(t, msg)
+	require.JSONEq(t, `{"blockedCommandPublishers":{"nextCursor":null,"publishers":[]}}`, data, "nothing more is blocked")
 	data, msg = call(decide, operator, true)
 	require.Empty(t, msg)
 	require.JSONEq(t, `{"assumeCommandPublisherSends":{"state":"PENDING","tenant":"acme","reason":"again"}}`, data)

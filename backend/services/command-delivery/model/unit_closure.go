@@ -18,10 +18,14 @@ import (
 // ReplacementCommandOwner supplies the command store's side of DM's replacement
 // exchange. The gate and terminal writes commit together.
 func (api *Api) ReplacementCommandOwner() unitswap.Owner {
-	return unitswap.Owner{Store: api.RDB, CloseWork: closeReplacedCommands}
+	return unitswap.Owner{Store: api.RDB, CloseWork: func(tx *gorm.DB, b unitswap.Binding) error {
+		return closeReplacedCommands(tx, b, "")
+	}}
 }
 
-func closeReplacedCommands(tx *gorm.DB, b unitswap.Binding) error {
+// closeReplacedCommands also closes the commands of token that were stored without a device ID, when
+// a token is given.
+func closeReplacedCommands(tx *gorm.DB, b unitswap.Binding, token string) error {
 	newer := tx.Model(&CommandUnit{}).Select("1").
 		Where("command_units.tenant_id = commands.tenant_id AND command_units.command_id = commands.id").
 		Where("command_units.unit_generation > ?", b.Expected)
@@ -30,7 +34,8 @@ func closeReplacedCommands(tx *gorm.DB, b unitswap.Binding) error {
 		var rows []Command
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Select("id", "status", "dispatch_nonce", "dispatch_failures", "delivery_attempts", "sent_time", "delivered_time", "scope_anchors").
-			Where("id > ? AND device_incarnation = ? AND status IN ?", after, b.DeviceID, nonTerminalStatuses).
+			Where("id > ? AND status IN ?", after, nonTerminalStatuses).
+			Where("device_incarnation = ? OR device_incarnation IS NULL AND ? <> '' AND device_token = ?", b.DeviceID, token, token).
 			Where("NOT EXISTS (?)", newer).Order("id").Limit(rdb.MaxLookupKeys).Find(&rows).Error
 		if err != nil || len(rows) == 0 {
 			return err
@@ -101,17 +106,24 @@ func (api *Api) settleReplacement(ctx context.Context, in unitswap.Request) (uni
 	if err := b.Validate(ctx); err != nil {
 		return out, err
 	}
-	store := &DispatchStore{API: api}
-	gate, err := store.BrokerBinding(ctx)
-	if err != nil {
-		return out, err
-	}
-	if gate.Activation != (control.PolicyStamp{Tenant: b.Tenant, Epoch: in.Epoch, Revision: in.Revision}) {
-		return out, unitswap.ErrBlocked
+	lock := api.lockUnenforced
+	if in.Epoch != 0 {
+		store := &DispatchStore{API: api}
+		gate, err := store.BrokerBinding(ctx)
+		if err != nil {
+			return out, err
+		}
+		if gate.Activation != (control.PolicyStamp{Tenant: b.Tenant, Epoch: in.Epoch, Revision: in.Revision}) {
+			return out, unitswap.ErrBlocked
+		}
+		lock = func(tx *gorm.DB) error {
+			_, err := store.lockGate(tx, gate)
+			return err
+		}
 	}
 	db := api.RDB.DB(ctx)
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if _, err := store.lockGate(tx, gate); err != nil {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := lock(tx); err != nil {
 			return err
 		}
 		var closed int64
@@ -123,13 +135,21 @@ func (api *Api) settleReplacement(ctx context.Context, in unitswap.Request) (uni
 		if closed != 1 {
 			return unitswap.ErrBlocked
 		}
+		if in.Epoch == 0 {
+			// Nothing else pins such a command to a unit here: under enforcement its reservation does.
+			// This waits for a claim that holds one, so the claim's row is in the list below.
+			if err := closeReplacedCommands(tx, b, in.DeviceToken); err != nil {
+				return err
+			}
+		}
 		var rows []dispatchReservation
-		if err := unresolved(tx, b.Tenant).Select("attempt").Find(&rows).Error; err != nil {
+		if err := unresolved(tx, b.Tenant).Select("device", "attempt").Find(&rows).Error; err != nil {
 			return err
 		}
 		out.Open, out.Pods = 0, nil
 		for _, row := range rows {
-			if id := row.Attempt.DeviceID; id == 0 || id == uint64(b.DeviceID) {
+			id := row.Attempt.DeviceID
+			if id == uint64(b.DeviceID) || id == 0 && (in.Epoch != 0 || row.Device == in.DeviceToken) {
 				out.Open++
 				out.Pods = append(out.Pods, row.Attempt.Holder.PodUID)
 			}
@@ -140,6 +160,26 @@ func (api *Api) settleReplacement(ctx context.Context, in unitswap.Request) (uni
 	}, api.activationTx(db)...)
 	return out, err
 }
+
+// lockUnenforced holds the owner fence, so that the tenant cannot begin to enforce claims before the
+// caller commits. Its broker sends leave a row as well, but only for the device token.
+func (api *Api) lockUnenforced(tx *gorm.DB) error {
+	if !api.checksControl() {
+		return errControlDeferred
+	}
+	active, err := api.readCommandActivation(tx, false)
+	if err == nil && active.Verified {
+		err = unitswap.ErrBlocked
+	}
+	return err
+}
+
+// unitClosedToCommand matches a command whose device is being replaced, or was replaced after the
+// command was made. A claim without a reservation has no other check of it.
+const unitClosedToCommand = `EXISTS (SELECT 1 FROM unit_admission_gates g
+ WHERE g.tenant_id = commands.tenant_id AND g.device_id = commands.device_incarnation
+ AND (g.closed_at IS NOT NULL AND g.released_at IS NULL OR g.generation > COALESCE((SELECT u.unit_generation
+  FROM command_units u WHERE u.tenant_id = commands.tenant_id AND u.command_id = commands.id), 0)))`
 
 // responseOnTerminal preserves ordinary terminal replay semantics while
 // refusing answers to work closed by replacement.

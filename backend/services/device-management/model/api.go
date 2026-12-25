@@ -255,6 +255,9 @@ type Api struct {
 	// (ErrCredentialMisconfigured); nothing falls back to storing or comparing plaintext.
 	DeviceSecretKey *credential.DeviceSecretKey
 
+	// DeviceAuthMode is the configured one. A replacement confirmation warns when it is not "required".
+	DeviceAuthMode string
+
 	// EnrollmentKeys digest the shared secret of every provisioning profile and the secret of
 	// every device claim a create, update or initiate carries, each under a key of its own.
 	// They are different keys from DeviceSecretKey, derived from the same root key

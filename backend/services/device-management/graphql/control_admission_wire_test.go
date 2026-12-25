@@ -34,6 +34,8 @@ const admissionDoc = `query($i: ControlAdmissionInput!) { controlAdmission(input
 type admissionRig struct {
 	api    *model.Api
 	tenant string
+	// trace records the statements of a rig whose pools were opened with it already installed.
+	trace *admissionSQLTrace
 }
 
 func (r admissionRig) as(c *auth.Claims) context.Context {
@@ -233,14 +235,25 @@ func (l *admissionSQLTrace) Trace(_ context.Context, _ time.Time, sql func() (st
 	l.statements = append(l.statements, statement)
 }
 
+// traceAdmissionSQL records the statements run through the api from here on. A pool opened from the
+// api later inherits the logger; one opened earlier does not.
+func traceAdmissionSQL(api *model.Api) *admissionSQLTrace {
+	trace := &admissionSQLTrace{Interface: logger.Default}
+	api.RDB.Database = api.RDB.Database.Session(&gorm.Session{Logger: trace})
+	return trace
+}
+
 func TestCommandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T) {
 	commandControlEvidenceReadsNeverHeldBatchInOneStatement(t, newAdmissionRig(t))
 }
 
 func commandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T, r admissionRig) {
 	t.Helper()
-	trace := &admissionSQLTrace{Interface: logger.Default}
-	r.api.RDB.Database = r.api.RDB.Database.Session(&gorm.Session{Logger: trace})
+	trace := r.trace
+	if trace == nil {
+		trace = traceAdmissionSQL(r.api)
+	}
+	trace.statements = nil
 	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
 		claimGeneration observedAt entries { deviceToken outcome state }
 	} }`

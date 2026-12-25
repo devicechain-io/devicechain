@@ -84,7 +84,9 @@ func TestReplacementRoutesPostgres(t *testing.T) {
 		Generic: &generic, DeviceTypeTokens: []string{gw.Token + "-type"},
 	})
 	require.NoError(t, err)
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return checkUnitIntegrations(tx, d, clause.Locking{Strength: "SHARE"}) }))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return checkUnitIntegrations(tx, d, clause.Locking{Strength: "SHARE"}, &unitRoutes{strict: true})
+	}))
 	require.NoError(t, db.Create(&IntegrationDeviceType{IntegrationId: sender.ID, DeviceTypeId: d.DeviceTypeId}).Error)
 	refused(t, "HTTP webhook")
 	require.NoError(t, db.Delete(&alias).Error)
@@ -184,7 +186,7 @@ func TestReplacementRouteDeviceWaitPostgres(t *testing.T) {
 	defer tx.Rollback()
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.api.prepareUnit(f.ctx, d, "tech", nil)
+		_, err := f.api.prepareUnit(f.ctx, d, "tech", nil, nil)
 		done <- err
 	}()
 	waiting()
