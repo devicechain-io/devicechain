@@ -769,7 +769,7 @@ type AgentIntentProposalOutcome {
     expiresAt: String
     """(Preview: may change in a minor release.) How many devices the group holds."""
     targetCount: Int!
-    """(Preview: may change in a minor release.) What the platform found when it checked the document, as previewIntent answers it. Null for a repeated request."""
+    """(Preview: may change in a minor release.) What the platform found when it checked the document, as previewIntent answers it. Null for a repeated request and for a refusal by policy, which is asked before the document is checked. A refused document carries the refusal alone, and names another intent only to a token holding intent:read."""
     preview: IntentPreview
 }
 

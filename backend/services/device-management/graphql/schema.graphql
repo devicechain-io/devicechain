@@ -6667,7 +6667,7 @@ type AgentProposal {
     bulkChange: AgentBulkChange
 }
 
-"""(Preview: may change in a minor release.) A bulk change an agent proposed, as the platform planned it. An approval binds to this plan: when the change or its devices no longer produce the same contract digest, the proposal is refused instead of carried out."""
+"""(Preview: may change in a minor release.) A bulk change an agent proposed, as the platform planned it. An approval binds to this plan: when the change or its devices no longer produce the same contract digest, or for config.set a device holds another value for the key, the proposal is refused instead of carried out."""
 type AgentBulkChange {
     """(Preview: may change in a minor release.) The name the bulk change will have."""
     name: String!
@@ -6685,7 +6685,7 @@ type AgentBulkChange {
     ambiguityThreshold: Int
     """(Preview: may change in a minor release.) How long a device has to answer, in seconds."""
     settleDeadlineSeconds: Int!
-    """(Preview: may change in a minor release.) For config.set, what the devices hold for the key now, most common first, at most 20 distinct values. Empty for other kinds."""
+    """(Preview: may change in a minor release.) For config.set, what the devices hold for the key now, most common first, at most 20 distinct values. Empty for other kinds. Needs device:read."""
     currentValues: [AgentBulkChangeCurrentValue!]!
 }
 
@@ -9478,8 +9478,8 @@ type Mutation {
     (Preview: may change in a minor release.) An AI agent asks for one bulk change
     over a list of devices. Only an agent's token holding bulkchange:propose may call it. The
     platform plans the change now and changes nothing. The final approval plans it again: the
-    same plan is created and started as the approving person, and any other plan ends the
-    proposal REFUSED (DEPENDENCY_CHANGED). Refused unless the tenant's agent policy names
+    same plan is created and started as the approving person, and any other plan, or for
+    config.set another value held by a device, ends the proposal REFUSED (DEPENDENCY_CHANGED). Refused unless the tenant's agent policy names
     tools.bulkChanges.
     """
     proposeBulkChange(
@@ -12188,6 +12188,6 @@ type AgentBulkChangeProposalOutcome {
     expiresAt: String
     """(Preview: may change in a minor release.) How many devices the proposal names."""
     targetCount: Int!
-    """(Preview: may change in a minor release.) The plan the platform computed, or null for a repeated request."""
+    """(Preview: may change in a minor release.) The plan the platform computed. Null for a repeated request and for a refusal that is not the plan's own: a policy that refuses is asked before anything is planned."""
     plan: BulkChangePlan
 }
