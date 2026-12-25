@@ -35,8 +35,13 @@ func actingPG(t *testing.T, n int) *actingEnv {
 	}
 	e := actingOn(t, &driveEnv{postEnv: &postEnv{api: api, ctx: ctx}, devs: devs})
 	t.Cleanup(func() {
-		_, err := api.SetIntentExecutionPolicy(context.WithoutCancel(ctx), false, "test-cleanup")
-		require.NoError(t, err)
+		ctx := context.WithoutCancel(ctx)
+		var waves []string
+		require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperation{}).Where("dispatch = ?", FleetDispatchRunning).Pluck("token", &waves).Error)
+		for _, wave := range waves {
+			_, err := api.AbortFleetOperation(ctx, wave, "test-cleanup")
+			require.NoError(t, err)
+		}
 	})
 	return e
 }
