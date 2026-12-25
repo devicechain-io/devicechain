@@ -7,15 +7,18 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-microservice/test/ownerqual"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -463,5 +466,59 @@ func TestClaimsV20CDSwitchWithWaitingCommandsPostgres(t *testing.T) {
 	require.Zero(t, verdicts)
 	for _, cmd := range waiting {
 		require.Zero(t, send(cmd), "%s without a verdict", cmd.Status)
+	}
+}
+
+// An enforcing tenant's command reaches a real broker exactly once and ends SENT, through the
+// dispatcher's own reservation, candidate query and publish. The release is installed in the
+// transport, so the claim takes the released placement as it does in production. A woken command
+// and one of a batch take the same claim. The adapter route is refused by it, not by a failed read.
+func TestClaimsV20CDEnforcedSendPostgres(t *testing.T) {
+	for name, seed := range map[string]func(*testing.T, *Api, context.Context) error{
+		"queued": func(*testing.T, *Api, context.Context) error { return nil },
+		"held, then woken": func(_ *testing.T, api *Api, ctx context.Context) error {
+			if err := api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", "mqtt").UpdateColumn("status", CommandHeld.String()).Error; err != nil {
+				return err
+			}
+			_, err := api.ReleaseHeldForDevice(ctx, "pump")
+			return err
+		},
+		"held": func(_ *testing.T, api *Api, ctx context.Context) error {
+			return api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", "mqtt").UpdateColumn("status", CommandHeld.String()).Error
+		},
+		"batch": func(t *testing.T, api *Api, ctx context.Context) error {
+			batch := &CommandBatch{Name: "reboot", OriginClass: sql.NullString{String: string(control.ClassManual), Valid: true}}
+			batch.Token = "batch"
+			require.NoError(t, api.RDB.DB(ctx).Create(batch).Error)
+			return api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", "mqtt").UpdateColumn("batch_id", batch.ID).Error
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// newDispatchFixture replaces the boundary and has no transport, so build on the real API.
+			api := newPostgresApiOn(t, "dcdispatchenforced")
+			ctx := as(tenantCtx(), personClaims())
+			sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+			require.NoError(t, sys.Exec(`TRUNCATE commands, command_batches, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
+				command_control_verdicts, command_control_floors, control_activation_identities, control_activation_releases,
+				control_activation_stages, control_admission_policies, purged_tenants CASCADE`).Error)
+			f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: handoff.GateOpen}}
+			f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
+			pgCommand(t, api, ctx, "mqtt", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+			require.NoError(t, seed(t, api, ctx))
+			require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
+			installReleasedCommandOwner(t, f.db, 17, 3)
+			require.NoError(t, f.db.Create(&f.gate).Error)
+			op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+			op.Epoch, op.Revision, op.RequestID = 17, 3, "17"
+			_, release := ownerqual.Owned(t, f.ctx, f.API, &op)
+			f.API.OwnerTransport = release()
+			f.API.PlacementMirror = f.API.OwnerTransport.Mirror
+
+			_, sent, err := f.API.MarkSentByToken(f.ctx, "mqtt")
+			require.ErrorIs(t, err, errControlDeferred)
+			require.False(t, sent)
+			exerciseLiveSend(t, f, handoff.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: "mqtt",
+				Transport: handoff.MQTT, Site: handoff.SiteMQTT}, liveSends["acknowledged"])
+		})
 	}
 }
