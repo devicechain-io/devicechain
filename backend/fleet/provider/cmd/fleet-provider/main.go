@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-fleet/usage"
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/jackc/pgx/v5"
@@ -26,6 +27,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -108,6 +110,7 @@ func serve(runtime serverRuntime) error {
 
 	launch := func(target clusterReader, reader client.Reader) {
 		go observeCluster(ctx, store, target, reader)
+		go collectUsage(ctx, usage.NewStore(db), target, reader)
 	}
 	if err := startReaders(os.Getenv("DC_PROVIDER_CLUSTER_READERS"), newReader, launch); err != nil {
 		return err
@@ -204,7 +207,7 @@ func startReaders(path string, build func(clusterReader, *runtime.Scheme) (clien
 		return errors.New("invalid provider cluster reader configuration")
 	}
 	scheme := runtime.NewScheme()
-	if err := dcv1beta1.AddToScheme(scheme); err != nil {
+	if err := errors.Join(dcv1beta1.AddToScheme(scheme), corev1.AddToScheme(scheme)); err != nil {
 		return err
 	}
 	clients := make([]client.Reader, len(readers))
@@ -253,6 +256,23 @@ func observeCluster(ctx context.Context, store *provider.PostgresStore, target c
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		}
+	}
+}
+
+// collectUsage reads the usage reports of the cluster's instances. It starts one observation
+// later than observeCluster, which finds the instances.
+func collectUsage(ctx context.Context, store *usage.Store, target clusterReader, reader client.Reader) {
+	wait := pollInterval
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = usage.CollectInterval
+		if err := store.CollectCluster(ctx, target.Project, target.ClusterID, reader); err != nil {
+			log.Print("recording provider usage failed")
 		}
 	}
 }
