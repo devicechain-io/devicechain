@@ -544,7 +544,6 @@ func (r admissionRig) store(t *testing.T) admissionStore {
 // down group version and a missing device, by a service and by people, it changes no claim, no
 // generation, no membership (it repairs nothing), no attribute, and counts no observation.
 func admissionIsInert(t *testing.T, r admissionRig) {
-	require.False(t, control.Enforced, "this release records only")
 	operator := r.operator()
 	placeHold(t, operator, deviceHoldRequest("acme-pump"))
 	placeHold(t, operator, groupHoldRequest("north", 1))

@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -206,22 +208,95 @@ func TestReadinessPathRequiresCommittedTenantShadowObservation(t *testing.T) {
 	check(true)
 }
 
+// A lone command is sent before its verdict exists. The dispatch still passed the
+// journalled boundary; one that read no floor proves nothing.
+func TestReadinessPathCountsADispatchAheadOfItsVerdict(t *testing.T) {
+	now, generation := time.Now().UTC(), int64(1)
+	for _, tc := range []struct {
+		name       string
+		stage      Stage
+		result     control.Outcome
+		reason     control.Reason
+		generation *int64
+		want       bool
+	}{
+		{"verdict not computed yet", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonVerdictExpired, &generation, true},
+		{"floor late", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonFloorStale, &generation, true},
+		{"floor never read", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonFloorStale, nil, false},
+		{"floor uninitialized", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonFloorUninitialized, &generation, false},
+		{"unknown", StageCommandDispatch, control.OutcomeUnknown, control.ReasonVerdictExpired, &generation, false},
+		{"another stage", StageCommandEnqueue, control.OutcomeWouldDefer, control.ReasonVerdictExpired, &generation, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := putest.NewSQLiteDB(t, &Row{}).WithContext(core.WithTenant(t.Context(), "acme"))
+			require.NoError(t, tx.Create(&Row{TenantId: "acme", Stage: tc.stage, EffectID: "effect", Point: "reboot",
+				Kind: control.KindDirect, Mode: control.ModeShadow, Action: control.ActionContinue, Baseline: BaselineCommitted,
+				Decision: control.Decision{Result: tc.result, Reason: tc.reason, Generation: tc.generation}, InsertedAt: &now}).Error)
+			found, err := ObservedPath(tx, "acme", now, tc.stage, "", BaselineCommitted)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, found)
+		})
+	}
+}
+
 func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
-	var j Journal
-	clock := time.Unix(1000, 0)
-	now := func() time.Time { return clock }
-	release, ok := j.admitReadiness(now)
-	require.True(t, ok)
-	_, ok = j.admitReadiness(now)
-	require.False(t, ok, "a second read while one runs")
-	release()
-	clock = clock.Add(readinessSpacing - time.Millisecond)
-	_, ok = j.admitReadiness(now)
-	require.False(t, ok, "a read before the spacing has passed")
-	clock = clock.Add(time.Millisecond)
-	release, ok = j.admitReadiness(now)
-	require.True(t, ok, "a read once the spacing has passed")
-	release()
+	synctest.Test(t, func(t *testing.T) {
+		var j Journal
+		start := time.Now()
+		release, err := j.admitReadiness(t.Context())
+		require.NoError(t, err)
+		require.Zero(t, time.Since(start), "the first read does not wait")
+		var order []int
+		for i := range 3 {
+			go func() {
+				release, err := j.admitReadiness(t.Context())
+				require.NoError(t, err)
+				order = append(order, i)
+				require.Equal(t, time.Duration(i+1)*(ReadinessSpacing+100*time.Millisecond), time.Since(start))
+				time.Sleep(100 * time.Millisecond)
+				release()
+			}()
+			synctest.Wait()
+		}
+		time.Sleep(100 * time.Millisecond)
+		release()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.Equal(t, []int{0, 1, 2}, order, "in the order they came")
+	})
+}
+
+// A read that gets no turn is refused in time, and does not keep the turn or a place.
+func TestReadinessWaitIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var j Journal
+		release, err := j.admitReadiness(t.Context())
+		require.NoError(t, err)
+		start := time.Now()
+		var refused atomic.Int32
+		for range readinessQueue {
+			go func() {
+				_, err := j.admitReadiness(t.Context())
+				require.ErrorIs(t, err, ErrReadinessBusy)
+				require.Equal(t, ReadinessWait, time.Since(start))
+				refused.Add(1)
+			}()
+		}
+		synctest.Wait()
+		_, err = j.admitReadiness(t.Context())
+		require.ErrorIs(t, err, ErrReadinessBusy)
+		require.Zero(t, time.Since(start), "a full queue refuses at once")
+		time.Sleep(ReadinessWait + time.Millisecond)
+		require.EqualValues(t, readinessQueue, refused.Load())
+		release()
+		gone, cancel := context.WithTimeout(t.Context(), ReadinessSpacing/2)
+		defer cancel()
+		_, err = j.admitReadiness(gone)
+		require.ErrorIs(t, err, ErrReadinessBusy, "the caller's own deadline ends the wait")
+		release, err = j.admitReadiness(t.Context())
+		require.NoError(t, err)
+		release()
+	})
 }
 
 type readinessTransactionBeginner struct {

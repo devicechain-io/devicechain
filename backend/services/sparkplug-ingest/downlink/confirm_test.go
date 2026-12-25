@@ -90,7 +90,7 @@ func TestAReportOfTheRequestedValueConfirmsTheCommand(t *testing.T) {
 	assert.JSONEq(t, `5`, string(ev.Value))
 	assert.Equal(t, config.HostRolePrimary, ev.HostRole)
 	assert.Equal(t, devT.Topic(), ev.Wire.Topic, "the evidence names the topic the command went to")
-	assert.Equal(t, "abc", ev.Wire.SHA256, "the evidence keeps the digest of the bytes that were sent")
+	assert.Equal(t, byBuild("abc", permittedDigest), ev.Wire.SHA256, "the evidence keeps the digest of the bytes that were sent")
 	require.Eventually(t, func() bool { return r.store.len() == 0 }, confirmWait, 5*time.Millisecond, "the record was not deleted after the response")
 	assert.Equal(t, 1, r.result(ResultConfirmed))
 	assert.Zero(t, r.result(ResultUnconfirmed))

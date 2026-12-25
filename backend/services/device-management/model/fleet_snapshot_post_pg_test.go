@@ -96,10 +96,10 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 		{Key: "z", ValueType: "LONG"}, {Key: "k", ValueType: "STRING"}, {Key: "x", ValueType: "STRING"}})
 	require.NoError(t, err)
 
-	// Publish and sync through the pool at the effect boundary: the poster has already
-	// read v1 by then, and the publish commits before it takes the configuration lock.
+	// Publish through the pool at the effect boundary: the poster has already read v1 by
+	// then, and the publish commits before it takes the configuration lock. A sync cannot
+	// run there: where claims are enforced it waits for the device lock, which the poster holds.
 	var v2 *uint
-	var synced *DeviceConfigurationRevision
 	committed := false
 	fleetEffectHook = func() {
 		if committed {
@@ -114,10 +114,6 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 		_, v2, err = activeConfigurationDeclaration(f.db, e.dev.ID)
 		require.NoError(t, err)
 		require.NotEqual(t, *v1, *v2)
-		synced, err = f.api.SyncDeviceConfiguration(ctx, e.dev.Token, 0)
-		require.NoError(t, err)
-		require.NotNil(t, synced)
-		require.Equal(t, *v2, *synced.ProfileVersionId)
 	}
 	defer func() { fleetEffectHook = nil }()
 	posted, err := f.api.PostFleetLine(f.ctx, e.op.ID, e.line.ID, e.lease)
@@ -129,10 +125,14 @@ func TestFleetPGSnapshotPlanPostRacesPublish(t *testing.T) {
 	require.NoError(t, f.db.Where("device_id = ?", e.dev.ID).Order("revision").Find(&revs).Error)
 	require.NotEmpty(t, revs)
 	latest := revs[len(revs)-1]
-	require.Greater(t, latest.Revision, synced.Revision)
 	require.NotNil(t, latest.ProfileVersionId)
 	require.Equal(t, *v2, *latest.ProfileVersionId, "a revision minted after the publish must carry the published version")
 	require.JSONEq(t, `{"k":"new","x":"on","z":7}`, string(latest.Document))
+
+	synced, err := f.api.SyncDeviceConfiguration(f.ctx, e.dev.Token, 0)
+	require.NoError(t, err)
+	require.NotNil(t, synced)
+	require.Equal(t, latest.Revision, synced.Revision, "a sync after the post finds the document current")
 }
 
 // A publish on every attempt exhausts the retry budget. The line must then be left

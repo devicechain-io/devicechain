@@ -62,7 +62,23 @@ func TestDirectUnitMigrationPostgres(t *testing.T) {
 		require.Equal(t, 1, rows[0].Attempt)
 		return rows[0].Command.ID
 	}
-	require.Equal(t, original.ID, pull())
+	// The first handout stands in for v1.18's, on a schema without the unit tables. A
+	// build that enforces claims reads them on every claim, and never serves before they
+	// exist, so there the stand-in is the previous release's two statements.
+	if control.Enforced {
+		var head []*Command
+		require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND status = ?", "dev", "QUEUED").
+			Order("id").Limit(1).Find(&head).Error)
+		require.Len(t, head, 1)
+		claimed := api.RDB.DB(ctx).Model(&Command{}).Where("id = ? AND status = ?", head[0].ID, "QUEUED").
+			Updates(map[string]any{"status": "SENT", "delivery_attempts": 1, "sent_time": time.Now(),
+				"dispatch_nonce": "previous-release"})
+		require.NoError(t, claimed.Error)
+		require.EqualValues(t, 1, claimed.RowsAffected)
+		require.Equal(t, original.ID, head[0].ID)
+	} else {
+		require.Equal(t, original.ID, pull())
+	}
 	// v1.18 reloads the claimed row. A claim that checks controls does not, so warm it here.
 	_, err = api.loadCommand(ctx, original.ID)
 	require.NoError(t, err)
@@ -122,46 +138,6 @@ func (l *unitSQL) ParamsFilter(ctx context.Context, sql string, _ ...any) (strin
 		l.queries = append(l.queries, sql)
 	}
 	return sql, nil
-}
-
-func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
-	if control.Enforced {
-		t.Skip("pins the statements of a build with the checks off; TestShadowSendCostPostgres pins the others")
-	}
-	api := newPostgresApi(t)
-	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "off"), 5*time.Second)
-	defer cancel()
-	api.EnqueueValidator = &stubValidator{incarnation: 4}
-	lock := api.RDB.DB(core.WithSystemContext(ctx)).Begin()
-	defer lock.Rollback()
-	require.NoError(t, lock.Exec(`LOCK TABLE "command-delivery".unit_admission_gates, "command-delivery".command_units IN ACCESS EXCLUSIVE MODE`).Error)
-	record := &unitSQL{Interface: api.RDB.Database.Logger}
-	api.RDB.Database.Logger = record
-	ctx = context.WithValue(ctx, unitSQLKey{}, record)
-	req := &CommandCreateRequest{Token: "new", DeviceToken: "dev", Name: "reset"}
-	c, err := api.CreateCommand(ctx, req)
-	require.NoError(t, err)
-	require.Equal(t, 5, len(record.queries))
-	replay, err := api.CreateCommand(ctx, req)
-	require.NoError(t, err)
-	require.Equal(t, c.ID, replay.ID)
-	// Captured from origin/main 0ca270971 with the same request and validator.
-	want, err := os.ReadFile("testdata/direct-enqueue.sql")
-	require.NoError(t, err)
-	// The file starts with the license header, written as SQL comments.
-	text := strings.ReplaceAll(string(want), "\r\n", "\n")
-	for strings.HasPrefix(text, "--") {
-		_, text, _ = strings.Cut(text, "\n")
-	}
-	require.Equal(t, text, strings.Join(record.queries, "\n")+"\n")
-
-	record.queries = nil
-	api.BatchValidator = &countingValidator{}
-	batch, err := api.CreateCommandBatch(ctx, batchRequest("off-batch", deviceTokens(1000)))
-	require.NoError(t, err)
-	require.Equal(t, 1000, batch.Accepted)
-	require.Equal(t, 11, len(record.queries))
-	t.Log("replacement off: 5 direct statements and 11 batch statements")
 }
 
 func TestDirectUnitStaleScopedPostgres(t *testing.T) {

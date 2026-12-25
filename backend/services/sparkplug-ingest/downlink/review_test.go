@@ -80,9 +80,10 @@ func TestADrainStopsWhenTheSendHandsTheRowBack(t *testing.T) {
 func TestADrainLocatesTheDeviceAgainForEveryBatch(t *testing.T) {
 	r := newRig(t)
 	r.fetcher.rows = rows(8) // two batches of four
-	r.claimer.onClaim = func(token string) {
-		r.fetcher.remove(token)
-		if token == "d4" { // the last of the first batch: the node dies
+	r.claimer.onClaim = func(token string) { r.fetcher.remove(token) }
+	sent := 0
+	r.src.duringPublish = func() {
+		if sent++; sent == 4 { // the last of the first batch: the node dies
 			r.src.mu.Lock()
 			delete(r.src.index, "pump-1")
 			r.src.mu.Unlock()
@@ -190,7 +191,7 @@ func TestOnlyAnEndedTermIsReSent(t *testing.T) {
 	r := newRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	r.src.publishErr = &host.PublishIndeterminateError{Err: errBoom}
-	r.src.afterHook = cancel
+	r.src.duringPublish = cancel
 	w, _ := r.msg("acme", "pump-1", "c", CommandWrite, writeCmd("Setpoint", 5), nil)
 	r.d.live(ctx, w)
 	assert.False(t, r.log.has("park:"), "a command that may have been published was parked for a second send")

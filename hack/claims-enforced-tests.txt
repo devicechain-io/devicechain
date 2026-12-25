@@ -17,6 +17,7 @@ backend/services/command-delivery model TestALostFloorPageCostsNoOtherPage enfor
 backend/services/command-delivery model TestARefusedFloorFailsAlone enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestASlowStoreIsNoFailedTurn enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestATurnCutShortIsNoFailure enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestAcknowledgementLosingConditionalUpdate needs-pg:TestPullAckRaceOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery model TestBrokerProofs enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestBrokerProofsFollowTheServersIssuerName enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestBrokerProofsRefuseAnotherProducerOperationAndKey enforce  # its setup writes an ENFORCE policy or stage
@@ -33,7 +34,6 @@ backend/services/command-delivery model TestBrokerSettlementRequeuesProvenNoSend
 backend/services/command-delivery model TestBrokerSettlementRetriesExactReceiptAfterWriteFailure enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestBrokerSettlementSurvivesLostStatus enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestCampaignRecoversEnforcedDecision enforce  # its setup writes an ENFORCE policy or stage
-backend/services/command-delivery model TestCampaignReplicaLockFailureAbortsDispatchDeleteAndDisable needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
 backend/services/command-delivery model TestCancelledBatchStopsEveryHandOutOfTheDevice enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestClaimsV20CDDrainLegacySentAndSettlement enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestClaimsV20CDEnqueueMarker enforce  # its setup writes an ENFORCE policy or stage
@@ -86,6 +86,7 @@ backend/services/command-delivery model TestDispatchSendRightKeepsItsOriginalSta
 backend/services/command-delivery model TestDispatchSettleAfterRevocation enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingBuildStillRefreshesShadowVerdicts enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingFloorBatchBeyondOnePage enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestEnforcingFloorBatchClockAfterTheUpsert enforce  # its mocked floors carry no released owner; TestPostgresFloorEvidenceLapsesInTheUpsertWait covers the clock read after the upsert on the enforcing build
 backend/services/command-delivery model TestEnforcingFloorBatchFullPage enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingFloorBatchNeedsTheTenantsOwnEvidence enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestEnforcingFloorBatchTenantContinuity enforce  # its setup writes an ENFORCE policy or stage
@@ -137,6 +138,7 @@ backend/services/command-delivery model TestSettleControlFloorFollowsTheSignedRo
 backend/services/command-delivery model TestShadowBacklogCannotSpendEnforcingVerdictTick enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestShadowSchedulerMatchesV118Overlap enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestSignedDispatchRecoverySurvivesTakeoverAndLostReplies enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery model TestSparkplugTenantClaims enforce  # needs a released owner; TestSparkplugTenantClaimsWithAReleasedOwner runs it on the enforcing build
 backend/services/command-delivery model TestStalledQuestionCannotStarveItsTenant enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestStalledTenantsCannotStarveAVerdict enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestStampedDispatchClaims enforce  # its setup writes an ENFORCE policy or stage
@@ -145,6 +147,9 @@ backend/services/command-delivery model TestUnenforcedSettleReadsTheToken enforc
 backend/services/command-delivery model TestUnresolvedHandoffIsNeverCalledUndelivered enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestV112CommandJournalKeepsBaselineWithEnforceAndTimeout enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestVerdictTailAfter512Stalls enforce  # its setup writes an ENFORCE policy or stage
+backend/services/command-delivery processor TestRosterConsumerOrdersFactsWithoutResumingStaleEnables needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestShadowDispatchNeedsAdmission needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/command-delivery processor TestStrandedNeverRearmsAcknowledgedPull needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestAClaimRefusedForADisabledDeviceIsNotCountedAsLost needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestACommandThatCanNeverBePublishedStopsAtTheBoundAndBlamesThePlatform needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestACommandThatSucceedsOnItsSecondAttemptIsNotTreatedAsPoison needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
@@ -194,27 +199,31 @@ backend/services/command-delivery processor TestWithoutASourceDispatchDoesNotWai
 backend/services/command-delivery processor TestWritebackRequiresOriginalResponse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestWritebackTruncatedResponse needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/command-delivery processor TestWritebackWithoutNonce needs-pg:TestShippedDispatchOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestConfigurationDeliveryLoop needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestForgedReportsAreRefused needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestMalformedAndOversizedReportsAreDeadLettered needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestReportsAreTenantIsolated needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
+backend/services/device-management . TestUpdateFamilyReportsAreLeftToUpdateManagement needs-pg:TestShippedConfigDeliveryOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/device-management graphql TestALiveHoldRefusesNoEffect off-build  # checks the switched-off build
-backend/services/device-management graphql TestControlAdmissionChangesNothing off-build  # checks the switched-off build
 backend/services/device-management graphql TestShadowAttributeWriteWireAndCost off-build  # checks the switched-off build
 backend/services/device-management model TestARestoredRevisionIsDeliveredOnlyAfterItCommits needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/device-management model TestAttributeWriteRechecksFloorAtCommit enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestCapturedBulkLineDoesNotSendAnotherHeldKey enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsActivationRequiresReadCommitted enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsDeferredDependencyClock enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsDeviceDeleteRespectsPrepare enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsEvidenceRoundTrip enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsFacetProtocolRemainsClosed enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsMissingActivationRetries enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsOldWriterReservationSurvivesProjectionLoss enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsPatchPreflightAndHoldConversion enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsPostAndSettle enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsPostgresCleanup enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsRefuseAndNeverSettle enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementRefusesAnotherActivationAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementWaitsForAPullAfterTheTypeChange enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementWaitsForEarlierSends enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementChecksTheRoutesAgainAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementNeedsRequiredDeviceAuthentication enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementRefusesATenantThatDoesNotEnforce off-build  # checks the switched-off build
-backend/services/device-management model TestClaimsRequirementByOperation enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsStageFenceBeforeFirstPolicy enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsUncertaintyRetriesLegacyLine enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsWriterPostgresBoundary enforce  # its setup writes an ENFORCE policy or stage

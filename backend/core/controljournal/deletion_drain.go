@@ -22,9 +22,11 @@ var ErrSendsOpen = errors.New(handoff.PurgeHeldReason)
 // command-delivery. It commits a delivery hold, so that no new send starts, and
 // returns ErrSendsOpen until none is open: nothing settles under a fence.
 //
-// It ends no send itself. A running command-delivery process ends its own, with
-// its own proof, and an operator decides those of a stopped one. Once the fence
-// stands there is nothing to close, and the hold could not be written.
+// A running command-delivery process ends its own sends, with its own proof. An
+// ordinary (SHADOW) send still in flight after 5 minutes is taken as abandoned,
+// so it is ended here as "may have been sent". An operator decides every other send
+// of a stopped process. Once the fence stands there is nothing to close, and the
+// hold could not be written.
 //
 // owner runs inside the transaction, refuses a tenant that is not being deleted
 // and returns its incarnation.
@@ -61,6 +63,12 @@ func CloseDeliveryForDeletion(db *gorm.DB, tenant string, owner func(*gorm.DB) (
 			tenant, incarnation, hash[:]).Error; err != nil {
 			return err
 		}
+		if err := tx.Exec(`UPDATE "command-delivery".command_dispatch_reservations SET state = ?
+ WHERE tenant_id = ? AND state = ? AND attempt::jsonb #>> '{Holder,Workload}' = ?
+ AND start_before < clock_timestamp() - interval '5 minutes'`,
+			handoff.HandedOff, tenant, handoff.InFlight, handoff.ShadowBrokerWorkload).Error; err != nil {
+			return err
+		}
 		var rows []struct {
 			CommandID uint
 			State     string
@@ -81,6 +89,6 @@ func CloseDeliveryForDeletion(db *gorm.DB, tenant string, owner func(*gorm.DB) (
 	if err != nil || open == 0 {
 		return err
 	}
-	return fmt.Errorf("%w: %d command send(s) still open (%s); a running command-delivery ends its own, "+
-		"an operator decides those of a stopped process", ErrSendsOpen, open, strings.Join(sample, ", "))
+	return fmt.Errorf("%w: %d command send(s) still open (%s); a running command-delivery ends its own. "+
+		"After a stopped one, ordinary sends end 5 minutes after they began, and an operator decides those under enforcement", ErrSendsOpen, open, strings.Join(sample, ", "))
 }

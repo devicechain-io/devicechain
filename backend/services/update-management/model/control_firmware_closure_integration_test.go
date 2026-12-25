@@ -28,7 +28,7 @@ func newClosurePG(t *testing.T, devices int) *closurePG {
 	t.Helper()
 	e := newPGRollouts(t, devices)
 	registerIssuerPG(t, e)
-	f := &closurePG{pgRollouts: e, api: e.replica(),
+	f := &closurePG{pgRollouts: e, api: e.bareReplica(),
 		policy: cj.Policy{TenantId: e.tenant, Requested: control.ModeShadow, Effective: control.ModeShadow}}
 	f.api.issuerEnabledForTest, f.api.issuerBoot = true, firstIssuer
 	f.api.SetControlPolicySource(func(context.Context, string) (cj.Policy, error) {

@@ -410,6 +410,9 @@ func (r *ControlEvidenceReader) ReadDispatch(ctx context.Context, req h.ReserveR
 		return out, controljournal.ErrInvalidEvidence
 	}
 	e := c.DispatchEffect()
+	// This read belongs to one command being sent, and neither caller holds a lock across it. Refused
+	// at once for want of a reader slot, the command would wait for the next sweep.
+	ctx = core.WithEvidenceWait(ctx)
 	answer, err := r.readControlEvidence(ctx, []string{c.DeviceToken}, c.Name, model.ControlEffect{Class: e.Stamp.Class, Kind: e.Kind, Writer: e.Stamp.Writer}, true, &out)
 	if err != nil {
 		return model.DispatchObservation{}, err

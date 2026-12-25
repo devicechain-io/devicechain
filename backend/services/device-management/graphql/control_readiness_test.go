@@ -4,9 +4,11 @@
 package graphql
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/graph-gophers/graphql-go"
@@ -31,6 +33,6 @@ func TestControlAdmissionReadinessProbeRequiresUserManagement(t *testing.T) {
 
 	allowed := probe(&auth.ReadinessBinding{Tenant: "acme", Area: controljournal.DeviceManagement, WriterUID: "writer-pod"})
 	require.Empty(t, allowed.Errors)
-	require.JSONEq(t, `{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"writer-pod",
-		"writerProtocol":3,"canEnforce":false,"transports":[]}}`, string(allowed.Data))
+	require.JSONEq(t, fmt.Sprintf(`{"controlAdmissionReadinessEvidence":{"tenant":"acme","writerUID":"writer-pod",
+		"writerProtocol":3,"canEnforce":%t,"transports":[]}}`, control.Enforced), string(allowed.Data))
 }

@@ -6,12 +6,12 @@ package verify
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/devicechain-io/dc-command-delivery/internal/cdtest"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
@@ -64,7 +64,7 @@ func TestEnqueueIdentityPrecedesValidation(t *testing.T) {
 			} else {
 				db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 				require.NoError(t, err)
-				controltest.Tables(t, db)
+				cdtest.Tables(t, db)
 				require.NoError(t, rdb.RegisterTenantScoping(db))
 				require.NoError(t, db.AutoMigrate(&model.Command{}, &model.DeviceGate{}))
 				api := model.NewApi(&rdb.RdbManager{Database: db})

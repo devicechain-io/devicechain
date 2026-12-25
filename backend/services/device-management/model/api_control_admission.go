@@ -24,7 +24,7 @@ import (
 // control admission WOULD say about one effect on each of a list of devices.
 //
 // 🔴 IT IS EVIDENCE. Nothing here refuses, delays or re-routes anything, and no caller may
-// treat an answer as a refusal: control.Enforced is a constant false in this build.
+// treat an answer as a refusal: the write or the command itself is judged again when it is made.
 //
 // 🔴 IT IS A READ. It takes no lock, writes no row, moves no counter and repairs nothing. The
 // generation, the clock and every entry come from one coverage snapshot; the

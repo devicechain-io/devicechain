@@ -35,6 +35,9 @@ func TestClaimsV20DMReturnedTenantWritesPostgres(t *testing.T) {
 			activate := func(op j.OwnerOperation) {
 				t.Helper()
 				op.PlacementEpoch = 1
+				if op.Target == control.ModeEnforce {
+					closeRoutesForTest(t, api, ctx)
+				}
 				for _, kind := range []j.ReceiptKind{j.ReceiptStaged, j.ReceiptWritersIdle, j.ReceiptAck, j.ReceiptReleased} {
 					step := op
 					step.Action = kind

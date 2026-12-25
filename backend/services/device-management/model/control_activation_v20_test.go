@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ownerFixture is the operation an owner has opened. ownerStep turns it into one request.
@@ -57,14 +58,75 @@ func ownerStep(api *Api, ctx context.Context, step controljournal.ReceiptKind, o
 	return err
 }
 
+// ownFixture binds ctx to an owner process, as an enforcing build requires of each
+// step, and release then gives api that released owner. The claimsfixture build sets
+// it; without that tag there is no owner to build.
+var ownFixture func(t *testing.T, api *Api, ctx context.Context, op *controljournal.OwnerOperation) (bound context.Context, release func())
+
 func activateFixture(t *testing.T, api *Api, ctx context.Context, epoch, revision int64, target control.Mode) {
 	t.Helper()
+	if control.Enforced { // The owner's signed statement is judged on the real clock.
+		defer func(prev func() time.Time) { fleetClock = prev }(fleetClock)
+		fleetClock = time.Now
+	}
 	op := ownerFixture(ctx, epoch, revision, target)
+	stepCtx, release := ctx, func() {}
+	if target == control.ModeEnforce {
+		closeRoutesForTest(t, api, ctx)
+	}
+	if control.Enforced && ownFixture != nil {
+		stepCtx, release = ownFixture(t, api, ctx, &op)
+	}
 	for _, step := range []controljournal.ReceiptKind{controljournal.ReceiptStaged, controljournal.ReceiptWritersIdle, ownerCommit, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
 		for range 2 {
-			require.NoError(t, ownerStep(api, ctx, step, op), "%s", step)
+			require.NoError(t, ownerStep(api, stepCtx, step, op), "%s", step)
 		}
 	}
+	if target == control.ModeEnforce {
+		release()
+	}
+}
+
+// closeRoutesForTest records both routes an ENFORCE PREPARE pins as closed under the
+// tenant's current placement and erasure epoch, long enough ago to be settled. In
+// production an operator closes them before asking for enforcement. A build that does
+// not fence routes pins nothing, so it needs no record.
+func closeRoutesForTest(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	db := api.RDB.DB(ctx)
+	if !routeFenced(db) {
+		return
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	placement := api.RDB.EvidencePlacementOf(ctx)
+	closed := time.Now().UTC().Truncate(time.Microsecond)
+	binding, err := readRouteBinding(api.RDB.DB(core.WithSystemContext(ctx)), tenant, placement, closed)
+	require.NoError(t, err)
+	for _, route := range pinRoutes {
+		row := DeviceRouteExclusion{TenantId: tenant, Route: route, State: RouteClosed, Generation: 1,
+			PlacementGroup: int64(placement.Group), PlacementEpoch: int64(placement.Generation), ErasureEpoch: binding.epoch,
+			ClosingAt: closed.Add(-2 * mqtt5RouteDrainWait), ClosedAt: &closed, Actor: "fixture", Reason: "enforced fixture"}
+		row.EvidenceDigest, err = row.closureDigest()
+		require.NoError(t, err)
+		require.NoError(t, db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "route"}},
+			DoUpdates: clause.AssignmentColumns([]string{"state", "generation", "placement_group", "placement_epoch", "erasure_epoch",
+				"closing_at", "closed_at", "evidence_digest"})}).Create(&row).Error)
+	}
+}
+
+// releaseForTest gives api the released owner of an ENFORCE activation, which an
+// enforcing build asks for before it lets the tenant's writes through.
+func releaseForTest(t *testing.T, api *Api, ctx context.Context, op controljournal.OwnerOperation) {
+	t.Helper()
+	if control.Enforced && ownFixture != nil && op.Target == control.ModeEnforce {
+		_, release := ownFixture(t, api, ctx, &op)
+		release()
+	}
+}
+
+// sharePlacement gives a second pod of the same store the released owner of the first.
+func sharePlacement(from, to *Api) {
+	to.OwnerTransport, to.PlacementMirror = from.OwnerTransport, from.PlacementMirror
 }
 
 func activationForTest(e *postEnv) (control.Activation, error) {

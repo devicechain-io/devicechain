@@ -27,7 +27,7 @@ func TestFleetDriverListingRotatesTenantsAndFiltersProtocol(t *testing.T) {
 			require.NoError(t, e.api.RDB.DB(ctx).Create(&FleetOperationRuntime{OperationId: int64(op.ID)}).Error)
 		}
 	}
-	for _, protocol := range []int32{2} {
+	for _, protocol := range []int32{newerConfigProtocol()} {
 		op := FleetOperation{Token: fmt.Sprintf("newer%d", protocol), Dispatch: FleetDispatchRunning,
 			Kind: FleetKindConfigSet, TargetKind: fleetTargetKindDeviceList, DriverProtocol: protocol}
 		require.NoError(t, e.api.RDB.DB(core.WithTenant(e.ctx, "aaa")).Create(&op).Error)

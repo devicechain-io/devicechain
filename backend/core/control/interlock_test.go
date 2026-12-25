@@ -22,7 +22,12 @@ func TestInterlockV1(t *testing.T) {
 		require.Equal(t, result, d.Result)
 		require.Equal(t, reason, d.Reason)
 		require.Equal(t, Resolution{ModeEnforce, action}, resolveGate(true, active, rule.Policy, d, at))
-		require.Equal(t, Resolution{ModeShadow, ActionContinue}, ResolveActionAt(active, rule.Policy, d, at))
+		// The switched-off build holds the same policy in SHADOW.
+		want := Resolution{ModeShadow, ActionContinue}
+		if Enforced {
+			want = Resolution{ModeEnforce, action}
+		}
+		require.Equal(t, want, ResolveActionAt(active, rule.Policy, d, at))
 		return d
 	}
 	judge(nil, now, OutcomeWouldDefer, ReasonObservationMissing, ActionDefer)

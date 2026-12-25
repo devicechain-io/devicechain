@@ -89,14 +89,18 @@ type Coordinator struct {
 	worker     string
 	canEnforce bool
 
-	// Each is touched by one task only.
-	renewalSlow bool   // RenewReleased's last pass was too slow, and said so
-	renewalFrom string // the tenant that RenewReleased starts with
-	losses      *lossWatch
+	// Each is touched by one task only, and is a pointer because liveStatus copies the Coordinator.
+	renewal *renewalWatch
+	losses  *lossWatch
+}
+
+type renewalWatch struct {
+	slow bool   // RenewReleased's last pass was too slow, and said so
+	from string // the tenant that RenewReleased starts with
 }
 
 func (s *Store) Coordinator(scan claimreadiness.Scanner, owners *claimreadiness.Owners, keys claimreadiness.Keys, worker string) *Coordinator {
-	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, losses: &lossWatch{clock: time.Now}}
+	c := &Coordinator{store: s, scan: scan, keys: keys, worker: worker, canEnforce: control.Enforced, renewal: &renewalWatch{}, losses: &lossWatch{clock: time.Now}}
 	if owners != nil {
 		c.discovery, c.capable = owners.Abort, owners.Capabilities
 		c.owners, c.registered, c.abort, c.claims, c.routes = owners.Collect, owners.Registered, owners.Abort, owners.Claims, owners.Routes
@@ -298,7 +302,7 @@ func (c *Coordinator) request(ctx context.Context, in ControlRequest) (*ControlS
 				return in.recovery(latest.Blockers), nil
 			}
 		}
-		census := c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).ForIncarnation(key.incarnation)
+		census := c.settledCensus(ctx, in.Tenant, in.ExpectedEffectiveRevision).ForIncarnation(key.incarnation)
 		blockers := census.ActivationBlockers(in.Tenant)
 		if c.canEnforce {
 			pending, err := tenantCreationPending(c.store.sys(ctx), key.incarnation)
@@ -320,12 +324,12 @@ func (c *Coordinator) request(ctx context.Context, in ControlRequest) (*ControlS
 			blockers = append(blockers, signer...)
 		}
 		if c.armed() && c.routes != nil && closableBlockers(blockers) {
-			waiting, err := c.closeRoutes(ctx, in, key, blockers)
+			waiting, err := c.closeRoutes(ctx, in, key, census, blockers)
 			if err != nil || waiting != nil {
 				return waiting, err
 			}
 			// Readiness is judged again on what the owners now report.
-			census = c.census(ctx, in.Tenant, in.ExpectedEffectiveRevision).ForIncarnation(key.incarnation)
+			census = c.settledCensus(ctx, in.Tenant, in.ExpectedEffectiveRevision).ForIncarnation(key.incarnation)
 			blockers = census.ActivationBlockers(in.Tenant)
 		}
 		if len(blockers) > 0 {

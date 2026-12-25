@@ -109,6 +109,9 @@ var tunableValues = []string{
 	// the choice on the instance; change it with the flag. A fresh conflicting overlay
 	// value is refused by checkDeviceUplinksOverlay.
 	"instance.config.infrastructure.nats.mqttDeviceUplinks",
+	// The readiness census a tenant needs before its control claims can be enforced. Off by
+	// default. Only the switch is the operator's: the release catalogue beside it is dcctl's.
+	"claimReadinessCensus.enabled",
 	// Whether device-management writes resolved events as envelopes. A capacity dial, off by
 	// default; dcctl records when it is turned on and what the streams held when it is turned
 	// off, because that is what makes a later move to a release that cannot read envelopes

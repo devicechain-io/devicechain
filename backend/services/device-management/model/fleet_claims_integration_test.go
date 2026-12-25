@@ -24,7 +24,7 @@ import (
 // gate. Only the closed build gate and the SHADOW-only schema are substituted.
 func claimsWriter(t *testing.T, e *postEnv) {
 	t.Helper()
-	require.False(t, control.Enforced)
+	require.Equal(t, control.Enforced, attributeClaimsEnabled)
 	db := e.api.RDB.DB(core.WithSystemContext(e.ctx))
 	require.NoError(t, db.AutoMigrate(&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
 		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{}, &ControlClaimHead{}, &rdb.PurgedTenant{}))

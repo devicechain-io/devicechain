@@ -250,3 +250,49 @@ func TestClaimsV20DeliveryReturnProtectsRouteUntilBothLifts(t *testing.T) {
 	require.NoError(t, next.Resume(ctx))
 	require.NoError(t, s.AssignVPartition(ctx, vp, 1))
 }
+
+// A pass that fails keeps its lease for its full time. An operator's abort waits for that lease
+// to end, never takes it over, and decides on the request as it is afterwards.
+func TestClaimsV20AbortWaitsForTheLease(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "still open", true: "committed meanwhile"}[committed], func(t *testing.T) {
+			c, db, in := returnFixture(t)
+			ctx := t.Context()
+			status, err := c.Request(ctx, in)
+			require.NoError(t, err)
+			for range 2 {
+				require.NoError(t, c.Resume(ctx))
+			}
+			var row journalRequest
+			require.NoError(t, db.Where("tenant_id = ?", in.Tenant).Take(&row).Error)
+			held, err := claimJournalLease(db, row.key(), "another pod", 0, 3*time.Second)
+			require.NoError(t, err)
+			require.NoError(t, row.key().request(db).Take(&row).Error)
+			ends := *row.LeaseUntil
+
+			abort := ControlAbort{Tenant: in.Tenant, RequestID: in.RequestID, ExpectedEpoch: status.Epoch,
+				ExpectedIncarnation: status.Incarnation, Actor: "operator", Reason: "give up"}
+			short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			_, err = c.Abort(short, abort)
+			cancel()
+			require.Error(t, err)
+			require.NoError(t, row.key().request(db).Take(&row).Error)
+			require.Equal(t, held, row.LeaseGeneration)
+			if committed {
+				moved := make(chan error, 1)
+				time.AfterFunc(time.Second, func() { moved <- row.key().request(db).UpdateColumn("phase", commitActivation).Error })
+				defer func() { require.NoError(t, <-moved) }()
+			}
+			status, err = c.Abort(ctx, abort)
+			now, clockErr := rdb.WallNow(db, time.Now)
+			require.NoError(t, clockErr)
+			require.True(t, now.After(ends), "the live lease was taken away")
+			if committed {
+				require.ErrorIs(t, err, errActivationFenced)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, abortingActivation, status.Phase)
+		})
+	}
+}

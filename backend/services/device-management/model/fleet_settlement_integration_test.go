@@ -235,7 +235,7 @@ func TestSettlementFiftySilentDevicesAndProtocolOnPostgres(t *testing.T) {
 	require.NoError(t, db.Model(&FleetOperationLine{}).Where("operation_id=?", op.ID).Updates(map[string]any{"posting": "POSTED", "posted_revision": 5, "settle_by": time.Now().Add(-time.Second)}).Error)
 	var before, after []FleetOperationLine
 	require.NoError(t, db.Where("operation_id=?", op.ID).Order("id").Find(&before).Error)
-	require.NoError(t, db.Model(op).Update("driver_protocol", 2).Error)
+	require.NoError(t, db.Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 	_, err = api.ReconcileFleetLines(ctx, true)
 	require.NoError(t, err)
 	_, err = api.ReconcileFleetLines(ctx, false)

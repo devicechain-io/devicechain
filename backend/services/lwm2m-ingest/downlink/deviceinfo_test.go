@@ -315,6 +315,8 @@ type harvestRig struct {
 	disableAfter atomic.Int32
 	// stop ends the term (cancels Run's ctx) and waits for Run to return.
 	stop func()
+
+	commanding atomic.Bool // see harvestLookup
 }
 
 func newHarvestRig(t *testing.T, replies map[string]infoReply, tweak ...func(*Options)) *harvestRig {
@@ -339,7 +341,7 @@ func newHarvestRig(t *testing.T, replies map[string]infoReply, tweak ...func(*Op
 		return g.disabled.Load(), nil
 	})
 	g.h.now = g.clk.Now
-	look := &fakeLookup{conn: g.conn, reaches: map[string]Reach{"acme/dev-1": ReachLive}}
+	look := harvestLookup{g}
 	opts := Options{
 		Workers: 1, Parker: g.st, Harvester: g.h,
 		ReadPacer:     core.NewReadPacer(nil, "device commands").UseClock(core.VirtualClock()),
@@ -353,6 +355,20 @@ func newHarvestRig(t *testing.T, replies map[string]infoReply, tweak ...func(*Op
 	g.stop = runDispatcher(t, g.d)
 	t.Cleanup(g.stop)
 	return g
+}
+
+// harvestLookup answers with the info fake, or, once a test is about to send a command, with a
+// real session: a harvest reads the fake, and a command's datagrams need the real type.
+type harvestLookup struct{ g *harvestRig }
+
+func (l harvestLookup) Lookup(tenant, device string) (mux.Conn, Reach) {
+	if tenant != "acme" || device != "dev-1" {
+		return nil, ReachNotServed
+	}
+	if l.g.commanding.Load() {
+		return deviceSession, ReachLive
+	}
+	return l.g.conn, ReachLive
 }
 
 func (g *harvestRig) waitWrites(t *testing.T, n int) {
@@ -460,10 +476,12 @@ func TestHarvestWaitsForTheDevicesCommandToFinish(t *testing.T) {
 	started := make(chan string, 4)
 	release := make(chan struct{})
 	g.exec.mu.Lock()
-	g.exec.onOp = func(token string) { started <- token; <-release }
+	// The command has its session by now; the harvest behind it reads the fake again.
+	g.exec.onOp = func(token string) { g.commanding.Store(false); started <- token; <-release }
 	g.exec.mu.Unlock()
 
 	nonce := g.st.add("c1", "dev-1", "SENT")
+	g.commanding.Store(true)
 	g.rdr.ch <- cmdMsgNonce("acme", "dev-1", "c1", CommandRead, `{"path":"/c1"}`, nonce, newAck())
 	recv(t, started, "the command to start")
 
@@ -627,6 +645,7 @@ func TestHarvestShedsWritesWhenThePoolIsFull(t *testing.T) {
 
 	// The worker is free: a command for the device is dispatched.
 	nonce := g.st.add("c1", "dev-1", "SENT")
+	g.commanding.Store(true)
 	g.rdr.ch <- cmdMsgNonce("acme", "dev-1", "c1", CommandRead, `{"path":"/c1"}`, nonce, newAck())
 	require.Eventually(t, func() bool { return len(g.exec.order()) == 1 }, 3*time.Second, 5*time.Millisecond,
 		"the worker went on to the next command")

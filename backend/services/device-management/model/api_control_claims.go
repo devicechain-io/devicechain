@@ -521,7 +521,7 @@ func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB,
 // PlaceControlHold places a control hold on a device or a published group version, held by the
 // caller at class MANUAL until req.ExpiresAt. It returns the stored claim.
 //
-// 🔴 The hold RECORDS. Placing one refuses, delays and cancels nothing in this build.
+// 🔴 For a tenant in SHADOW the hold only RECORDS: it refuses, delays and cancels nothing.
 //
 // A group-version hold keeps that version's membership materialized (it is a reference in the
 // enrollment refcount), in the same transaction as the claim, so a reader resolving the claim

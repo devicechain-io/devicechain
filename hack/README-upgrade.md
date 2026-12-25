@@ -143,7 +143,7 @@ their spec, status, metadata and UIDs. Run its recorded controls with
 
 `hack/upgrade-rig.sh claims` runs the SHADOW overlap rehearsal. It checks guard
 migrations and readiness with old writers present, and expects all nine
-unproven route exclusions. Claims enforcement stays compiled off.
+unproven route exclusions. No tenant is asked to enforce.
 
 The release workflow separately requires a live `claims-qualification` receipt.
 Run `bash hack/claims-release-qualification-rig.sh selftest` for the offline

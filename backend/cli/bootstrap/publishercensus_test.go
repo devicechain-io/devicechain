@@ -68,10 +68,14 @@ func TestPublisherCensusIsCheckedBeforeTheFirstWrite(t *testing.T) {
 	require.Less(t, calls["precheckPublisherCensus"][1], calls["precheckSharedStore"][0])
 }
 
-// Keep both settings out of dcctl until the activation contract's clearance,
-// broker continuity and writer admission blockers have all been closed.
-func TestPublisherCensusIsNotOperatorTunable(t *testing.T) {
-	for _, value := range []string{"enabled: true", "enabled: false", "release: bogus"} {
+// The switch is the operator's. The release catalogue stays dcctl's, alone or beside it.
+func TestOnlyThePublisherCensusSwitchIsOperatorTunable(t *testing.T) {
+	for _, value := range []string{"enabled: true", "enabled: false"} {
+		file := writeOverlayFile(t, "census.yaml", "claimReadinessCensus:\n  "+value+"\n")
+		_, err := LoadValuesOverlay([]string{file})
+		require.NoError(t, err)
+	}
+	for _, value := range []string{"release: bogus", "enabled: true\n  release: bogus", "other: 1"} {
 		file := writeOverlayFile(t, "census.yaml", "claimReadinessCensus:\n  "+value+"\n")
 		_, err := LoadValuesOverlay([]string{file})
 		require.ErrorContains(t, err, "claimReadinessCensus")
