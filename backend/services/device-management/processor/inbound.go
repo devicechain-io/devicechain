@@ -675,7 +675,7 @@ func (iproc *InboundEventsProcessor) ProcessFailedEvent(ctx context.Context) boo
 		// A source produces one record, so its fan-out position is always 0.
 		DedupID: sourceDedupID(dedupKindFailed, item.tenant, item.src, 0),
 	}.WithCorrelationID(item.correlation)
-	if item.event.Provenance.GetPrincipalKind() == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+	if item.event.Provenance.GetPrincipalKind().SelfAuthored() {
 		if source := iproc.recoverySource(item.src); source != "" {
 			if msg.Headers == nil {
 				msg.Headers = make(map[string]string)
@@ -1109,7 +1109,7 @@ func (iproc *InboundEventsProcessor) OnResolvedEvent(src messaging.Message, tena
 	}
 	for i, event := range events {
 		output := *event.Resolved
-		if len(events) == 1 && output.SenderPrincipalKind != nil && *output.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+		if len(events) == 1 && output.SenderPrincipalKind != nil && output.SenderPrincipalKind.SelfAuthored() {
 			output.RecoverySource = iproc.recoverySource(src)
 		}
 		iproc.resolved <- resolvedItem{tenant: tenant, event: output, coord: coord, index: i, correlation: correlation}

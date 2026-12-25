@@ -26,12 +26,17 @@ func TestReplayEligible(t *testing.T) {
 		{"stage unknown", PrincipalKind_DEVICE_DIRECT, FailureStage_FAILURE_STAGE_UNSPECIFIED, 42, ReplayBeforeAuthentication},
 		{"gateway", PrincipalKind_GATEWAY_DELEGATED, FailureStage_POST_AUTH_RESOLVE, 42, ReplayDelegatedNotRevalidated},
 		{"integration", PrincipalKind_INTEGRATION_DELEGATED, FailureStage_POST_AUTH_DECODE, 42, ReplayDelegatedNotRevalidated},
-		{"sparkplug", PrincipalKind_BROKER_TOPIC_ASSERTED, FailureStage_POST_AUTH_RESOLVE, 42, ReplayBrokerAsserted},
+		{"broker connection", PrincipalKind_BROKER_TOPIC_ASSERTED, FailureStage_POST_AUTH_RESOLVE, 42, ReplayAllowed},
+		{"broker connection, token reused", PrincipalKind_BROKER_TOPIC_ASSERTED, FailureStage_POST_AUTH_RESOLVE, 41, ReplayIncarnationMismatch},
 		{"demotion", PrincipalKind_PLATFORM, FailureStage_PERSISTENCE, 42, ReplayPlatformAuthored},
 		{"unknown", PrincipalKind_UNKNOWN, FailureStage_PERSISTENCE, 42, ReplayUnknownProvenance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &PFailureProvenance{PrincipalKind: tc.kind, PrincipalId: "device",
+			principal := "device"
+			if tc.kind == PrincipalKind_BROKER_TOPIC_ASSERTED {
+				principal = "" // the broker names a token, never a principal
+			}
+			p := &PFailureProvenance{PrincipalKind: tc.kind, PrincipalId: principal,
 				TargetDeviceToken: "device", TargetDeviceIncarnation: tc.incarnation, Stage: tc.stage}
 			eligible, reason := ReplayEligible(p, current)
 			require.Equal(t, tc.want, reason)

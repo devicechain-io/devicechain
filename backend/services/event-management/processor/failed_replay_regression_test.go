@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,7 +83,7 @@ func TestReplayCommitRefusesAClosedActivation(t *testing.T) {
 func TestReplayDeduplicatesBrokerAuthenticatedDelivery(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	worker.replayEnabled = true
-	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}, &model.ReplayBudget{}))
 	ctx := core.WithTenant(t.Context(), "acme")
 	live := batchEvent(1, true, batchT0)
 	broker := resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
@@ -131,4 +132,63 @@ func TestReplayEmptySelectionKeepsItsRequestID(t *testing.T) {
 	require.Empty(t, items, "a newly arrived failure must not enter the original job")
 	require.NotEmpty(t, first.ID)
 	require.Equal(t, first.ID, retry.ID)
+}
+
+// A message and its replay meet in either order, also when the device's profile changed in
+// between and gave the same reading another event ID.
+func TestAReplayAndALateDeliveryStoreOneReading(t *testing.T) {
+	unit := "kPa"
+	for _, name := range []string{"replay first", "delivery first"} {
+		t.Run(name, func(t *testing.T) {
+			replay, ctx, item, event, row := newReplayCommitFixture(t)
+			broker := resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
+			event.SenderPrincipalKind = &broker
+			event.ProcessedTime = event.OccurredTime.Add(time.Millisecond)
+			live := event
+			live.Payload = &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
+				OccurredTime: event.OccurredTime,
+				Entries:      slices.Clone(event.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries)}}}
+			live.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries[0].Unit = &unit
+			worker := &EventPersistenceWorker{Api: replay.API, replayEnabled: true}
+			deliver := func() {
+				require.NoError(t, writeTracked(t, worker, []pendingEvent{{ctx: ctx, tenant: "acme", event: &live}}))
+				_, err := worker.PersistEvent(ctx, live)
+				require.NoError(t, err)
+			}
+			want := model.ReplayReplayed
+			if name == "delivery first" {
+				deliver()
+				want = model.ReplayDuplicate
+			}
+			require.NoError(t, replay.commitItem(ctx, "acme", item, &event, &row))
+			_, outcomes, err := replay.API.ReplayStatus(ctx, item.JobID)
+			require.NoError(t, err)
+			require.Equal(t, want, outcomes[0].Status)
+			deliver()
+			require.EqualValues(t, 1, tenantEvents(t, replay.API.RDB.Database, "acme"))
+		})
+	}
+}
+
+// A long device report is cut into several messages with one time and one receipt time. One of
+// them being stored does not mean the others are.
+func TestAReplayDoesNotTakeAnotherPieceForItself(t *testing.T) {
+	replay, ctx, item, event, row := newReplayCommitFixture(t)
+	event.ProcessedTime = event.OccurredTime
+	other := event
+	other.RecoverySource = "inbound-events:1:3:0"
+	entries := slices.Clone(event.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries)
+	for i := range entries {
+		entries[i].Name = "another-" + entries[i].Name
+	}
+	other.Payload = &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
+		OccurredTime: event.OccurredTime, Entries: entries}}}
+	worker := &EventPersistenceWorker{Api: replay.API, replayEnabled: true}
+	_, err := worker.PersistEvent(ctx, other)
+	require.NoError(t, err)
+	require.NoError(t, replay.commitItem(ctx, "acme", item, &event, &row))
+	_, outcomes, err := replay.API.ReplayStatus(ctx, item.JobID)
+	require.NoError(t, err)
+	require.Equal(t, model.ReplayReplayed, outcomes[0].Status, outcomes[0].DetailCode)
+	require.EqualValues(t, 2, tenantEvents(t, replay.API.RDB.Database, "acme"))
 }

@@ -45,6 +45,9 @@ func TestIntegrationReplayRacesNormalIngestAndOtherWorkers(t *testing.T) {
 				original.SenderPrincipalKind, retry.SenderPrincipalKind = &kind, &kind
 			}
 			worker := &EventPersistenceWorker{Api: api, replayEnabled: true}
+			// The request that asks for a replay writes the tenant's budget row, long before a
+			// worker takes the item.
+			require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error { return model.LockReplayWrites(ctx, tx) }))
 			results := make(chan error, 3)
 			var group sync.WaitGroup
 			group.Go(func() {

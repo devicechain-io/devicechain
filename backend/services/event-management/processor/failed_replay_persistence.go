@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -26,7 +27,25 @@ func (ep *EventPersistenceWorker) claimLiveTrackedSource(ctx context.Context, tx
 	if !ep.replayEnabled {
 		return true, nil
 	}
-	return claimTrackedSource(ctx, tx, event)
+	if claimsLive(event.RecoverySource) {
+		return claimTrackedSource(ctx, tx, event)
+	}
+	receipt, err := trackedReceipt(&event, time.Now().UTC())
+	if err != nil || receipt == nil {
+		return err == nil, err
+	}
+	held, err := model.ReplayedSources(ctx, tx, []*model.ReplayReceipt{receipt})
+	return !held[receipt.Key()], err
+}
+
+// claimsLive reports whether a live event claims a receipt for its source, so that a replay can
+// tell it is stored. Only a payload decoder's output needs one: an edited decoder can give the
+// same message another time, type and names. Every other message is found in the store by its
+// own receipt time (Api.ReplayEventExists), so an ordinary reading costs no row; it only asks
+// whether a replay has written its source first (model.ReplayedSources).
+func claimsLive(source string) bool {
+	route, _ := messaging.ReplaySourceRoute(source)
+	return route == streams.IntegrationUplinks
 }
 
 func claimTrackedSource(ctx context.Context, tx *gorm.DB, event resolvedevent.ResolvedEvent) (bool, error) {
@@ -41,8 +60,8 @@ func claimTrackedSource(ctx context.Context, tx *gorm.DB, event resolvedevent.Re
 // trackedReceipt is the receipt event's source must claim before the event is stored, or nil
 // when the source has none to claim.
 func trackedReceipt(event *resolvedevent.ResolvedEvent, at time.Time) (*model.ReplayReceipt, error) {
-	if event.RecoverySource == "" || event.DeviceIncarnation == 0 ||
-		event.SenderPrincipalKind == nil || *event.SenderPrincipalKind != resolvedevent.PrincipalKind_DEVICE_DIRECT {
+	if event.RecoverySource == "" || event.DeviceIncarnation == 0 || event.SenderPrincipalKind == nil ||
+		!event.SenderPrincipalKind.SelfAuthored() {
 		return nil, nil
 	}
 	if _, ok := messaging.ReplaySourceRoute(event.RecoverySource); !ok || event.DeviceIncarnation > math.MaxInt64 {
@@ -63,26 +82,31 @@ type receiptGroup struct {
 	receipts    []*model.ReplayReceipt
 }
 
-// batchReceipts files the receipts a batch must claim by tenant, without any SQL. Tenants
-// and sources are in one order for every writer, so two batches that share sources (a
-// redelivery) wait for each other rather than deadlock.
-func (ep *EventPersistenceWorker) batchReceipts(batch []pendingEvent) ([]*receiptGroup, int, error) {
+// batchReceipts files the receipts of a batch by tenant, without any SQL: those it must claim,
+// and those it only looks up (claimsLive). Tenants and sources are in one order for every
+// writer, so two batches that share sources (a redelivery) wait for each other rather than
+// deadlock.
+func (ep *EventPersistenceWorker) batchReceipts(batch []pendingEvent) (claims, lookups []*receiptGroup, failedAt int, err error) {
 	if !ep.replayEnabled {
-		return nil, -1, nil
+		return nil, nil, -1, nil
 	}
 	now := time.Now().UTC()
-	byTenant := make(map[string]*receiptGroup)
+	claimed, lookedUp := make(map[string]*receiptGroup), make(map[string]*receiptGroup)
 	for i, p := range batch {
 		receipt, err := trackedReceipt(p.event, now)
 		if err != nil {
-			return nil, i, err
+			return nil, nil, i, err
 		}
 		if receipt == nil {
 			continue
 		}
 		tenant, ok := core.TenantFromContext(p.ctx)
 		if !ok {
-			return nil, i, core.ErrNoTenant
+			return nil, nil, i, core.ErrNoTenant
+		}
+		byTenant := lookedUp
+		if claimsLive(receipt.Source) {
+			byTenant = claimed
 		}
 		g := byTenant[tenant]
 		if g == nil {
@@ -92,13 +116,35 @@ func (ep *EventPersistenceWorker) batchReceipts(batch []pendingEvent) ([]*receip
 		g.idx = append(g.idx, i)
 		g.receipts = append(g.receipts, receipt)
 	}
+	return sortedReceipts(claimed), sortedReceipts(lookedUp), -1, nil
+}
+
+func sortedReceipts(byTenant map[string]*receiptGroup) []*receiptGroup {
 	groups := make([]*receiptGroup, 0, len(byTenant))
 	for _, tenant := range slices.Sorted(maps.Keys(byTenant)) {
 		g := byTenant[tenant]
 		sort.Stable(g)
 		groups = append(groups, g)
 	}
-	return groups, -1, nil
+	return groups
+}
+
+// replayedMessages returns the messages of a batch whose source a replay has already written.
+func replayedMessages(tx *gorm.DB, lookups []*receiptGroup) (map[int]bool, int, error) {
+	replayed := make(map[int]bool)
+	for _, g := range lookups {
+		held, err := model.ReplayedSources(g.ctx, tx, g.receipts)
+		if err != nil {
+			failedAt, err := blame(&g.tenantGroup, g.idx, err)
+			return nil, failedAt, err
+		}
+		for i, r := range g.receipts {
+			if held[r.Key()] {
+				replayed[g.idx[i]] = true
+			}
+		}
+	}
+	return replayed, -1, nil
 }
 
 func (g *receiptGroup) Len() int           { return len(g.receipts) }
@@ -123,8 +169,11 @@ func claimReceipts(tx *gorm.DB, groups []*receiptGroup) (int, error) {
 // whose source is already claimed, and every later message of the batch with the same source.
 // A receipt another transaction claims between the read and the insert cannot be named, so
 // that batch is written again one message at a time.
-func claimFreeReceipts(tx *gorm.DB, groups []*receiptGroup) (map[int]bool, int, error) {
-	skipped := make(map[int]bool)
+func claimFreeReceipts(tx *gorm.DB, groups []*receiptGroup, skipped map[int]bool) (map[int]bool, int, error) {
+	skipped = maps.Clone(skipped)
+	if skipped == nil {
+		skipped = make(map[int]bool)
+	}
 	for _, g := range groups {
 		held, err := model.ReplayReceiptsHeld(g.ctx, tx, g.receipts)
 		if err != nil {
@@ -161,8 +210,8 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 	if err != nil {
 		return "", fmt.Errorf("%w: invalid event identity: %v", ErrDeterministic, err)
 	}
+	var rows model.EventRows
 	if groupedType(event.EventType) {
-		var rows model.EventRows
 		if err := buildRows(base, event, &rows); err != nil {
 			return "", err
 		}
@@ -170,8 +219,13 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 			return "", errReplayIgnored
 		}
 	}
-	// If this source had tracked authority, claim its receipt even when an exact or
-	// alternate event key won first. A later decoder change must hit the same receipt.
+	// From here to the commit no live batch of this tenant is between its look at the receipts
+	// and its own commit, so neither writer can miss the other (model.ReplayedSources).
+	if err := model.LockReplayWrites(ctx, tx); err != nil {
+		return "", err
+	}
+	// Claim the source's receipt even when an exact or alternate event key won first. A
+	// later decoder or profile change must hit the same receipt.
 	won, err := claimTrackedSource(ctx, tx, event)
 	if err != nil {
 		return "", err
@@ -184,13 +238,20 @@ func (ep *EventPersistenceWorker) replayWrite(ctx context.Context, tx *gorm.DB, 
 			return "", err
 		}
 	}
+	api := ep.Api.(*model.Api)
+	exists, err := api.ReplayEventExists(ctx, tx, &base, rows.Measurements, event.AltId)
+	if err != nil {
+		return "", err
+	}
+	if exists {
+		return model.ReplayDuplicate, nil
+	}
 	result := tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&base)
 	if result.Error != nil {
 		return "", result.Error
 	}
 	if result.RowsAffected == 0 {
-		api := ep.Api.(*model.Api)
-		exists, err := api.ReplayEventExists(ctx, tx, &base, event.AltId)
+		exists, err := api.ReplayEventExists(ctx, tx, &base, rows.Measurements, event.AltId)
 		if err != nil {
 			return "", err
 		}
