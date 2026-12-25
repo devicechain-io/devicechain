@@ -210,7 +210,7 @@ devicechain_eventprocessing_detect_idle_detections_total 0
 # HELP devicechain_eventprocessing_detect_is_leader 1 while this replica holds the DETECT partition lease, from acquisition rather than from the end of the term build.
 # TYPE devicechain_eventprocessing_detect_is_leader gauge
 devicechain_eventprocessing_detect_is_leader 0
-# HELP devicechain_eventprocessing_detect_late_samples_total Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent.
+# HELP devicechain_eventprocessing_detect_late_samples_total Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A reading that came too late for the calculated metrics with a time function is counted here once. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent.
 # TYPE devicechain_eventprocessing_detect_late_samples_total counter
 devicechain_eventprocessing_detect_late_samples_total 0
 # HELP devicechain_eventprocessing_detect_live 1 while this replica is consuming inside a held leadership term; 0 while standing by OR while building a term it has already acquired.
@@ -416,6 +416,9 @@ devicechain_eventprocessing_detect_tick_passes_total{outcome="skipped"} 0
 # HELP devicechain_eventprocessing_detect_watermark_lag_seconds Wall-clock time minus the engine watermark at the last checkpoint.
 # TYPE devicechain_eventprocessing_detect_watermark_lag_seconds gauge
 devicechain_eventprocessing_detect_watermark_lag_seconds 0
+# HELP devicechain_eventprocessing_detect_windowed_output_pending Computed values of calculated metrics with a time function that are waiting to be stored, as of the last checkpoint. It grows while resolved-events refuses them.
+# TYPE devicechain_eventprocessing_detect_windowed_output_pending gauge
+devicechain_eventprocessing_detect_windowed_output_pending 0
 # HELP devicechain_eventprocessing_rule_health_flush_last_success_timestamp_seconds Unix time of the last pass of the rule_health_flush task that completed its work; NaN until one has.
 # TYPE devicechain_eventprocessing_rule_health_flush_last_success_timestamp_seconds gauge
 devicechain_eventprocessing_rule_health_flush_last_success_timestamp_seconds NaN
