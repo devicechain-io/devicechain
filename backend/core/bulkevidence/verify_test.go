@@ -341,6 +341,32 @@ func TestSignedOTAVariant(t *testing.T) {
 	})
 }
 
+func TestAnIntentsBulkChangeVerifiesUnderItsStandingApproval(t *testing.T) {
+	trust := readTrust(t, goldenTrust)
+	build := func(protocol, kind string) []string {
+		rows := goldenRecords()
+		var contract Contract
+		if err := json.Unmarshal([]byte(rows[1]), &contract); err != nil {
+			t.Fatal(err)
+		}
+		b := contract.Body
+		digest, err := ledger.ContractDigest(ledger.ContractDigestInput{V: b.V, Kind: b.Kind, Intent: b.Intent, PlanDigest: b.PlanDigest,
+			Safety: ledger.Safety(b.Safety), Overrides: ledger.Overrides(b.Overrides), Approval: ledger.Approval{Kind: kind, PolicyVersion: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows[0] = replace(t, replace(t, rows[0], `"driverProtocol":1`, `"driverProtocol":`+protocol), contract.Digest, digest)
+		rows[1] = strings.ReplaceAll(replace(t, rows[1], contract.Digest, digest), "HUMAN_DIRECT", kind)
+		return rows
+	}
+	if _, err := Verify(strings.NewReader(sign(t, build("5", "INTENT_STANDING"), nil)), trust, pinnedExpected); err != nil {
+		t.Fatal(err)
+	}
+	// Neither may be read as the other: who authorized the change is part of the evidence.
+	assertFailure(t, sign(t, build("5", "HUMAN_DIRECT"), nil), trust, pinnedExpected, ErrSchema)
+	assertFailure(t, sign(t, build("1", "INTENT_STANDING"), nil), trust, pinnedExpected, ErrSchema)
+}
+
 func TestTrustLifecycle(t *testing.T) {
 	const activated = `"activatedAt":"2026-01-01T00:00:00.000000000Z"`
 	const retired = `"retiredAt":null`

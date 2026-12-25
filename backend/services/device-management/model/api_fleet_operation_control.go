@@ -141,6 +141,8 @@ type FleetApprover struct {
 	Name        string
 	Authorities string
 	Session     string
+	// standing says the person approved the intent, not this one bulk change. Only runIntentWave sets it.
+	standing bool
 }
 
 // FleetResumeSafety is an optional change to the effective limits at resume. A nil field keeps the
@@ -380,6 +382,9 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 				return nil, nil, err
 			}
 			by.Authorities = fleetOTAStartAuthorities
+		}
+		if fleetIntentStarted(op) && !by.standing {
+			return nil, nil, fleetErr(FleetCodeInvalidRequest, "an intent starts its own bulk changes; stop the intent or abort this one")
 		}
 		if op.Dispatch != FleetDispatchReady {
 			return nil, nil, illegal(op, "started")

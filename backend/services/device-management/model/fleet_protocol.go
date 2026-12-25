@@ -29,9 +29,9 @@ func ConfigureFleetMembershipPreview(getenv func(string) string) error {
 var fleetConfigSettlementSQL, fleetDrivableSQL = fleetProtocolSQL()
 
 func fleetProtocolSQL() (string, string) {
-	protocol := "driver_protocol = 1"
+	protocol := "driver_protocol IN (1, 5)"
 	if attributeClaimsEnabled {
-		protocol = "driver_protocol IN (1, 2)"
+		protocol = "driver_protocol IN (1, 2, 5)"
 	}
 	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
 	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
@@ -79,7 +79,7 @@ func fleetOperationMaintainable(op *FleetOperation) bool {
 }
 
 func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
-	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || attributeClaimsEnabled && protocol == 2)) ||
+	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || protocol == fleetProtocolIntent || attributeClaimsEnabled && protocol == 2)) ||
 		(fleetServerAppliedKind(kind) && protocol == 2) ||
 		(kind == FleetKindFacetsSet && attributeClaimsEnabled && facetClaimsEnabled && protocol == 3))
 }
@@ -185,6 +185,14 @@ const fleetSnapshotPlanSQL = "kind = '" + FleetKindConfigSet + "' AND driver_pro
 func fleetIsSnapshotPlan(op *FleetOperation) bool {
 	return op.Kind == FleetKindConfigSet && op.DriverProtocol == 2 && op.SnapshotId.Valid &&
 		(op.TargetKind == fleetTargetKindSnapshot || op.TargetKind == fleetTargetKindSnapshotCleanup && op.Dispatch == FleetDispatchPlanning)
+}
+
+// fleetProtocolIntent is the protocol of a bulk change an acting intent started. Each of its lines
+// asks intentLineGate before it is applied, which is why no older driver may post one.
+var fleetProtocolIntent = ledger.RequiredProtocol(ledger.ProtocolFeatures{StandingApproval: true})
+
+func fleetIntentStarted(op *FleetOperation) bool {
+	return ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolIntent
 }
 
 // Snapshot discovery requires the complete feature set even for a one-key

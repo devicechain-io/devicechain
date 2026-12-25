@@ -480,6 +480,14 @@ func TestOTAAssignmentRequiresDormantDriver(t *testing.T) {
 	}
 }
 
+func TestAStandingApprovalRequiresItsOwnDriver(t *testing.T) {
+	for _, f := range []ProtocolFeatures{{StandingApproval: true}, {StandingApproval: true, ControlClaims: true}} {
+		if p := RequiredProtocol(f); p != 5 || Drivable(p) {
+			t.Fatalf("an intent's bulk change must be fenced from existing drivers, got %d", p)
+		}
+	}
+}
+
 func TestOnlyPostedLinesCanSettle(t *testing.T) {
 	for _, p := range []Posting{PostingPlanned, PostingPosted, PostingRefused, PostingSkipped, PostingCancelled, PostingDispatching, PostingUnknown, ""} {
 		if p.CanSettle() != (p == PostingPosted) {

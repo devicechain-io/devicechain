@@ -143,7 +143,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		}
 		return api.fleetCreateStepTwo(ctx, tenant, existing, plan, actor)
 	}
-	if existing.RequestDigest != n.requestDigest {
+	if existing.RequestDigest != n.requestDigest || fleetIntentStarted(existing) != n.standing {
 		return nil, fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
 	}
 	if n.kind == FleetKindOTAAssign {
@@ -229,12 +229,19 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		if n.kind == FleetKindFacetsSet && active.Mode == control.ModeEnforce && !facetClaimsEnabled {
 			return fleetErr(FleetCodeNotActivated, "facets.set requires a newer claims protocol")
 		}
+		if n.standing && active.Mode == control.ModeEnforce {
+			return fleetErr(IntentExecutionClosed, "desired configuration is closed while the tenant enforces claims")
+		}
+		protocol := fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)
+		if n.standing {
+			protocol = fleetProtocolIntent
+		}
 		op := &FleetOperation{
 			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: n.requestDigest, Intent: plan.Intent, ContractVersion: 1,
 			ClaimsRequired: sql.NullBool{Bool: active.Mode == control.ModeEnforce, Valid: true},
-			DriverProtocol: int32(fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)),
+			DriverProtocol: int32(protocol),
 			TargetKind:     fleetTargetKindDeviceList, TargetCount: int32(len(plan.Lines)),
 			MaxPostsPerSecond: int32(*n.safety.MaxPostsPerSecond), EffPostsPerSecond: int32(*n.safety.MaxPostsPerSecond),
 			FailureThreshold: nullInt32(n.safety.FailureThreshold), EffFailureThreshold: nullInt32(n.safety.FailureThreshold),
@@ -505,7 +512,7 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 	}
 	if err := tx.Create(&FleetOperationContract{
 		OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: plan.ContractBody,
-		ApprovalKind: FleetApprovalHumanDirect, PolicyVersion: 1, ProposedBy: actor,
+		ApprovalKind: plan.ApprovalKind, PolicyVersion: 1, ProposedBy: actor,
 		ExpiresAt: sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
 	}).Error; err != nil {
 		return err

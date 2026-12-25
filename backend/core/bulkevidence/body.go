@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/ota"
@@ -32,7 +33,8 @@ func (s *bodyState) readHeader(line []byte) error {
 		return err
 	}
 	h := s.header
-	config := h.Kind == "config.set" && (h.DriverProtocol == 1 || h.DriverProtocol == 2)
+	standing := ledger.RequiredProtocol(ledger.ProtocolFeatures{StandingApproval: true})
+	config := h.Kind == "config.set" && (h.DriverProtocol == 1 || h.DriverProtocol == 2 || h.DriverProtocol == int64(standing))
 	otaProtocol := ledger.RequiredProtocol(ledger.ProtocolFeatures{OTAAssignment: true})
 	otaAssign := h.Kind == "ota.assign" && h.DriverProtocol == int64(otaProtocol)
 	if h.Type != "header" || (!config && !otaAssign) || h.TargetKind != "DEVICE_LIST" {
@@ -138,13 +140,22 @@ func (s *bodyState) readRecord(kind string, raw []byte) error {
 	}
 }
 
+// approvalKind is the one approval the header's protocol admits: an intent's bulk change runs under
+// the intent's standing approval, and every other one under the person who started it.
+func (s *bodyState) approvalKind() string {
+	if s.header.DriverProtocol == int64(ledger.RequiredProtocol(ledger.ProtocolFeatures{StandingApproval: true})) {
+		return string(approval.KindIntentStanding)
+	}
+	return "HUMAN_DIRECT"
+}
+
 func (s *bodyState) addContract(c Contract) error {
 	if s.counts.Targets != 0 || s.counts.Events != 0 || c.Version <= s.lastContract {
 		return fmt.Errorf("%w: contract order", ErrSchema)
 	}
 	b := c.Body
 	if b.V != Version || b.Kind != s.header.Kind || !validContractIntent(b.Kind, b.Intent) || !validLimits(b.Safety) ||
-		b.Approval.Kind != "HUMAN_DIRECT" || b.Approval.PolicyVersion != 1 ||
+		b.Approval.Kind != s.approvalKind() || b.Approval.PolicyVersion != 1 ||
 		c.ApprovalKind != b.Approval.Kind || c.PolicyVersion != b.Approval.PolicyVersion || c.ProposedBy == "" {
 		return fmt.Errorf("%w: invalid contract fields", ErrSchema)
 	}
