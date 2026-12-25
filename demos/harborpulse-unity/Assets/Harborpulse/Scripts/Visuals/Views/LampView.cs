@@ -22,9 +22,9 @@ namespace DeviceChain.Harborpulse.Visuals
             rig["Lantern"].GetComponent<MeshRenderer>().sharedMaterial = on ? mats.LampOn : p.Condition == LampCondition.Off ? mats.LampOff : p.Condition == LampCondition.Silent ? mats.LampSilent : mats.LampUnknown;
             var power = (float)frame.World.FeederPower(rig.Placement.Device.Quay);
             var lantern = rig["Lantern"].GetComponent<MeshRenderer>();
-            // A dimmed lamp is seen to be dimmed: its lantern and its halo go down with the light it throws. At its full level nothing differs.
+            // A dimmed lamp is seen to be dimmed: its halo goes down with the light it throws, and its glass, far brighter than white at full level, by the square of it. At its full level nothing differs.
             var level = on ? Mathf.Clamp01((float)(p.DimPct ?? 100) / 100) : 1;
-            fadeBlock.SetColor("_EmissionColor", lantern.sharedMaterial.GetColor("_EmissionColor") * (power * level));
+            fadeBlock.SetColor("_EmissionColor", lantern.sharedMaterial.GetColor("_EmissionColor") * (power * level * level));
             fadeBlock.SetColor("_BaseColor", Color.Lerp(new Color(0.10f, 0.12f, 0.15f), lantern.sharedMaterial.GetColor("_BaseColor"), power));
             lantern.SetPropertyBlock(fadeBlock);
             rig["Halo"].gameObject.SetActive(on && power > 0);

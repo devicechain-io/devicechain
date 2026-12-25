@@ -406,6 +406,13 @@ namespace DeviceChain.Harborpulse.Model.Director
             // A view only a cut uses. The rise: up and back over the water off East Quay from its lamp's wide view, until the whole dark quay is in the frame.
             var east = anchors["hp-light-east-3"];
             poses.Add(StoryPoses.EastRise, new CameraPose(new Point3(east.X - 78, 34, east.Z - 14), new Point3(east.X + 4, 3, east.Z), 46));
+            // The four lamps: low at the quay's edge and south of all of them, so each lantern stands against the sky. A tall frame is a third as
+            // wide, so there the eye turns to the row's middle and the lens opens until the first and the last lamp are both inside it.
+            var lamps = new CameraPose(new Point3(east.X - 18, 6, east.Z - 63.5), new Point3(east.X, 7, east.Z - .5), 40);
+            var tallLamps = new CameraPose(lamps.Camera, new Point3(east.X + 8, 7, east.Z - .5), 56);
+            poses.Add(StoryPoses.EastLamps, lamps);
+            poses.Add(StoryPoses.EastLamps + StoryPoses.TallSuffix, tallLamps);
+            tall.Add(lamps, tallLamps);
             // Outside the quay the eye sits just above the water and the look is flattened to put the horizon about a third of the way down.
             // from inside the harbour, over the water off the basin, looking east-south-east across the quay's devices: no breakwater or lighthouse is
             // in front of the subject, and the east light stands at the right edge in the middle distance

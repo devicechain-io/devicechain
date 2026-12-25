@@ -4040,8 +4040,8 @@
       "shots": [
         {
           "id": "11a",
-          "from": "pose:east-quay:rise",
-          "to": "pose:east-quay:rise",
+          "from": "pose:east-quay:lamps",
+          "to": "pose:east-quay:lamps",
           "moveS": 0,
           "holdMinS": 6,
           "holdMaxS": 20,
@@ -4052,17 +4052,12 @@
             "dimmed"
           ],
           "followDeviceFromTrigger": "none",
-          "tags": [
-            "hp-light-east-1",
-            "hp-light-east-2",
-            "hp-light-east-3",
-            "hp-light-east-4"
-          ]
+          "tags": []
         },
         {
           "id": "11b",
-          "from": "pose:east-quay:rise",
-          "to": "pose:east-quay:rise",
+          "from": "pose:east-quay:lamps",
+          "to": "pose:east-quay:lamps",
           "moveS": 0,
           "holdMinS": 6,
           "holdMaxS": 20,
@@ -4072,17 +4067,12 @@
             "saves"
           ],
           "followDeviceFromTrigger": "none",
-          "tags": [
-            "hp-light-east-1",
-            "hp-light-east-2",
-            "hp-light-east-3",
-            "hp-light-east-4"
-          ]
+          "tags": []
         },
         {
           "id": "11c",
-          "from": "pose:east-quay:rise",
-          "to": "pose:east-quay:rise",
+          "from": "pose:east-quay:lamps",
+          "to": "pose:east-quay:lamps",
           "moveS": 0,
           "holdMinS": 6,
           "holdMaxS": 20,
@@ -4092,12 +4082,7 @@
             "back"
           ],
           "followDeviceFromTrigger": "none",
-          "tags": [
-            "hp-light-east-1",
-            "hp-light-east-2",
-            "hp-light-east-3",
-            "hp-light-east-4"
-          ]
+          "tags": []
         }
       ],
       "captions": [

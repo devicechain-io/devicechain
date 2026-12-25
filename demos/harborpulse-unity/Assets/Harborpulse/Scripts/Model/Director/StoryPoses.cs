@@ -40,6 +40,9 @@ namespace DeviceChain.Harborpulse.Model.Director
         /// <summary>A cut's own view: the end of the rise over the dark East Quay.</summary>
         public const string EastRise = "pose:east-quay:rise";
 
+        /// <summary>A cut's own view: along East Quay's edge from its southern steps, all four street lights one behind the other.</summary>
+        public const string EastLamps = "pose:east-quay:lamps";
+
         public static readonly string[] Home = { "pose:home", "pose:home:portrait", "pose:night-home", "pose:storm-home" };
 
         public static IEnumerable<string> GroundLevel()
