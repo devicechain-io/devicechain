@@ -205,9 +205,10 @@ func TestClaimsV20OTAFirmwareRoutePostgres(t *testing.T) {
 	f := newClosurePG(t, 1)
 	require.NoError(t, f.assign())
 	run := func(verb string) (string, string) {
-		state, note, err := f.api.ControlFirmwareRoute(f.ctx(), verb, "operator", "claims enforcement request r1")
+		route, note, err := f.api.ControlFirmwareRoute(f.ctx(), verb, "operator", "claims enforcement request r1")
 		require.NoError(t, err)
-		return state, note
+		require.Equal(t, route.State == FirmwareOpen, route.Since.IsZero())
+		return route.State, note
 	}
 	read := func() FirmwareRoute {
 		route, err := f.api.ReadFirmwareRoute(f.ctx())

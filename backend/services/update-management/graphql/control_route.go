@@ -6,9 +6,11 @@ package graphql
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-update-management/model"
 )
 
 // ControlAdmissionReadinessEvidence answers user-management's readiness census with this
@@ -38,10 +40,19 @@ func (r *SchemaResolver) ControlAdmissionReadinessEvidence(ctx context.Context, 
 	return &controljournal.ReadinessEvidenceResolver{Evidence: out}, nil
 }
 
-type firmwareRouteResolver struct{ state, note string }
+type firmwareRouteResolver struct {
+	route model.FirmwareRoute
+	note  string
+}
 
-func (r *firmwareRouteResolver) State() string { return r.state }
+func (r *firmwareRouteResolver) State() string { return r.route.State }
 func (r *firmwareRouteResolver) Note() string  { return r.note }
+func (r *firmwareRouteResolver) Since() string {
+	if r.route.Since.IsZero() {
+		return ""
+	}
+	return r.route.Since.Format(time.RFC3339Nano)
+}
 
 // ControlFirmwareRoute reports, closes or reopens firmware updates for the tenant of a
 // request signed for this pod by user-management's readiness issuer.
@@ -53,9 +64,9 @@ func (r *SchemaResolver) ControlFirmwareRoute(ctx context.Context, args struct{ 
 	if err != nil {
 		return nil, err
 	}
-	state, note, err := api.ControlFirmwareRoute(ctx, args.Verb, args.Actor, args.Reason)
+	route, note, err := api.ControlFirmwareRoute(ctx, args.Verb, args.Actor, args.Reason)
 	if err != nil {
 		return nil, err
 	}
-	return &firmwareRouteResolver{state, note}, nil
+	return &firmwareRouteResolver{route, note}, nil
 }

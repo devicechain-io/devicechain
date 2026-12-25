@@ -1149,4 +1149,6 @@ type ControlFirmwareRoute {
     state: String!
     """Why a close or a reopen did not happen yet, or empty."""
     note: String!
+    """When a route that is not open was closed, in RFC 3339 form, or empty."""
+    since: String!
 }

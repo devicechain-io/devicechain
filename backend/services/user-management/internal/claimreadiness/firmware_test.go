@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -58,7 +59,7 @@ func TestFirmwareRouteIsAskedOfUpdateManagement(t *testing.T) {
 	peer := queryFunc(func(_ context.Context, url, _, _ string, vars map[string]any, out any) error {
 		require.Equal(t, "http://127.0.0.3:8080/graphql", url)
 		require.Equal(t, cj.RouteClose, vars["verb"])
-		return json.Unmarshal([]byte(`{"controlFirmwareRoute":{"state":"OPEN","note":"draining"}}`), out)
+		return json.Unmarshal([]byte(`{"controlFirmwareRoute":{"state":"CLOSED","note":"draining","since":"2026-01-02T03:04:05Z"}}`), out)
 	})
 	routes := WithFirmwareRoute(other, peer, issueTestToken, config.ServiceEndpoint{Port: 8080})
 	q := cj.RouteControl{Verb: cj.RouteClose, Tenant: "acme"}
@@ -66,7 +67,7 @@ func TestFirmwareRouteIsAskedOfUpdateManagement(t *testing.T) {
 
 	got, err := routes(t.Context(), installed, cj.UpdateManagement, q)
 	require.NoError(t, err)
-	require.Equal(t, []cj.RouteState{{Route: "OTA", State: "OPEN", Note: "draining"}}, got)
+	require.Equal(t, []cj.RouteState{{Route: "OTA", State: "CLOSED", Note: "draining", Since: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}}, got)
 
 	got, err = routes(t.Context(), Census{}, cj.UpdateManagement, q)
 	require.NoError(t, err)

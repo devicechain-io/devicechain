@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
@@ -34,7 +35,7 @@ func (c *Census) addFirmware(e *cj.ReadinessEvidence) {
 }
 
 const firmwareRouteMutation = `mutation($verb: String!, $actor: String!, $reason: String!) {
-  controlFirmwareRoute(verb: $verb, actor: $actor, reason: $reason) { state note }
+  controlFirmwareRoute(verb: $verb, actor: $actor, reason: $reason) { state note since }
 }`
 
 // WithFirmwareRoute adds update-management's route to the route operation of the other owners.
@@ -57,7 +58,7 @@ func WithFirmwareRoute(next RouteControls, client querier, issue issueEvidenceTo
 			return nil, err
 		}
 		var answer struct {
-			ControlFirmwareRoute *struct{ State, Note string }
+			ControlFirmwareRoute *struct{ State, Note, Since string }
 		}
 		url := "http://" + net.JoinHostPort(w.IP, strconv.FormatUint(uint64(peer.Port), 10)) + "/graphql"
 		if err := client.QueryWithServiceToken(ctx, url, q.Tenant, firmwareRouteMutation,
@@ -67,6 +68,13 @@ func WithFirmwareRoute(next RouteControls, client querier, issue issueEvidenceTo
 		if answer.ControlFirmwareRoute == nil || answer.ControlFirmwareRoute.State == "" {
 			return nil, fmt.Errorf("%s answered without a route state", area)
 		}
-		return []cj.RouteState{{Route: "OTA", State: answer.ControlFirmwareRoute.State, Note: answer.ControlFirmwareRoute.Note}}, nil
+		a := answer.ControlFirmwareRoute
+		out := cj.RouteState{Route: "OTA", State: a.State, Note: a.Note}
+		if a.Since != "" {
+			if out.Since, err = time.Parse(time.RFC3339Nano, a.Since); err != nil {
+				return nil, fmt.Errorf("%s answered an unreadable time: %w", area, err)
+			}
+		}
+		return []cj.RouteState{out}, nil
 	}
 }

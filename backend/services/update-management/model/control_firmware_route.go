@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"gorm.io/gorm"
@@ -20,6 +21,8 @@ const FirmwareWithdrawn = "WITHDRAWN"
 // FirmwareRoute is what this store says about the context tenant's closure.
 type FirmwareRoute struct {
 	State string
+	// Since is when a record that is not open was closed.
+	Since time.Time
 	// Closed is the manifest part, set only while the record is evidence.
 	Closed *cj.RouteComponentEvidence
 	// Floor is the tenant's erasure epoch, meaningful only with Closed.
@@ -48,6 +51,7 @@ func (api *Api) ReadFirmwareRoute(ctx context.Context) (FirmwareRoute, error) {
 		if row.State != FirmwareClosed {
 			return nil
 		}
+		out.Since = row.ClosedAt.UTC()
 		if row.Withdrawn || !row.boundTo(k) {
 			out.State = FirmwareWithdrawn
 			return nil
@@ -75,8 +79,8 @@ func (api *Api) ReadFirmwareRoute(ctx context.Context) (FirmwareRoute, error) {
 }
 
 // ControlFirmwareRoute runs one verb of user-management's route operation and reports
-// the state it left. A note says why a close or a reopen did not happen yet.
-func (api *Api) ControlFirmwareRoute(ctx context.Context, verb, actor, reason string) (state, note string, err error) {
+// the route as it left it. A note says why a close or a reopen did not happen yet.
+func (api *Api) ControlFirmwareRoute(ctx context.Context, verb, actor, reason string) (route FirmwareRoute, note string, err error) {
 	switch verb {
 	case cj.RouteCheck:
 	case cj.RouteClose:
@@ -92,8 +96,8 @@ func (api *Api) ControlFirmwareRoute(ctx context.Context, verb, actor, reason st
 		err = fmt.Errorf("unknown route verb %q", verb)
 	}
 	if err != nil {
-		return "", "", err
+		return FirmwareRoute{}, "", err
 	}
-	route, err := api.ReadFirmwareRoute(ctx)
-	return route.State, note, err
+	route, err = api.ReadFirmwareRoute(ctx)
+	return route, note, err
 }
