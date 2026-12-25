@@ -193,13 +193,32 @@ func compileAnswer(answer string) (Recipe, []Diagnostic) {
 }
 
 var (
-	numberPattern = regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*`)
+	numberPattern = regexp.MustCompile(`[.,]?[0-9]+(?:[.,][0-9]+)*`)
+	plainNumber   = regexp.MustCompile(`^[0-9]*(?:[.,][0-9]+)?$`)
+	// 1,000 and 1,000.5 and 1.000,5 and 1.000.000. A lone 1.000 is a decimal.
+	groupedNumber = regexp.MustCompile(`^[1-9][0-9]{0,2}(?:(?:,[0-9]{3})+(?:\.[0-9]+)?|(?:\.[0-9]{3})+,[0-9]+|(?:\.[0-9]{3}){2,})$`)
 	// A number followed by one of these is how long, not how much.
 	durationUnit = regexp.MustCompile(`^[\s\x{a0}-]*(?:(?:(?i:sec|secs|seconds?|min|mins|minutes?|hrs?|hours?|days?|` +
 		`segundos?|minutos?|horas?|d[ií]as?|sek|sekunden?|minuten?|std|stunden?|tage?n?)|[shd])(?:$|[^\p{L}])|秒|分钟|小时|天)`)
 	signBefore  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])[-−–]$|(?i:minus|menos|negative|negativ[oa]|零下|负)[\s\x{a0}]*$`)
 	unclearDash = regexp.MustCompile(`(?:^|[^0-9\s\x{a0}])[\s\x{a0}]*[-−–][\s\x{a0}]+$`)
 )
+
+// readNumber reads a number the one way it is written; anything else (1.2.3) is not a number.
+func readNumber(n string) (float64, bool) {
+	if groupedNumber.MatchString(n) {
+		last := strings.LastIndexAny(n, ".,")
+		whole, fraction := n, ""
+		if strings.ContainsAny(n[:last], ".,") && strings.Count(n, n[last:last+1]) == 1 {
+			whole, fraction = n[:last], "."+n[last+1:]
+		}
+		n = strings.NewReplacer(".", "", ",", "").Replace(whole) + fraction
+	} else if !plainNumber.MatchString(n) {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(strings.Replace(n, ",", ".", 1), 64)
+	return v, err == nil
+}
 
 // unstatedLimits returns the alarms whose limit, sign included, is not a number in the description. A
 // limit decides when people are woken up, so what is unclear is asked for rather than guessed.
@@ -217,13 +236,8 @@ func unstatedLimits(r Recipe, text string) []Diagnostic {
 		if signBefore.MatchString(before) {
 			sign = -1
 		}
-		// 1,000.5 and 1.000,5 and 7,5: every way the separators can be meant.
-		for _, reading := range []string{
-			strings.ReplaceAll(n, ",", ""), strings.ReplaceAll(strings.ReplaceAll(n, ".", ""), ",", "."),
-		} {
-			if v, err := strconv.ParseFloat(reading, 64); err == nil {
-				stated[sign*v] = true
-			}
+		if v, ok := readNumber(n); ok {
+			stated[sign*v] = true
 		}
 	}
 	timed := map[string]bool{} // The readings that are durations themselves.
