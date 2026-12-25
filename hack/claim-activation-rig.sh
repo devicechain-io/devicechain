@@ -696,6 +696,7 @@ selftest_stale() {
   done
   selftest_pin_blockers
   selftest_undo
+  selftest_plant
   selftest_pin_exit
   selftest_candidate
   echo "Stale controls passed: pinned, held through every read, and red when the blocker is absent"
@@ -771,6 +772,29 @@ selftest_undo() (
     got="$(defect "${args[@]:i:5}" 2>&1)" || rc=$?
     [[ "$rc:$got" == "1:claim rig: could not plant $code" ]] || die "$area $code: $rc:$got"
   done
+)
+
+selftest_plant() (
+  local calls refusals error want got rc
+  sleep() { :; }
+  sql() {
+    calls=$((calls+1))
+    [[ "$1" == cd && "$2" == *$'\n''BEGIN; PLANT; COMMIT;' ]] || die "the plant changed"
+    if ((calls>refusals)); then return 0; fi
+    echo "$error" >&2
+    return 1
+  }
+  while IFS='|' read -r refusals want error; do
+    calls=0 rc=0
+    got="$(plant_sql cd 'BEGIN; PLANT; COMMIT;' 2>/dev/null || rc=$?; echo "$rc:$calls")"
+    [[ "$got" == "$want" ]] || die "plant refused $refusals times with $error: $got, want $want"
+  done <<'CASES'
+0|0:1|none
+2|0:3|ERROR:  55P03: canceling statement due to lock timeout
+9|1:5|ERROR:  55P03: canceling statement due to lock timeout
+9|1:1|ERROR:  57014: canceling statement due to statement timeout
+9|1:1|error: lost connection to pod
+CASES
 )
 
 selftest_pin_exit() (
@@ -1506,6 +1530,23 @@ pin_blockers() {
   esac
 }
 
+# A worker that writes the table can hold it past the plant's short lock timeout.
+# Only that refusal (55P03) is repeated: it rolled the whole plant back. After any
+# other error, a lost connection included, the plant may have committed.
+plant_sql() {
+  local try err rc
+  err="$(mktemp)"
+  for ((try=1;try<=5;try++)); do
+    rc=0
+    sql "$1" $'\\set VERBOSITY verbose\n'"$2" 2>"$err" || rc=1
+    cat "$err" >&2
+    [[ "$rc" == 1 ]] && grep -q '^ERROR:  55P03:' "$err" || break
+    sleep 1
+  done
+  rm -f "$err"
+  return "$rc"
+}
+
 defect() {
   local area="$1" code="$2" subject="$3" plant="$4" undo="$5" held="${6:-}" expected pinned
   begin_phase defect "$code" "$area"
@@ -1542,7 +1583,7 @@ defect() {
   wait_policy
   # Even a disconnected exec may have committed. Every undo is replayable.
   restore="$undo"
-  sql "$restore_db" "$plant" || die "could not plant $code"
+  plant_sql "$restore_db" "$plant" || die "could not plant $code"
   if [[ "$code" == PATH_OBSERVATION_MISSING ]]; then
     vacuous_control "$blocker" "$(current_paths)" ||
       die "removing the $subject receipts did not leave the path unobserved"
