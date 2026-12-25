@@ -111,17 +111,57 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.platform_digest("dm", {**spec, "image": f"{repo}:{tag}"}, status, refs, indexes,
                                    "linux/amd64", tag)
+        def pod(name, **changes):
+            container = {**spec, "name": name, "image": f"{release.REGISTRY}/{name}:{tag}@{index}", **changes}
+            ran = {"name": name, "imageID": f"{release.REGISTRY}/{name}@{child}", "state": {"running": {}}}
+            return {"metadata": {"name": name, "uid": name, "namespace": "n"},
+                    "spec": {"nodeName": "node", "containers": [container]},
+                    "status": {"phase": "Running", "containerStatuses": [ran],
+                               "conditions": [{"type": "Ready", "status": "True"}]}}
+
+        def evidence(*extra):
+            names = release.RUNNING_IMAGES
+            return release.rollout_evidence([pod(n) for n in names] + list(extra), {"node": "linux/amd64"},
+                                            dict.fromkeys(names, index), dict.fromkeys(names, indexes[area]), tag)
+
+        store = f"{release.REGISTRY}/postgresql-timescaledb"
+        for image in (f"{store}:17", f"{store}@{child}"):
+            self.assertEqual(len(evidence(pod("postgres", image=image))), len(release.RUNNING_IMAGES))
+        for image in (f"{store}-copy:17", f"{release.REGISTRY}/other:17", f"{repo}:{tag}"):
+            with self.assertRaisesRegex(ValueError, "does not declare a verified image index"):
+                evidence(pod("postgres", image=image))
+        labelled = pod(area)
+        labelled["metadata"]["labels"] = {"devicechain.io/functional-area": area}
+        labelled["spec"]["containers"].append({"name": "postgres", "image": f"{store}:17"})
+        labelled["status"]["containerStatuses"].append({"name": "postgres"})
+        with self.assertRaisesRegex(ValueError, "does not declare a verified image index"):
+            evidence(labelled)
         refs["command-delivery"] = index
         indexes["command-delivery"] = indexes[area]
         catalogue = {"schema": 1, "registry": release.REGISTRY, "manifestDigest": manifest, "release": tag,
                      "images": [{"name": name, "repository": name, "digest": index,
                                  "children": [{"platform": "linux/amd64", "digest": child}]}
                                 for name in refs]}
-        release.check_catalogue(catalogue, tag, manifest, refs, indexes, [area])
+        release.check_catalogue(catalogue, tag, manifest, refs, indexes, [area, "frontend"])
+        with self.assertRaises(ValueError):
+            release.check_catalogue(catalogue, tag, manifest, refs, indexes, [area, "event-sources"])
         for bad in ({**catalogue, "images": catalogue["images"][:1]}, {**catalogue, "release": "v1.18.0"},
                     {**catalogue, "manifestDigest": index}):
             with self.assertRaises(ValueError):
                 release.check_catalogue(bad, tag, manifest, refs, indexes, [area])
+
+    def test_owner_certificates_are_awaited(self):
+        cluster = release.Cluster({}, "kind-x", "x")
+        cluster.obj = lambda *args: {"items": [{"metadata": {"name": args[-1].partition("=")[2]}}]}
+        asked = []
+        answers = iter((False, True, False, True))
+        cluster.has_certificate = lambda pod: asked.append(pod) or next(answers)
+        with patch.object(release.time, "sleep"):
+            cluster.owners_answer()
+            self.assertEqual(asked, [area for area in release.OWNERS for _ in range(2)])
+            cluster.has_certificate = lambda pod: False
+            with self.assertRaisesRegex(ValueError, "did not get its owner certificate"):
+                cluster.owners_answer(seconds=0)
 
     def test_writer_overlap_source_mutants(self):
         script = (HACK / "claim-activation-rig.sh").read_text(encoding="utf-8")
