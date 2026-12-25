@@ -423,6 +423,7 @@ func applyPreviewUpgradeRelease(t *testing.T, c *fake.Clientset, st *State) {
 	ns := InstanceNamespace(st.Instance)
 	need, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
+	mintPurgeSecret(t, c, st)
 	_, err = ensureAreaDatabaseSecrets(ctx, c, st, need.Areas)
 	require.NoError(t, err)
 	for _, area := range []string{"user-management", "device-management"} {

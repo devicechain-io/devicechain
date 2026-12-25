@@ -16,8 +16,8 @@ func isFenceLogin(area string) bool {
 	return area == rolloutfence.OperatorLoginKey || area == rolloutfence.RegistrarLoginKey
 }
 
-// relationalProvisioningNeed includes the logins used by dcctl and the trusted
-// fence control path. Area Deployment sizing and Helm values omit these logins.
+// relationalProvisioningNeed includes the logins used by dcctl, the trusted fence
+// control path and tenant deletion. Area Deployment sizing and Helm values omit these logins.
 func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 	need, err := instanceConnectionNeed(st)
 	if err != nil {
@@ -26,6 +26,7 @@ func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 	need.Areas = append(need.Areas,
 		areaLimit{Area: rolloutfence.OperatorLoginKey, Limit: 2},
 		areaLimit{Area: rolloutfence.RegistrarLoginKey, Limit: 1},
+		areaLimit{Area: tenantPurgeLogin, Limit: tenantPurgeConnections},
 	)
 	for _, key := range stagedWriterKeys {
 		need.Areas = append(need.Areas, areaLimit{Area: key, Limit: 0})

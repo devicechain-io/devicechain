@@ -163,6 +163,7 @@ func checkMintReleaseRollout(t *testing.T, subject, callerDeployment string) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
 		t.Fatal(err)
 	}
+	mintPurgeSecret(t, c, st)
 
 	run := func(t *testing.T, previous map[string]interface{}) (submitted map[string]interface{}, deploymentReads int) {
 		t.Helper()

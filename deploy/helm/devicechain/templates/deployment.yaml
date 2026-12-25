@@ -275,6 +275,11 @@ spec:
         devicechain.io/rdb-login-generation: {{ . | quote }}
         {{- end }}
         {{- end }}
+        {{- if eq $area "user-management" }}{{/* The same, for the tenant deletion login. */}}
+        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) "tenant-purge" }}
+        devicechain.io/tenant-purge-login-generation: {{ . | quote }}
+        {{- end }}
+        {{- end }}
         {{- /* This build accounts for the rollout fence in the instance database: a verify-only area
         approves its SECURITY DEFINER routines, and the tenant purge classifies its tables. A Pod of
         an earlier release would refuse both, so dcctl installs the fence only once every live area
@@ -580,6 +585,17 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" $area) | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
+            {{- /* The login tenant deletion signs in to the relational store as. Named by this
+            Deployment alone. REQUIRED: the service refuses to erase tenants as the instance. */}}
+            {{- if eq $area "user-management" }}
+            {{- range $env, $key := dict "DC_RDB_PURGE_USER" "username" "DC_RDB_PURGE_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" "tenant-purge") | quote }}
                   key: {{ $key }}
             {{- end }}
             {{- end }}

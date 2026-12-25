@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func (f *dispatchFixture) closed(t *testing.T, device uint) unitswap.Binding {
 
 func (f *dispatchFixture) settled(b unitswap.Binding, change func(*unitswap.Request)) (unitswap.Settled, error) {
 	var out unitswap.Settled
-	in := unitswap.Request{Binding: b, Target: "cd-pod", Deadline: time.Now().Add(time.Second), Epoch: 17, Revision: 3}
+	in := unitswap.Request{Binding: b, Target: "cd-pod", Deadline: time.Now().Add(time.Second), Epoch: 17, Revision: 3, DeviceToken: "pump"}
 	if change != nil {
 		change(&in)
 	}
@@ -76,6 +77,10 @@ func (f *dispatchFixture) settlesOnlyOnceSendsEnd(t *testing.T) {
 	}
 	_, err = f.settled(b, func(r *unitswap.Request) { r.Epoch = 0 })
 	require.ErrorIs(t, err, controljournal.ErrUnitRequest)
+	_, err = f.settled(b, func(r *unitswap.Request) { r.DeviceToken = "" })
+	require.ErrorIs(t, err, controljournal.ErrUnitRequest)
+	_, err = f.settled(b, unenforced)
+	require.ErrorIs(t, err, unitswap.ErrBlocked, "this tenant enforces claims")
 
 	// Begun before the close, still on the wire after it.
 	require.NoError(t, f.db.Where("device_id = 42").Delete(&unitswap.Gate{}).Error)
@@ -92,6 +97,86 @@ func (f *dispatchFixture) settlesOnlyOnceSendsEnd(t *testing.T) {
 	require.NoError(t, f.db.Model(&unitswap.Gate{}).Where("device_id = 42").Update("released_at", time.Now()).Error)
 	_, err = f.settled(b, nil)
 	require.ErrorIs(t, err, unitswap.ErrBlocked, "a released unit has no drain to prove")
+}
+
+func (f *dispatchFixture) stopEnforcing(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.db.Where("tenant_id = 'acme'").Delete(&commandIdentity{}).Error)
+	require.NoError(t, f.db.Where("tenant_id = 'acme'").Delete(&commandRelease{}).Error)
+	require.NoError(t, f.db.Exec("UPDATE control_admission_policies SET requested='SHADOW', effective='SHADOW', activation_epoch=NULL").Error)
+}
+
+func unenforced(r *unitswap.Request) { r.Epoch, r.Revision = 0, 0 }
+
+// Without enforcement a claim leaves no reservation, so the claim itself must read the gate.
+func (f *dispatchFixture) unenforcedClaimsObeyTheGate(t *testing.T) {
+	t.Helper()
+	f.stopEnforcing(t)
+	c := commandRow(t, f.API, f.ctx, f.request.Body.CommandToken)
+	now := time.Now()
+	gate := unitswap.Gate{TenantId: "acme", DeviceID: 42, Operation: uuid.NewString()}
+	for _, tc := range []struct {
+		name             string
+		unit, generation uint
+		closed, released *time.Time
+		claims           bool
+	}{
+		{"never replaced", 0, 0, nil, nil, true},
+		{"being replaced", 0, 7, &now, nil, false},
+		{"made for the replaced unit", 0, 7, &now, &now, false},
+		{"made for the unit now in service", 7, 7, &now, &now, true},
+	} {
+		gate.Generation, gate.ClosedAt, gate.ReleasedAt = tc.generation, tc.closed, tc.released
+		require.NoError(t, f.db.Save(&gate).Error)
+		require.NoError(t, f.db.Where("command_id = ?", c.ID).Delete(&CommandUnit{}).Error)
+		if tc.unit != 0 {
+			require.NoError(t, f.db.Create(&CommandUnit{TenantId: "acme", CommandID: c.ID, UnitGeneration: sql.NullInt64{Int64: int64(tc.unit), Valid: true}}).Error)
+		}
+		for path, claim := range map[string]func(){
+			"MarkSent":     func() { _, _, _ = f.API.MarkSent(f.ctx, c.ID) },
+			"PullCommands": func() { _, _ = f.API.PullCommands(f.ctx, c.DeviceToken, 1) },
+		} {
+			require.NoError(t, f.db.Model(&Command{}).Where("id = ?", c.ID).UpdateColumns(map[string]any{"device_incarnation": 42,
+				"status": CommandQueued, "dispatch_nonce": nil, "sent_time": nil}).Error)
+			claim()
+			require.Equal(t, tc.claims, loadOrFail(t, f.API, f.ctx, c.ID).DispatchNonce.Valid, "%s: %s", tc.name, path)
+		}
+	}
+}
+
+func TestUnenforcedClaimsObeyTheReplacementGate(t *testing.T) {
+	newDispatchFixture(t).unenforcedClaimsObeyTheGate(t)
+}
+
+// Commands and sends that carry only the device token belong to the outgoing unit as well.
+func (f *dispatchFixture) unenforcedSettleReadsTheToken(t *testing.T) {
+	t.Helper()
+	f.reserve(t)
+	require.NoError(t, f.db.Model(&dispatchReservation{}).Where("1=1").Update("state", h.NotSent).Error)
+	f.stopEnforcing(t)
+	c := commandRow(t, f.API, f.ctx, f.request.Body.CommandToken)
+	require.NoError(t, f.db.Model(&Command{}).Where("id = ?", c.ID).UpdateColumns(map[string]any{"device_incarnation": nil, "status": CommandQueued}).Error)
+	b := f.closed(t, 42)
+
+	got, err := f.settled(b, func(r *unitswap.Request) { unenforced(r); r.DeviceToken = "valve" })
+	require.NoError(t, err)
+	require.Zero(t, got.Open)
+	require.Equal(t, string(CommandQueued), loadOrFail(t, f.API, f.ctx, c.ID).Status, "another device's command")
+
+	var row dispatchReservation
+	require.NoError(t, f.db.Take(&row).Error)
+	row.Attempt.DeviceID, row.Device, row.State = 0, "pump", h.Reserved
+	require.NoError(t, f.db.Select("attempt", "device", "state").Where("winning_nonce = ?", row.WinningNonce).Updates(&row).Error)
+	for token, open := range map[string]int{"valve": 0, "pump": 1} {
+		got, err = f.settled(b, func(r *unitswap.Request) { unenforced(r); r.DeviceToken = token })
+		require.NoError(t, err)
+		require.Equal(t, open, got.Open, token)
+	}
+	require.True(t, CommandStatus(loadOrFail(t, f.API, f.ctx, c.ID).Status).Terminal(), "a command stored without a device ID stayed open")
+}
+
+func TestUnenforcedSettleReadsTheToken(t *testing.T) {
+	newDispatchFixture(t).unenforcedSettleReadsTheToken(t)
 }
 
 func TestReplacementSettlesOnlyOnceSendsEnd(t *testing.T) {

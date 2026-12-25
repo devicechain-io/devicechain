@@ -73,8 +73,12 @@ type wireBoundary struct{ clear func() }
 func (wireBoundary) Exchange(_ context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
 	return unitswap.NewReceipt(b, owner, g), nil
 }
-func (wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error)                        { return control.PolicyStamp{}, nil }
-func (wireBoundary) Drain(context.Context, unitswap.Binding, control.PolicyStamp) error { return nil }
+func (wireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
+	return control.PolicyStamp{Epoch: 1, Revision: 1}, nil
+}
+func (wireBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return nil, nil
+}
 func (w wireBoundary) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	if w.clear != nil {
 		w.clear()
@@ -258,6 +262,35 @@ func TestReplaceDeviceRoundTrips(t *testing.T) {
 	// useless without it.
 	if got.NewCredential.CredentialId == "" {
 		t.Error("replaceDevice returned no credential id: the new unit cannot be programmed")
+	}
+}
+
+// unenforcedWireBoundary serves a tenant that does not enforce claims, with one firmware message open.
+type unenforcedWireBoundary struct{ wireBoundary }
+
+func (unenforcedWireBoundary) Admit(*gorm.DB) (control.PolicyStamp, error) {
+	return control.PolicyStamp{}, nil
+}
+func (unenforcedWireBoundary) Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error) {
+	return []unitswap.OpenUpdate{{Ticket: "t-1", PodUID: "pod-1"}}, nil
+}
+
+func TestReplaceDeviceConfirmationRoundTrips(t *testing.T) {
+	ctx := newReplacementWireCtx(t, auth.DeviceRead, auth.DeviceWrite)
+	seedReplacementWireDevice(t, ctx)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	api.Replacement = unenforcedWireBoundary{}
+	if err := api.RDB.DB(ctx).Model(&model.DeviceType{}).Where("token = ?", "excavator").Update("command_channel", model.CommandChannelHTTPPull).Error; err != nil {
+		t.Fatal(err)
+	}
+	const fields = `{ guarantee confirmationReason openUpdates { ticket podUid } coveredRoutes }`
+	res := gql.MustParseSchema(SchemaContent, &SchemaResolver{}).Exec(ctx, `mutation($request: DeviceReplaceRequest!) {
+		replaceDevice(request: $request) { replacement `+fields+` } }`, "", map[string]any{"request": map[string]any{"deviceToken": "dozer-01",
+		"confirmation": map[string]any{"reason": "burnt out", "openUpdates": []any{"t-1"}}}})
+	const want = `{"replaceDevice":{"replacement":{"guarantee":"OPERATOR_CONFIRMED","confirmationReason":"burnt out",` +
+		`"openUpdates":[{"ticket":"t-1","podUid":"pod-1"}],"coveredRoutes":["HTTP_PULL"]}}}`
+	if len(res.Errors) != 0 || string(res.Data) != want {
+		t.Fatalf("got %s %v, want %s", res.Data, res.Errors, want)
 	}
 }
 

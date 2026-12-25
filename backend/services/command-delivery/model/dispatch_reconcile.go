@@ -23,15 +23,17 @@ var _ h.Reconciler = (*DispatchStore)(nil)
 func attemptStatus(tx *gorm.DB, r dispatchReservation) (h.Status, error) {
 	status := h.Status{Attempt: r.Attempt, State: r.State, Disposition: h.Disposition{Kind: h.NoHandoff}}
 	if r.State == h.HandedOff {
-		end, err := receiptAt(tx, r.receiptBinding(), string(h.HolderStopped))
+		var end handoffReceipt
+		b := r.receiptBinding()
+		err := requestAt(tx, b).Where("sequence = ? AND phase IN ?", b.GateSequence, endedPhases).Take(&end).Error
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
 			status.Disposition.Kind = h.Confirmed
 		case err != nil:
 			return h.Status{}, err
 		default:
-			status.Disposition = h.Disposition{Kind: h.HolderStopped, DecisionHash: h.Digest(end.Digest)}
-			if !status.Valid() {
+			d := &status.Disposition
+			if json.Unmarshal([]byte(end.Envelope), d) != nil || string(d.Kind) != end.Phase || !status.Valid() {
 				return h.Status{}, errControlDeferred
 			}
 		}

@@ -419,6 +419,9 @@ func (rdb *RdbManager) migrateLocked(ctx context.Context, migrateDB *gorm.DB, op
 	if err := m.Migrate(); err != nil {
 		return err
 	}
+	if err := grantTenantPurge(ctx, migrateDB, rdb.Microservice); err != nil {
+		return err
+	}
 	// The migration job only (RunMigrate): bring the runtime role to the manifest under the
 	// same lock, after the chain, so the tables it names exist.
 	if rdb.applyGrantsTo != "" {
