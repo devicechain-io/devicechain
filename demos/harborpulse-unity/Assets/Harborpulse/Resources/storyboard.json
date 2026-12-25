@@ -2819,7 +2819,7 @@
           "source": "PLATFORM",
           "slot": "backdated",
           "lines": [
-            "Saved readings fill the gap,",
+            "Saved readings fill in,",
             "each at its own time."
           ],
           "needs": {
