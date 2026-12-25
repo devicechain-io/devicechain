@@ -58,7 +58,7 @@ func (api *Api) controlRoutes(ctx context.Context, q cj.RouteControl) ([]cj.Rout
 	out := make([]cj.RouteState, 0, len(requestedCommandRoutes))
 	for _, route := range requestedCommandRoutes {
 		var row CommandRouteExclusion
-		refused := refusal
+		refused, note := refusal, ""
 		switch {
 		case q.Verb == cj.RouteOpen:
 			// Only what a request for enforcement closed is its to reopen.
@@ -69,10 +69,14 @@ func (api *Api) controlRoutes(ctx context.Context, q cj.RouteControl) ([]cj.Rout
 			if row, err = api.CloseCommandRoute(ctx, route, q.Actor, q.Reason); err == nil {
 				var settled CommandRouteExclusion
 				var draining *RouteDrainingError
-				if settled, err = api.SettleCommandRoute(ctx, route); err == nil {
+				var pulling *PullDrainingError
+				switch settled, err = api.SettleCommandRoute(ctx, route); {
+				case err == nil:
 					row = settled
-				} else if errors.As(err, &draining) {
+				case errors.As(err, &draining):
 					err = nil
+				case errors.As(err, &pulling):
+					note, err = err.Error(), nil
 				}
 			} else if errors.Is(err, ErrCommandRouteFenced) {
 				refused, err = cj.RouteFencedRefusal, nil
@@ -83,7 +87,7 @@ func (api *Api) controlRoutes(ctx context.Context, q cj.RouteControl) ([]cj.Rout
 		if err != nil {
 			return nil, err
 		}
-		state := cj.RouteState{Route: route, State: row.State, Refusal: refused}
+		state := cj.RouteState{Route: route, State: row.State, Refusal: refused, Note: note}
 		if state.State == "" {
 			state.State = RouteOpen
 		}
