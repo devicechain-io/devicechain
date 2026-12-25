@@ -282,6 +282,18 @@ class LoopRecord:
                             "`acceptance_check.py annotate` writes after the run")
         self.times = times
 
+    def graph_problem(self):
+        """Why the room's graph cannot be drawn from this recording, or None: it shows the PLATFORM's readings against the platform's own limit."""
+        with open(os.path.join(self.rundir, "run.json"), encoding="utf-8") as f:
+            tokens = {d.get("token") for d in json.load(f).get("devices", []) if d.get("id") == HOT_DEVICE}
+        path = os.path.join(self.rundir, "observed.ndjson")
+        lines = ndjson(path) if os.path.exists(path) else []
+        if not any(o.get("k") == "measurement" and o.get("n") == "temp_c" and o.get("dev") in tokens for o in lines):
+            return "observed.ndjson has no temperature the platform reported for %s" % HOT_DEVICE
+        if not isinstance(self.info.get("comfortLimitC"), (int, float)):
+            return "towerpulse.json has no comfortLimitC: the player reads the platform's limit when a run begins, and this run has none"
+        return None
+
     def platform(self, *path):
         node = self.times
         for p in path:
@@ -435,6 +447,12 @@ def build_loop(rec, sb, weaker=False):
             return chosen
         return [chosen[0]] + chosen[-3:]
 
+    # the graph stands in the frame from the moment the room is too warm; --weaker leaves it out when the recording cannot carry it
+    problem = rec.graph_problem()
+    if problem and not weaker:
+        raise PlanError(problem)
+    graph = None if problem else HOT_DEVICE
+
     est, push, table = sb["dusk-establishing"], sb["f4-east-push-in"], sb["f4-east-table"]
     p2 = (lerp_pose(push["from"], push["to"], 0.0), lerp_pose(push["from"], push["to"], 0.45))
     p3 = (p2[1], lerp_pose(push["from"], push["to"], 1.0))
@@ -452,13 +470,15 @@ def build_loop(rec, sb, weaker=False):
     shots = []
     clock = [0.0]
 
-    def add(sid, beat, caption, tone, fact, chain, span, dur, poses, ease, prev=None, pin=None, exit_s=None):
+    def add(sid, beat, caption, tone, fact, chain, span, dur, poses, ease, prev=None, pin=None, graph=None, exit_s=None):
         shot = {"id": sid, "beat": beat, "caption": caption, "captionTone": tone}
         if fact is not None:
             shot["captionFact"] = fact
         shot["chain"] = chain
         if pin:
             shot["pin"] = pin
+        if graph:
+            shot["graph"] = graph
         chip = later_chip(span[0] - prev[1]) if prev is not None else None
         if chip:
             shot["stripChip"] = chip
@@ -472,14 +492,14 @@ def build_loop(rec, sb, weaker=False):
     add("loop-1-room", "1 Where to look", "%s people in a fourth-floor meeting room" % spell(people).capitalize(), "scenario", None, [], b1, B1_S,
         (est["from"], est["to"]), "smooth")
     add("loop-2-hot", "2 What went wrong", "It's %d °C in there. It should be %d." % (round_half_up(temp), round_half_up(setpoint)), "scenario", None,
-        window(["hot"]), b2, B2_S, p2, "linear", prev=b1, pin=HOT_DEVICE)
+        window(["hot"]), b2, B2_S, p2, "linear", prev=b1, pin=HOT_DEVICE, graph=graph)
     add("loop-3-alarm", "3 What DeviceChain did", "DeviceChain turns up the cooling in that room", "platform", selector_command("SENT"),
-        window(["hot", "alarm", "sent"]), b3, B3_S, p3, "linear", prev=b2, pin=HOT_DEVICE)
+        window(["hot", "alarm", "sent"]), b3, B3_S, p3, "linear", prev=b2, pin=HOT_DEVICE, graph=graph)
     add("loop-4-clear", "4 It is working", beat4_caption, "platform" if a["clear"] is not None else "scenario",
-        selector_alarm("cleared") if a["clear"] is not None else None, window(["hot", "alarm", "sent", "cleared"]), b4, B4_S, p4, "linear", prev=b3, pin=HOT_DEVICE)
+        selector_alarm("cleared") if a["clear"] is not None else None, window(["hot", "alarm", "sent", "cleared"]), b4, B4_S, p4, "linear", prev=b3, pin=HOT_DEVICE, graph=graph)
     add("loop-5-done", "5 How it ended", beat5_caption, "platform" if a["done"] is not None else "scenario",
         selector_command("SUCCESSFUL") if a["done"] is not None else None, window(["hot", "alarm", "sent", "cleared", "done"]), b5, B5_S, p5, "linear",
-        prev=b4, exit_s=round(B5_S - SEAM_S - CARD_EXIT_S, 3))
+        prev=b4, graph=graph, exit_s=round(B5_S - SEAM_S - CARD_EXIT_S, 3))
 
     for shot in shots:
         for text in [shot["caption"]] + [r["text"] for r in shot["chain"]]:

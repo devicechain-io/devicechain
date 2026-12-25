@@ -53,6 +53,9 @@ ENGINEER_WORDS = ("run-", "REPLAY", "as recorded", "zone-hot", "boost-cooling", 
 _HEX_RUN = re.compile(r"[0-9a-f]{8}")
 # what the shared HUD draws of its own: the card's header and marks
 HUD_MARKS = ("PLATFORM RECORD", "SCENARIO")
+# the words on the room's graph, the same as RoomGraph's, and its numbers: a temperature, the limit, the two ends of its time span
+GRAPH_WORDS = ("Meeting room temperature", "No readings", "Alarm: too warm", "More cooling sent", "Comfortable again")
+_GRAPH_NUMBER = re.compile(r"-?\d+\.\d \u00b0C|Comfort limit \d+(\.\d)? \u00b0C|[0-2]\d:[0-5]\d")
 STRIP_SEPARATOR = "  \u00b7  "
 
 
@@ -82,8 +85,10 @@ def cue_text(seconds):
 
 
 def plan_strings(plan):
-    """Every string a story plan may put on screen, besides the strip."""
+    """Every string a story plan may put on screen, besides the strip and the numbers on the room's graph."""
     out = set(HUD_MARKS)
+    if any(shot.get("graph") for shot in plan["shots"]):
+        out.update(GRAPH_WORDS)
     for shot in plan["shots"]:
         for text in (shot.get("caption"), shot.get("kicker"), (shot.get("kicker") or "").upper()):
             if text:
@@ -109,7 +114,7 @@ def check_hud_frame(plan, shot, hud, allowed=None):
         w = engineer_word(text)
         if w:
             problems.append("draws the engineer's word %r in %r" % (w, text))
-        elif text != strip and text not in allowed and not text.isdigit():
+        elif text != strip and text not in allowed and not text.isdigit() and not (shot.get("graph") and _GRAPH_NUMBER.fullmatch(text)):
             problems.append("draws %r, which is not in the plan" % text)
     parts = strip.split(STRIP_SEPARATOR)
     want = ["RECORDED", plan.get("place", "")]

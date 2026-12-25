@@ -311,8 +311,10 @@ func TestRequiredPhasesAreRecordedByTheWorkflow(t *testing.T) {
 		t.Fatal("candidate-rigs matrix not found")
 	}
 	rigPhases := strings.Split(strings.ReplaceAll(matrix[1], " ", ""), ",")
-	if strings.Contains(workflows, "PHASE: v117-refusal") {
-		rigPhases = append(rigPhases, "v117-refusal")
+	for _, phase := range []string{"v117-refusal", "claims-qualification"} {
+		if strings.Contains(workflows, "PHASE: "+phase+"\n") {
+			rigPhases = append(rigPhases, phase)
+		}
 	}
 	recorded := map[string]bool{}
 	for _, phase := range requiredPhases {

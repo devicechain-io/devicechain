@@ -148,11 +148,11 @@ unproven route exclusions. No tenant is asked to enforce.
 The release workflow separately requires a live `claims-qualification` receipt.
 Run `bash hack/claims-release-qualification-rig.sh selftest` for the offline
 judges. The live run requires the attested RC artifacts and the exact RC checkout
-and workflow run and attempt. On a Linux/amd64 drill VM it installs that
-candidate fresh on a private kind cluster, activates one of two tenants, and
-checks a held effect in both. The stamped runner reads the live receipt and its
-evidence from `DC_CLAIMS_QUALIFICATION_DIR`. While enforcement is compiled off
-the activation request is refused, so the live gate remains blocked.
+and workflow run and attempt. It installs that candidate fresh on a private kind
+cluster, activates one of two tenants, and checks a held effect in both. The
+`candidate-claims` job does this on its own runner and uploads the receipt with
+its evidence. The same command runs by hand on a Linux/amd64 drill VM, but the
+release does not read that receipt. A build that cannot enforce has no receipt.
 See the [qualification rig](claims-release-qualification-rig.sh) for the
 live command and artifact inputs.
 

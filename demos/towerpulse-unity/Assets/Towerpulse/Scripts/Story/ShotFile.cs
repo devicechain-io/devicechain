@@ -61,6 +61,8 @@ namespace DeviceChain.Towerpulse.Story
         public List<ChainLine> Chain = new List<ChainLine>();
         /// <summary>The device whose alarm the teardrop pin follows (it turns into a tick when the alarm clears).</summary>
         public string Pin;
+        /// <summary>The device whose temperature graph stands in the frame, or null for none.</summary>
+        public string Graph;
         /// <summary>A chip for the top strip, for example "11 min later" on a shot that follows a cut in the clock.</summary>
         public string StripChip;
         /// <summary>Seconds into the shot at which the caption and the card go out (so a loop's seam dissolves into a clean frame); NaN for never.</summary>
@@ -76,7 +78,7 @@ namespace DeviceChain.Towerpulse.Story
     {
         public const int Version = 1;
         /// <summary>The cards a shot may show, by the name the shot file gives them.</summary>
-        public static readonly string[] KnownCards = { "zone", "alarm", "command", "chiller" };
+        public static readonly string[] KnownCards = { "zone", "alarm", "command", "chiller", "graph" };
 
         /// <summary>
         /// -tp-loop: play the storyboard again from the top each time it ends. A live run is an hour long and the platform's alarm and command arrive minutes in, long after the
@@ -137,7 +139,7 @@ namespace DeviceChain.Towerpulse.Story
     ///
     /// A take plan may set <c>"look": "story"</c> (and <c>"place"</c>), and each of its shots may then carry the story fields: <c>kicker</c>,
     /// <c>captionTone</c> (scenario|platform), <c>captionFact</c>, <c>chain</c> (at most four rows of { id, text, kind, fact, cueS }), <c>pin</c>,
-    /// <c>stripChip</c> and <c>hudExitS</c>. A fact is a <see cref="FactSelector"/>. A story field in a classic file, a platform caption or row with
+    /// <c>graph</c> (the room whose temperature graph is drawn), <c>stripChip</c> and <c>hudExitS</c>. A fact is a <see cref="FactSelector"/>. A story field in a classic file, a platform caption or row with
     /// no recorded fact to wait for, a fifth row, or a story shot under four seconds is an error.
     /// </summary>
     public static class ShotFile
@@ -158,8 +160,8 @@ namespace DeviceChain.Towerpulse.Story
 
         static readonly HashSet<string> RootKeys = new HashSet<string> { "version", "shots", "note", "look", "place" };
         static readonly HashSet<string> ShotKeys = new HashSet<string> { "id", "beat", "caption", "startS", "durationS", "ease", "cards", "from", "to", "run", "modelFromHour", "modelToHour",
-            "kicker", "captionTone", "captionFact", "chain", "pin", "stripChip", "hudExitS" };
-        static readonly string[] StoryShotKeys = { "kicker", "captionTone", "captionFact", "chain", "pin", "stripChip", "hudExitS" };
+            "kicker", "captionTone", "captionFact", "chain", "pin", "graph", "stripChip", "hudExitS" };
+        static readonly string[] StoryShotKeys = { "kicker", "captionTone", "captionFact", "chain", "pin", "graph", "stripChip", "hudExitS" };
         static readonly HashSet<string> RowKeys = new HashSet<string> { "id", "text", "kind", "fact", "cueS" };
         static readonly HashSet<string> FactKeys = new HashSet<string> { "k", "dev", "key", "state", "status", "atHour" };
         static readonly HashSet<string> PoseKeys = new HashSet<string> { "pos", "look", "fov" };
@@ -288,6 +290,7 @@ namespace DeviceChain.Towerpulse.Story
             if (shot.CaptionTone == StoryTone.Platform && shot.CaptionFact != null && shot.CaptionFact.Kind == FactKindSelector.Reading)
                 res.Errors.Add(where + ": a platform caption must wait for the platform's record (an alarm or a command), not a device reading");
             shot.Pin = Str(o, "pin", where, res, false);
+            shot.Graph = Str(o, "graph", where, res, false);
             shot.StripChip = Str(o, "stripChip", where, res, false);
             if (shot.StripChip != null && shot.StripChip.Length > MaxStripChip) res.Errors.Add(where + ": \"stripChip\" is over " + MaxStripChip + " characters");
             if (o.ContainsKey("hudExitS"))

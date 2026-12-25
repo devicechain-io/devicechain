@@ -16,6 +16,8 @@ namespace DeviceChain.Towerpulse.Story
     /// </summary>
     public sealed class OfflinePreview
     {
+        /// <summary>How often the stand-in keeps a reading for the room's graph: the pace the controllers report at.</summary>
+        public const double ReadingS = 10.0;
         public const double SampleS = 30.0, HotC = 26.0, AbsenceS = 120.0;
         /// <summary>How long a queued command waits before it is sent: the platform delivers on a sweep, not at once.</summary>
         public const double DeliveryDelayS = 12.0;
@@ -27,7 +29,8 @@ namespace DeviceChain.Towerpulse.Story
         readonly AlarmBoard alarms;
         readonly CommandLedger ledger;
         readonly Queue<double> window = new Queue<double>();
-        double lastSampleS = double.NegativeInfinity;
+        readonly RoomReadings readings;
+        double lastSampleS = double.NegativeInfinity, lastReadingS = double.NegativeInfinity;
         double silentSinceS = double.NaN;
         int seq;
 
@@ -37,8 +40,9 @@ namespace DeviceChain.Towerpulse.Story
         // the human beat: what an operator does some time after seeing an alarm, queued only when that time comes
         readonly List<Waiting> scheduled = new List<Waiting>();
 
-        public OfflinePreview(TowerPlane plane, CommandBoard commands, AlarmBoard alarms, CommandLedger ledger)
+        public OfflinePreview(TowerPlane plane, CommandBoard commands, AlarmBoard alarms, CommandLedger ledger, RoomReadings readings = null)
         {
+            this.readings = readings;
             this.plane = plane ?? throw new ArgumentNullException(nameof(plane));
             this.commands = commands ?? throw new ArgumentNullException(nameof(commands));
             this.alarms = alarms ?? throw new ArgumentNullException(nameof(alarms));
@@ -59,6 +63,12 @@ namespace DeviceChain.Towerpulse.Story
         {
             double now = plane.Model.TimeS;
             if (now >= lastSampleS + SampleS || now < lastSampleS) { lastSampleS = now; Sample(now); }
+            if (readings != null && (now >= lastReadingS + ReadingS || now < lastReadingS))
+            {
+                lastReadingS = now;
+                var hot = ByLayout(plane, BuildingLayout.HotZone);
+                readings.Add(new RoomReading(hot.ExternalId, now, now, Readings.For(plane.Model, hot)[Wire.Temp], FactSource.Preview), now.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            }
             Release(now);
             Deliver(now);
             Finalise(now);

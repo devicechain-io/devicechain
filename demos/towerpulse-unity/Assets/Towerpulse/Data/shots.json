@@ -10,7 +10,7 @@
     },
     {
       "id": "f4-east-push-in", "beat": "2 A hot room", "caption": "Tower F4 East: fourteen people, sun on the glass",
-      "startS": 12, "durationS": 40, "ease": "smooth", "cards": ["zone", "alarm", "command"],
+      "startS": 12, "durationS": 40, "ease": "smooth", "cards": ["zone", "alarm", "command", "graph"],
       "from": { "pos": [46, 22, -26], "look": [30.5, 12, 9.3], "fov": 38 },
       "to":   { "pos": [36, 15.5, -14], "look": [31.2, 12.8, 9.4], "fov": 30 }
     },

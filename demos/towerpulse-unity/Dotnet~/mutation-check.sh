@@ -17,7 +17,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 scripts="$here/../Assets/Towerpulse/Scripts"
 # every file a mutant touches is backed up whole and restored on exit
-files=(Model/BuildingModel.cs Plane/CommandEngine.cs Plane/Readings.cs Plane/Vocabulary.cs Story/CommandCard.cs Story/TintRamp.cs Story/MotionLook.cs Story/ShotFile.cs Story/FrameStats.cs Story/StoryBinding.cs)
+files=(Model/BuildingModel.cs Plane/CommandEngine.cs Plane/Readings.cs Plane/Vocabulary.cs Story/CommandCard.cs Story/TintRamp.cs Story/MotionLook.cs Story/ShotFile.cs Story/FrameStats.cs Story/StoryBinding.cs Story/RoomGraph.cs Recording/TowerpulseRecording.cs)
 backups="$(mktemp -d)"
 for f in "${files[@]}"; do mkdir -p "$backups/$(dirname "$f")"; cp "$scripts/$f" "$backups/$f"; done
 restore() { for f in "${files[@]}"; do cp "$backups/$f" "$scripts/$f"; done; }
@@ -63,9 +63,14 @@ mutants=(
   "Story/ShotFile.cs|story: a beat too short to read is accepted|if (!double.IsNaN(shot.DurationS) && shot.DurationS < MinStoryShotS)|if (false)"
   "Story/ShotFile.cs|story: a story field in a classic file is accepted|foreach (var k in StoryShotKeys)|foreach (var k in new string[0])"
   "Story/StoryBinding.cs|story: active ignores the clear|return latest != null && (latest.Active || latest.ClearedAtS > simS + 1e-6);|return latest != null;"
-  "Story/StoryBinding.cs|story: a preview alarm counts as the record|a.Source != FactSource.Platform|false"
+  "Story/StoryBinding.cs|story: a preview alarm counts as the record|a.Source != witness|false"
   "Story/StoryBinding.cs|story: a fact holds before its model time|a.RaisedAtS > simS + 1e-6) continue;|false) continue;"
   "Story/StoryBinding.cs|story: the HUD never goes out|bool gone = !double.IsNaN(shot.HudExitS) && t >= shot.HudExitS - 1e-9;|bool gone = false;"
+  "Story/RoomGraph.cs|graph: a preview reading is drawn as the platform's|r.Device == device && r.Source == source|r.Device == device"
+  "Story/RoomGraph.cs|graph: a reading is drawn before anyone could see it|r.SeenS <= now + 1e-6|true"
+  "Story/RoomGraph.cs|graph: a standing alarm is marked as over|if (alarm.ClearedAtS <= now + 1e-6)|if (true)"
+  "Story/RoomGraph.cs|graph: a limit is made up when the rule is not known|if (!double.IsNaN(limitC)) view.LimitLabel|if (true) view.LimitLabel"
+  "Recording/TowerpulseRecording.cs|graph: a reading stands when it was seen, not when it was measured|double measured = seen - Info.Speed|double measured = seen - 0"
 )
 for m in "${mutants[@]}"; do
   IFS='|' read -r file label from to <<<"$m"
