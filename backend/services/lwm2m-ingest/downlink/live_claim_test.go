@@ -297,7 +297,7 @@ func TestEvictionBetweenClaimAndOpParksTheNewDispatch(t *testing.T) {
 
 	d.dispatch(ctx, liveWorkNonce("acme", "pump-1", "c1", CommandRead, `{"path":"/3/0/9"}`, "n-env", ack))
 
-	assert.Equal(t, []parkCall{{tenant: "acme", commandToken: "c1", nonce: "confirmed-nonce-1"}}, parker.parks(),
+	assert.Equal(t, []parkCall{{tenant: "acme", commandToken: "c1", nonce: confirmation("confirmed-nonce-1")}}, parker.parks(),
 		"the hand-back must quote the dispatch the confirmation created")
 	assert.Equal(t, 0, exec.callCount(), "an evicted term does not actuate")
 	assert.Equal(t, 0, ack.count(), "the message is left for redelivery, where it will be discarded as stale")
