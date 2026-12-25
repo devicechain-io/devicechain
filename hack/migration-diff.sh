@@ -771,8 +771,9 @@ claims_fixture_witnesses() {
 run_claims_tests() {
   local module="$1" package="$2" tags="$3" pattern="$4" claims_out
   shift 4
+  # device-management's suite takes three and a half minutes in CI and still grows.
   if ! claims_out="$(cd "$ROOT/$module" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 5m -v -run "$pattern" "$package" 2>&1)"; then
+      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 8m -v -run "$pattern" "$package" 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi

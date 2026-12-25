@@ -143,7 +143,9 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 
 	// An unfinished publish takes PUBLISHERS_CLEAR away, and with it the next step.
 	require.NoError(t, sys.Exec(`ALTER TABLE `+desiredObligationTable+` DISABLE TRIGGER dc_refuse_pending_desired_delete`).Error)
-	t.Cleanup(func() { sys.Exec(`ALTER TABLE ` + desiredObligationTable + ` ENABLE TRIGGER dc_refuse_pending_desired_delete`) })
+	t.Cleanup(func() {
+		sys.Exec(`ALTER TABLE ` + desiredObligationTable + ` ENABLE TRIGGER dc_refuse_pending_desired_delete`)
+	})
 	require.NoError(t, sys.Exec(`INSERT INTO `+desiredObligationTable+`
  (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest)
  VALUES (?, ?, 'late', 'old-pod', 0, 0, 0, 'unit', 1, ?)`, tenant, RouteDesiredConfiguration, "sha256:"+strings.Repeat("a", 64)).Error)
