@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestClaimsV20CDCrashReplayAndPurge(t *testing.T) {
@@ -533,17 +534,28 @@ func enforcedDispatchPG(t *testing.T, seed func(*testing.T, *Api, context.Contex
 	return f
 }
 
-// overtakenPrimary stores another send's later look at the floor after each of its first reads.
+// overtakenPrimary stores a later look after each of its first reads: another send's at the floor,
+// or the verdict worker's at the command. With hold, every later read finds a hold.
 type overtakenPrimary struct {
 	*dispatchFixture
 	t          *testing.T
 	times      int
 	generation int64
+	verdict    bool
+	hold       bool
 }
 
 func (p *overtakenPrimary) ReadDispatch(ctx context.Context, r handoff.ReserveRequest, c Command) (DispatchObservation, error) {
 	out, err := p.dispatchFixture.ReadDispatch(ctx, r, c)
-	if p.times--; p.times >= 0 {
+	if p.hold && p.reads.Load() > 1 {
+		out.Decision.Result, out.Decision.Reason, out.Decision.ClaimToken = control.OutcomeWouldRefuse, control.ReasonControlHold, "hold"
+	}
+	if p.times--; p.times >= 0 && p.verdict {
+		at := out.Decision.ObservedAt.Add(time.Microsecond)
+		require.NoError(p.t, p.db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&commandControlVerdict{TenantId: c.TenantId, PlacementEpoch: uint64(r.Binding.PlacementEpoch),
+			Incarnation: r.Binding.CDErasureEpoch, CommandId: c.ID, Token: c.Token, CreatedAt: c.CreatedAt, Status: c.Status,
+			Device: c.DeviceToken, Point: c.Name, ReadAt: at, RefreshAfter: at, Decision: out.Decision}).Error)
+	} else if p.times >= 0 {
 		later := observedFloor(out.Floor, r.Binding.CDErasureEpoch, true)
 		later.PlacementEpoch = uint64(r.Binding.PlacementEpoch)
 		later.Generation += p.generation
@@ -555,22 +567,27 @@ func (p *overtakenPrimary) ReadDispatch(ctx context.Context, r handoff.ReserveRe
 	return out, err
 }
 
-// Two sends of a tenant read the floor and the later read is stored first. The other send reads
-// again, once. A floor of another version is a change of the evidence, and is not repeated.
+// Two looks at the same evidence, and the later one is stored first. The send that made the
+// earlier one reads again, once. A floor of another version is a change of the evidence, and is not repeated.
 func TestClaimsV20CDOvertakenFloorPostgres(t *testing.T) {
 	for name, c := range map[string]struct {
 		times      int
 		generation int64
+		verdict    bool
+		hold       bool
 		reads      int64
 		reserved   bool
 	}{
 		"once":            {times: 1, reads: 2, reserved: true},
 		"each time":       {times: 5, reads: 2},
+		"by the worker":   {times: 1, verdict: true, reads: 2, reserved: true},
+		"by it each time": {times: 5, verdict: true, reads: 2},
+		"then a hold":     {times: 1, verdict: true, hold: true, reads: 2},
 		"another version": {times: 1, generation: 1, reads: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := enforcedDispatchPG(t, func(*testing.T, *Api, context.Context) error { return nil })
-			f.Primary = &overtakenPrimary{dispatchFixture: f, t: t, times: c.times, generation: c.generation}
+			f.Primary = &overtakenPrimary{dispatchFixture: f, t: t, times: c.times, generation: c.generation, verdict: c.verdict, hold: c.hold}
 			_, err := f.ReserveDispatch(f.ctx, f.request)
 			require.EqualValues(t, c.reads, f.reads.Load())
 			var cmd Command
@@ -583,11 +600,14 @@ func TestClaimsV20CDOvertakenFloorPostgres(t *testing.T) {
 			require.ErrorIs(t, err, errControlDeferred)
 			require.Equal(t, CommandQueued.String(), cmd.Status)
 			require.False(t, cmd.DispatchNonce.Valid)
-			for _, row := range []any{&dispatchReservation{}, &handoffReceipt{}, &commandControlVerdict{}} {
+			for _, row := range []any{&dispatchReservation{}, &handoffReceipt{}} {
 				var n int64
 				require.NoError(t, f.db.Model(row).Count(&n).Error)
 				require.Zero(t, n, "%T", row)
 			}
+			var verdicts int64
+			require.NoError(t, f.db.Model(&commandControlVerdict{}).Where("activation_epoch IS NOT NULL").Count(&verdicts).Error)
+			require.Zero(t, verdicts, "a refused send leaves no verdict of its own")
 		})
 	}
 }

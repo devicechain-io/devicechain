@@ -80,14 +80,14 @@ func sameCommand(a, b Command) bool {
 		a.BatchId == b.BatchId && a.BatchToken == b.BatchToken
 }
 
-// errFloorOvertaken: another send of the tenant stored a later look at the same floor version first.
-var errFloorOvertaken = fmt.Errorf("%w: a later look at the same claim floor was stored first", errControlDeferred)
+// errEvidenceOvertaken: a later look at the same floor version, or at this command, was stored first.
+var errEvidenceOvertaken = fmt.Errorf("%w: later claim evidence was stored first", errControlDeferred)
 
 // ReserveDispatch repeats a request once if its evidence was only overtaken. That refusal rolled
 // everything back, and the repeat reads and checks all of it again.
 func (s *DispatchStore) ReserveDispatch(ctx context.Context, in h.Envelope[h.ReserveRequest]) (h.Envelope[h.Reservation], error) {
 	out, err := s.reserveDispatch(ctx, in)
-	if errors.Is(err, errFloorOvertaken) {
+	if errors.Is(err, errEvidenceOvertaken) {
 		return s.reserveDispatch(ctx, in)
 	}
 	return out, err
@@ -269,7 +269,7 @@ func (p *reservationClaim) observe(tx *gorm.DB, c Command) error {
 	}
 	stored, err := persistControlFloor(tx, floor, true)
 	if err == nil && stored.sameVersion(floor) && stored.ObservedAt.UnixMicro() > floor.ObservedAt.UnixMicro() {
-		return errFloorOvertaken
+		return errEvidenceOvertaken
 	}
 	if err != nil || !stored.sameVersion(floor) || stored.ObservedAt.UnixMicro() != floor.ObservedAt.UnixMicro() {
 		return errors.Join(errControlDeferred, err)
@@ -283,6 +283,9 @@ func (p *reservationClaim) observe(tx *gorm.DB, c Command) error {
 		v.RefreshAfter = *d.ValidUntil
 	}
 	res := tx.Clauses(clause.OnConflict{UpdateAll: true, Where: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "command_control_verdicts.read_at <= excluded.read_at"}}}}).Create(&v)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return errEvidenceOvertaken
+	}
 	if res.Error != nil || res.RowsAffected != 1 {
 		return errors.Join(errControlDeferred, res.Error)
 	}
