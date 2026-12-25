@@ -724,6 +724,11 @@ jobs:
       - name: sharelink-rig self-test
         run: hack/sharelink-rig.sh selftest
 
+      # The device replacement rig's judges against recorded evidence, plus a check that its switch-on
+      # and each planted source defect still apply exactly once to this tree. Needs no cluster.
+      - name: unit-swap-rig self-test
+        run: hack/unit-swap-rig.sh selftest
+
       # The claims released-bridge qualification's judges against recorded evidence, each with a
       # source mutant that must turn its judge red. Needs no cluster.
       - name: claims bridge qualification self-test
