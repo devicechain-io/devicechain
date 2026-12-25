@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"testing"
@@ -516,4 +517,91 @@ func TestShadowClearanceSeesCommittedBeginPG(t *testing.T) {
 	require.NoError(t, pending.record(writer, cmd, uuid.NewString()))
 	require.NoError(t, writer.Commit().Error)
 	require.ErrorContains(t, <-clear, "unresolved SHADOW handoffs")
+}
+
+// The whole review as user-management drives it. A crash leaves one boot with
+// an unresolved send, and a peer that is still running has one of its own.
+func TestPublisherReviewClearsStoppedBootPG(t *testing.T) {
+	api := newPostgresApiOn(t, "dcpublisherreview")
+	api.commandBoundary = func(*cj.Row, control.Activation, control.PolicyStamp) control.Action { return control.ActionDefer }
+	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+	ctx := core.WithTenant(t.Context(), "acme")
+	require.NoError(t, sys.Exec("DELETE FROM command_shadow_boots").Error)
+	stopped, live := registerReviewBoot(t, sys, "old"), registerReviewBoot(t, sys, "peer")
+	if live.BootID < stopped.BootID {
+		stopped, live = live, stopped
+	}
+	require.NoError(t, sys.Create(&shadowBoot{ShadowBoot: cj.ShadowBoot{BootID: "aaa"}, ProcessKeyID: "aaa", StartedAt: time.Now()}).Error)
+	send := func(ctx context.Context, token string, boot shadowBoot) (Command, string) {
+		cmd, nonce := pgCommand(t, api, ctx, token, "pump", CommandSent, time.Now(), time.Time{}, ""), uuid.NewString()
+		require.NoError(t, sys.Exec("UPDATE commands SET dispatch_nonce=? WHERE id=?", nonce, cmd.ID).Error)
+		require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			return shadowDispatch{api, boot.ShadowBoot}.record(tx, cmd, nonce)
+		}))
+		return *cmd, nonce
+	}
+	lost, nonce := send(ctx, "lost", stopped)
+	kept, _ := send(ctx, "kept", live)
+	// In another tenant, a row the crash left before its first state change.
+	early, _ := send(core.WithTenant(t.Context(), "beta"), "early", stopped)
+	require.NoError(t, sys.Exec("UPDATE command_dispatch_reservations SET state='RESERVED' WHERE command_id=?", early.ID).Error)
+	state := func(id uint) string {
+		var r dispatchReservation
+		require.NoError(t, sys.Where("command_id = ?", id).Take(&r).Error)
+		return string(r.State)
+	}
+
+	list, err := api.ReviewPublisher(t.Context(), cj.PublisherReview{})
+	require.NoError(t, err)
+	require.Equal(t, []cj.ShadowBoot{stopped.ShadowBoot, live.ShadowBoot}, list.Boots, "a row without a pod hides no other")
+	list, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{After: stopped.BootID})
+	require.NoError(t, err)
+	require.Equal(t, []cj.ShadowBoot{live.ShadowBoot}, list.Boots)
+
+	look := func() *cj.ShadowCensusObservation {
+		begun, err := api.ReviewPublisher(t.Context(), cj.PublisherReview{Begin: stopped.BootID})
+		require.NoError(t, err)
+		require.NotNil(t, begun.Look)
+		e := cleanShadowLook(*begun.Look)
+		return &e
+	}
+	_, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{Finish: look()})
+	require.ErrorContains(t, err, "first observation")
+	_, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{Finish: look()})
+	require.ErrorContains(t, err, "repeat the census at or after")
+	require.Equal(t, "IN_FLIGHT", state(lost.ID), "one look, or two too close together, ends nothing")
+
+	require.NoError(t, sys.Exec("UPDATE command_shadow_observations SET first_at=clock_timestamp()-interval '61 seconds' WHERE boot_id=?", stopped.BootID).Error)
+	second := look()
+	remain := sendsRemain{}
+	require.ErrorAs(t, shadowReview{db: api.RDB.Database}.finish(t.Context(), second.ShadowLook, *second), &remain)
+	_, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{Begin: stopped.BootID})
+	require.ErrorContains(t, err, "in progress", "the look stays open while its sends end")
+	_, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{Finish: second})
+	require.NoError(t, err)
+	require.Equal(t, "OBSERVED", reviewRecord(t, sys, stopped.BootID, 0).State)
+	require.Equal(t, "HANDED_OFF", state(lost.ID))
+	require.Equal(t, "HANDED_OFF", state(early.ID), "every tenant and open state")
+	seen := reviewRecord(t, sys, stopped.BootID, 0)
+	looks := sha256.Sum256([]byte(seen.FirstLook + seen.SecondLook))
+	var ended int64
+	require.NoError(t, sys.Model(&handoffReceipt{}).Where("phase = 'HOLDER_STOPPED' AND digest = ?", looks[:]).Count(&ended).Error)
+	require.EqualValues(t, 2, ended, "each ending names both looks")
+	require.Equal(t, "IN_FLIGHT", state(kept.ID), "a running peer's send was ended")
+	assertStatus(t, api, ctx, lost.Token, CommandSent)
+	require.Equal(t, nonce, loadOrFail(t, api, ctx, lost.ID).DispatchNonce.String)
+
+	again, err := api.ReviewPublisher(t.Context(), cj.PublisherReview{Finish: second})
+	require.NoError(t, err, "a lost final answer")
+	require.Equal(t, cj.PublisherReviewed{}, again)
+	again, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{Begin: stopped.BootID})
+	require.NoError(t, err)
+	require.Nil(t, again.Look)
+	require.NoError(t, sys.Exec("UPDATE command_dispatch_reservations SET state='RESERVED' WHERE command_id=?", kept.ID).Error)
+	require.Error(t, checkShadowDispatches(sys, live.BootID), "a reserved send alone keeps the registration")
+
+	other := newPostgresApiOn(t, "dcpublisherreviewshard")
+	require.NoError(t, api.RDB.EnableSharding(controlEvidenceShard("elsewhere"), map[int]*gorm.DB{1: other.RDB.Database}))
+	_, err = api.ReviewPublisher(t.Context(), cj.PublisherReview{Begin: live.BootID})
+	require.ErrorIs(t, err, errControlDeferred, "sends in a second store would not be seen")
 }
