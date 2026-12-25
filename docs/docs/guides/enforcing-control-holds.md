@@ -163,6 +163,18 @@ The return reopens every route that the request closed. If `tenantControlActivat
 
 Return every enforcing tenant to `SHADOW` before you turn the census off.
 
+## Before an upgrade {#upgrade}
+
+Before you upgrade the instance to another release:
+
+1. Return every enforcing tenant to `SHADOW`, and wait until each return is `COMPLETE`.
+2. Upgrade the instance, and wait until the rollout has finished.
+3. Request enforcement again for each tenant.
+
+If a tenant still enforces when pods of another release start, its enforcement stops with `RECOVERY_REQUIRED`. The platform then neither accepts nor sends commands for that tenant until an operator returns it to `SHADOW`.
+
+Applying changed values with `dcctl upgrade` on the same release does not need this, as long as every restarted pod of user-management, device-management and command-delivery is ready again within five minutes.
+
 ## When a tenant cannot be switched {#blockers}
 
 | Blocker | Meaning |

@@ -163,6 +163,18 @@ mutation Confirm($request: ControlClaimsConfirmationRequest!) {
 
 关闭普查之前，请先把所有正在强制执行的租户返回 `SHADOW`。
 
+## 升级之前 {#upgrade}
+
+将实例升级到另一个版本之前：
+
+1. 让每个强制执行的租户返回 `SHADOW`，并等到每个返回都为 `COMPLETE`。
+2. 升级实例，并等待滚动更新完成。
+3. 为每个租户重新请求强制执行。
+
+如果另一个版本的 Pod 启动时租户仍在强制执行，其强制执行会以 `RECOVERY_REQUIRED` 停止。此后平台既不接受也不发送该租户的命令，直到运维人员让它返回 `SHADOW`。
+
+在同一版本上使用 `dcctl upgrade` 应用修改后的配置值不需要这些步骤，前提是 user-management、device-management 和 command-delivery 的每个重启的 Pod 都在五分钟内重新就绪。
+
 ## 租户无法切换时 {#blockers}
 
 | 阻碍 | 含义 |

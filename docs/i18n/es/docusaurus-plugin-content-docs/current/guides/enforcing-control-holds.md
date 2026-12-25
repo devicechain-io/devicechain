@@ -163,6 +163,18 @@ El regreso vuelve a abrir todas las rutas que cerró la solicitud. Si `tenantCon
 
 Devuelve a `SHADOW` todos los inquilinos que apliquen las retenciones antes de desactivar el censo.
 
+## Antes de una actualización {#upgrade}
+
+Antes de actualizar la instancia a otra versión:
+
+1. Devuelve a `SHADOW` todos los inquilinos que aplican las retenciones y espera a que cada regreso esté en `COMPLETE`.
+2. Actualiza la instancia y espera a que termine el despliegue.
+3. Vuelve a solicitar la aplicación para cada inquilino.
+
+Si un inquilino sigue aplicando las retenciones cuando arrancan pods de otra versión, la aplicación se detiene con `RECOVERY_REQUIRED`. A partir de ese momento la plataforma no acepta ni envía comandos de ese inquilino hasta que un operador lo devuelve a `SHADOW`.
+
+Aplicar valores modificados con `dcctl upgrade` en la misma versión no requiere estos pasos, siempre que cada pod reiniciado de user-management, device-management y command-delivery vuelva a estar listo en cinco minutos.
+
 ## Cuando un inquilino no se puede cambiar {#blockers}
 
 | Bloqueo | Significado |
