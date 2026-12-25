@@ -29,7 +29,7 @@ func (ms *Microservice) applyAreaDatabaseLogin(cfg *config.InstanceConfiguration
 		area = ms.FunctionalArea
 	}
 	if envArea != "" && ms.FunctionalArea != "" && envArea != ms.FunctionalArea &&
-		(config.NeedsAreaDatabaseLogin(envArea) || config.NeedsAreaDatabaseLogin(ms.FunctionalArea)) {
+		(config.HasOwnDatabaseLogin(envArea) || config.HasOwnDatabaseLogin(ms.FunctionalArea)) {
 		return fmt.Errorf("%s names area %q but this service is %q; an area's own database login is "+
 			"not applied for another area", ENV_MS_FUNCTIONAL_AREA, envArea, ms.FunctionalArea)
 	}

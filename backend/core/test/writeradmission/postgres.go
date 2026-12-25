@@ -80,7 +80,12 @@ func Compatibility(t *testing.T, db *gorm.DB, install func(), write func(*gorm.D
 			direct = append(direct, entry.Table.Name)
 		}
 	}
-	require.Subset(t, direct, []string{"control_writer_admission", "control_writer_generations"})
+	for _, floor := range rdb.WriterFloorTables {
+		require.NotContains(t, direct, floor, "the purge's login has no rights on it")
+		var null bool // Why the purge may leave it out.
+		require.NoError(t, db.Raw("SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid=CAST(? AS regclass) AND convalidated AND pg_get_constraintdef(oid)='CHECK ((tenant_id IS NULL))')", floor).Scan(&null).Error)
+		require.True(t, null, "%s can hold a tenant's row", floor)
+	}
 	now := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond)
 	_, err = tenantpurge.PlantFence(ctx, db, plan, "victim", now, now, nil)
 	require.NoError(t, err)

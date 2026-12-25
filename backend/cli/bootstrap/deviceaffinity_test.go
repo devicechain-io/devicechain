@@ -60,14 +60,15 @@ func TestDeviceAffinityProvisioning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	total, serving := need.total(), takeServing(&need)
 	pool := servicePoolSize * rolloutSurge
 	want := []areaLimit{{Area: "device-state", Limit: pool}, {Area: "device-state-owner", Limit: migrateJobConnections}}
 	if !slices.Equal(need.Areas, want) {
 		t.Errorf("area logins = %v, want %v", need.Areas, want)
 	}
 	legacy := legacyInstanceLimit(t, functionalarea.ProfileDefault)
-	if need.Instance != legacy-pool || need.total() != legacy+migrateJobConnections {
-		t.Errorf("instance connections = %d, total = %d, want %d and %d", need.Instance, need.total(), legacy-pool, legacy+migrateJobConnections)
+	if need.Instance+serving != legacy-pool || total != legacy+migrateJobConnections {
+		t.Errorf("instance connections = %d, total = %d, want %d and %d", need.Instance+serving, total, legacy-pool, legacy+migrateJobConnections)
 	}
 	for _, area := range want {
 		if got := areaDatabaseSecretValues(st)[area.Area]; got != "dci-acme-rdb-"+area.Area {
@@ -140,7 +141,7 @@ func TestDeviceAffinityReadsFoldedProjection(t *testing.T) {
 		"projection": map[string]interface{}{},
 	})
 	need, err := instanceConnectionNeed(st)
-	if err != nil || len(need.Areas) != 2 {
+	if takeServing(&need); err != nil || len(need.Areas) != 2 {
 		t.Fatalf("folded overlay needs %+v: %v", need, err)
 	}
 }
@@ -173,7 +174,7 @@ func TestDeviceAffinityInactiveKeepsLegacyProvisioning(t *testing.T) {
 			if len(tc.areas) > 0 {
 				want = servicePoolSize * rolloutSurge
 			}
-			if len(need.Areas) != 0 || need.total() != want {
+			if total := need.total(); takeServing(&need) == 0 || len(need.Areas) != 0 || total != want {
 				t.Errorf("connection need = %+v, want only the instance's %d connections", need, want)
 			}
 			if jobs := releaseHookJobs(st); len(jobs) != 2 || jobs[0].name != brokerAdminJobName(st.Instance) ||

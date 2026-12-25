@@ -19,6 +19,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func preflightEnv(key, def string) string {
@@ -52,12 +54,39 @@ func TestTheReplacementPreflightRunsOnTheMigrateDocumentPostgres(t *testing.T) {
 	migrate, err := mscfg.AreaDocument(instanceDoc, "device-management", mscfg.PurposeMigrate)
 	require.NoError(t, err)
 	require.NotContains(t, string(migrate), "planted-service-secret")
+	require.ErrorContains(t, applyReplacementPreflight(t.Context(), ms, migrate), "signs in to the relational store as its own login")
+	// The Job's own login acts as the schema's owner, as dcctl creates the two.
+	owner, login := instance+"_dm-migrate", instance+"_dm-serve"
+	super, err := gorm.Open(postgres.Open(fmt.Sprintf("host=%s port=%d user=%s password='%s' dbname=%s sslmode=disable",
+		host, port, user, password, instance)), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := super.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		for _, role := range []string{login, owner} {
+			super.Exec(`DROP OWNED BY "` + role + `" CASCADE`)
+			super.Exec(`DROP ROLE "` + role + `"`)
+		}
+		_ = pool.Close()
+	})
+	for _, stmt := range []string{
+		`CREATE ROLE "` + owner + `" NOLOGIN`,
+		`CREATE ROLE "` + login + `" LOGIN NOINHERIT PASSWORD 'preflight-pw'`,
+		`GRANT "` + owner + `" TO "` + login + `" WITH SET TRUE, INHERIT FALSE`,
+		`ALTER ROLE "` + login + `" SET role = "` + owner + `"`,
+		`CREATE SCHEMA "device-management" AUTHORIZATION "` + owner + `"`,
+	} {
+		require.NoError(t, super.Exec(stmt).Error, stmt)
+	}
+	t.Setenv(mscfg.EnvRdbUser, login)
+	t.Setenv(mscfg.EnvRdbPassword, "preflight-pw")
 	for range 2 { // a retried hook finds nothing left to apply
 		require.NoError(t, applyReplacementPreflight(t.Context(), ms, migrate))
 	}
 
 	cfg, err := mscfg.AreaBoundInstanceConfiguration(migrate, "device-management", mscfg.PurposeMigrate)
 	require.NoError(t, err)
+	require.NoError(t, cfg.Persistence.Rdb.ApplyAreaDatabaseLogin(instance, "device-management", os.Getenv))
 	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
 	require.Equal(t, 240*time.Second, mgr.MigrationBudget)
 	require.NoError(t, mgr.ExecuteInitialize(t.Context()))

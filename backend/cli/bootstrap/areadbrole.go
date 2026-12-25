@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	pgx "github.com/jackc/pgx/v5"
@@ -51,8 +52,8 @@ const maxRoleNameLen = 63
 // Until the writer protocol has its own grants and connection budget, NOLOGIN
 // keeps these passwords inert. No change to the shared owner's sessions or ACLs.
 var stagedWriterKeys = []string{
-	"dm-serve", "dm-migrate", "dm-purge",
-	"cd-serve", "cd-migrate", "cd-purge",
+	"dm-migrate", "dm-purge",
+	"cd-migrate", "cd-purge",
 }
 
 // tenantPurgeLogin is the login user-management erases deleted tenants with, and nothing else. It
@@ -70,9 +71,12 @@ const (
 
 func stagedWriter(area string) bool { return slices.Contains(stagedWriterKeys, area) }
 
+// writerLogin is a staged or serving login. Errors about its password never carry the server's text.
+func writerLogin(area string) bool { return stagedWriter(area) || servingLoginArea(area) != "" }
+
 // areaRoleName is the name of an area's runtime or provisioning login.
 func areaRoleName(instance, area string) string {
-	if area == rolloutfence.OwnerRoleKey || area == tenantPurgeLogin || isFenceLogin(area) || stagedWriter(area) {
+	if area == rolloutfence.OwnerRoleKey || area == tenantPurgeLogin || isFenceLogin(area) || writerLogin(area) {
 		return rolloutfence.LoginRoleName(instance, area)
 	}
 	return instance + "_" + area
@@ -82,8 +86,11 @@ func areaRoleName(instance, area string) string {
 // Admission and destroy use this list even when an area is disabled. A variable so tests
 // can stand in areas the catalog does not have.
 var areaLoginAreas = func() []string {
-	out := make([]string, 0, len(relationalAreas)+5+len(stagedWriterKeys))
+	out := make([]string, 0, len(relationalAreas)+7+len(stagedWriterKeys))
 	out = append(out, stagedWriterKeys...)
+	for _, area := range config.SchemaOwnerLoginAreas() {
+		out = append(out, config.SchemaOwnerLoginKey(area))
+	}
 	out = append(out, deviceStateOwnerArea, tenantPurgeLogin)
 	out = append(out, rolloutfence.OwnerRoleKey, rolloutfence.OperatorLoginKey, rolloutfence.RegistrarLoginKey)
 	for a := range relationalAreas {
@@ -237,7 +244,7 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 	if err := validateAreaRoleName(instance, l.Area); err != nil {
 		return err
 	}
-	if !stagedWriter(l.Area) && l.Limit <= 0 {
+	if !writerLogin(l.Area) && l.Limit <= 0 {
 		return fmt.Errorf("no connection limit was settled for the database login of area %s of instance "+
 			"%q; an unlimited login could starve every other instance on the store", l.Area, instance)
 	}
@@ -266,24 +273,28 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			return err
 		}
 	}
-	if stagedWriter(l.Area) {
+	scrubbed := func(err error) error {
+		// A server error can quote the statement, including the verifier.
+		if errors.Is(err, ErrClaimLost) {
+			return ErrClaimLost
+		}
+		if rdb.IsInsufficientPrivilege(err) {
+			return fmt.Errorf("staging the %s database credential for instance %q failed (SQLSTATE 42501): "+
+				"PostgreSQL denied permission to manage the role. Ask the database administrator to check "+
+				"that %s has CREATEROLE and has ADMIN on %q if it already exists, then retry dcctl",
+				l.Area, instance, rdbProvisionerUsername, role)
+		}
+		return fmt.Errorf("staging the %s database credential for instance %q failed", l.Area, instance)
+	}
+	// A serving login stays staged until settleSchemaOwners enables it.
+	if stagedWriter(l.Area) || (servingLoginArea(l.Area) != "" && !login.canLogin) {
 		action := "CREATE"
 		if found {
 			action = "ALTER"
 		}
 		_, err := q.Exec(ctx, fmt.Sprintf("%s ROLE %s NOLOGIN NOINHERIT CONNECTION LIMIT 0 PASSWORD '%s'", action, ident, verifier))
 		if err != nil {
-			// A server error can quote the statement, including the verifier.
-			if errors.Is(err, ErrClaimLost) {
-				return ErrClaimLost
-			}
-			if rdb.IsInsufficientPrivilege(err) {
-				return fmt.Errorf("staging the %s database credential for instance %q failed (SQLSTATE 42501): "+
-					"PostgreSQL denied permission to manage the role. Ask the database administrator to check "+
-					"that %s has CREATEROLE and has ADMIN on %q if it already exists, then retry dcctl",
-					l.Area, instance, rdbProvisionerUsername, role)
-			}
-			return fmt.Errorf("staging the %s database credential for instance %q failed", l.Area, instance)
+			return scrubbed(err)
 		}
 		return nil
 	}
@@ -308,6 +319,9 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		// reaches here (areaLoginsGrow).
 		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
 			ident, l.Limit, verifier)); err != nil {
+			if writerLogin(l.Area) {
+				return scrubbed(err)
+			}
 			return fmt.Errorf("setting the password of the database login of area %s of instance %q: %w",
 				l.Area, instance, err)
 		}
@@ -437,9 +451,18 @@ func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, insta
 		return fmt.Errorf("reading the memberships of the database login %q: %w", role, err)
 	}
 	purge := role == areaRoleName(instance, tenantPurgeLogin)
+	allowTemp := false
 	if purge {
 		// grantPurgeMembership holds this one membership to INHERIT alone.
 		memberOf = slices.DeleteFunc(memberOf, func(r string) bool { return r == instance })
+	}
+	for _, area := range config.SchemaOwnerLoginAreas() {
+		key := config.SchemaOwnerLoginKey(area)
+		owner := areaRoleName(instance, ownerRoleKey(key))
+		allowTemp = allowTemp || role == owner // settleSchemaOwners grants it.
+		if role == areaRoleName(instance, key) {
+			memberOf = slices.DeleteFunc(memberOf, func(r string) bool { return r == owner })
+		}
 	}
 	if len(memberOf) > 0 {
 		return fmt.Errorf("%w: the database login %q is a member of %s, and an area's login is a member of "+
@@ -456,7 +479,7 @@ func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, insta
 		return fmt.Errorf("checking what the database login %q holds on database %q: %w", role, instance, err)
 	}
 	allowCreate = allowCreate || role == areaRoleName(instance, rolloutfence.OwnerRoleKey)
-	if canTemp || (canCreate && !allowCreate) {
+	if (canTemp && !allowTemp) || (canCreate && !allowCreate) {
 		return fmt.Errorf("%w: the database login %q holds TEMPORARY=%t CREATE=%t on database %q, which "+
 			"exceeds the privileges dcctl grants this login. Refusing to hand it to services",
 			errInstanceDatabaseNotOurs, role, canTemp, canCreate, instance)

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/stretchr/testify/assert"
@@ -27,11 +28,13 @@ func TestRuntimeLoginRefusalDiagnostic(t *testing.T) {
 			mgr := verifyOnlyManager(nil)
 			err := mgr.postgresConnectError("restored_automation", wrapped)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), `the database login "restored_automation" was refused (absent or wrong password)`)
+			assert.Contains(t, err.Error(), `the database login "restored_automation" was refused (absent, disabled or wrong password)`)
 			assert.Contains(t, err.Error(), "`dcctl upgrade` recreates it")
 			assert.ErrorIs(t, err, cause)
 			mgr.Mode = ModeOwner
 			assert.Same(t, wrapped, mgr.postgresConnectError("owner", wrapped))
+			mgr.Microservice = &core.Microservice{FunctionalArea: "device-management"}
+			assert.ErrorContains(t, mgr.postgresConnectError("acme_dm-serve", wrapped), `the database login "acme_dm-serve" was refused`)
 		})
 	}
 	mgr := verifyOnlyManager(nil)
@@ -83,7 +86,7 @@ func TestVerifyOnlyStartNamesRefusedLogin(t *testing.T) {
 			}, 5*time.Second, 10*time.Millisecond)
 			cancel()
 			require.ErrorIs(t, <-done, context.Canceled)
-			assert.Contains(t, logs.String(), `the database login \"restored_automation\" was refused (absent or wrong password)`)
+			assert.Contains(t, logs.String(), `the database login \"restored_automation\" was refused (absent, disabled or wrong password)`)
 			assert.Contains(t, logs.String(), "`dcctl upgrade` recreates it")
 			assert.Contains(t, logs.String(), "SQLSTATE "+code)
 			assert.Nil(t, mgr.Database, "a refused start must not expose a database handle")

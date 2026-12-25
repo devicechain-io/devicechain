@@ -4,9 +4,11 @@
 package tenantpurge
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
@@ -458,6 +460,17 @@ func exemptionFor(t Table) (Exemption, bool) {
 		}
 	}
 	return Exemption{}, false
+}
+
+// writerFloorExemption covers the tables that decide which logins may write claims. A CHECK keeps
+// their tenant_id NULL, so they hold no tenant's rows, and the purge's login has no rights on them: a
+// DELETE that matches nothing is refused all the same.
+func writerFloorExemption(t Table) (Exemption, bool) {
+	if config.SchemaOwnerLoginKey(t.Schema) == "" || !slices.Contains(rdb.WriterFloorTables, t.Name) {
+		return Exemption{}, false
+	}
+	return Exemption{Schema: t.Schema, Name: t.Name, Class: ClassExempt,
+		Reason: "Instance-wide writer registrations. A CHECK keeps tenant_id NULL, and the purge's login has no rights on them."}, true
 }
 
 // migrationTableExemption covers one table per area: the gormigrate ledger, whose name

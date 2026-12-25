@@ -275,10 +275,11 @@ These are known and accepted for the current release. Plan around them.
    still part of the trusted core of the platform, because they write device data by design. Two grants are wider by design: event-sources can update the broker's own MQTT stores, and
    user-management can purge a deleted tenant's data across every stream. A compromised service can still cause
    loss, though not forgery, by filling a stream it may create consumers on until older messages are discarded.
-2. **The database login is shared by all services in an instance.** Every service reaches the instance's relational
-   database with one login, so a compromised service could read and write another area's tables. Tenant isolation
-   in the database rests on the application's tenant scope, not on database permissions. The platform does not
-   provide separate database roles per service.
+2. **Most services of an instance share one database login.** device-management and command-delivery sign in with
+   logins of their own, and the shared login cannot read or write their tables. The automation service and tenant
+   deletion also have their own logins. The other services use the shared login, so if one of them is compromised it
+   could read and write the tables of the others. Tenant isolation in the database rests on the application's tenant
+   scope, not on database permissions.
 3. **MQTT acknowledgements the broker can lose.** By default the broker can acknowledge a QoS 1 message and
    then lose it in two ways. One is while the capture stream changes leader, which a broker restart, an upgrade or the loss of a
    node causes, at any load. The other needs no restart: under sustained load, if `event-sources` falls behind and the
