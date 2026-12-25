@@ -92,13 +92,13 @@ func TestIntentReviewsStopWaitingWhenTheTermEnds(t *testing.T) {
 }
 
 // reviewCopies stores n more reviews of the same subject: other evidence, so other digests.
-func reviewCopies(t *testing.T, api *Api, token, digest string, n int, change func(rounds []promotionRound)) {
+func reviewCopies(t *testing.T, api *Api, token, digest string, n int, change func(evidence *PromotionEvidence, rounds []promotionRound)) {
 	t.Helper()
 	db := api.RDB.DB(tenantCtx(tenantA))
 	_, evidence, rounds, err := loadPromotion(db, tenantA, token, digest)
 	require.NoError(t, err)
 	if change != nil {
-		change(rounds)
+		change(&evidence, rounds)
 	}
 	var stored int64
 	require.NoError(t, db.Model(&promotionRow{}).Count(&stored).Error)
@@ -131,10 +131,10 @@ func requestedReview(t *testing.T, st storage) (*Api, string, string, context.Co
 // is still found whatever its digest sorts after.
 func finishedReviewsDoNotHideALiveOne(t *testing.T, st storage) {
 	api, token, digest, reader := requestedReview(t, st)
-	reviewCopies(t, api, token, digest, promotionScanLimit+20, func(rounds []promotionRound) {
+	reviewCopies(t, api, token, digest, promotionScanLimit+20, func(_ *PromotionEvidence, rounds []promotionRound) {
 		rounds[0].ReviewBy = time.Now().Add(-time.Minute).UTC()
 	})
-	reviewCopies(t, api, token, digest, 1, func(rounds []promotionRound) {
+	reviewCopies(t, api, token, digest, 1, func(_ *PromotionEvidence, rounds []promotionRound) {
 		expires := time.Now().Add(time.Hour).UTC()
 		rounds[0].ExpiresAt = &expires
 	})
@@ -144,7 +144,7 @@ func finishedReviewsDoNotHideALiveOne(t *testing.T, st storage) {
 	require.Len(t, out.Reviews, 1)
 	require.Equal(t, digest, out.Reviews[0].Digest)
 
-	reviewCopies(t, api, token, digest, promotionScanLimit, func(rounds []promotionRound) {
+	reviewCopies(t, api, token, digest, promotionScanLimit, func(_ *PromotionEvidence, rounds []promotionRound) {
 		rounds[0].ReviewBy = rounds[0].ReviewBy.Add(time.Hour)
 	})
 	out, err = api.IntentApprovalsWaiting(reader)
@@ -157,7 +157,11 @@ func finishedReviewsDoNotHideALiveOne(t *testing.T, st storage) {
 func waitingReadsAFixedNumberOfStatements(t *testing.T, st storage) {
 	api, token, digest, reader := requestedReview(t, st)
 	statements := 0
-	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:count_waiting", func(*gorm.DB) { statements++ }))
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:count_waiting", func(tx *gorm.DB) {
+		if !tx.DryRun { // gorm renders a subquery through this callback without sending it
+			statements++
+		}
+	}))
 	measure := func(reviews int) int {
 		statements = 0
 		out, err := api.IntentApprovalsWaiting(reader)
@@ -173,6 +177,34 @@ func waitingReadsAFixedNumberOfStatements(t *testing.T, st storage) {
 
 func TestFinishedIntentReviewsDoNotHideALiveOne(t *testing.T) {
 	finishedReviewsDoNotHideALiveOne(t, sqliteStorage(t))
+}
+
+// A review whose subject moved on can no longer be voted in, though its round is still open. It must not
+// use up the limit either.
+func supersededReviewsDoNotHideALiveOne(t *testing.T, st storage) {
+	api, token, digest, reader := requestedReview(t, st)
+	for _, supersede := range []func(*PromotionSubject){
+		func(s *PromotionSubject) { s.PlanID++ },
+		func(s *PromotionSubject) { s.Epoch-- },
+		func(s *PromotionSubject) { s.Version++ },
+		func(s *PromotionSubject) { s.Token = "renamed" },
+		func(s *PromotionSubject) { s.IntentID += 1000 },
+		func(s *PromotionSubject) { s.PolicyGeneration-- },
+	} {
+		reviewCopies(t, api, token, digest, promotionScanLimit/5, func(evidence *PromotionEvidence, rounds []promotionRound) {
+			supersede(&evidence.Subject)
+			rounds[0].ReviewBy = rounds[0].ReviewBy.Add(-time.Hour)
+		})
+	}
+	out, err := api.IntentApprovalsWaiting(reader)
+	require.NoError(t, err)
+	require.False(t, out.Limited)
+	require.Len(t, out.Reviews, 1)
+	require.Equal(t, digest, out.Reviews[0].Digest)
+}
+
+func TestSupersededIntentReviewsDoNotHideALiveOne(t *testing.T) {
+	supersededReviewsDoNotHideALiveOne(t, sqliteStorage(t))
 }
 
 func TestIntentApprovalsWaitingReadsAFixedNumberOfStatements(t *testing.T) {

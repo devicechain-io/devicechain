@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -35,10 +36,26 @@ func independentReviewer(subject PromotionSubject, rounds []promotionRound, pers
 		!slices.ContainsFunc(rounds[len(rounds)-1].Votes, func(v promotionVote) bool { return v.Principal == person })
 }
 
-// openPromotions selects the reviews whose latest round still collects votes at now, soonest deadline
-// first. The database filters them, so finished rounds never use up the limit. The rounds are a JSON
-// array, and the last one is the current one.
-func openPromotions(tx *gorm.DB, tenant string, now time.Time) *gorm.DB {
+// openPromotions selects the reviews whose latest round still collects votes at now and whose subject is
+// still the intent's current one (subjectPublished, subjectPlanned and the policy generation), soonest
+// deadline first. The database filters them, so finished and superseded reviews never use up the limit.
+// The rounds are a JSON array, and the last one is the current one.
+func openPromotions(tx *gorm.DB, tenant string, now time.Time, generation int64) *gorm.DB {
+	subject := func(field string) string {
+		if isPostgres(tx) {
+			return "evidence::jsonb -> 'Subject' ->> '" + field + "'"
+		}
+		return "json_extract(evidence, '$.Subject." + field + "')"
+	}
+	number := func(field string) string { return "CAST(" + subject(field) + " AS bigint)" }
+	planned := tx.Model(&IntentRuntime{}).Select("1").
+		Where("intent_runtime.tenant_id = ? AND intent_runtime.intent_id = intents.id", tenant).
+		Where("intent_runtime.last_plan_id = " + number("PlanID"))
+	current := tx.Model(&Intent{}).Select("1").
+		Where("intents.tenant_id = ? AND intents.lifecycle = ?", tenant, string(intent.LifecycleShadow)).
+		Where("intents.id = "+number("IntentID")+" AND intents.token = "+subject("Token")).
+		Where("intents.published_version = "+number("Version")+" AND intents.epoch = "+number("Epoch")).
+		Where("EXISTS (?)", planned)
 	expires, reviewBy, at := "reviews::jsonb -> -1 ->> 'ExpiresAt'", "(reviews::jsonb -> -1 ->> 'ReviewBy')::timestamptz", "?"
 	var clock any = now
 	if !isPostgres(tx) {
@@ -46,6 +63,7 @@ func openPromotions(tx *gorm.DB, tenant string, now time.Time) *gorm.DB {
 		clock = now.UTC().Format(time.RFC3339Nano)
 	}
 	return tx.Where("tenant_id = ? AND revoked_at IS NULL", tenant).
+		Where(number("PolicyGeneration")+" = ?", generation).Where("EXISTS (?)", current).
 		Where("("+expires+") IS NULL").Where(reviewBy+" > "+at, clock).Order(reviewBy).Order("digest")
 }
 
@@ -75,7 +93,7 @@ func (api *Api) IntentApprovalsWaiting(ctx context.Context) (WaitingPromotions, 
 			return err
 		}
 		var rows []promotionRow
-		if err := openPromotions(tx, tenant, now).Limit(promotionScanLimit + 1).Find(&rows).Error; err != nil {
+		if err := openPromotions(tx, tenant, now, policy.Generation).Limit(promotionScanLimit + 1).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) > promotionScanLimit {

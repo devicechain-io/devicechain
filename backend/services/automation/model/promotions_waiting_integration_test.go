@@ -53,3 +53,7 @@ func TestFinishedIntentReviewsDoNotHideALiveOneOnPostgres(t *testing.T) {
 func TestIntentApprovalsWaitingReadsAFixedNumberOfStatementsOnPostgres(t *testing.T) {
 	waitingReadsAFixedNumberOfStatements(t, pgStorage(t))
 }
+
+func TestSupersededIntentReviewsDoNotHideALiveOneOnPostgres(t *testing.T) {
+	supersededReviewsDoNotHideALiveOne(t, pgStorage(t))
+}
