@@ -123,7 +123,7 @@ func registerAction[In, Out any](s *mcp.Server, c *Catalog, tool *mcp.Tool, requ
 		}
 		result, out, err := h(ctx, req, in)
 		if next, ok := any(&out).(proposalHandOff); ok && err == nil {
-			next.handOff(tool.Name, c.console)
+			next.handOff(c.console)
 		}
 		return result, out, err
 	})

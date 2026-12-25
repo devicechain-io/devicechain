@@ -29,6 +29,8 @@ type ProposeCommandInput struct {
 	Rationale   *string `json:"rationale,omitempty"`
 	ExpiresAt   *string `json:"expiresAt,omitempty"`
 	DryRun      *bool   `json:"dryRun,omitempty"`
+	// ExpectedDigest is the digest of the dry run this submits.
+	ExpectedDigest *string `json:"expectedDigest,omitempty"`
 }
 
 type ProposalOwner struct {
@@ -148,6 +150,9 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	if in.DryRun != nil {
 		input["dryRun"] = *in.DryRun
 	}
+	if in.ExpectedDigest != nil {
+		input["expectedDigest"] = *in.ExpectedDigest
+	}
 	var resp struct {
 		Outcome *struct {
 			CommandProposalOutcome
@@ -157,7 +162,7 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 	}
 	if err = t.gql.Query(ctx, proposeCommandMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
-		return nil, out, err
+		return nil, out, olderProposalService(err)
 	}
 	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
 		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
@@ -167,6 +172,7 @@ func (t *Tools) ProposeCommand(ctx context.Context, req *mcp.CallToolRequest, in
 		return nil, out, invalidProposalInput("command proposal response is unavailable or incomplete")
 	}
 	out = resp.Outcome.CommandProposalOutcome
+	out.Submit = resp.Outcome.Preview.submission(out, in)
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	if resp.Outcome.Preview != nil {
 		out.Preview = resp.Outcome.Preview.output()
@@ -231,12 +237,13 @@ func proposalAreaSchema() map[string]any {
 }
 func commandProposalInputSchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"deviceToken", "name", "requestId"}, "properties": map[string]any{
-		"deviceToken": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", "minLength": 1, "maxLength": 128},
-		"name":        map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Published command name, at most 128 bytes."},
-		"payload":     map[string]any{"type": "string", "maxLength": 65536, "description": "Optional JSON document serialized as a string, at most 65536 bytes."},
-		"requestId":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied printable idempotency key, at most 128 bytes; forwarded unchanged on retries."},
-		"rationale":   map[string]any{"type": "string", "maxLength": 2048, "description": "Optional untrusted agent rationale, at most 2048 bytes."},
-		"expiresAt":   map[string]any{"type": "string", "format": "date-time", "description": "RFC3339 command delivery cutoff; defaults to one hour, at most 24 hours. Fixed on retries."},
-		"dryRun":      map[string]any{"type": "boolean"},
+		"deviceToken":    map[string]any{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", "minLength": 1, "maxLength": 128},
+		"name":           map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Published command name, at most 128 bytes."},
+		"payload":        map[string]any{"type": "string", "maxLength": 65536, "description": "Optional JSON document serialized as a string, at most 65536 bytes."},
+		"requestId":      map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Caller supplied printable idempotency key, at most 128 bytes; forwarded unchanged on retries."},
+		"rationale":      map[string]any{"type": "string", "maxLength": 2048, "description": "Optional untrusted agent rationale, at most 2048 bytes."},
+		"expiresAt":      map[string]any{"type": "string", "format": "date-time", "description": "RFC3339 command delivery cutoff; defaults to one hour, at most 24 hours. Fixed on retries."},
+		"dryRun":         map[string]any{"type": "boolean"},
+		"expectedDigest": map[string]any{"type": "string", "maxLength": 128, "description": "Optional digest of the dry run that was checked. When the change is no longer the same, the call is refused and nothing is stored."},
 	}}
 }
