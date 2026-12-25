@@ -16,8 +16,16 @@ const active = ['REQUESTED', 'APPROVED', 'DISPATCHED'];
 export async function loadChanges(
   { client, signal }: { client: ProviderClient; signal: AbortSignal }, id: string, subject?: string,
 ) {
-  const [instance, management] = await Promise.all([client.getInstance(id, signal), client.getManagement(id, signal)]);
+  const [instance, management] = await Promise.all([
+    client.getInstance(id, signal),
+    client.getManagement(id, signal).catch((error: unknown) => {
+      if (error instanceof ProviderError && error.key === 'notFound') return undefined;
+      throw error;
+    }),
+  ]);
   if (instance.id !== id) throw new ProviderError('staleBinding');
+  // The instance is there, but not its management: a v2.0 provider, which only observes.
+  if (!management) throw new ProviderError('disabled');
   let preflight: Preflight | undefined;
   let operations: Operation[] | undefined; // absent where this provider offers no changes
   try {

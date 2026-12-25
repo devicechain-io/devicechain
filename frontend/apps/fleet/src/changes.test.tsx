@@ -24,7 +24,7 @@ const op: Operation = {
   approval: { digest: 'sha256:terms', selfAfter: '2026-12-25T15:10:00Z', selfPhrase: '1 upgrade' },
 };
 
-type Served = { management?: Management; preflight?: Preflight | Response; operations?: Operation[]; post?: (path: string) => Response };
+type Served = { management?: Management | Response; preflight?: Preflight | Response; operations?: Operation[]; post?: (path: string) => Response };
 
 // The provider as this page sees it. Each request reads the current state, as polling does.
 async function open(served: Served, subject = 'bob') {
@@ -36,7 +36,10 @@ async function open(served: Served, subject = 'bob') {
       return served.post?.(path) ?? new Response(null, { status: 204 });
     }
     if (path === '') return Response.json(instance);
-    if (path === '/management') return Response.json(served.management ?? { state: 'managed', planDigest: digest });
+    if (path === '/management') {
+      const answer = served.management ?? { state: 'managed', planDigest: digest };
+      return answer instanceof Response ? answer.clone() : Response.json(answer);
+    }
     if (path.startsWith('/preflight')) {
       const answer = served.preflight ?? ready;
       return answer instanceof Response ? answer.clone() : Response.json(answer);
@@ -159,4 +162,10 @@ it('shows how a change ended, and stays read-only where changes are off', async 
   await open({ preflight: Response.json({ code: 'NotExecutableInThisBuild' }, { status: 501 }) });
   expect(screen.getByText(en.changes.off)).toBeTruthy();
   expect(screen.queryByText(en.changes.request)).toBeNull();
+});
+
+it('says that a provider without management runs no changes', async () => {
+  const missing = new Response(null, { status: 404 });
+  await expect(open({ management: missing, preflight: missing })).rejects.toThrow();
+  expect(screen.getByRole('alert').textContent).toBe(en.error.disabled);
 });
