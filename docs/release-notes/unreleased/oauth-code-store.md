@@ -1,15 +1,16 @@
 ---
 section: whats-new
+order: 720
 ---
 
 ## en
 
-- **OAuth sign-in accepts freshly issued codes across replicas.** The token endpoint looks up authorization codes on the messaging leader so replica lag never makes a fresh code look invalid. When the code store does not answer, the endpoint returns `server_error` instead of `invalid_grant`. Redirects that carry a code or an error are marked `no-store` and `no-referrer`.
+- **Sign-in.** The OAuth token endpoint accepts a freshly issued code on every replica and answers `server_error` instead of `invalid_grant` when the code store does not respond. An invitation that expires while it is being accepted is refused. An interrupted single sign-on setup leaves no incomplete connection behind, and a default role cannot be deleted while it is being assigned. The dashboard viewer signs you out at once and warns you if the server has not confirmed within five seconds.
 
 ## es
 
-- **El inicio de sesión OAuth acepta códigos recién emitidos en todas las réplicas.** El punto de conexión de tókenes consulta los códigos de autorización en el líder de mensajería para que el retraso de una réplica no invalide un código recién emitido. Si el almacén de códigos no responde, devuelve `server_error` en lugar de `invalid_grant`. Las redirecciones que llevan un código o un error se marcan como `no-store` y `no-referrer`.
+- **Inicio de sesión.** El punto de conexión de tokens de OAuth acepta en cualquier réplica un código recién emitido y responde `server_error` en lugar de `invalid_grant` si el almacén de códigos no responde. Se rechaza una invitación que caduca mientras se está aceptando. Una configuración de SSO interrumpida no deja una conexión incompleta, y un rol predeterminado no se puede eliminar mientras se está asignando. El visor de paneles cierra la sesión de inmediato y avisa si el servidor no lo ha confirmado en cinco segundos.
 
 ## zh-CN
 
-- **OAuth 登录可在各副本上接受刚签发的授权码。** 令牌端点从消息系统的主节点读取授权码，避免副本延迟导致刚签发的授权码被判定为无效。如果授权码存储没有响应，端点会返回 `server_error`，而不是 `invalid_grant`。携带授权码或错误的重定向会标记为 `no-store` 和 `no-referrer`。
+- **登录。** OAuth 令牌端点可在每个副本上接受刚签发的授权码；授权码存储没有响应时，会返回 `server_error` 而不是 `invalid_grant`。在接受过程中过期的邀请会被拒绝。中断的 SSO 设置不会留下不完整的连接，正在分配的默认角色也不能被删除。仪表板查看器会立即退出登录，如果服务器在五秒内未确认，会显示提示。

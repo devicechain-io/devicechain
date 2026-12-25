@@ -1,17 +1,16 @@
 ---
-# Copyright The DeviceChain Authors
-# SPDX-License-Identifier: Apache-2.0
 section: whats-new
+order: 706
 ---
 
 ## en
 
-- **More reliable historical event rollups.** If the previous database timeout interrupts a timeout change, the service retries the change. Tail refreshes and calculated-metric backfills keep a finite query limit even when less than a millisecond remains.
+- **Event rollups and daily usage.** Rollup refreshes and backfills keep their own time limits, retry an interrupted change and no longer affect the limits of other queries. The daily event usage keeps every hour of a day while it catches up after downtime, and a fast clock can no longer close an hour early.
 
 ## es
 
-- **Agregados históricos de eventos más fiables.** Si el límite de tiempo anterior de la base de datos interrumpe un cambio de límite, el servicio vuelve a intentar el cambio. Las actualizaciones de datos históricos y el relleno de métricas calculadas mantienen un límite de tiempo para las consultas aunque quede menos de un milisegundo.
+- **Resúmenes de eventos y uso diario.** Las actualizaciones y los rellenos de los resúmenes conservan sus propios límites de tiempo, reintentan un cambio interrumpido y ya no afectan a los límites de otras consultas. El uso diario de eventos conserva todas las horas del día mientras se pone al día tras una interrupción, y un reloj adelantado ya no puede cerrar una hora antes de tiempo.
 
 ## zh-CN
 
-- **历史事件汇总更加可靠。** 如果数据库会话的原有超时设置中断了超时变更，服务会重试该变更。即使剩余时间不足一毫秒，历史汇总刷新和计算指标回填的查询仍有时间限制。
+- **事件汇总和每日用量。** 汇总的刷新和回填使用各自的时限，会重试被中断的更改，并且不再影响其他查询的时限。每日事件用量在停机后补算时会保留当天所有小时的数据，时钟偏快也不会再导致提前结算某个小时。

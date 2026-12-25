@@ -1,15 +1,16 @@
 ---
 section: whats-new
+order: 218
 ---
 
 ## en
 
-- In the console, **Save override** on the instance branding default and **Use expression** in the canvas expression builder stay off, with a stated reason, while a number field holds text that is not a number. Before, the last valid number could be saved without notice.
+- **Number fields in the console.** They keep the digits you type and do not change when you scroll. A form that would have saved the last valid number without notice now keeps its save button off, and says why, while a field holds text that is not a number.
 
 ## es
 
-- En la consola, **Guardar anulación** en el valor predeterminado de marca de la instancia y **Usar expresión** en el generador de expresiones del lienzo permanecen desactivados, con el motivo indicado, mientras un campo numérico contiene texto que no es un número. Antes, el último número válido podía guardarse sin aviso.
+- **Campos numéricos de la consola.** Conservan los dígitos que escribes y no cambian al desplazar la página. Un formulario que antes habría guardado sin aviso el último número válido mantiene ahora desactivado el botón de guardar, e indica el motivo, mientras un campo contiene texto que no es un número.
 
 ## zh-CN
 
-- 在控制台中，当数字字段包含不是数字的文本时，实例品牌默认值的**保存覆盖值**以及画布表达式生成器中的**使用表达式**会保持禁用，并说明原因。此前，系统可能在没有提示的情况下保存上一个有效数字。
+- **控制台中的数字字段。** 字段会保留你输入的数字，滚动页面时数值不变。以前可能在没有提示的情况下保存上一个有效数字的表单，现在会在字段包含非数字文本时禁用保存按钮，并说明原因。

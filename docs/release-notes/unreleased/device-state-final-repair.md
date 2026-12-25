@@ -1,15 +1,16 @@
 ---
 section: whats-new
+order: 702
 ---
 
 ## en
 
-- **A device's last reading is no longer lost after repeated merge failures.** When the live-state merge for a reading failed on every delivery attempt, the reading used to be settled without being applied, so a replacement process found no state for the device. Device state now repairs such a reading through the same tenant-checked merge and keeps a newer reading if one has already arrived. If the repair itself fails, the reading stays pending and is tried again. Pods still running the previous release keep the old behaviour until they are drained. Counts of dropped readings and their identity labels are not replayed by the repair.
+- **A device's last reading is no longer lost after repeated merge failures.** When the live-state merge for a reading failed on every delivery attempt, the reading was settled without being applied. Device state now repairs it, keeps a newer reading if one has already arrived, and tries again if the repair fails. When two replicas change the same device's state at once, the loser retries at once instead of waiting for redelivery.
 
 ## es
 
-- **La última lectura de un dispositivo ya no se pierde tras fallos repetidos de fusión.** Cuando la fusión del estado en vivo de una lectura fallaba en todos los intentos de entrega, la lectura se daba por resuelta sin aplicarse, de modo que un proceso de reemplazo no encontraba estado para el dispositivo. Ahora el estado de dispositivo repara esa lectura con la misma fusión verificada por inquilino y conserva una lectura más reciente si ya había llegado. Si la propia reparación falla, la lectura sigue pendiente y se reintenta. Los pods que aún ejecutan la versión anterior mantienen el comportamiento previo hasta que se drenen. La reparación no reproduce los recuentos de lecturas descartadas ni sus etiquetas de identidad.
+- **La última lectura de un dispositivo ya no se pierde tras fallos repetidos de fusión.** Cuando la fusión del estado en vivo de una lectura fallaba en todos los intentos de entrega, la lectura se daba por resuelta sin aplicarse. Ahora el estado de dispositivo la repara, conserva una lectura más reciente si ya había llegado y lo intenta de nuevo si la reparación falla. Cuando dos réplicas cambian a la vez el estado del mismo dispositivo, la que pierde reintenta de inmediato en lugar de esperar una nueva entrega.
 
 ## zh-CN
 
-- **设备的最后一次读数不再因反复合并失败而丢失。** 以前，当某个读数的实时状态合并在每次投递尝试中都失败时，该读数会在未应用的情况下被视为已处理，替换进程因此找不到该设备的状态。现在设备状态服务会通过同样经租户校验的合并来修复这类读数，并在已有更新读数时保留更新的那个。若修复本身失败，读数保持待处理并会重试。仍在运行上一版本的 Pod 在被排空之前保持原有行为。修复不会重放已丢弃读数的计数及其身份标签。
+- **设备的最后一次读数不再因反复合并失败而丢失。** 以前，当某个读数的实时状态合并在每次投递尝试中都失败时，该读数会在未应用的情况下被视为已处理。现在设备状态服务会修复它，在已有更新读数时保留更新的那个，并在修复失败时重试。两个副本同时更改同一设备的状态时，落败的一方会立即重试，而不必等待重新投递。

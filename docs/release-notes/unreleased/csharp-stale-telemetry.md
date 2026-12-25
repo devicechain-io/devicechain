@@ -1,15 +1,16 @@
 ---
 section: before-upgrade
+order: 72
 ---
 
 ## en
 
-- **Stale telemetry in the .NET and Unity SDKs.** `EmitMeasurementsAsync` and `EmitLocationAsync` now throw `ArgumentOutOfRangeException` for `occurredTime` more than 365 days and 23 hours before the SDK's UTC clock, before sending over HTTP or MQTT. Previously, MQTT could acknowledge readings the platform would later discard, and HTTP could return 400. The SDK now leaves a one-hour margin before the platform's 366-day limit.
+- **.NET and Unity SDKs: readings older than about a year.** `EmitMeasurementsAsync` and `EmitLocationAsync` now throw `ArgumentOutOfRangeException` when `occurredTime` is more than 365 days and 23 hours in the past, before anything is sent. The platform refuses readings older than 366 days. Before, MQTT could confirm such a reading that the platform then discarded. If your app uploads old readings, handle the exception before you update the SDK.
 
 ## es
 
-- **Telemetría antigua en los SDK de .NET y Unity.** `EmitMeasurementsAsync` y `EmitLocationAsync` ahora lanzan `ArgumentOutOfRangeException` si `occurredTime` es más de 365 días y 23 horas anterior a la hora UTC del SDK, antes de enviar por HTTP o MQTT. Antes, MQTT podía confirmar lecturas que la plataforma descartaba más tarde y HTTP podía devolver un 400. El SDK ahora deja una hora de margen respecto al límite de 366 días de la plataforma.
+- **SDK de .NET y Unity: lecturas de hace más de un año, aproximadamente.** `EmitMeasurementsAsync` y `EmitLocationAsync` lanzan ahora `ArgumentOutOfRangeException` cuando `occurredTime` tiene más de 365 días y 23 horas de antigüedad, antes de enviar nada. La plataforma rechaza las lecturas de más de 366 días. Antes, MQTT podía confirmar una lectura así que la plataforma descartaba después. Si tu aplicación sube lecturas antiguas, controla la excepción antes de actualizar el SDK.
 
 ## zh-CN
 
-- **.NET 和 Unity SDK 中的过期遥测。** 如果 `occurredTime` 比 SDK 的 UTC 时钟早超过 365 天 23 小时，`EmitMeasurementsAsync` 和 `EmitLocationAsync` 现在会在通过 HTTP 或 MQTT 发送前抛出 `ArgumentOutOfRangeException`。此前，MQTT 可能会确认平台随后丢弃的读数，而 HTTP 可能返回 400。SDK 现在相对于平台的 366 天期限预留一小时余量。
+- **.NET 和 Unity SDK：早于约一年的读数。** 当 `occurredTime` 早于当前时间超过 365 天 23 小时时，`EmitMeasurementsAsync` 和 `EmitLocationAsync` 现在会在发送之前抛出 `ArgumentOutOfRangeException`。平台会拒绝超过 366 天的读数。此前，MQTT 可能会确认这类读数，而平台随后将其丢弃。如果应用会上传旧读数，请在更新 SDK 之前处理该异常。

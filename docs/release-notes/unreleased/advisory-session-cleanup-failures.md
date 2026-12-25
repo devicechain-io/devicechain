@@ -1,15 +1,16 @@
 ---
 section: whats-new
+order: 708
 ---
 
 ## en
 
-- **Session lock cleanup is counted.** `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` counts lock releases at the end of a background pass that could not be confirmed. `reason="error"` means the unlock failed or timed out and the lock may stay held until the database session ends. `reason="not_held"` means PostgreSQL reported that the session no longer held the lock. The pass keeps its original result in either case. It is expected to be zero. See the metrics reference.
+- **Background jobs no longer stall on a leftover database lock.** In v1.18 a failed lock operation could leave a pooled connection holding the lock and delay tenant purges or attribute cleanup. A job now drops the connection when it cannot confirm that it took or released the lock. `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` counts these cases and is expected to be zero. Concurrent device-management jobs also no longer stall each other when only two connections are available.
 
 ## es
 
-- **Se cuentan las limpiezas fallidas de bloqueos de sesión.** `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` cuenta las liberaciones de bloqueo al final de una pasada en segundo plano que no se pudieron confirmar. `reason="error"` indica que la liberación falló o agotó el tiempo de espera y que el bloqueo puede seguir activo hasta que termine la sesión de base de datos. `reason="not_held"` indica que PostgreSQL informó de que la sesión ya no tenía el bloqueo. En ambos casos, la pasada conserva su resultado original. Se espera que sea cero. Consulte la referencia de métricas.
+- **Las tareas en segundo plano ya no se detienen por un bloqueo residual de la base de datos.** En v1.18, una operación de bloqueo fallida podía dejar una conexión del grupo con el bloqueo y retrasar la purga de inquilinos o la limpieza de atributos. Ahora una tarea descarta la conexión si no puede confirmar que obtuvo o liberó el bloqueo. `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` cuenta estos casos y se espera que sea cero. Las tareas simultáneas de device-management tampoco se detienen ya entre sí cuando solo hay dos conexiones disponibles.
 
 ## zh-CN
 
-- **会话锁清理失败现在会被计数。** `devicechain_rdb_advisory_session_cleanup_failures_total{reason}` 统计后台任务运行结束时无法确认的锁释放次数。`reason="error"` 表示释放失败或超时，锁可能要等到数据库会话结束才会释放。`reason="not_held"` 表示 PostgreSQL 报告该会话已不再持有该锁。两种情况下，任务均保留原有运行结果。预期为零。详见指标参考。
+- **后台任务不再因遗留的数据库锁而停滞。** 在 v1.18 中，锁操作失败后，连接池中的连接可能仍持有锁，从而延迟租户清除或属性清理。现在，任务在无法确认锁是否已获取或已释放时会丢弃该连接。`devicechain_rdb_advisory_session_cleanup_failures_total{reason}` 统计这些情况，预期为零。即使只有两个可用连接，device-management 的并发任务也不再相互阻塞。

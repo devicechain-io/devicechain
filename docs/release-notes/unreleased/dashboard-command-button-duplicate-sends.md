@@ -1,15 +1,19 @@
 ---
 section: whats-new
+order: 176
 ---
 
 ## en
 
-- **Dashboard Command Button.** Send stays disabled while it waits for a reply and ignores the second click of a double-click. If a reply is lost, retrying with the same device, command and payload reuses the submission token within the same widget, open board view and sign-in context. This includes changing the fixed time window or rebinding the device. A widget holds one unanswered submission at a time: sending a different device, command or payload replaces it, so sending a value again after other values is always a new command.
+- **Dashboard commands are not sent twice.** Send stays disabled while a widget waits for a reply, and the second click of a double-click is ignored. If a reply is lost, a retry with the same device, command and payload reuses the submission token, so the server recognizes it. A custom host must pass on the `{ token }` it receives in the optional fourth argument of `WidgetActions.sendCommand` in `@devicechain/dashboards`.
+- **Command widgets keep the newest actual state.** A reading that is observed earlier but delivered late no longer replaces a newer one.
 
 ## es
 
-- **Botón de comando del panel.** El botón Enviar permanece deshabilitado mientras espera la respuesta e ignora el segundo clic de un doble clic. Si se pierde la respuesta, al reintentar con el mismo dispositivo, comando y contenido se reutiliza el token de envío en el mismo widget, la misma vista abierta del panel y el mismo contexto de inicio de sesión. Esto incluye cambiar el intervalo de tiempo fijo o volver a vincular el dispositivo. Cada widget conserva un solo envío sin respuesta: enviar otro dispositivo, comando o contenido lo sustituye, así que volver a enviar un valor después de otros siempre crea un comando nuevo.
+- **Los comandos de los paneles no se envían dos veces.** El botón Enviar permanece deshabilitado mientras el widget espera la respuesta, y se ignora el segundo clic de un doble clic. Si se pierde la respuesta, un reintento con el mismo dispositivo, comando y contenido reutiliza el token de envío para que el servidor lo reconozca. Una aplicación personalizada debe transmitir el `{ token }` que recibe en el cuarto argumento opcional de `WidgetActions.sendCommand`, en `@devicechain/dashboards`.
+- **Los widgets de comando conservan el estado real más reciente.** Una lectura observada antes pero entregada tarde ya no sustituye a una más reciente.
 
 ## zh-CN
 
-- **仪表板命令按钮。** 等待回复期间，发送按钮会保持禁用，并忽略双击中的第二次点击。如果回复丢失，在同一组件、同一打开的仪表板视图和同一登录上下文中，用相同的设备、命令和负载重试会沿用提交令牌。更改固定时间窗口或重新绑定设备后仍可沿用。每个组件一次只保留一个未获回复的提交：发送不同的设备、命令或负载会将其替换，因此在发送其他值之后再次发送某个值，始终会生成新命令。
+- **仪表板命令不会重复发送。** 组件等待回复期间，发送按钮会保持禁用，并忽略双击中的第二次点击。如果回复丢失，用相同的设备、命令和负载重试会沿用提交令牌，服务器因此能够识别。自定义宿主必须转发 `@devicechain/dashboards` 中 `WidgetActions.sendCommand` 可选的第四个参数所带的 `{ token }`。
+- **命令组件保留最新的实际状态。** 较早观测但较晚送达的读数不再覆盖较新的读数。
