@@ -62,7 +62,23 @@ func TestDirectUnitMigrationPostgres(t *testing.T) {
 		require.Equal(t, 1, rows[0].Attempt)
 		return rows[0].Command.ID
 	}
-	require.Equal(t, original.ID, pull())
+	// The first handout stands in for v1.18's, on a schema without the unit tables. A
+	// build that enforces claims reads them on every claim, and never serves before they
+	// exist, so there the stand-in is the previous release's two statements.
+	if control.Enforced {
+		var head []*Command
+		require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND status = ?", "dev", "QUEUED").
+			Order("id").Limit(1).Find(&head).Error)
+		require.Len(t, head, 1)
+		claimed := api.RDB.DB(ctx).Model(&Command{}).Where("id = ? AND status = ?", head[0].ID, "QUEUED").
+			Updates(map[string]any{"status": "SENT", "delivery_attempts": 1, "sent_time": time.Now(),
+				"dispatch_nonce": "previous-release"})
+		require.NoError(t, claimed.Error)
+		require.EqualValues(t, 1, claimed.RowsAffected)
+		require.Equal(t, original.ID, head[0].ID)
+	} else {
+		require.Equal(t, original.ID, pull())
+	}
 	// v1.18 reloads the claimed row. A claim that checks controls does not, so warm it here.
 	_, err = api.loadCommand(ctx, original.ID)
 	require.NoError(t, err)
