@@ -41,6 +41,11 @@ type DeviceGate struct {
 	// DeletedIncarnation is the greatest deleted device row id observed; NULL is unknown.
 	DeletedIncarnation sql.NullInt64
 
+	// The last accepted ordered roster fact. A fact without the pair clears it, and the corrective
+	// walk clears it when it flips the disabled bit, because the old pair no longer describes the row.
+	RosterIncarnation sql.NullInt64
+	RosterGeneration  sql.NullInt64
+
 	// UpdatedAt is when this row last changed state. The corrective walk only touches a row older
 	// than the instant it started reading, so a fact that landed during the walk always wins.
 	UpdatedAt time.Time

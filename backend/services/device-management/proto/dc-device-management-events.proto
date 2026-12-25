@@ -131,6 +131,8 @@ message PDeviceRosterEvent {
     // type re-point carry false, so a consumer that must act on an ENABLE (and not on every
     // membership change) can tell them apart. A producer that predates the field sends false.
     bool enabled = 5;
+    uint64 device_incarnation = 6;
+    optional int64 state_generation = 7;
 }
 
 /**
