@@ -6,10 +6,12 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"math"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -59,6 +61,7 @@ func (r *SchemaResolver) RuleHealth(ctx context.Context, args struct {
 	if err != nil {
 		return nil, fmt.Errorf("rule health: load rules: %w", err)
 	}
+	rulesRows = slices.DeleteFunc(rulesRows, func(r model.DetectRule) bool { return r.RuleToken == dmcontract.WindowedMetricsToken })
 	ids := make([]string, len(rulesRows))
 	for i, rr := range rulesRows {
 		ids[i] = rr.RuleId

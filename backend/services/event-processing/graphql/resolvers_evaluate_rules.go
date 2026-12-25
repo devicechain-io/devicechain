@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/internal/evaluate"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/rules/graph"
@@ -170,6 +171,9 @@ func (r *SchemaResolver) EvaluateRules(ctx context.Context, args struct{ Input e
 			return nil, err
 		}
 		for _, row := range rows {
+			if row.RuleToken == dmcontract.WindowedMetricsToken {
+				continue // the version's windowed calculated metrics, not a rule
+			}
 			if row.EntityGroupToken != "" {
 				group := fmt.Sprintf("%s@%d", row.EntityGroupToken, row.EntityGroupVersion)
 				skipped = append(skipped, skippedRule{rule: row.RuleToken, reason: skipReasonGroupScoped, group: group,

@@ -23,6 +23,8 @@ import (
 func TestPublishDeniedIsToldFromAnOutage(t *testing.T) {
 	const instance = "den"
 	subject := instance + ".acme." + streams.ResolvedEvents
+	subjects := instance + ".*." + streams.ResolvedEvents
+	stream := instance + "_" + streams.ResolvedEvents
 	ctx := func() context.Context {
 		c, cancel := context.WithTimeout(core.WithTenant(context.Background(), "acme"), 2*time.Second)
 		t.Cleanup(cancel)
@@ -30,7 +32,12 @@ func TestPublishDeniedIsToldFromAnOutage(t *testing.T) {
 	}
 	for name, opts := range map[string][]permtest.Option{
 		"allowed": nil,
-		"denied":  {permtest.Without(instance + ".*." + streams.ResolvedEvents)},
+		// The publish alone: its writer waits out the publish, as in an outage.
+		"publish denied": {permtest.Without(subjects)},
+		// Every right a v2.0 broker does not give: the publish, and what a writer watches its readers by.
+		"writer denied": {permtest.Without(subjects),
+			permtest.Without("$JS.API.CONSUMER.INFO." + stream + "." + instance + "_event-management_" + streams.ResolvedEvents),
+			permtest.WithoutSubscribe("$JS.EVENT.ADVISORY.STREAM.LEADER_ELECTED." + stream)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := permtest.Start(t, instance, append(opts, permtest.WithOpenUser())...)
@@ -40,18 +47,21 @@ func TestPublishDeniedIsToldFromAnOutage(t *testing.T) {
 
 			denied, err := nmgr.PublishDenied(ctx(), streams.ResolvedEvents)
 			require.NoError(t, err)
-			require.Equal(t, name == "denied", denied)
+			require.Equal(t, name != "allowed", denied)
 
 			js, err := b.ConnectOpen(t).JetStream()
 			require.NoError(t, err)
-			_, err = js.GetLastMsg(instance+"_"+streams.ResolvedEvents, subject)
+			_, err = js.GetLastMsg(stream, subject)
 			require.ErrorIs(t, err, nats.ErrMsgNotFound, "the check stored something")
 
 			err = writer.WriteMessages(ctx(), messaging.Message{Value: []byte("x")})
-			if name == "denied" {
-				require.ErrorIs(t, err, context.DeadlineExceeded, "a denied publish looks like an outage")
-			} else {
+			switch name {
+			case "allowed":
 				require.NoError(t, err)
+			case "publish denied":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			default: // it cannot measure the stream either, and so holds back
+				require.ErrorIs(t, err, messaging.ErrStreamBackpressure)
 			}
 
 			nmgr.Conn().Close()

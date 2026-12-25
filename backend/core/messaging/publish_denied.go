@@ -24,13 +24,23 @@ func (nmgr *NatsManager) PublishDenied(ctx context.Context, suffix string) (bool
 		return false, err
 	}
 	msg := &nats.Msg{Subject: subject, Header: nats.Header{nats.ExpectedStreamHdr: {"dc-publish-check"}}}
-	if err := nmgr.nc.PublishMsg(msg); err != nil {
-		return false, err
+	// The connection keeps only its last error. Another denial at the same moment can take the
+	// place of this one, so an answer about another subject is asked again.
+	for range 3 {
+		if err := nmgr.nc.PublishMsg(msg); err != nil {
+			return false, err
+		}
+		// The denial is on the connection before the answer to this flush is.
+		if err := nmgr.nc.FlushWithContext(ctx); err != nil {
+			return false, err
+		}
+		last := nmgr.nc.LastError()
+		if !errors.Is(last, nats.ErrPermissionViolation) {
+			return false, nil
+		}
+		if strings.Contains(last.Error(), strconv.Quote(subject)) {
+			return true, nil
+		}
 	}
-	// The denial is on the connection before the answer to this flush is.
-	if err := nmgr.nc.FlushWithContext(ctx); err != nil {
-		return false, err
-	}
-	last := nmgr.nc.LastError()
-	return errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), strconv.Quote(subject)), nil
+	return false, nil
 }
