@@ -192,6 +192,9 @@ devicechain_eventprocessing_detect_fanout_eval_errors_total 0
 # HELP devicechain_eventprocessing_detect_fanout_events_total Per-rule core events produced by the resolved-event fan-out.
 # TYPE devicechain_eventprocessing_detect_fanout_events_total counter
 devicechain_eventprocessing_detect_fanout_events_total 0
+# HELP devicechain_eventprocessing_detect_fence_missing_height_total Positions inside the footprint of a geofence with a height range that reported no height, so the rule could not be checked. Also counted in detect_fanout_eval_errors_total.
+# TYPE devicechain_eventprocessing_detect_fence_missing_height_total counter
+devicechain_eventprocessing_detect_fence_missing_height_total 0
 # HELP devicechain_eventprocessing_detect_guard_prime_events_total Events read from the stream to prime the duplicate-event guard, summed over term builds.
 # TYPE devicechain_eventprocessing_detect_guard_prime_events_total counter
 devicechain_eventprocessing_detect_guard_prime_events_total 0

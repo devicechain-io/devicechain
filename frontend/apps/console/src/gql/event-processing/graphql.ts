@@ -38,6 +38,13 @@ export type DraftRuleFromTextInput = {
   text: string;
 };
 
+/** Preview. Which way a device passed a gate. */
+export type GateDirection =
+  /** Along the gate's heading. */
+  | 'FORWARD'
+  /** Against the gate's heading. */
+  | 'REVERSE';
+
 /**
  * One metric of the target profile's vocabulary, offered to the model as context. Only key is
  * required.
@@ -160,6 +167,17 @@ export type RuleHealthQueryVariables = Exact<{
 
 
 export type RuleHealthQuery = { ruleHealth: Array<{ ruleId: string, ruleToken: string, name: string, status: RuleStatus, lastFiredAt: string | null, fireCount: number, lastSignal: string | null, message: string | null, historyRemovedAt: string | null }> };
+
+export type GateCrossingsQueryVariables = Exact<{
+  gateToken: string;
+  startTime: string;
+  endTime: string;
+  pageSize?: number | null | undefined;
+  after?: string | null | undefined;
+}>;
+
+
+export type GateCrossingsQuery = { gateCrossings: { hasMore: boolean, endCursor: string | null, crossings: Array<{ deviceToken: string, crossedAt: string, direction: GateDirection, speed: number }> } };
 
 export type DetectionStreamSubscriptionVariables = Exact<{
   profileToken: string;
@@ -311,6 +329,26 @@ export const RuleHealthDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<RuleHealthQuery, RuleHealthQueryVariables>;
+export const GateCrossingsDocument = new TypedDocumentString(`
+    query GateCrossings($gateToken: String!, $startTime: String!, $endTime: String!, $pageSize: Int, $after: String) {
+  gateCrossings(
+    gateToken: $gateToken
+    startTime: $startTime
+    endTime: $endTime
+    pageSize: $pageSize
+    after: $after
+  ) {
+    crossings {
+      deviceToken
+      crossedAt
+      direction
+      speed
+    }
+    hasMore
+    endCursor
+  }
+}
+    `) as unknown as TypedDocumentString<GateCrossingsQuery, GateCrossingsQueryVariables>;
 export const DetectionStreamDocument = new TypedDocumentString(`
     subscription DetectionStream($profileToken: String!) {
   detectionStream(profileToken: $profileToken) {

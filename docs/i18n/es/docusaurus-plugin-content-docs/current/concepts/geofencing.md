@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`) y [cajas en un marco local](#boxes) (`BOX_3D`), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -248,6 +248,44 @@ query Path {
 ```
 
 Copia los números del marco local o de una de sus revisiones. `z` es null cuando el dispositivo no informó su elevación. Para leer la página siguiente, pasa `endCursor` como `after`. La consulta requiere `location:read`.
+
+## Pasos por una puerta (vista previa) {#gate-crossings}
+
+`geo.inFence` dice si una posición está dentro de una geocerca. Un dron a velocidad de carrera puede enviar una posición antes de una puerta y la siguiente después, y ninguna dentro. Una regla de **paso por una puerta** mira el trayecto entre dos posiciones, así que encuentra ese paso, su momento y su sentido.
+
+La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta**, o escribe la definición mediante GraphQL:
+
+```json
+{ "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
+```
+
+- **direction** es `forward` (directo), `reverse` (inverso) o `any` (cualquiera). Si se omite, vale cualquiera.
+- **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
+- Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
+
+Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja.
+
+### Tiempos de vuelta {#lap-times}
+
+Cada paso que encuentra una regla publicada se registra una sola vez, por muchas reglas que vigilen la puerta, y se conserva 90 días. La pestaña **Pasos** de la puerta en la consola los muestra, empezando por el más reciente, con el tiempo desde que el mismo dispositivo pasó por última vez en el mismo sentido: en una puerta de salida, el tiempo de vuelta. `gateCrossings`, en event-processing, devuelve la misma lista y requiere `location:read`:
+
+```graphql
+query Laps {
+  gateCrossings(
+    gateToken: "start"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    pageSize: 100
+  ) {
+    crossings { deviceToken crossedAt direction speed }
+    hasMore
+    endCursor
+  }
+}
+```
+
+- El tiempo se calcula a partir de las dos posiciones a cada lado de la puerta, como si el dispositivo volara recto y a velocidad constante entre ellas. **Es para demostración, no un cronometraje certificado.** En nuestro simulador de carreras, con diez posiciones por segundo a unos 34 m/s, cada paso quedó a menos de un milisegundo del registrado por el propio simulador. Un receptor real añade su error de posición.
+- Un paso aparece unos segundos después de ocurrir, normalmente antes de 15. El motor espera primero las posiciones que llegan tarde, así que la respuesta es definitiva: un reinicio del motor, o posiciones enviadas dos veces o desordenadas dentro de esa espera, dan los mismos pasos en los mismos momentos.
 
 ## Permisos {#permissions}
 

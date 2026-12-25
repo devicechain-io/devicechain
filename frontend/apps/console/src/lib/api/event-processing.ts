@@ -11,6 +11,7 @@ import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/event-processing';
 import { refusedAsUnserved } from './rolling-upgrade';
 import type {
+  GateCrossingsQuery,
   RuleHealthQuery,
   DetectionStreamSubscription,
   CompileCanvasQuery,
@@ -303,6 +304,34 @@ const RULE_HEALTH = graphql(`
 export async function listRuleHealth(profileToken: string): Promise<RuleHealth[]> {
   const data = await gql('event-processing', RULE_HEALTH, { profileToken });
   return data.ruleHealth;
+}
+
+// ── Gate crossings (Preview) ──────────────────────────────────────────────
+// The recorded passages through a gate, newest first.
+const GATE_CROSSINGS = graphql(`
+  query GateCrossings($gateToken: String!, $startTime: String!, $endTime: String!, $pageSize: Int, $after: String) {
+    gateCrossings(gateToken: $gateToken, startTime: $startTime, endTime: $endTime, pageSize: $pageSize, after: $after) {
+      crossings {
+        deviceToken
+        crossedAt
+        direction
+        speed
+      }
+      hasMore
+      endCursor
+    }
+  }
+`);
+
+export type GateCrossing = GateCrossingsQuery['gateCrossings']['crossings'][number];
+
+export async function listGateCrossings(input: {
+  gateToken: string;
+  startTime: string;
+  endTime: string;
+  after: string | null;
+}): Promise<GateCrossingsQuery['gateCrossings']> {
+  return (await gql('event-processing', GATE_CROSSINGS, { ...input, pageSize: 100 })).gateCrossings;
 }
 
 // ── Live detection feed (ADR-037 / ADR-057 slice 7c) ──────────────────────

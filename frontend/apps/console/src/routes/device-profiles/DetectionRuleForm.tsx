@@ -37,6 +37,7 @@ import { errMessage } from '@/routes/common';
 import { AreaUnavailableInline } from '@/components/AreaUnavailable';
 import { AREA, useAreaAbsent } from '@/lib/capabilities';
 import { ConnectorPicker } from './ConnectorPicker';
+import { GateFields } from './GateFields';
 import { NotificationCoverage } from './NotificationCoverage';
 import { PreviewPanel } from './canvas/PreviewPanel';
 import { Textarea } from '@/components/ui/textarea';
@@ -416,6 +417,9 @@ export function DetectionRuleForm({
   const [aggThreshold, setAggThreshold] = useState(initial?.aggThreshold ?? '');
   const [anchorType, setAnchorType] = useState(initial?.anchorType ?? '');
   const [memberCapStr, setMemberCapStr] = useState(initial?.memberCap ?? '');
+  const [gate, setGate] = useState(initial?.gate ?? '');
+  // eslint-disable-next-line i18next/no-literal-string -- the wire value of a new rule's direction.
+  const [direction, setDirection] = useState(initial?.direction ?? 'forward');
 
   // Actions.
   const [actions, setActions] = useState<ActionRow[]>(initial?.actions ?? []);
@@ -506,6 +510,7 @@ export function DetectionRuleForm({
     countStr,
     aggThreshold,
     anchorType,
+    gate,
     hasRaiseAlarm,
     severity,
     actions,
@@ -541,6 +546,8 @@ export function DetectionRuleForm({
         aggThreshold,
         anchorType,
         memberCapStr,
+        gate,
+        direction,
         actions,
       });
     } catch {
@@ -902,6 +909,8 @@ export function DetectionRuleForm({
                 // reappears (otherwise the leaf silently stays empty — Fable H1).
                 // eslint-disable-next-line i18next/no-literal-string -- 'structured' is the CondMode discriminant.
                 if (conditionRequired(newType) && condMode === 'none') setCondMode('structured');
+                // eslint-disable-next-line i18next/no-literal-string -- a duration as the compiler reads it.
+                if (newType === 'crossing' && !gapStr) setGapStr('300ms');
               }}
               options={ruleTypeOptions(t)}
               allowClear={false}
@@ -1124,6 +1133,10 @@ export function DetectionRuleForm({
               />
             </FormField>
           </div>
+        )}
+
+        {ruleType === 'crossing' && (
+          <GateFields gate={gate} setGate={setGate} direction={direction} setDirection={setDirection} gap={gapStr} setGap={setGapStr} />
         )}
 
         {showCount && (
@@ -1405,6 +1418,7 @@ interface HintArgs {
   countStr: string;
   aggThreshold: string;
   anchorType: string;
+  gate: string;
   hasRaiseAlarm: boolean;
   severity: string;
   actions: ActionRow[];
@@ -1509,6 +1523,10 @@ function validationHint(a: HintArgs): string | null {
       if (!a.anchorType.trim()) return t('ruleHintCorrAnchor');
       if (!posInt(a.countStr)) return t('ruleHintCorrCount');
       if (!a.windowStr.trim()) return t('ruleHintCorrWindow');
+      break;
+    case 'crossing':
+      if (!a.gate.trim()) return t('ruleHintCrossingGate');
+      if (!a.gapStr.trim()) return t('ruleHintCrossingGap');
       break;
   }
 
