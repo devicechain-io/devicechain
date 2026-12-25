@@ -82,7 +82,7 @@ query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNum
 
 结果不明确的明细绝不会再次发送，恢复变更时也不会。如果设备稍后作出应答，明细会采用该应答。否则，请检查设备并[记录你的裁定](#resolve)，该类型还需要 `command:write`。如果命令服务连续 7 天未就某条明细作出应答，该明细也会变为 `AMBIGUOUS`。
 
-**暂停**会停止发送新命令。**中止**会永久停止发送。已发送的命令无法撤回，其结果仍会陆续到达。
+**暂停**会停止发送新命令。**中止**会永久停止发送。已发送的命令无法撤回，其结果仍会陆续到达。该类型不支持导出签名证据。
 
 在 GraphQL API 中，请先确认 `bulkChangeReadiness.kindAvailability` 中的 `commands.send` 可用且协议为 5，然后使用与其他变更相同的操作。在每条明细上读取 `commandToken`：
 

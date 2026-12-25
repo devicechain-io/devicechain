@@ -46,6 +46,15 @@ func TestFleetEvidenceExportRefusesImportKind(t *testing.T) {
 	require.Empty(t, raw.Bytes())
 }
 
+// The status is what an operator checks before downloading, so it must not call a command change
+// exportable when the signed body has no form for it.
+func TestFleetEvidenceStatusRefusesCommandsKind(t *testing.T) {
+	op := newFleetEvidenceTestSnapshot(t).operation
+	require.NoError(t, fleetEvidenceEligibility(op, time.Now()))
+	op.Kind = FleetKindCommandsSend
+	require.ErrorIs(t, fleetEvidenceEligibility(op, time.Now()), ErrFleetEvidenceUnavailable)
+}
+
 type fleetEvidenceTestPostgres struct{ gorm.Dialector }
 
 func (fleetEvidenceTestPostgres) Name() string { return "postgres" }

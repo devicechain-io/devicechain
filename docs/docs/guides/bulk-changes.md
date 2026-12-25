@@ -82,7 +82,7 @@ Each device's command is an ordinary command: maintenance windows, [control hold
 
 An ambiguous line is never sent again, not even when you resume the change. If the device answers later, the line takes that answer. Otherwise check the device and [record your verdict](#resolve), which for this kind also needs `command:write`. A line also becomes `AMBIGUOUS` if the command service gives no answer about it for 7 days.
 
-**Pause** stops new commands. **Abort** stops them permanently. Commands already sent cannot be recalled, and their results still arrive.
+**Pause** stops new commands. **Abort** stops them permanently. Commands already sent cannot be recalled, and their results still arrive. The signed evidence export is not available for this kind.
 
 In the GraphQL API, check for an available `commands.send` entry with protocol 5 in `bulkChangeReadiness.kindAvailability`, then use the same operations as any other change. Read `commandToken` on each line:
 
