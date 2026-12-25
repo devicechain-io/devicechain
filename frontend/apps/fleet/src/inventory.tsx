@@ -1,19 +1,19 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { ArrowRight, RefreshCw } from 'lucide-react';
-import { useEffect } from 'react';
+import { ArrowRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  Form, Link, redirect, useLoaderData, useLocation, useRevalidator, useSearchParams,
+  Form, Link, redirect, useLoaderData, useLocation, useSearchParams,
   type LoaderFunctionArgs, type RouteObject,
 } from 'react-router-dom';
 import { ProviderClient, ProviderError, type ProviderSession, segment } from './provider';
-import { Age, Feedback, Fields, Readiness } from './ui';
+import { Age, Feedback, Fields, Readiness, Snapshot } from './ui';
 import { Button } from './components/ui/button';
 import { TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
 import { PlanReview, canReview, loadPlan } from './plan';
+import { Changes, loadChanges } from './changes';
 import type { Ready } from './contract.generated';
 
 const readinessOptions: Record<Ready, string> = { True: 'ready', False: 'notReady', Unknown: 'unknown' };
@@ -32,6 +32,10 @@ export function inventoryRoutes(session: ProviderSession): RouteObject[] {
     {
       path: list + '/:id', element: <Detail />, errorElement: <Feedback />,
       loader: args => loadDetail(context(args), args.params.id!),
+    },
+    {
+      path: list + '/:id/changes', element: <Changes />, errorElement: <Feedback />,
+      loader: args => loadChanges(context(args), args.params.id!, session.subject),
     },
     {
       path: list + '/:id/plan', element: <PlanReview />, errorElement: <Feedback />,
@@ -67,31 +71,6 @@ async function loadDetail({ client, signal }: Context, id: string) {
   }
   if (instance.id !== id || capabilities.mode !== instance.mode) throw new ProviderError('staleBinding');
   return { instance, capabilities, asOf: Date.now() };
-}
-
-function Snapshot({ asOf }: { asOf: number }) {
-  const { t, i18n } = useTranslation();
-  const { revalidate, state } = useRevalidator();
-  useEffect(() => {
-    const refresh = () => {
-      if (document.visibilityState === 'visible' && state === 'idle') void revalidate();
-    };
-    const timer = window.setInterval(refresh, 30_000);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [revalidate, state]);
-  return (
-    <div className="flex items-center gap-3 text-sm text-muted-foreground">
-      {t('asOf', { time: new Date(asOf).toLocaleTimeString(i18n.language) })}
-      <Button variant="icon" aria-label={t('refresh')}
-        disabled={state !== 'idle'} onClick={() => void revalidate()}>
-        <RefreshCw size={16} className={state === 'loading' ? 'animate-spin' : ''} />
-      </Button>
-    </div>
-  );
 }
 
 function Inventory() {
@@ -184,8 +163,12 @@ function Detail() {
         <section className="panel min-w-0 space-y-4 p-6">
           <h2>{t('capabilities')}</h2>
           <Fields rows={[[t('mode'), t('modes.' + capabilities.mode)]]} />
-          {capabilities.reason === 'NotExecutableInThisBuild' && !capabilities.executableActions.length &&
-            <p className="text-sm text-muted-foreground">{t('error.disabled')}</p>}
+          {instance.mode !== 'observeOnly' && <p className="text-sm text-muted-foreground">{t('changes.adoptFirst')}</p>}
+          {instance.mode === 'observeOnly' && (
+            <Link className="link inline-flex items-center gap-2 text-sm" to="changes">
+              {t('changes.open')}<ArrowRight size={16} />
+            </Link>
+          )}
           {canReview(instance) && (
             <Link className="link inline-flex items-center gap-2 text-sm" to="plan">
               {t('review')}<ArrowRight size={16} />
