@@ -299,8 +299,15 @@ func (api *Api) retireFormerKeyPins(tx *gorm.DB, device *Device, held []DeviceCr
 		if !sameKey(cert, key) {
 			continue
 		}
+		// The pin may be under an anchor other than the registering one. Its lock orders this
+		// removal against a revocation there, which would otherwise miss the device's open
+		// session. That revocation holds the anchor while it waits for credential rows held
+		// here, so this never waits: the device is told the registration is busy and retries.
 		anchor := &DeviceTrustAnchor{}
-		anchor.ID, anchor.TenantId = *c.TrustAnchorId, device.TenantId
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).
+			Where("id = ?", *c.TrustAnchorId).Take(anchor).Error; err != nil {
+			return err
+		}
 		if err := api.retireX509Predecessor(tx, anchor, device, c.ID, now, true); err != nil {
 			return err
 		}
