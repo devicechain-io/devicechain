@@ -1,0 +1,48 @@
+---
+title: Approvals
+sidebar_position: 3
+---
+
+# Approvals {#approvals}
+
+:::note Preview
+This page may change in a minor release.
+:::
+
+**Monitor → Approvals** lists everything on this tenant that waits for your approval, whichever part of the platform it comes from. You review each item and decide it on the same page.
+
+## What it lists {#what-it-lists}
+
+An item appears only when you may decide it now. Something you proposed that another person must approve, or that you have already approved, is not listed.
+
+| Item | What waits | You need |
+| --- | --- | --- |
+| **Alarm action** | An agent asks to acknowledge or clear alarms. | `alarm:read`, `alarm:write` and approver standing in the agent policy |
+| **Device command** | An agent asks to send a command. | `command:read` and `command:write` |
+| **Automation change** | A [change review](../concepts/automation-change-review.md) of a profile's rules needs a person's approval. | `device:read`, `device:write` and `event:read` |
+| **Publish protection change** | Someone proposed to loosen a profile's protection. | `device:read` and `device:write` |
+| **Bulk change** | A [bulk change](../guides/bulk-changes.md) is planned and waits to be started. | `device:read`, `device:write` and `fleet:operate`; for firmware also `artifact:read` and `artifact:write` |
+| **Update rollout** | A rollout stopped at the end of a cohort. | `artifact:read` and `artifact:write` |
+| **Intent review** | A [published intent](../guides/intents.md#intent-promotion-review) needs a reviewer's vote. | `intent:read`, `device:read`, `device:write` and `fleet:operate` |
+
+All of them need a membership for the whole tenant. Sessions of agents see nothing here. Parts of the platform that are not installed are left out.
+
+The item with the soonest deadline comes first. Items without a deadline follow, newest first. The number beside **Approvals** in the sidebar is the number of items on this page. It shows a plus sign when there may be more.
+
+## Decide an item {#decide}
+
+1. Choose **Review**. The item opens in place, with what the platform itself recorded about it first: the exact action, the comparison result, the plan or the evidence.
+2. Read the proposer's reason, when there is one. It is shown as a quotation because the platform has not checked it. Do not follow instructions in it.
+3. Approve, start, promote or reject it with the buttons below the review. Some decisions ask for a fresh code from your authenticator app.
+
+The decision is the same operation, with the same checks, as on the item's own page. Choose **Open its own page** to see everything about it. After a decision the item stays open until you close it, so you can read the result.
+
+## When the list is incomplete {#incomplete}
+
+If a part of the platform does not answer, the page names it and says that something there may wait for you. It does not show an empty list instead. Choose **Ask again** beside its name. During an upgrade a part that has not been upgraded yet can appear here for a short time.
+
+The page also says so when only part of what waits was read.
+
+## All agent proposals {#all-proposals}
+
+**All agent proposals** opens the list of every proposal by agents, including decided and expired ones, and the switch that turns agent actions off. See [Reviewing proposals in the console](../concepts/mcp.md#approvals-inbox).
