@@ -508,6 +508,8 @@ Cómo leer las cifras:
 
 Una instancia conserva 62 días. Si el proveedor estuvo ausente más tiempo, los días intermedios quedan pendientes. Una instancia se identifica por el ID de su clúster y su nombre, así que una que restaures en un clúster registrado con otro ID cuenta como una segunda instancia.
 
+Eliminar un inquilino en su instancia no borra el uso que el proveedor ya ha recopilado. El proveedor conserva el ID del inquilino con sus cifras diarias y correcciones, para que los meses pasados sigan siendo correctos.
+
 ### Leer la columna OPERATION {#phase}
 
 `kubectl get instances` imprime una columna **OPERATION**, leída de la anotación

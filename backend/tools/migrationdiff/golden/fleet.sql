@@ -2,6 +2,7 @@ ALTER SEQUENCE fleet.audit_events_id_seq OWNED BY fleet.audit_events.id;
 ALTER SEQUENCE fleet.cloud_identities_id_seq OWNED BY fleet.cloud_identities.id;
 ALTER SEQUENCE fleet.cloud_operations_id_seq OWNED BY fleet.cloud_operations.id;
 ALTER SEQUENCE fleet.import_records_id_seq OWNED BY fleet.import_records.id;
+ALTER SEQUENCE fleet.provider_usage_corrections_id_seq OWNED BY fleet.provider_usage_corrections.id;
 ALTER SEQUENCE fleet.runs_id_seq OWNED BY fleet.runs.id;
 ALTER SEQUENCE fleet.writer_slot_transitions_id_seq OWNED BY fleet.writer_slot_transitions.id;
 ALTER TABLE ONLY fleet.audit_events
@@ -98,6 +99,23 @@ ALTER TABLE ONLY fleet.provider_projects
  ADD CONSTRAINT provider_projects_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_quarantines
  ADD CONSTRAINT provider_quarantines_pkey PRIMARY KEY (project_id, issuer, subject, incarnation, permission);
+ALTER TABLE ONLY fleet.provider_usage_corrections
+ ADD CONSTRAINT fk_provider_usage_corrections_source FOREIGN KEY (project_id, cluster_id, instance_name) REFERENCES fleet.provider_usage_sources(project_id, cluster_id, instance_name);
+ALTER TABLE ONLY fleet.provider_usage_corrections
+ ADD CONSTRAINT provider_usage_corrections_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_usage_corrections ALTER COLUMN id SET DEFAULT nextval('fleet.provider_usage_corrections_id_seq'::regclass);
+ALTER TABLE ONLY fleet.provider_usage_days
+ ADD CONSTRAINT fk_provider_usage_days_source FOREIGN KEY (project_id, cluster_id, instance_name) REFERENCES fleet.provider_usage_sources(project_id, cluster_id, instance_name);
+ALTER TABLE ONLY fleet.provider_usage_days
+ ADD CONSTRAINT provider_usage_days_pkey PRIMARY KEY (project_id, cluster_id, instance_name, tenant, epoch, day);
+ALTER TABLE ONLY fleet.provider_usage_reports
+ ADD CONSTRAINT fk_provider_usage_reports_source FOREIGN KEY (project_id, cluster_id, instance_name) REFERENCES fleet.provider_usage_sources(project_id, cluster_id, instance_name);
+ALTER TABLE ONLY fleet.provider_usage_reports
+ ADD CONSTRAINT provider_usage_reports_pkey PRIMARY KEY (project_id, cluster_id, instance_name, day);
+ALTER TABLE ONLY fleet.provider_usage_sources
+ ADD CONSTRAINT fk_provider_usage_sources_cluster FOREIGN KEY (project_id, cluster_id) REFERENCES fleet.provider_clusters(project_id, id);
+ALTER TABLE ONLY fleet.provider_usage_sources
+ ADD CONSTRAINT provider_usage_sources_pkey PRIMARY KEY (project_id, cluster_id, instance_name);
 ALTER TABLE ONLY fleet.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY fleet.runs
@@ -300,6 +318,8 @@ CREATE INDEX ix_provider_adoption_plans_expiry ON fleet.provider_adoption_plans 
 CREATE INDEX ix_provider_instance_operations_project_instance ON fleet.provider_instance_operations USING btree (project_id, instance_id, created_at);
 CREATE INDEX ix_provider_instance_operations_state_expires ON fleet.provider_instance_operations USING btree (state, expires_at);
 CREATE INDEX ix_provider_instances_project_id ON fleet.provider_instances USING btree (project_id, id);
+CREATE INDEX ix_provider_usage_corrections_month ON fleet.provider_usage_corrections USING btree (project_id, cluster_id, instance_name, day);
+CREATE INDEX ix_provider_usage_days_month ON fleet.provider_usage_days USING btree (project_id, day);
 CREATE INDEX ix_writer_slot_transitions_cluster_uid ON fleet.writer_slot_transitions USING btree (cluster_uid);
 CREATE POLICY adoption_project ON fleet.provider_adoption_plans USING ((project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
@@ -327,6 +347,12 @@ CREATE SEQUENCE fleet.cloud_operations_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE fleet.import_records_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE fleet.provider_usage_corrections_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -634,6 +660,49 @@ CREATE TABLE fleet.provider_quarantines (
  subject text NOT NULL,
  incarnation text NOT NULL,
  permission text NOT NULL
+);
+CREATE TABLE fleet.provider_usage_corrections (
+ id bigint NOT NULL,
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ instance_name text NOT NULL,
+ tenant text NOT NULL,
+ epoch text NOT NULL,
+ day text NOT NULL,
+ figure text NOT NULL,
+ old_value bigint NOT NULL,
+ new_value bigint NOT NULL,
+ published_at timestamp with time zone NOT NULL,
+ recorded_at timestamp with time zone NOT NULL
+);
+CREATE TABLE fleet.provider_usage_days (
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ instance_name text NOT NULL,
+ tenant text NOT NULL,
+ epoch text NOT NULL,
+ day text NOT NULL,
+ events_ingested bigint,
+ registered_devices bigint,
+ commands_accepted bigint,
+ CONSTRAINT provider_usage_days_day_v1 CHECK ((length(day) = 10))
+);
+CREATE TABLE fleet.provider_usage_reports (
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ instance_name text NOT NULL,
+ day text NOT NULL,
+ published_at timestamp with time zone NOT NULL,
+ collected_at timestamp with time zone NOT NULL,
+ CONSTRAINT provider_usage_reports_day_v1 CHECK ((length(day) = 10))
+);
+CREATE TABLE fleet.provider_usage_sources (
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ instance_name text NOT NULL,
+ checked_at timestamp with time zone NOT NULL,
+ collected_at timestamp with time zone,
+ problem text DEFAULT ''::text NOT NULL
 );
 CREATE TABLE fleet.purged_tenants (
  token character varying(128) NOT NULL,

@@ -484,6 +484,8 @@ How to read the figures:
 
 An instance keeps 62 days. If the provider was away for longer, the days in between stay missing. An instance is identified by its cluster ID and its name, so one that you restore in a cluster registered under another ID counts as a second instance.
 
+Deleting a tenant on its instance does not remove usage that the provider has already collected. The provider keeps the tenant ID with its daily figures and corrections, so past months stay correct.
+
 ### Reading the OPERATION column {#phase}
 
 `kubectl get instances` prints an **OPERATION** column, read from the declaration's

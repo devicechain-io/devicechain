@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -56,6 +57,13 @@ var coreOwnedTables = []string{"audit_events", "purged_tenants"}
 // search only if that constraint is present; assertNoTenantColumns proves it.
 const browserStateTable = "provider_browser_states"
 
+// collectedUsageTables name tenants of the instances a provider observes. They are not
+// tenant-scoped: those tenants do not exist on the provider, nobody signs in as one there, and
+// access is by provider project. A purge on the observed instance deliberately does not reach
+// them, because the usage of a deleted tenant stays part of the provider's months. That is
+// documented for the user under "Usage across instances".
+var collectedUsageTables = []string{"provider_usage_days", "provider_usage_corrections"}
+
 // assertNoTenantColumns fails when any FLEET-OWNED table of the given schemas carries a tenant_id
 // column (core-owned tables, see coreOwnedTables, are excluded).
 // Fleet is a different instance type and none of its tables is tenant-scoped; a fleet table that
@@ -79,7 +87,7 @@ func assertNoTenantColumns(ctx context.Context, host string, port int, user, pas
 	}
 	var hits []string
 	if err := conn.WithContext(ctx).Raw(`SELECT table_schema || '.' || table_name FROM information_schema.columns
-		WHERE table_schema IN ? AND column_name IN ('tenant_id', 'tenant') AND table_name NOT IN ?`, schemas, append([]string{browserStateTable}, coreOwnedTables...)).Scan(&hits).Error; err != nil {
+		WHERE table_schema IN ? AND column_name IN ('tenant_id', 'tenant') AND table_name NOT IN ?`, schemas, slices.Concat([]string{browserStateTable}, collectedUsageTables, coreOwnedTables)).Scan(&hits).Error; err != nil {
 		return fmt.Errorf("looking for tenant columns: %w", err)
 	}
 	var unusable []string
