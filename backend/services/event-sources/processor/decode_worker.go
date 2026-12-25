@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/model"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
 )
@@ -75,8 +74,7 @@ type rawMessage struct {
 	// does: delivery 1 paid. One gap is accepted: a pod stopped after delivery 1 was charged
 	// as a message but before it was decoded leaves it unacked, and its redelivery is then
 	// exempt from both stages. That is bounded by the decode queue per restart.
-	redelivery       bool
-	readingAdmission *messaging.ReadingAdmission
+	redelivery bool
 	// origin is the tenant's provenance, which decides the reading stage's limiter (see
 	// Origin). The zero value is treated as untrusted.
 	origin Origin
@@ -177,7 +175,6 @@ type DecodeWorker struct {
 	// worker of a source that has no such route: such a payload is then recorded on failed-decode
 	// with its cause, never decoded as an envelope and never dropped without a word.
 	Uplinks      *uplinkRunner
-	liveReadings LiveReadingSpend
 	queueExpired func(string, error)
 }
 
@@ -293,11 +290,6 @@ func (wrk *DecodeWorker) Process() {
 				}
 				raw.settle(nil)
 			} else {
-				live := raw.meterAt.IsZero() && (raw.metering.lc == nil || raw.metering.route != core.RouteBacklog)
-				if raw.assertion.asserted && (raw.readingAdmission != nil || live || raw.redelivery) {
-					event.ReadingAdmission = raw.readingAdmission
-					wrk.liveReadings.bind(event, raw.tenant, wrk.SourceId, readingsOf(payload))
-				}
 				event.PublishQueuedAt = raw.queuedAt
 				wrk.Callback(wrk.SourceId, raw.tenant, event, payload, raw.dedupID, raw.settle)
 			}

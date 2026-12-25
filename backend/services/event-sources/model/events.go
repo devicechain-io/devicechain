@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/eventtype"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/presence"
 )
 
@@ -16,11 +15,6 @@ var EventTypesByName map[string]eventtype.EventType
 
 // Unresolved event details.
 type UnresolvedEvent struct {
-	// LiveReadingCredit is assigned by ingress after it establishes source
-	// provenance. The durable writer invokes it at the publish boundary.
-	LiveReadingCredit func() error                `json:"-"`
-	LiveReadingUnits  int                         `json:"-"`
-	ReadingAdmission  *messaging.ReadingAdmission `json:"-"`
 	// External MQTT admission time, local to the decode and publish queues.
 	PublishQueuedAt time.Time `json:"-"`
 	// TraceContext is local pipeline metadata; it is never serialized.

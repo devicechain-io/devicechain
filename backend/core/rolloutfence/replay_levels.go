@@ -24,9 +24,8 @@ type ReplayLevel struct {
 // level can no longer take part safely. A change that alters the protocol and leaves the level
 // unchanged publishes a manifest that approves new behaviour under an old level's name.
 //
-// Level 1 is the protocol as failed-event replay first defined it. Replay stays locked off
-// (readingquota.RequireReplayActivation) whatever these say: a level is a statement about
-// the build, never an activation.
+// Level 1 is the protocol as failed-event replay first defined it. A level is a statement about
+// the build and never switches replay on.
 //
 // Level 2 of device-management and event-management refuses presence events, each on its own,
 // so an area at level 1 beside it can still take part.

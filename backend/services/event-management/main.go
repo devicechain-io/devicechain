@@ -610,12 +610,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := wireRollupTail(ctx); err != nil {
 				return err
 			}
-			if err := configureReadingQuota(peers); err != nil {
-				return err
-			}
-			if err := configureReplayCoverage(peers, infra.Messaging.FailedEventReplay); err != nil {
-				return err
-			}
 			if infra.Messaging.FailedEventReplay {
 				activation, err := mscfg.FailedReplayActivation(os.Getenv)
 				if err != nil {
@@ -761,10 +755,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	if err := startReadingQuota(); err != nil {
-		return err
-	}
-	return startReplayCoverage()
+	return nil
 }
 
 // Called before microservice has been stopped.
@@ -772,16 +763,6 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if shareReaderServer != nil {
 		if err := shareReaderServer.Shutdown(ctx); err != nil {
 			return err
-		}
-	}
-	if readingQuotaServer != nil {
-		if err := readingQuotaServer.Shutdown(ctx); err != nil {
-			log.Error().Err(err).Msg("Reading quota control shutdown failed")
-		}
-	}
-	if replayCoverageServer != nil {
-		if err := replayCoverageServer.Shutdown(ctx); err != nil {
-			log.Error().Err(err).Msg("Replay coverage listener shutdown failed")
 		}
 	}
 	if replayBroker != nil {

@@ -451,29 +451,7 @@ type Emitter struct {
 	// consciously — it is NEVER derived from device-controlled input.
 	authenticatedTransport bool
 	// async is the writer EmitPresenceAsync submits to; nil unless WithAsyncWriter set it.
-	async        AsyncEventWriter
-	liveReadings func(tenant, source string, readings int) error
-}
-
-// WithLiveReadingCredits gives authenticated adapters a locally funded spend
-// hook. BuildMeasurements runs before admission and attaches the charge only to
-// messages it built successfully.
-func (e *Emitter) WithLiveReadingCredits(spend func(tenant, source string, readings int) bool) *Emitter {
-	if spend == nil {
-		return e.WithLiveReadingDebit(nil)
-	}
-	return e.WithLiveReadingDebit(func(tenant, source string, readings int) error {
-		if spend(tenant, source, readings) {
-			return nil
-		}
-		return messaging.ErrLiveReadingCredit
-	})
-}
-
-// WithLiveReadingDebit funds measurements from an authority-bound publisher.
-func (e *Emitter) WithLiveReadingDebit(debit func(tenant, source string, readings int) error) *Emitter {
-	e.liveReadings = debit
-	return e
+	async AsyncEventWriter
 }
 
 // WithAsyncWriter gives the emitter the writer EmitPresenceAsync submits to, and returns the
@@ -549,19 +527,7 @@ func (e *Emitter) Emit(ctx context.Context, tenant, source, deviceToken string, 
 		return tooOld, err
 	}
 	ctx = core.WithTenant(ctx, tenant)
-	for {
-		err := e.writer.WriteMessages(ctx, msgs...)
-		if !errors.Is(err, messaging.ErrLiveReadingCredit) {
-			return tooOld, err
-		}
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return tooOld, ctx.Err()
-		case <-timer.C:
-		}
-	}
+	return tooOld, e.writer.WriteMessages(ctx, msgs...)
 }
 
 // BuildMeasurements is Emit without the write: it returns the messages Emit would publish, in
@@ -597,12 +563,6 @@ func (e *Emitter) BuildMeasurements(tenant, source, deviceToken string, samples 
 		msg, err := e.measurementMessage(tenant, source, deviceToken, piece, now, batchLatest)
 		if err != nil {
 			return nil, tooOld, err
-		}
-		if e.authenticatedTransport && e.liveReadings != nil {
-			n := len(piece)
-			msg = msg.WithLiveReadingDebit(func() error {
-				return messaging.LiveReadingResult(e.liveReadings(tenant, source, n))
-			}).HoldForLiveReadingCredit()
 		}
 		msgs = append(msgs, msg)
 	}

@@ -18,26 +18,22 @@ import (
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
-	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
 
-func TestInitializerServesWithReplayDormantAndLeftoverQuotaMount(t *testing.T) {
+func TestInitializerServesWithReplayOff(t *testing.T) {
 	const instance = "replay-dormant"
 	broker := permtest.Start(t, instance)
 	store := stubEventStore(t)
-	t.Setenv("DC_READING_QUOTA_LISTEN", "127.0.0.1:0")
-	t.Setenv("DC_READING_QUOTA_AUTHORITY_DIR", t.TempDir())
-	require.ErrorContains(t, readingquota.RequireReplayActivation(), "live publisher rollout fence")
 
 	savedMS, savedConfig, savedSvc, savedAPI := Microservice, Configuration, Svc, Api
 	savedRdb, savedNats, savedGraphQL := RdbManager, NatsManager, GraphQLManager
 	savedPersist, savedAnalytics, savedFailed, savedBackfill := PersistMetrics, AnalyticsMetrics, FailedEventMetrics, BackfillMetrics
 	savedSweep, savedUsage := EntityDeletionResweep, UsageRollup
 	savedTail, savedHour := RollupTail, RollupHour
-	savedReplay, savedProbe, savedQuota := failedReplay, replayResolverProbeState, readingQuotaServer
+	savedReplay, savedProbe := failedReplay, replayResolverProbeState
 	t.Cleanup(func() {
 		if Svc != nil {
 			if Svc.Nats != nil && Svc.Nats.Conn() != nil {
@@ -55,9 +51,9 @@ func TestInitializerServesWithReplayDormantAndLeftoverQuotaMount(t *testing.T) {
 		PersistMetrics, AnalyticsMetrics, FailedEventMetrics, BackfillMetrics = savedPersist, savedAnalytics, savedFailed, savedBackfill
 		EntityDeletionResweep, UsageRollup = savedSweep, savedUsage
 		RollupTail, RollupHour = savedTail, savedHour
-		failedReplay, replayResolverProbeState, readingQuotaServer = savedReplay, savedProbe, savedQuota
+		failedReplay, replayResolverProbeState = savedReplay, savedProbe
 	})
-	Svc, failedReplay, readingQuotaServer = nil, nil, nil
+	Svc, failedReplay = nil, nil
 	Microservice = &core.Microservice{
 		InstanceId:     instance,
 		FunctionalArea: "event-management",
@@ -71,11 +67,10 @@ func TestInitializerServesWithReplayDormantAndLeftoverQuotaMount(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, afterMicroserviceInitialized(ctx), "replay activation refusal must leave event-management available")
+	require.NoError(t, afterMicroserviceInitialized(ctx), "event-management must start with replay off")
 	_, route := Microservice.Mux().Handler(httptest.NewRequest("POST", "/graphql", nil))
 	require.Equal(t, "/graphql", route)
 	require.Nil(t, failedReplay, "start must have no replay worker to launch")
-	require.Nil(t, readingQuotaServer, "start must have no quota listener to bind")
 }
 
 // The service initializer owns its database manager. Stub the wire exchange for

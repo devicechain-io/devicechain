@@ -26,9 +26,7 @@ import (
 // Deployment spec can show: an updated template sits in front of an old running Pod, a Pod
 // that never became ready, and a Pod held terminating by a finalizer alike. So the preflight
 // reads the live inventory the rollout fence reads (listFencePods) and refuses on each of
-// them. It applies nothing and activates nothing: activation stays refused
-// (readingquota.RequireReplayActivation) until the later slice that seals the event
-// identity watermark under the instance operation lease. Its production caller is
+// them. It applies nothing and activates nothing. Its production caller is
 // runReplayPreflight (replay_preflight_run.go).
 
 // replayWriterAreas write events or mutate the device registry, the two sides of the event

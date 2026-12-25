@@ -23,7 +23,7 @@ var ErrUnplacedTenant = errors.New("messaging: tenant has no valid shard-group p
 
 // IsRefusal reports a temporary admission refusal before the broker send.
 func IsRefusal(err error) bool {
-	return errors.Is(err, ErrStreamBackpressure) || errors.Is(err, ErrUnplacedTenant) || errors.Is(err, ErrLiveReadingCredit)
+	return errors.Is(err, ErrStreamBackpressure) || errors.Is(err, ErrUnplacedTenant)
 }
 
 // AdmitPublish checks whether the tenant's stream can accept a publish.

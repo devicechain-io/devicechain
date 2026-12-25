@@ -387,7 +387,7 @@ extraSecrets:
 	}
 }
 
-// DC_POD_UID names the replica to the replay coverage ledger, from the pod's own UID; an extraEnv
+// DC_POD_UID is the replica's own identity, from the pod's own UID; an extraEnv
 // entry of the same name would come later in the list and replace it.
 func TestExtraEnvCannotReplaceThePodUID(t *testing.T) {
 	clean, err := renderWithRootKeyLookup(t, `

@@ -20,7 +20,6 @@ import (
 	"github.com/devicechain-io/dc-event-sources/integration"
 
 	"github.com/devicechain-io/dc-event-sources/config"
-	"github.com/devicechain-io/dc-event-sources/coverage"
 	"github.com/devicechain-io/dc-event-sources/credcheck"
 	"github.com/devicechain-io/dc-event-sources/graphql"
 	"github.com/devicechain-io/dc-event-sources/model"
@@ -35,7 +34,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/integrationcodec"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadredact"
-	"github.com/devicechain-io/dc-microservice/replaycoverage"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
@@ -1083,11 +1081,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 	// again does not run the earlier ones twice.
 	integrationUndecoded = nil
 	gatewaySourceBuilt := false
-	// The replay coverage inventory is recorded here, as each route is wired, so a route's class
-	// is what the wiring made it rather than a second reading of the configuration.
-	inventory := coverage.NewInventory(readingPublisher != nil,
-		Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.CalloutEnabled())
-
 	// ONE admission gate for every transport, built once and shared. Each source takes
 	// it as a constructor argument, so a transport added later cannot be wired without
 	// one — which is the property that matters here, since this is now where the ADR-077
@@ -1172,13 +1165,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 				}
 				gatewaySourceBuilt = true
 				GatewaySourceId = source.Id
-				// The capture stream charges every message the broker asserts (all of it: the
-				// stream captures only device subjects the broker grant confines a publisher to),
-				// and so does the MQTT message store. The store route is declared whether or not
-				// its reader runs yet: the fail-closed watch can start it at any time, and an idle
-				// route counts exactly like a busy one.
-				inventory.Declare(coverage.KeyCapture, source.Id, replaycoverage.ClassAssertedCapture)
-				inventory.Declare(coverage.KeyMqttStore, source.Id, replaycoverage.ClassDeviceMQTT)
 				gateway := processor.NewGatewayJetStreamSource(Microservice, source.Id, decoder,
 					onMessageReceived, inboundEventMessage, onEventDecodeFailed,
 					ingestGate, readingGate, meterAt)
@@ -1189,9 +1175,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 				// INITIALIZE phase and readers and writers are created in START, so there
 				// is nothing to wire here yet.
 				gateway.UseDeviceShares(shares)
-				if readingPublisher != nil {
-					gateway.UseLiveReadingCredits(readingPublisher.Debit, readingPublisher.Available)
-				}
 				GatewaySource = gateway
 				if LagCredit != nil {
 					gateway.UseLagCredit(LagCredit, processor.StreamCapture)
@@ -1207,9 +1190,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 				StoreSource.UsePlacementUnavailableCounter(PlacementUnavailableCounter)
 				wirePlacementHold(StoreSource)
 				StoreSource.UseMessageStore()
-				if readingPublisher != nil {
-					StoreSource.UseLiveReadingCredits(readingPublisher.Debit, readingPublisher.Available)
-				}
 				// The SAME shares: a device's current traffic on either path spends one allowance, and
 				// each path's backlog is metered on that path's own timeline (see DeviceShare).
 				StoreSource.UseDeviceShares(shares)
@@ -1220,9 +1200,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 				// path. The grant to publish there is the operator's, so this serves whatever the
 				// broker captured.
 				if dr := newDeviceUplinkRoute(peers); dr != nil {
-					// A raw payload's readings are not known until its decoder runs, so nothing
-					// here charges them.
-					inventory.Declare(coverage.KeyCaptureUplink, source.Id, replaycoverage.ClassRawUplink)
 					if err := gateway.UseDeviceUplinks(dr); err != nil {
 						return err
 					}
@@ -1244,9 +1221,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 			// message on its filter and this path publishes no dedup id (see
 			// inboundEventMessage), so a second reading pod would store every event twice;
 			// and a shared client id has the pods take one session from each other.
-			// The customer's broker authenticates nobody against this platform, and nothing here
-			// charges what it delivers.
-			inventory.Declare(coverage.KeyExternalMqtt, source.Id, replaycoverage.ClassExternalMQTT)
 			publisher, err := processor.NewAsyncEventPublisher(source.Id, inboundEventMessage,
 				processor.PublishHooks{Backpressured: onExternalMqttBackpressured, Failed: onExternalMqttPublishFailed})
 			if err != nil {
@@ -1285,28 +1259,19 @@ func buildEventSources(peers *svcclient.Peers) error {
 			if err != nil {
 				return err
 			}
-			// With a reading-quota capability, a request that carries readings is published only
-			// once its device credential is verified and its readings bound to the budget (and is
-			// refused when the verifier is missing), in every device auth mode.
-			inventory.Declare(coverage.KeyHttp, source.Id, replaycoverage.ClassBoundHTTP)
 			// Every HTTP source serves the integration route. Without a way to reach
 			// device-management from here it answers 503.
 			if route := buildIntegrationRoute(peers); route != nil {
-				inventory.Declare(coverage.KeyHttpIntegration, source.Id, replaycoverage.ClassIntegration)
 				if err := http.UseIntegrations(route); err != nil {
 					return err
 				}
 			}
 			if dr := buildDeviceUplinkRoute(Configuration.HttpIngest, peers); dr != nil {
-				inventory.Declare(coverage.KeyHttpUplink, source.Id, replaycoverage.ClassRawUplink)
 				if err := http.UseDeviceUplinks(dr); err != nil {
 					return err
 				}
 			}
 			http.UseIngestChecks(buildIngestChecks(peers))
-			if readingPublisher != nil {
-				http.UseLiveReadingCredits(readingPublisher.Debit, quotaHTTPBinding(peers))
-			}
 			// ... and the command pull, which answers 503 the same way.
 			if route := buildCommandPullRoute(peers); route != nil {
 				if err := http.UseCommandPull(route); err != nil {
@@ -1319,7 +1284,6 @@ func buildEventSources(peers *svcclient.Peers) error {
 		}
 	}
 	EventSources = created
-	CoverageRoutes = inventory.Routes()
 	return nil
 }
 
@@ -1613,7 +1577,7 @@ func buildMessage(source string, tenant string, event *model.UnresolvedEvent, pa
 		Value:   bytes,
 		DedupID: dedupID,
 	}
-	return ctx, message.WithLiveReadingDebit(event.LiveReadingCredit), true
+	return ctx, message, true
 }
 
 // recordMarshalFailureEvidence routes an event that could not be marshalled to the failed-decode
@@ -2068,13 +2032,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
-	if err := loadReadingPublisher(); err != nil {
-		return err
-	}
-	if err := loadReplayCoverage(); err != nil {
-		return err
-	}
-
 	// The metering mode is read from the environment (see IngestMeteringEnv), and a mode this build
 	// cannot run stops the service here rather than running a different gate than the one asked for.
 	if IngestMeteringMode, err = resolveIngestMetering(os.Getenv); err != nil {
@@ -2153,14 +2110,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 
-	if readingPublisher != nil {
-		go readingPublisher.Run(ctx)
-	}
-
-	// Start each event source, once the replay coverage ledger (when replay is active) has this
-	// process's route set for every tenant.
-	if err := startEventSources(ctx); err != nil {
-		return err
+	// Start each event source.
+	for _, source := range EventSources {
+		if err := source.Start(ctx); err != nil {
+			return err
+		}
 	}
 
 	// The integration route's undecoded markers are written in batches; this flushes the ones a
@@ -2258,7 +2212,6 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if stopMQTT5Handoff != nil {
 		stopMQTT5Handoff()
 	}
-	stopReplayCoverage()
 	stopGatewayFeedback()
 	// Stop the presence tap before the sources: it holds its own broker connection and
 	// its own goroutines, and a reconciliation pass mid-shutdown would emit into a
@@ -2288,8 +2241,6 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		if err != nil {
 			closeExternalPublishers()
 			mqttStoreIngest.stop(ctx)
-			// A source that failed to stop may still serve its route: no departure, so the
-			// ledger holds this replica's census until its lease runs out.
 			return err
 		}
 	}
@@ -2297,9 +2248,6 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// The readers over the MQTT message store settle their publishes in their own stop, which
 	// has to run before the broker manager drains the connection, as the sources' does.
 	mqttStoreIngest.stop(ctx)
-	// Every route this replica declared to the replay coverage ledger has stopped: withdraw its
-	// census now, and not before (the renewal pass was stopped first, above).
-	departReplayCoverage(ctx)
 
 	// Stop the GraphQL manager, then the broker manager.
 	err := Svc.Stop(ctx)

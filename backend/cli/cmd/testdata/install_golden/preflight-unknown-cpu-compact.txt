@@ -39,7 +39,7 @@ Preflight: ready, with 1 warning(s) — review above.
 
 -- stderr (0 bytes) --
 
--- engine (1693 bytes) --
+-- engine (1724 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -65,6 +65,7 @@ Preflight: ready, with 1 warning(s) — review above.
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
+    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,

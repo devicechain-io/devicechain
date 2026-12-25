@@ -13,7 +13,6 @@ import (
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
-	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"github.com/devicechain-io/dcctl/replaymanifest"
 	"k8s.io/client-go/kubernetes"
@@ -34,9 +33,8 @@ import (
 //   - the instance operation lease is held throughout, checked during the inventory and again
 //     after every judgment, so a report never outlives the lease it was computed under.
 //
-// It reports and applies nothing. In particular it never activates replay: activation is
-// refused by readingquota.RequireReplayActivation, and the preflight reports that lock as it
-// stands rather than deciding anything about it.
+// It reports and applies nothing, and nothing needs its report: replay is switched on with
+// dcctl upgrade --failed-event-replay. It stays because v1.18 shipped the command.
 
 // ErrReplayManifestRefused wraps every reason the preflight cannot use a release's manifest.
 var ErrReplayManifestRefused = errors.New("replay manifest refused")
@@ -51,11 +49,10 @@ const (
 	ReplayProbeFailed ReplayPreflightReason = "PROBE_FAILED"
 )
 
-// Replay activation as this build stands. Only the later release that removes the lock can
-// report it unlocked, and even then the preflight does not activate anything.
+// The preflight has always reported replay as locked, and still does: it cannot switch it on.
 const (
-	ReplayActivationLocked   = "locked"
-	ReplayActivationUnlocked = "unlocked"
+	ReplayActivationLocked      = "locked"
+	replayPreflightNotTheSwitch = "this command does not switch replay on; use dcctl upgrade --failed-event-replay"
 )
 
 // ReplayPreflightResult is the production preflight's report.
@@ -230,14 +227,11 @@ func runReplayPreflight(ctx context.Context, inst *dcv1beta1.Instance, d replayP
 	}
 	result := ReplayPreflightResult{
 		ReplayPreflightReport: report, Release: release, ManifestSHA256: verified.SHA256,
-		Ready: len(report.Blockers) == 0, Activation: ReplayActivationUnlocked, ConfigMount: mount,
+		Ready: len(report.Blockers) == 0, Activation: ReplayActivationLocked, ActivationDetail: replayPreflightNotTheSwitch, ConfigMount: mount,
 	}
 	if activated {
 		instant := time.UnixMilli(asOf).UTC()
 		result.EvidenceAsOf = &instant
-	}
-	if err := readingquota.RequireReplayActivation(); err != nil {
-		result.Activation, result.ActivationDetail = ReplayActivationLocked, err.Error()
 	}
 	return result, nil
 }

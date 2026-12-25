@@ -24,7 +24,7 @@ exit: 0
 
 -- stderr (0 bytes) --
 
--- engine (1700 bytes) --
+-- engine (1731 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -50,6 +50,7 @@ exit: 0
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
+    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,

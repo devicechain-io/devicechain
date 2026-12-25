@@ -23,8 +23,7 @@ import (
 // SHA-256; the signatures are checked by dcctl (backend/cli/replaymanifest), never here. This
 // file is the document alone: its one encoding, and the refusals that make it unambiguous.
 //
-// Nothing reads it yet. Replay stays locked off (readingquota.RequireReplayActivation); the
-// manifest becomes an activation input in a later slice.
+// Only dcctl replay preflight reads it. Switching replay on does not need it.
 //
 // 🔴 THERE IS EXACTLY ONE ACCEPTED ENCODING. The approval names the SHA-256 of the manifest's
 // BYTES, so two encodings of "the same" manifest are two different approvals, and a parser that

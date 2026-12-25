@@ -476,11 +476,11 @@ func TestRetryableIngestErrorCountedNotRetried(t *testing.T) {
 	assert.Equal(t, float64(1), testutil.ToFloat64(metrics.IngestDropped))
 }
 
-type waitingCreditIngester struct{ err error }
+type waitingIngester struct{ err error }
 
-func (i *waitingCreditIngester) Ingest(ctx context.Context, _ string, _ adapter.IngestPolicy, _ string, _ []adapter.Sample) error {
+func (i *waitingIngester) Ingest(ctx context.Context, _ string, _ adapter.IngestPolicy, _ string, _ []adapter.Sample) error {
 	if _, bounded := ctx.Deadline(); !bounded {
-		i.err = errors.New("credit wait was tied to the life of the connection")
+		i.err = errors.New("the ingest call has no deadline")
 		return i.err
 	}
 	<-ctx.Done()
@@ -488,11 +488,10 @@ func (i *waitingCreditIngester) Ingest(ctx context.Context, _ string, _ adapter.
 	return i.err
 }
 
-func TestNotifyWaitingForLiveCreditKeepsItsIngestDeadline(t *testing.T) {
+func TestNotifyKeepsItsIngestDeadline(t *testing.T) {
 	m, _, metrics := newHarness(t)
-	ing := new(waitingCreditIngester)
+	ing := new(waitingIngester)
 	m.ingester = ing
-	m.holdReadingCredit = true
 	m.ingestTimeout = 20 * time.Millisecond
 	conn := newFakeConn(1)
 	require.True(t, m.Establish("id-1", 1, conn, testTarget, []string{"/3303/0"}))

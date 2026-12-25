@@ -240,11 +240,8 @@ type NatsManager struct {
 	// retentionDrainBound and retentionDrainPoll override the drain wait's bound and poll
 	// interval when non-zero; production leaves them zero.
 	retentionDrainBound, retentionDrainPoll, retentionAddBackoff time.Duration
-	// recreateHook, when set, runs before a drained stream is deleted and recreated; see
-	// UseRecreateHook. Guarded by streamMu.
-	recreateHook RecreateHook
-	metrics      *streamMetrics
-	samplerWg    sync.WaitGroup
+	metrics                                                      *streamMetrics
+	samplerWg                                                    sync.WaitGroup
 
 	// samplerCancel ends the metrics sampler. It is a CancelFunc rather than a plain
 	// signalling channel because closing a channel only tells the loop to stop at its
@@ -1590,10 +1587,6 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 			}
 		}
 		nm, spans := startPublishMessage(ctx, subject, w.suffix, msgs[i])
-		nc := w.nmgr.nc
-		if w.device != nil && w.device.connectedOnce() {
-			nc = w.device.nc
-		}
 		// A fresh ceiling for each message: a batch is not one publish, and the
 		// ceiling bounds how long ONE unanswered request is waited on.
 		pctx, callerBound, cancel := publishContext(ctx)
@@ -1602,9 +1595,6 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 		// deadline publishes nothing; it states the rule here instead of relying
 		// on the client's internals alone.
 		err := pctx.Err()
-		if err == nil {
-			err = msgs[i].spendLiveReadingCredit(nc, nm)
-		}
 		if err == nil {
 			// Timed around the request alone (and its in-process re-sends), success or
 			// failure: a publish the expired-deadline guard above never sent is not a

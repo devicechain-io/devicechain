@@ -8,7 +8,7 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
 
 -- stderr (0 bytes) --
 
--- engine (1692 bytes) --
+-- engine (1723 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -34,6 +34,7 @@ note: --ha adds two more NATS servers per instance and their volumes; the printe
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
+    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,

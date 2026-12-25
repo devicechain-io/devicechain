@@ -179,12 +179,6 @@ func AreaPermissions(instanceId, area string) (Permissions, error) {
 	}
 	controlGrant(g, instanceId, area)
 	exceptionGrant(g, instanceId, area)
-	if messaging.RequestsIngestReadingAdmission(area) {
-		g.publish(messaging.IngestReadingAdmissionSubject(instanceId))
-	}
-	if area == "event-management" {
-		g.subscribe(messaging.IngestReadingAdmissionSubject(instanceId))
-	}
 
 	// Every area may answer a request it received (a census, a purge, a kick, an authorization):
 	// the reply goes to the requester's own inbox through allow_responses, not through a grant on
@@ -674,10 +668,8 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	}
 	shared := ServicePermissions()
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
-		messaging.IngestReadingAdmissionSubject(instanceId),
 		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId),
-		messaging.IngestReadingAdmissionSubject(instanceId)}}
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId)}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }
