@@ -56,6 +56,9 @@ type RdbManager struct {
 	// grants. Returning an error rolls it all back. Leave nil for chains
 	// requiring autocommit (including Timescale and concurrent indexes).
 	BeforeMigrationCommit func(context.Context) error
+	// AfterMigrations runs under the migration lock, after the chain and the grants, on every
+	// owner-mode start. It cannot stop the service: it reports what it could not do itself.
+	AfterMigrations func(context.Context, *gorm.DB)
 	// ChainWait bounds a verify-only start's wait for the migration chain; zero means
 	// DefaultChainWait.
 	ChainWait time.Duration
@@ -427,6 +430,9 @@ func (rdb *RdbManager) migrateLocked(ctx context.Context, migrateDB *gorm.DB, op
 	if rdb.applyGrantsTo != "" {
 		return ApplyRuntimeGrants(ctx, migrateDB, rdb.Microservice.FunctionalArea,
 			rdb.applyGrantsTo, rdb.RuntimeGrants)
+	}
+	if rdb.AfterMigrations != nil {
+		rdb.AfterMigrations(ctx, migrateDB)
 	}
 	return nil
 }

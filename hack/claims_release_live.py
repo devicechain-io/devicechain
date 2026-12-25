@@ -217,7 +217,11 @@ class Drill:
             'dispatch',coalesce((SELECT jsonb_agg(jsonb_build_array(related_effect_id,baseline_reason,baseline))
               FROM j WHERE stage='command_dispatch'),'[]'))"""
         if plant:
-            return json.loads(self.sql(f"BEGIN; {plant}; {statement}; ROLLBACK"))
+            # As the area's own login: above the writer floor the database admits no superuser.
+            writer = f"""DO $$ BEGIN PERFORM set_config('session_authorization', regexp_replace(o, 'migrate$', 'serve'), true),
+              set_config('role', o, true) FROM (SELECT pg_get_userbyid(nspowner)::text o FROM pg_namespace
+              WHERE nspname = '{CD}') n; END $$"""
+            return json.loads(self.sql(f"BEGIN; {writer}; {plant}; {statement}; ROLLBACK"))
         def committed():
             db = json.loads(self.sql(statement))
             if (db["commands"] and len(db["journal"]) >= len(db["commands"])

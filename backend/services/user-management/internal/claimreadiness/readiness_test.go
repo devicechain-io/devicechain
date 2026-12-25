@@ -112,7 +112,7 @@ func TestReadinessObservesOldWriterAlongsideCompatiblePod(t *testing.T) {
 				return context.DeadlineExceeded
 			}
 			evidence.Guard, evidence.PolicyRevision, evidence.Floor = controljournal.GuardDormant, "1", "shared"
-			evidence.FloorCurrent, evidence.VerdictsCurrent = true, true
+			evidence.FloorCurrent, evidence.VerdictsCurrent, evidence.WriterFloorRaised = true, true, true
 			evidence.Paths = []string{controljournal.SharedAttribute, controljournal.BulkAttribute,
 				string(controljournal.StageCommandEnqueue), string(controljournal.StageCommandDispatch), string(controljournal.StageCampaignFiring)}
 			if strings.Contains(url, "127.0.0.6") {

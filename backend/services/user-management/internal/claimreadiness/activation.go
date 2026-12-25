@@ -224,7 +224,7 @@ func (c Census) RecoveryBlockers() []cj.ReadinessBlocker {
 	}
 	for _, b := range c.Blockers {
 		switch b.Code {
-		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE":
+		case "POLICY_FLOOR_STALE", "PATH_OBSERVATION_MISSING", "CLAIM_FLOOR_STALE", "COMMAND_VERDICT_STALE", "WRITER_FLOOR_NOT_RAISED":
 			continue
 		default:
 			return []cj.ReadinessBlocker{b}

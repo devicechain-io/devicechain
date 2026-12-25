@@ -59,7 +59,7 @@ How to choose:
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
-| register control writer logins and raise an owner's control writer floor | `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` | `backend/core/controljournal` |
+| register control writer logins and raise an owner's control writer floor | `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` | `backend/core/controljournal` |
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
 | report a broker connection error without disclosing credentials | `messaging.SanitizeNATSError` | `backend/core/messaging` |
 | restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
@@ -136,7 +136,7 @@ How to choose:
 
 ### register control writer logins and raise an owner's control writer floor
 
-- **Use:** `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` (`backend/core/controljournal`)
+- **Use:** `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` (`backend/core/controljournal`)
 - **Replaces:** raising the floor with a bare UPDATE, which the database accepts with a guard that never fires or a login nobody qualified
 - **Example:** backend/services/device-management/schema/control_writer_floor.go ControlWriterFloor
 - **Not for:** routine writes by a serving login, or lowering a floor (nothing can)

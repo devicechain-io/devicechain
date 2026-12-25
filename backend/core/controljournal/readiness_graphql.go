@@ -22,6 +22,10 @@ func (r *ReadinessEvidenceResolver) Floor() string          { return r.Evidence.
 func (r *ReadinessEvidenceResolver) FloorCurrent() bool     { return r.Evidence.FloorCurrent }
 func (r *ReadinessEvidenceResolver) VerdictsCurrent() bool  { return r.Evidence.VerdictsCurrent }
 
+func (r *ReadinessEvidenceResolver) WriterFloorRaised() bool {
+	return r.Evidence.WriterFloorRaised
+}
+
 type routeResolver struct{ evidence RouteEvidence }
 
 func (r *routeResolver) Route() string   { return r.evidence.Route }

@@ -1504,6 +1504,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
 			Migrations: schema.Migrations,
 			Config:     Configuration.RdbConfiguration,
+
+			AfterMigrations: schema.ControlWriterFloor.AfterMigrations(Microservice.InstanceId),
 		},
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			RdbManager = m.Rdb
