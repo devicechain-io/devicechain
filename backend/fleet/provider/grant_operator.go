@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -39,6 +40,9 @@ type providerGrantAction struct {
 	Request, Operator, Operation, ProjectID, Issuer, Subject, Incarnation, Permission string
 	CreatedAt                                                                         time.Time
 }
+
+// projectPermissions are all a grant can name. The first administrator receives each of them.
+var projectPermissions = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionUsage}
 
 var errGrant = errors.New("invalid provider grant operation or stale bootstrap")
 
@@ -200,7 +204,7 @@ func (g GrantOperator) Finalize(ctx context.Context, subject, incarnation string
 		if done {
 			return nil
 		}
-		for _, permission := range []string{PermissionRead, PermissionPlan, PermissionAccept} {
+		for _, permission := range projectPermissions {
 			if err := g.insert(tx, Actor{Issuer: g.Issuer, Subject: subject, Incarnation: incarnation}, permission); err != nil {
 				return err
 			}
@@ -217,7 +221,7 @@ VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`, g.Project, a.Issuer, a.Subject, a.In
 // Change accepts only a pinned built-in incarnation, or an exact external
 // subject in the configured client namespace. Revoke may name a past epoch.
 func (g GrantOperator) Change(ctx context.Context, request, op, issuer, subject, incarnation, permission string) error {
-	if request == "" || subject == "" || (op != "grant" && op != "regrant" && op != "revoke") || (permission != PermissionRead && permission != PermissionPlan && permission != PermissionAccept) {
+	if request == "" || subject == "" || (op != "grant" && op != "regrant" && op != "revoke") || !slices.Contains(projectPermissions, permission) {
 		return errGrant
 	}
 	switch issuer {

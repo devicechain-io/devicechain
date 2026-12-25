@@ -345,6 +345,30 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
 
+### 跨实例用量（预览）{#provider-usage}
+
+提供方可以采集每个已注册实例的已封存每日用量，并按实例、租户和月份汇总。每个实例的所有者需要[发布用量数据](./running-as-a-service.md#publishing-usage)，并授权提供方的 Kubernetes 身份读取。之后，集群观察程序每十分钟使用读取清单时的同一 kubeconfig 读取数据，并保存在提供方的数据库中；即使实例已不再保留这些数据，提供方仍会保留。
+
+读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。对于现有提供方，请使用 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) 授予。
+
+| `/provider/v1/projects/{project}` 下的请求 | 返回内容 |
+|---|---|
+| `GET /usage?month=2027-05` | 按实例和按日汇总的当月用量 |
+| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | 某个实例按租户汇总的当月用量 |
+| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | 某个租户的每日用量及更正记录 |
+| `GET /usage/export?month=2027-05&rows=month` | CSV，每个租户一行。使用 `rows=day` 时，每个租户每天一行 |
+
+如何理解这些数字：
+
+- 只统计已封存的日期。每个总数都附带 `sealedDays` 和 `missingDays`。没有任何已封存日期时，总数为 `null`；缺失的数字绝不会显示为零。在实例封存并发布之前，昨天的数据显示为缺失。
+- 已注册设备数在每天结束时统计，其月度总和为 `registeredDeviceDays`：一台设备在整个六月都处于注册状态，则计为 30。
+- 如果实例报告了某一天，而租户当天不在该实例上，则该租户当天的状态为 `absent`，既不是缺失，也不是零。
+- 如果实例之后更改了已封存的数字，新数字会替换旧数字，租户的 `corrections` 会同时保留两者。
+- 无法读取某个实例时，其最后的数字会保留。`ageSeconds` 是距上次完整采集的时间，`problem` 说明原因：`off`（实例未发布任何数据）、`denied`、`unreachable` 或 `damaged`。
+- AI 调用、连接器分发和存储字节数列在 `notAvailable` 中，因为实例不会封存这些数据。
+
+实例保留 62 天的数据。如果提供方停止采集的时间更长，中间的日期将一直缺失。实例由其集群 ID 和名称标识，因此，如果将实例恢复到以其他 ID 注册的集群中，它会被计为另一个实例。
+
 ### 读取 OPERATION 列 {#phase}
 
 `kubectl get instances` 打印 **OPERATION** 列，其值来自声明的 `core.devicechain.io/phase` 注解。`dcctl instances list` 读取同一注解，并在 STATUS 列中用文字显示。该命令仅在引导实例的机器上工作，依据该机器的本地记录。

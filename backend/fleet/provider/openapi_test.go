@@ -205,6 +205,9 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 				request("good", path, "")
 				request("good", strings.Replace(path, record.Spec.ImageVersion, "unknown", 1), "")
 				request("good", strings.Replace(path, record.Spec.ImageVersion, "broken", 1), "")
+			case strings.Contains(route, "/usage"):
+				request("good", path+"?month=2026-12", "")
+				request("good", path+"?month=12", "")
 			default:
 				request("good", path, "")
 				if method == http.MethodGet && strings.HasSuffix(route, "/instances") {

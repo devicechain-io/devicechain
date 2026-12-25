@@ -112,6 +112,8 @@ func (oneInstanceStore) AcceptPlan(context.Context, string, Actor, string, Resol
 	return ErrNotFound
 }
 
+func (oneInstanceStore) Usage() UsageReader { return &fakeUsage{} }
+
 func previewRequest(t *testing.T, h http.Handler, method, path string, body any, status int) []byte {
 	t.Helper()
 	return projectRequest(t, h, method, "project-a", path, body, status)

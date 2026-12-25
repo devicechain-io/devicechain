@@ -51,7 +51,7 @@ export function generate() {
   const json = body => body.content?.['application/json']?.schema;
   for (const [path, methods] of Object.entries(api.paths)) {
     for (const [method, op] of Object.entries(methods)) {
-      const response = json(op.responses?.[200] ?? {});
+      const response = json(op.responses?.[200] ?? {}) ?? op.responses?.[200]?.content?.['text/csv']?.schema;
       if (!response && !op.responses?.[204]) continue;
       const name = op.operationId;
       const prefix = name[0].toUpperCase() + name.slice(1);

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,6 +33,7 @@ const (
 	PermissionRead   = "inventory:read"
 	PermissionPlan   = "adoption:plan"
 	PermissionAccept = "adoption:accept"
+	PermissionUsage  = "usage:read"
 	defaultPage      = 50
 	maxPage          = 100
 	planLifetime     = 15 * time.Minute
@@ -88,6 +90,7 @@ type Store interface {
 	AdoptionTarget(context.Context, string, string, string) (InventoryRecord, error)
 	RecordPlan(context.Context, InventoryRecord, Actor, ResolveAreas) (adoptionPlan, error)
 	AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error
+	Usage() UsageReader
 }
 
 // ResolveAreas resolves a declaration against the trusted catalog for a particular release.
@@ -200,6 +203,10 @@ func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *
 	handle("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
 	handle("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
 	handle("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
+	handle("GET "+project+"/usage", h.require(PermissionUsage, h.usageMonth))
+	handle("GET "+project+"/usage/tenants", h.require(PermissionUsage, h.usageTenants))
+	handle("GET "+project+"/usage/tenant", h.require(PermissionUsage, h.usageTenant))
+	handle("GET "+project+"/usage/export", h.require(PermissionUsage, h.usageExport))
 	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
 	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
 	handle("POST "+project+"/instances", h.require(PermissionPlan, unavailable))
@@ -246,16 +253,25 @@ type instancePage struct {
 	NextAfter string     `json:"nextAfter,omitempty"`
 }
 
+// pageLimit reads the page size, or answers the request with a refusal.
+func pageLimit(w http.ResponseWriter, query url.Values) (int, bool) {
+	s := query.Get("limit")
+	if s == "" {
+		return defaultPage, true
+	}
+	limit, err := strconv.Atoi(s)
+	if err != nil || limit < 1 || limit > maxPage {
+		fail(w, http.StatusBadRequest, "InvalidLimit")
+		return 0, false
+	}
+	return limit, true
+}
+
 func (h *handler) list(w http.ResponseWriter, r *http.Request, project string, _ Actor) {
 	query := r.URL.Query()
-	limit := defaultPage
-	if s := query.Get("limit"); s != "" {
-		var err error
-		limit, err = strconv.Atoi(s)
-		if err != nil || limit < 1 || limit > maxPage {
-			fail(w, http.StatusBadRequest, "InvalidLimit")
-			return
-		}
+	limit, ok := pageLimit(w, query)
+	if !ok {
+		return
 	}
 	health := metav1.ConditionStatus(query.Get("ready"))
 	switch health {
