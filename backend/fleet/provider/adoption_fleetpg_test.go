@@ -340,7 +340,11 @@ func TestFleetPGChartRoleIssuesAndAcceptsAdoption(t *testing.T) {
 		"UPDATE provider_clusters SET registered_enrollment_uid = registered_enrollment_uid WHERE false",
 		"UPDATE provider_instances SET spec = spec WHERE false",
 		"UPDATE provider_adoption_keys SET project_id = project_id WHERE false",
-		"INSERT INTO provider_management_authorizations DEFAULT VALUES",
+		// The provider records its own decision, and never the instance owner's.
+		"INSERT INTO provider_management_approvals DEFAULT VALUES",
+		"UPDATE provider_management_approvals SET revoked_at = revoked_at WHERE false",
+		"DELETE FROM provider_management_authorizations WHERE false",
+		"INSERT INTO provider_instance_operation_deliveries DEFAULT VALUES",
 	} {
 		require.Equal(t, "42501", rdb.SQLState(db.Exec(statement).Error), statement)
 	}

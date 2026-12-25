@@ -42,6 +42,7 @@ func newOperationFixture(t *testing.T) operationFixture {
 
 	live := newRequestFixture(t, "Upgrade")
 	e := live.enrollment
+	e.ResourceVersion = "11"
 	e.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionUpgrade}
 	e.Spec.ManagedInstances[0].PlanDigest = "sha256:" + digest
 	e.Spec.ManagedInstances[0].ApprovedAt = metav1.Now()
@@ -129,7 +130,7 @@ func TestFleetPGUpgradeFromTheConsole(t *testing.T) {
 	require.Equal(t, "DISPATCHED", running.State)
 	require.Equal(t, "services", running.Progress.Step)
 
-	f.kube.object.Status = api.InstanceOperationStatus{Phase: api.OperationSucceeded, Reason: "Completed",
+	f.kube.object.Status = api.InstanceOperationStatus{Phase: api.OperationSucceeded, Step: "services", Reason: "Completed",
 		ObservedGeneration: 1, ExecutorProtocolVersion: api.ExecutorProtocolVersion}
 	require.NoError(t, f.delivery.Run(ctx))
 	done := f.do(t, http.MethodGet, "/operations/"+op.ID, nil, http.StatusOK)

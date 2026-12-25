@@ -737,7 +737,7 @@ func TestFleetPGInstallRefusesPolicyBypass(t *testing.T) {
 	for _, tc := range []struct{ name, apply, undo, problem string }{
 		{"write keys", "GRANT INSERT ON fleet.provider_adoption_keys TO " + role, "REVOKE INSERT ON fleet.provider_adoption_keys FROM " + role, grants},
 		{"truncate", "GRANT TRUNCATE ON fleet.provider_adoption_plans TO " + role, "REVOKE TRUNCATE ON fleet.provider_adoption_plans FROM " + role, grants},
-		{"read adoptions", "GRANT SELECT ON fleet.provider_adoptions TO PUBLIC", "REVOKE SELECT ON fleet.provider_adoptions FROM PUBLIC", grants},
+		{"edit adoptions", "GRANT UPDATE ON fleet.provider_adoptions TO PUBLIC", "REVOKE UPDATE ON fleet.provider_adoptions FROM PUBLIC", grants},
 		{"view in the area", "CREATE VIEW fleet.every_plan AS SELECT * FROM fleet.provider_adoption_plans; GRANT SELECT ON fleet.every_plan TO " + role, "DROP VIEW fleet.every_plan", grants},
 		{"owner-run function", "CREATE FUNCTION public.every_plan() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS 'SELECT count(*) FROM fleet.provider_adoption_plans'", "DROP FUNCTION public.every_plan()", grants},
 		{"missing grant", "REVOKE DELETE ON fleet.provider_adoption_plans FROM " + role, "GRANT DELETE ON fleet.provider_adoption_plans TO " + role, grants},
