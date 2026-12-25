@@ -180,6 +180,8 @@ mutation Confirm($request: ControlClaimsConfirmationRequest!) {
 
 只有在 user-management 和 device-management 都作出响应后，command-delivery 才会启动。如果它们同时重启，所有租户的命令会在 device-management 恢复后稍晚一些继续。新的 command-delivery Pod 启动后约半分钟内（包括多副本滚动重启期间），强制执行的租户的部分命令可能被拒绝，并提示重试。重新发送即可。
 
+如果某个设备已有命令在等待（例如因为它曾离线），后续发往该设备的命令将由投递扫描发送，默认每 30 秒一次，直到其队列清空。所有租户都是如此。如果持续向同一设备发送命令，这种情况可能与命令流持续同样长的时间。等待不会使命令重复发送，但在轮到之前就已过期的命令不会发送。
+
 ## 租户无法切换时 {#blockers}
 
 | 阻碍 | 含义 |

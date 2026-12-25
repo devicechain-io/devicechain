@@ -180,6 +180,8 @@ Applying changed values with `dcctl upgrade` on the same release does not need t
 
 Command-delivery starts only once user-management and device-management answer it. When all of them restart together, commands of every tenant resume a little after device-management is back. For about half a minute after a new command-delivery pod starts, also during a rolling restart with several replicas, some commands of an enforcing tenant can be refused with an answer that says to retry. Send them again.
 
+If a device already has a command waiting, for example because it was offline, further commands to it are sent by the delivery sweep, every 30 seconds by default, until its queue is empty. This is the same for every tenant. Under a steady stream of commands to one device it can last as long as the stream. Waiting does not repeat a command, but one that expires before its turn is not sent.
+
 ## When a tenant cannot be switched {#blockers}
 
 | Blocker | Meaning |

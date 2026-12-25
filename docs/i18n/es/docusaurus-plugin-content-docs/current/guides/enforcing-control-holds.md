@@ -180,6 +180,8 @@ Aplicar valores modificados con `dcctl upgrade` en la misma versión no requiere
 
 command-delivery solo arranca cuando user-management y device-management le responden. Si todos se reinician a la vez, los comandos de todos los inquilinos se reanudan poco después de que vuelva device-management. Durante cerca de medio minuto después de que arranque un pod nuevo de command-delivery, también en un reinicio gradual con varias réplicas, algunos comandos de un inquilino que aplica las retenciones pueden rechazarse con una respuesta que pide reintentar. Vuelve a enviarlos.
 
+Si un dispositivo ya tiene un comando en espera, por ejemplo porque estaba sin conexión, los comandos siguientes los envía el barrido de entrega, cada 30 segundos de forma predeterminada, hasta que su cola queda vacía. Ocurre igual con todos los inquilinos. Con un flujo constante de comandos hacia un mismo dispositivo, puede durar tanto como el flujo. La espera no repite ningún comando, pero uno que caduca antes de su turno no se envía.
+
 ## Cuando un inquilino no se puede cambiar {#blockers}
 
 | Bloqueo | Significado |
