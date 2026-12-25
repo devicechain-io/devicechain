@@ -44,6 +44,9 @@ type ScopedRule struct {
 	// engine state on such a replacement (applyRuleUpdate). Empty in tests that build a
 	// ScopedRule directly.
 	Definition string
+	// Windowed is set for the one entry that is not a detection rule: the version's calculated
+	// metrics with a time function (windowed.go). Its Compiled carries only the engine's half.
+	Windowed *Windowed
 }
 
 // scopeKey indexes rules by the (tenant, profile-version) pair a resolved event selects on.
@@ -329,7 +332,9 @@ func (reg *RuleRegistry) Count() int { return len(reg.byID) }
 func (reg *RuleRegistry) RuleCountsByTenant() map[string]int {
 	counts := make(map[string]int)
 	for _, sr := range reg.byID {
-		counts[sr.Tenant]++
+		if sr.Windowed == nil { // calculated metrics are bounded by their own ceiling
+			counts[sr.Tenant]++
+		}
 	}
 	return counts
 }

@@ -100,6 +100,7 @@ type DetectMetrics struct {
 	guardPrimePartialTotal prometheus.Counter
 	derivedPublished       prometheus.Counter
 	derivedRejected        *prometheus.CounterVec
+	windowedMetrics        *prometheus.CounterVec
 
 	// Slice-4c idle-advance counters (ADR-051 observability thread). Bounded cardinality
 	// (no labels). idleAdvancesTotal counts wall-clock idle advances that PRODUCED at least one
@@ -265,6 +266,7 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		lateSamplesTotal:       ms.NewCounter("detect_late_samples_total", "Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent."),
 		derivedPublished:       ms.NewCounter("detect_derived_events_published_total", "Derived signal events published (ADR-037)."),
 		derivedRejected:        ms.NewCounterVec("detect_derived_events_rejected_total", "Detections dropped before publish, by reason (bounded enum).", []string{"reason"}),
+		windowedMetrics:        ms.NewCounterVec("detect_windowed_metrics_total", "Calculated metrics with a time function, once per metric and reading, by outcome: computed, or why there is no value (missing_input when a window is empty).", []string{"outcome"}),
 
 		idleAdvancesTotal:   ms.NewCounter("detect_idle_advances_total", "Wall-clock idle advances that produced at least one detection."),
 		idleDetectionsTotal: ms.NewCounter("detect_idle_detections_total", "Detections produced by wall-clock idle advance (absence/duration/session firing on silence)."),
@@ -852,6 +854,14 @@ func (m *DetectMetrics) RecordDerivedRejected(reason runtime.RejectReason) {
 		return
 	}
 	m.derivedRejected.WithLabelValues(string(reason)).Inc()
+}
+
+// RecordWindowedMetric counts one windowed calculated metric's outcome (runtime.Metrics).
+func (m *DetectMetrics) RecordWindowedMetric(outcome string) {
+	if m == nil {
+		return
+	}
+	m.windowedMetrics.WithLabelValues(outcome).Inc()
 }
 
 // recordRestore records startup restore cost and the restored applied sequence.

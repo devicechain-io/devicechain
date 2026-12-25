@@ -51,3 +51,9 @@ func TestAPreviewSaysWhenItCannotReadDeviceConstants(t *testing.T) {
 	assert.Len(t, got, 1)
 	assert.Empty(t, note, "a complete read has nothing to say")
 }
+
+// A draft metric with a time function is named, because the replay keeps its stored values.
+func TestAPreviewNamesTheMetricsItDidNotRecompute(t *testing.T) {
+	assert.Empty(t, storedWindowsNote(nil))
+	assert.Contains(t, storedWindowsNote([]string{"rise"}), "(rise)")
+}

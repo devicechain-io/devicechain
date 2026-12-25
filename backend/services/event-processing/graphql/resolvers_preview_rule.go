@@ -97,6 +97,15 @@ func draftResolution(in *[]previewMetricInput) (*dmmodel.ProfileResolution, []gr
 	return &r, nil
 }
 
+// storedWindowsNote says which of the draft's calculated metrics the replay did not recompute.
+func storedWindowsNote(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return "metrics with a time function (" + strings.Join(keys, ", ") + ") are previewed with the values stored when each " +
+		"reading arrived, not recomputed; one that was not published then has no value"
+}
+
 // draftConstants reads the current per-device constants the draft's formulas name, for the
 // profile's devices, and returns them by device token with the note the result carries when they
 // are partial or unavailable ("" when complete). A failure to read them is not a failed preview:
@@ -290,8 +299,9 @@ func (r *SchemaResolver) PreviewRule(ctx context.Context, args struct{ Input pre
 	// device's CURRENT constants, read now from device-management: a stored event does not carry
 	// them. Whatever cannot be read is said, never silently defaulted.
 	runOpts := []preview.Option{preview.WithAppliedGuard(r.AppliedGuard)}
-	var constantsNote string
+	var constantsNote, windowsNote string
 	if draft != nil {
+		windowsNote = storedWindowsNote(draft.WindowedKeys())
 		if keys := draft.ConstantKeys(); len(keys) > 0 {
 			var byDevice map[string][]calcfield.Constant
 			byDevice, constantsNote = r.draftConstants(runCtx, tenant, in.ProfileToken, keys)
@@ -312,6 +322,13 @@ func (r *SchemaResolver) PreviewRule(ctx context.Context, args struct{ Input pre
 			degraded = constantsNote + "; " + degraded
 		} else {
 			degraded = constantsNote
+		}
+	}
+	if windowsNote != "" {
+		if degraded != "" {
+			degraded = windowsNote + "; " + degraded
+		} else {
+			degraded = windowsNote
 		}
 	}
 	if clampNote != "" {

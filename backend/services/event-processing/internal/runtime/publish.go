@@ -57,6 +57,17 @@ func CompilePublishedRules(tenant, profileVersionToken string, published []dmcon
 			continue
 		}
 		id := PublishedRuleID(tenant, profileVersionToken, p.Token)
+		if p.Token == dmcontract.WindowedMetricsToken {
+			sr, err := compileWindowed(tenant, profileVersionToken, id, p.Definition)
+			if err != nil {
+				failed++
+				log.Error().Err(err).Str("tenant", tenant).Str("profileVersion", profileVersionToken).
+					Msg("The calculated metrics that use a time function failed to compile; they will produce no value for this version.")
+				continue
+			}
+			scoped = append(scoped, sr)
+			continue
+		}
 		rule, err := rules.Decode([]byte(p.Definition))
 		if err != nil {
 			failed++

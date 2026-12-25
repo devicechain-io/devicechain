@@ -887,13 +887,13 @@ var All = []Stream{
 	// which its durable's backlog does not show exactly (see BackpressureReaders). That
 	// backlog is still warned on (the chart's JetStreamDurableUnreadNearFull), as an upper
 	// bound: the checkpoint is never behind what the durable has acknowledged.
-	{Suffix: ResolvedEvents, BackupClass: durability.BackupCheckpoint, Durability: durability.Transient, DurabilityWhy: "events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost", AllowDirect: true, PlatformAuthored: true, Writers: []string{"device-management"}, Readers: []Reader{{"device-state", ReadDurable}, {"event-management", ReadDurable}, {"event-management", ReadLive}, {"event-processing", ReadAckFloor}, {"event-processing", ReadEphemeral}}, Tier: Hot, DeadLetterKind: kindEvent,
+	{Suffix: ResolvedEvents, BackupClass: durability.BackupCheckpoint, Durability: durability.Transient, DurabilityWhy: "events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost", AllowDirect: true, PlatformAuthored: true, Writers: []string{"device-management", "event-processing"}, Readers: []Reader{{"device-state", ReadDurable}, {"event-management", ReadDurable}, {"event-management", ReadLive}, {"event-processing", ReadAckFloor}, {"event-processing", ReadEphemeral}}, Tier: Hot, DeadLetterKind: kindEvent,
 		RunwayBytesPerMessage:  448,
 		DuplicateWindowSeconds: RedeliveryDuplicateWindowSeconds,
 		ReplayCovered:          []string{"event-processing"},
 		BackpressureReaders:    []string{"event-management"},
 		ReadBackWriters:        []string{"device-management"},
-		Why:                    "every ingested event after resolution; device-management produces it, every other area listed is a durable reader"},
+		Why:                    "every ingested event after resolution; device-management produces it, event-processing adds the values of calculated metrics that use a time function, every other area listed is a durable reader"},
 
 	// One message per detection, and a subscribe-able product in its own right
 	// (ADR-037): clients live-subscribe by tenant like any other event feed.

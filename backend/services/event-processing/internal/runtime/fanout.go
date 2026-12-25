@@ -164,17 +164,29 @@ func (reg *RuleRegistry) Plan(seq uint64, tenant string, ev *resolvedevent.Resol
 		return res
 	}
 
+	for _, sr := range scoped {
+		if sr.Windowed != nil {
+			res.planWindowed(seq, ev, sr, unit)
+		}
+	}
+	measured, _ := ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
 	inputs := BuildInputs(ev, occurred)
 	for i := range inputs {
 		inputs[i].Attr = attr
 		inputs[i].Fences = fences
 	}
-	for _, in := range inputs {
+	for i, in := range inputs {
+		// Values computed here (windowed.go) belong to a reading every rule has already seen: they
+		// feed the rules that read them, and are no second heartbeat or occurrence for the others.
+		derived := measured != nil && i < len(measured.Entries) && onlyDerived(measured.Entries[i])
 		for _, sr := range scoped {
 			cr := sr.Compiled
 			// A Connectivity rule is fed ONLY by a StateChange (handled above), never a measurement
 			// sample — skip it here so a data event doesn't build a no-op presence-less event.
-			if cr.Core.Kind == core.Connectivity {
+			if cr.Core.Kind == core.Connectivity || sr.Windowed != nil {
+				continue
+			}
+			if derived && cr.GateMetric == "" && cr.ValueMetric == "" && len(cr.FeedMetrics) == 0 {
 				continue
 			}
 			// Metric-scoped feed. GateMetric (structured), ValueMetric (value kinds), and

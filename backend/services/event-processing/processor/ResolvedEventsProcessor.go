@@ -130,6 +130,9 @@ type Config struct {
 	// Non-positive means unmeasured (the tests' default); the service always supplies the
 	// fail-safe platform ceiling from config.
 	MaxRetainedSamplesPerTenant int
+	// ResolvedWriter writes the values of calculated metrics with a time function back to
+	// resolved-events (runtime.Windowed).
+	ResolvedWriter messaging.MessageWriter
 	// Shards is K, the number of ways the live engine is split by key (the engine's own series key).
 	// 0 and 1 are the plain single engine. The snapshot format is the same for every K, so it may be
 	// changed at any restart. See newDetector.
@@ -814,6 +817,7 @@ func NewResolvedEventsProcessor(ms *core.Microservice, reader messaging.MessageR
 		factAbsent:   newAbsentSeen(),
 	}
 	rp.publisher = runtime.NewPublisher(derivedWriter, registry, rp.metrics)
+	rp.publisher.SetResolvedWriter(cfg.ResolvedWriter)
 	// The rule-health fire projection (slice 7b) is kept when a store is supplied; each term
 	// starts its own accumulator over it (startRuleHealth). It is off the correctness path, so
 	// the scaffold/test paths pass nil and record none.
@@ -3311,7 +3315,14 @@ func (rp *ResolvedEventsProcessor) earlyPublishable(d detectcore.Detection) bool
 		return false
 	}
 	sr, ok := rp.registry.Lookup(d.RuleID)
-	if !ok || sr.Compiled == nil || sr.Compiled.Predicate == nil {
+	if !ok || sr.Compiled == nil {
+		return false
+	}
+	if sr.Windowed != nil {
+		// A function of the readings and the frontier alone, and not gated at publish.
+		return true
+	}
+	if sr.Compiled.Predicate == nil {
 		return false
 	}
 	return earlyPublishableKind(sr.Compiled.Core.Kind, sr.Compiled.Predicate.ReferencesAttributes())

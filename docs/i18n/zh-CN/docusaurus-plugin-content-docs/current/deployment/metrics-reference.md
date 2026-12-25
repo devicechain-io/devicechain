@@ -187,6 +187,7 @@ title: 指标参考
 | `detect_tenants_over_retained_sample_budget` | 当前超过逐租户保留样本预算的租户。 |
 | `detect_tenants_over_rule_budget` | 当前超过逐租户规则数预算的租户。 |
 | `detect_watermark_lag_seconds` | 挂钟时间减去最近一次检查点时引擎的水位线。 |
+| `detect_windowed_metrics_total{outcome}` | 公式使用时间函数的[计算指标](../user-guide/calculated-metrics.md#time-functions)，每个指标每次上报按结果计数一次：`computed`，或没有值的原因（窗口为空时为 `missing_input`）。 |
 
 ## 事件处理：响应动作 {#event-processing-react}
 

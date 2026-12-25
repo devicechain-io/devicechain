@@ -37,6 +37,19 @@ func publishedRules(snapshot datatypes.JSON) ([]PublishedDetectionRule, error) {
 	return append(rules, entry), nil
 }
 
+// WindowedKeys names the version's runnable calculated metrics whose formula uses a time function.
+func (r ProfileResolution) WindowedKeys() []string {
+	w := r.windowedMetrics()
+	if w == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(w.Metrics))
+	for _, m := range w.Metrics {
+		keys = append(keys, m.Key)
+	}
+	return keys
+}
+
 // windowedMetrics describes the version's runnable formulas that use a time function, in
 // evaluation order, or nil when it has none.
 func (r ProfileResolution) windowedMetrics() *contract.WindowedMetrics {
