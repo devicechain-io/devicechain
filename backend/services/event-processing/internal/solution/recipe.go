@@ -166,13 +166,19 @@ func decode(text string) (Recipe, bool) {
 	return r, errors.Is(err, io.EOF) && r.Version == RecipeVersion
 }
 
+// hold is how long the condition must last. validate refuses more than maxHoldSeconds; the bound here
+// keeps the product in range whoever calls.
+func (a Alarm) hold() time.Duration {
+	return time.Duration(min(a.ForSeconds, maxHoldSeconds)) * time.Second
+}
+
 // rule is the alarm as a detection rule. Its only action raises the alarm.
 func (a Alarm) rule() rules.Rule {
 	r := rules.Rule{Name: a.Name, Type: rules.TypeThreshold, Severity: rules.Severity(a.Severity),
 		When:    rules.Condition{Metric: a.Metric, Op: rules.CompareOp(a.Op), Threshold: a.Threshold},
 		Actions: []rules.Action{{Type: rules.ActionRaiseAlarm, RaiseAlarm: &rules.RaiseAlarmAction{AlarmKey: a.Key}}}}
 	if a.ForSeconds > 0 {
-		r.Type, r.Hold = rules.TypeDuration, rules.Duration(time.Duration(a.ForSeconds)*time.Second)
+		r.Type, r.Hold = rules.TypeDuration, rules.Duration(a.hold())
 	}
 	return r
 }

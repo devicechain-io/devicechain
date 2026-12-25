@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/nldraft"
 	"github.com/devicechain-io/dc-microservice/aiwire"
@@ -21,13 +20,15 @@ type scripted struct {
 	answers []string
 	errs    []error
 	prompts []string
-	delay   time.Duration
+	called  func()
 }
 
 func (s *scripted) Infer(_ context.Context, _, prompt, system string) (nldraft.InferOutput, error) {
 	i := len(s.prompts)
 	s.prompts = append(s.prompts, system+prompt)
-	time.Sleep(s.delay)
+	if s.called != nil {
+		s.called()
+	}
 	if i < len(s.errs) && s.errs[i] != nil {
 		return nldraft.InferOutput{}, s.errs[i]
 	}
@@ -108,9 +109,9 @@ func TestDraftRepairDoesNotQuoteTheModel(t *testing.T) {
 }
 
 func TestDraftStopsWhenTheTimeIsSpent(t *testing.T) {
-	m := scripted{answers: []string{answer(8, "above"), answer(8, "gt")}, delay: 60 * time.Millisecond}
+	m := scripted{answers: []string{answer(8, "above"), answer(8, "gt")}}
 	d := NewDrafter(&m)
-	d.budget, d.minAttempt = 100*time.Millisecond, 50*time.Millisecond
+	m.called = func() { d.minAttempt = 2 * d.budget } // The first call left too little for another.
 	got := d.Draft(context.Background(), "acme", "Cold room above 8")
 	require.Equal(t, DraftTimedOut, got.Status)
 	require.Len(t, m.prompts, 1)

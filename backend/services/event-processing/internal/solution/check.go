@@ -48,7 +48,7 @@ func (c *Compiled) RunChecks(ctx context.Context, tenant string, lateness time.D
 	checks := []Check{}
 	for i, a := range c.Recipe.Alarms {
 		quiet, alarm := sides(a, types[a.Metric])
-		hold := time.Duration(a.ForSeconds) * time.Second
+		hold := a.hold()
 		// Live decides a hold once its clock, held behind by the lateness, has passed the end of it,
 		// so the value goes back only after that.
 		back := hold + lateness + time.Second
