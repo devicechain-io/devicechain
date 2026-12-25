@@ -180,7 +180,7 @@ func (api *Api) repairAttribute(ctx context.Context, row PendingAttributeRepair)
 			state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
 			state.activation = &active
 			if active.Mode == control.ModeEnforce {
-				state.barrier.request = holdRequest{Operation: "REPAIR", Actor: "attribute-repair", Path: state.path, Line: row.ID,
+				state.barrier.request = holdRequest{Operation: holdRepair, Actor: "attribute-repair", Path: state.path, Line: row.ID,
 					ScopeRef: controlDeviceScopeRef(row.EntityId), Points: []byte(row.AttrKey)}
 				if _, err := api.lockedAttributeControl(tx, row.EntityId, active); err != nil {
 					return err

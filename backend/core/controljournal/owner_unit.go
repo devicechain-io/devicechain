@@ -46,8 +46,16 @@ func unitPurpose(step string) (ActivationPurpose, bool) {
 // OwnerLifetime at most, so a stopped boot is refused once it has run out.
 func openUnit(self OwnerBoot, issuer ed25519.PublicKey, step string, raw []byte, now time.Time) ([]byte, error) {
 	purpose, ok := unitPurpose(step)
+	if !ok {
+		return nil, ErrOwnerProof
+	}
+	return openCaller(self, issuer, purpose, raw, now)
+}
+
+// openCaller is openUnit for any one purpose.
+func openCaller(self OwnerBoot, issuer ed25519.PublicKey, purpose ActivationPurpose, raw []byte, now time.Time) ([]byte, error) {
 	var in unitEnvelope
-	if !ok || decodeOwner(raw, &in) != nil {
+	if decodeOwner(raw, &in) != nil {
 		return nil, ErrOwnerProof
 	}
 	c, err := endorsedBy(issuer, in.Endorsement, now)
@@ -100,11 +108,15 @@ func (p *OwnerProcess) callUnit(ctx context.Context, address, step string, paylo
 		if err != nil {
 			return nil, err
 		}
-		signed, err := SignActivationEvidence(purpose, p.key, data)
-		if err != nil {
-			return nil, err
-		}
-		return ownerBytes(unitEnvelope{Endorsement: evidence, Signed: signed})
+		return p.signCaller(purpose, evidence, data)
 	})
 	return raw, status, err
+}
+
+func (p *OwnerProcess) signCaller(purpose ActivationPurpose, evidence, data []byte) ([]byte, error) {
+	signed, err := SignActivationEvidence(purpose, p.key, data)
+	if err != nil {
+		return nil, err
+	}
+	return ownerBytes(unitEnvelope{Endorsement: evidence, Signed: signed})
 }

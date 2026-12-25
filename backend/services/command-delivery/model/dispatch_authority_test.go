@@ -275,7 +275,7 @@ func brokerBoot(t *testing.T, f *dispatchFixture, b h.Binding) (*BrokerProofs, d
 	boot := certifyDispatchBoot(t, issuer, b, cd, cd, "holder", h.OpReserve, h.OpReserved, h.OpBegin, h.OpAuthorize, h.OpSettle, h.OpStatus)
 	d := dispatchScopes{boot, map[h.Operation]bool{}}
 	keys := auth.NewValidator(&key.PublicKey)
-	p := &BrokerProofs{client: d, signer: boot.key, issuer: func() string { return issuer.Issuer }, key: keys.CachedKey}
+	p := &BrokerProofs{Live: identity.Live{Client: d, Signer: boot.key, Issuer: func() string { return issuer.Issuer }, Key: keys.CachedKey}}
 	f.Authority = NewSignedDispatchAuthority(p)
 	return p, d, keys, key
 }
@@ -343,7 +343,7 @@ func newBrokerProofsForIssuer(t *testing.T, f *dispatchFixture, name string, rea
 	}
 	trusted := name
 	keys := auth.NewValidator(&key.PublicKey)
-	return &BrokerProofs{client: dispatchScopes{boot, prepared}, signer: boot.key, issuer: func() string { return trusted }, key: keys.CachedKey}, boot, &trusted
+	return &BrokerProofs{Live: identity.Live{Client: dispatchScopes{boot, prepared}, Signer: boot.key, Issuer: func() string { return trusted }, Key: keys.CachedKey}}, boot, &trusted
 }
 
 // With auth.issuerUrl set, user-management signs with that URL, not the instance
@@ -443,7 +443,7 @@ func TestServiceIssuerFollowsTheOwnServiceToken(t *testing.T) {
 	}
 	const old, current = "dc-user-management:instance", "https://um.example/api/user-management"
 	svc := &fakeServiceTokens{}
-	issuer := serviceIssuer(svc, func() *auth.Validator { return validator })
+	issuer := identity.ServiceIssuer(svc, func() *auth.Validator { return validator })
 	require.Empty(t, issuer(), "no service token yet: unknown")
 
 	svc.token = mint(key, old, "j1")
@@ -468,7 +468,7 @@ func TestServiceIssuerFollowsTheOwnServiceToken(t *testing.T) {
 	require.Empty(t, issuer(), "a token the trusted keys did not sign names nothing")
 	svc.token = "not a token"
 	require.Empty(t, issuer())
-	require.Empty(t, serviceIssuer(svc, func() *auth.Validator { return nil })(), "no trusted keys yet")
+	require.Empty(t, identity.ServiceIssuer(svc, func() *auth.Validator { return nil })(), "no trusted keys yet")
 }
 
 // Hold the exact signed report between publication and the first commit.
@@ -831,7 +831,7 @@ func TestBrokerProofsTrustAReplayAfterTheCredentialEnds(t *testing.T) {
 	old.BootID = "an earlier boot"
 	_, _, err = p.Trust(f.ctx, b, h.OpReserve, old, c.IssuerKeyID, true, after)
 	require.NoError(t, err)
-	p.key = func(string) *rsa.PublicKey { return nil }
+	p.Key = func(string) *rsa.PublicKey { return nil }
 	_, _, err = p.Trust(f.ctx, b, h.OpReserve, c.Producer, c.IssuerKeyID, true, after)
 	require.ErrorIs(t, err, controljournal.ErrOwnerProof, "a key this process no longer trusts")
 }
@@ -856,7 +856,7 @@ func TestBrokerSettlementRenewsANearlyExpiredCredential(t *testing.T) {
 	_, err = p.local(b, h.OpSettle, time.Now())
 	require.NoError(t, err)
 	r := &renewingScopes{stale: stale, fresh: fresh, prepared: map[h.Operation]int{}}
-	p.client = r
+	p.Client = r
 	_, err = p.local(b, h.OpSettle, time.Now())
 	require.ErrorIs(t, err, controljournal.ErrOwnerProof, "the credential in hand has run out")
 	_, err = p.SignSettlement(f.ctx, settlement)
@@ -865,7 +865,7 @@ func TestBrokerSettlementRenewsANearlyExpiredCredential(t *testing.T) {
 
 	// A credential that is still good is used as it is.
 	r2 := &renewingScopes{stale: fresh, fresh: fresh, prepared: map[h.Operation]int{}}
-	p.client = r2
+	p.Client = r2
 	_, err = p.SignSettlement(f.ctx, settlement)
 	require.NoError(t, err)
 	require.Zero(t, r2.prepared[h.OpSettle])
