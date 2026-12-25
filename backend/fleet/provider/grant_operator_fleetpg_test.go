@@ -36,7 +36,7 @@ func TestFleetPGProviderFinalizeRace(t *testing.T) {
 	require.NoError(t, g.Finalize(ctx, "admin@example.org", "inc1.initial"))
 	var n int64
 	require.NoError(t, db.Table("provider_project_grants").Count(&n).Error)
-	require.EqualValues(t, len(projectPermissions)-1, n, "every permission but the revoked one")
+	require.EqualValues(t, 3, n, "the first administrator's four permissions but the revoked one")
 	require.NoError(t, db.Table("provider_bootstraps").Count(&n).Error)
 	require.EqualValues(t, 1, n)
 }
