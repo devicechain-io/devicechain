@@ -7,15 +7,15 @@ started, and until then a previous-release pod could still record a replacement 
 areas already ran the new build. Helm runs this Job, waits for it, and rolls nothing until it has
 succeeded; a failed Job fails the upgrade and keeps its pod for its log (dcctl adds that log).
 
-WHAT IT MOUNTS. Device-management signs in as the instance's login, which owns its schema, so the
-Job needs that login's database configuration, and nothing else: it mounts device-management's
+WHAT IT MOUNTS. The Job signs in as device-management's pods do, with the login that acts as the
+owner of the schema. It needs the store's address and that login, and nothing else: it mounts device-management's
 REDUCED MIGRATE document (devicechain.areaConfigSecret, purpose migrate), the instance document
 reduced to the relational store, never the instance document with its other shared credentials.
 `device-management replacement-preflight` loads it for that purpose, refuses the instance
 document, builds no server, peer or broker connection, and stops once the chain is applied and the
 veto is checked. It uses the advisory-locked chain the pods use, so a pod that starts later finds
 nothing left to apply. Its pool is the two connections that chain needs, out of the rollout
-headroom the instance login is sized with: no pod has surged yet while a pre-upgrade hook runs.
+headroom that login is sized with: no pod has surged yet while a pre-upgrade hook runs.
 
 THE TARGET'S DOCUMENT, UNDER ONE NAME. Under instance.existingSecret (dcctl's way) dcctl writes the
 reduction from the configuration it is installing, before the release, and states its sha256 as
@@ -110,6 +110,14 @@ spec:
               value: device-management
             - name: DC_MS_FUNCTIONAL_AREA
               value: device-management
+            {{- /* The login device-management's pods use: it acts as the owner of the schema. */}}
+            {{- range $env, $key := dict "DC_RDB_USER" "username" "DC_RDB_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $ "area" "dm-serve") | quote }}
+                  key: {{ $key }}
+            {{- end }}
           {{- with $job.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

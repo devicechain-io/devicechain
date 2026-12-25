@@ -20,7 +20,10 @@ import (
 const ContextControlCoordinatorKey = gqlcore.ContextKey("control-activation")
 
 type controlActivationArgs struct {
-	Request struct{ Tenant, ExpectedRevision, ExpectedEffectiveRevision, RequestID, Reason string }
+	Request struct {
+		Tenant, ExpectedRevision, ExpectedEffectiveRevision, RequestID, Reason string
+		ConfirmRouteClosures                                                   *bool
+	}
 }
 
 type controlActivationStatus struct{ status *iam.ControlStatus }
@@ -81,7 +84,7 @@ func (*AdminResolver) TenantControlActivation(ctx context.Context, args struct{ 
 	if err != nil {
 		return nil, err
 	}
-	status, err := c.Status(ctx, args.Tenant)
+	status, err := c.StatusWithRoutes(ctx, args.Tenant)
 	if err != nil || status == nil {
 		return nil, err
 	}
@@ -111,7 +114,8 @@ func requestControl(ctx context.Context, args controlActivationArgs, target cont
 		return nil, err
 	}
 	status, err := c.Request(ctx, iam.ControlRequest{Tenant: in.Tenant, RequestID: in.RequestID, Reason: in.Reason,
-		Actor: operator.Username, ExpectedRevision: rev, ExpectedEffectiveRevision: effective, Target: target})
+		Actor: operator.Username, ExpectedRevision: rev, ExpectedEffectiveRevision: effective, Target: target,
+		ConfirmRouteClosures: in.ConfirmRouteClosures != nil && *in.ConfirmRouteClosures})
 	if err != nil {
 		return nil, err
 	}

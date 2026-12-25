@@ -25,7 +25,7 @@ func TestWriterCredentialsStayOutsidePods(t *testing.T) {
 	ctx := t.Context()
 	st := automationChartState(t, "default")
 	c := fake.NewClientset()
-	want := []string{"dm-serve", "dm-migrate", "dm-purge", "cd-serve", "cd-migrate", "cd-purge"}
+	want := stagedWriterKeys
 	before, err := json.Marshal(helmValues(st))
 	require.NoError(t, err)
 	need, err := upgradeLoginNeed(st)
@@ -128,19 +128,33 @@ func TestWriterFailurePreservesActivePassword(t *testing.T) {
 }
 
 func TestWriterPermissionErrorIsActionableAndSanitized(t *testing.T) {
-	q := newDropScript(t).main
-	q.execErr = func(sql string) error {
-		return fmt.Errorf("private context: %w", &pgconn.PgError{Code: "42501", Message: sql})
-	}
-	err := ensureAreaLogin(t.Context(), q, "guide", areaLogin{Area: "dm-serve", Password: "private-password"})
-	require.Error(t, err)
-	for _, private := range []string{"private", "ALTER ROLE", "PASSWORD", "SCRAM-SHA-256"} {
-		if strings.Contains(err.Error(), private) {
-			t.Fatal("writer error disclosed driver context or credentials")
+	for _, key := range []string{"dm-migrate", "dm-serve", "cd-serve"} {
+		for _, enabled := range []bool{false, true} {
+			q := newDropScript(t).main
+			reads := q.reads
+			q.reads = func(sql string) (scriptedRow, bool) {
+				if sql == instanceLoginSQL {
+					return scriptedRow{vals: []any{false, false, false, false, false, int32(5), enabled, true}}, true
+				}
+				return reads(sql)
+			}
+			q.execErr = func(sql string) error {
+				if !strings.Contains(sql, "PASSWORD") {
+					return nil
+				}
+				return fmt.Errorf("private context: %w", &pgconn.PgError{Code: "42501", Message: sql})
+			}
+			err := ensureAreaLogin(t.Context(), q, "guide", areaLogin{Area: key, Password: "private-password", Limit: 5})
+			require.Error(t, err)
+			for _, private := range []string{"private", "ALTER ROLE", "PASSWORD", "SCRAM-SHA-256"} {
+				if strings.Contains(err.Error(), private) {
+					t.Fatalf("%s (enabled %t): the error disclosed driver context or credentials", key, enabled)
+				}
+			}
+			for _, hint := range []string{"42501", key, rdbProvisionerUsername, "CREATEROLE", "retry"} {
+				require.ErrorContains(t, err, hint)
+			}
 		}
-	}
-	for _, hint := range []string{"42501", "dm-serve", rdbProvisionerUsername, "CREATEROLE", "retry"} {
-		require.ErrorContains(t, err, hint)
 	}
 }
 
@@ -191,7 +205,7 @@ func TestWriterCredentialLostReply(t *testing.T) {
 		t.Fatal("missing or unsanitized error after the role was created")
 	}
 	require.NoError(t, ensureAreaLogin(t.Context(), session, "writer-test", login))
-	if len(db.exec) != 2 || !strings.HasPrefix(db.exec[1], "ALTER ROLE ") {
+	if strings.Count(strings.Join(db.exec, "\n"), "CREATE ROLE ") != 1 || !strings.Contains(strings.Join(db.exec[1:], "\n"), "ALTER ROLE ") {
 		t.Fatal("retry did not repair the role in place")
 	}
 }
@@ -207,6 +221,7 @@ func TestInstanceDatabaseWriterCredentialUpgrade(t *testing.T) {
 	c := fake.NewClientset()
 	need, err := instanceConnectionNeed(st)
 	require.NoError(t, err)
+	need.Instance += takeServing(&need) // On v1.18 every service signs in as the instance.
 	require.Empty(t, need.Areas)
 	// Start with v1.18's owner and two fence logins, with room for the one login this release adds.
 	budget := need.Instance + 3 + tenantPurgeConnections + rdbReservedConnections

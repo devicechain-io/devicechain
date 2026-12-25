@@ -927,7 +927,7 @@ func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
 	var evictions []membershipEviction
 	var changed bool
 	round, err := api.runHold(controlFactContext(ctx), true, "", func(tx *gorm.DB, now time.Time, round *holdRound) error {
-		if done, err := round.resume(tx, holdRequest{Operation: "REPAIR", Actor: "membership-repair"}); done || err != nil {
+		if done, err := round.resume(tx, holdRequest{Operation: holdRepair, Actor: "membership-repair"}); done || err != nil {
 			return err
 		}
 		restored, evictions, changed = 0, nil, false
@@ -939,7 +939,7 @@ func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
 		if err != nil {
 			return err
 		}
-		if ok, err := round.admit(tx, now, holdRequest{Operation: "REPAIR", Actor: "membership-repair", Points: data}); err != nil || !ok {
+		if ok, err := round.admit(tx, now, holdRequest{Operation: holdRepair, Actor: "membership-repair", Points: data}); err != nil || !ok {
 			return err
 		}
 		restored = len(torn)

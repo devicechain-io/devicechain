@@ -444,9 +444,11 @@ type PDeviceRosterEvent struct {
 	// True only on the fact an operator's disabled-to-enabled toggle emits. A create, a re-type or a
 	// type re-point carry false, so a consumer that must act on an ENABLE (and not on every
 	// membership change) can tell them apart. A producer that predates the field sends false.
-	Enabled       bool `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Enabled           bool   `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	DeviceIncarnation uint64 `protobuf:"varint,6,opt,name=device_incarnation,json=deviceIncarnation,proto3" json:"device_incarnation,omitempty"`
+	StateGeneration   *int64 `protobuf:"varint,7,opt,name=state_generation,json=stateGeneration,proto3,oneof" json:"state_generation,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PDeviceRosterEvent) Reset() {
@@ -512,6 +514,20 @@ func (x *PDeviceRosterEvent) GetEnabled() bool {
 		return x.Enabled
 	}
 	return false
+}
+
+func (x *PDeviceRosterEvent) GetDeviceIncarnation() uint64 {
+	if x != nil {
+		return x.DeviceIncarnation
+	}
+	return 0
+}
+
+func (x *PDeviceRosterEvent) GetStateGeneration() int64 {
+	if x != nil && x.StateGeneration != nil {
+		return *x.StateGeneration
+	}
+	return 0
 }
 
 // *
@@ -755,13 +771,16 @@ const file_proto_dc_device_management_events_proto_rawDesc = "" +
 	"\x1dPDetectionRulesPublishedEvent\x122\n" +
 	"\x15profile_version_token\x18\x01 \x01(\tR\x13profileVersionToken\x12N\n" +
 	"\x05rules\x18\x02 \x03(\v28.io.devicechain.devicemanagement.PPublishedDetectionRuleR\x05rules\x12!\n" +
-	"\fpublished_at\x18\x03 \x01(\tR\vpublishedAt\"\xb9\x01\n" +
+	"\fpublished_at\x18\x03 \x01(\tR\vpublishedAt\"\xad\x02\n" +
 	"\x12PDeviceRosterEvent\x12!\n" +
 	"\fdevice_token\x18\x01 \x01(\tR\vdeviceToken\x12#\n" +
 	"\rprofile_token\x18\x02 \x01(\tR\fprofileToken\x12%\n" +
 	"\x0eexpected_since\x18\x03 \x01(\tR\rexpectedSince\x12\x1a\n" +
 	"\bdisabled\x18\x04 \x01(\bR\bdisabled\x12\x18\n" +
-	"\aenabled\x18\x05 \x01(\bR\aenabled\"\xba\x01\n" +
+	"\aenabled\x18\x05 \x01(\bR\aenabled\x12-\n" +
+	"\x12device_incarnation\x18\x06 \x01(\x04R\x11deviceIncarnation\x12.\n" +
+	"\x10state_generation\x18\a \x01(\x03H\x00R\x0fstateGeneration\x88\x01\x01B\x13\n" +
+	"\x11_state_generation\"\xba\x01\n" +
 	"\x15PDeviceAttributeEvent\x12!\n" +
 	"\fdevice_token\x18\x01 \x01(\tR\vdeviceToken\x12\x19\n" +
 	"\battr_key\x18\x02 \x01(\tR\aattrKey\x12\x14\n" +
@@ -812,6 +831,7 @@ func file_proto_dc_device_management_events_proto_init() {
 		return
 	}
 	file_proto_dc_device_management_events_proto_msgTypes[0].OneofWrappers = []any{}
+	file_proto_dc_device_management_events_proto_msgTypes[3].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

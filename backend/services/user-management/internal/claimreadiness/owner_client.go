@@ -353,3 +353,27 @@ func (c *OwnerClient) exchange(ctx context.Context, ip string, boot cj.OwnerBoot
 	}
 	return answer, peer, nil
 }
+
+// Routes asks one owner of the census to check, close or reopen its command routes.
+func (c *OwnerClient) Routes(ctx context.Context, census Census, area string, q cj.RouteControl) ([]cj.RouteState, error) {
+	ctx, cancel := context.WithTimeout(ctx, ownerRequestTimeout)
+	defer cancel()
+	boot, ip, err := c.collectBoot(ctx, census, Requirement{Owner: area, Subject: cj.StoreSubject})
+	if err != nil {
+		return nil, err
+	}
+	q.Boot, q.Deadline = boot, time.Now().UTC().Add(cj.OwnerRPCTimeout)
+	payload, err := q.Encode()
+	if err != nil {
+		return nil, err
+	}
+	request, err := c.sign(ctx, cj.PurposeRouteControl, payload)
+	if err != nil {
+		return nil, err
+	}
+	answer, _, err := c.exchange(ctx, ip, boot, c.keys(ctx), "routes", request)
+	if err != nil {
+		return nil, err
+	}
+	return cj.OpenRouteControlAnswer(request, answer)
+}

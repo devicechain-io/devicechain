@@ -275,6 +275,14 @@ Un adaptador de admisión de control devolvió una acción de aplicación en mod
 
 **Qué significa y qué hacer.** El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.
 
+### ControlRoutesLeftClosed {#controlroutesleftclosed}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
+
+Hay rutas de comandos cerradas para un inquilino que no aplica las reclamaciones
+
+**Qué significa y qué hacer.** Una solicitud de aplicación de reclamaciones cerró rutas de comandos y el inquilino aún no las aplica, por lo que lo que usa esas rutas está desactivado para él. Desglosa la serie `control_routes_left_closed` por `route`. Consulta `closedRoutes` en `tenantControlAdmissionReadiness` para el inquilino. Repite la solicitud para terminar la activación o devuelve el inquilino a SHADOW, lo que las vuelve a abrir.
+
 ## `devicechain.database-backup`
 
 ### BackupDestinationAlmostFull {#backupdestinationalmostfull}

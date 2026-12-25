@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -31,13 +32,23 @@ const (
 // backend/cli/bootstrap), and as a subset of the area-bound areas (AreaDocumentAreas).
 var areaDatabaseLoginAreas = []string{"automation"}
 
-// schemaOwnerLogins are the areas that own their schema through a login of their own: the login acts
-// as the role that owns the schema (`ALTER ROLE login SET role = owner`), and no other service writes
-// it. The value is the key the login is named by (LoginRoleName).
+// schemaOwnerLogins are the areas whose serving pods sign in as a login of their own that ACTS AS the
+// role owning the area's schema (`ALTER ROLE login SET role = owner`), and so migrate their own schema
+// at startup as before. The value is the key the login is named by (LoginRoleName).
+// No other service's login, the instance's included, can write these schemas. The login is as
+// mandatory as an areaDatabaseLoginAreas one; that list alone means verify-only pods and a migration Job.
 var schemaOwnerLogins = map[string]string{"device-management": "dm-serve", "command-delivery": "cd-serve"}
 
-// SchemaOwnerLoginKey returns the key of the login area owns its schema through, or "".
+// SchemaOwnerLoginKey returns the key of the login area's pods own their schema through, or "".
 func SchemaOwnerLoginKey(area string) string { return schemaOwnerLogins[area] }
+
+// SchemaOwnerLoginAreas returns the areas with a schema owner login, sorted.
+func SchemaOwnerLoginAreas() []string { return slices.Sorted(maps.Keys(schemaOwnerLogins)) }
+
+// HasOwnDatabaseLogin reports whether area's serving pods refuse the instance's login.
+func HasOwnDatabaseLogin(area string) bool {
+	return NeedsAreaDatabaseLogin(area) || schemaOwnerLogins[area] != ""
+}
 
 // AreaDatabaseLoginAreas returns the areas whose serving pods sign in as their own database login,
 // sorted.
@@ -65,7 +76,7 @@ func LoginRoleName(instance, key string) string {
 // SERVING pod, so the relational manager and anything else that reads this datastore configuration
 // sees only the area's login.
 //
-// A no-op for an area that does not hold such a login (NeedsAreaDatabaseLogin). For one that does,
+// A no-op for an area that does not hold such a login (HasOwnDatabaseLogin). For one that does,
 // it REFUSES, rather than falling back to the credential the document carries, when:
 //   - either half of the login is missing or empty (both are projected from one Secret, so one
 //     without the other is a broken projection, not a partial login);
@@ -76,6 +87,9 @@ func LoginRoleName(instance, key string) string {
 // No error carries the password. The username is not a secret, and naming it is what tells an
 // operator which Secret was mounted.
 func (d *DatastoreConfiguration) ApplyAreaDatabaseLogin(instance, area string, getenv func(string) string) error {
+	if key := SchemaOwnerLoginKey(area); key != "" {
+		return d.applyDatabaseLogin(instance, area, key, LoginRoleName(instance, key), getenv)
+	}
 	if !NeedsAreaDatabaseLogin(area) {
 		return nil
 	}
@@ -88,17 +102,20 @@ func (d *DatastoreConfiguration) ApplyAreaDatabaseLogin(instance, area string, g
 // area therefore decides for itself, after it has read its own configuration. Call it on a copy:
 // it rewrites the configuration map in place.
 func (d *DatastoreConfiguration) ApplyOwnDatabaseLogin(instance, area string, getenv func(string) string) error {
+	return d.applyDatabaseLogin(instance, area, area, AreaDatabaseRoleName(instance, area), getenv)
+}
+
+func (d *DatastoreConfiguration) applyDatabaseLogin(instance, area, key, want string, getenv func(string) string) error {
 	if instance == "" {
 		return fmt.Errorf("area %s signs in to the relational store as a login of its own, and the "+
 			"instance id is empty, so which login is its own cannot be decided. Refusing to start", area)
 	}
-	want := AreaDatabaseRoleName(instance, area)
 	user, password := getenv(EnvRdbUser), getenv(EnvRdbPassword)
 	if user == "" || password == "" {
 		return fmt.Errorf("area %s signs in to the relational store as its own login (%s), and it has "+
-			"none: %s or %s is empty. They are projected from this area's own Secret (dci-%s-rdb-%s). "+
-			"Refusing to start rather than sign in as the instance's login",
-			area, want, EnvRdbUser, EnvRdbPassword, instance, area)
+			"none: %s or %s is empty. They are projected from this area's own Secret (dci-%s-rdb-%s), which "+
+			"`dcctl upgrade` creates. Refusing to start rather than sign in as the instance's login",
+			area, want, EnvRdbUser, EnvRdbPassword, instance, key)
 	}
 	if user != want {
 		return fmt.Errorf("area %s of instance %s was given the database login %q, which is not its own "+

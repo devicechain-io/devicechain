@@ -20,7 +20,7 @@ func NewOwners(client *OwnerClient, capabilities Capabilities) *Owners {
 	if client == nil || capabilities == nil {
 		return nil
 	}
-	return &Owners{Capabilities: capabilities, Collect: client.Collect, Abort: client, Registered: client.Registered, Claims: client.Claims}
+	return &Owners{Capabilities: capabilities, Collect: client.Collect, Abort: client, Registered: client.Registered, Claims: client.Claims, Routes: client.Routes}
 }
 
 // A writer is asked only when it is the area's own, trusted pod with an address. The census

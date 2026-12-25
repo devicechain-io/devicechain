@@ -414,6 +414,17 @@ areaLoginWired; tests render the chart and hold all three together.
 automation
 {{- end -}}
 
+{{/*
+devicechain.areaDatabaseLoginKey — the key of the login one area's SERVING pods sign in to the
+relational store as, or empty when they use the instance's. device-management and command-delivery
+sign in as a login that acts as the owner of their schema and migrate it themselves; dcctl creates
+both. The Go side is config.SchemaOwnerLoginKey. Takes (dict "areas" <login areas> "area" <area>).
+*/}}
+{{- define "devicechain.areaDatabaseLoginKey" -}}
+{{- $key := get (dict "device-management" "dm-serve" "command-delivery" "cd-serve") .area -}}
+{{- if $key -}}{{ $key }}{{- else if has .area .areas -}}{{ .area }}{{- end -}}
+{{- end -}}
+
 {{- define "devicechain.claimReadinessCensusName" -}}
 {{- printf "dc-%s-claim-readiness" .Values.instance.id -}}
 {{- end -}}

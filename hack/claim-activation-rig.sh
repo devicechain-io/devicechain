@@ -366,6 +366,9 @@ selftest() {
        "$(DC_CLAIMS_PART="$cd_area" shadow_phases)" == "mixed $cd_area" &&
        "$(DC_CLAIMS_PART=store shadow_phases)" == store ]] ||
       die "the queue SHADOW legs lost or duplicated a phase"
+    [[ "$(mixed_kinds)" == "v1.18.0 relabeled v1.15.0 v1.16.0 $(DC_CLAIMS_OLD_WRITERS=0 mixed_kinds)" ]] ||
+      die "leaving out the old writers changed another overlap case"
+    if ( DC_CLAIMS_OLD_WRITERS=no mixed_kinds ) 2>/dev/null; then die "an unknown old-writer setting passed"; fi
     if ( DC_CLAIMS_PART=unknown shadow_phases ) 2>/dev/null; then
       die "an unknown SHADOW leg passed"
     fi
@@ -1530,10 +1533,22 @@ mixed_additions() {
     select(any(.[]; .area==$a and .code==$c))'
 }
 
+# The overlap cases. DC_CLAIMS_OLD_WRITERS=0 leaves out the copies of earlier releases: a v1 pod of these
+# areas cannot run beside v2.0, whose upgrade moved their schemas to logins of their own.
+mixed_kinds() {
+  case "${DC_CLAIMS_OLD_WRITERS:-1}" in
+    1) echo "v1.18.0 relabeled v1.15.0 v1.16.0 wrong-uid unreachable terminating" ;;
+    0) echo "wrong-uid unreachable terminating" ;;
+    *) die "DC_CLAIMS_OLD_WRITERS must be 0 or 1" ;;
+  esac
+}
+
 mixed() {
-  local area kind expected additions tag
+  local area kind kinds expected additions tag
+  kinds="$(mixed_kinds)" || exit 1
+  [[ "$kinds" == v1.18.0* ]] || echo "v1.18.0, relabeled, v1.15.0 and v1.16.0 writers: SKIPPED BY NAME, no such pod can run beside v2.0"
   for area in "$@"; do
-    for kind in v1.18.0 relabeled v1.15.0 v1.16.0 wrong-uid unreachable terminating; do
+    for kind in $kinds; do
       begin_phase mixed "$kind" "$area"
       clone "$area" "$kind"
       case "$kind" in

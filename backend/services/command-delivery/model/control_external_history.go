@@ -67,8 +67,12 @@ func initializeCleanHistory(tx *gorm.DB, key dispatchTenantEpoch) error {
 }
 
 // applyTenantCreation runs after the owner has authenticated UM's restricted
-// birth. Both closures and history commit together. A legacy grant already in
-// flight holds its route lock, so it is visible before history is read.
+// birth. It records a clean history and closes no route: a tenant that never
+// asks for enforcement keeps every one. A history already there stays as it
+// is, so a retried birth succeeds and an exposure is never written over; a
+// later closure check refuses a history that is not clean. A legacy grant
+// already in flight holds its route lock, so it is visible before history is
+// read.
 func (api *Api) applyTenantCreation(ctx context.Context, op controljournal.OwnerOperation) (time.Time, error) {
 	var observed time.Time
 	routes := []string{RouteMarkCommandSent, RouteConfirmCommandDispatch}
@@ -86,27 +90,8 @@ func (api *Api) applyTenantCreation(ctx context.Context, op controljournal.Owner
 			return err
 		}
 		var history []externalRouteHistory
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", key.tenant).Limit(2).Find(&history).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", key.tenant).Limit(1).Find(&history).Error; err != nil {
 			return err
-		}
-		if len(history) != 0 && (len(history) != 1 || history[0] != key.historyRow(externalClean)) {
-			return errControlDeferred
-		}
-		for _, route := range routes {
-			var row CommandRouteExclusion
-			if err := lockCommandRouteRecord(tx, key, route, &row); err != nil {
-				return err
-			}
-			if len(history) == 0 {
-				if err := closeCommandRoute(route, controljournal.UserManagement, "restricted tenant creation", true)(tx, &row, now, key); err != nil {
-					return err
-				}
-			} else if row.State != RouteClosed {
-				return errControlDeferred
-			}
-			if err := settleCommandRoute(route)(tx, &row, now, key); err != nil {
-				return err
-			}
 		}
 		if len(history) == 0 {
 			if err := initializeCleanHistory(tx, key); err != nil {

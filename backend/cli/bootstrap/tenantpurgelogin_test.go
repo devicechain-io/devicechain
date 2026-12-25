@@ -15,14 +15,19 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
-// mintPurgeSecret writes the Secret every provisioning writes, for a test that mints others alone.
+// mintPurgeSecret writes the Secrets that every provisioning writes, for a test that mints others alone.
 func mintPurgeSecret(t *testing.T, c kubernetes.Interface, st *State) {
 	t.Helper()
-	_, err := ensureAreaDatabaseSecrets(t.Context(), c, st, []areaLimit{{Area: tenantPurgeLogin, Limit: tenantPurgeConnections}})
+	want := []areaLimit{{Area: tenantPurgeLogin, Limit: tenantPurgeConnections}}
+	for _, area := range config.SchemaOwnerLoginAreas() {
+		want = append(want, areaLimit{Area: config.SchemaOwnerLoginKey(area), Limit: 1})
+	}
+	_, err := ensureAreaDatabaseSecrets(t.Context(), c, st, want)
 	require.NoError(t, err)
 }
 

@@ -383,9 +383,10 @@ func TestMountedFailedReplayIsLockedOff(t *testing.T) {
 			var logs bytes.Buffer
 			logger := zerolog.New(&logs)
 			reg := prometheus.NewRegistry()
-			ms := &Microservice{FunctionalArea: area}
+			serveAs(t, area, "acme_dm-serve", "pw") // The login one of the areas needs.
+			ms := &Microservice{InstanceId: "acme", FunctionalArea: area}
 			ms.UseMetricsRegistry(reg)
-			raw := strings.Replace(minimalInstanceDoc, `"nats":`, `"MESSAGING":{"FailedEventReplay":true},"nats":`, 1)
+			raw := strings.Replace(storeDoc, `"nats":`, `"MESSAGING":{"FailedEventReplay":true},"nats":`, 1)
 			path := instanceDoc(t, raw)
 			for range 2 {
 				require.NoError(t, ms.loadInstanceConfiguration(path, config.PurposeRuntime, &logger))

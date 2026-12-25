@@ -7,200 +7,256 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/devicechain-io/dc-k8s/functionalarea"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestInstanceDatabaseWriterCutover(t *testing.T) {
+// TestMain replaces it for the tests that have no store.
+var realSettleSchemaOwners = settleSchemaOwners
+
+// A store whose schemas belong to the instance's login (an upgrade from v1.18, or a restored
+// backup) and an empty one (a new install) end in the same state. Refused or interrupted, the
+// cutover changes nothing. Afterwards every provisioning run keeps it.
+func TestInstanceDatabaseSchemaOwnerCutover(t *testing.T) {
 	ctx := t.Context()
-	const inst = "writer-cutover"
-	areas := []string{deviceWriterArea, "command-delivery"}
-	keys := []string{"dm-serve", "cd-serve", "dm-migrate", "cd-migrate"}
-	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: keys})
-	st := mintState(t)
-	st.Instance = inst
-	client := fake.NewClientset()
-	want := []areaLimit{{Area: keys[0]}, {Area: keys[1]}, {Area: keys[2]}, {Area: keys[3]}}
-	staged, err := ensureAreaDatabaseSecrets(ctx, client, st, want)
-	require.NoError(t, err)
-	settleStringDataLikeAnAPIServer(t, client)
-	oldPassword, err := mintPassword()
-	require.NoError(t, err)
-	q := pgxSession{p}
-	require.NoError(t, ensureInstanceDatabaseAndAreaLogins(ctx, q, inst, oldPassword, testAdmission, staged))
-	connect := func(user, pass string) *pgx.Conn {
-		t.Helper()
-		c, err := connectAs(t, base, user, pass, inst)
-		if err != nil {
-			t.Fatal("could not authenticate as " + user)
-		}
-		t.Cleanup(func() { c.Close(context.Background()) })
-		return c
-	}
-	old := connect(inst, oldPassword)
-	admin := p.Config()
-	admin.Database = inst
-	_, err = old.Exec(ctx, "GRANT CONNECT ON DATABASE "+rdb.QuoteIdentifier(inst)+" TO "+rdb.QuoteIdentifier(testProvisioner))
-	require.NoError(t, err)
-	pool := stdlib.OpenDB(*admin)
-	t.Cleanup(func() { pool.Close() })
-	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	require.NoError(t, err)
-	manifests := map[string][]rdb.Grant{}
-	for _, area := range areas {
-		schema := rdb.QuoteIdentifier(area)
-		ledger := rdb.MigrationTableName(area)
-		manifests[area] = []rdb.Grant{
-			{Table: ledger, Privs: []rdb.Priv{rdb.PrivSelect}},
-			{Table: "audit_events", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, Sequences: true},
-			{Table: rdb.FenceTable, Privs: []rdb.Priv{rdb.PrivSelect}},
-			{Table: "work", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}, Sequences: true},
-		}
-		_, err := old.Exec(ctx, fmt.Sprintf(`
-			CREATE SCHEMA %[1]s;
-			CREATE TABLE %[1]s.%[2]s (id text);
-			CREATE TABLE %[1]s.audit_events (id bigserial PRIMARY KEY);
-			CREATE TABLE %[1]s.%[3]s (id int);
-			CREATE TABLE %[1]s.work (id bigserial PRIMARY KEY, payload int);
-			CREATE FUNCTION %[1]s.keep_payload() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
-			CREATE TRIGGER keep_payload BEFORE INSERT ON %[1]s.work
-				FOR EACH ROW EXECUTE FUNCTION %[1]s.keep_payload();
-			INSERT INTO %[1]s.work(payload) VALUES (1)`, schema, rdb.QuoteIdentifier(ledger), rdb.QuoteIdentifier(rdb.FenceTable)))
-		require.NoError(t, err)
-	}
+	const inst = "so-a"
+	for _, restored := range []bool{true, false} {
+		name := map[bool]string{true: "schemas of the instance login", false: "no schemas"}[restored]
+		t.Run(name, func(t *testing.T) {
+			st, stealLock := heldState(t, automationChartState(t, string(functionalarea.ProfileFull)))
+			_ = stealLock
+			st.Instance = inst
+			need, err := relationalProvisioningNeed(st)
+			require.NoError(t, err)
+			var keys []string
+			for _, a := range need.Areas {
+				keys = append(keys, a.Area)
+			}
+			p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: keys})
+			useTestFenceProvisioner(t, p)
+			q := pgxSession{p}
+			admit := connectionAdmission{Limit: need.Instance, Budget: 2000}
+			provision := func(password string) {
+				t.Helper()
+				logins := make([]areaLogin, 0, len(need.Areas))
+				for _, a := range need.Areas {
+					logins = append(logins, areaLogin{Area: a.Area, Password: password + a.Area, Limit: a.Limit})
+				}
+				require.NoError(t, ensureInstanceDatabaseAndAreaLogins(ctx, q, inst, "inst-pw", admit, logins))
+			}
+			provision("first-")
+			open := func(role, password string) *pgx.Conn {
+				t.Helper()
+				c, err := connectAs(t, base, role, password, inst)
+				require.NoError(t, err)
+				t.Cleanup(func() { c.Close(context.Background()) })
+				return c
+			}
+			old := open(inst, "inst-pw")
+			exec := func(c *pgx.Conn, sql, code string) {
+				t.Helper()
+				_, err := c.Exec(ctx, sql)
+				require.Equal(t, code, pgErrorCode(err), "%s: %v", sql, err)
+			}
+			if restored {
+				for _, area := range config.SchemaOwnerLoginAreas() {
+					s := rdb.QuoteIdentifier(area)
+					exec(old, "CREATE SCHEMA "+s+"; CREATE TABLE "+s+".work (id bigserial PRIMARY KEY, n int); INSERT INTO "+s+".work(n) VALUES (1); "+
+						"CREATE FUNCTION "+s+".answer() RETURNS int LANGUAGE sql AS 'SELECT 42'; "+
+						"CREATE FUNCTION "+s+".keep() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; "+
+						"CREATE TRIGGER keep BEFORE INSERT ON "+s+".work FOR EACH ROW EXECUTE FUNCTION "+s+".keep()", "")
+				}
+			}
+			total := func() (n int) {
+				t.Helper()
+				require.NoError(t, p.QueryRow(ctx, `SELECT sum(rolconnlimit) FROM pg_roles WHERE rolname = $1 OR rolname = ANY($2)`,
+					inst, areaLoginNames(inst)).Scan(&n))
+				return n
+			}
+			serve := areaRoleName(inst, "dm-serve")
+			asked := 0
+			idle := func(context.Context) error { asked++; return nil }
+			busy := errors.New("still running")
+			require.ErrorIs(t, realSettleSchemaOwners(ctx, st, ClusterRdb{}, func(context.Context) error { return busy }), busy)
+			_, err = connectAs(t, base, serve, "first-dm-serve", inst)
+			require.Error(t, err, "a refused cutover enabled the login")
 
-	probe := func(ctx context.Context, user, pass string) error {
-		c, err := connectAs(t, base, user, pass, inst)
-		if err != nil {
-			return errors.New("staged login did not connect")
-		}
-		return c.Close(ctx)
-	}
-	cutover := func(area string, confirm func(context.Context) error, interrupt func(bool) error) error {
-		return cutoverWriterDatabase(ctx, db, inst, area, 2, manifests[area], confirm, func(ctx context.Context, key string) error {
-			if err := interrupt(false); err != nil {
-				return err
+			// The run dies at the end of the transaction.
+			running, cancel := context.WithCancel(ctx)
+			live := st.Claim
+			require.Error(t, realSettleSchemaOwners(running, st, ClusterRdb{}, func(context.Context) error { cancel(); return nil }))
+			st.Claim = live
+			_, err = connectAs(t, base, serve, "first-dm-serve", inst)
+			require.Error(t, err, "an interrupted cutover enabled the login")
+			if restored {
+				exec(old, `INSERT INTO "device-management".work(n) VALUES (2)`, "")
 			}
-			if err := publishWriterServingSecret(ctx, client, st, area, key, probe); err != nil {
-				return err
-			}
-			settleStringDataLikeAnAPIServer(t, client)
-			return interrupt(true)
-		})
-	}
-	ok := func(context.Context) error { return nil }
-	keepGoing := func(bool) error { return nil }
-	stopped := errors.New("interrupted")
-	dm := rdb.QuoteIdentifier(areas[0])
-	secret := func(area string) bool {
-		_, err := client.CoreV1().Secrets(InstanceNamespace(inst)).Get(ctx, areaDatabaseSecretName(inst, area), metav1.GetOptions{})
-		return err == nil
-	}
-	writeOld := func() error {
-		_, err := old.Exec(ctx, "INSERT INTO "+dm+".work(payload) VALUES (2)")
-		return err
-	}
-	t.Run("RefusesGrantOnHypertableChunk", func(t *testing.T) {
-		var timescale int
-		require.NoError(t, old.QueryRow(ctx, "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'").Scan(&timescale))
-		if timescale == 0 {
-			t.Skip("the database has no TimescaleDB extension")
-		}
-		_, err := old.Exec(ctx, `CREATE SCHEMA chunk_probe;
-			CREATE TABLE chunk_probe.readings (at timestamptz NOT NULL, v int);
-			SELECT create_hypertable('chunk_probe.readings', 'at');
-			INSERT INTO chunk_probe.readings VALUES (now(), 1)`)
-		require.NoError(t, err)
-		var chunk string
-		require.NoError(t, old.QueryRow(ctx, `SELECT format('%I.%I', chunk_schema, chunk_name)
-			FROM timescaledb_information.chunks WHERE hypertable_schema = 'chunk_probe'`).Scan(&chunk))
-		// The catalog tables of the extension are readable by PUBLIC and do not refuse the
-		// cutover; a grant on a chunk, which holds real rows, does, for a read as for a write.
-		for _, grant := range []string{"SELECT", "INSERT"} {
-			_, err = old.Exec(ctx, "GRANT "+grant+" ON "+chunk+" TO PUBLIC")
-			require.NoError(t, err)
-			require.ErrorContains(t, cutover(areas[0], ok, keepGoing), "expected a dcctl-owned database", grant)
-			_, err = old.Exec(ctx, "REVOKE "+grant+" ON "+chunk+" FROM PUBLIC")
-			require.NoError(t, err)
-		}
-		_, err = old.Exec(ctx, "DROP SCHEMA chunk_probe CASCADE")
-		require.NoError(t, err)
-	})
-	t.Run("ResumeAfterEachEffect", func(t *testing.T) {
-		require.ErrorIs(t, cutover(areas[0], func(context.Context) error { return stopped }, keepGoing), stopped)
-		require.False(t, canLogin(t, q, areaRoleName(inst, keys[0])))
-		require.ErrorIs(t, cutover(areas[0], ok, func(bool) error { return stopped }), stopped)
-		require.True(t, canLogin(t, q, areaRoleName(inst, keys[0])))
-		require.False(t, secret(areas[0]))
-		require.NoError(t, writeOld())
-		require.ErrorIs(t, cutover(areas[0], ok, func(published bool) error {
-			if published {
-				return stopped
-			}
-			return nil
-		}), stopped)
-		require.True(t, secret(areas[0]))
-		require.NoError(t, writeOld())
-		confirmations := 0
-		require.ErrorIs(t, cutover(areas[0], func(context.Context) error {
-			confirmations++
-			if confirmations == 2 {
-				return stopped
-			}
-			return nil
-		}, keepGoing), stopped)
-		require.NoError(t, writeOld())
-		require.NoError(t, cutover(areas[0], ok, keepGoing))
-		require.NoError(t, cutover(areas[0], ok, keepGoing))
-	})
-	require.NoError(t, cutover(areas[0], ok, keepGoing))
-	require.NoError(t, cutoverWriterLogin(ctx, db, client, st, areas[1], 2, manifests[areas[1]], probe))
-	settleStringDataLikeAnAPIServer(t, client)
 
-	t.Run("LegacyCannotWrite", func(t *testing.T) {
-		require.Equal(t, "42501", rdb.SQLState(writeOld()))
-		_, err := old.Exec(ctx, "ALTER TABLE "+dm+".work ADD COLUMN old_writer int")
-		require.Equal(t, "42501", rdb.SQLState(err))
-	})
-	for i, area := range areas {
-		name := areaDatabaseSecretName(inst, area)
-		s, err := client.CoreV1().Secrets(InstanceNamespace(inst)).Get(ctx, name, metav1.GetOptions{})
-		require.NoError(t, err)
-		user, pass := string(s.Data[secretKeyUsername]), string(s.Data[secretKeyPassword])
-		require.Equal(t, areaRoleName(inst, keys[i]), user)
-		if pass != staged[i].Password {
-			t.Fatal("published Secret no longer matches the staged credential")
-		}
-		serving := connect(user, pass)
-		schema := rdb.QuoteIdentifier(area)
-		t.Run("ServingCannotMigrate/"+area, func(t *testing.T) {
-			_, err := serving.Exec(ctx, "INSERT INTO "+schema+".work(payload) VALUES (3)")
-			require.NoError(t, err)
-			for _, sql := range []string{
-				"INSERT INTO " + schema + "." + rdb.QuoteIdentifier(rdb.MigrationTableName(area)) + " VALUES ('new')",
-				"ALTER TABLE " + schema + ".work ADD COLUMN serving_writer int",
-				"CREATE TABLE " + schema + ".new_migration (id int)",
-				"SET ROLE " + rdb.QuoteIdentifier(areaRoleName(inst, keys[i+2])),
-			} {
-				_, err := serving.Exec(ctx, sql)
-				require.Equal(t, "42501", rdb.SQLState(err), sql)
+			require.NoError(t, realSettleSchemaOwners(ctx, st, ClusterRdb{}, idle))
+			require.NoError(t, realSettleSchemaOwners(ctx, st, ClusterRdb{}, idle))
+			require.Equal(t, 1, asked, "a finished cutover asked for a stop again")
+			require.Equal(t, admitted(admit, need.Areas).Limit, total(), "the store's admitted total moved")
+
+			for round, password := range []string{"first-", "second-"} {
+				for _, area := range config.SchemaOwnerLoginAreas() {
+					key, s := config.SchemaOwnerLoginKey(area), rdb.QuoteIdentifier(area)
+					c := open(areaRoleName(inst, key), password+key)
+					var current, owner string
+					require.NoError(t, c.QueryRow(ctx, `SELECT current_user::text, pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = $1`, area).Scan(&current, &owner))
+					require.Equal(t, areaRoleName(inst, ownerRoleKey(key)), current)
+					require.Equal(t, current, owner)
+					exec(c, "CREATE TABLE IF NOT EXISTS "+s+".added (id int); BEGIN; CREATE TEMP TABLE stage (id int) ON COMMIT DROP; COMMIT", "")
+					exec(c, "CREATE SCHEMA other", "42501")
+					exec(old, "SELECT * FROM "+s+".added", "42501")
+					exec(old, "CREATE TABLE "+s+".mine (id int)", "42501")
+
+					// PUBLIC may execute the routines, so only USAGE on the schema keeps the others out.
+					call := "SELECT " + s + ".answer()"
+					exec(c, "CREATE OR REPLACE FUNCTION "+s+".answer() RETURNS int LANGUAGE sql AS 'SELECT 42'", "")
+					exec(c, call, "")
+					exec(old, call, "42501")
+					for _, other := range config.SchemaOwnerLoginAreas() {
+						if k := config.SchemaOwnerLoginKey(other); other != area {
+							exec(open(areaRoleName(inst, k), password+k), call, "42501")
+						}
+					}
+					var reach []string
+					require.NoError(t, old.QueryRow(ctx, `SELECT coalesce(array_agg(rolname::text), '{}') FROM pg_roles WHERE rolcanlogin
+						AND (rolname = $1 OR rolname = ANY($2)) AND has_schema_privilege(oid, $3, 'USAGE')`,
+						inst, areaLoginNames(inst), area).Scan(&reach))
+					require.Empty(t, reach, "logins that reach schema %s", area)
+					exec(c, "GRANT USAGE ON SCHEMA "+s+" TO "+rdb.QuoteIdentifier(inst), "")
+					exec(old, call, "") // USAGE alone opens them, so the refusals above are its absence.
+					exec(c, "REVOKE USAGE ON SCHEMA "+s+" FROM "+rdb.QuoteIdentifier(inst), "")
+					if restored {
+						exec(c, "INSERT INTO "+s+".work(n) VALUES (3); ALTER TABLE "+s+".work ADD COLUMN IF NOT EXISTS more int", "")
+						exec(old, "SELECT * FROM "+s+".work", "42501")
+					}
+				}
+				if round == 0 {
+					provision("second-") // `dcctl upgrade` again, with replaced Secrets.
+				}
 			}
-		})
-		t.Run("ServingCannotReadAnotherArea/"+area, func(t *testing.T) {
-			var count int
-			require.NoError(t, serving.QueryRow(ctx, "SELECT count(*) FROM "+schema+".work WHERE payload = 1").Scan(&count))
-			require.Positive(t, count)
-			_, err := serving.Exec(ctx, "SELECT * FROM "+rdb.QuoteIdentifier(areas[1-i])+".work")
-			require.Equal(t, "42501", rdb.SQLState(err))
+			_, err = connectAs(t, base, areaRoleName(inst, "dm-migrate"), "second-dm-migrate", inst)
+			require.Error(t, err, "the owner role can sign in")
+
+			// The next `dcctl upgrade` between two v2 releases, with the services running: its real
+			// database steps ask for no stop, move no limit and leave the open sessions working.
+			serving := open(serve, "second-dm-serve")
+			limits := func() (l []int32) {
+				t.Helper()
+				require.NoError(t, p.QueryRow(ctx, `SELECT array_agg(rolconnlimit ORDER BY rolname) FROM pg_roles
+					WHERE rolname = $1 OR rolname = ANY($2)`, inst, areaLoginNames(inst)).Scan(&l))
+				return l
+			}
+			readLogins, session, settle := areaDatabaseLogins, upgradeLoginSession, settleRestoredSchemas
+			defer func() { areaDatabaseLogins, upgradeLoginSession, settleRestoredSchemas = readLogins, session, settle }()
+			areaDatabaseLogins = func(_ context.Context, _ *State, want []areaLimit) (logins []areaLogin, _ error) {
+				for _, a := range want {
+					logins = append(logins, areaLogin{Area: a.Area, Password: "second-" + a.Area, Limit: a.Limit})
+				}
+				return logins, nil
+			}
+			upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(q) }
+			settled := false
+			settleRestoredSchemas = func(ctx context.Context, st *State) error {
+				settled = true
+				return realSettleSchemaOwners(ctx, st, ClusterRdb{}, func(context.Context) error { return errors.New("asked for a stop") })
+			}
+			st.Install = &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 2000}}}
+			before := limits()
+			captureStdout(t, func() {
+				err = rolloutWithLoginResize(ctx, st, func() error {
+					if during := limits(); !slices.Equal(before, during) {
+						return fmt.Errorf("limits moved from %v to %v", before, during)
+					}
+					_, err := serving.Exec(ctx, `INSERT INTO "device-management".added(id) VALUES (1)`)
+					return err
+				})
+			})
+			require.NoError(t, err)
+			require.True(t, settled)
+			require.Equal(t, before, limits())
+			exec(serving, `INSERT INTO "device-management".added(id) VALUES (2)`, "")
+			require.NoError(t, dropInstanceDatabase(ctx, q, inst))
+			require.False(t, roleExists(t, q, serve))
 		})
 	}
+}
+
+// Between a bootstrap's two database steps the serving logins are still disabled. Their need counts
+// against the store all the same, or a second bootstrap at that moment is granted it too.
+func TestInstanceDatabaseBootstrapHoldsTheServingLoginsShare(t *testing.T) {
+	ctx := t.Context()
+	first, _ := heldState(t, automationChartState(t, string(functionalarea.ProfileFull)))
+	second, _ := heldState(t, automationChartState(t, string(functionalarea.ProfileFull)))
+	first.Instance, second.Instance = "sb-a", "sb-b"
+	need, err := relationalProvisioningNeed(first)
+	require.NoError(t, err)
+	var keys []string
+	for _, a := range need.Areas {
+		keys = append(keys, a.Area)
+	}
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"sb-a": keys, "sb-b": keys})
+	useTestFenceProvisioner(t, p)
+	readLogins, session := areaDatabaseLogins, provisionLoginSession
+	defer func() { areaDatabaseLogins, provisionLoginSession = readLogins, session }()
+	areaDatabaseLogins = func(_ context.Context, _ *State, want []areaLimit) (logins []areaLogin, _ error) {
+		for _, a := range want {
+			logins = append(logins, areaLogin{Area: a.Area, Password: "pw-" + a.Area, Limit: a.Limit})
+		}
+		return logins, nil
+	}
+	provisionLoginSession = func(_ context.Context, _ *State, _ ClusterRdb, fn func(instanceDBQuerier) error) error {
+		return fn(pgxSession{p})
+	}
+	full := ClusterRdb{MaxConnections: 2*need.total() + rdbReservedConnections}
+	short := ClusterRdb{MaxConnections: full.MaxConnections - 1}
+	require.NoError(t, provisionInstanceDatabase(ctx, first, short))
+	require.ErrorIs(t, provisionInstanceDatabase(ctx, second, short), errNoConnectionBudget)
+	require.False(t, roleExists(t, pgxSession{p}, "sb-b"))
+	require.NoError(t, realSettleSchemaOwners(ctx, first, short, func(context.Context) error { return nil }))
+	require.Equal(t, need.Instance, loginLimit(t, pgxSession{p}, "sb-a"))
+	require.ErrorIs(t, provisionInstanceDatabase(ctx, second, short), errNoConnectionBudget)
+	require.NoError(t, provisionInstanceDatabase(ctx, second, full))
+}
+
+// An ordinary upgrade moves nothing while a pod that uses the instance's login may run.
+func TestOwnLoginPodsOnlyRefusesAnEarlierReleasesPods(t *testing.T) {
+	const inst = "acme"
+	spec := func(area string, own bool) corev1.PodSpec {
+		c := corev1.Container{Name: area}
+		if own {
+			c.Env = []corev1.EnvVar{{Name: config.EnvRdbUser}}
+		}
+		return corev1.PodSpec{Containers: []corev1.Container{c}}
+	}
+	meta := func(area string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: area, Namespace: InstanceNamespace(inst), Labels: map[string]string{areaLabel: area}}
+	}
+	pod := func(area string, own bool) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: meta(area), Spec: spec(area, own)}
+	}
+	dep := func(area string, own bool) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: meta(area), Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: spec(area, own)}}}
+	}
+	prove := func(objects ...runtime.Object) error {
+		return ownLoginPodsOnly(t.Context(), fake.NewClientset(objects...), "kind-a", inst)
+	}
+	require.NoError(t, prove())
+	require.NoError(t, prove(pod("device-management", true), dep("command-delivery", true), pod("user-management", false)))
+	require.ErrorContains(t, prove(pod("command-delivery", false)), "scale --replicas=0 deployment/command-delivery`")
+	require.ErrorContains(t, prove(dep("device-management", false), pod("command-delivery", false)),
+		"`kubectl --context kind-a -n dci-acme scale --replicas=0 deployment/command-delivery deployment/device-management`")
 }

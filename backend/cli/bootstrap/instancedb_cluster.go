@@ -107,7 +107,10 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 		return err
 	}
 	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
-	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) error {
+	return provisionLoginSession(ctx, st, rdb, func(q instanceDBQuerier) (err error) {
+		if admit, err = foldStagedServing(ctx, q, st.Instance, admit, limitsOf(areas), func(i int) { areas[i].Limit = 0 }); err != nil {
+			return err
+		}
 		return ensureInstanceDatabaseAndAreaLoginsFenced(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas,
 			lockFence(st, "creating the instance's database logins"))
 	})

@@ -76,7 +76,7 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 	for _, a := range want {
 		login, err := ensureAreaDatabaseSecret(ctx, typed, st, a)
 		if err != nil {
-			if stagedWriter(a.Area) {
+			if writerLogin(a.Area) {
 				// API errors (including admission errors) may quote the submitted Secret.
 				if errors.Is(err, ErrClaimLost) {
 					return nil, ErrClaimLost
@@ -85,7 +85,7 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 			}
 			return nil, err
 		}
-		if stagedWriter(a.Area) && (seen[login.Password] || (st.Credentials != nil && login.Password == st.Credentials.RDBInstancePassword)) {
+		if writerLogin(a.Area) && (seen[login.Password] || (st.Credentials != nil && login.Password == st.Credentials.RDBInstancePassword)) {
 			return nil, fmt.Errorf("the %s database credential reuses another password, delete its Secret and re-run dcctl", a.Area)
 		}
 		seen[login.Password] = true
@@ -234,6 +234,9 @@ func withAreaDatabaseLoginGenerations(vals map[string]interface{}, gens map[stri
 func areaDatabaseSecretValues(st *State) map[string]interface{} {
 	areas := config.AreaDatabaseLoginAreas()
 	out := make(map[string]interface{}, len(areas)+1)
+	for _, a := range config.SchemaOwnerLoginAreas() {
+		areas = append(areas, config.SchemaOwnerLoginKey(a))
+	}
 	for _, a := range append(areas, tenantPurgeLogin) {
 		out[a] = areaDatabaseSecretName(st.Instance, a)
 	}
@@ -252,6 +255,9 @@ func areaDatabaseSecretValues(st *State) map[string]interface{} {
 func loginDeployment(area string) (deployment, annotation string) {
 	if area == tenantPurgeLogin {
 		return string(functionalarea.UserManagement), "devicechain.io/tenant-purge-login-generation"
+	}
+	if served := servingLoginArea(area); served != "" {
+		return served, areaDatabaseGenerationAnnotation
 	}
 	return area, areaDatabaseGenerationAnnotation
 }
@@ -315,7 +321,7 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 		if gen == "" || have == gen {
 			continue
 		}
-		if area == tenantPurgeLogin && !used {
+		if (area == tenantPurgeLogin || servingLoginArea(area) != "") && !used {
 			continue // A release from before this login: its pods do not hold it.
 		}
 		if secret != nil {
@@ -355,54 +361,4 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 		return releaseErr
 	}
 	return fmt.Errorf("%w\n\n%s", releaseErr, strings.Join(notes, "\n"))
-}
-
-// publishWriterServingSecret projects the staged login into the Secret name
-// of the v2 serving area. The v1.18 shared configuration stays available to
-// its other users. The probe must authenticate using these exact bytes.
-func publishWriterServingSecret(ctx context.Context, typed kubernetes.Interface, st *State, area, staged string,
-	probe func(context.Context, string, string) error,
-) error {
-	ns := InstanceNamespace(st.Instance)
-	api := typed.CoreV1().Secrets(ns)
-	target := areaDatabaseSecretName(st.Instance, area)
-	stagedName := areaDatabaseSecretName(st.Instance, staged)
-	s, err := api.Get(ctx, stagedName, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("cannot read staged database Secret %s/%s", ns, stagedName)
-	}
-	login, err := existingAreaDatabaseLogin(st, areaLimit{Area: staged}, s)
-	gen := s.Annotations[areaDatabaseGenerationAnnotation]
-	if err != nil || gen == "" || s.DeletionTimestamp != nil {
-		return fmt.Errorf("staged database Secret %s/%s has invalid credentials, generation or ownership", ns, stagedName)
-	}
-	user := areaRoleName(st.Instance, staged)
-	if err := probe(ctx, user, login.Password); err != nil {
-		return fmt.Errorf("cannot authenticate with staged database Secret %s/%s", ns, stagedName)
-	}
-
-	current, err := api.Get(ctx, target, metav1.GetOptions{})
-	owner := instanceOwner(st.Instance, st.InstanceUID)
-	if err == nil {
-		if foreignReason(readOwnership(current), owner) == "" && current.DeletionTimestamp == nil &&
-			string(current.Data[secretKeyUsername]) == user && string(current.Data[secretKeyPassword]) == login.Password &&
-			current.Annotations[areaDatabaseGenerationAnnotation] == gen {
-			return nil
-		}
-		return fmt.Errorf("database Secret %s/%s differs from the staged serving credential; refusing to overwrite it", ns, target)
-	}
-	if !apierrors.IsNotFound(err) {
-		return fmt.Errorf("cannot read serving database Secret %s/%s", ns, target)
-	}
-	if err := stillHoldsTheCluster(ctx, st, "publishing the serving database login"); err != nil {
-		return err
-	}
-	if err := writeOwnedSecret(ctx, typed, owner, ownedSecret{
-		CreateOnly: true, Name: target, Namespace: ns, Type: corev1.SecretTypeOpaque,
-		Annotations: map[string]string{areaDatabaseGenerationAnnotation: gen},
-		Data:        map[string]string{secretKeyUsername: user, secretKeyPassword: login.Password},
-	}, time.Now); err != nil {
-		return fmt.Errorf("cannot publish serving database Secret %s/%s; rerun dcctl to verify its state", ns, target)
-	}
-	return nil
 }

@@ -97,6 +97,28 @@ func TestAServingPodRefusesEveryLoginThatIsNotItsOwn(t *testing.T) {
 	}
 }
 
+// The areas that own their schema through a login of their own take it from the same two variables,
+// and refuse every other login, the instance's included.
+func TestASchemaOwnersPodSignsInAsItsOwnLogin(t *testing.T) {
+	for area, own := range map[string]string{"device-management": "acme_dm-serve", "command-delivery": "acme_cd-serve"} {
+		for _, user := range []string{own, "", "acme", "acme_" + area} {
+			t.Run(area+" as "+user, func(t *testing.T) {
+				serveAs(t, area, user, "its-own")
+				ms := &Microservice{InstanceId: "acme", FunctionalArea: area}
+				err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc))
+				if user != own {
+					require.ErrorContains(t, err, own)
+					assert.Nil(t, ms.InstanceConfiguration.Persistence.Rdb.Configuration)
+					return
+				}
+				require.NoError(t, err)
+				got, password := rdbCredential(ms)
+				assert.Equal(t, []any{own, "its-own"}, []any{got, password})
+			})
+		}
+	}
+}
+
 // The area is read from the environment AND the struct: either naming a login area makes the login
 // mandatory, and the two disagreeing is refused rather than resolved toward the one needing nothing.
 func TestTheAreaIsNotTakenFromWhicheverNeedsLess(t *testing.T) {

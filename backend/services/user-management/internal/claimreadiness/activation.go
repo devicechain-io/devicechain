@@ -166,7 +166,11 @@ type Owners struct {
 	Collect      Collect
 	Registered   func(context.Context, Census, cj.ActivationProof) ([]cj.ShadowBoot, error)
 	Claims       func(context.Context, Census, cj.ClaimsLook) (cj.ClaimsSeen, error)
+	Routes       RouteControls
 }
+
+// RouteControls asks one owner about its command routes.
+type RouteControls func(context.Context, Census, string, cj.RouteControl) ([]cj.RouteState, error)
 
 // BindBoots reconciles the staged registry with the independently live
 // census. A UID can have a dead predecessor as well as a live process.

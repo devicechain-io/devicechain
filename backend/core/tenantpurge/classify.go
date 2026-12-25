@@ -550,9 +550,9 @@ func classify(cols []column, fks []constraint, extra admitted) (*Plan, error) {
 	entries := make(map[Table]*Entry, len(tables))
 	for _, t := range order {
 		e := &Entry{Table: t, Origin: extra[t]}
-		// 🔴 A REDACTION IS DECIDED AHEAD OF THE COLUMN CHECK, and it is the only rule
-		// that runs before the catalog. See ClassRedacted for why the last-wins ordering
-		// that governs every exemption cannot express this one.
+		// 🔴 A REDACTION IS DECIDED AHEAD OF THE COLUMN CHECK, and it and the
+		// writer floors below are the only rules that run before the catalog. See
+		// ClassRedacted for why the last-wins ordering that governs every exemption cannot express this one.
 		if rule, ok := redactionFor(t); ok {
 			if cols := tables[t]; sweepableKind(kindOf(cols)) {
 				if col, ok := directColumn(cols); ok {
@@ -571,6 +571,12 @@ func classify(cols []column, fks []constraint, extra admitted) (*Plan, error) {
 			// fall-through a matview or a foreign table that happened to carry the
 			// registered name would be classified redacted with nothing to select on,
 			// pass every gate, and then error on every pass forever.
+		}
+		// Ahead of the column check for the same reason: these have the column, and it is always NULL.
+		if rule, ok := writerFloorExemption(t); ok {
+			e.Class, e.Reason = rule.Class, rule.Reason
+			entries[t] = e
+			continue
 		}
 		// A tenant column only makes a relation direct if a DELETE can act on it.
 		// A matview or foreign table with a tenant column needs an explicit answer,

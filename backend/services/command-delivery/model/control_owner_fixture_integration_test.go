@@ -263,9 +263,10 @@ func TestClaimsV20CDCreationCleanPostgres(t *testing.T) {
 		require.NoError(t, err)
 		_, err = op.VerifyReceipt(request, reply, controljournal.CollectorKeys{Live: owner.Live}, time.Now())
 		require.NoError(t, err)
-		checkAdapters(t, db, key, true, true)
+		requireCleanHistory(t, db, key)
+		// A birth closes nothing: a tenant that never enforces keeps its routes.
 		for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch} {
-			require.True(t, routeEvidence(t, api, ctx)[route].Excluded, route)
+			require.False(t, routeEvidence(t, api, ctx)[route].Excluded, route)
 		}
 	}
 	peer := core.WithTenant(t.Context(), "historical")
@@ -276,6 +277,13 @@ func TestClaimsV20CDCreationCleanPostgres(t *testing.T) {
 		require.NoError(t, err)
 	}
 	checkAdapters(t, api.RDB.DB(peer), historyKey(t, api, peer), true, false)
+}
+
+func requireCleanHistory(t *testing.T, db *gorm.DB, key dispatchTenantEpoch) {
+	t.Helper()
+	state, err := externalHistoryState(db, key)
+	require.NoError(t, err)
+	require.Equal(t, externalClean, state)
 }
 
 // A legacy grant already in flight must be visible to a birth, by its own route lock.
@@ -304,8 +312,8 @@ func TestClaimsV20CDCreationLosesToConcurrentGrantPostgres(t *testing.T) {
 	}()
 	waitForWaiterUnlessReturned(t, sys, result, "birth behind a legacy grant")
 	require.NoError(t, grant.Commit().Error)
-	require.ErrorIs(t, <-result, errControlDeferred)
-	checkExposure(t, db, 1)
+	require.NoError(t, <-result, "a birth that lost the race still succeeds")
+	checkExposure(t, db, 1) // and does not write over the exposure
 	checkAdapters(t, db, key, true, false)
 }
 
@@ -332,7 +340,9 @@ func TestClaimsV20CDGrantWithoutAKeyBlocksABirth(t *testing.T) {
 	raw, err := op.Encode()
 	require.NoError(t, err)
 	_, err = api.AnswerControlOperation(t.Context(), owner.OwnerProcess, owner.Sign(t, controljournal.PurposeActivationBinding, raw))
-	require.ErrorIs(t, err, errControlDeferred)
+	require.NoError(t, err)
+	require.NoError(t, db.Find(&rows).Error)
+	require.Equal(t, externalUnknown, rows[0].State, "a birth does not write over it")
 	checkAdapters(t, db, key, true, false)
 }
 
@@ -355,7 +365,7 @@ func TestClaimsV20CDCreationAcceptsThePlacementTableGeneration(t *testing.T) {
 	require.NoError(t, err)
 	_, err = op.VerifyReceipt(request, reply, controljournal.CollectorKeys{Live: owner.Live}, time.Now())
 	require.NoError(t, err)
-	checkAdapters(t, db, key, true, true)
+	requireCleanHistory(t, db, key)
 }
 
 // releasingOwner is the real owner. Only the adapter routes, which this build cannot prove
