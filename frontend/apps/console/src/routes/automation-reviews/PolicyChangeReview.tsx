@@ -26,8 +26,8 @@ export const protectionPath = (profileToken: string) => `/device-profiles/${enco
 export const policyNotice = (t: TFunction, policy: AutomationReviewPolicy) => policy.pendingChange?.effectiveAt
   ? t('policyDelayed', { time: formatTime(policy.pendingChange.effectiveAt) }) : t('policyWaiting');
 
-/** One change to protection at a time, with its refusal in words and the second factor asked for when needed. */
-export function usePolicyAction() {
+/** One decision at a time, with its refusal in words and the second factor asked for when needed. */
+export function useReviewAction() {
   const { t } = useTranslation('automationReview');
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -49,7 +49,7 @@ export function usePolicyAction() {
 export function PolicyChangeReview({ policy, onDone }: { policy: AutomationReviewPolicy; onDone: (message: string) => void }) {
   const { t } = useTranslation('automationReview');
   const { claims } = useAuth();
-  const { run, busy, failure, stepUp } = usePolicyAction();
+  const { run, busy, failure, stepUp } = useReviewAction();
   const pending = policy.pendingChange;
   if (pending?.state !== 'PENDING') return null;
   const write = hasAuthority(claims, 'device:write') && !isScoped(claims);

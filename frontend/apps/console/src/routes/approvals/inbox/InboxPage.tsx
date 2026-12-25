@@ -20,7 +20,7 @@ import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { LoadingState } from '@/components/ui/loading-state';
 import { EmbeddedReview } from '../ReviewFrame';
 import { UntrustedText } from '../UntrustedText';
-import { itemKey, type ApprovalKind, type WaitingItem } from './model';
+import { itemKey, parseIntentId, type ApprovalKind, type WaitingItem } from './model';
 import { REVIEWS } from './reviews';
 import { useWaiting } from './useWaiting';
 
@@ -88,12 +88,12 @@ function Row({ item, target, open, gone, onToggle, onChanged }: {
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 flex-[1_1_18rem] space-y-1 text-sm">
         <h2 id={headingId} className="wrap-anywhere text-base font-semibold">
-          {t(`kind_${target.kind}`)}: {item?.subject ?? target.id}
+          {t(`kind_${target.kind}`)}: {item?.subject ?? parseIntentId(target.id)?.token ?? target.id}
         </h2>
         {item ? <Summary item={item} /> : gone && <p className="text-muted-foreground">{t('notWaiting')}</p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button asChild variant="link"><Link to={path(target.id)}>{t('ownPage')}</Link></Button>
+        {path && <Button asChild variant="link"><Link to={path(target.id)}>{t('ownPage')}</Link></Button>}
         <Button variant={open ? 'outline' : 'default'} aria-expanded={open} aria-describedby={headingId} onClick={onToggle}>
           {t(open ? 'close' : 'review')}
         </Button>

@@ -4,9 +4,7 @@
 // What the approvals inbox lists. Each area keeps its own records and its own checks: a source only reads
 // what that area says waits for the caller, and the review it opens decides through that area's operation.
 
-import type { ProposalArea } from '@/lib/proposal-areas';
-
-export type ApprovalKind = 'alarm-proposal' | 'command-proposal' | 'rule-review' | 'protection-change';
+export type ApprovalKind = 'alarm-proposal' | 'command-proposal' | 'rule-review' | 'protection-change' | 'bulk-change' | 'rollout-stage' | 'intent-review';
 
 export interface WaitingItem {
   kind: ApprovalKind;
@@ -30,7 +28,7 @@ export interface WaitingItem {
 
 export interface WaitingSource {
   /** Stable name of the source, also its key in the inbox catalog when it does not answer. */
-  id: 'alarms' | 'commands' | 'changeReviews';
+  id: 'alarms' | 'commands' | 'changeReviews' | 'bulkChanges' | 'rollouts' | 'intents';
   /**
    * Reads what waits for THIS caller. It must throw when the area does not answer: an empty list means the
    * area said nothing waits.
@@ -39,9 +37,15 @@ export interface WaitingSource {
 }
 
 export const itemKey = (item: Pick<WaitingItem, 'kind' | 'id'>) => `${item.kind}/${item.id}`;
-export const PROPOSAL_AREA_OF: Partial<Record<ApprovalKind, ProposalArea>> = {
-  'alarm-proposal': 'device-management', 'command-proposal': 'command-delivery',
-};
+
+// An intent review is found by the version and evidence digest it is about, not by the intent alone.
+export const intentId = (token: string, version: number, digest: string) => JSON.stringify([token, version, digest]);
+export function parseIntentId(id: string): { token: string; version: number; digest: string } | null {
+  try {
+    const [token, version, digest] = JSON.parse(id) as unknown[];
+    return typeof token === 'string' && typeof version === 'number' && typeof digest === 'string' ? { token, version, digest } : null;
+  } catch { return null; }
+}
 
 /** The soonest deadline first; what has none follows, newest first. */
 export function byUrgency(a: WaitingItem, b: WaitingItem): number {

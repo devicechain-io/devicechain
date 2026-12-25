@@ -40,8 +40,12 @@ async function read(session: string, source: WaitingSource) {
 /** Everything that waits for the signed-in person's approval, and which areas did not say. */
 export function useWaiting() {
   const { claims, identityToken } = useAuth();
-  const noCommands = useAreaStatus(AREA.commandDelivery) === 'absent';
-  const ids = eligibleSources(claims, () => noCommands);
+  const absent = {
+    [AREA.commandDelivery]: useAreaStatus(AREA.commandDelivery) === 'absent',
+    [AREA.updateManagement]: useAreaStatus(AREA.updateManagement) === 'absent',
+    [AREA.automation]: useAreaStatus(AREA.automation) === 'absent',
+  };
+  const ids = eligibleSources(claims, area => absent[area]);
   const session = JSON.stringify([claims?.tenant, claims?.username, identityToken, ids]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the session key names everything the sources read
   const sources = useMemo(() => claims ? buildSources(ids, claims) : [], [session]);

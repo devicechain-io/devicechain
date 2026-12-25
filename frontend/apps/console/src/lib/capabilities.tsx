@@ -67,6 +67,8 @@ export const AREA = {
   // so most instances genuinely lack it. Its surfaces use useAreaPresent (fail-closed),
   // not the fail-open AreaGate — see useAreaPresent for why this area differs.
   updateManagement: 'update-management',
+  // automation is opt-in too: only `full` ships it.
+  automation: 'automation',
 } as const satisfies Record<string, Area>;
 
 interface CapabilityValue {

@@ -9,8 +9,8 @@ import type { ApprovalKind } from './model';
 interface Review {
   /** The review and its decision, drawn in the inbox: the same component as on the item's own page. */
   Component: ComponentType<{ id: string }>;
-  /** The item's own page. */
-  path: (id: string) => string;
+  /** The item's own page, when it has one. */
+  path?: (id: string) => string;
 }
 
 const proposal = (area: 'device-management' | 'command-delivery'): Review => ({
@@ -38,4 +38,19 @@ export const REVIEWS: Record<ApprovalKind, Review> = {
     }),
     path: id => `/device-profiles/${encodeURIComponent(id)}?tab=change-review`,
   },
+  'bulk-change': {
+    Component: lazy(async () => {
+      const { BulkChangeReview } = await import('@/routes/bulk-changes/BulkChangeDetailPage');
+      return { default: ({ id }: { id: string }) => <BulkChangeReview token={id} /> };
+    }),
+    path: id => `/bulk-changes/${encodeURIComponent(id)}`,
+  },
+  'rollout-stage': {
+    Component: lazy(async () => {
+      const { RolloutReview } = await import('@/routes/updates/RolloutDetailPage');
+      return { default: ({ id }: { id: string }) => <RolloutReview token={id} /> };
+    }),
+    path: id => `/updates/rollouts/${encodeURIComponent(id)}`,
+  },
+  'intent-review': { Component: lazy(() => import('./IntentReview')) },
 };

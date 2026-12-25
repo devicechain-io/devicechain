@@ -14,7 +14,6 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Pause, Play, Square, Rocket } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { PageShell } from '@/components/ui/page-shell';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
@@ -51,6 +50,7 @@ import {
   type UpdateRollout,
   type UpdateRolloutOutcome,
 } from '@/lib/api/update-management';
+import { ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { CohortPanel } from './CohortPanel';
 import { Fact } from '@/routes/command-batches/Fact';
 import { RolloutOutcomeBadge, RolloutProgressBar, RolloutStateBadge, pauseReasonText } from './rolloutBadges';
@@ -62,10 +62,15 @@ const RUNNING_REFRESH_MS = 10_000;
 const OUTCOMES: UpdateRolloutOutcome[] = ['PENDING', 'IN_FLIGHT', 'SUCCEEDED', 'FAILED', 'UNKNOWN', 'CANCELLED', 'SKIPPED'];
 
 export default function RolloutDetailPage() {
+  const { token = '' } = useParams<{ token: string }>();
+  return <RolloutReview token={token} />;
+}
+
+/** One rollout with its controls, on its own page or in the approvals inbox. */
+export function RolloutReview({ token }: { token: string }) {
   const { t } = useTranslation('updates');
-  const { token: rawToken } = useParams<{ token: string }>();
-  const token = rawToken ?? '';
   const [reloadKey, reload] = useReload();
+  const changed = useReviewChanged();
   const query = useQuery(() => getRollout(token), [token, reloadKey]);
   // The sticky display value may be another rollout's while this one loads: never show it here.
   const data = query.data && query.data.token === token ? query.data : null;
@@ -83,27 +88,27 @@ export default function RolloutDetailPage() {
 
   if (query.loading && !data) {
     return (
-      <PageShell title={token} banner="devices">
+      <ReviewFrame title={token} banner="devices">
         <LoadingState description={t('loadingRollout')} />
-      </PageShell>
+      </ReviewFrame>
     );
   }
   if (query.error && !data) {
     return (
-      <PageShell title={token} banner="devices">
+      <ReviewFrame title={token} banner="devices">
         <ErrorState description={query.error} />
-      </PageShell>
+      </ReviewFrame>
     );
   }
   if (!data) {
     return (
-      <PageShell title={token} banner="devices">
+      <ReviewFrame title={token} banner="devices">
         <ErrorState description={t('rolloutNotFound', { token })} />
-      </PageShell>
+      </ReviewFrame>
     );
   }
   return (
-    <RolloutDetail key={data.token} rollout={data} actionable={actionable} reloadKey={reloadKey} onChanged={reload} />
+    <RolloutDetail key={data.token} rollout={data} actionable={actionable} reloadKey={reloadKey} onChanged={() => { reload(); changed(); }} />
   );
 }
 
@@ -124,7 +129,7 @@ function RolloutDetail({
   const [error, setError] = useState<string | null>(null);
 
   return (
-    <PageShell
+    <ReviewFrame
       title={rollout.name}
       titleAdornment={<CopyToken value={rollout.token} />}
       banner="devices"
@@ -147,7 +152,7 @@ function RolloutDetail({
         <SummaryPanel rollout={rollout} />
         {rollout.state !== 'DRAFT' && <TargetsPanel rollout={rollout} reloadKey={reloadKey} />}
       </div>
-    </PageShell>
+    </ReviewFrame>
   );
 }
 

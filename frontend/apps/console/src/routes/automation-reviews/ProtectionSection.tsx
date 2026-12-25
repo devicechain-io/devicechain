@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { ErrorState } from '@/components/ui/error-state';
-import { PolicyChangeReview, SettingsSummary, policyNotice, protectionPath, usePolicyAction, type Settings } from './PolicyChangeReview';
+import { PolicyChangeReview, SettingsSummary, policyNotice, protectionPath, useReviewAction, type Settings } from './PolicyChangeReview';
 
 const ANY_STEP = 'any';
 export function ProtectionSection({ profileToken }: { profileToken: string }) {
@@ -28,7 +28,7 @@ export function ProtectionSection({ profileToken }: { profileToken: string }) {
   const { current: records, error: recordError } = useQuery(() => listAutomationReviewBreakGlass(profileToken), [profileToken, revision]);
   const [editing, setEditing] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const action = usePolicyAction();
+  const action = useReviewAction();
   const [message, setMessage] = useState('');
   const { busy, failure } = action;
   const save = () => action.run(async () => {
