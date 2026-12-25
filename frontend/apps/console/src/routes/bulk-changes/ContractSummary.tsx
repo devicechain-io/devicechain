@@ -4,7 +4,7 @@
 import '@/i18n/lazy/bulkChanges';
 import { useTranslation } from 'react-i18next';
 import { formatDuration, formatNumber } from '@/lib/format';
-import { OTA_KIND } from '@/lib/api/bulk-changes';
+import { COMMANDS_KIND, OTA_KIND } from '@/lib/api/bulk-changes';
 import { limits as limitKeys } from './SafetyLimits';
 import { valueTypeLabel } from './valueTypes';
 
@@ -14,7 +14,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * The reviewable contract in words, for configuration and OTA changes.
+ * The reviewable contract in words, for configuration, OTA and command changes.
  * It reads only what the contract states; a contract of another shape shows nothing here and
  * the JSON beneath it stays the record.
  */
@@ -22,7 +22,8 @@ export function ContractSummary({ contract, devices }: { contract: Record<string
   const { t } = useTranslation('bulkChanges');
   const { intent, safety } = contract;
   const ota = contract.kind === OTA_KIND;
-  if (!isObject(intent) || (!ota && (contract.kind !== 'config.set' || typeof intent.key !== 'string'))) return null;
+  const commands = contract.kind === COMMANDS_KIND;
+  if (!isObject(intent) || (!ota && !commands && (contract.kind !== 'config.set' || typeof intent.key !== 'string'))) return null;
   const type = typeof intent.valueType === 'string' ? intent.valueType : '';
   const value = intent.unset === true ? t('summaryRemove')
     : typeof intent.value === 'string' ? intent.value : null;
@@ -34,6 +35,12 @@ export function ContractSummary({ contract, devices }: { contract: Record<string
         <Row key={key} label={t(key)}><code className="break-all">{String(intent[key] || t('unavailable'))}</code></Row>
       ))}
       {intent.canaryFirst === true && <p>{t('canaryFirst')}</p>}
+    </> : commands ? <>
+      <Row label={t('command')}><code className="break-all">{String(intent.command)}</code></Row>
+      <Row label={t('commandPayload')}>
+        {intent.payload ? <code className="whitespace-pre-wrap break-all">{String(intent.payload)}</code> : t('commandNoPayload')}
+      </Row>
+      <p className="font-medium sm:col-span-2">{t('commandsIrreversible')}</p>
     </> : <>
       <Row label={t('setting')}><code className="break-all">{String(intent.key)}</code></Row>
       <Row label={t('summaryNewValue')}>

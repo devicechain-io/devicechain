@@ -13,6 +13,7 @@ import type {
 } from '@/gql/bulk-changes/graphql';
 
 export const OTA_KIND = 'ota.assign';
+export const COMMANDS_KIND = 'commands.send';
 export type BulkChange = NonNullable<Awaited<ReturnType<typeof getBulkChange>>>;
 
 const BULK_CHANGES = graphql(`
@@ -183,6 +184,15 @@ const OTA_LINES = graphql(`
   }
 `);
 
+const COMMAND_LINES = graphql(`
+  query BulkChangeCommandLines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
+    bulkChangeLines(token: $token, criteria: $criteria) {
+      results { ...BulkChangeLineFields lastErrorAt commandToken }
+      pagination { pageEnd totalRecords }
+    }
+  }
+`);
+
 /**
  * Firmware rollouts exist only where the pods serve OTA fields. During a rolling upgrade a request can
  * land on an older pod, which refuses the whole document before running it; the console says so and
@@ -195,6 +205,7 @@ const OTA_UNSERVED_REFUSALS = [
   unservedField('BulkChangeLine', 'otaAttemptToken'),
   unservedField('BulkChangeLine', 'lastErrorAt'),
   unservedField('BulkChangePlan', 'otaContract'),
+  unservedField('BulkChangeLine', 'commandToken'),
 ];
 
 async function otaOrUnavailable<T>(send: () => Promise<T>): Promise<T> {
@@ -206,9 +217,16 @@ async function otaOrUnavailable<T>(send: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function listBulkChangeLines(token: string, criteria: BulkChangeLineSearchCriteria, ota = false) {
-  if (ota) return otaOrUnavailable(async () => (await gql('device-management', OTA_LINES, { token, criteria })).bulkChangeLines);
-  const refs = { otaAssignmentToken: null, otaAttemptToken: null };
+export async function listBulkChangeLines(token: string, criteria: BulkChangeLineSearchCriteria, kind = 'config.set') {
+  if (kind === OTA_KIND) return otaOrUnavailable(async () => {
+    const { bulkChangeLines } = await gql('device-management', OTA_LINES, { token, criteria });
+    return { ...bulkChangeLines, results: bulkChangeLines.results.map(line => ({ ...line, commandToken: null })) };
+  });
+  const refs = { otaAssignmentToken: null, otaAttemptToken: null, commandToken: null };
+  if (kind === COMMANDS_KIND) return otaOrUnavailable(async () => {
+    const { bulkChangeLines } = await gql('device-management', COMMAND_LINES, { token, criteria });
+    return { ...bulkChangeLines, results: bulkChangeLines.results.map(line => ({ ...refs, ...line })) };
+  });
   try {
     const { bulkChangeLines } = await gql('device-management', BULK_CHANGE_LINES, { token, criteria });
     return { ...bulkChangeLines, results: bulkChangeLines.results.map(line => ({ ...line, ...refs })) };
@@ -225,11 +243,14 @@ const READINESS = graphql(`
   }
 `);
 
-export async function otaBulkChangeAvailable() {
+/** The driver protocol this console was written against, for each kind another service carries out. */
+const HANDOFF_PROTOCOL: Record<string, number> = { [OTA_KIND]: 4, [COMMANDS_KIND]: 5 };
+
+export async function availableHandoffKinds() {
   const { bulkChangeReadiness } = await gql('device-management', READINESS);
-  return bulkChangeReadiness.kindAvailability.some(
-    ({ kind, requiredDriverProtocol, available }) => kind === OTA_KIND && requiredDriverProtocol === 4 && available,
-  );
+  return bulkChangeReadiness.kindAvailability
+    .filter(({ kind, requiredDriverProtocol, available }) => available && requiredDriverProtocol === HANDOFF_PROTOCOL[kind])
+    .map(({ kind }) => kind);
 }
 
 graphql(`
