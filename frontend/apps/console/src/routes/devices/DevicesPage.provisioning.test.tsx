@@ -150,6 +150,15 @@ describe('the device list provisioning filters', () => {
     await waitFor(() => expect(lastSearch()).not.toHaveProperty('expectedProvisioningProfile'));
   });
 
+  it('keeps the rarer filters closed, and says how many a saved address sets', async () => {
+    renderPage('?provisioningProfile=acme-fleet&expectedProvisioningProfile=beta-fleet');
+    const more = await screen.findByRole('button', { name: 'More filters 2' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Expected profile' })).toBeNull();
+    fireEvent.click(more);
+    expect(await screen.findByRole('button', { name: 'Expected profile' })).toBeTruthy();
+  });
+
   it('says so when a filter matches nothing', async () => {
     deviceRows = [];
     renderPage('?provisioningProfile=ghost');

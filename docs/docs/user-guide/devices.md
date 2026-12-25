@@ -43,7 +43,7 @@ On a device page, open **eSIM** to see the connectivity provider, active profile
 
 If you have tenant-wide `device:write` and `device:esim:identifiers:read`, choose **Record eSIM** and enter at least one identifier. Blank fields clear values from an earlier operator entry. A device report takes priority, including one received while the dialog is open.
 
-In the device list, set **Has eSIM** or enter a connectivity provider and choose **Apply eSIM filters**. The provider matches the recorded label exactly. With identifier access, you can also search by a full EID or ICCID. Exact identifiers stay out of the page URL and browser history. **Export CSV** uses the applied filters.
+In the device list, open **More filters** and set **Has eSIM** or enter a connectivity provider and choose **Apply eSIM filters**. The provider matches the recorded label exactly. With identifier access, you can also search by a full EID or ICCID. **More filters** shows how many of its filters are in use. Exact identifiers stay out of the page URL and browser history. **Export CSV** uses the applied filters.
 
 After every user-management replica has upgraded, grant `device:esim:identifiers:read` to roles that need exact identifiers. GraphQL clients can read `Device.esim` with normal device access. With the same permissions as **Record eSIM**, call `seedDeviceEsim` for one device. It returns false when no inventory was written, including when the device has already reported. The MCP device tools read eSIM inventory with the same identifier restrictions as the signed-in caller. Replacing the hardware clears the previous unit's inventory. For refused writes or exact filters, see [database checks](../deployment/troubleshooting.md#database-checks-v20).
 

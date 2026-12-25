@@ -182,5 +182,6 @@
   "clearFilters": "Filter zurücksetzen",
   "idFixed": "Beim Anlegen festgelegt. Sie kann nicht geändert werden.",
   "idHint": "Wird aus dem Namen übernommen. Sie können sie jetzt ändern, später nicht mehr.",
-  "quoted": "„{{name}}“"
+  "quoted": "„{{name}}“",
+  "moreFilters": "Weitere Filter"
 }

@@ -191,6 +191,7 @@ describe('eSIM search and CSV export', () => {
       await screen.findByText('Device pump-1');
       expect(screen.queryByLabelText('Exact EID')).toBeNull();
       expect(screen.queryByLabelText('Exact ICCID')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'More filters' }));
       fireEvent.change(screen.getByLabelText('Connectivity provider'), { target: { value: 'Example carrier' } });
       fireEvent.click(screen.getByRole('button', { name: 'Apply eSIM filters' }));
       await waitFor(() => expect(last()).toMatchObject({ esimProvider: 'Example carrier' }));
@@ -218,6 +219,25 @@ describe('eSIM search and CSV export', () => {
     }
   });
 
+  it('clears an eSIM filter that matched nothing', async () => {
+    const reply = h.gql.getMockImplementation()!;
+    h.gql.mockImplementation(async (service, doc, variables) => {
+      const data = await reply(service, doc, variables);
+      if (data.devices && variables.criteria.esimProvider) data.devices.results = [];
+      return data;
+    });
+    renderPage();
+    await screen.findByText('Device pump-1');
+    fireEvent.click(screen.getByRole('button', { name: 'More filters' }));
+    fireEvent.change(screen.getByLabelText('Connectivity provider'), { target: { value: 'Nobody' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply eSIM filters' }));
+    expect(await screen.findByText('Nothing matches these filters.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'More filters 1' })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[1]);
+    expect(await screen.findByText('Device pump-1')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'More filters' })).toBeTruthy();
+  });
+
   it('refuses a filtered export when its request reaches a v1.18 replica', async () => {
     const reply = h.gql.getMockImplementation()!;
     h.gql.mockImplementation(async (service, doc, variables) => {
@@ -232,6 +252,7 @@ describe('eSIM search and CSV export', () => {
     try {
       renderPage();
       await screen.findByText('Device pump-1');
+      fireEvent.click(screen.getByRole('button', { name: 'More filters' }));
       fireEvent.change(screen.getByLabelText('Exact EID'), { target: { value: EID } });
       fireEvent.click(screen.getByRole('button', { name: 'Apply eSIM filters' }));
       await waitFor(() => expect(last()).toMatchObject({ eid: EID }));
