@@ -116,6 +116,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "CLEAR_SETTINGS_UNSERVED",
 		Why:    "An older pod refuses the clearSettings argument or DashboardSetting type before execution. The console retries the same versioned definition replacement using UpdateDashboard, which already permits the requested removal on that release.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#TestMetricFormula": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "FORMULA_WINDOWS_REFUSALS",
+		Why:    "An older pod refuses the windows argument and field before running anything. testMetricFormula recognises exactly that refusal and resends TestMetricFormulaPrevious, so a formula without time functions is checked as before; one with them gets the older pod's own compile error.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#CalculatedMetricPlan": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "PLAN_WINDOWS_REFUSAL",
+		Why:    "An older pod refuses the windows field. getCalculatedMetricPlan recognises exactly that refusal and reads the same plan with CalculatedMetricPlanPrevious, whose metrics show no time functions.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#Devices": {
 		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
 		Symbol: "listDevices",

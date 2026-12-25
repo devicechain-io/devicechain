@@ -31,7 +31,14 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 
 import { updateDashboard } from './dashboards';
 import { getLatestMeasurements } from './device-state';
-import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
+import {
+  createDetectionRule,
+  getCalculatedMetricPlan,
+  isDeviceTokenAvailable,
+  testMetricFormula,
+  updateDetectionRule,
+  RuleDoorUnavailableError,
+} from './device-management';
 import { validateDetectionRule } from './event-processing';
 import { getProvisioningProfile, setProvisioningProfileRenewal } from './provisioning';
 import { beginSsoLink } from './user-management';
@@ -107,6 +114,8 @@ const ANSWERS: Record<string, unknown> = {
   updateDetectionRule: { id: '1', token: 'r' },
   validateDetectionRules: { valid: true, errors: [], warnings: [] },
   beginSsoLink: { authorizationUrl: 'https://idp/authorize' },
+  testMetricFormula: { compileError: null, value: '12' },
+  calculatedMetricPlan: { version: 3, calculated: [{ key: 'power' }], measured: [] },
 };
 
 // serve answers a request the way a server running schemas does: validation first, refusing with
@@ -240,6 +249,39 @@ it('reads and saves certificate renewal settings against the previous release SD
   await expect(getProvisioningProfile('meter-fleet')).resolves.toMatchObject(renewalPolicy);
   await expect(setProvisioningProfileRenewal('meter-fleet', { enabled: false, graceSeconds: 0 }))
     .resolves.toEqual(renewalPolicy);
+  expect(gqlMock).toHaveBeenCalledTimes(2);
+});
+
+describe.each(['current', 'previous'] as const)('calculated metrics against the %s release SDL', (release) => {
+  beforeEach(() => {
+    const doc = release === 'current' ? sdl('device-management') : readFileSync(resolve(process.cwd(),
+      '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8');
+    serve({ 'device-management': buildASTSchema(parse(doc)) });
+  });
+  const requests = release === 'current' ? 1 : 2;
+
+  it('checks a formula', async () => {
+    const vars = { profileToken: 'p', expression: 'metrics["a"] * 2.0', dataType: 'DOUBLE', sample: [{ key: 'a', value: '6' }] };
+    const got = await testMetricFormula({ ...vars, windows: [] });
+    expect(got.value).toBe('12');
+    if (release === 'previous') expect(got.windows).toEqual([]);
+    expect(gqlMock).toHaveBeenCalledTimes(requests);
+    expect(gqlMock.mock.lastCall?.[2]).toEqual(release === 'current' ? { ...vars, windows: [] } : vars);
+  });
+
+  it('reads the plan', async () => {
+    const got = await getCalculatedMetricPlan('p', 3);
+    expect(got.calculated[0].key).toBe('power');
+    if (release === 'previous') expect(got.calculated[0].windows).toEqual([]);
+    expect(gqlMock).toHaveBeenCalledTimes(requests);
+  });
+});
+
+it('propagates another calculated metric failure without a second request', async () => {
+  const err = new GraphQLRequestError('Forbidden', 200, [{ message: 'Forbidden' }]);
+  gqlMock.mockRejectedValue(err);
+  await expect(testMetricFormula({ profileToken: 'p', expression: '1.0', dataType: 'DOUBLE', sample: [] })).rejects.toBe(err);
+  await expect(getCalculatedMetricPlan('p')).rejects.toBe(err);
   expect(gqlMock).toHaveBeenCalledTimes(2);
 });
 
