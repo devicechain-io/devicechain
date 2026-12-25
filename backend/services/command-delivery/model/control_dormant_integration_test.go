@@ -8,6 +8,7 @@ package model
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -350,4 +351,43 @@ WHERE relation = '"command-delivery".commands'::regclass AND mode = 'ShareLock'
 	require.ErrorIs(t, err, errControlDeferred)
 	require.False(t, clear)
 	setGuard("commands", " DISABLE TRIGGER dc_enforce_dispatch_control")
+}
+
+func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
+	// The statements of a build with the checks off; TestShadowSendCostPostgres pins the others.
+	require.False(t, control.Enforced)
+	api := newPostgresApi(t)
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "off"), 5*time.Second)
+	defer cancel()
+	api.EnqueueValidator = &stubValidator{incarnation: 4}
+	lock := api.RDB.DB(core.WithSystemContext(ctx)).Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "command-delivery".unit_admission_gates, "command-delivery".command_units IN ACCESS EXCLUSIVE MODE`).Error)
+	record := &unitSQL{Interface: api.RDB.Database.Logger}
+	api.RDB.Database.Logger = record
+	ctx = context.WithValue(ctx, unitSQLKey{}, record)
+	req := &CommandCreateRequest{Token: "new", DeviceToken: "dev", Name: "reset"}
+	c, err := api.CreateCommand(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 5, len(record.queries))
+	replay, err := api.CreateCommand(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, c.ID, replay.ID)
+	// Captured from origin/main 0ca270971 with the same request and validator.
+	want, err := os.ReadFile("testdata/direct-enqueue.sql")
+	require.NoError(t, err)
+	// The file starts with the license header, written as SQL comments.
+	text := strings.ReplaceAll(string(want), "\r\n", "\n")
+	for strings.HasPrefix(text, "--") {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	require.Equal(t, text, strings.Join(record.queries, "\n")+"\n")
+
+	record.queries = nil
+	api.BatchValidator = &countingValidator{}
+	batch, err := api.CreateCommandBatch(ctx, batchRequest("off-batch", deviceTokens(1000)))
+	require.NoError(t, err)
+	require.Equal(t, 1000, batch.Accepted)
+	require.Equal(t, 11, len(record.queries))
+	t.Log("replacement off: 5 direct statements and 11 batch statements")
 }
