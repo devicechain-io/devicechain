@@ -79,6 +79,13 @@ func (p *OwnerProcess) AnswerRoutes(raw []byte, apply func(RouteControl) ([]Rout
 	if err != nil {
 		return nil, err
 	}
+	// A query that finds no user leaves an empty list, which the encoding omits
+	// and so could not read back.
+	for i := range routes {
+		if len(routes[i].Users) == 0 {
+			routes[i].Users = nil
+		}
+	}
 	sum := sha256.Sum256(raw)
 	return ownerBytes(routeControlAnswer{sum[:], routes})
 }

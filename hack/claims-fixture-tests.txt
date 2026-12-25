@@ -80,3 +80,5 @@ backend/services/command-delivery postgres TestPublisherDecisionRecordPG
 backend/services/command-delivery postgres TestPublisherDecisionEndsSendsPG
 backend/services/command-delivery postgres TestPublisherAnswersOnListenerPG
 backend/services/command-delivery postgres TestPublisherReviewClearsStoppedBootPG
+backend/services/device-management postgres TestClaimsV20DMRouteAnswerPostgres
+backend/services/command-delivery postgres TestClaimsV20CDRouteAnswerPostgres

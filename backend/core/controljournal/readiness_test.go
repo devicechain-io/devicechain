@@ -242,7 +242,7 @@ func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
 	_, ok = j.admitReadiness(now)
 	require.False(t, ok, "a second read while one runs")
 	release()
-	clock = clock.Add(readinessSpacing - time.Millisecond)
+	clock = clock.Add(ReadinessSpacing - time.Millisecond)
 	_, ok = j.admitReadiness(now)
 	require.False(t, ok, "a read before the spacing has passed")
 	clock = clock.Add(time.Millisecond)

@@ -257,18 +257,18 @@ const (
 	// journal pool with the live SHADOW writer and the floor workers, whose own
 	// deadlines are a second, so a read must finish well inside one.
 	readinessBudget = 500 * time.Millisecond
-	// readinessSpacing is the least time between two reads in one process, so a
+	// ReadinessSpacing is the least time between two reads in one process, so a
 	// caller that loops (or a peer that can mint the evidence subject) cannot keep
 	// the pool busy: reads use at most a third of it.
-	readinessSpacing = time.Second
+	ReadinessSpacing = time.Second
 )
 
 // ErrReadinessBusy refuses an evidence read while another runs or the last one
-// finished less than readinessSpacing ago. The caller reports the evidence as
+// finished less than ReadinessSpacing ago. The caller reports the evidence as
 // unavailable; it is never read as an empty store.
 var ErrReadinessBusy = errors.New("control admission readiness evidence is busy")
 
-// admitReadiness lets one evidence read run at a time, spaced readinessSpacing
+// admitReadiness lets one evidence read run at a time, spaced ReadinessSpacing
 // apart. The returned release must be called when the read ends.
 func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool) {
 	if !j.readinessBusy.CompareAndSwap(false, true) {
@@ -279,7 +279,7 @@ func (j *Journal) admitReadiness(now func() time.Time) (release func(), ok bool)
 		return nil, false
 	}
 	return func() {
-		j.readinessNext.Store(now().Add(readinessSpacing).UnixNano())
+		j.readinessNext.Store(now().Add(ReadinessSpacing).UnixNano())
 		j.readinessBusy.Store(false)
 	}, true
 }
