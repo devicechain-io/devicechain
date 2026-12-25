@@ -4,13 +4,13 @@
 package runtime
 
 import (
-	"bytes"
 	"container/list"
-	"encoding/binary"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -60,13 +60,18 @@ type windowKey struct {
 	incarnation    uint64
 }
 
+// deviceWindows is one device's windows, as they are held and as they are saved.
 type deviceWindows struct {
-	key  windowKey
-	rule string // the version's entry: a device that moves to another version starts again
-	seen int64  // broker time of the last reading, in ns
-	kept []byte // calcfield.Windows.Append
-	size int    // reserved for it, whatever kept takes now
+	Rule        string `json:"rule"` // the version's entry: a device that moves to another version starts again
+	Device      string `json:"device"`
+	Incarnation uint64 `json:"incarnation"`
+	Seen        int64  `json:"seen"` // broker time of the last reading, in ns
+	Kept        []byte `json:"kept"` // calcfield.Windows.Append
+	tenant      string
+	size        int // reserved for it, whatever it takes now
 }
+
+func (d *deviceWindows) key() windowKey { return windowKey{d.tenant, d.Device, d.Incarnation} }
 
 // NewWindowStore builds an empty store. record counts each formula's outcome and late a reading
 // that was too old for a window.
@@ -100,14 +105,14 @@ func (s *WindowStore) Apply(tenant string, ev *resolvedevent.ResolvedEvent, appe
 		return nil
 	}
 	w := sr.Windowed
-	d := s.device(windowKey{tenant, ev.SourceDeviceToken, ev.DeviceIncarnation}, sr, appended)
+	d := s.device(ev.SourceDeviceToken, ev.DeviceIncarnation, sr, appended)
 	if d == nil {
 		for range w.metas {
 			s.record(WindowOverLimit)
 		}
 		return nil
 	}
-	state := s.decode(w, d.kept)
+	state := s.decode(w, d.Kept)
 	samples := make([]resolvedevent.ResolvedMeasurementsEntry, len(p.Entries))
 	var computed []resolvedevent.ResolvedMeasurementsEntry
 	for i, sample := range p.Entries {
@@ -131,7 +136,7 @@ func (s *WindowStore) Apply(tenant string, ev *resolvedevent.ResolvedEvent, appe
 			computed = append(computed, resolvedevent.ResolvedMeasurementsEntry{Entries: values, OccurredTime: sample.OccurredTime})
 		}
 	}
-	d.kept = w.windows.Append(d.kept[:0], state)
+	d.Kept = w.windows.Append(d.Kept[:0], state)
 	if len(computed) == 0 {
 		return nil
 	}
@@ -175,53 +180,54 @@ func computedOutput(sr *ScopedRule, ev *resolvedevent.ResolvedEvent, computed []
 
 // device finds the device's windows, or makes room for them. It is nil when there is none. A
 // device already held always keeps its place.
-func (s *WindowStore) device(key windowKey, sr *ScopedRule, appended time.Time) *deviceWindows {
+func (s *WindowStore) device(device string, incarnation uint64, sr *ScopedRule, appended time.Time) *deviceWindows {
 	now := appended.UnixNano()
 	if appended.IsZero() {
 		now = 0
 	}
 	if last := s.order.Back(); last != nil {
-		now = max(now, last.Value.(*deviceWindows).seen)
+		now = max(now, last.Value.(*deviceWindows).Seen)
 	}
-	for e := s.order.Front(); e != nil && e.Value.(*deviceWindows).seen < now-int64(windowIdle); e = s.order.Front() {
+	for e := s.order.Front(); e != nil && e.Value.(*deviceWindows).Seen < now-int64(windowIdle); e = s.order.Front() {
 		s.remove(e)
 	}
-	if e := s.devices[key]; e != nil {
+	if e := s.devices[windowKey{sr.Tenant, device, incarnation}]; e != nil {
 		d := e.Value.(*deviceWindows)
-		if d.rule == sr.id() {
-			d.seen = now
+		if d.Rule == sr.id() {
+			d.Seen = now
 			s.order.MoveToBack(e)
 			return d
 		}
 		s.remove(e)
 	}
-	d := &deviceWindows{key: key, rule: sr.id(), seen: now, size: reserved(key, sr)}
-	if s.size+d.size > WindowBytesPerPartition || s.byTenant[key.tenant]+d.size > s.tenantLimit {
+	d := &deviceWindows{Rule: sr.id(), Device: device, Incarnation: incarnation, Seen: now}
+	d.reserve(sr)
+	if s.size+d.size > WindowBytesPerPartition || s.byTenant[sr.Tenant]+d.size > s.tenantLimit {
 		return nil
 	}
 	s.insert(d)
 	return d
 }
 
-// reserved is the most a device can add to the snapshot: its entry in base64, with the name of its
-// version, which others may share.
-func reserved(key windowKey, sr *ScopedRule) int {
-	const numbers = 6 * binary.MaxVarintLen64
-	return (sr.Windowed.windows.MaxSize() + len(sr.id()) + len(key.tenant) + len(key.device) + numbers) * 4 / 3
+// reserve sets the tenant and the size: the most the device can add to the snapshot.
+func (d *deviceWindows) reserve(sr *ScopedRule) {
+	d.tenant = sr.Tenant
+	empty, _ := json.Marshal(deviceWindows{Rule: d.Rule, Device: d.Device, Incarnation: d.Incarnation, Seen: math.MinInt64, Kept: []byte{}})
+	d.size = len(empty) + len(",") + base64.StdEncoding.EncodedLen(sr.Windowed.windows.MaxSize())
 }
 
 func (s *WindowStore) insert(d *deviceWindows) {
-	s.devices[d.key] = s.order.PushBack(d)
+	s.devices[d.key()] = s.order.PushBack(d)
 	s.size += d.size
-	s.byTenant[d.key.tenant] += d.size
+	s.byTenant[d.tenant] += d.size
 }
 
 func (s *WindowStore) remove(e *list.Element) {
 	d := s.order.Remove(e).(*deviceWindows)
-	delete(s.devices, d.key)
+	delete(s.devices, d.key())
 	s.size -= d.size
-	if s.byTenant[d.key.tenant] -= d.size; s.byTenant[d.key.tenant] == 0 {
-		delete(s.byTenant, d.key.tenant)
+	if s.byTenant[d.tenant] -= d.size; s.byTenant[d.tenant] == 0 {
+		delete(s.byTenant, d.tenant)
 	}
 }
 
@@ -244,13 +250,13 @@ func (s *WindowStore) decode(w *Windowed, kept []byte) []calcfield.WindowState {
 
 // RemoveMatching drops the windows kept for every matching entry id.
 func (s *WindowStore) RemoveMatching(match func(rule string) bool) int {
-	return s.removeWhere(func(d *deviceWindows) bool { return match(d.rule) })
+	return s.removeWhere(func(d *deviceWindows) bool { return match(d.Rule) })
 }
 
 // DropSeries is Engine.DropSeries for the windows. No alarm is raised here, so only a predicate
 // that drops everything of a device drops anything.
 func (s *WindowStore) DropSeries(device string, stale func(rule string, raisedAt time.Time, raised bool) bool) int {
-	return s.removeWhere(func(d *deviceWindows) bool { return d.key.device == device && stale(d.rule, time.Time{}, false) })
+	return s.removeWhere(func(d *deviceWindows) bool { return d.Device == device && stale(d.Rule, time.Time{}, false) })
 }
 
 func (s *WindowStore) removeWhere(match func(*deviceWindows) bool) int {
@@ -284,11 +290,8 @@ func (s *WindowStore) Devices(visit func(tenant, device string)) {
 const windowSection = "windows"
 
 type windowSnapshot struct {
-	Version int      `json:"v"`
-	Rules   []string `json:"rules"`
-	// Devices is every device in the order they were last heard from. Strings and kept windows
-	// are preceded by their length, and a version is its place in Rules.
-	Devices []byte `json:"devices"`
+	Version int              `json:"v"`
+	Devices []*deviceWindows `json:"devices"` // in the order they were last heard from
 }
 
 const windowSnapshotVersion = 1
@@ -301,38 +304,19 @@ func (s *WindowStore) AppendSnapshot(engine []byte) ([]byte, error) {
 	if len(engine) < 2 || engine[0] != '{' || engine[len(engine)-1] != '}' {
 		return nil, errors.New("the engine's snapshot is not a JSON object")
 	}
-	snap := windowSnapshot{Version: windowSnapshotVersion}
-	at := map[string]int{}
-	field := func(b []byte) {
-		snap.Devices = binary.AppendUvarint(snap.Devices, uint64(len(b)))
-		snap.Devices = append(snap.Devices, b...)
-	}
+	snap := windowSnapshot{Version: windowSnapshotVersion, Devices: make([]*deviceWindows, 0, s.order.Len())}
 	for e := s.order.Front(); e != nil; e = e.Next() {
-		d := e.Value.(*deviceWindows)
-		i, ok := at[d.rule]
-		if !ok {
-			i = len(snap.Rules)
-			at[d.rule] = i
-			snap.Rules = append(snap.Rules, d.rule)
-		}
-		snap.Devices = binary.AppendUvarint(snap.Devices, uint64(i))
-		field([]byte(d.key.device))
-		snap.Devices = binary.AppendUvarint(snap.Devices, d.key.incarnation)
-		snap.Devices = binary.AppendVarint(snap.Devices, d.seen)
-		field(d.kept)
+		snap.Devices = append(snap.Devices, e.Value.(*deviceWindows))
 	}
 	section, err := json.Marshal(snap)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, len(engine)+len(section)+len(windowSection)+4)
-	out = append(out, engine[:len(engine)-1]...)
-	if len(engine) > 2 {
-		out = append(out, ',')
+	comma := ","
+	if len(engine) == 2 {
+		comma = ""
 	}
-	out = append(out, `"`+windowSection+`":`...)
-	out = append(out, section...)
-	return append(out, '}'), nil
+	return slices.Concat(engine[:len(engine)-1], []byte(comma+`"`+windowSection+`":`), section, []byte("}")), nil
 }
 
 // Restore loads the windows from a snapshot AppendSnapshot wrote. Those of an entry that is gone or
@@ -347,43 +331,12 @@ func (s *WindowStore) Restore(snapshot []byte) error {
 	if v := outer.Windows.Version; v != windowSnapshotVersion {
 		return fmt.Errorf("windows of format %d in the snapshot, want %d", v, windowSnapshotVersion)
 	}
-	r := bytes.NewReader(outer.Windows.Devices)
-	var bad error
-	number := func() uint64 {
-		n, err := binary.ReadUvarint(r)
-		bad = errors.Join(bad, err)
-		return n
-	}
-	field := func() []byte {
-		n := number()
-		if n > uint64(r.Len()) {
-			bad = errors.Join(bad, calcfield.ErrWindowState)
-			return nil
+	for _, d := range outer.Windows.Devices {
+		sr, ok := s.reg.Lookup(d.Rule)
+		if ok && sr.Windowed != nil && sr.Windowed.windows.Decode(d.Kept, sr.Windowed.windows.New()) == nil {
+			d.reserve(sr)
+			s.insert(d)
 		}
-		b := make([]byte, n)
-		_, _ = r.Read(b)
-		return b
-	}
-	for r.Len() > 0 {
-		rule := number()
-		d := &deviceWindows{key: windowKey{device: string(field()), incarnation: number()}}
-		var err error
-		d.seen, err = binary.ReadVarint(r)
-		d.kept = field()
-		if bad = errors.Join(bad, err); bad != nil {
-			return bad
-		}
-		if rule >= uint64(len(outer.Windows.Rules)) {
-			return calcfield.ErrWindowState
-		}
-		d.rule = outer.Windows.Rules[rule]
-		sr, ok := s.reg.Lookup(d.rule)
-		if !ok || sr.Windowed == nil || sr.Windowed.windows.Decode(d.kept, sr.Windowed.windows.New()) != nil {
-			continue
-		}
-		d.key.tenant = sr.Tenant
-		d.size = reserved(d.key, sr)
-		s.insert(d)
 	}
 	return nil
 }

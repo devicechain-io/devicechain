@@ -6,6 +6,7 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"testing"
 	"time"
@@ -188,7 +189,9 @@ func TestTheLimitsAdmitNoNewDevice(t *testing.T) {
 
 func (r *storeRig) reservedFor(device string) int {
 	sr := r.reg.windowedFor("acme", windowedVersion)
-	return reserved(windowKey{"acme", device, 42}, sr)
+	d := deviceWindows{Rule: sr.id(), Device: device, Incarnation: 42}
+	d.reserve(sr)
+	return d.size
 }
 
 // What is reserved for a device covers what it takes in the snapshot, with its windows full of the
@@ -234,12 +237,11 @@ func TestTheSnapshotRestoresTheWindows(t *testing.T) {
 	require.NoError(t, gone.Restore(snap))
 	assert.Zero(t, gone.order.Len())
 
-	for name, damaged := range map[string]string{
-		"format": `{"windows":{"v":2}}`, "rule": `{"windows":{"v":1,"rules":[],"devices":"AAFhKgAA"}}`,
-		"cut": `{"windows":{"v":1,"rules":["x"],"devices":"AAk="}}`, "text": `{"windows":{"v":1,"devices":"%"}}`,
-	} {
-		assert.Error(t, newStoreRig(t, 0).store.Restore([]byte(damaged)), name)
-	}
+	assert.Error(t, newStoreRig(t, 0).store.Restore([]byte(`{"windows":{"v":2}}`)))
+	assert.Error(t, newStoreRig(t, 0).store.Restore([]byte(`{"windows":{"v":1,"devices":"AA"}}`)))
+	cut := newStoreRig(t, 0)
+	require.NoError(t, cut.store.Restore(regexp.MustCompile(`"kept":"[^"]*"`).ReplaceAll(snap, []byte(`"kept":"AA=="`))))
+	assert.Zero(t, cut.store.order.Len(), "windows that cannot be read are left out")
 }
 
 func TestWindowsAreDroppedByDeviceAndByEntry(t *testing.T) {

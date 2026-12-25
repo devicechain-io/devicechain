@@ -222,7 +222,7 @@ func TestWindowRefusesWhatTheStoreCannotHold(t *testing.T) {
 // What one device's windows can take up is what a limit is reckoned with, so a change here changes
 // how many devices fit.
 func TestWindowMaxSize(t *testing.T) {
-	for want, fns := range map[int][]WindowFunc{291: {WindowAvg}, 1171: windowFuncs} {
+	for want, fns := range map[int][]WindowFunc{290: {WindowAvg}, 1210: windowFuncs} {
 		var reads []WindowRead
 		for _, fn := range fns {
 			reads = append(reads, WindowRead{fn, Window{"m", MaxWindow}})

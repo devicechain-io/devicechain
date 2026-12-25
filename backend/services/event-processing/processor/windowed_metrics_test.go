@@ -422,7 +422,7 @@ func TestDamagedWindowsDoNotStopDetection(t *testing.T) {
 	r.feed(windowedReading("d1", 0, "temp", "10"))
 	r.rp.snapshotFn = func() ([]byte, error) {
 		b, err := r.rp.engine.Snapshot()
-		return append(b[:len(b)-1], `,"windows":{"v":1,"rules":[],"devices":"AA=="}}`...), err
+		return append(b[:len(b)-1], `,"windows":{"v":1,"devices":"AA"}}`...), err
 	}
 	r.settle()
 	r.restart()

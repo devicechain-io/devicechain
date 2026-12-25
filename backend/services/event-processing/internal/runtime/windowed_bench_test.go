@@ -120,7 +120,9 @@ func fullWindows(t testing.TB, all bool) *WindowStore {
 		t.Fatal("the bench metrics do not compile")
 	}
 	windows := NewWindowStore(NewRuleRegistry(scoped), WindowBytesPerPartition, func(string) {}, func() {})
-	devices := WindowBytesPerPartition / reserved(windowKey{"acme", "device-000000", 42}, &scoped[0])
+	one := deviceWindows{Rule: scoped[0].id(), Device: "device-000000", Incarnation: 42}
+	one.reserve(&scoped[0])
+	devices := WindowBytesPerPartition / one.size
 	for i := range 21 {
 		for d := range devices {
 			ev := reading(time.Duration(i)*30*time.Second, "temp", fmt.Sprint(20+float64((i*d)%97)/7))
