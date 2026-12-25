@@ -8,6 +8,8 @@
 #
 # <module> <package dir> <TestName> <cause>  # reason
 backend/core control TestBuildGateDoesNotApplyAnEnforceFixture off-build  # checks the switched-off build
+backend/core control TestInterlockV1 off-build  # pins that an ENFORCE fixture resolves to SHADOW, as the switched-off build does
+backend/core controljournal TestBoundaryOnlyAttributesVerifiedTenantPolicy off-build  # pins that an ENFORCE fixture resolves to SHADOW, as the switched-off build does
 backend/core controljournal TestOwnerTransportCompiledOff off-build  # checks the switched-off build
 backend/services/command-delivery . TestAStopRetriesAndReportsABootItCannotRemove needs-pg  # stop ORDER is covered only by the claims_dormant run; the drain itself by model TestClaimsV20CDBrokerDormantPostgres
 backend/services/command-delivery . TestBrokerWiringOff off-build  # checks the switched-off build
