@@ -17,13 +17,24 @@ import (
 )
 
 // CallGate posts one signed handoff envelope to a command-delivery pod and returns its answer and
-// HTTP status; what a status means is the caller's. Compiled off, it refuses before it dials.
+// HTTP status; what a status means is the caller's. For a view the body is the tenant, which this
+// process signs. Compiled off, it refuses before it dials.
 func (p *OwnerProcess) CallGate(ctx context.Context, ip, step string, body []byte) ([]byte, OwnerBoot, int, error) {
-	self, issuer, _, err := p.endorsed(time.Now())
-	if !control.Enforced || net.ParseIP(ip) == nil || err != nil {
+	if !control.Enforced || net.ParseIP(ip) == nil {
 		return nil, OwnerBoot{}, 0, ErrOwnerProof
 	}
-	return callGate(ctx, net.JoinHostPort(ip, OwnerRPCPort), self, issuer, step, body)
+	return p.callGate(ctx, net.JoinHostPort(ip, OwnerRPCPort), step, body)
+}
+
+func (p *OwnerProcess) callGate(ctx context.Context, address, step string, body []byte) ([]byte, OwnerBoot, int, error) {
+	self, issuer, evidence, err := p.endorsed(time.Now())
+	if err == nil && step == "view" && len(body) != 0 {
+		body, err = p.signCaller(PurposeGateView, evidence, body)
+	}
+	if err != nil {
+		return nil, OwnerBoot{}, 0, ErrOwnerProof
+	}
+	return callGate(ctx, address, self, issuer, step, body)
 }
 
 // endorsedBy verifies a registry endorsement signed by issuer and current at now.
@@ -66,7 +77,7 @@ func gatePeer(self OwnerBoot, issuer ed25519.PublicKey, cs tls.ConnectionState, 
 }
 
 func callGate(ctx context.Context, address string, self OwnerBoot, issuer ed25519.PublicKey, step string, body []byte) ([]byte, OwnerBoot, int, error) {
-	if len(body) <= activationEvidenceHeader || len(body) > MaxOwnerBytes || step != "seal" && step != "reopen" {
+	if len(body) <= activationEvidenceHeader || len(body) > MaxOwnerBytes || step != "seal" && step != "reopen" && step != "view" {
 		return nil, OwnerBoot{}, 0, ErrOwnerProof
 	}
 	return postEndorsed(ctx, address, gatePrefix+step, self, issuer, func(OwnerBoot) ([]byte, error) { return body, nil })

@@ -7,130 +7,57 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
-	"slices"
 	"sync"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
-	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	h "github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/handoff/identity"
 )
 
-type dispatchCredentials interface {
-	Prepare(context.Context, cj.DispatchTenant, ...h.Operation) error
-	Local(cj.DispatchScope, time.Time) (h.Certification, error)
-}
-
-// serviceTokens is command-delivery's own service token, the one it holds from
-// user-management for its evidence calls.
-type serviceTokens interface {
-	CachedToken() string
-	Warm(context.Context) error
-}
-
 // BrokerProofs authenticates both ends of the local MQTT exchange.
 type BrokerProofs struct {
-	client dispatchCredentials
-	signer crypto.Signer
-	issuer func() string // user-management's own name for itself; "" until known
-	warm   func(context.Context) error
-	key    func(string) *rsa.PublicKey
+	identity.Live
 
 	mu       sync.Mutex
 	finished map[string]h.Settlement // nonce -> the definite result this boot saw
 	running  map[string]struct{}     // nonces whose publish this boot has entered and not left
 }
 
-func NewBrokerProofs(ms *core.Microservice, owner *cj.OwnerProcess, svc serviceTokens) *BrokerProofs {
-	if !control.Enforced || owner == nil || svc == nil {
-		return nil
+func NewBrokerProofs(ms *core.Microservice, owner *cj.OwnerProcess, svc identity.ServiceTokens) *BrokerProofs {
+	if live := identity.NewLive(ms, owner, svc); live != nil {
+		return &BrokerProofs{Live: *live}
 	}
-	keys := ms.Readiness.Validator
-	issuer := serviceIssuer(svc, func() *auth.Validator { return keys() })
-	client := identity.NewDispatchClient(owner, issuer, func(id string) *rsa.PublicKey {
-		if v := keys(); v != nil {
-			return v.VerificationKey(id)
-		}
-		return nil
-	})
-	return &BrokerProofs{client: client, signer: cj.DispatchSigner{Owner: owner}, issuer: issuer, warm: svc.Warm, key: func(id string) *rsa.PublicKey { return keys().CachedKey(id) }}
-}
-
-// serviceIssuer is the issuer of command-delivery's own current service token,
-// checked against the trusted keys. That is the name user-management signs with
-// now: it moves once, when auth.issuerUrl is switched on and this token renews,
-// and a caller's older token with the previous name cannot change it. Empty
-// means unknown, and every dispatch credential check then refuses.
-func serviceIssuer(svc serviceTokens, validator func() *auth.Validator) func() string {
-	var mu sync.Mutex
-	var seen, name string
-	return func() string {
-		tok := svc.CachedToken()
-		v := validator()
-		if tok == "" || v == nil {
-			return ""
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if tok == seen {
-			return name
-		}
-		claims, err := v.ValidateService(tok)
-		if err != nil {
-			return ""
-		}
-		seen, name = tok, claims.Issuer
-		return name
-	}
+	return nil
 }
 
 func dispatchTenant(b h.Binding) cj.DispatchTenant {
 	return cj.DispatchTenant{Tenant: b.Activation.Tenant, Incarnation: b.Incarnation, Audience: cj.CommandDelivery}
 }
 
-func (p *BrokerProofs) prepare(ctx context.Context, b h.Binding, ops ...h.Operation) error {
-	if tenant, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) || tenant != b.Activation.Tenant {
-		return core.ErrNoTenant
+// tenantFor is the credentials one operation belongs to. The drain proof is read by
+// device-management, so it is certified for that audience; everything else stays here.
+func tenantFor(b h.Binding, op h.Operation) cj.DispatchTenant {
+	t := dispatchTenant(b)
+	if op == h.OpDrained {
+		t.Audience = cj.DeviceManagement
 	}
-	// The expected issuer comes from the service token, so it must be current
-	// before a certificate is fetched and checked against it.
-	if p.warm != nil {
-		if err := p.warm(ctx); err != nil {
-			return err
-		}
-	}
-	return p.client.Prepare(ctx, dispatchTenant(b), ops...)
+	return t
 }
 
-// brokerRenewTimeout leaves most of a settlement's five seconds for its commit.
-const brokerRenewTimeout = 2 * time.Second
+// Callers of prepare and renew never mix audiences.
+func (p *BrokerProofs) prepare(ctx context.Context, b h.Binding, ops ...h.Operation) error {
+	return p.Prepare(ctx, tenantFor(b, ops[0]), ops...)
+}
 
-// renew fetches only the credentials this boot cannot use as they are, so a
-// stalled user-management cannot delay a send or a settlement that needs nothing
-// from it. It uses the network: call it outside every gate lock.
 func (p *BrokerProofs) renew(ctx context.Context, b h.Binding, ops ...h.Operation) error {
-	ctx, cancel := context.WithTimeout(ctx, brokerRenewTimeout)
-	defer cancel()
-	missing := slices.DeleteFunc(ops, func(op h.Operation) bool { _, err := p.local(b, op, time.Now()); return err == nil })
-	if len(missing) == 0 {
-		return nil
-	}
-	return p.prepare(ctx, b, missing...)
+	return p.Renew(ctx, tenantFor(b, ops[0]), ops...)
 }
 
 func (p *BrokerProofs) local(b h.Binding, op h.Operation, now time.Time) (h.Certification, error) {
-	s := dispatchTenant(b).Scope(op)
-	c, err := p.client.Local(s, now)
-	want := s.Expected(c.Producer)
-	want.Issuer = p.issuer()
-	if err != nil || want.Issuer == "" || now.Before(c.IssuedAt) || identity.VerifyDispatch(c, want, p.key(c.IssuerKeyID), now.Add(cj.OwnerClockSkew)) != nil {
-		return h.Certification{}, cj.ErrOwnerProof
-	}
-	return c, nil
+	return p.Local(tenantFor(b, op), op, now)
 }
 
 // Trust names the issuer and key that signed a certificate. A new message needs
@@ -138,8 +65,16 @@ func (p *BrokerProofs) local(b h.Binding, op h.Operation, now time.Time) (h.Cert
 // earlier boot or credential already did, so it needs no live credential, which
 // may have expired or been rotated since: the saved digest still has to match.
 func (p *BrokerProofs) Trust(_ context.Context, b h.Binding, op h.Operation, by h.Producer, kid string, replay bool, now time.Time) (string, *rsa.PublicKey, error) {
-	issuer, key := p.issuer(), p.key(kid)
-	if issuer == "" || key == nil || kid == "" || by.Workload != cj.CommandDelivery {
+	issuer, key, err := p.Issued(kid)
+	if err != nil {
+		return "", nil, err
+	}
+	// device-management's seal and decision. This process holds no credential to compare them with:
+	// user-management certifies only a live, reviewed pod, and the certificate is verified by the caller.
+	if by.Workload == cj.DeviceManagement && (op == h.OpSeal || op == h.OpDecision) {
+		return issuer, key, nil
+	}
+	if by.Workload != cj.CommandDelivery {
 		return "", nil, cj.ErrOwnerProof
 	}
 	if replay {
@@ -153,10 +88,32 @@ func (p *BrokerProofs) Trust(_ context.Context, b h.Binding, op h.Operation, by 
 
 func (p *BrokerProofs) SigningKey(_ context.Context, b h.Binding, op h.Operation, to h.Producer, now time.Time) (h.Certification, crypto.Signer, error) {
 	c, err := p.local(b, op, now)
-	if err != nil || c.Producer != to {
+	// The drain proof goes to device-management; every other answer goes back to this process.
+	addressed := c.Producer == to
+	if op == h.OpDrained {
+		addressed = to.Workload == cj.DeviceManagement
+	}
+	if err != nil || !addressed {
 		return h.Certification{}, nil, cj.ErrOwnerProof
 	}
-	return c, p.signer, nil
+	return c, p.Signer, nil
+}
+
+// PrepareDrain fetches the credential that signs the drain proof, before the gate takes its locks,
+// and only for a seal device-management really signed. The store verifies it again under its locks.
+func (p *BrokerProofs) PrepareDrain(ctx context.Context, in h.Envelope[h.Intent]) error {
+	issuer, key, err := p.Issued(in.Certificate.IssuerKeyID)
+	if err != nil {
+		return err
+	}
+	if in.Certificate.Producer.Workload != cj.DeviceManagement {
+		return cj.ErrOwnerProof
+	}
+	if _, err := identity.Verify(ctx, in, identity.Expected{Issuer: issuer, Key: key, Producer: in.Certificate.Producer,
+		Audience: cj.CommandDelivery, Binding: in.Body.Binding}, time.Now(), nil); err != nil {
+		return err
+	}
+	return p.renew(ctx, in.Body.Binding, h.OpDrained)
 }
 
 // The durable RESERVED -> IN_FLIGHT transition grants one sendRight for the
@@ -249,7 +206,7 @@ func signBroker[T h.ReserveRequest | h.Send | h.Settlement | h.Binding](p *Broke
 	now := time.Now().UTC()
 	c, err := p.local(b, op, now)
 	if err == nil {
-		out, err = identity.Sign(p.signer, c, body, now, c.ValidUntil)
+		out, err = identity.Sign(p.Signer, c, body, now, c.ValidUntil)
 	}
 	return out, err
 }
@@ -305,7 +262,7 @@ func verifyBroker[T h.Reservation | h.Authorization | h.Status](ctx context.Cont
 	if err != nil || c != in.Certificate || c.Producer != want.Holder {
 		return cj.ErrOwnerProof
 	}
-	want.Issuer, want.Key, want.Producer, want.Audience = p.issuer(), p.key(c.IssuerKeyID), c.Producer, cj.CommandDelivery
+	want.Issuer, want.Key, want.Producer, want.Audience = p.Issuer(), p.Key(c.IssuerKeyID), c.Producer, cj.CommandDelivery
 	_, err = identity.Verify(ctx, in, want, now, nil)
 	return err
 }

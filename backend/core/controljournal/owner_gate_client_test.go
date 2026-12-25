@@ -4,6 +4,7 @@
 package controljournal
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -65,4 +66,43 @@ func TestGatePeerBindsTheEndorsementToTheCertificateKey(t *testing.T) {
 	thief, _, _ := ed25519.GenerateKey(rand.Reader)
 	_, err = gatePeer(self, issuer, leaf(thief), time.Now())
 	require.Error(t, err)
+}
+
+// A view has no envelope of its own, so the listener serves it only to a live device-management
+// process of its instance, for the tenant that process signed.
+func TestGateViewServesOnlyALiveDeviceManagement(t *testing.T) {
+	caller, owner := newOperationFixture(t), newOperationFixture(t)
+	boot := caller.op.Boot
+	boot.Area, boot.PodUID, boot.KeyID = CommandDelivery, "cd-pod", ActivationKeyID(owner.p.hello.PublicKey)
+	owner.enrol(t, boot, caller.issuer)
+	api := &gateWire{reply: []byte("{}")}
+	tr := NewOwnerTransport(owner.p, api)
+	addr := serveWire(t, tr, nil)
+	_, peer, status, err := caller.p.callGate(t.Context(), addr, "view", []byte("acme"))
+	require.NoError(t, err)
+	require.Equal(t, 200, status)
+	require.Equal(t, "cd-pod", peer.PodUID)
+	require.Equal(t, []string{"acme"}, api.views)
+
+	_, _, _, err = caller.p.callGate(t.Context(), addr, "view", nil)
+	require.Error(t, err, "no tenant")
+	for name, change := range map[string]func(*OwnerBoot){
+		"another area":     func(b *OwnerBoot) { b.Area = CommandDelivery },
+		"another instance": func(b *OwnerBoot) { b.Instance = "elsewhere" },
+	} {
+		other := newOperationFixture(t)
+		boot := other.op.Boot
+		change(&boot)
+		other.enrol(t, boot, caller.issuer)
+		_, _, status, err = other.p.callGate(t.Context(), addr, "view", []byte("acme"))
+		require.True(t, err != nil || status == 403, name)
+	}
+	_, _, evidence, err := caller.p.endorsed(time.Now())
+	require.NoError(t, err)
+	h := tr.newServer(t.Context()).Handler
+	unit, err := caller.p.signCaller(PurposeUnitClose, evidence, []byte("acme"))
+	require.NoError(t, err)
+	require.Equal(t, 403, gatePost(h, "gate/view", unit).Code, "signed for another step")
+	require.Equal(t, 403, gatePost(h, "gate/view", bytes.Repeat([]byte("a"), 200)).Code, "not signed")
+	require.Len(t, api.views, 1, "a refused caller reached the gate")
 }
