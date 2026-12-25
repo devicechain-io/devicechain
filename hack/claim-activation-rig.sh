@@ -1479,6 +1479,9 @@ refused_batch() {
 
 # The apiprobe campaign is intentionally disabled. Derive absent paths
 # independently from committed observations, not from the readiness answer.
+# The conditions restate controljournal.ObservedPath. A lone command is sent before
+# its verdict is computed, so its dispatch is journalled as WOULD_DEFER for a late
+# verdict or floor. That committed send counts, provided it had read a floor.
 missing_paths() {
   local area="$1" db="$2" paths="$3"
   sql "$db" "SELECT coalesce(jsonb_agg(jsonb_build_object('area','$area','code','PATH_OBSERVATION_MISSING','subject',path)),'[]')
@@ -1486,7 +1489,9 @@ missing_paths() {
     WHERE NOT EXISTS (SELECT 1 FROM \"$area\".control_admission_journal j
       WHERE tenant_id='$tenant' AND j.stage=required.stage AND (required.kind='' OR j.kind=required.kind)
       AND j.inserted_at > now()-interval '7 days' AND j.baseline=required.baseline AND mode='SHADOW' AND action='CONTINUE'
-      AND result IN ('ADMITTED','MANUAL_OVER_HOLD','WOULD_REFUSE'))"
+      AND (result IN ('ADMITTED','MANUAL_OVER_HOLD','WOULD_REFUSE')
+        OR (j.stage='command_dispatch' AND result='WOULD_DEFER' AND reason IN ('VERDICT_EXPIRED','FLOOR_STALE')
+          AND generation IS NOT NULL)))"
 }
 
 # Each shared instance document is a possible login to BOTH stores. A
@@ -1685,11 +1690,10 @@ defect() {
 
 store_controls() {
   local area table trigger definition path filter backup
-  for area in "$dm" "$cd_area"; do
+  for path in shared_attribute command_enqueue command_dispatch; do
+    area="$cd_area"; filter="stage='$path'"
+    if [[ "$path" == shared_attribute ]]; then area="$dm"; filter="stage='attribute_observation' AND kind='DIRECT'"; fi
     table="\"$area\".control_admission_journal"
-    path=shared_attribute
-    filter="stage='attribute_observation' AND kind='DIRECT'"
-    if [[ "$area" == "$cd_area" ]]; then path=command_enqueue; filter="stage='command_enqueue'"; fi
     backup="\"$area\".\"$run-backup\""
     defect "$area" PATH_OBSERVATION_MISSING "$path" \
       "BEGIN; CREATE TABLE $backup AS WITH removed AS (DELETE FROM $table WHERE tenant_id='$tenant' AND $filter RETURNING *) SELECT * FROM removed; COMMIT;" \
