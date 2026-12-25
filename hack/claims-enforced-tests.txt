@@ -216,6 +216,9 @@ backend/services/device-management model TestClaimsPatchPreflightAndHoldConversi
 backend/services/device-management model TestClaimsPostAndSettle enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsPostgresCleanup enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsRefuseAndNeverSettle enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementRefusesAnotherActivationAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementWaitsForAPullAfterTheTypeChange enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestClaimsReplacementWaitsForEarlierSends enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementChecksTheRoutesAgainAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementNeedsRequiredDeviceAuthentication enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsReplacementRefusesATenantThatDoesNotEnforce off-build  # checks the switched-off build
