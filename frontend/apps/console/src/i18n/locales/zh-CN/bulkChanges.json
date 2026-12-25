@@ -9,7 +9,7 @@
   "otaAbortWarning": "中止后仍可下发已预留的明细。只有尚未预留的明细会被取消。",
   "canaryFailed": "请创建并批准新的变更，以更新其余设备。",
   "canaryAmbiguous": "首台设备的结果未知。请先裁定其明细，然后恢复。如果裁定为失败，请创建新的变更。",
-  "title": "批量变更",
+  "title": "更改设置",
   "name": "名称",
   "dispatch": "下发状态",
   "evidence": "证据状态",
@@ -184,5 +184,6 @@
   "summary": "此更改摘要",
   "summaryDevices": "设备",
   "summaryNewValue": "新值",
-  "summaryRemove": "移除该设置"
+  "summaryRemove": "移除该设置",
+  "listDescription": "批量变更：按您设定的速度对多台设备进行同一项更改，并先审阅计划。"
 }

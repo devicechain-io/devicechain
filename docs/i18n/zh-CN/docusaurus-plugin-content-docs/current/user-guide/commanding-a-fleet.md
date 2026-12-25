@@ -13,7 +13,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 批次列表 {#the-batch-list}
 
-在侧边栏中选择 **Devices → Command Batches**（命令批次）。列表按从新到旧显示所有批次。
+在侧边栏中选择 **Operate → Send commands**（运维 → 发送命令）。列表按从新到旧显示所有批次。
 
 <GuideShot id="batches-list" alt="Command Batches 页面，带有 Command 和 Group token 筛选器、Any target 筛选器和 New batch 按钮。列出三个设备列表批次：night-setback，0 of 2 accepted，2 refused，Cancelled；set-setpoint，2 of 2，0 refused，Cancelled；identify，2 of 2，0 refused。" />
 
@@ -96,7 +96,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 三项设置协同工作：
 
-- 窗口在 **Devices → Maintenance Windows**（维护窗口）下定义，包括一个时区和一个或多个每周时段。
+- 窗口在 **Operate → Maintenance windows**（维护窗口）下定义，包括一个时区和一个或多个每周时段。
 - 设备类型在其 **Maintenance window**（维护窗口）字段中指定一个窗口。该类型的每台设备都遵循它。
 - 设备配置文件上的命令定义带有 **Impact**（影响）：Normal（普通）、Disruptive（中断性）或 Destructive（破坏性）。只有中断性和破坏性命令才会等待窗口。普通命令永远不会被暂扣。
 

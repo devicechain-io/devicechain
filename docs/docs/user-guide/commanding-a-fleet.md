@@ -18,9 +18,9 @@ see [Commanding a fleet](/guides/commanding-a-fleet) in the guides.
 
 ## The batch list
 
-Choose **Devices → Command batches** in the sidebar. The list shows every batch, newest first.
+Choose **Operate → Send commands** in the sidebar. The list shows every batch, newest first.
 
-<GuideShot id="batches-list" alt="The Command batches page with Command and Group ID filters, an Any target filter and a New batch button. Three device-list batches are listed: night-setback, 0 of 2 accepted, 2 refused, Cancelled; set-setpoint, 2 of 2, 0 refused, Cancelled; identify, 2 of 2, 0 refused." />
+<GuideShot id="batches-list" alt="The Send commands page with Command and Group ID filters, an Any target filter and a New batch button. Three device-list batches are listed: night-setback, 0 of 2 accepted, 2 refused, Cancelled; set-setpoint, 2 of 2, 0 refused, Cancelled; identify, 2 of 2, 0 refused." />
 
 The columns:
 
@@ -149,7 +149,7 @@ window** is a weekly schedule, in a time zone, that holds those commands until i
 
 Three settings work together:
 
-- A window is defined under **Devices → Maintenance windows**, as a time zone and one or more weekly
+- A window is defined under **Operate → Maintenance windows**, as a time zone and one or more weekly
   slots.
 - A device type is given a window in its **Maintenance window** field. Every device of that type
   follows it.

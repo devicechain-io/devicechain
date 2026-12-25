@@ -36,7 +36,13 @@ type Choice = {
 const AUTOCOMPLETE_MODE = 'list';
 const OVERLAY_CLASS = 'bg-black/55';
 // Words that find a page the way people describe it, not the way it is titled.
-const PAGE_KEYWORDS: Record<string, string> = { '/device-profiles': 'keywordsDeviceProfiles' };
+const PAGE_KEYWORDS: Record<string, string> = {
+  '/device-profiles': 'keywordsDeviceProfiles',
+  '/bulk-changes': 'keywordsBulkChanges',
+  '/command-batches': 'keywordsCommandBatches',
+  '/updates/artifacts': 'keywordsUpdates',
+  '/updates/rollouts': 'keywordsUpdates',
+};
 const fold = (value: string) => value.normalize().toLowerCase();
 
 export default function SearchPalette({

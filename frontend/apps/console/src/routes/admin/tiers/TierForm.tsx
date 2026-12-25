@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/tiers';
 import { NumberField } from '@/components/ui/number-field';
 import { useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';

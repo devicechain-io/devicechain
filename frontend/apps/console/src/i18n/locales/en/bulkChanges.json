@@ -9,7 +9,7 @@
   "otaAbortWarning": "Reserved lines can still post after abort. Only lines without a reservation are cancelled.",
   "canaryFailed": "Create a new change and approve it to update the remaining devices.",
   "canaryAmbiguous": "The first device's outcome is unknown. Resolve its line, then resume. If you resolve it as failed, create a new change.",
-  "title": "Bulk changes",
+  "title": "Change settings",
   "name": "Name",
   "dispatch": "Dispatch status",
   "evidence": "Evidence status",
@@ -184,5 +184,6 @@
   "summary": "Summary of this change",
   "summaryDevices": "Devices",
   "summaryNewValue": "New value",
-  "summaryRemove": "Remove the setting"
+  "summaryRemove": "Remove the setting",
+  "listDescription": "Bulk changes: one change made to many devices, at a pace you set, with a plan you review first."
 }

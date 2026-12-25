@@ -13,8 +13,8 @@
   "maintenanceWindows": "Ventanas de mantenimiento",
   "deviceProfiles": "Perfiles de dispositivo",
   "deviceGroups": "Grupos de dispositivos",
-  "commandBatches": "Lotes de comandos",
-  "bulkChanges": "Cambios masivos",
+  "commandBatches": "Enviar comandos",
+  "bulkChanges": "Cambiar ajustes",
   "ingestFailures": "Fallos de ingesta",
   "assets": "Activos",
   "assetTypes": "Tipos de activo",
@@ -37,7 +37,7 @@
   "managementConsole": "Consola de gestión",
   "adminConsole": "Consola de administración",
   "settings": "Configuración",
-  "updates": "Actualizaciones",
+  "updates": "Actualizar software",
   "artifacts": "Artefactos",
   "signers": "Firmantes",
   "serviceAccounts": "Cuentas de servicio",
@@ -55,5 +55,6 @@
   "alarmMaintenance": "Mantenimiento de alarmas",
   "eventHistory": "Historial de eventos",
   "apiExplorer": "Explorador de API",
-  "path": "Ruta"
+  "path": "Ruta",
+  "operate": "Operar"
 }

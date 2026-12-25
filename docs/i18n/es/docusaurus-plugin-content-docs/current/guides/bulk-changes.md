@@ -26,7 +26,7 @@ Planificar, crear, iniciar, reanudar, revertir y resolver requieren `device:writ
 
 ## Iniciar un cambio en la consola {#console}
 
-Inicia sesión con una cuenta personal que abarque todo el tenant. Abre **Dispositivos → Cambios masivos** con `device:read`. Para ejecutar un cambio, tu rol también necesita `device:write` y `fleet:operate`. Puedes concederlos mediante un rol personalizado. El comodín `*` incluye ambos.
+Inicia sesión con una cuenta personal que abarque todo el tenant. Abre **Operar → Cambiar ajustes** con `device:read`. Para ejecutar un cambio, tu rol también necesita `device:write` y `fleet:operate`. Puedes concederlos mediante un rol personalizado. El comodín `*` incluye ambos.
 
 1. Elige **Iniciar un cambio**. Busca dispositivos o pega hasta 10 000 tokens, uno por línea. Asigna un nombre al cambio e introduce una clave de configuración SHARED declarada. Elige el tipo y el valor o selecciona **Eliminar ajuste**.
 2. Define la frecuencia de envío, los umbrales de pausa opcionales y el plazo de respuesta. Pulsa **Ver plan**. Comprueba los destinos, los totales admitidos y rechazados y los ejemplos de rechazos. Vuelve atrás para corregir la lista o los ajustes y revisar el plan de nuevo.
@@ -41,7 +41,7 @@ El flujo de configuración anterior usa listas explícitas de dispositivos. Si f
 
 ## Desplegar firmware en una lista ordenada de dispositivos {#firmware}
 
-1. En **Dispositivos → Cambios masivos**, elige **Iniciar un cambio → Actualizar firmware** cuando el tipo esté disponible. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `artifact:read` y `artifact:write`. Si tu perfil no incluye el área `update-management` (los perfiles `default` y `full` sí la incluyen), actívala con `--enable-area update-management`.
+1. En **Operar → Cambiar ajustes**, elige **Iniciar un cambio → Actualizar firmware** cuando el tipo esté disponible. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `artifact:read` y `artifact:write`. Si tu perfil no incluye el área `update-management` (los perfiles `default` y `full` sí la incluyen), actívala con `--enable-area update-management`.
 2. Introduce el token del artefacto disponible y los tokens de los dispositivos en el orden de despliegue. Define la tasa y el máximo simultáneo. Para exigir que el primer dispositivo se actualice antes de reservar los demás, activa la opción de prueba. El despliegue empieza por el dispositivo de prueba; no se garantiza el orden en que empiezan los demás.
 3. Revisa la huella del artefacto, el firmante registrado y los destinos en la vista previa. Crea el cambio y revisa el contrato sellado. Si pierdes la respuesta de creación, repite la misma solicitud con el mismo token. Si cambió la huella o el firmante, revisa el nuevo contrato sellado antes de aprobarlo. Usa la huella del contrato sellado para iniciar.
 4. Consulta las reservas y el resultado de cada intento. Pausar y abortar detienen las nuevas reservas. Si la reserva de una línea ya se confirmó, aún puede enviarse y recibir un resultado. Abortar cancela las líneas que seguían planificadas. Consulta el cambio si pierdes la respuesta de un control. Un intento con resultado desconocido conserva su plaza. Si un operador lo cancela, libera la plaza sin consumir el presupuesto de fallos. Si falla el primer dispositivo de prueba, el cambio se pausa e indica el motivo. Para actualizar los restantes, crea un cambio nuevo y aprueba su contrato.

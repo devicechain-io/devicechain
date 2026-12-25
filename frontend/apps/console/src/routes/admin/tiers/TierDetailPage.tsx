@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/tiers';
 import { AreaGate } from '@/components/AreaUnavailable';
 import { AREA } from '@/lib/capabilities';
 import { useNavigate, useParams } from 'react-router-dom';

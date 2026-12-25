@@ -18,5 +18,8 @@
   "moveKeys": "↑ ↓ 移动",
   "openKey": "回车 打开",
   "closeKey": "Esc 关闭",
-  "keywordsDeviceProfiles": "规则 指标 命令 rules metrics commands"
+  "keywordsDeviceProfiles": "规则 指标 命令 rules metrics commands",
+  "keywordsBulkChanges": "批量变更 bulk changes",
+  "keywordsCommandBatches": "命令批次 command batches",
+  "keywordsUpdates": "更新 固件 updates firmware"
 }

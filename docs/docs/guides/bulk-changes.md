@@ -26,7 +26,7 @@ Planning, creating, starting, resuming, reversing and resolving require `device:
 
 ## Start a change in the Console {#console}
 
-Sign in with a personal account that covers the whole tenant. Open **Devices → Bulk changes** with `device:read`. To run a change, your role also needs both `device:write` and `fleet:operate`. A custom role can grant these permissions. The wildcard `*` includes both.
+Sign in with a personal account that covers the whole tenant. Open **Operate → Change settings** with `device:read`. To run a change, your role also needs both `device:write` and `fleet:operate`. A custom role can grant these permissions. The wildcard `*` includes both.
 
 1. Choose **Start a change**. Search for devices or paste up to 10,000 tokens, one per line. Give the change a name and enter one declared SHARED configuration key. Choose a value type and enter the value, or choose **Remove setting**.
 2. Set the posting rate, optional pause thresholds and response deadline. Choose **Preview plan**. Check the targets, admitted and refused totals, and examples of refusals. Use **Back** to correct the list or settings and preview again.
@@ -41,7 +41,7 @@ The configuration workflow above uses explicit device lists. If activation is pe
 
 ## Roll out firmware to an ordered device list {#firmware}
 
-1. In **Devices → Bulk changes**, choose **Start a change → Update firmware** when the kind is available. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `artifact:read` and `artifact:write`. If your profile does not include the `update-management` area (the `default` and `full` profiles do), enable it with `--enable-area update-management`.
+1. In **Operate → Change settings**, choose **Start a change → Update firmware** when the kind is available. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `artifact:read` and `artifact:write`. If your profile does not include the `update-management` area (the `default` and `full` profiles do), enable it with `--enable-area update-management`.
 2. Enter the available artifact's token and the device tokens in rollout order. Set the rate and maximum in flight. To require the first device to update before the others can reserve, select the canary option. The rollout starts with the canary; the order in which the other devices start is not guaranteed.
 3. Preview the artifact digest, recorded signer and targets. Create the change, then review its sealed contract. If the create reply is lost, retry the same request and token. If the digest or signer changed, review the newly sealed contract before approving it. Start with the sealed contract digest.
 4. Inspect reserved lines and the exact attempt outcomes. Pause and abort stop new reservations. A line whose reservation committed can still post and settle. Abort cancels lines that were still planned. Read back the change after a lost control reply. An unknown attempt still occupies a slot. An operator cancellation frees its slot without spending the failure budget. A failed canary pauses the change with its reason. To update the remaining devices, create a new change and approve its contract.

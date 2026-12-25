@@ -64,7 +64,7 @@ describe('Bulk changes list', () => {
     visit();
 
     await screen.findByRole('link', { name: 'Newest change' });
-    expect(screen.getByRole('heading', { level: 1, name: 'Bulk changes' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Change settings' })).toBeTruthy();
     expect(screen.queryByText('Preview')).toBeNull();
     expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['Newest change', 'Older change']);
     expect(screen.getByRole('link', { name: 'Newest change' }).getAttribute('href')).toBe('/bulk-changes/newest');

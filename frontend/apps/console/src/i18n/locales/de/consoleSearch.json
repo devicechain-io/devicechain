@@ -18,5 +18,8 @@
   "moveKeys": "↑ ↓ Auswählen",
   "openKey": "Eingabe Öffnen",
   "closeKey": "Esc Schließen",
-  "keywordsDeviceProfiles": "Regeln, Metriken, Befehle"
+  "keywordsDeviceProfiles": "Regeln, Metriken, Befehle",
+  "keywordsBulkChanges": "Massenänderungen",
+  "keywordsCommandBatches": "Befehlsstapel",
+  "keywordsUpdates": "Updates, Firmware"
 }

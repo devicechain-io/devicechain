@@ -37,6 +37,7 @@ import {
   UserCog,
   Users,
   Webhook,
+  Wrench,
   type LucideIcon,
   KeyRound,
   LockKeyhole,
@@ -156,16 +157,22 @@ export const NAV: NavNode[] = [
         hintKey: 'deviceProfilesHint',
       },
       { labelKey: 'deviceGroups', href: '/device-groups', icon: Layers, requires: 'device:read' },
+    ],
+  },
+  {
+    // Acting on many devices, and at a good moment. Each entry is named by what it does; the page
+    // names the object (a bulk change, a command batch). A new way to act on a fleet goes here.
+    id: 'operate',
+    labelKey: 'operate',
+    icon: Wrench,
+    items: [
       { labelKey: 'bulkChanges', href: '/bulk-changes', icon: ScrollText, requires: 'device:read' },
       // A command batch is a fleet WRITE — one command fanned out to many devices —
-      // so it belongs under the construct it acts on rather than in a group of one.
+      // so it stands beside the other ways to act on many.
       // command:read is command-delivery's own authority, not device:read: an
       // identity can be allowed to read the registry without being allowed to see
       // what has been actuated across it.
       { labelKey: 'commandBatches', href: '/command-batches', icon: Send, requires: 'command:read' },
-      // A maintenance window is configuration OF device types (a type names the window
-      // that holds its disruptive commands), so it lives beside them.
-      { labelKey: 'maintenanceWindows', href: '/maintenance-windows', icon: CalendarClock, requires: 'device:read' },
       // Over-the-air updates: an OPT-IN area (held out of the default profile), so the whole
       // group is gated on the area being known to be deployed, not on authority alone. The
       // nav FAILS CLOSED while discovery is unanswered (a hidden entry is recoverable, an
@@ -180,6 +187,9 @@ export const NAV: NavNode[] = [
           { labelKey: 'signers', href: '/updates/signers', icon: ShieldCheck, requires: 'artifact:read', gate: 'updates' },
         ],
       },
+      // When disruptive commands may run, and when alarms page nobody: side by side, so the difference shows.
+      { labelKey: 'maintenanceWindows', href: '/maintenance-windows', icon: CalendarClock, requires: 'device:read' },
+      { labelKey: 'alarmMaintenance', href: '/alarm-maintenance', icon: CalendarClock, requires: 'alarm:read', scoped: true },
     ],
   },
   {
@@ -278,7 +288,6 @@ export const NAV: NavNode[] = [
     labelKey: 'settings',
     icon: SlidersHorizontal,
     items: [
-      { labelKey: 'alarmMaintenance', href: '/alarm-maintenance', icon: CalendarClock, requires: 'alarm:read', scoped: true },
       { labelKey: 'branding', href: '/branding', icon: Palette, requires: 'branding:write' },
       // Labelled "Map", not "Basemap": inside Settings the longer name is redundant,
       // and the page sets the default view (centre/zoom) as well as the tile source,
@@ -341,7 +350,7 @@ export function sectionHasActive(section: NavSection, pathname: string): boolean
 }
 
 // What is expanded when the user has not chosen: the two sections nearly every visit starts in.
-const DEFAULT_OPEN: ReadonlySet<string> = new Set(['monitor', 'devices']);
+const DEFAULT_OPEN: ReadonlySet<string> = new Set(['monitor', 'devices', 'operate']);
 
 /**
  * Whether a section or sub-group is expanded. The one holding the current route is ALWAYS open —

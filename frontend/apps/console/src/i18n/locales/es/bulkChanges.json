@@ -9,7 +9,7 @@
   "otaAbortWarning": "Las líneas reservadas aún pueden enviarse tras la cancelación. Solo se cancelan las líneas sin reserva.",
   "canaryFailed": "Crea y aprueba un nuevo cambio para actualizar los dispositivos restantes.",
   "canaryAmbiguous": "Se desconoce el resultado del primer dispositivo. Resuelve su línea y después reanuda. Si la resuelves como fallida, crea un cambio nuevo.",
-  "title": "Cambios masivos",
+  "title": "Cambiar ajustes",
   "name": "Nombre",
   "dispatch": "Estado de ejecución",
   "evidence": "Estado de las evidencias",
@@ -184,5 +184,6 @@
   "summary": "Resumen de este cambio",
   "summaryDevices": "Dispositivos",
   "summaryNewValue": "Nuevo valor",
-  "summaryRemove": "Quitar el ajuste"
+  "summaryRemove": "Quitar el ajuste",
+  "listDescription": "Cambios masivos: un cambio en muchos dispositivos, al ritmo que elijas, con un plan que revisas antes."
 }

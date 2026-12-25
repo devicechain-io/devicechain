@@ -12,8 +12,8 @@
   "deviceTypes": "设备类型",
   "deviceProfiles": "设备配置",
   "deviceGroups": "设备组",
-  "commandBatches": "命令批次",
-  "bulkChanges": "批量变更",
+  "commandBatches": "发送命令",
+  "bulkChanges": "更改设置",
   "ingestFailures": "数据接收失败",
   "assets": "资产",
   "assetTypes": "资产类型",
@@ -37,7 +37,7 @@
   "managementConsole": "管理控制台",
   "adminConsole": "管理员控制台",
   "settings": "设置",
-  "updates": "更新",
+  "updates": "更新软件",
   "artifacts": "制品",
   "signers": "签名者",
   "serviceAccounts": "服务账号",
@@ -55,5 +55,6 @@
   "alarmMaintenance": "告警维护",
   "eventHistory": "事件历史",
   "apiExplorer": "API 浏览器",
-  "path": "路径"
+  "path": "路径",
+  "operate": "运维"
 }

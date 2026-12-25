@@ -9,7 +9,7 @@
   "otaAbortWarning": "Reservierte Zeilen können nach dem Abbruch weiterhin gesendet werden. Nur Zeilen ohne Reservierung werden abgebrochen.",
   "canaryFailed": "Erstellen und genehmigen Sie eine neue Änderung für die verbleibenden Geräte.",
   "canaryAmbiguous": "Das Ergebnis des ersten Geräts ist unbekannt. Klären Sie seine Zeile und setzen Sie dann fort. Wenn Sie sie als fehlgeschlagen werten, erstellen Sie eine neue Änderung.",
-  "title": "Massenänderungen",
+  "title": "Einstellungen ändern",
   "name": "Name",
   "dispatch": "Ausführungsstatus",
   "evidence": "Nachweisstatus",
@@ -184,5 +184,6 @@
   "summary": "Zusammenfassung dieser Änderung",
   "summaryDevices": "Geräte",
   "summaryNewValue": "Neuer Wert",
-  "summaryRemove": "Einstellung entfernen"
+  "summaryRemove": "Einstellung entfernen",
+  "listDescription": "Massenänderungen: eine Änderung an vielen Geräten, in dem Tempo, das Sie festlegen, mit einem Plan, den Sie vorher prüfen."
 }

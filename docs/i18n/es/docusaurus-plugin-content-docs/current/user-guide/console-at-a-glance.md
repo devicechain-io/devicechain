@@ -59,7 +59,8 @@ una página dentro de ella para ir allí.
 | --- | --- |
 | **Inicio** | La página de inicio. |
 | **Supervisión** | **Aprobaciones** (vista previa) para revisar propuestas de agentes, los **Paneles** que crea tu equipo, las **Alarmas** que han generado tus reglas, el **Historial de eventos** para buscar eventos almacenados, los **Fallos de ingesta** para eventos rechazados, las **Políticas de notificación** para el enrutamiento de alarmas y las horas de silencio, y los **Canales de notificación** para los destinos de entrega. |
-| **Dispositivos** | **Dispositivos**, **Tipos de dispositivo**, **Perfiles de dispositivo** (que contienen las reglas, métricas y comandos del perfil), **Grupos de dispositivos**, **Lotes de comandos**, **Ventanas de mantenimiento** y **Actualizaciones** (**Artefactos**, **Despliegues** y **Firmantes** para las actualizaciones remotas, OTA). |
+| **Dispositivos** | **Dispositivos**, **Tipos de dispositivo**, **Perfiles de dispositivo** (que contienen las reglas, métricas y comandos del perfil) y **Grupos de dispositivos**. |
+| **Operar** | Actuar sobre muchos dispositivos: **Cambiar ajustes** (cambios masivos), **Enviar comandos** (lotes de comandos), **Actualizar software** (**Artefactos**, **Despliegues** y **Firmantes** para las actualizaciones remotas, OTA), **Ventanas de mantenimiento** para los comandos que interrumpen, y **Mantenimiento de alarmas**, los momentos en que las alarmas no avisan a nadie. |
 | **Conectar** | Cómo llegan al inquilino los dispositivos y otros sistemas: **Perfiles de aprovisionamiento**, **Anclas de confianza**, **Integraciones** y **Conectores** (conexiones salientes con otros sistemas). |
 | **Organización** | **Activos**, **Clientes** y **Áreas** (incluidas las **Geocercas**); **Facetas**, las claves con las que describes y filtras entidades; y **Explorar**, un generador de consultas para encontrar entidades por sus facetas. |
 | **Acceso** | **Miembros**, **Cuentas de servicio**, **Roles**, **Seguridad de inicio de sesión** y **Auditoría**, el registro del inquilino de quién cambió qué. |
@@ -68,12 +69,12 @@ una página dentro de ella para ir allí.
 La [bandeja de aprobaciones (vista previa)](../concepts/mcp.md#approvals-inbox) necesita `agent:admin` o un aprobador actual (rol aprobador, `alarm:write` y segundo factor activo) y una membresía en el inquilino sin restricción de alcance. El operador también debe habilitar las acciones de agentes antes de que puedas usarla.
 
 Solo ves las entradas que tu rol permite. Si tu rol no puede leer alarmas, por ejemplo,
-**Alarmas** no aparece en tu barra lateral. **Actualizaciones** solo aparece cuando tu instalación ejecuta el servicio
+**Alarmas** no aparece en tu barra lateral. **Actualizar software** solo aparece cuando tu instalación ejecuta el servicio
 de actualizaciones. Las secciones **Acceso** y **Configuración** son sobre todo para los administradores del
 inquilino; cada entrada aparece según tus propios permisos.
 
 Si tu acceso está limitado a algunos de los clientes del inquilino, la barra lateral contiene solo
-**Inicio**, **Paneles**, **Alarmas**, **Historial de eventos** y **Dispositivos**. Consulta
+**Inicio**, **Paneles**, **Alarmas**, **Historial de eventos**, **Dispositivos** y **Mantenimiento de alarmas**. Consulta
 [Qué ve un usuario de cliente](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Tu nombre y tu correo aparecen al pie de la barra lateral. Abren el menú de usuario, que se

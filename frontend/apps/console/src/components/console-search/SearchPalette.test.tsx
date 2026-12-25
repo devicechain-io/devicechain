@@ -28,7 +28,7 @@ vi.mock('@devicechain/client', async (original) => ({
 
 function TestPage() {
   const location = useLocation();
-  const claims = { authorities: fixture.authorities, scopeAnchors: fixture.scope } as DecodedClaims;
+  const claims = { typ: 'access', authorities: fixture.authorities, scopeAnchors: fixture.scope } as DecodedClaims;
   const pages = navLeaves(visibleNav(claims, false));
   return (
     <ThemeProvider defaultTheme="light">
@@ -213,6 +213,16 @@ describe('console search', () => {
     expect(new Set(calls().map(([op]) => op))).toEqual(new Set(['Devices', 'Dashboards']));
     type('asset');
     expect(screen.queryByRole('option', { name: 'Assets' })).toBeNull();
+  });
+
+  it('finds a renamed page by its old name', async () => {
+    fixture.authorities = [...fixture.authorities, 'command:read'];
+    renderPage();
+    await open();
+    for (const [word, page] of [['bulk changes', 'Change settings'], ['command batches', 'Send commands']]) {
+      type(word);
+      expect(screen.getByRole('option', { name: page })).toBeTruthy();
+    }
   });
 
   it('finds Device profiles by what people do there, not only by its title', async () => {

@@ -12,8 +12,8 @@
   "deviceTypes": "Device types",
   "deviceProfiles": "Device profiles",
   "deviceGroups": "Device groups",
-  "commandBatches": "Command batches",
-  "bulkChanges": "Bulk changes",
+  "commandBatches": "Send commands",
+  "bulkChanges": "Change settings",
   "ingestFailures": "Ingest failures",
   "assets": "Assets",
   "assetTypes": "Asset types",
@@ -37,7 +37,7 @@
   "managementConsole": "Management Console",
   "adminConsole": "Admin Console",
   "settings": "Settings",
-  "updates": "Updates",
+  "updates": "Update software",
   "artifacts": "Artifacts",
   "signers": "Signers",
   "serviceAccounts": "Service accounts",
@@ -55,5 +55,6 @@
   "alarmMaintenance": "Alarm maintenance",
   "eventHistory": "Event history",
   "apiExplorer": "API explorer",
-  "path": "Path"
+  "path": "Path",
+  "operate": "Operate"
 }

@@ -18,5 +18,8 @@
   "moveKeys": "↑ ↓ Move",
   "openKey": "Enter Open",
   "closeKey": "Esc Close",
-  "keywordsDeviceProfiles": "rules, metrics, commands"
+  "keywordsDeviceProfiles": "rules, metrics, commands",
+  "keywordsBulkChanges": "bulk changes",
+  "keywordsCommandBatches": "command batches",
+  "keywordsUpdates": "updates, firmware"
 }

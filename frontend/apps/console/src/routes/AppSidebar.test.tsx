@@ -96,19 +96,19 @@ const entry = (label: string) => screen.queryAllByText(label, { exact: true })[0
 describe('Bulk changes navigation', () => {
   it('requires device:read and a whole-tenant membership', () => {
     renderWith(['device:write', 'fleet:operate'], '/devices');
-    expect(screen.queryByRole('link', { name: /^Bulk changes/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Change settings/ })).toBeNull();
     cleanup();
 
     scope.value = ['customer:acme'];
     renderWith(['device:read'], '/devices');
-    expect(screen.queryByRole('link', { name: /^Bulk changes/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Change settings/ })).toBeNull();
     cleanup();
 
     scope.value = [];
     renderWith(['device:read'], '/devices');
-    const link = screen.getByRole('link', { name: /^Bulk changes$/ });
+    const link = screen.getByRole('link', { name: /^Change settings$/ });
     expect(link.getAttribute('href')).toBe('/bulk-changes');
-    expect(link.textContent).toBe('Bulk changes');
+    expect(link.textContent).toBe('Change settings');
   });
 });
 
@@ -239,7 +239,7 @@ describe('the Updates group', () => {
     area.status = 'available';
     renderWith(['artifact:read'], '/updates/artifacts');
 
-    expect(entry('Updates')).toBeTruthy();
+    expect(entry('Update software')).toBeTruthy();
     expect(entry('Artifacts')).toBeTruthy();
     expect(entry('Signers')).toBeTruthy();
   });
@@ -247,13 +247,13 @@ describe('the Updates group', () => {
   it('is hidden without artifact:read even when the area is deployed', () => {
     area.status = 'available';
     renderWith(['device:read']);
-    expect(entry('Updates')).toBeNull();
+    expect(entry('Update software')).toBeNull();
   });
 
   it.each(['unknown', 'absent'] as const)('is hidden while the area is %s, even for a reader', (status) => {
     area.status = status;
     renderWith(['artifact:read']);
-    expect(entry('Updates')).toBeNull();
+    expect(entry('Update software')).toBeNull();
   });
 });
 
@@ -301,7 +301,7 @@ describe('a scoped member', () => {
       'Audit',
       'Connectors',
       'Notification policies',
-      'Updates',
+      'Update software',
       'Connect',
       'Organization',
       'Access',
@@ -364,7 +364,7 @@ const sectionHeaders = () =>
     .map((b) => b.textContent?.trim());
 const link = (name: string | RegExp) => screen.queryByRole('link', { name });
 const expanded = (name: string) => header(name)?.getAttribute('aria-expanded');
-const ALL_SECTIONS = ['Monitor', 'Devices', 'Connect', 'Organization', 'Access', 'Settings'];
+const ALL_SECTIONS = ['Monitor', 'Devices', 'Operate', 'Connect', 'Organization', 'Access', 'Settings'];
 
 describe('section visibility', () => {
   // Each row: what the caller holds, and the ONLY sections they are offered. A section with
@@ -372,10 +372,10 @@ describe('section visibility', () => {
   it.each<[string[], string[]]>([
     [[], []],
     [['dashboard:read'], ['Monitor']],
-    [['alarm:read'], ['Monitor', 'Settings']],
+    [['alarm:read'], ['Monitor', 'Operate']],
     [['notification:read'], ['Monitor']],
-    [['device:read'], ['Devices', 'Connect', 'Organization']],
-    [['command:read'], ['Devices']],
+    [['device:read'], ['Devices', 'Operate', 'Connect', 'Organization']],
+    [['command:read'], ['Operate']],
     [['connector:read'], ['Connect']],
     [['member:read'], ['Access']],
     [['role:read'], ['Access']],
@@ -397,15 +397,15 @@ describe('section visibility', () => {
     expect(link('Home')).toBeTruthy();
   });
 
-  it('shows Updates only when the OTA area is deployed, inside Devices', () => {
+  it('shows Updates only when the OTA area is deployed, inside Operate', () => {
     area.status = 'available';
     renderWith(['*'], '/devices');
-    expect(entry('Updates')).toBeTruthy();
+    expect(entry('Update software')).toBeTruthy();
     cleanup();
     area.status = 'absent';
     renderWith(['*'], '/devices');
-    expect(entry('Updates')).toBeNull();
-    expect(header('Devices')).toBeTruthy();
+    expect(entry('Update software')).toBeNull();
+    expect(header('Operate')).toBeTruthy();
   });
 
   // The customer-scoped member: Home, Monitor (Dashboards, Alarms, Event history) and Devices (Devices), and nothing else.
@@ -413,24 +413,24 @@ describe('section visibility', () => {
     scope.value = anchors;
     renderWith(['*'], '/');
 
-    expect(sectionHeaders()).toEqual(['Monitor', 'Devices', 'Settings']);
+    expect(sectionHeaders()).toEqual(['Monitor', 'Devices', 'Operate']);
     expect(link('Home')).toBeTruthy();
     const monitor = within(header('Monitor')!.closest('li') as HTMLElement);
     expect(monitor.getAllByRole('link').map((a) => a.textContent)).toEqual(['Dashboards', 'Alarms', 'Event history']);
     const devices = within(header('Devices')!.closest('li') as HTMLElement);
     expect(devices.getAllByRole('link').map((a) => a.textContent)).toEqual(['Devices']);
-    fireEvent.click(header('Settings')!);
-    const settings = within(header('Settings')!.closest('li') as HTMLElement);
-    expect(settings.getAllByRole('link').map((a) => a.textContent)).toEqual(['Alarm maintenance']);
+    const operate = within(header('Operate')!.closest('li') as HTMLElement);
+    expect(operate.getAllByRole('link').map((a) => a.textContent)).toEqual(['Alarm maintenance']);
   });
 });
 
 describe('expansion defaults and the active section', () => {
-  it('opens Monitor and Devices, and closes the rest, when nothing is stored', () => {
+  it('opens Monitor, Devices and Operate, and closes the rest, when nothing is stored', () => {
     renderWith(['*'], '/');
     expect(Object.fromEntries(ALL_SECTIONS.map((n) => [n, expanded(n)]))).toEqual({
       Monitor: 'true',
       Devices: 'true',
+      Operate: 'true',
       Connect: 'false',
       Organization: 'false',
       Access: 'false',

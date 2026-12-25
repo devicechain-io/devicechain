@@ -56,7 +56,8 @@ pages. Select a section's heading to open or close it, and select a page inside 
 | --- | --- |
 | **Home** | The home page. |
 | **Monitor** | **Approvals** (preview) for reviewing agent proposals, **Dashboards** built by your team, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification policies** for alarm routing and quiet hours, and **Notification channels** for delivery destinations. |
-| **Devices** | **Devices**, **Device types**, **Device profiles** (which hold the profile's rules, metrics and commands), **Device groups**, **Command batches**, **Maintenance windows** and **Updates** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates). |
+| **Devices** | **Devices**, **Device types**, **Device profiles** (which hold the profile's rules, metrics and commands) and **Device groups**. |
+| **Operate** | Acting on many devices: **Change settings** (bulk changes), **Send commands** (command batches), **Update software** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates), **Maintenance windows** for disruptive commands, and **Alarm maintenance**, the times when alarms notify nobody. |
 | **Connect** | How devices and other systems reach the tenant: **Provisioning profiles**, **Trust anchors**, **Integrations** and **Connectors** (outbound connections to other systems). |
 | **Organization** | **Assets**, **Customers** and **Areas** (including **Geofences**); **Facets**, the keys you use to describe and filter entities; and **Browse**, a query builder for finding entities by their facets. |
 | **Access** | **Members**, **Service accounts**, **Roles**, **Sign-in security** and **Audit**, the tenant's record of who changed what. |
@@ -65,11 +66,11 @@ pages. Select a section's heading to open or close it, and select a page inside 
 The [Approvals inbox (preview)](../concepts/mcp.md#approvals-inbox) needs an unscoped tenant membership and either `agent:admin` or current approver standing (an approver role, `alarm:write` and an active second factor). Agent actions must also be enabled by the operator before you can use it.
 
 You see only the entries your role allows. If your role cannot read alarms, for example,
-**Alarms** is not in your sidebar. **Updates** appears only when your installation runs the update service. The **Access**
+**Alarms** is not in your sidebar. **Update software** appears only when your installation runs the update service. The **Access**
 and **Settings** sections are mostly for tenant administrators; each entry in them appears according to your own permissions.
 
 If your access is limited to some of the tenant's customers, the sidebar holds only **Home**,
-**Dashboards**, **Alarms**, **Event history** and **Devices**. See
+**Dashboards**, **Alarms**, **Event history**, **Devices** and **Alarm maintenance**. See
 [What a customer user sees](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Your name and email address sit at the bottom of the sidebar. They open the user menu, which

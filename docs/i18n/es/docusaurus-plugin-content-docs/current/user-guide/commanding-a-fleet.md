@@ -20,7 +20,7 @@ guías.
 
 ## La lista de lotes
 
-Elige **Dispositivos → Lotes de comandos** en la barra lateral. La lista muestra todos los lotes, del
+Elige **Operar → Enviar comandos** en la barra lateral. La lista muestra todos los lotes, del
 más reciente al más antiguo.
 
 <GuideShot id="batches-list" alt="La página Lotes de comandos con filtros de comando y de ID de grupo, un filtro de destino y un botón Nuevo lote. Hay tres lotes de lista de dispositivos: night-setback, 0 de 2 aceptados, 2 rechazados, Cancelado; set-setpoint, 2 de 2, 0 rechazados, Cancelado; identify, 2 de 2, 0 rechazados." />
@@ -166,7 +166,7 @@ comandos hasta que se abre.
 
 Intervienen tres ajustes:
 
-- La ventana se define en **Dispositivos → Ventanas de mantenimiento**, como una zona horaria y una o
+- La ventana se define en **Operar → Ventanas de mantenimiento**, como una zona horaria y una o
   varias franjas semanales.
 - A un tipo de dispositivo se le asigna una ventana en su campo **Ventana de mantenimiento**. Todos
   los dispositivos de ese tipo la siguen.
