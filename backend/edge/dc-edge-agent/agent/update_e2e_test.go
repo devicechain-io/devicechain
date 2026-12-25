@@ -193,8 +193,9 @@ func TestTheAgentIsUpgradedAndComesBackFromABrokenVersion(t *testing.T) {
 	cfg, _ := json.Marshal(map[string]any{
 		"instanceId": "test",
 		"local":      map[string]any{"listenHost": "127.0.0.1", "listenPort": port, "storeDir": filepath.Join(dir, "store"), "metricsPort": 0},
-		"uplink":     map[string]any{"tenant": "tenant1", "gatewayToken": "gw1", "brokerUrl": "tcp://" + cloudAddr},
-		"update":     map[string]any{"enabled": true, "trustedKeysFile": keys, "downloadOrigin": srv.URL},
+		"uplink": map[string]any{"tenant": "tenant1", "gatewayToken": "gw1", "brokerUrl": "tcp://" + cloudAddr,
+			"username": "tenant1:gw1", "passwordEnv": "DC_EDGE_UPLINK_PASSWORD"},
+		"update": map[string]any{"enabled": true, "trustedKeysFile": keys, "downloadOrigin": srv.URL},
 	})
 	ca := write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 
@@ -202,7 +203,7 @@ func TestTheAgentIsUpgradedAndComesBackFromABrokenVersion(t *testing.T) {
 	defer cancel()
 	var out syncBuffer
 	cmd := exec.CommandContext(ctx, installed, "--config", write("config.json", cfg))
-	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+ca)
+	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+ca, "DC_EDGE_UPLINK_PASSWORD=test")
 	cmd.Stderr = &out
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
