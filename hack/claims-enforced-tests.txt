@@ -33,7 +33,6 @@ backend/services/command-delivery model TestBrokerSettlementRequeuesProvenNoSend
 backend/services/command-delivery model TestBrokerSettlementRetriesExactReceiptAfterWriteFailure enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestBrokerSettlementSurvivesLostStatus enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestCampaignRecoversEnforcedDecision enforce  # its setup writes an ENFORCE policy or stage
-backend/services/command-delivery model TestCampaignReplicaLockFailureAbortsDispatchDeleteAndDisable needs-pg  # update issuer needs PostgreSQL; counterpart TestClaimsV20OTAAssignmentWritePostgres
 backend/services/command-delivery model TestCancelledBatchStopsEveryHandOutOfTheDevice enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestClaimsV20CDDrainLegacySentAndSettlement enforce  # its setup writes an ENFORCE policy or stage
 backend/services/command-delivery model TestClaimsV20CDEnqueueMarker enforce  # its setup writes an ENFORCE policy or stage

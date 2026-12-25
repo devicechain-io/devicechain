@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -46,6 +47,16 @@ func enqueuePull(t *testing.T, api *Api, ctx context.Context, token string, mode
 	}); err != nil {
 		t.Fatalf("enqueue %s: %v", token, err)
 	}
+}
+
+// pagePinned is ctx as PullCommands hands it to a claim: carrying the selection the
+// page was read under. An enforcing build refuses a direct claim without one.
+func pagePinned(t *testing.T, api *Api, ctx context.Context) context.Context {
+	t.Helper()
+	var pin pullSelection
+	var none []*Command
+	require.NoError(t, api.selectPullPage(api.RDB.DB(ctx).Model(&Command{}).Where("1 = 0"), &none, &pin))
+	return context.WithValue(ctx, pullSelectionKey{}, pin)
 }
 
 func ptr[T any](v T) *T { return &v }

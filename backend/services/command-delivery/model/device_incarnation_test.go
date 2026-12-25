@@ -58,7 +58,7 @@ func TestEveryClaimUsesTheDeletionIncarnation(t *testing.T) {
 			claim := func(c *Command) bool {
 				t.Helper()
 				if path == "claimForPull" {
-					got, err := api.claimForPull(ctx, c, c.DeviceToken)
+					got, err := api.claimForPull(pagePinned(t, api, ctx), c, c.DeviceToken)
 					require.NoError(t, err)
 					return got != nil
 				}

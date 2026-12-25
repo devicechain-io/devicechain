@@ -640,10 +640,15 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	byToken, won, err := api.MarkSentByToken(ctx, tokenCmd.Token)
 	require.NoError(t, err)
 	require.True(t, won)
-	pulled, err := api.claimForPull(ctx, pullCmd, pullCmd.DeviceToken)
+	// A page pins the tenant's history, which the purge ledger is part of. Added only now:
+	// the floor and the other claims above are keyed without an incarnation.
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
+	pulled, err := api.claimForPull(pagePinned(t, api, ctx), pullCmd, pullCmd.DeviceToken)
 	require.NoError(t, err)
 	require.NotNil(t, pulled)
-	reclaimed, err := api.claimForPull(ctx, pulled, pulled.DeviceToken)
+	// An enforcing claim also asks that the acknowledgement wait has passed, as a page does.
+	ageSent(t, api, ctx, pulled.Token, 2*PullAckWait)
+	reclaimed, err := api.claimForPull(pagePinned(t, api, ctx), pulled, pulled.DeviceToken)
 	require.NoError(t, err)
 	require.NotNil(t, reclaimed)
 	require.NotEqual(t, pulled.DispatchNonce, reclaimed.DispatchNonce)

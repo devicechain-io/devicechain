@@ -30,7 +30,7 @@ func TestTheClaimRefusesACommandThatExpiredAfterTheRead(t *testing.T) {
 		Update("expires_at", sql.NullTime{Time: time.Now().Add(-time.Second), Valid: true}).Error; err != nil {
 		t.Fatal(err)
 	}
-	got, err := api.claimForPull(ctx, seen, "d")
+	got, err := api.claimForPull(pagePinned(t, api, ctx), seen, "d")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestTheClaimRefusesACommandWhoseBatchWasCalledOffAfterTheRead(t *testing.T)
 	matches, _ := api.CommandsByToken(ctx, []string{"race"})
 	seen := matches[0]
 	callOff(t, api, cancelBatchOf(t, api, "race"))
-	got, err := api.claimForPull(ctx, seen, "d")
+	got, err := api.claimForPull(pagePinned(t, api, ctx), seen, "d")
 	if err != nil || got != nil {
 		t.Fatalf("claimed %v (err %v) after the batch was called off", got, err)
 	}

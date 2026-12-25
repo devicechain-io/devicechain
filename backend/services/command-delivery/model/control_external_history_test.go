@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func historyFixture(t *testing.T, fence bool) (*Api, context.Context, *gorm.DB, dispatchTenantEpoch) {
@@ -195,7 +197,7 @@ func TestExternalHistoryFailureRollsBackClaim(t *testing.T) {
 }
 
 func TestExternalHistoryDormantQueryCount(t *testing.T) {
-	require.False(t, routeExclusionEnabled, "shipped claim path")
+	require.Equal(t, control.Enforced, routeExclusionEnabled, "shipped claim path")
 	api, ctx, db, key := historyFixture(t, true)
 	enableRouteExclusion(t, false)
 	enqueueFor(t, api, ctx, "mark", "pump")
@@ -203,8 +205,13 @@ func TestExternalHistoryDormantQueryCount(t *testing.T) {
 	broker := enqueueFor(t, api, ctx, "broker", "motor")
 	var queries []string
 	api.RDB.Database.Logger = sqlRecorder{captured: &queries}
-	check := func(name string, count int) {
+	// An enforcing build's claims also read the activation, the incarnation and the
+	// route: enforced is the count there. Neither build may touch the history.
+	check := func(name string, count, enforced int) {
 		t.Helper()
+		if control.Enforced {
+			count = enforced
+		}
 		require.Len(t, queries, count, name)
 		for _, q := range queries {
 			require.NotContains(t, q, "control_external_route_history")
@@ -212,29 +219,29 @@ func TestExternalHistoryDormantQueryCount(t *testing.T) {
 		queries = nil
 	}
 	require.ErrorIs(t, initializeCleanHistory(db, key), ErrCommandRouteClosureUnavailable)
-	check("initialize", 0)
+	check("initialize", 0, 0)
 	_, won, err := api.MarkSent(ctx, broker.ID)
 	require.NoError(t, err)
 	require.True(t, won)
-	check("broker", 2)
+	check("broker", 2, 4)
 	nonce, won, err := api.MarkSentByToken(ctx, "mark")
 	require.NoError(t, err)
 	require.True(t, won)
-	check("mark", 2)
+	check("mark", 2, 4)
 	_, won, err = api.ConfirmDispatch(ctx, "mark", nonce)
 	require.NoError(t, err)
 	require.True(t, won)
-	check("confirm", 2)
+	check("confirm", 2, 6)
 	for _, name := range []string{"pull", "reclaim"} {
 		rows, err := api.PullCommands(ctx, "meter", 1)
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		check(name, 8)
+		check(name, 8, 9)
 		ageSent(t, api, ctx, "pull", 2*PullAckWait)
 		queries = nil
 	}
 	checkAdapters(t, api.RDB.DB(ctx), key, true, false)
-	check("readiness", 2)
+	check("readiness", 2, 2)
 	var count int64
 	require.NoError(t, db.Model(&externalRouteHistory{}).Count(&count).Error)
 	require.Zero(t, count)
@@ -322,8 +329,8 @@ func TestSparkplugTenantClaims(t *testing.T) {
 // An enforcing build proves the adapters of a tenant that is CLEAN from birth with its own
 // capability. A build that cannot enforce reports none.
 func TestAnEnforcingBuildNeedsNoAdapterTransport(t *testing.T) {
-	require.Equal(t, control.Enforced, buildCapability.CanEnforce)
 	require.Equal(t, capabilityOf(control.Enforced), buildCapability)
+	require.Equal(t, control.Enforced, buildCapability.CanEnforce)
 	_, _, db, key := historyFixture(t, true)
 	require.NoError(t, initializeCleanHistory(db, key))
 	closeForHistory(t, db, RouteMarkCommandSent, RouteConfirmCommandDispatch)
