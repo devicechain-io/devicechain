@@ -394,6 +394,16 @@ func (r *Record) CheckFinal(dec ExecutionDecision, approver Approver, approvals 
 	return nil
 }
 
+// FinalSet is CheckFinal and ExecutedSet for an effect whose decision was asked BEFORE its
+// transaction: called with the proposal's row locked, so a second factor or an expiry that ran out
+// while the transaction waited for its locks no longer counts.
+func (r *Record) FinalSet(dec ExecutionDecision, approver Approver, approvals []Approval, required int, resultRef string, now time.Time) (map[string]any, error) {
+	if err := r.CheckFinal(dec, approver, approvals, required, now); err != nil {
+		return nil, err
+	}
+	return r.ExecutedSet(approver, approvals, required, resultRef, now)
+}
+
 // ExecutedSet is what the transition to EXECUTED writes, consuming the final approval.
 func (r *Record) ExecutedSet(approver Approver, approvals []Approval, required int, resultRef string, now time.Time) (map[string]any, error) {
 	raw, err := json.Marshal(approvals)

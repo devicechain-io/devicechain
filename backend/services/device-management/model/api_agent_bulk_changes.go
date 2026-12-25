@@ -276,7 +276,7 @@ func (api *Api) startProposedChange(ctx context.Context, approver actiongate.App
 			return err
 		}
 		now := time.Now().UTC()
-		set, err := locked.ExecutedSet(approver, next, required, op.Token, now)
+		set, err := locked.FinalSet(dec, approver, next, required, op.Token, now)
 		if err != nil {
 			return err
 		}

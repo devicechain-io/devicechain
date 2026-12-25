@@ -164,6 +164,17 @@ func agentIntents(t *testing.T, st storage) {
 	noIntent("p4")
 	d.refuse, d.atFinal = nil, nil
 
+	// A second factor that runs out while the write waits for the tenant's lock counts no longer.
+	stale := propose(ask("p4s", "r5s"))
+	tired := approving(person)
+	old := time.Now().Add(2*time.Second - 15*time.Minute)
+	tired.MfaTime = &old
+	api.betweenPhases = func() { time.Sleep(3 * time.Second) }
+	_, err = api.ApproveAgentProposal(ctx, tired, stale.Proposal.Token, stale.Proposal.Digest)
+	require.True(t, actiongate.IsCode(err, actiongate.CodeStepUpRequired), "got %v", err)
+	api.betweenPhases = nil
+	noIntent("p4s")
+
 	// Two people: the first approval changes nothing but the count.
 	d.required = 2
 	pair := propose(ask("p5", "r6"))

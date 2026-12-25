@@ -193,6 +193,25 @@ func TestBulkProposalStopsAtTheLastDecision(t *testing.T) {
 	}
 }
 
+// 🔴 A second factor that runs out while the start waits for its locks counts no longer.
+func TestBulkProposalRefusesASecondFactorThatExpiredBehindTheLock(t *testing.T) {
+	r := newBulkRig(t)
+	p := r.ask(t, bulkReq("r1", "d1")).Proposal
+	require.NoError(t, r.db.Callback().Update().Before("gorm:update").Register("test:slow_lock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "fleet_operation_contracts" {
+			time.Sleep(3 * time.Second)
+		}
+	}))
+	maxAge := execApprove(1, boss).StepUp.MaxAge
+	_, err := r.api.ApproveAgentProposal(r.ctx, approver(boss, time.Now().Add(2*time.Second-maxAge)), p.Token, p.Digest)
+	require.True(t, actiongate.IsCode(err, actiongate.CodeStepUpRequired), "got %v", err)
+	require.Len(t, r.changes(t), 1, "control: the start was reached")
+	require.False(t, r.changes(t)[0].StartedAt.Valid)
+	now, err := r.api.AgentProposalByToken(r.ctx, p.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateProposed), now.State)
+}
+
 // An approval interrupted after the change was created is finished by the next one, on the same
 // change; a rejection ends it instead.
 func TestBulkProposalResumesOrAbandonsItsChange(t *testing.T) {

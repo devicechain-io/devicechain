@@ -330,7 +330,7 @@ func (api *Api) consumeProposal(ctx context.Context, approver actiongate.Approve
 			return actiongate.ErrNotPending
 		}
 		now := time.Now().UTC()
-		set, err := locked.ExecutedSet(approver, next, required, resultRef, now)
+		set, err := locked.FinalSet(dec, approver, next, required, resultRef, now)
 		if err != nil {
 			return err
 		}
