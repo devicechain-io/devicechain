@@ -163,6 +163,11 @@ message PScopeMembership {
 	string recovery_source = 24;
 	// Authenticated physical generation. An explicit zero names the original unit.
 	optional uint64 unit_generation = 25;
+	// Set on an event event-processing wrote itself: the values of calculated metrics with a time
+	// function, for a reading of this device already on this stream at the same instant. Storage and
+	// the live projections take it like any other measurement; detection skips it, because it gave
+	// its rules those values together with the reading they belong to.
+	bool computed = 26;
 }
 
 /**

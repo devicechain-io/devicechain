@@ -304,6 +304,11 @@ type ResolvedEvent struct {
 
 	// UnitGeneration pins the authenticated source unit. Nil is unknown, zero is the original unit.
 	UnitGeneration *uint64 `json:",omitempty"`
+
+	// Computed marks an event event-processing wrote itself: the values of calculated metrics with
+	// a time function, for a reading of this device already on the stream at the same instant.
+	// Detection skips it whole (runtime.Stage gives rules those values with their reading).
+	Computed bool `json:",omitempty"`
 }
 
 // GroupRef is one rule-scoped dynamic-group version an event is stamped as belonging
