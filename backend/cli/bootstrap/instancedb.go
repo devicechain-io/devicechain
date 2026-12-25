@@ -464,9 +464,10 @@ func admitInstance(ctx context.Context, q instanceDBQuerier, instance string, ad
 	usable := admit.Budget - rdbReservedConnections
 	if granted+admit.Limit > usable {
 		return fmt.Errorf("%w: instance %q needs %d connections, and the store's budget of %d (less %d "+
-			"reserved) has %d left after the %d already granted to %d other instance(s). Destroy an "+
+			"reserved) has %d left after the %d already granted to %d other instance(s), %d short: --max-connections must be at least %d. Destroy an "+
 			"instance, or raise the budget by re-running `dcctl install` with a larger --max-connections", errNoConnectionBudget, instance, admit.Limit, admit.Budget,
-			rdbReservedConnections, max(usable-granted, 0), granted, len(others))
+			rdbReservedConnections, max(usable-granted, 0), granted, len(others),
+			granted+admit.Limit-usable, granted+admit.Limit+rdbReservedConnections)
 	}
 	return nil
 }

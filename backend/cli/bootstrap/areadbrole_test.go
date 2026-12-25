@@ -332,10 +332,10 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	if slices.Contains(areaLoginNames("a"), areaRoleName("a-b", "device-management")) {
 		t.Error("instance a's area-login names include an area login of instance a-b")
 	}
-	// Admission and destroy include every relational area, the affinity bootstrap owner, the fence
-	// owner and both fence logins.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+4+len(stagedWriterKeys); got != want {
-		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner, fence and writer roles", got, want)
+	// Admission and destroy include every relational area, the affinity bootstrap owner, the tenant
+	// deletion login, the fence owner and both fence logins.
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+5+len(stagedWriterKeys); got != want {
+		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner, tenant deletion, fence and writer roles", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
 		t.Error("a role that only shares an instance's prefix is named as one of its area logins")
@@ -1015,6 +1015,7 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, remint, need.Areas); err != nil {
 		t.Fatal(err)
 	}
+	mintPurgeSecret(t, c, remint)
 	gens, err := areaDatabaseLoginGenerations(ctx, c, remint)
 	if err != nil {
 		t.Fatal(err)
@@ -1127,6 +1128,8 @@ func testWriterRetry(t *testing.T, crash bool) {
 			return scriptedRow{vals: []any{[]string{}, []int32{}}}, true
 		case strings.Contains(sql, "'CONNECT'"):
 			return scriptedRow{vals: []any{true}}, true
+		case strings.Contains(sql, "$2::name, 'SET')"):
+			return scriptedRow{vals: []any{true, false}}, true
 		}
 		return reads(sql)
 	}
@@ -1162,6 +1165,7 @@ func testWriterRetry(t *testing.T, crash bool) {
 	}
 	require.Equal(t, crash, changed)
 	require.Equal(t, "old", generation())
+	mintPurgeSecret(t, c, st)
 	gens, err := areaDatabaseLoginGenerations(ctx, c, st)
 	require.NoError(t, err)
 	pw := secretPassword(t, c, st, dep.Name)

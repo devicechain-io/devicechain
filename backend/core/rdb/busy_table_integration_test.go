@@ -108,9 +108,8 @@ func TestAlterBusyTableDoesNotQueueBehindLongHolders(t *testing.T) {
 	old := hold("INSERT INTO " + table + " VALUES (3000, 1)")
 	refused("no wait fits in the time that is left", busyTableQuiet+2*time.Second)
 	require.Eventually(t, func() bool {
-		var stuck bool
-		var busy bool
-		return pool.Raw(busyTableHolders, -1, -1, busyTableLongestWait.Seconds(), table).Row().Scan(&busy, &stuck) == nil && stuck
+		h, err := readBusyTable(pool, busyTableHolders, table, -1, -1, busyTableLongestWait.Seconds())
+		return err == nil && h.Stuck
 	}, 15*time.Second, 50*time.Millisecond, "the holder never counted as long")
 	refused("the holder has been open for too long", busyTableQuiet+6*time.Second)
 	require.NoError(t, old.Rollback().Error)
@@ -311,10 +310,9 @@ func TestBusyTableProbeLeavesOutTheInstallersOwnStall(t *testing.T) {
 		{"began behind an attempt that ended long ago", 3600, 1.05, true},
 		{"was open before the attempt", 0.5, 0.2, true},
 	} {
-		var busy, stuck bool
-		require.NoError(t, db.Raw(busyTableHolders, c.began, c.ended, 1.0, table).Row().Scan(&busy, &stuck), c.name)
-		require.True(t, busy, c.name)
-		require.Equal(t, c.stuck, stuck, c.name)
+		h, err := readBusyTable(db, busyTableHolders, table, c.began, c.ended, 1.0)
+		require.NoError(t, err, c.name)
+		require.Equal(t, busyTableHolding{Busy: true, Stuck: c.stuck}, h, c.name)
 	}
 }
 

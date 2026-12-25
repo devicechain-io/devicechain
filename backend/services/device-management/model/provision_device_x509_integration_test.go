@@ -34,7 +34,11 @@ type pgCertFixture struct {
 
 func newPgCertFixture(t *testing.T, mutate ...func(*ProvisioningProfileCreateRequest)) *pgCertFixture {
 	t.Helper()
-	f := newPgFixture(t)
+	return pgCertFixtureOn(t, newPgFixture(t), mutate...)
+}
+
+func pgCertFixtureOn(t *testing.T, f *pgFixture, mutate ...func(*ProvisioningProfileCreateRequest)) *pgCertFixture {
+	t.Helper()
 	ca := newRootCA(t, "Maker Root")
 	anchor, err := f.api.CreateDeviceTrustAnchor(f.ctx, &DeviceTrustAnchorCreateRequest{Token: "maker", CertificatePem: ca.pem()})
 	require.NoError(t, err)

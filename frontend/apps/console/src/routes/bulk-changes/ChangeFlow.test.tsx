@@ -25,6 +25,9 @@ vi.mock('@devicechain/client', async (original) => ({
 // query must hit validation errors before the compatible read can succeed.
 const schema = buildSchema(readFileSync(resolve(process.cwd(),
   '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8'));
+const otaSchema = buildSchema(readFileSync(resolve(process.cwd(),
+  '../../../backend/services/device-management/graphql/schema.graphql'), 'utf8'));
+let servedSchema = schema;
 const empty = { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } };
 const sealed = {
   token: 'meters', name: 'Meter mode', kind: 'config.set', targetKind: 'DEVICE_LIST', dispatch: 'READY',
@@ -35,7 +38,7 @@ const sealed = {
     safety: { maxPostsPerSecond: 10, failureThreshold: 2, ambiguityThreshold: null, settleDeadlineSeconds: 86400 },
   }),
   planDigest: 'sealed-plan', safety: { effectivePostsPerSecond: 10 },
-  progress: { planned: 1, posted: 0, refused: 1, skipped: 0, cancelled: 0, confirmed: 0,
+  progress: { planned: 1, retrying: 0, posted: 0, refused: 1, skipped: 0, cancelled: 0, confirmed: 0,
     serverApplied: 0, failed: 0, superseded: 0, ambiguous: 0, resolved: 0, awaitingEvidence: 0 },
 };
 const plan = { admittedCount: 1, refusedCount: 1, planDigest: 'preview-plan', contractDigest: 'unsealed',
@@ -44,7 +47,7 @@ const resume = { withinContract: true, thresholdStillExceeded: false, contract: 
 const reversal = { reversibleCount: 8, changedSinceCount: 2, redactedCount: 1, alreadyReversedCount: 3,
   notPostedCount: 4, planDigest: 'reverse-plan' };
 const server = {
-  bulkChanges: () => empty, bulkChangeLines: () => empty,
+  bulkChanges: () => empty, bulkChangeLines: vi.fn(), bulkChangeReadiness: vi.fn(),
   bulkChange: vi.fn(), planBulkChange: vi.fn(), createBulkChange: vi.fn(), startBulkChange: vi.fn(),
   pauseBulkChange: vi.fn(), abortBulkChange: vi.fn(), previewBulkChangeResume: vi.fn(), resumeBulkChange: vi.fn(),
   previewBulkChangeReversal: vi.fn(), reverseBulkChange: vi.fn(),
@@ -56,6 +59,9 @@ function refuse(code: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  servedSchema = schema;
+  server.bulkChangeLines.mockReturnValue(empty);
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [] });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   auth.claims.authorities = ['*'];
   server.bulkChange.mockReturnValue(sealed);
@@ -69,7 +75,7 @@ beforeEach(() => {
   server.previewBulkChangeReversal.mockReturnValue(reversal);
   server.reverseBulkChange.mockReturnValue({ ...sealed, token: 'reversed' });
   gql.mockImplementation(async (_area, document, variables) => {
-    const { data, errors } = graphqlSync({ schema, source: String(document), rootValue: server, variableValues: variables });
+    const { data, errors } = graphqlSync({ schema: servedSchema, source: String(document), rootValue: server, variableValues: variables });
     if (errors) throw new GraphQLRequestError(errors[0].message, 200,
       errors.map(({ message, extensions }) => ({ message, extensions })));
     return data;
@@ -215,7 +221,7 @@ it('excludes scoped, delegated and service sessions even with wildcard access', 
     { aud: ['api'] }, { scope: 'read' }, { authorities: ['*', 'alarm:propose'] }]) {
     const claims = decodeToken('x.' + btoa(JSON.stringify({ typ: 'access', authorities: ['*'], ...extra })) + '.x');
     expect(claims).toBeTruthy();
-    expect(bulkAccess(claims)).toEqual({ read: false, stop: false, operate: false });
+    expect(bulkAccess(claims)).toEqual({ read: false, stop: false, operate: false, otaRead: false, otaOperate: false });
   }
 });
 
@@ -365,4 +371,109 @@ it('says a removal in words and tolerates a contract of another shape', async ()
   visit();
   await screen.findByText('View contract JSON');
   expect(screen.queryByLabelText('Summary of this change')).toBeNull();
+});
+
+const otaKind = { kind: 'ota.assign', requiredDriverProtocol: 4, available: true };
+const otaContract = (signerToken: string) => JSON.stringify({
+  kind: otaKind.kind, intent: { artifactToken: 'firmware', digest: 'firmware-digest', signerToken, maxInFlight: 1, canaryFirst: true },
+});
+
+it('offers firmware only for the available driver and operators with both artifact grants', async () => {
+  servedSchema = otaSchema;
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [{ ...otaKind, available: false }] });
+  visit(true);
+  await click('Start a change');
+  await waitFor(() => expect(server.bulkChangeReadiness).toHaveBeenCalled());
+  expect(screen.queryByRole('combobox', { name: /Change type/ })).toBeNull();
+  await click('Cancel');
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [otaKind] });
+  auth.claims.authorities = ['device:read', 'device:write', 'fleet:operate', 'artifact:write'];
+  await click('Start a change');
+  expect(screen.queryByRole('combobox', { name: /Change type/ })).toBeNull();
+  expect(server.bulkChangeReadiness).toHaveBeenCalledTimes(1);
+});
+
+it('retries the same OTA create, then requires sealed review when only the signer changed', async () => {
+  servedSchema = otaSchema;
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [otaKind] });
+  const ota = { ...sealed, kind: otaKind.kind, contract: otaContract('signer-new') };
+  server.planBulkChange.mockReturnValue({ ...plan, planDigest: ota.planDigest, otaContract: otaContract('signer-old') });
+  server.createBulkChange.mockImplementationOnce(refuse('UNAVAILABLE')).mockReturnValue(ota);
+  server.bulkChange.mockReturnValue(ota);
+  visit(true);
+  await click('Start a change');
+  fireEvent.keyDown(await screen.findByRole('combobox', { name: /Change type/ }), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('option', { name: 'Update firmware' }));
+  fill('Device tokens', 'meter-2\nmeter-1');
+  fill('Name', 'Meter firmware');
+  fill('Artifact token', 'firmware');
+  fireEvent.click(screen.getByRole('checkbox', { name: /first device/ }));
+  await click('Preview plan');
+  expect(await screen.findByText('signer-old')).toBeTruthy();
+  expect(screen.getByText('firmware-digest')).toBeTruthy();
+  await click('Create change');
+  await screen.findByText(/Could not confirm/);
+  await click('Create change');
+  expect(await screen.findByText(/contract changed since preview/)).toBeTruthy();
+  expect(screen.getByText('signer-new')).toBeTruthy();
+  expect(screen.getByText('firmware-digest')).toBeTruthy();
+  const [args] = server.planBulkChange.mock.calls[0];
+  expect(args.request).toMatchObject({
+    kind: 'ota.assign', deviceTokens: ['meter-2', 'meter-1'],
+    otaAssign: { artifactToken: 'firmware', maxInFlight: 1, canaryFirst: true },
+  });
+  expect(server.createBulkChange.mock.calls.map(([input]) => input)).toEqual([args, args]);
+  await click('Start change');
+  expect(server.startBulkChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('checkbox'));
+  await click('Start change');
+  expect(server.startBulkChange.mock.calls[0][0]).toEqual({ token: ota.token, contractDigest: ota.contractDigest });
+});
+
+it('reloads after a lost pause reply and displays reserved and cancelled OTA lines', async () => {
+  servedSchema = otaSchema;
+  const running = { ...sealed, dispatch: 'RUNNING', kind: otaKind.kind, contract: otaContract('signer') };
+  server.bulkChange.mockReturnValue(running);
+  server.pauseBulkChange.mockImplementation(() => {
+    server.bulkChange.mockReturnValue({ ...running, dispatch: 'PAUSED', pauseReason: 'OTA_CANARY_CANCELLED' });
+    throw new Error('reply lost');
+  });
+  server.bulkChangeLines.mockReturnValue({ ...empty, results: [
+    { ordinal: 1, targetToken: 'meter-1', posting: 'DISPATCHING', redacted: false },
+    { ordinal: 2, targetToken: 'meter-2', posting: 'POSTED', settlement: 'SUPERSEDED', code: 'CANCELLED',
+      detail: 'Operator cancelled', otaAssignmentToken: 'assignment', otaAttemptToken: 'attempt', redacted: false },
+    { ordinal: 3, targetToken: 'meter-3', posting: 'POSTED', settlement: 'SUPERSEDED', code: 'DEVICE_REPLACED',
+      detail: 'UNKNOWN', otaAssignmentToken: 'assignment-3', otaAttemptToken: 'attempt-3', redacted: false },
+    { ordinal: 4, targetToken: 'meter-4', posting: 'REFUSED', code: 'DEVICE_REPLACED', redacted: false },
+  ] });
+  visit();
+  await click('Pause');
+  await screen.findByText('Dispatch · Paused');
+  expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Preview resume' })).toBeNull();
+  expect(screen.getByText('OTA_CANARY_CANCELLED')).toBeTruthy();
+  expect(within(await screen.findByRole('row', { name: /meter-1/ })).getByText('Reserved')).toBeTruthy();
+  const cancelled = within(screen.getByRole('row', { name: /meter-2/ }));
+  expect(cancelled.getByText('Cancelled')).toBeTruthy();
+  expect(cancelled.queryByText('Superseded')).toBeNull();
+  expect(cancelled.getByText('Operator cancelled')).toBeTruthy();
+  for (const name of [/meter-3/, /meter-4/]) {
+    const row = within(screen.getByRole('row', { name }));
+    expect(row.getByText('Stopped: the device was replaced')).toBeTruthy();
+  }
+});
+
+it('offers resume for an ambiguous canary and not for a failed one', async () => {
+  servedSchema = otaSchema;
+  const paused = { ...sealed, dispatch: 'PAUSED', kind: otaKind.kind, contract: otaContract('signer') };
+  server.bulkChange.mockReturnValue({ ...paused, pauseReason: 'OTA_CANARY_AMBIGUOUS' });
+  server.bulkChangeLines.mockReturnValue(empty);
+  visit();
+  expect(await screen.findByRole('button', { name: 'Preview resume' })).toBeTruthy();
+  expect(screen.getByText(/Resolve its line, then resume/)).toBeTruthy();
+  cleanup();
+  server.bulkChange.mockReturnValue({ ...paused, pauseReason: 'OTA_CANARY_FAILED' });
+  visit();
+  expect(await screen.findByText(/Create a new change and approve it/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Preview resume' })).toBeNull();
 });

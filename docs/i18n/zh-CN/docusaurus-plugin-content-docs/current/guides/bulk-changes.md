@@ -37,7 +37,30 @@ title: 设备批量变更
 
 对于已下发或已中止的原变更，选择**撤销变更**并预览受影响的明细。默认保护后续更改。覆盖这些更改需要近期完成第二因素验证。出现提示时，输入身份验证器中的验证码，验证成功后会重试一次。取消则不重试。如果尚未启用第二因素，请先设置身份验证器应用。选择**创建撤销变更**会生成一项独立的 READY 变更。按上述步骤审核并启动。撤销变更本身不能再撤销。
 
-这些控件适用于明确列出的设备和 `config.set`。如果尚未激活或升级期间某个副本无法执行变更，请在激活或部署完成后刷新并重试。要在终端中操作，请使用以下命令。
+上述配置流程使用明确列出的设备。如果尚未激活或升级期间某个副本无法执行变更，请在激活或部署完成后刷新并重试。下文的终端示例适用于配置变更。
+
+## 按设备列表顺序更新固件 {#firmware}
+
+1. 在**设备 → 批量变更**中，当该类型可用时选择**发起变更 → 更新固件**。使用覆盖整个租户的个人账户，并具备 `device:read`、`device:write`、`fleet:operate`、`artifact:read` 和 `artifact:write`。如果你的配置档不包含 `update-management` 区域（`default` 和 `full` 配置档包含它），请使用 `--enable-area update-management` 启用。
+2. 输入可用制品的令牌，再按发布顺序输入设备令牌。设置下发速率和并发上限。若需在预留其余设备前先确认第一台设备更新成功，请启用试运行选项。发布从试运行设备开始；其余设备开始的顺序不作保证。
+3. 预览制品摘要、记录的签名者和目标。创建变更后审核封存的合约。如果创建响应丢失，用相同的请求和令牌重试。如果摘要或签名者发生变化，请先审核重新封存的合约，再批准变更。启动时使用封存合约的摘要。
+4. 查看预留明细和每次尝试的确切结果。暂停和中止会停止新的预留。预留已经提交的明细仍可下发和结算。中止会取消仍处于计划状态的明细。控制操作的响应丢失后，请重新读取变更。结果未知的尝试仍占用一个名额。运维人员取消尝试后会释放名额，无需扣减失败预算。首台设备试运行失败时，变更会暂停并显示原因。要更新其余设备，请创建新的变更并批准其合约。
+5. 当更新结果未知，或更新服务连续 7 天未就某条明细作出应答时，该明细会变为 `AMBIGUOUS`。检查设备后，按[处理结果不明确的明细](#resolve)记录你的裁定。如果首台（试运行）设备的明细结果不明确，变更会暂停。请先裁定该明细（还需要 `artifact:write` 和最近验证过的第二因素），然后恢复变更。裁定为已确认时，其余设备继续更新。裁定为失败时，恢复会被拒绝：请创建新的变更。如果设备被更换，控制台会显示该明细因此停止。本次变更不会更新替换后的设备。如果不想继续等待结果未知的更新，还要在 update-management 中调用 `abandonUnknownUpdate`，把该明细的 `otaAssignmentToken` 作为 `assignmentToken`，并填写 `reason`（需要 `artifact:write`）。在依赖结果之前，请先核对设备正在运行的版本。
+
+设备管理 GraphQL API 提供相同的流程。请在 `bulkChangeReadiness.kindAvailability` 中确认 `ota.assign` 已启用且协议为 4。预览和创建使用相同的 `request` 变量，例如：
+
+```json
+{"request":{"token":"meter-firmware-1","name":"Meter firmware","kind":"ota.assign","deviceTokens":["meter-001","meter-002"],"otaAssign":{"artifactToken":"meter-fw-2","maxInFlight":1,"canaryFirst":true},"safety":{"maxPostsPerSecond":1}}}
+```
+
+```graphql
+query Preview($request: BulkChangeCreateRequest!) { planBulkChange(request: $request) { otaContract planDigest contractDigest admittedCount refusedCount } }
+mutation Create($request: BulkChangeCreateRequest!) { createBulkChange(request: $request) { token contract planDigest contractDigest } }
+mutation Start($token: String!, $digest: String!) { startBulkChange(token: $token, contractDigest: $digest) { dispatch } }
+query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNumber: 1, pageSize: 20}) { results { ordinal posting code detail otaAssignmentToken otaAttemptToken } } }
+```
+
+创建后请比较两个摘要。使用 `bulkChange` 查询当前状态，使用 `pauseBulkChange` 或 `abortBulkChange` 停止下发。恢复时先调用 `previewBulkChangeResume`，再使用预览合约摘要调用 `resumeBulkChange`。查看 OTA 明细需要 `artifact:read`。调用 `bulkChangeEvidenceExport` 检查签名证据或下载证据，还需要同时具备常规导出权限和 `artifact:read`。
 
 ## 规划与创建 {#plan-and-create}
 

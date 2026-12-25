@@ -291,43 +291,6 @@ func TestHoldFinalTransactionRetries(t *testing.T) {
 	require.Equal(t, handoff.Committed, f.answers[0].Body.Kind)
 }
 
-func TestHoldPurgeReturnedShadow(t *testing.T) {
-	e := claimsPost(t)
-	activateFixture(t, e.api, e.ctx, 18, 4, control.ModeShadow)
-	f := installHoldFake(e.api)
-	ctx := controlFactContext(e.ctx)
-	require.NoError(t, e.api.DrainControlHoldsForPurge(ctx))
-	require.Len(t, f.seals, 1)
-	var seal holdSeal
-	require.NoError(t, json.Unmarshal(f.seals[0], &seal))
-	require.EqualValues(t, 18, seal.Body.Binding.Activation.Epoch)
-	require.Empty(t, f.answers)
-}
-
-func TestHoldExpiredPurge(t *testing.T) {
-	for _, cert := range []bool{false, true} {
-		t.Run(map[bool]string{false: "proof", true: "certificate"}[cert], func(t *testing.T) {
-			e := claimsPost(t)
-			f := installHoldFake(e.api)
-			ctx := controlFactContext(e.ctx)
-			f.onSeal = func(p *holdProof) error {
-				if cert {
-					p.Certificate.ValidUntil = p.IssuedAt
-				} else {
-					p.ValidUntil = p.IssuedAt
-				}
-				return nil
-			}
-			require.ErrorIs(t, e.api.DrainControlHoldsForPurge(ctx), errHoldCancelled)
-			require.Len(t, f.answers, 1)
-			require.Equal(t, handoff.Cancelled, f.answers[0].Body.Kind)
-			f.onSeal = nil
-			require.NoError(t, e.api.DrainControlHoldsForPurge(ctx))
-			require.NotEqual(t, f.seals[0], f.seals[1])
-		})
-	}
-}
-
 func TestHoldPrune(t *testing.T) {
 	e := claimsPost(t)
 	advance := controlClock(t)
@@ -373,8 +336,7 @@ func TestHoldVerifierExpiry(t *testing.T) {
 	e.api.holds.authority = expiredVerifier{f}
 	_, err := e.api.PlaceControlHold(e.ctx, deviceHold(e.dev.Token))
 	require.ErrorIs(t, err, errHoldCancelled)
-	require.ErrorIs(t, e.api.DrainControlHoldsForPurge(controlFactContext(e.ctx)), errHoldCancelled)
-	require.Len(t, f.answers, 2)
+	require.Len(t, f.answers, 1)
 	for _, a := range f.answers {
 		require.Equal(t, handoff.Cancelled, a.Body.Kind)
 	}

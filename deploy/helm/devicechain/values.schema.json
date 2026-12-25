@@ -135,6 +135,10 @@
             "device-state-owner": {
               "type": "string",
               "description": "Secret for the <id>_device-state-owner schema owner used only by the device-state affinity bootstrap Job. This login needs CONNECT and CREATE on the instance database. dcctl names the Secret dci-<id>-rdb-device-state-owner."
+            },
+            "tenant-purge": {
+              "type": "string",
+              "description": "Secret for the <id>_tenant-purge login, which user-management signs in as to erase deleted tenants and for nothing else. The login inherits the instance login's rights and cannot act as it. dcctl names the Secret dci-<id>-rdb-tenant-purge."
             }
           },
           "additionalProperties": {

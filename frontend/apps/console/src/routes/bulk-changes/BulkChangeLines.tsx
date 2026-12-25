@@ -22,6 +22,8 @@ import { formatDateTime, formatNumber } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 
 const PAGE_SIZE = 20;
+// The server's code for a firmware line whose device was replaced while the line was open or unsent.
+const DEVICE_REPLACED = 'DEVICE_REPLACED';
 const COLUMNS = ['ordinal', 'target', 'posting', 'settlement', 'lineDiagnostic'] as const;
 // Only planned lines can await retry, and only a posted line recovered enough to apply the change.
 const LINE_ERROR_LABEL: Partial<Record<BulkChangeLinePosting, 'lineCurrentError' | 'lineRecoveredError'>> = {
@@ -29,14 +31,14 @@ const LINE_ERROR_LABEL: Partial<Record<BulkChangeLinePosting, 'lineCurrentError'
   POSTED: 'lineRecoveredError',
 };
 
-export function BulkChangeLines({ token, refresh }: { token: string; refresh: number }) {
+export function BulkChangeLines({ token, refresh, ota = false }: { token: string; refresh: number; ota?: boolean }) {
   const { t } = useTranslation('bulkChanges');
   const [cursors, setCursors] = useState<number[]>([]);
   const afterOrdinal = cursors[cursors.length - 1];
   const { data, loading, error, refetch } = useQuery(
-    () => listBulkChangeLines(token, { pageNumber: 1, pageSize: PAGE_SIZE, afterOrdinal }),
+    () => listBulkChangeLines(token, { pageNumber: 1, pageSize: PAGE_SIZE, afterOrdinal }, ota),
     [refresh],
-    [token, afterOrdinal],
+    [token, afterOrdinal, ota],
   );
   const results = data?.results ?? [];
   const first = results[0]?.ordinal ?? null;
@@ -67,11 +69,18 @@ export function BulkChangeLines({ token, refresh }: { token: string; refresh: nu
                 </DataTableCell>
                 <DataTableCell>{t(`posting_${line.posting}`)}</DataTableCell>
                 <DataTableCell>
-                  {line.settlement ? t(`settlement_${line.settlement}`) : t('noSettlement')}
+                  {line.code === DEVICE_REPLACED
+                    ? t('lineDeviceReplaced')
+                    : line.otaAttemptToken && line.code
+                      ? (line.code === 'CANCELLED' ? t('posting_CANCELLED') : line.code)
+                      : (line.settlement ? t(`settlement_${line.settlement}`) : t('noSettlement'))}
                 </DataTableCell>
                 <DataTableCell className="whitespace-normal break-words">
-                  {line.code && <div className="font-mono">{line.code}</div>}
+                  {line.code && !line.otaAttemptToken && <div className="font-mono">{line.code}</div>}
                   {line.detail && <div>{line.detail}</div>}
+                  {line.otaAssignmentToken && <div className="font-mono">
+                    {line.otaAssignmentToken} / {line.otaAttemptToken}
+                  </div>}
                   {line.lastErrorCode && (
                     <div>
                       <span>{t(LINE_ERROR_LABEL[line.posting] ?? 'lineLastError', { code: line.lastErrorCode })}</span>
@@ -80,7 +89,7 @@ export function BulkChangeLines({ token, refresh }: { token: string; refresh: nu
                       )}
                     </div>
                   )}
-                  {!line.code && !line.detail && !line.lastErrorCode && t('noDiagnostic')}
+                  {!line.code && !line.detail && !line.lastErrorCode && !line.otaAssignmentToken && t('noDiagnostic')}
                 </DataTableCell>
               </DataTableRow>
             ))}

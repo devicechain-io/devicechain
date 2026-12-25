@@ -99,6 +99,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getIdentityMembershipNames",
 		Why:    "An older pod refuses the whole document because it does not serve tenantName. The names are read by this one query, apart from sign-in, and getIdentityMembershipNames catches any failure and returns no names, so every tenant list shows IDs until the upgrade completes. Sign-in, MFA, SSO and invitation documents do not select the field.",
 	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeOTALines": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "OTA_UNSERVED_REFUSALS",
+		Why:    "Only a firmware rollout, offered when the server reports protocol 4, sends the OTA line references. An older pod refuses the document before running it, and the console answers OtaBulkChangeUnavailable so the operator retries after the upgrade; no rollout is shown from nothing.",
+	},
+	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanOTABulkChange": {
+		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
+		Symbol: "OTA_UNSERVED_REFUSALS",
+		Why:    "Only a firmware rollout names otaContract. An older pod refuses the plan before running it, and the console answers OtaBulkChangeUnavailable so nothing is created from a plan the pod could not make.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#UpdateDashboardWithClearSettings": {
 		Probe:  "frontend/apps/console/src/lib/api/dashboards.ts",
 		Symbol: "CLEAR_SETTINGS_UNSERVED",

@@ -204,6 +204,7 @@ func TestApplyReleaseAsksTheLockBeforeSubmitting(t *testing.T) {
 	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
 		t.Fatal(err)
 	}
+	mintPurgeSecret(t, c, st)
 	vals, doc, err := releaseValues(ctx, shippedChart(t), st, nil)
 	if err != nil {
 		t.Fatal(err)

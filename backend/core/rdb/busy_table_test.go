@@ -31,7 +31,6 @@ func (p *lateLockPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.C
 	if err != nil {
 		return nil, err
 	}
-	p.attempts++
 	return &lateLockTx{Tx: tx, pool: p}, nil
 }
 
@@ -40,6 +39,7 @@ type lateLockTx struct {
 	pool    *lateLockPool
 	sets    int
 	aborted bool
+	attempt bool // It asked for the lock. The probe has a transaction of its own.
 }
 
 func (tx *lateLockTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -49,6 +49,10 @@ func (tx *lateLockTx) ExecContext(ctx context.Context, query string, args ...any
 	case tx.aborted:
 		return nil, &pgconn.PgError{Code: "25P02", Message: "current transaction is aborted"}
 	case strings.Contains(query, "; LOCK TABLE "):
+		if !tx.attempt {
+			tx.attempt = true
+			tx.pool.attempts++
+		}
 		return driver.RowsAffected(0), nil
 	case strings.HasPrefix(query, "SET LOCAL lock_timeout = "):
 		tx.sets++
@@ -62,7 +66,9 @@ func (tx *lateLockTx) ExecContext(ctx context.Context, query string, args ...any
 }
 
 func (tx *lateLockTx) Rollback() error {
-	tx.pool.rollbacks++
+	if tx.attempt {
+		tx.pool.rollbacks++
+	}
 	return tx.Tx.Rollback()
 }
 
