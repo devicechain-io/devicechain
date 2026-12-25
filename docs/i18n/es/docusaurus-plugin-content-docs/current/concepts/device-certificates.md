@@ -9,7 +9,7 @@ Un dispositivo puede demostrar quién es con un **certificado de cliente** en lu
 Esta página explica cómo decide la plataforma confiar en un certificado y dónde se detiene esa confianza. Para configurarlo, sigue [Conectar con un certificado](../guides/device-x509.md); la parte de la consola está en [Aprovisionamiento y anclas de confianza](../user-guide/provisioning-and-trust-anchors.md). Para operar el broker y vigilarlo, consulta [Autenticación por certificado](../deployment/device-certificates.md).
 
 :::note Estado
-Disponible por **MQTT en el broker de la plataforma**. HTTP y LwM2M no aceptan certificados de cliente. El SDK de C# presenta certificados de cliente con claves RSA y ECDSA. Consulta [lo que no se admite](#not-supported).
+Disponible por **MQTT en el broker de la plataforma**. También se pueden enviar eventos [por HTTPS](../guides/device-x509.md#https) con uno (vista previa). LwM2M no acepta certificados de cliente. El SDK de C# presenta certificados de cliente con claves RSA y ECDSA. Consulta [lo que no se admite](#not-supported).
 :::
 
 ## El ancla de confianza es el límite de la identidad {#trust-anchor}
@@ -151,6 +151,6 @@ exigiendo el vaciado de la cola MQTT estricta y las comprobaciones del certifica
 - **Puntos de distribución de CRL, y OCSP que termine sesiones.** Una CRL solo se descarga de una [dirección que tú configuras](#crl-fetch), nunca de la que figura dentro de un certificado. Existe una comprobación OCSP en la conexión, por ancla y desactivada por defecto, pero una respuesta revocada todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](#revocation).
 - **Presentar otro certificado fuera de la renovación.** Un dispositivo con un certificado fijado puede recibir `ALREADY_PROVISIONED` si el nuevo certificado de hoja no cumple los [requisitos de renovación en el mismo dispositivo](../guides/device-x509.md#renewal). Fija el certificado nuevo antes de que caduque el anterior, o autoriza una nueva inscripción mediante el [restablecimiento de certificados](#certificate-reset-and-recovery).
 - **Claves Ed25519 en el SDK de C#.** El SDK presenta un certificado de cliente, pero .NET no tiene Ed25519, así que no puede presentar uno con ese tipo de clave.
-- **Ingesta HTTP y LwM2M.** Ninguna se autentica con un certificado de cliente. Los dispositivos HTTP usan un token o una credencial básica, y los de LwM2M usan claves precompartidas. Un certificado presentado por MQTT con un usuario distinto de `{tenant}:@x509` se ignora, y la conexión se juzga por su token o contraseña como antes.
+- **LwM2M, y todo lo que no sean eventos por HTTPS.** Los dispositivos LwM2M usan claves precompartidas. Por HTTPS un certificado solo autentica [eventos](../guides/device-x509.md#https): allí un dispositivo no se registra, no renueva ni recibe comandos. Un certificado presentado por MQTT con un usuario distinto de `{tenant}:@x509` se ignora, y la conexión se juzga por su token o contraseña como antes.
 - **Otros brokers.** Solo el broker propio de la plataforma autentica por certificado. Un dispositivo que se conecta a través de un broker externo del operador no está cubierto.
 - **Certificados emitidos por la plataforma.** Tú traes tu propia CA y tus propios certificados.

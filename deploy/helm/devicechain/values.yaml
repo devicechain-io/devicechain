@@ -1199,6 +1199,18 @@ eventSources:
   # variable and is deliberately not a key of the instance configuration, so a pod from an earlier
   # release that restarts mid-upgrade never sees it.
   ingestMetering: legacy
+  # deviceHttps (Preview) opens an HTTPS address on which a device authenticates with its client
+  # certificate. Off while secretName is empty. It renders a LoadBalancer Service, port 443.
+  deviceHttps:
+    # A kubernetes.io/tls Secret in the instance's namespace, holding the certificate devices
+    # verify this address by. You create it (cert-manager, for example); a renewal is picked up
+    # without a restart.
+    secretName: ""
+    loadBalancer:
+      # Cloud-specific annotations on the Service.
+      annotations: {}
+      # CIDRs allowed to reach the balancer; empty allows any source.
+      sourceRanges: []
 
 # Replica count per area (override per area under functionalAreas.<area>.replicas).
 # Recommend >= 2 in production for true zero-downtime rollouts (a single replica

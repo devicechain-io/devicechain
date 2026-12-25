@@ -692,6 +692,11 @@ generated from the schema; do not edit it by hand.
 | `service.port` | integer | `8080` | Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz, /startupz and /metrics are on the separate ops port 8083, which no route targets. |
 | `eventSources` | object | - | Settings that belong to the event-sources area alone. |
 | `eventSources.ingestMetering` | string | `"legacy"` | How event-sources meters a message against its tenant's ingest ceiling. legacy is the gate as it has always run. lagCredit meters fresh traffic at pod time with a measured reader-lag credit, so a short platform stall cannot shed a tenant that stayed within its ceiling, measured per replica from the broker's own delivery metadata. Rendered as the EVENT_SOURCES_INGEST_METERING environment variable, not as an instance configuration key. |
+| `eventSources.deviceHttps` | object | - | Preview. An HTTPS address on which a device authenticates with its client certificate. Off while secretName is empty. |
+| `eventSources.deviceHttps.secretName` | string | `""` | A kubernetes.io/tls Secret in the instance's namespace, holding the certificate devices verify this address by. Setting it opens the address. |
+| `eventSources.deviceHttps.loadBalancer` | object | - | Settings of the LoadBalancer Service. |
+| `eventSources.deviceHttps.loadBalancer.annotations` | object | `{}` | Annotations on the LoadBalancer Service (cloud-specific, for example an internal balancer). |
+| `eventSources.deviceHttps.loadBalancer.sourceRanges` | array | `[]` | CIDRs allowed to reach the balancer. Empty allows any source. |
 | `eventEnvelopesEnabled` | boolean | `false` | Restates whether either event-envelope switch is on, for the event-processing memory floor. Under instance.existingSecret the chart cannot read instance.config.infrastructure.messaging.envelopes, so dcctl sets this from the document it wrote. |
 | `failedEventReplayEnabled` | boolean | `false` | Reserved. Leave false in this release. |
 | `metrics` | object | - | Prometheus integration. Metrics are served on the same HTTP port as GraphQL, at /metrics. `enabled` renders a ServiceMonitor per area and requires the Prometheus Operator CRDs; the other keys here are ignored while it is false. See the individual keys for the dashboards, alert rules and PodMonitors it gates. |

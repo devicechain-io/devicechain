@@ -10,7 +10,7 @@ Un dispositivo puede autenticarse en el broker de la plataforma con un certifica
 Cómo decide la plataforma confiar en un certificado, y dónde se detiene esa confianza, está en [Identidad por certificado](../concepts/device-certificates.md). Lee sus [límites](../concepts/device-certificates.md#not-supported) antes de planificar una flota con esto: una CRL se sube o se descarga de una dirección que tú configuras, nunca de la que figura dentro de un certificado, OCSP es una comprobación opcional por ancla y desactivada por defecto, las CA con restricciones de nombre se rechazan.
 
 :::note Estado
-Disponible por MQTT en el broker de la plataforma. HTTP y LwM2M no aceptan certificados de cliente.
+Disponible por MQTT en el broker de la plataforma y para enviar eventos [por HTTPS](#https) (vista previa). LwM2M no acepta certificados de cliente.
 :::
 
 ## Qué necesitas {#what-you-need}
@@ -266,6 +266,44 @@ Las claves RSA firman con SHA-256 y PKCS #1 v1.5, las ECDSA con SHA-256, y las E
 - **Una firma ausente o incorrecta** se rechaza y se cuenta como `jit_certificate_key_change_refused`. No se escribe nada.
 - **Revocar después el certificado anterior también retira el nuevo**, porque quien tuviera la clave anterior podría haber pedido el cambio. El certificado anterior ya no sirve, así que revócalo solo si quieres detener el dispositivo.
 
+## Enviar eventos por HTTPS (vista previa) {#https}
+
+Un dispositivo cuyo certificado ya está registrado también puede enviar eventos por HTTPS con él, sin token en el cuerpo. Esta dirección está desactivada por defecto y es distinta de la dirección web habitual de la instancia, porque la plataforma debe terminar ella misma la conexión TLS para ver que el dispositivo demuestra que tiene la clave. Un certificado que un proxy comunica en una cabecera no se lee nunca.
+
+Para abrirla, crea en el espacio de nombres de la instancia un Secret `kubernetes.io/tls` con un certificado de servidor en el que confíen tus dispositivos, y nómbralo en la [superposición de ajustes](../deployment/tuning-an-instance.md):
+
+```yaml
+eventSources:
+  deviceHttps:
+    secretName: device-https-tls
+    loadBalancer:
+      sourceRanges:
+        - 203.0.113.0/24
+```
+
+Esto crea el Service `event-sources-device-https`, un balanceador de carga en el puerto 443. Un `sourceRanges` vacío permite cualquier dirección de origen. Un Secret renovado se aplica sin reiniciar. La versión debe haber terminado de desplegarse antes de que los dispositivos usen la dirección.
+
+```bash
+curl --cert device.crt --key device.key \
+  -H 'Content-Type: application/json' \
+  -d '{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}' \
+  https://devices.example.com/{instanceId}/{tenant}/events
+```
+
+El cuerpo debe nombrar el dispositivo, y el certificado debe estar registrado exactamente para ese dispositivo. El ancla de confianza, la cadena, la revocación y OCSP se comprueban igual que en MQTT.
+
+| Respuesta | Significado |
+| --- | --- |
+| `202` | Aceptado. |
+| `400` | El cuerpo no nombra ningún dispositivo o lleva una credencial. Aquí el certificado es la única credencial. |
+| `401` | El certificado no autentica este dispositivo. La respuesta no dice por qué. |
+| `429` | El tenant supera su límite de ingesta. Reinténtalo más tarde. |
+| `503` | No se pudo comprobar el certificado, o la ingesta está aplicando contrapresión. Reinténtalo pasado el tiempo de `Retry-After`. |
+
+- Un certificado revocado o desactivado se rechaza en un máximo de 10 segundos, también en una conexión que sigue abierta.
+- Un dispositivo no se registra ni renueva su certificado por HTTPS. Haz ambas cosas por MQTT, o fija antes el certificado. Tras una renovación, conecta una vez por MQTT con el certificado nuevo: hasta entonces HTTPS lo rechaza.
+- Aquí solo se sirve `/events`. La consulta de comandos y los payloads sin procesar siguen en la dirección habitual con un token o una credencial básica.
+
 ## Conectar desde el SDK de C# {#csharp-sdk}
 
 El SDK de C# (`DeviceChain.Sdk`, y el paquete de Unity que se apoya en él) presenta un certificado de cliente en el handshake TLS. Carga el certificado y su clave, asigna el certificado a la sesión y apunta la confianza a la CA de tu instancia:
@@ -307,6 +345,6 @@ El simulador representa dispositivos con certificado: `dc-simulator --x509` crea
 - **Las listas de revocación las aportas tú; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, [configura una dirección de la que descargarla](../concepts/device-certificates.md#crl-fetch), o revoca un certificado por huella; todas estas opciones lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta (comprueba `sessionsEnded` en el resultado). Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta revocada rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
 - **Una CA con restricciones de nombre se rechaza.** El ancla de confianza es el límite de la identidad.
 - **Adopción después de un restablecimiento.** Usa un certificado fijado para restaurar el acceso.
-- **Sin certificados por HTTP ni LwM2M.**
+- **Sin registro, renovación ni comandos por HTTPS, y sin certificados por LwM2M.**
 
 La [página de conceptos](../concepts/device-certificates.md#not-supported) explica por qué. Para el lado del broker, incluido lo que cambia al actualizar una instancia existente, consulta [Autenticación por certificado](../deployment/device-certificates.md).

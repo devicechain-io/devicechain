@@ -8871,6 +8871,20 @@ type Query {
         secret: String
     ): Boolean!
     """
+    Preview. Service-only, like checkDeviceCredential: would these certificates authenticate this
+    device? For a service that ended the device's TLS connection itself and so saw it prove that it
+    holds the first certificate's key. True when the certificate is registered to exactly this
+    device, its chain reaches the credential's enabled trust anchor, nothing revokes it and the
+    device is enabled; false for every refusal, with no word on which. A failure to check is an
+    error, never false.
+    """
+    checkDeviceCertificate(
+        """The device token the event names."""
+        device: String!
+        """The presented certificates in PEM form, one per entry, the device's own first."""
+        certificates: [String!]!
+    ): Boolean!
+    """
     The sender-named devices an integration has seen that the tenant has no device in scope
     for, most recently seen first. Requires device:read.
     """

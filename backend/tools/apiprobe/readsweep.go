@@ -600,6 +600,10 @@ var sweepExemptions = map[string]string{
 		"the HTTP ingest door, and is served on the service plane only (a user token is refused), so the " +
 		"sweep, which runs as a tenant administrator, has no standing to call it and no credential to " +
 		"present; the credential rows are read back through the device and its credentials",
+	"device-management.checkDeviceCertificate": "it asks whether a client certificate would authenticate a " +
+		"device, for a service that ended the device's TLS connection, and is served on the service plane " +
+		"only (a user token is refused), so the sweep, which runs as a tenant administrator, has no standing " +
+		"to call it; the credential rows are read back through the device and its credentials",
 	"command-delivery.campaignElements": "it pages one CYCLE's elements and requires that cycle's key, and " +
 		"the seeded campaign is created switched off so that a drill never commands a device: it has no " +
 		"cycle, so there is no key to supply; the campaign itself is read back through campaign and its " +

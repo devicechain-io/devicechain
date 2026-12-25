@@ -940,16 +940,8 @@ func buildIngestChecks(peers *svcclient.Peers) *processor.IngestChecks {
 	client := peers.Client(auth.DeviceRead)
 	dmURL := infra.DeviceManagement.Endpoint().GraphQLURL()
 	verifier, err := credcheck.New(credcheck.NewDM(client, dmURL), credcheck.Config{
-		OnCall: func(outcome string) {
-			if CredentialCheckCounter != nil {
-				CredentialCheckCounter.WithLabelValues(outcome).Inc()
-			}
-		},
-		OnSkip: func(reason string) {
-			if CredentialCheckSkippedCounter != nil {
-				CredentialCheckSkippedCounter.WithLabelValues(reason).Inc()
-			}
-		},
+		OnCall: countCredentialCheck,
+		OnSkip: countCredentialSkip,
 	})
 	if err != nil {
 		log.Error().Err(err).Msg("Unable to build the HTTP credential check - /events will not check a credential before it answers 202.")
@@ -1312,6 +1304,9 @@ func buildEventSources(peers *svcclient.Peers) error {
 				if err := http.UseCommandPull(route); err != nil {
 					return err
 				}
+			}
+			if err := openDeviceHTTPS(http, os.Getenv, peers); err != nil {
+				return err
 			}
 			created = append(created, http)
 		default:

@@ -237,6 +237,9 @@ func TestOnlyTheCaptureSourceAssertsTheBroker(t *testing.T) {
 		}
 		src, err := os.ReadFile(f)
 		require.NoError(t, err)
+		if f != "http_certificate.go" {
+			require.NotContains(t, string(src), "assertedByClientCertificate", "%s has no TLS handshake to assert by", f)
+		}
 		for _, banned := range []string{"assertedByCaptureBroker", "brokerAssertion{", "assertion:", ".assertion", "BrokerAsserted"} {
 			require.NotContains(t, string(src), banned, "%s must not assert or touch the broker assertion", f)
 		}

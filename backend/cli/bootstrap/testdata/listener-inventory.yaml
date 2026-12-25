@@ -44,6 +44,9 @@ services:
   - listener: "*-mqtt-lb/mqtts"
     authenticates: broker TLS, then device certificate or device credential through the auth callout
     automation: denied
+  - listener: event-sources-device-https/device-https
+    authenticates: TLS with the device's client certificate, checked by device-management on each event
+    automation: denied
   - listener: "*/<extraPorts>"
     authenticates: whatever the operator's extraPorts entry serves; outside the chart's contract
     automation: denied

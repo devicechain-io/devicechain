@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 )
 
 // Find one integration by token, or null when there is none.
@@ -175,6 +176,23 @@ func (r *SchemaResolver) CheckDeviceCredential(ctx context.Context, args struct 
 	}
 	presented := presentedBy(args.CredentialType, args.CredentialId, args.Secret)
 	return model.CheckIngestCredential(ctx, authn, mode, args.Device, presented, time.Now())
+}
+
+// Whether a presented certificate chain authenticates a device (service plane). The verdict is
+// the auth callout's own, from the same reads; an instance that runs none cannot answer.
+func (r *SchemaResolver) CheckDeviceCertificate(ctx context.Context, args struct {
+	Device       string
+	Certificates []string
+}) (bool, error) {
+	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+		return false, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	check, wired := ctx.Value(ContextCertificateCheckKey).(CertificateCheck)
+	if !ok || !wired || check == nil {
+		return false, errors.New("device certificates cannot be checked on this instance")
+	}
+	return check(ctx, tenant, args.Device, args.Certificates)
 }
 
 // presentedBy is the credential an event presents, or nil when it presents none: the same rule the
