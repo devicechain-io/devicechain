@@ -84,9 +84,13 @@ namespace DeviceChain.Towerpulse.Story
 
     public static class StoryBinding
     {
-        /// <summary>True when the replayed boards hold the fact at model time <paramref name="simS"/>. Only the platform's word counts for an alarm or a command.</summary>
-        public static bool Holds(FactSelector sel, CommandBoard commands, AlarmBoard alarms, double simS)
+        /// <summary>
+        /// True when the boards hold the fact at model time <paramref name="simS"/>. Only the platform's word counts for an alarm or a command, unless
+        /// <paramref name="preview"/> asks for the offline stand-in's: an offline picture, which says on every frame that it is one.
+        /// </summary>
+        public static bool Holds(FactSelector sel, CommandBoard commands, AlarmBoard alarms, double simS, bool preview = false)
         {
+            var witness = preview ? FactSource.Preview : FactSource.Platform;
             if (sel == null) return true;
             switch (sel.Kind)
             {
@@ -97,7 +101,7 @@ namespace DeviceChain.Towerpulse.Story
                     bool raised = false, cleared = false;
                     foreach (var a in alarms.Facts)
                     {
-                        if (a.Device != sel.Device || a.Key != sel.Key || a.Source != FactSource.Platform || a.RaisedAtS > simS + 1e-6) continue;
+                        if (a.Device != sel.Device || a.Key != sel.Key || a.Source != witness || a.RaisedAtS > simS + 1e-6) continue;
                         latest = a;
                         raised = true;
                         if (!a.Active && a.ClearedAtS <= simS + 1e-6) cleared = true;
@@ -117,6 +121,12 @@ namespace DeviceChain.Towerpulse.Story
                     {
                         if (c.Device != sel.Device || c.Name != sel.Key) continue;
                         double at;
+                        if (preview)
+                        {
+                            var stage = sel.Status == FactSelector.Sent ? CardStage.Delivered : CardStage.Done;
+                            if (c.Has(stage) && c.AtS(stage) <= simS + 1e-6) return true;
+                            continue;
+                        }
                         if (c.PlatformSaid(FactSelector.Successful, out at) && at <= simS + 1e-6) return true;
                         if (sel.Status == FactSelector.Sent && c.PlatformSaid(FactSelector.Sent, out at) && at <= simS + 1e-6) return true;
                     }
@@ -162,7 +172,7 @@ namespace DeviceChain.Towerpulse.Story
         /// The story look's content at show time <paramref name="showS"/> of a story plan, with the boards replayed to model time <paramref name="simS"/>.
         /// Nothing here is invented: the words are the plan's, and each is shown only once the recorded fact it names is on the boards.
         /// </summary>
-        public static StoryView Compose(ShotList plan, double showS, CommandBoard commands, AlarmBoard alarms, double simS)
+        public static StoryView Compose(ShotList plan, double showS, CommandBoard commands, AlarmBoard alarms, double simS, bool preview = false)
         {
             var view = new StoryView { Place = plan != null ? plan.Place ?? "" : "", Clock = HourMinute(simS) };
             var shot = plan != null ? plan.At(showS) : null;
@@ -171,14 +181,14 @@ namespace DeviceChain.Towerpulse.Story
             bool gone = !double.IsNaN(shot.HudExitS) && t >= shot.HudExitS - 1e-9;
             view.StripChip = shot.StripChip ?? "";
             view.PinDevice = shot.Pin ?? "";
-            if (!gone && !string.IsNullOrEmpty(shot.Caption) && Holds(shot.CaptionFact, commands, alarms, simS))
+            if (!gone && !string.IsNullOrEmpty(shot.Caption) && Holds(shot.CaptionFact, commands, alarms, simS, preview))
             {
                 view.Caption = shot.Caption;
                 view.Kicker = shot.Kicker ?? "";
                 view.CaptionTone = shot.CaptionTone;
             }
             foreach (var row in shot.Chain)
-                if (Holds(row.Fact, commands, alarms, simS)) view.Rows.Add(row);
+                if (Holds(row.Fact, commands, alarms, simS, preview)) view.Rows.Add(row);
             if (!double.IsNaN(shot.HudExitS)) view.CardExitAtS = shot.StartS + shot.HudExitS;
             return view;
         }

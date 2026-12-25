@@ -44,6 +44,8 @@ namespace DeviceChain.Towerpulse.Recording
         /// <summary>Rule token to whether it was enabled. A disabled rule is the control run's whole point, so it is part of the header.</summary>
         public SortedDictionary<string, bool> RuleEnabled { get; } = new SortedDictionary<string, bool>(StringComparer.Ordinal);
         public SortedDictionary<string, int> ProfileVersions { get; } = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        /// <summary>The temperature the platform's own rule finds a room too warm above, as read from the platform when the run began; NaN when it was not read.</summary>
+        public double ComfortLimitC { get; set; } = double.NaN;
         /// <summary>Free labels for the run (for example "control" or "rule-disabled:r1").</summary>
         public string Label { get; set; }
 
@@ -64,6 +66,7 @@ namespace DeviceChain.Towerpulse.Recording
                 w.WriteString("clockMode", ClockMode);
                 w.WriteNumber("intervalSeconds", IntervalSeconds);
                 JsonIo.WriteStr(w, "label", Label);
+                if (!double.IsNaN(ComfortLimitC)) w.WriteNumber("comfortLimitC", ComfortLimitC);
                 w.WriteStartArray("clockSegments");
                 if (header != null)
                     foreach (var s in header.Clock)
@@ -108,6 +111,7 @@ namespace DeviceChain.Towerpulse.Recording
                     Speed = JsonIo.Num(e, "speed", 1.0),
                     IntervalSeconds = JsonIo.Num(e, "intervalSeconds", 10),
                     Label = JsonIo.Str(e, "label"),
+                    ComfortLimitC = JsonIo.Num(e, "comfortLimitC", double.NaN),
                 };
                 if (!ulong.TryParse(JsonIo.RequireStr(e, "seed", TowerpulseFiles.Info), NumberStyles.None, CultureInfo.InvariantCulture, out var seed))
                     throw new RecordingFormatException(TowerpulseFiles.Info + ": \"seed\" is not an unsigned integer");
@@ -267,6 +271,32 @@ namespace DeviceChain.Towerpulse.Recording
         public List<StoryFact> Facts { get; } = new List<StoryFact>();
         public List<DeviceLine> Samples { get; } = new List<DeviceLine>();
         public List<ObservedLine> Observed { get; } = new List<ObservedLine>();
+        // model time minus speed x recorder time, one per story fact: the two clocks run on the same frames, so any fact places the other lines on the model clock
+        readonly List<double> clockOffsets = new List<double>();
+
+        /// <summary>
+        /// A room's temperatures as the PLATFORM reported them (observed.ndjson), on the model clock: when each was measured, and when the app was told.
+        /// Empty when the recording holds no fact to set the clock by. What the device sent (device.ndjson) is not used: it is a different claim.
+        /// </summary>
+        public RoomReadings PlatformReadings(string externalId, string metric)
+        {
+            var readings = new RoomReadings();
+            if (clockOffsets.Count == 0) return readings;
+            var sorted = new List<double>(clockOffsets);
+            sorted.Sort();
+            double offset = sorted[sorted.Count / 2];
+            foreach (var l in Observed)
+            {
+                if (l.K != ObservedKinds.Measurement || l.Name != metric || l.OccurredAt == null) continue;
+                bool same = false;
+                foreach (var d in Header.Devices) if (d.Token == l.Device && d.Id == externalId) { same = true; break; }
+                if (!same) continue;
+                double seen = offset + Info.Speed * l.T;
+                double measured = seen - Info.Speed * (l.Utc - l.OccurredAt.Value).TotalSeconds;
+                readings.Add(new RoomReading(externalId, measured, seen, l.Value, FactSource.Platform), RoomReadings.KeyOf(l.OccurredAt.Value));
+            }
+            return readings;
+        }
 
         public static TowerpulseRecording Open(string directory)
         {
@@ -282,6 +312,7 @@ namespace DeviceChain.Towerpulse.Recording
                 if (t < last) throw new RecordingFormatException(TowerpulseFiles.Story + " goes backwards in time");
                 last = t;
                 r.Facts.Add(f);
+                r.clockOffsets.Add(f.SimS - r.Info.Speed * t);
             }
             foreach (var line in Lines(Path.Combine(directory, RecordingFiles.Device)))
             {

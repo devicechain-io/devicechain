@@ -214,7 +214,7 @@ def loop_storyboard():
     return {sid: {"id": sid, "from": POSE, "to": POSE2} for sid in ("dusk-establishing", "f4-east-push-in", "f4-east-table")}
 
 
-def write_loop_run(events=None, people=14, setpoint=24.0, peak=26.2, done_temp=24.1, times_patch=None, drop=(), extra_facts=(), times=True):
+def write_loop_run(events=None, people=14, setpoint=24.0, peak=26.2, done_temp=24.1, times_patch=None, drop=(), extra_facts=(), times=True, observed=True, limit=26.0):
     """A run A folder shaped like the review take: the room's controller every 10 s, the story facts, and the platform's times (annotate)."""
     ev = dict(EVENTS, **(events or {}))
     d = tempfile.mkdtemp()
@@ -252,7 +252,13 @@ def write_loop_run(events=None, people=14, setpoint=24.0, peak=26.2, done_temp=2
         device.append({"t": round(sim - START_SIM + 0.3, 3), "k": "sample", "dev": "TP-VAV-T-F3-E", "sk": "measurement", "occ": stamp_utc(sim), "ack": stamp_utc(sim + 0.2),
                        "values": {"temp_c": 30.0, "setpoint_c": 22, "occupancy": 3}})
         sim += 10.0
+    with open(os.path.join(d, "run.json"), "w", encoding="utf-8") as f:
+        json.dump({"devices": [{"id": take_plan.HOT_DEVICE, "token": "tp-vav-tower-f4-east", "kind": "vav"}]}, f)
+    with open(os.path.join(d, "observed.ndjson"), "w", encoding="utf-8") as f:
+        f.write(json.dumps({"t": 1.0, "k": "measurement", "dev": "tp-vav-tower-f4-east" if observed else "tp-vav-tower-f3-east", "n": "temp_c", "v": 22.5}) + "\n")
     info = {"formatVersion": 1, "startHour": 13.9, "speed": 1, "ruleEnabled": {take_plan.CONTROL_RULE: True}}
+    if limit is not None:
+        info["comfortLimitC"] = limit
     if times:
         info["platformTimes"] = {
             "zoneHot": {"raisedTime": stamp_utc(ev["alarm"]), "clearedTime": stamp_utc(ev["clear"]), "severity": "MAJOR", "state": "CLEARED"},
@@ -474,6 +480,25 @@ class LoopFormatTests(unittest.TestCase):
         self.assertEqual(take_plan.parse_utc("2026-10-29T14:12:25.1234567Z"), datetime.datetime(2026, 10, 29, 14, 12, 25, 123456, tzinfo=datetime.timezone.utc))
 
 
+class LoopGraphTests(unittest.TestCase):
+    """The room's graph in the loop: from the hot beat on, and only when the platform's readings and its limit are in the recording."""
+
+    def plan(self, weaker=False, **run):
+        return take_plan.build_loop(take_plan.LoopRecord(write_loop_run(**run)), loop_storyboard(), weaker=weaker)
+
+    def test_the_graph_stands_from_the_hot_beat_to_the_end(self):
+        self.assertEqual([s.get("graph") for s in self.plan()], [None] + [take_plan.HOT_DEVICE] * 4)
+
+    def test_a_recording_without_the_platforms_readings_is_refused(self):
+        with self.assertRaisesRegex(take_plan.PlanError, "observed.ndjson"):
+            self.plan(observed=False)
+        self.assertEqual([s.get("graph") for s in self.plan(weaker=True, observed=False)], [None] * 5)
+
+    def test_a_recording_without_the_platforms_limit_is_refused(self):
+        with self.assertRaisesRegex(take_plan.PlanError, "comfortLimitC"):
+            self.plan(limit=None)
+
+
 class StoryFrameCheckTests(unittest.TestCase):
     """frame_check.py on a story plan: what the HUD drew (hud.ndjson) against the plan's own words and the strip's rules."""
 
@@ -511,6 +536,15 @@ class StoryFrameCheckTests(unittest.TestCase):
         b2 = self.by["2"]
         problems = frame_check.check_hud_frame(self.plan, b2, self.frame(b2, ["As recorded on the day"]))
         self.assertTrue(any("not in the plan" in p for p in problems), problems)
+
+    def test_the_graphs_words_and_numbers_pass_only_on_a_shot_that_has_the_graph(self):
+        words = list(frame_check.GRAPH_WORDS) + ["26.3 °C", "Comfort limit 26 °C", "14:05", "14:35"]
+        b3 = self.by["3"]
+        self.assertEqual(frame_check.check_hud_frame(self.plan, b3, self.frame(b3, words)), [])
+        self.assertTrue(frame_check.check_hud_frame(self.plan, b3, self.frame(b3, ["26.3 °F"])))
+        b1 = self.by["1"]
+        self.assertTrue(frame_check.check_hud_frame(self.plan, b1, self.frame(b1, ["26.3 °C"])))
+        self.assertTrue(frame_check.check_hud_frame(self.plan, b3, self.frame(b3, ["Meeting room temperature (preview)"])))
 
     def test_a_cut_in_the_clock_with_no_chip_fails_and_a_chip_with_no_cut_fails(self):
         b2 = self.by["2"]

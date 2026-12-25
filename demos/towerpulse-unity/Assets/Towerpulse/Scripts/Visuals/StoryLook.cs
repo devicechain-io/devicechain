@@ -26,10 +26,19 @@ namespace DeviceChain.Towerpulse.Visuals
         readonly List<ChainRow> rows = new List<ChainRow>();
         readonly List<PinInput> pins = new List<PinInput>();
         readonly HashSet<string> drawn = new HashSet<string>(StringComparer.Ordinal);
+        readonly GraphFeed graph = new GraphFeed();
+        readonly bool preview;
+        readonly string badge;
         Shot current;
 
-        public StoryLook(Camera camera, StoryApp story, ShotList plan)
+        /// <summary>What the strip says over a picture with no platform behind it.</summary>
+        public const string PreviewBadge = "Offline preview";
+
+        /// <param name="preview">An offline picture: the stand-in's facts count, and the strip says OFFLINE PREVIEW instead of RECORDED on every frame.</param>
+        public StoryLook(Camera camera, StoryApp story, ShotList plan, bool preview = false)
         {
+            this.preview = preview;
+            badge = preview ? PreviewBadge : "recorded";
             this.camera = camera;
             this.story = story;
             this.plan = plan;
@@ -53,8 +62,8 @@ namespace DeviceChain.Towerpulse.Visuals
                 hud.Pins.Settle();
             }
 
-            var view = StoryBinding.Compose(plan, showS, story.Commands, story.Alarms, simS);
-            Strip = TopStrip.Text("recorded", view.Place, view.Clock, shot != null ? TopStrip.Rate(shot.Rate) : "", view.StripChip);
+            var view = StoryBinding.Compose(plan, showS, story.Commands, story.Alarms, simS, preview);
+            Strip = TopStrip.Text(badge, view.Place, view.Clock, shot != null ? TopStrip.Rate(shot.Rate) : "", view.StripChip);
             hud.Strip.Set(Strip);
 
             var caption = view.Caption.Length == 0
@@ -63,8 +72,9 @@ namespace DeviceChain.Towerpulse.Visuals
             hud.Caption.Set(caption, showS);
 
             rows.Clear();
+            // offline no row is the platform's, whatever the plan calls it: the card must not head it PLATFORM RECORD
             foreach (var r in view.Rows)
-                rows.Add(new ChainRow(r.Id, r.Text, r.Kind == StoryTone.Scenario ? ChainRowKind.ScenarioTrigger : ChainRowKind.Platform,
+                rows.Add(new ChainRow(r.Id, r.Text, preview || r.Kind == StoryTone.Scenario ? ChainRowKind.ScenarioTrigger : ChainRowKind.Platform,
                     double.IsNaN(r.CueS) ? (double?)null : r.CueS));
             double? exitAt = double.IsNaN(view.CardExitAtS) ? (double?)null : view.CardExitAtS;
             if (cut)
@@ -72,7 +82,13 @@ namespace DeviceChain.Towerpulse.Visuals
                 hud.Card.State.Set(rows, showS, exitAt);
                 hud.Card.State.Settle();
             }
+            // the graph and the chain tell one story, so they stand together, the graph on the card, clear of the building on the left;
+            // a tall frame has no room for a card in a third of its width, so there both take the width
+            bool tall = hud.FrameSize.x < hud.FrameSize.y;
+            hud.Card.WidthPx = hud.Chart.WidthPx = tall ? hud.FrameSize.x - 2 * HudTheme.SafeMarginPx : -1;
+            hud.Chart.Dock = hud.Card.Dock;
             hud.Card.Set(rows, showS, exitAt);
+            hud.Chart.Set(shot != null ? graph.At(story, shot.Graph, simS) : null, showS, exitAt);
 
             pins.Clear();
             var alarm = ActiveAlarm(view.PinDevice);
@@ -90,7 +106,7 @@ namespace DeviceChain.Towerpulse.Visuals
             for (int i = story.Alarms.Facts.Count - 1; i >= 0; i--)
             {
                 var a = story.Alarms.Facts[i];
-                if (a.Device == device && a.Source == FactSource.Platform) return a.Active ? a : null;
+                if (a.Device == device && a.Source == (preview ? FactSource.Preview : FactSource.Platform)) return a.Active ? a : null;
             }
             return null;
         }
