@@ -8,6 +8,7 @@
 // a separate request, offered only when the instance says it accepts them.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/event-management';
+import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
 import type {
   FailedEventsQuery,
   FailedEventsQueryVariables,
@@ -90,9 +91,17 @@ const REPLAY_AVAILABLE = graphql(`
   }
 `);
 
-/** Whether this instance accepts replays now. A server that predates the field refuses the query. */
+// A server that predates these fields accepts no replays and lists none.
+const REPLAY_REFUSALS = ['failedEventReplayAvailable', 'failedEventReplays'].map((field) => unservedField('Query', field));
+
+/** Whether this instance accepts replays now. */
 export async function getReplayAvailable(): Promise<boolean> {
-  return (await gql('event-management', REPLAY_AVAILABLE)).failedEventReplayAvailable;
+  try {
+    return (await gql('event-management', REPLAY_AVAILABLE)).failedEventReplayAvailable;
+  } catch (err) {
+    if (!refusedAsUnserved(err, REPLAY_REFUSALS)) throw err;
+    return false;
+  }
 }
 
 const REPLAY_FAILED_EVENTS = graphql(`
@@ -155,5 +164,10 @@ const REPLAY_JOBS = graphql(`
 
 /** The tenant's newest replay jobs. */
 export async function listReplays(limit = 10) {
-  return (await gql('event-management', REPLAY_JOBS, { limit })).failedEventReplays;
+  try {
+    return (await gql('event-management', REPLAY_JOBS, { limit })).failedEventReplays;
+  } catch (err) {
+    if (!refusedAsUnserved(err, REPLAY_REFUSALS)) throw err;
+    return [];
+  }
 }

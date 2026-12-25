@@ -59,6 +59,16 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplayAvailable": {
+		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
+		Symbol: "getReplayAvailable",
+		Why:    "An older pod refuses the whole document because it does not serve failedEventReplayAvailable. getReplayAvailable recognises that refusal and answers no, so the page shows the failure list as before, without replay controls.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplays": {
+		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
+		Symbol: "listReplays",
+		Why:    "Sent only by the replay panel, which is rendered after a pod answered failedEventReplayAvailable with yes. If an older pod refuses this read during the upgrade, listReplays returns no jobs and the rest of the panel works.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",
