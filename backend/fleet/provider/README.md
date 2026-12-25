@@ -65,7 +65,8 @@ sends its approved changes as `InstanceOperation` objects. That entry's kubeconf
 database login that, beside the inventory, can write the operation tables and lock (`UPDATE`)
 `provider_adoptions` and the two management tables. Use another login than the API's. Row security is on for the management and
 operation tables from their migration: a login that does not own them sees and writes only the
-project whose adoption key it holds, and an observer without that key records no approval. Removing the entry, or the field, stops new
+project whose adoption key it holds, and an observer without that key records no approval and sends no change: its log names the project,
+and preflight answers `DeliveryOff`. Removing the entry, or the field, stops new
 changes. A change is written once: the reservation is in the database before the write.
 
 - A change that could not be sent within 15 minutes fails as `NotSubmitted`. Nothing ran.

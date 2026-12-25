@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
 	"github.com/devicechain-io/dc-fleet/opjournal"
@@ -181,25 +182,64 @@ func TestFleetPGUnknownOutcomeIsClosedByAPerson(t *testing.T) {
 	require.Equal(t, 1, f.kube.creates)
 }
 
-// A change can stay in flight for as long as its cluster takes. A full batch of those must not
-// keep a later change from being sent.
-func TestFleetPGDeliveryReachesEveryChange(t *testing.T) {
-	f := newOperationFixture(t)
-	require.NoError(t, f.delivery.Run(t.Context()))
-	op := f.approved(t)
+// inFlightBeside copies op as another instance's change, which has no dispatch to advance.
+func (f operationFixture) inFlightBeside(t *testing.T, op, id string) {
+	t.Helper()
 	require.NoError(t, f.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL session_replication_role = replica").Error; err != nil {
 			return err
 		}
 		return tx.Exec(`INSERT INTO provider_instance_operations (id, project_id, cluster_id, instance_id, action, request, request_digest,
 			state, requester_issuer, requester_subject, requester_incarnation, requester_sid, request_id, created_at, last_progress_at)
-			SELECT '0older', project_id, cluster_id, 'other', action, request, request_digest, state, requester_issuer, requester_subject,
+			SELECT ?, project_id, cluster_id, 'other', action, request, request_digest, state, requester_issuer, requester_subject,
 			requester_incarnation, requester_sid, 'request-other', created_at, last_progress_at - interval '1 hour'
-			FROM provider_instance_operations WHERE id = ?`, op.ID).Error
+			FROM provider_instance_operations WHERE id = ?`, id, op).Error
 	}))
+}
+
+// A change can stay in flight for as long as its cluster takes. A full batch of those must not
+// keep a later change from being sent.
+func TestFleetPGDeliveryReachesEveryChange(t *testing.T) {
+	f := newOperationFixture(t)
+	require.NoError(t, f.delivery.Run(t.Context()))
+	op := f.approved(t)
+	f.inFlightBeside(t, op.ID, "0older")
 	f.delivery.batch = 1
 	require.Error(t, f.delivery.Run(t.Context()), "the older change cannot be advanced")
 	require.Equal(t, 1, f.kube.creates)
+}
+
+// stalledAPI is a cluster that answers nothing before the pass ends.
+type stalledAPI struct {
+	*scriptedAPI
+	end context.CancelFunc
+}
+
+func (s stalledAPI) Get(ctx context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	s.end()
+	return ctx.Err()
+}
+
+// A pass that ends on a slow change leaves off there: the next one goes on with the change after
+// it, and the one after that starts over.
+func TestFleetPGDeliveryKeepsItsPlace(t *testing.T) {
+	f := newOperationFixture(t)
+	require.NoError(t, f.delivery.Run(t.Context()))
+	op := f.approved(t)
+	f.inFlightBeside(t, op.ID, "zz-later")
+	pass := func() error {
+		ctx, end := context.WithCancel(t.Context())
+		defer end()
+		f.delivery.api = stalledAPI{f.kube, end}
+		return f.delivery.Run(ctx)
+	}
+	require.ErrorIs(t, pass(), context.Canceled)
+	later := pass()
+	require.Error(t, later, "the later change is reached, and has nothing to send")
+	require.NotErrorIs(t, later, context.Canceled)
+	f.delivery.api = f.kube
+	require.Error(t, f.delivery.Run(t.Context()))
+	require.Equal(t, 1, f.kube.creates, "the slow change gets its turn again")
 }
 
 func TestFleetPGRequesterMayWithdrawAndMustWaitToApprove(t *testing.T) {
@@ -240,10 +280,16 @@ func TestFleetPGChangesStayInTheirProject(t *testing.T) {
 	// for which PostgreSQL asks an UPDATE privilege.
 	require.NoError(t, env.Gorm.Exec("GRANT INSERT, UPDATE ON provider_instance_operation_deliveries, provider_clusters, "+
 		"provider_adoptions, provider_management_authorizations TO "+role).Error)
+	require.NoError(t, env.Gorm.Exec("UPDATE provider_clusters SET delivery_at = NULL").Error)
 	blind := *f.delivery
-	blind.store = NewPostgresStore(db)
-	require.NoError(t, blind.Run(ctx))
-	require.Zero(t, f.kube.creates, "a delivery without the project's key finds nothing to send")
+	for _, keys := range []map[string]string{nil, {"project-a": keyB}} {
+		blind.store = NewPostgresStore(db).WithAdoptionKeys(keys)
+		require.ErrorContains(t, blind.Run(ctx), `project "project-a"`, "the log names the key that is missing")
+		facts, err := newOperations(own, db, "issuer", requesterStanding{}, time.Minute).facts(ctx, "project-a", "cluster-1")
+		require.NoError(t, err)
+		require.Nil(t, facts.delivered, "it does not say that it sends changes")
+	}
+	require.Zero(t, f.kube.creates)
 	blind.store = own
 	require.NoError(t, blind.Run(ctx))
 	require.Equal(t, 1, f.kube.creates)
