@@ -99,8 +99,8 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 				"formatted-in value is the statement's timeout in milliseconds, a package constant. It reads and writes no table",
 		},
 		{
-			Path: "backend/services/device-management/internal/intentseam/execution.go", Func: "ExecutionRows", Count: 1,
-			Why: "Read-only intent execution preview. The shared observationSQL builder scopes each live table and the frozen selector to the caller's tenant. The revision subquery and generation LEFT JOIN each bind tenant_id from tenantOf and device_id from that scoped cohort. Scope, key and limit are parameters.",
+			Path: "backend/services/device-management/internal/intentseam/execution.go", Func: "executionRows", Count: 1,
+			Why: "Reads the target for the intent execution preview, or one device of it for an acting intent's line. The shared observationSQL builder scopes each live table and the frozen selector to the caller's tenant. The revision subquery and generation LEFT JOIN each bind tenant_id from tenantOf and device_id from that scoped cohort. Scope, key, limit and the one device id are parameters.",
 		},
 		{
 			Path: "backend/services/device-management/internal/intentseam/counts.go", Func: "Seam.Counts", Count: 1,

@@ -26,6 +26,7 @@ var knownRefusalCodes = map[string]bool{
 	"ALREADY_PROVISIONED":                              true,
 	"ALREADY_STORED":                                   true,
 	"APPROVAL_DIGEST_MISMATCH":                         true,
+	"APPROVAL_NOT_CURRENT":                             true,
 	"APPROVER_IS_AN_AGENT":                             true,
 	"ARTIFACT_NOT_AVAILABLE":                           true,
 	"ARTIFACT_NOT_FOUND":                               true,

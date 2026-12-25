@@ -369,7 +369,7 @@ func TestIntentWavesLeaveHalfTheTenantsDailyBulkChanges(t *testing.T) {
 	db := e.api.RDB.DB(e.ctx)
 	for i := 0; i < intentWavesPerTenantDay; i++ {
 		op := seedExpiryOperation(t, e.api, e.ctx, "old"+string(rune('A'+i/26))+string(rune('a'+i%26)), FleetDispatchAborted, e.now)
-		require.NoError(t, db.Model(op).Updates(map[string]any{"driver_protocol": 5, "created_at": e.now.Add(-2 * time.Hour)}).Error)
+		require.NoError(t, db.Model(op).Updates(map[string]any{"driver_protocol": 5, "created_at": e.now.Add(-12 * time.Hour)}).Error)
 	}
 	e.run(t, IntentWaveTenantLimit)
 	e.now = e.now.Add(24 * time.Hour)

@@ -263,15 +263,12 @@ func (api *Api) intentDailyExhausted(ctx context.Context, row *IntentExecution, 
 	if err != nil {
 		return nil, err
 	}
-	var ops []int64
 	// A wave applies its last line within minutes of its creation, so two days cover every post.
-	if err := db.Model(&FleetOperation{}).Where("driver_protocol = ? AND created_at > ? AND substr(initiator, 1, ?) = ?",
-		int32(fleetProtocolIntent), now.Add(-48*time.Hour), len("intent:"+row.IntentToken+"@"), "intent:"+row.IntentToken+"@").
-		Order("id").Limit(2*ledger.TenantCreatesPerDay).Pluck("id", &ops).Error; err != nil || len(ops) == 0 {
-		return nil, err
-	}
+	initiator := "intent:" + row.IntentToken + "@"
+	ops := db.Model(&FleetOperation{}).Select("id").Where("tenant_id = ? AND driver_protocol = ? AND created_at > ? AND substr(initiator, 1, ?) = ?",
+		row.TenantId, int32(fleetProtocolIntent), now.Add(-48*time.Hour), len(initiator), initiator)
 	var devices []int64
-	if err := db.Model(&FleetOperationLine{}).Where("operation_id IN ? AND posted_at > ? AND target_id IS NOT NULL", ops, now.Add(-24*time.Hour)).
+	if err := db.Model(&FleetOperationLine{}).Where("operation_id IN (?) AND posted_at > ? AND target_id IS NOT NULL", ops, now.Add(-24*time.Hour)).
 		Group("target_id").Having("count(*) >= ?", limit).Pluck("target_id", &devices).Error; err != nil {
 		return nil, err
 	}
