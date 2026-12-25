@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,7 @@ func TestClaimsV20ActivationBesideTheReviewOfOthers(t *testing.T) {
 
 	background, stop := context.WithCancel(ctx)
 	var pods sync.WaitGroup
+	var reviews atomic.Int32
 	defer pods.Wait()
 	defer stop()
 	for range 2 {
@@ -78,6 +80,7 @@ func TestClaimsV20ActivationBesideTheReviewOfOthers(t *testing.T) {
 				if err := pod.ReviewReleased(background); err != nil && background.Err() == nil {
 					t.Errorf("review: %v", err)
 				}
+				reviews.Add(1)
 				select {
 				case <-background.Done():
 				case <-time.After(2 * time.Second):
@@ -85,7 +88,7 @@ func TestClaimsV20ActivationBesideTheReviewOfOthers(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(3 * time.Second)
+	require.Eventually(t, func() bool { return reviews.Load() >= 3 }, 20*time.Second, 10*time.Millisecond, "both pods keep reviewing")
 
 	asked, err := c.Request(ctx, in)
 	require.NoError(t, err)
