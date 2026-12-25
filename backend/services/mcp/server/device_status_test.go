@@ -67,6 +67,7 @@ func TestDeviceStatusPutsTheFourReadsTogether(t *testing.T) {
 	require.Equal(t, 1, out.MeasurementsTotal)
 	require.Len(t, out.OpenAlarms, 1)
 	require.Equal(t, 7, out.OpenAlarmsTotal)
+	require.True(t, out.SuppressionUnavailable, "the hold read had no answer for the alarm, so holds are unknown")
 	require.Empty(t, out.Unavailable)
 	require.NotEmpty(t, out.ReadAt)
 

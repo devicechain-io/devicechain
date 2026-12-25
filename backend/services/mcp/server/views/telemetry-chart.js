@@ -29,22 +29,24 @@ const metricsOf = (data) => {
 
 const niceTicks = (low, high, count) => {
   const raw = (high - low) / count;
+  // By index and bounded: adding a step to a large number can leave it where it was.
   const power = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].map((f) => f * power).find((s) => s >= raw * 0.999);
-  const ticks = [];
-  for (let i = Math.floor(low / step); i <= Math.ceil(high / step); i++) ticks.push(Number((i * step).toPrecision(12)));
-  return ticks;
+  if (!Number.isFinite(step)) return [];
+  const first = Math.floor(low / step);
+  const steps = Math.min(Math.ceil(high / step) - first, 2 * count);
+  return Array.from({ length: steps + 1 }, (_, i) => Number(((first + i) * step).toPrecision(15)));
 };
 
 const timeTicks = (from, to, count) => {
-  const step = STEPS.find((s) => (to - from) / s <= count) || STEPS[STEPS.length - 1];
+  const longest = STEPS[STEPS.length - 1];
+  const step = STEPS.find((s) => (to - from) / s <= count) || longest * Math.ceil((to - from) / longest / count);
   // Ticks sit on round times of the zone that is shown, not of UTC.
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: timeZone(), hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
     .formatToParts(from).map((p) => [p.type, Number(p.value)]));
   const offset = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute) - Math.floor(from / 60000) * 60000;
-  const ticks = [];
-  for (let t = Math.ceil((from + offset) / step) * step - offset; t <= to; t += step) ticks.push(t);
-  return { step, ticks };
+  const first = Math.ceil((from + offset) / step);
+  return { step, ticks: Array.from({ length: count + 1 }, (_, i) => (first + i) * step - offset).filter((t) => t <= to) };
 };
 
 start((data) => {
@@ -55,7 +57,7 @@ start((data) => {
   const title = () => el('p', { class: 'muted' }, `Device ${clean(w.deviceToken)} · one point per ${duration(w.intervalSeconds)}`);
   const range = () => el('p', { class: 'muted' }, `${time(w.startTime)} to ${time(w.endTime)} (${timeZone()})`);
   if (!metrics.length) {
-    root.replaceChildren(heading('No readings'), title(), range(), el('p', null, 'This device has no readings in this time range.'));
+    root.replaceChildren(heading('No numeric readings'), title(), range(), el('p', null, 'No numeric readings match this request in this time range. The device may have sent other data.'));
     return undefined;
   }
   if (data.buckets.length > MAX_POINTS) {
@@ -70,8 +72,7 @@ start((data) => {
   const readout = el('p', { class: 'readout', role: 'status' });
 
   const describe = (b, latest) => {
-    const value = (v) => [number(v), metric.unit ? [' ', said(metric.unit, 24)] : ''];
-    readout.replaceChildren(...[latest ? 'Latest: ' : '', el('strong', null, value(b.avg)),
+    readout.replaceChildren(...[latest ? 'Latest: ' : '', el('strong', null, number(b.avg)),
       ` average, ${number(b.min)} to ${number(b.max)}, ${b.count} readings · ${time(b.start)}`].filter(Boolean));
   };
 
@@ -88,8 +89,13 @@ start((data) => {
     const height = 230;
     let low = Math.min(...points.map((p) => p.min ?? p.avg));
     let high = Math.max(...points.map((p) => p.max ?? p.avg));
-    if (low === high) { const pad = Math.abs(low) * 0.05 || 1; low -= pad; high += pad; }
+    // Nearer than a number can tell apart is one value.
+    if (high - low <= Math.max(Math.abs(low), Math.abs(high)) * 1e-12) { const pad = Math.abs(low) * 0.05 || 1; low -= pad; high += pad; }
     const ticks = niceTicks(low, high, 4);
+    if (!ticks.length) {
+      plot.replaceChildren(el('p', null, 'These values are too far apart and cannot be drawn. Show values lists them.'));
+      return;
+    }
     [low, high] = [ticks[0], ticks[ticks.length - 1]];
     const left = Math.max(...ticks.map((t) => number(t).length)) * 7 + 10;
     const [right, top, bottom] = [width - 10, 10, height - 26];
@@ -172,7 +178,7 @@ start((data) => {
     const gapText = gaps();
     root.replaceChildren();
     fill(root, null, [
-      heading(said(metric.name) || 'Unnamed metric', metric.unit ? [' (', said(metric.unit, 24), ')'] : ''), title(), range(),
+      heading(said(metric.name) || 'Unnamed metric', metric.unit ? [' (unit now: ', said(metric.unit, 24), ')'] : ''), title(), range(),
       metrics.length > 1 && el('div', { class: 'row', role: 'group', 'aria-label': 'Metric' }, metrics.slice(0, MAX_METRICS).map((m) =>
         button(said(m.name, 40) || 'Unnamed metric', () => { metric = m; render('[aria-pressed=true]'); }, { 'aria-pressed': String(m === metric) }))),
       metrics.length > MAX_METRICS && el('p', { class: 'muted' }, `The first ${MAX_METRICS} of ${metrics.length} metrics.`),

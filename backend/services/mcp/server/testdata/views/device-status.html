@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zGhueLGQ+tdj//bZYG6TVLzhENd8gos3e3RH0xGoeJ4='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-76pETFPvIDD5v0Lt5IZC3dOfjReqRGuJf9zZ/icnn8w='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Device status</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -109,7 +109,7 @@ code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywher
 </style>
 </head>
 <body>
-<main id="view"></main>
+<main id="view" data-console="https://iot.example.com"></main>
 <script>// Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
@@ -130,12 +130,18 @@ const request = (method, params) => new Promise((resolve, reject) => {
 
 const callTool = async (name, args) => {
   const result = await request('tools/call', { name, arguments: args });
-  if (result.isError) throw new Error(resultText(result) || 'The request was refused.');
+  if (result.isError) throw new Error(refusal(result) || 'The request was refused.');
   return result;
 };
 
 const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
   .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A refusal from the platform is an envelope with the sentence inside it.
+const refusal = (result) => {
+  const text = resultText(result);
+  try { return JSON.parse(text.slice(text.indexOf('{"untrusted"'))).untrusted.message.value || text; } catch { return text; }
+};
 
 // A host may pass on only the text, which holds the same JSON.
 const resultData = (result) => {
@@ -150,16 +156,15 @@ const setContext = (context) => {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 };
 
-// start connects a view. draw(data, args) gets a successful result; every other end is words.
+// start connects a view. draw(data) gets a successful result; every other end is words. What
+// the assistant asked for (tool-input) is not listened to: a view shows what the server answered.
 const start = (draw) => {
-  let args = {};
   const handlers = {
-    'ui/notifications/tool-input': (p) => { args = p.arguments || {}; },
     'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
     'ui/notifications/tool-result': (p) => {
       const data = p.isError ? null : resultData(p);
-      if (!data) return say(resultText(p) || 'The answer cannot be shown here.', 'error');
-      return draw(data, args);
+      if (!data) return say(refusal(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data);
     },
     'ui/notifications/host-context-changed': setContext,
   };
@@ -262,7 +267,10 @@ const presence = (data) => {
       : ['bad', 'Disconnected', s.lastDisconnectTime && `Since ${time(s.lastDisconnectTime)}.`];
   }
   const within = s.inactivityTimeout > 0 ? ` within ${duration(s.inactivityTimeout)}` : ' recently';
-  return s.active ? ['good inferred', 'Reporting', `Inferred: data arrived${within}.`]
+  // Judged by the two times on the card: the flag follows them later.
+  const quiet = (Date.parse(data.readAt) - Date.parse(s.lastActivityTime)) / 1000;
+  const reporting = s.inactivityTimeout > 0 && !Number.isNaN(quiet) ? quiet <= s.inactivityTimeout : s.active;
+  return reporting ? ['good inferred', 'Reporting', `Inferred: data arrived${within}.`]
     : ['warn inferred', 'Not reporting', `Inferred: no data arrived${within}. The device may still be connected.`];
 };
 
@@ -298,8 +306,9 @@ start((first) => {
     return [el('ul', null, data.openAlarms.map((a) => el('li', null,
       el('strong', { class: a.severity === 'CRITICAL' || a.severity === 'MAJOR' ? 'bad' : 'warn' }, clean(a.severity)), ' ',
       said(a.untrusted && a.untrusted.alarmKey, 80) || clean(a.token),
-      el('span', { class: 'muted' }, `${a.raisedTime ? ` · since ${time(a.raisedTime)}` : ''}${a.acknowledged ? ' · acknowledged' : ''}`)))),
-    data.openAlarmsTotal > data.openAlarms.length && el('p', { class: 'muted' }, `${data.openAlarms.length} of ${data.openAlarmsTotal} open alarms.`)];
+      el('span', { class: 'muted' }, `${a.raisedTime ? ` · since ${time(a.raisedTime)}` : ''}${a.acknowledged ? ' · acknowledged' : ''}${a.suppression ? ' · on maintenance hold' : ''}`)))),
+    data.openAlarmsTotal > data.openAlarms.length && el('p', { class: 'muted' }, `${data.openAlarms.length} of ${data.openAlarmsTotal} open alarms.`),
+    data.suppressionUnavailable && el('p', { class: 'muted' }, 'Maintenance holds could not be checked.')];
   };
 
   const render = (focus) => {

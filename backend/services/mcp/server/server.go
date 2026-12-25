@@ -200,7 +200,7 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 	// Platform skills (skills.go): the same static catalog for every caller, served as
 	// prompts and skill:// resources from the embedded files. No downstream call.
 	registerSkills(s, platformSkills, o.skillReads)
-	registerViews(s, platformViews)
+	registerViews(s, platformViews, c.console)
 	registerProposals(s, c, t, o.actuation)
 	registerCommandProposals(s, c, t, o.actuation && o.commandProposals)
 	s.AddReceivingMiddleware(filterActionScopes(c))
@@ -259,7 +259,7 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.GetLatestMeasurements)
 	register(s, c, &mcp.Tool{
 		Name:        "get_device_status",
-		Description: "Preview. One answer to \"how is this device?\": its registry entry, connection state, latest readings (up to 50) and open alarms (up to 5), read together. Use it for one device; use the separate tools for several devices, for history or for all alarms. A part that could not be read is named in `unavailable`: say it is unknown, never that it is empty. `state` is absent when the device has never reported. Its `presenceSource` means what it means in get_device_state: unless it is exactly ASSERTED, `active` false means not reporting, never offline.",
+		Description: "Preview. One answer to \"how is this device?\": its registry entry, connection state, latest readings (up to 50) and open alarms (up to 5), read together. Use it for one device; use the separate tools for several devices, for history or for all alarms. A part that could not be read is named in `unavailable`: say it is unknown, never that it is empty. `suppressionUnavailable` means maintenance holds on the alarms are unknown. `state` is absent when the device has never reported. Its `presenceSource` means what it means in get_device_state: unless it is exactly ASSERTED, `active` false means not reporting, never offline.",
 	}, ToolRisk{
 		Exposure: ExposureTelemetry, Scale: ScaleAddressed,
 		Discloses: "for one named device: its registry entry, whether it is connected, its current readings and its open alarms, each only when the caller may read it",
@@ -280,7 +280,7 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.QueryMeasurements)
 	register(s, c, &mcp.Tool{
 		Name:        "aggregate_measurements",
-		Description: "Return time-bucketed avg/min/max/sum/count of a device's measurements over a window (intervalSeconds sets the bucket width, e.g. 3600 for hourly). The token-efficient way to read trends — prefer this over query_measurements for anything but a small exact-value lookup. Always bound the query with startTime/endTime: without a window it returns a bucket for the entire history. `window` is the range answered; an interval with no readings has no bucket. `units` gives each metric's unit as last reported, and unitsUnavailable means units could not be read.",
+		Description: "Return time-bucketed avg/min/max/sum/count of a device's measurements over a window (intervalSeconds sets the bucket width, e.g. 3600 for hourly). The token-efficient way to read trends — prefer this over query_measurements for anything but a small exact-value lookup. Always bound the query with startTime/endTime: without a window it returns a bucket for the entire history. `window` is the range answered; an interval with no readings has no bucket. `units` gives the unit each metric has NOW, as last reported; earlier readings may have used another, so do not convert or relabel history from it, and unitsUnavailable means units could not be read.",
 	}, ToolRisk{
 		Exposure: ExposureTelemetry, Scale: ScaleWindow,
 		Discloses: "a statistical summary of a device's readings that, called with no window, spans everything the platform still retains — the one tool here whose single call is bounded by the retention rather than by a page",

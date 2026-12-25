@@ -18,12 +18,18 @@ const request = (method, params) => new Promise((resolve, reject) => {
 
 const callTool = async (name, args) => {
   const result = await request('tools/call', { name, arguments: args });
-  if (result.isError) throw new Error(resultText(result) || 'The request was refused.');
+  if (result.isError) throw new Error(refusal(result) || 'The request was refused.');
   return result;
 };
 
 const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
   .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A refusal from the platform is an envelope with the sentence inside it.
+const refusal = (result) => {
+  const text = resultText(result);
+  try { return JSON.parse(text.slice(text.indexOf('{"untrusted"'))).untrusted.message.value || text; } catch { return text; }
+};
 
 // A host may pass on only the text, which holds the same JSON.
 const resultData = (result) => {
@@ -38,16 +44,15 @@ const setContext = (context) => {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 };
 
-// start connects a view. draw(data, args) gets a successful result; every other end is words.
+// start connects a view. draw(data) gets a successful result; every other end is words. What
+// the assistant asked for (tool-input) is not listened to: a view shows what the server answered.
 const start = (draw) => {
-  let args = {};
   const handlers = {
-    'ui/notifications/tool-input': (p) => { args = p.arguments || {}; },
     'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
     'ui/notifications/tool-result': (p) => {
       const data = p.isError ? null : resultData(p);
-      if (!data) return say(resultText(p) || 'The answer cannot be shown here.', 'error');
-      return draw(data, args);
+      if (!data) return say(refusal(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data);
     },
     'ui/notifications/host-context-changed': setContext,
   };

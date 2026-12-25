@@ -4,10 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { HOSTILE, answer, openView, said } from './host';
 
 const T = '2026-12-24T10:00:00Z';
+const EARLIER = '2026-12-24T09:49:59Z';
 const metric = (name: string, more: object = { value: 4.2, dataType: 'DOUBLE' }, text: object = {}) =>
   ({ occurredTime: T, ...more, untrusted: { name: said(name), ...text } });
 const state = (active: boolean, presenceSource: string) =>
-  ({ deviceToken: 'd1', active, presenceSource, inactivityTimeout: 600, lastConnectTime: T, lastDisconnectTime: T, lastActivityTime: T });
+  ({ deviceToken: 'd1', active, presenceSource, inactivityTimeout: 600, lastConnectTime: T, lastDisconnectTime: T, lastActivityTime: active ? T : EARLIER });
 const status = (over: object = {}) => answer({
   device: { token: 'd1', deviceType: 'freezer', untrusted: { name: said('Freezer') } }, readAt: T, state: state(true, 'ASSERTED'),
   measurements: [metric('temp')], measurementsTotal: 1, openAlarms: [], openAlarmsTotal: 0, unavailable: [], ...over,
@@ -26,6 +27,22 @@ describe('device status view', () => {
       expect(badge(await open(status({ state: state(true, source) })))).toBe('Reporting');
     }
     expect(badge(await open(status({ state: undefined })))).toBe('Never reported');
+  });
+
+  it('judges an inferred state by the times it shows, not by a flag that can lag', async () => {
+    const stale = await open(status({ state: { ...state(true, 'INFERRED'), lastActivityTime: EARLIER } }));
+    expect(badge(stale)).toBe('Not reporting');
+    expect(stale.text()).toContain('no data arrived within 10 minutes');
+    expect(badge(await open(status({ state: { ...state(false, 'INFERRED'), lastActivityTime: T } })))).toBe('Reporting');
+    expect(badge(await open(status({ state: { ...state(false, 'INFERRED'), lastActivityTime: undefined } })))).toBe('Not reporting');
+  });
+
+  it('says when an alarm is on hold, and when holds are unknown', async () => {
+    const alarm = { token: 'a1', severity: 'MAJOR', untrusted: { alarmKey: said('door', 'operator') } };
+    const held = await open(status({ openAlarms: [{ ...alarm, suppression: { windowToken: 'w', until: T } }], openAlarmsTotal: 1 }));
+    expect(held.text()).toContain('on maintenance hold');
+    expect(held.text()).not.toContain('could not be checked');
+    expect((await open(status({ openAlarms: [alarm], openAlarmsTotal: 1, suppressionUnavailable: true }))).text()).toContain('Maintenance holds could not be checked.');
   });
 
   it('names a part that could not be read instead of showing it empty', async () => {

@@ -36,13 +36,14 @@ type GetDeviceStatusOutput struct {
 	Device DeviceStatusDevice `json:"device"`
 	ReadAt string             `json:"readAt" prov:"platform" jsonschema:"when this answer was put together"`
 	// State is nil when the device never reported, or when Unavailable names it.
-	State             *DeviceStateSummary `json:"state,omitempty" jsonschema:"absent when the device has never reported"`
-	Measurements      []LatestMeasurement `json:"measurements" jsonschema:"the latest value of up to 50 metrics"`
-	MeasurementsTotal int                 `json:"measurementsTotal"`
-	TextUnavailable   bool                `json:"textUnavailable,omitempty" jsonschema:"true when text readings could not be read; a reading with no value then has unknown text"`
-	OpenAlarms        []AlarmSummary      `json:"openAlarms" jsonschema:"up to 5 ACTIVE alarms of the device; use list_alarms for all"`
-	OpenAlarmsTotal   int                 `json:"openAlarmsTotal"`
-	Unavailable       []StatusSection     `json:"unavailable" prov:"platform" jsonschema:"parts that could not be read: state, measurements or alarms. Such a part is unknown, not empty"`
+	State                  *DeviceStateSummary `json:"state,omitempty" jsonschema:"absent when the device has never reported"`
+	Measurements           []LatestMeasurement `json:"measurements" jsonschema:"the latest value of up to 50 metrics"`
+	MeasurementsTotal      int                 `json:"measurementsTotal"`
+	TextUnavailable        bool                `json:"textUnavailable,omitempty" jsonschema:"true when text readings could not be read; a reading with no value then has unknown text"`
+	OpenAlarms             []AlarmSummary      `json:"openAlarms" jsonschema:"up to 5 ACTIVE alarms of the device; use list_alarms for all"`
+	OpenAlarmsTotal        int                 `json:"openAlarmsTotal"`
+	SuppressionUnavailable bool                `json:"suppressionUnavailable,omitempty" jsonschema:"true when maintenance holds could not be checked; an alarm with no suppression may then still be held"`
+	Unavailable            []StatusSection     `json:"unavailable" prov:"platform" jsonschema:"parts that could not be read: state, measurements or alarms. Such a part is unknown, not empty"`
 }
 
 // DeviceStatusDevice is the device itself.
@@ -83,6 +84,7 @@ func (t *Tools) GetDeviceStatus(ctx context.Context, req *mcp.CallToolRequest, i
 		out.Unavailable = append(out.Unavailable, StatusAlarms)
 	} else {
 		out.OpenAlarms, out.OpenAlarmsTotal = alarms.Alarms, alarms.TotalRecords
+		out.SuppressionUnavailable = alarms.SuppressionUnavailable
 	}
 	out.ReadAt = time.Now().UTC().Format(time.RFC3339)
 	return provenanceResult(out), out, nil

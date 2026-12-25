@@ -4,27 +4,34 @@ import { describe, expect, it } from 'vitest';
 import { HOSTILE, answer, openView, said } from './host';
 
 const LINK = 'https://iot.example.com/approvals/p-1';
-const alarmArgs = { action: 'clear', alarmTokens: ['a1', 'a2'], requestId: 'from-the-model', rationale: 'repaired', dryRun: true };
+/** What the host says the assistant asked for. It is never shown and never sent. */
+const typed = { action: 'ack', alarmTokens: ['typed-1'], requestId: 'from-the-model', rationale: 'typed', dryRun: true };
+/** What the server says it checked, whole, as the arguments that would store it. */
+const checked = { action: 'clear', alarmTokens: ['a1', 'a2'], requestId: 'KEY', rationale: 'repaired', expectedDigest: 'd1', dryRun: false };
+const submit = (args: unknown = checked, tool = 'propose_alarm_action') =>
+  ({ tool, untrusted: { arguments: said(typeof args === 'string' ? args : JSON.stringify(args), 'agent') } });
 const dryRun = (over: object = {}) => answer({
-  status: 'DRY_RUN', verdict: 'APPROVE', requiredApprovals: 2, reasons: [], digest: 'd1', targetCount: 2, preview: [],
-  submit: { tool: 'propose_alarm_action', requestId: 'KEY' }, ...over,
+  status: 'DRY_RUN', verdict: 'APPROVE', requiredApprovals: 2, reasons: [], digest: 'd1', targetCount: 2, preview: [], submit: submit(), ...over,
 });
 const proposal = (over: object = {}) => ({
   token: 'p-1', kind: 'ALARM_CLEAR', state: 'PROPOSED', targets: ['a1', 'a2'], digest: 'd1', impact: 'NORMAL', targetCount: 2,
   requiredApprovals: 2, approvals: [], reasons: [], createdAt: '2026-12-24T10:00:00Z', expiresAt: '2026-12-24T11:00:00Z', reviewUrl: LINK, ...over,
 });
 const sent = answer({ status: 'PENDING_APPROVAL', verdict: 'APPROVE', requiredApprovals: 2, reasons: [], digest: 'd1', targetCount: 2, preview: [], proposal: proposal() });
-const open = (result: object, args: object = alarmArgs, options = {}) => openView('proposal-review', result, args, options);
+const open = (result: object, args: object = typed, options = {}) => openView('proposal-review', result, args, options);
 const badge = (view: Awaited<ReturnType<typeof open>>) => view.document.querySelector('.badge')!.textContent;
 
 describe('proposal review view', () => {
-  it('sends nothing by itself, and one request with the server key for two clicks', async () => {
-    const view = await open(dryRun(), alarmArgs, { answers: { propose_alarm_action: sent } });
+  it('sends nothing by itself, and only what the server checked, once for two clicks', async () => {
+    const view = await open(dryRun(), typed, { answers: { propose_alarm_action: sent } });
     expect(badge(view)).toBe('Not sent');
     expect(view.calls()).toEqual([]);
+    expect(view.text()).toContain('Clear alarms');
+    expect(view.text()).toContain('a1, a2');
+    expect(view.text()).not.toContain('typed');
     await view.click('Submit for approval');
     await view.click('Submit for approval');
-    expect(view.calls()).toEqual([{ name: 'propose_alarm_action', arguments: { ...alarmArgs, requestId: 'KEY', dryRun: false } }]);
+    expect(view.calls()).toEqual([{ name: 'propose_alarm_action', arguments: checked }]);
     await view.answerCalls();
     expect(badge(view)).toBe('Waiting for approval');
     expect(view.buttons()).toEqual(['Open in console', 'Check status']);
@@ -53,8 +60,8 @@ describe('proposal review view', () => {
     expect(badge(refused)).toBe('Not allowed');
     expect(refused.text()).toContain('CLIENT_NOT_ALLOWED');
     expect(refused.buttons()).toEqual([]);
-    expect((await open(dryRun({ submit: { tool: 'approve_proposal', requestId: 'KEY' } }))).buttons()).toEqual([]);
-    for (const view of [await open(dryRun(), alarmArgs, { capabilities: {} }), await open(dryRun(), {})]) {
+    expect((await open(dryRun({ submit: submit(checked, 'approve_proposal') }))).buttons()).toEqual([]);
+    for (const view of [await open(dryRun(), typed, { capabilities: {} }), await open(dryRun({ submit: submit('not JSON') })), await open(dryRun({ submit: undefined }))]) {
       expect(view.buttons()).toEqual([]);
       expect(view.text()).toContain('Ask the assistant to submit it for approval.');
     }
@@ -88,23 +95,62 @@ describe('proposal review view', () => {
     }
   });
 
+  it('opens nothing but this server\'s console, whatever a host puts in the answer', async () => {
+    const foreign = ['https://evil.example/approvals/p-1', 'https://iot.example.com.evil.example/approvals/p-1', 'http://iot.example.com/approvals/p-1'];
+    for (const reviewUrl of foreign) {
+      const view = await open(answer(proposal({ reviewUrl })));
+      expect(view.buttons()).toEqual(['Check status']);
+      expect(view.text()).not.toContain('evil');
+    }
+    const unknown = await open(answer(proposal()), {}, { edit: (html: string) => html.replace(/data-console="[^"]*"/, 'data-console=""') });
+    expect(unknown.buttons()).toEqual(['Check status']);
+  });
+
+  it('shows every target and the whole value, and says how long it is', async () => {
+    const alarmTokens = Array.from({ length: 100 }, (_, i) => `alarm-${i}`);
+    const many = await open(dryRun({ targetCount: 100, submit: submit({ ...checked, alarmTokens }) }));
+    for (const token of alarmTokens) expect(many.text()).toContain(token);
+    expect(many.text()).toContain('Alarms (100)');
+    const payload = JSON.stringify({ note: 'x'.repeat(60000), end: 'THE END' });
+    const args = { deviceToken: 'pump-1', name: 'setRate', payload, expiresAt: '2026-12-24T12:30:00Z', requestId: 'KEY', expectedDigest: 'd1', later: { field: 7 }, dryRun: false };
+    const long = await open(dryRun({ targetCount: 1, preview: {}, submit: submit(args, 'propose_command') }));
+    for (const part of ['THE END', `${payload.length} characters`, 'pump-1', 'setRate', '24 Dec 2026', '12:30', 'later', '"field": 7']) expect(long.text()).toContain(part);
+    const stored = await open(answer(proposal({ targets: alarmTokens, targetCount: 101,
+      untrusted: { payload: said(payload, 'agent'), otherTargets: [said('odd one')] } })), {});
+    for (const part of ['alarm-99', 'odd one', 'THE END']) expect(stored.text()).toContain(part);
+  });
+
+  it('shows what was refused from the server\'s preview, not from the request', async () => {
+    const preview = [{ alarmToken: 'a1', hidesLiveCondition: false }];
+    const view = await open(dryRun({ verdict: 'REFUSE', targetCount: 1, preview, submit: undefined }));
+    expect(view.text()).toContain('a1');
+    expect(view.text()).not.toContain('typed');
+  });
+
+  it('says why a submission was refused in words, and keeps the offer', async () => {
+    const text = 'device-management graphql error: {"untrusted":{"message":{"value":"this changed since it was checked; run the check again","source":"device-reported"}}}';
+    const view = await open(dryRun(), typed, { answers: { propose_alarm_action: { isError: true, content: [{ type: 'text', text }] } } });
+    await view.click('Submit for approval');
+    await view.answerCalls();
+    expect(view.document.querySelector('[role=alert]')!.textContent).toBe('this changed since it was checked; run the check again');
+    expect(badge(view)).toBe('Not sent');
+  });
+
   it('shows what an assistant wrote as text, before and after submission', async () => {
-    const before = await open(dryRun({ submit: { tool: 'propose_command', requestId: 'KEY' } }),
-      { deviceToken: 'd1', name: HOSTILE, payload: HOSTILE, rationale: HOSTILE });
+    const before = await open(dryRun({ submit: submit({ deviceToken: 'd1', name: HOSTILE, payload: HOSTILE, rationale: HOSTILE, [HOSTILE]: 1 }, 'propose_command') }));
     const untrusted = Object.fromEntries(['name', 'command', 'payload', 'change', 'spec', 'rationale', 'note'].map((k) => [k, said(HOSTILE, 'agent')]));
     const after = await open(answer(proposal({ untrusted })), {});
-    expect(before.text().split('<img src=x').length).toBe(4);
+    expect(before.text().split('<img src=x').length).toBe(5);
     expect(after.text().split('<img src=x').length).toBe(8);
     expect(before.planted() + after.planted()).toBe(0);
   });
 
   it('draws the plan of a bulk change and the group of an intent', async () => {
-    const bulk = await open(dryRun({ plan: { admittedCount: 1, refusedCount: 1, refusals: [{ token: 'd2', code: 'TARGET_NOT_FOUND' }] }, submit: { tool: 'propose_bulk_change', requestId: 'KEY' } }),
-      { name: 'Night', kind: 'config.set', configSet: { key: 'setpoint', value: '3' }, deviceTokens: ['d1', 'd2'] });
+    const bulk = await open(dryRun({ plan: { admittedCount: 1, refusedCount: 1, refusals: [{ token: 'd2', code: 'TARGET_NOT_FOUND' }] }, submit: submit({ name: 'Night', kind: 'config.set', configSet: { key: 'setpoint', value: '3' }, deviceTokens: ['d1', 'd2'] }, 'propose_bulk_change') }));
     expect(bulk.text()).toContain('Change devices');
     expect(bulk.text()).toContain('"key": "setpoint"');
     expect(bulk.text()).toContain('1 can be changed, 1 cannot: d2 TARGET_NOT_FOUND');
-    const intent = await open(dryRun({ preview: { eligibility: 'ELIGIBLE', memberCount: 12 }, submit: { tool: 'propose_intent', requestId: 'KEY' } }), { token: 'i1', name: 'Cold', spec: { key: 'k' } });
+    const intent = await open(dryRun({ preview: { eligibility: 'ELIGIBLE', memberCount: 12 }, submit: submit({ token: 'i1', name: 'Cold', spec: { key: 'k' } }, 'propose_intent') }));
     expect(intent.text()).toContain('only observes');
     expect(intent.text()).toContain('Devices in the group12');
   });

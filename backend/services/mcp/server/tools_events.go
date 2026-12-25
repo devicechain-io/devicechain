@@ -132,7 +132,7 @@ type measurementBucketRaw struct {
 type AggregateMeasurementsOutput struct {
 	Buckets []MeasurementBucket `json:"buckets"`
 	Window  *AggregateWindow    `json:"window,omitempty" jsonschema:"the range and interval this answer covers"`
-	Units   []MetricUnit        `json:"units,omitempty" jsonschema:"each metric's unit, as last reported; a metric without one has no recorded unit"`
+	Units   []MetricUnit        `json:"units,omitempty" jsonschema:"each metric's unit now, as last reported; earlier readings may have used another. A metric without one has no recorded unit"`
 	// UnitsUnavailable separates a unit that could not be read from one that does not exist.
 	UnitsUnavailable bool `json:"unitsUnavailable,omitempty" jsonschema:"true when units could not be read; a missing unit then means unknown"`
 }

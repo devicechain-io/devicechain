@@ -19,7 +19,9 @@ describe('telemetry chart view', () => {
       { units: [{ untrusted: { name: said('temp'), unit: said('Cel', 'operator') } }] }));
     expect(view.document.querySelectorAll('path.line')).toHaveLength(2);
     expect(view.text()).toContain('2 of 6 intervals have no numeric reading');
-    expect(view.text()).toContain('Cel');
+    // The unit is today's; the readings may be older than it.
+    expect(view.document.querySelector('h1')!.textContent).toBe('temp (unit now: Cel)');
+    expect(view.document.querySelector('.readout')!.textContent).not.toContain('Cel');
     expect(view.text()).toContain('24 Dec 2026');
     expect(view.text()).toContain('UTC');
     await view.click('Show values');
@@ -54,9 +56,21 @@ describe('telemetry chart view', () => {
   });
 
   it('says so when there is nothing, too much, or nothing numeric', async () => {
-    expect((await open(trend([]))).text()).toContain('no readings');
+    const none = await open(trend([]));
+    expect(none.text()).toContain('No numeric readings');
+    expect(none.text()).not.toMatch(/device has no/);
     expect((await open(trend(Array.from({ length: 1001 }, (_, i) => bucket(i))))).text()).toContain('too many');
     expect((await open(trend([bucket(0, 'mode', null)]))).text()).toContain('numeric');
+  });
+
+  it('draws values and ranges of any size without stalling', { timeout: 20000 }, async () => {
+    const flat = await open(trend([bucket(0, 'n', 2 ** 60), { ...bucket(1, 'n'), avg: 2 ** 60 + 512, min: 2 ** 60 + 512, max: 2 ** 60 + 512 }]));
+    expect(flat.document.querySelectorAll('.grid').length).toBeLessThan(10);
+    const wide = answer({ buckets: [{ ...bucket(0), bucketStart: '0001-01-01T00:00:00Z' }, bucket(1)],
+      window: { deviceToken: 'd1', startTime: '0001-01-01T00:00:00Z', endTime: '9999-12-31T00:00:00Z', intervalSeconds: 3600 } });
+    expect((await open(wide)).document.querySelectorAll('svg text').length).toBeLessThan(20);
+    const apart = await open(trend([bucket(0, 'n', -1.7e308), bucket(1, 'n', 1.7e308)]));
+    expect(apart.text()).toContain('cannot be drawn');
   });
 
   it('shows a refusal as text, and ignores a message that is not from the host', async () => {

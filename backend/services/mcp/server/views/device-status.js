@@ -14,7 +14,10 @@ const presence = (data) => {
       : ['bad', 'Disconnected', s.lastDisconnectTime && `Since ${time(s.lastDisconnectTime)}.`];
   }
   const within = s.inactivityTimeout > 0 ? ` within ${duration(s.inactivityTimeout)}` : ' recently';
-  return s.active ? ['good inferred', 'Reporting', `Inferred: data arrived${within}.`]
+  // Judged by the two times on the card: the flag follows them later.
+  const quiet = (Date.parse(data.readAt) - Date.parse(s.lastActivityTime)) / 1000;
+  const reporting = s.inactivityTimeout > 0 && !Number.isNaN(quiet) ? quiet <= s.inactivityTimeout : s.active;
+  return reporting ? ['good inferred', 'Reporting', `Inferred: data arrived${within}.`]
     : ['warn inferred', 'Not reporting', `Inferred: no data arrived${within}. The device may still be connected.`];
 };
 
@@ -50,8 +53,9 @@ start((first) => {
     return [el('ul', null, data.openAlarms.map((a) => el('li', null,
       el('strong', { class: a.severity === 'CRITICAL' || a.severity === 'MAJOR' ? 'bad' : 'warn' }, clean(a.severity)), ' ',
       said(a.untrusted && a.untrusted.alarmKey, 80) || clean(a.token),
-      el('span', { class: 'muted' }, `${a.raisedTime ? ` · since ${time(a.raisedTime)}` : ''}${a.acknowledged ? ' · acknowledged' : ''}`)))),
-    data.openAlarmsTotal > data.openAlarms.length && el('p', { class: 'muted' }, `${data.openAlarms.length} of ${data.openAlarmsTotal} open alarms.`)];
+      el('span', { class: 'muted' }, `${a.raisedTime ? ` · since ${time(a.raisedTime)}` : ''}${a.acknowledged ? ' · acknowledged' : ''}${a.suppression ? ' · on maintenance hold' : ''}`)))),
+    data.openAlarmsTotal > data.openAlarms.length && el('p', { class: 'muted' }, `${data.openAlarms.length} of ${data.openAlarmsTotal} open alarms.`),
+    data.suppressionUnavailable && el('p', { class: 'muted' }, 'Maintenance holds could not be checked.')];
   };
 
   const render = (focus) => {

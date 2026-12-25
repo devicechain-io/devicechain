@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-goi7kJS+q/C6FFLU5Q1OwBYfeVRscB7YpKCQGOeHEdg='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-juWJVXuPy9E2aZXa9b6kAKEl5uYWWjDFw1FwpvDpaZw='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Proposal review</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -109,7 +109,7 @@ code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywher
 </style>
 </head>
 <body>
-<main id="view"></main>
+<main id="view" data-console="https://iot.example.com"></main>
 <script>// Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
@@ -130,12 +130,18 @@ const request = (method, params) => new Promise((resolve, reject) => {
 
 const callTool = async (name, args) => {
   const result = await request('tools/call', { name, arguments: args });
-  if (result.isError) throw new Error(resultText(result) || 'The request was refused.');
+  if (result.isError) throw new Error(refusal(result) || 'The request was refused.');
   return result;
 };
 
 const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
   .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A refusal from the platform is an envelope with the sentence inside it.
+const refusal = (result) => {
+  const text = resultText(result);
+  try { return JSON.parse(text.slice(text.indexOf('{"untrusted"'))).untrusted.message.value || text; } catch { return text; }
+};
 
 // A host may pass on only the text, which holds the same JSON.
 const resultData = (result) => {
@@ -150,16 +156,15 @@ const setContext = (context) => {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 };
 
-// start connects a view. draw(data, args) gets a successful result; every other end is words.
+// start connects a view. draw(data) gets a successful result; every other end is words. What
+// the assistant asked for (tool-input) is not listened to: a view shows what the server answered.
 const start = (draw) => {
-  let args = {};
   const handlers = {
-    'ui/notifications/tool-input': (p) => { args = p.arguments || {}; },
     'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
     'ui/notifications/tool-result': (p) => {
       const data = p.isError ? null : resultData(p);
-      if (!data) return say(resultText(p) || 'The answer cannot be shown here.', 'error');
-      return draw(data, args);
+      if (!data) return say(refusal(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data);
     },
     'ui/notifications/host-context-changed': setContext,
   };
@@ -249,9 +254,10 @@ const duration = (seconds) => {
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The card of one proposal: a dry run, a stored proposal, or get_proposal's answer. It can
-// submit a dry run for approval and read the state again. It cannot approve or reject; the
-// server has no such tool, and people decide in the console.
+// The card of one proposal: a dry run, a stored proposal, or get_proposal's answer. It draws
+// only what the server answered, and Submit sends exactly the arguments it shows, which carry
+// the digest of the check. It cannot approve or reject; the server has no such tool, and people
+// decide in the console.
 const SUBMITS = ['propose_alarm_action', 'propose_command', 'propose_bulk_change', 'propose_intent'];
 const KINDS = {
   ALARM_ACK: 'Acknowledge alarms', ALARM_CLEAR: 'Clear alarms', COMMAND_SEND: 'Send a command',
@@ -267,26 +273,77 @@ const STATES = {
   KILLED: ['bad', 'Stopped', 'Agent actions were switched off. Nothing was changed.'],
 };
 const SHOWN_TARGETS = 5;
+const KIND_OF = {
+  propose_alarm_action: (args) => ({ ack: 'ALARM_ACK', clear: 'ALARM_CLEAR' })[args.action],
+  propose_command: () => 'COMMAND_SEND', propose_bulk_change: () => 'BULK_CHANGE', propose_intent: () => 'INTENT_PUBLISH',
+};
+// The arguments this card has a name for, in the order it shows them.
+const LABELS = {
+  name: 'Name', deviceToken: 'Device', alarmTokens: 'Alarms', deviceTokens: 'Devices', payload: 'Values', spec: 'Intent', expiresAt: 'Deliver before',
+  rationale: 'Why, says the assistant', expectedDigest: 'Digest', requestId: 'Request key',
+};
+const LAST = ['rationale', 'expectedDigest', 'requestId'];
+const PLAIN = ['deviceToken', 'expectedDigest', 'requestId'];
 
-const kindOf = (proposal, args) => (proposal && proposal.kind)
-  || (args.alarmTokens ? (args.action === 'clear' ? 'ALARM_CLEAR' : 'ALARM_ACK')
-    : args.deviceTokens ? 'BULK_CHANGE' : args.spec ? 'INTENT_PUBLISH' : args.name ? 'COMMAND_SEND' : '');
+const row = (name, ...value) => (value.flat(Infinity).some((v) => v || v === 0) ? [el('dt', null, name), el('dd', null, ...value)] : null);
+// whole shows all of a text. A long one scrolls, and says so with its length.
+const whole = (value, label, look = 'said') => {
+  if (value === undefined || value === null) return '';
+  const text = clean(typeof value === 'string' ? value : JSON.stringify(value, null, 2), Infinity) || '(empty)';
+  const long = text.length > 200 || text.split('\n').length > 8;
+  if (!long && !text.includes('\n')) return el('bdi', { class: look }, text);
+  return [el('pre', { tabindex: '0', role: 'group', 'aria-label': label }, el('bdi', { class: look }, text)),
+    long && el('p', { class: 'muted' }, `${text.length} characters. Scroll to read all of it.`)];
+};
+const wholeRow = (label, value, look) => row(label, whole(value, label, look));
+const tokens = (label, list, count) => {
+  const name = count === 1 ? label.replace(/s$/, '') : `${label} (${count})`;
+  return list.length > SHOWN_TARGETS ? wholeRow(name, list.join('\n'), 'plain') : row(name, list.map((t) => clean(t, Infinity)).join(', '));
+};
+const deliverBefore = (value) => row(LABELS.expiresAt, value && `${time(value, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })} (${timeZone()})`);
 
-// Before it is stored, the text is what the assistant sent; after that, what the platform kept.
-const agentText = (value) => (value === undefined || value === null || value === '' ? null
-  : { value: typeof value === 'string' ? value : JSON.stringify(value, null, 2), source: 'agent' });
+// sentRows shows every argument that Submit would send, also one this card does not know.
+const sentRows = (args, kind, last) => {
+  const at = (key) => (Object.hasOwn(LABELS, key) ? Object.keys(LABELS).indexOf(key) : 99);
+  const keys = Object.keys(args).filter((k) => LAST.includes(k) === last).sort((a, b) => at(a) - at(b));
+  return keys.map((key) => {
+    const value = args[key];
+    if ((key === 'action' && kind) || key === 'dryRun') return null; // the title, and what Submit means
+    if ((key === 'alarmTokens' || key === 'deviceTokens') && Array.isArray(value)) return tokens(LABELS[key], value, value.length);
+    if (key === 'expiresAt') return deliverBefore(value);
+    const label = key === 'name' && kind === 'COMMAND_SEND' ? 'Command' : Object.hasOwn(LABELS, key) ? LABELS[key] : clean(key);
+    return wholeRow(label, value, PLAIN.includes(key) ? 'plain' : undefined);
+  });
+};
 
-// Only the server writes reviewUrl. The check is for a host that opens whatever it is given.
+// offered is what a passed check offers to send, or null.
+const offered = (answer) => {
+  try {
+    const args = JSON.parse(answer.submit.untrusted.arguments.value);
+    return SUBMITS.includes(answer.submit.tool) && args && typeof args === 'object' ? args : null;
+  } catch { return null; }
+};
+// Without an offer, the server's preview still says what was checked.
+const previewed = ({ preview }) => {
+  if (Array.isArray(preview)) return preview.length ? { alarmTokens: preview.map((a) => a.alarmToken) } : {};
+  const text = (preview && preview.untrusted) || {};
+  const value = (marked) => (marked ? marked.value : undefined);
+  return preview && text.command ? { deviceToken: preview.deviceToken || value(text.deviceToken), name: value(text.command), payload: value(text.payload), expiresAt: preview.cutoff } : {};
+};
+
+// The only address a card opens is the console the server itself named in this document. A link
+// in the answer came through the host, which could have replaced it.
 const safeLink = (value) => {
   try {
     const url = new URL(value);
-    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+    return root.dataset.console && url.origin === root.dataset.console && !url.username && !url.password
       && url.pathname.startsWith('/approvals/') ? url.href : '';
   } catch { return ''; }
 };
 
-start((first, args) => {
+start((first) => {
   let answer = first.token && first.state ? { proposal: first } : first;
+  let offer = offered(answer);
   let busy = '';
   let failed = '';
   let showLink = false;
@@ -301,9 +358,10 @@ start((first, args) => {
     render(focus);
   };
   const submit = () => act('Submitting…', '#next', async () => {
-    const sent = resultData(await callTool(answer.submit.tool, { ...args, requestId: answer.submit.requestId, dryRun: false }));
+    const sent = resultData(await callTool(answer.submit.tool, offer));
     if (!sent || !sent.status) throw new Error('The answer cannot be shown here. Ask the assistant for the proposal.');
     answer = sent;
+    offer = offered(sent);
   });
   const check = () => act('Checking…', '#check', async () => {
     const { token, owner } = answer.proposal;
@@ -318,49 +376,44 @@ start((first, args) => {
   const render = (focus) => {
     const p = answer.proposal;
     const text = (p && p.untrusted) || {};
-    const kind = kindOf(p, args);
-    const passed = !p && answer.submit && SUBMITS.includes(answer.submit.tool);
-    // Without the arguments there is nothing to send, and a host need not pass them on.
-    const canSubmit = passed && host.capabilities.serverTools && Object.keys(args).length > 0;
+    const passed = !p && answer.status === 'DRY_RUN' && answer.verdict === 'APPROVE';
+    const canSubmit = passed && offer && host.capabilities.serverTools;
+    const args = offer || previewed(answer);
+    const kind = p ? p.kind : offer ? KIND_OF[answer.submit.tool](offer) : args.name ? 'COMMAND_SEND' : '';
     const [look, word, why] = p ? STATES[p.state] || ['unknown', clean(p.state), '']
       : passed ? ['unknown inferred', 'Not sent', 'Checked only. Nobody can see it until you submit it.']
         : ['bad', 'Not allowed', 'The platform would not accept this proposal. Nothing was stored.'];
-    const targets = (p ? p.targets : args.alarmTokens || args.deviceTokens || (args.deviceToken ? [args.deviceToken] : [])) || [];
-    const count = answer.targetCount || (p && p.targetCount) || targets.length;
     const reasons = (p ? p.reasons : answer.reasons) || [];
     const preview = answer.preview || {};
     const hiding = Array.isArray(preview) ? preview.filter((a) => a.hidesLiveCondition).length : 0;
     const plan = answer.plan;
-    const bulk = args.configSet || args.facetsSet || args.devicesSetEnabled || args.groupsMembership;
     const approvals = p ? `${p.approvals.length} of ${p.requiredApprovals}` : answer.requiredApprovals ? String(answer.requiredApprovals) : '';
     const expires = p ? p.expiresAt : answer.expiresAt;
     const link = p && p.reviewUrl ? safeLink(p.reviewUrl) : '';
     const linkText = link && (showLink || !host.capabilities.openLinks);
-    const row = (name, ...value) => (value.flat(Infinity).some((v) => v || v === 0) ? [el('dt', null, name), el('dd', null, ...value)] : null);
-    const block = (marked) => marked && el('pre', { tabindex: '0' }, said(marked, 4000));
     root.replaceChildren();
     fill(root, null, [
-      heading(KINDS[kind] || `Proposal ${clean(kind)}`),
+      heading(KINDS[kind] || `Proposal ${clean(kind || '')}`),
       el('p', null, el('span', { class: `badge ${look}` }, word)), why && el('p', { class: 'muted' }, why),
       hiding > 0 && el('p', { class: 'warn' }, `The condition is still active on ${hiding} of these alarms. Clearing hides it.`),
       el('dl', null,
-        row('Name', said(text.name || (kind === 'BULK_CHANGE' || kind === 'INTENT_PUBLISH' ? agentText(args.name) : null))),
-        row('Command', said(text.command || (kind === 'COMMAND_SEND' ? agentText(args.name) : null))),
-        row('Values', block(text.payload || agentText(args.payload))),
-        row('Change', block(text.change || agentText(bulk))),
-        row('Intent', block(text.spec || agentText(args.spec))),
-        row(count === 1 ? 'Target' : `Targets (${count})`, targets.slice(0, SHOWN_TARGETS).map((t) => clean(t, 128)).join(', '),
-          targets.length > SHOWN_TARGETS && ` and ${targets.length - SHOWN_TARGETS} more`),
+        p ? [['Name', text.name], ['Device', !p.deviceToken && text.deviceToken], ['Command', text.command], ['Values', text.payload], ['Change', text.change], ['Intent', text.spec]]
+          .map(([label, marked]) => marked && wholeRow(label, marked.value))
+          : sentRows(args, kind, false),
+        p && tokens('Targets', p.targets, p.targetCount || p.targets.length),
+        p && text.otherTargets && wholeRow('Other targets', text.otherTargets.map((t) => t.value).join('\n')),
+        p && deliverBefore(p.commandCutoff),
         plan && row('Plan', `${plan.admittedCount} can be changed, ${plan.refusedCount} cannot`,
-          plan.refusals.length > 0 && `: ${plan.refusals.slice(0, SHOWN_TARGETS).map((r) => `${clean(r.token, 128)} ${clean(r.code)}`).join(', ')}`),
+          plan.refusals.length > 0 && `: ${plan.refusals.map((r) => `${clean(r.token, 128)} ${clean(r.code)}`).join(', ')}`),
         typeof preview.memberCount === 'number' && row('Devices in the group', String(preview.memberCount)),
         row('Impact', clean((p && p.impact) || preview.impact || '').toLowerCase()),
         row(p ? 'Approvals' : 'Approvals needed', approvals),
         row(p ? 'Decide before' : '', p && p.state === 'PROPOSED' && expires && `${time(expires)} (${timeZone()})`),
         row('Reasons', reasons.map((r) => clean(r)).join(', ')),
-        row('Why, says the assistant', said(text.rationale || agentText(args.rationale), 2048)),
-        row('Note from the approver', said(text.note, 2048)),
-        row('Digest', el('code', null, clean((p && p.digest) || answer.digest || '')))),
+        text.rationale && wholeRow(LABELS.rationale, text.rationale.value),
+        text.note && wholeRow('Note from the approver', text.note.value),
+        !p && sentRows(args, kind, true),
+        !offer && wholeRow(LABELS.expectedDigest, (p && p.digest) || answer.digest, 'plain')),
       saidNote(),
       failed && el('p', { class: 'error', role: 'alert' }, clean(failed, 500)),
       passed && !canSubmit && el('p', null, 'Ask the assistant to submit it for approval.'),
