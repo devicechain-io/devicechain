@@ -13,9 +13,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// WriterFloorTables decide which logins may write claims. The tenant purge has no rights on them,
-// since their catalog check allows none but the owner's, and leaves them out of its sweep
-// (tenantpurge.writerFloorExemption).
+// WriterFloorTables decide which logins may write claims. The tenant purge leaves them out of its
+// sweep (tenantpurge.writerFloorExemption) and has no rights on them, except that it may read them
+// once the floor is raised: the guard then reads them as the login that writes. Their catalog check
+// allows nothing else (controljournal.WriterFloor.Ensure).
 var WriterFloorTables = []string{"control_writer_admission", "control_writer_generations"}
 
 // grantTenantPurge lets the tenant deletion login read and write the rows of a schema that the
@@ -27,7 +28,7 @@ func grantTenantPurge(ctx context.Context, db *gorm.DB, ms *core.Microservice) e
 	if config.SchemaOwnerLoginKey(area) == "" || db.Dialector.Name() != "postgres" {
 		return nil
 	}
-	login := config.LoginRoleName(ms.InstanceId, "tenant-purge")
+	login := config.LoginRoleName(ms.InstanceId, config.TenantPurgeLoginKey)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var exists bool
 		if err := tx.Raw("SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = ?)", login).Scan(&exists).Error; err != nil {
@@ -43,9 +44,17 @@ func grantTenantPurge(ctx context.Context, db *gorm.DB, ms *core.Microservice) e
 			fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %s TO %s", schema, role),
 			fmt.Sprintf("GRANT USAGE ON ALL SEQUENCES IN SCHEMA %s TO %s", schema, role),
 		}
+		var raised bool
+		if err := tx.Raw("SELECT to_regclass(?) IS NOT NULL", schema+".control_writer_floor_raised").Scan(&raised).Error; err != nil {
+			return err
+		}
+		revoke := "REVOKE ALL ON %s.%s FROM %s"
+		if raised {
+			revoke = "REVOKE INSERT, UPDATE, DELETE ON %s.%s FROM %s"
+		}
 		for _, table := range WriterFloorTables {
 			if tx.Migrator().HasTable(area + "." + table) {
-				stmts = append(stmts, fmt.Sprintf("REVOKE ALL ON %s.%s FROM %s", schema, table, role))
+				stmts = append(stmts, fmt.Sprintf(revoke, schema, table, role))
 			}
 		}
 		for _, stmt := range stmts {

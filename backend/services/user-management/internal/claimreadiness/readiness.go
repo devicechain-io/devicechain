@@ -42,7 +42,7 @@ type issueEvidenceToken func(tenant, area, writerUID string) (auth.IssuedToken, 
 const evidenceQuery = `query($probe: Boolean!) {
   controlAdmissionReadinessEvidence(probeOnly: $probe) {
     tenant writerUID writerProtocol canEnforce transports
-    guard paths policyRevision floor floorCurrent verdictsCurrent
+    guard paths policyRevision floor floorCurrent verdictsCurrent writerFloorRaised
   }
 }`
 

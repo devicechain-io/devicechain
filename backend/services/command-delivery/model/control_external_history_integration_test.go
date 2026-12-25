@@ -40,6 +40,16 @@ func historyPostgres(t *testing.T, database string) (*Api, context.Context, *gor
 	return api, ctx, sys
 }
 
+// beforeWriterEvidence returns a migrated database to the state in which the evidence tables' own
+// migrations ran: no writer guard on them yet.
+func beforeWriterEvidence(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	for _, table := range strings.Fields(writerEvidenceRelations) {
+		require.NoError(t, db.Exec(`DROP TRIGGER dc_admit_control_writer ON "command-delivery".`+table).Error)
+	}
+	require.NoError(t, db.Exec(`CREATE OR REPLACE FUNCTION "command-delivery".dc_preserve_writer_floor() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $writer$`+writerFloorSource+`$writer$`).Error)
+}
+
 func historyKey(t *testing.T, api *Api, ctx context.Context) dispatchTenantEpoch {
 	t.Helper()
 	tenant, _ := core.TenantFromContext(ctx)
@@ -53,6 +63,7 @@ func TestClaimsV20CDExternalHistoryPostgres(t *testing.T) {
 	db := api.RDB.DB(ctx)
 	key := historyKey(t, api, ctx)
 	routeCommand(t, api, ctx, "old")
+	beforeWriterEvidence(t, sys)
 	require.NoError(t, sys.Exec("DROP TABLE control_external_route_history").Error)
 	busy := sys.Begin()
 	defer busy.Rollback()

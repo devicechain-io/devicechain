@@ -61,6 +61,10 @@ func readinessAPI(t *testing.T, ctx context.Context, purged bool) *model.Api {
 			stmt.SQL.Reset()
 			stmt.Vars = nil
 			stmt.SQL.WriteString("SELECT false AS trigger_present")
+		case strings.Contains(q, "control_writer_admission"):
+			stmt.SQL.Reset()
+			stmt.Vars = nil
+			stmt.SQL.WriteString("SELECT 1 WHERE false") // The floor is not raised.
 		}
 	}
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:timeouts", adapt))

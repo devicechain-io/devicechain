@@ -12,9 +12,13 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
-// A later external grant may have been lost with the tail of the archive.
-const resetCleanSQL = `UPDATE "command-delivery".control_external_route_history ` +
-	`SET state='UNKNOWN', generation=generation+1 WHERE state='CLEAN'`
+// A later external grant may have been lost with the tail of the archive. One statement, so an operator
+// can paste it. The writer floor admits no superuser, so it runs as command-delivery's own login, which
+// acts as the schema's owner. Before the area had a login of its own, both were the instance's login.
+const resetCleanSQL = `DO $$ BEGIN PERFORM set_config('session_authorization', regexp_replace(o, '_cd-migrate$', '_cd-serve'), true), ` +
+	`set_config('role', o, true) FROM (SELECT pg_get_userbyid(nspowner)::text o FROM pg_namespace WHERE nspname='command-delivery') n; ` +
+	`UPDATE "command-delivery".control_external_route_history ` +
+	`SET state='UNKNOWN', generation=generation+1 WHERE state='CLEAN'; END $$`
 
 const historyBudget = 3 * time.Second
 
@@ -105,9 +109,7 @@ func (pending *historyReset) resetDatabases(ctx context.Context, claim *Claim, q
 			pending.Remaining = append(pending.Remaining, names[i:]...)
 			break
 		}
-		// psql -d also accepts connection strings. Only pass instance names,
-		// and run the update as the schema's owner in the same psql -c: the
-		// instance's login before the cutover, a role of its own after it.
+		// psql -d also accepts connection strings. Only pass instance names.
 		if ValidateInstanceName(db) != nil {
 			pending.Remaining = append(pending.Remaining, db)
 			continue
@@ -120,8 +122,7 @@ func (pending *historyReset) resetDatabases(ctx context.Context, claim *Claim, q
 			}
 			continue
 		}
-		sql := `SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'; SELECT set_config('role', coalesce(` +
-			`(SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='command-delivery'), current_database()), true); ` + resetCleanSQL
+		sql := `SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'; ` + resetCleanSQL
 		// Pod exec can block in kubeconfig loading or transport setup.
 		// Only the primary call can outlive cancellation, never the shared
 		// provisioner session. Do not start another database after timeout.

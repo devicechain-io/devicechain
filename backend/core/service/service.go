@@ -93,6 +93,7 @@ import (
 	"time"
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
 
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -110,6 +111,9 @@ type RdbSpec struct {
 
 	// Migrations is the service's own migration chain.
 	Migrations []*gormigrate.Migration
+
+	// AfterMigrations is rdb.RdbManager.AfterMigrations.
+	AfterMigrations func(context.Context, *gorm.DB)
 
 	// Instance is the instance-level datastore this manager opens.
 	//
@@ -548,6 +552,7 @@ func newRdbManager(ms *core.Microservice, spec *RdbSpec) *rdb.RdbManager {
 	m := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), spec.Migrations, spec.Instance, spec.Config)
 	m.Mode = spec.Mode
 	m.RuntimeGrants = spec.RuntimeGrants
+	m.AfterMigrations = spec.AfterMigrations
 	return m
 }
 

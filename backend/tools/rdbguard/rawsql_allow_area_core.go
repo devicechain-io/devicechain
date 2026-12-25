@@ -45,6 +45,18 @@ var rawAllowCore = rawAreaAllowList{
 				"and plant one never-firing guard inside a rollback-only transaction",
 		},
 		{
+			Path: "backend/core/test/writeradmission/startup.go", Func: "NewStartupLogins", Count: 2,
+			Why: "integration tests of the writer floor only: roles, grants and planted defects on a throwaway database, no tenant data",
+		},
+		{
+			Path: "backend/core/test/writeradmission/startup.go", Func: "StartupLogins.exec", Count: 1,
+			Why: "integration tests of the writer floor only: roles, grants and planted defects on a throwaway database, no tenant data",
+		},
+		{
+			Path: "backend/core/test/writeradmission/startup.go", Func: "Startup", Count: 3,
+			Why: "integration tests of the writer floor only: roles, grants and planted defects on a throwaway database, no tenant data",
+		},
+		{
 			Path: "backend/core/test/writeradmission/postgres.go", Func: "Race", Count: 25,
 			Why: "legacy upserts and readback bind the literal tenant peer in a disposable database. " +
 				"Other probes change only the instance floor and login registrations, whose tenant marker " +
@@ -227,7 +239,11 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
 		},
 		{
-			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.raiseOnce", Count: 4,
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.raiseIn", Count: 4,
+			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
+		},
+		{
+			Path: "backend/core/controljournal/writer_floor.go", Func: "WriterFloor.ensureIn", Count: 3,
 			Why: "the area's writer-floor and registration tables and the role catalog: instance-wide rows with an always-NULL tenant marker, read and changed under the schema owner in one transaction; the schema name is the only formatted part and is rejected if it holds a quote",
 		},
 		// --- tenant-write ---

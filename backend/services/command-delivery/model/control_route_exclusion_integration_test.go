@@ -505,6 +505,8 @@ func TestClaimsV20CDRouteComponentsPostgres(t *testing.T) {
 
 	tx := sys.Begin()
 	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_writer_generations (role_name, principal, protocol)
+ SELECT rolname, oid, ? FROM pg_roles WHERE rolname = session_user`, controljournal.WriterProtocol).Error)
 	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_writer_admission IN ACCESS EXCLUSIVE MODE`).Error)
 	require.NoError(t, tx.Exec(`UPDATE "command-delivery".control_writer_admission SET minimum_protocol = ? WHERE singleton`, controljournal.WriterProtocol).Error)
 	var admission int64

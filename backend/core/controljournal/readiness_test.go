@@ -138,6 +138,10 @@ func TestAssessReadiness(t *testing.T) {
 			ReadinessBlocker{Area: CommandDelivery, Code: "CLAIM_FLOOR_STALE"}},
 		{"stale command verdict", CommandDelivery, func(e *ReadinessEvidence) { e.VerdictsCurrent = false },
 			ReadinessBlocker{Area: CommandDelivery, Code: "COMMAND_VERDICT_STALE"}},
+		{"device-management floor not raised", DeviceManagement, func(e *ReadinessEvidence) { e.WriterFloorRaised = false },
+			ReadinessBlocker{Area: DeviceManagement, Code: "WRITER_FLOOR_NOT_RAISED"}},
+		{"command-delivery floor not raised", CommandDelivery, func(e *ReadinessEvidence) { e.WriterFloorRaised = false },
+			ReadinessBlocker{Area: CommandDelivery, Code: "WRITER_FLOOR_NOT_RAISED"}},
 		{"wrong tenant", CommandDelivery, func(e *ReadinessEvidence) { e.Tenant = "another" },
 			ReadinessBlocker{Area: CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
 		{"missing DM evidence", DeviceManagement, nil, ReadinessBlocker{Area: DeviceManagement, Code: "STORE_EVIDENCE_UNAVAILABLE"}},
@@ -145,8 +149,8 @@ func TestAssessReadiness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			evidence := map[string]ReadinessEvidence{
-				DeviceManagement: {Tenant: "acme", Guard: GuardDormant, Paths: []string{SharedAttribute, BulkAttribute}, PolicyRevision: "3", Floor: "floor"},
-				CommandDelivery: {Tenant: "acme", Guard: GuardDormant, PolicyRevision: "3", Floor: "floor",
+				DeviceManagement: {Tenant: "acme", Guard: GuardDormant, Paths: []string{SharedAttribute, BulkAttribute}, PolicyRevision: "3", WriterFloorRaised: true, Floor: "floor"},
+				CommandDelivery: {Tenant: "acme", Guard: GuardDormant, PolicyRevision: "3", WriterFloorRaised: true, Floor: "floor",
 					Paths:        []string{string(StageCommandEnqueue), string(StageCommandDispatch), string(StageCampaignFiring)},
 					FloorCurrent: true, VerdictsCurrent: true},
 			}
@@ -386,4 +390,12 @@ func TestArmCatalogRequiresEveryTriggerAndValidatedChecks(t *testing.T) {
 	} {
 		require.Contains(t, query, required)
 	}
+}
+
+// The rule is on WriterFloorProtocol. previousReleaseProtocol is what the newest release that a rolling
+// upgrade may start from speaks. Change it only when that release changes.
+func TestWriterFloorNeverLocksOutThePreviousRelease(t *testing.T) {
+	const previousReleaseProtocol = 3 // v2.0: its own upgrade stops every older pod
+	require.LessOrEqual(t, WriterFloorProtocol, int64(previousReleaseProtocol))
+	require.LessOrEqual(t, WriterFloorProtocol, int64(WriterProtocol), "a service must pass its own floor")
 }
