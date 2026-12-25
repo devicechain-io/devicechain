@@ -246,6 +246,24 @@ What to expect from them:
 
 Skill names, resource URIs and prompt names are [covered from v2.0](../deployment/versioning-policy.md#covered-interfaces). A skill's text may change in any release.
 
+## Views (Preview) {#views}
+
+Some assistants can show a small interactive panel in the conversation, through the [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) extension. For those, the server offers views of a tool's result:
+
+| View | Shown for | What it shows |
+| --- | --- | --- |
+| Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit, the time range and the time zone. Intervals with no reading are left open and counted. The values are also available as a table. |
+
+What to expect from them:
+
+- **The answer is the same.** A view draws the tool result the assistant already received, and adds no data to it. An assistant that shows no views gets the same result as text, as before. Claude Code and other terminal clients show the text.
+- **Nothing to turn on.** Whether a view appears is up to the assistant. Hosted assistants, such as Claude on the web, reach your instance from the internet, so they need [an endpoint that is public](#where-to-point-a-client).
+- **No new access.** A view holds no token and cannot reach your instance itself. Anything it asks for goes through the assistant as an ordinary tool call, checked like any other.
+- **Closed off.** A view is one self-contained page from the server binary. It loads no script, style, font or image from anywhere, and it declares a policy that forbids it to. Text written by a device, a person or an assistant is shown as text with a dotted underline, never as markup.
+- **English only** in this Preview.
+
+Views are in the [preview tier](../deployment/versioning-policy.md#preview-interfaces): their addresses, their content and the result fields added for them may change in a minor release.
+
 ## The security model
 
 MCP is becoming a standard way to give AI assistants real capabilities. The risk is that a careless implementation hands an agent a powerful, broadly scoped key. DeviceChain's server is designed so that this cannot happen.

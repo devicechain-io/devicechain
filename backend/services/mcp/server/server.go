@@ -193,12 +193,13 @@ func newServer(gql *GraphQLClient, opts ...Option) (*mcp.Server, *Catalog) {
 		opt(&o)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion},
-		&mcp.ServerOptions{Instructions: serverInstructions})
+		&mcp.ServerOptions{Instructions: serverInstructions, Capabilities: serverCapabilities()})
 	t := NewTools(gql)
 	c := registerTools(s, t)
 	// Platform skills (skills.go): the same static catalog for every caller, served as
 	// prompts and skill:// resources from the embedded files. No downstream call.
 	registerSkills(s, platformSkills, o.skillReads)
+	registerViews(s, platformViews)
 	registerProposals(s, c, t, o.actuation)
 	registerCommandProposals(s, c, t, o.actuation && o.commandProposals)
 	s.AddReceivingMiddleware(filterActionScopes(c))
@@ -271,7 +272,7 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 	}, t.QueryMeasurements)
 	register(s, c, &mcp.Tool{
 		Name:        "aggregate_measurements",
-		Description: "Return time-bucketed avg/min/max/sum/count of a device's measurements over a window (intervalSeconds sets the bucket width, e.g. 3600 for hourly). The token-efficient way to read trends — prefer this over query_measurements for anything but a small exact-value lookup. Always bound the query with startTime/endTime: without a window it returns a bucket for the entire history.",
+		Description: "Return time-bucketed avg/min/max/sum/count of a device's measurements over a window (intervalSeconds sets the bucket width, e.g. 3600 for hourly). The token-efficient way to read trends — prefer this over query_measurements for anything but a small exact-value lookup. Always bound the query with startTime/endTime: without a window it returns a bucket for the entire history. `window` is the range answered; an interval with no readings has no bucket. `units` gives each metric's unit as last reported, and unitsUnavailable means units could not be read.",
 	}, ToolRisk{
 		Exposure: ExposureTelemetry, Scale: ScaleWindow,
 		Discloses: "a statistical summary of a device's readings that, called with no window, spans everything the platform still retains — the one tool here whose single call is bounded by the retention rather than by a page",

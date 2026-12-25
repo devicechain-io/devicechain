@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -130,7 +131,57 @@ type measurementBucketRaw struct {
 
 type AggregateMeasurementsOutput struct {
 	Buckets []MeasurementBucket `json:"buckets"`
+	Window  *AggregateWindow    `json:"window,omitempty" jsonschema:"the range and interval this answer covers"`
+	Units   []MetricUnit        `json:"units,omitempty" jsonschema:"each metric's unit, as last reported; a metric without one has no recorded unit"`
+	// UnitsUnavailable separates a unit that could not be read from one that does not exist.
+	UnitsUnavailable bool `json:"unitsUnavailable,omitempty" jsonschema:"true when units could not be read; a missing unit then means unknown"`
 }
+
+// AggregateWindow is the request as answered, so a reader can tell an empty stretch from one
+// that was not asked for.
+type AggregateWindow struct {
+	DeviceToken     string `json:"deviceToken" prov:"id"`
+	StartTime       string `json:"startTime" prov:"platform"`
+	EndTime         string `json:"endTime" prov:"platform"`
+	IntervalSeconds int    `json:"intervalSeconds"`
+}
+
+// MetricUnit is the unit of one metric, both under Untrusted as everywhere else.
+type MetricUnit struct {
+	Untrusted *MeasurementUntrusted `json:"untrusted"`
+}
+
+// metricUnits reads the units the device last reported for the metrics of an answer. The rollup
+// holds none. Any failure is reported as unknown and never fails the trend itself.
+func (t *Tools) metricUnits(ctx context.Context, token, device string, buckets []measurementBucketRaw) ([]MetricUnit, bool) {
+	if len(buckets) == 0 {
+		return nil, false
+	}
+	var resp struct {
+		LatestMeasurements []struct {
+			Name string `json:"name"`
+			Unit string `json:"unit"`
+		} `json:"latestMeasurements"`
+	}
+	if err := t.gql.Query(ctx, metricUnitsQuery, token, map[string]any{"deviceToken": device}, &resp); err != nil {
+		return nil, true
+	}
+	answered := map[string]bool{}
+	for _, b := range buckets {
+		answered[b.Name] = true
+	}
+	var units []MetricUnit
+	for _, m := range resp.LatestMeasurements {
+		if m.Unit != "" && answered[m.Name] {
+			units = append(units, MetricUnit{Untrusted: newMeasurementUntrusted(m.Name, m.Unit, "")})
+		}
+	}
+	return units, false
+}
+
+var metricUnitsQuery = newDocument("device-state", `query MetricUnits($deviceToken: String!) {
+  latestMeasurements(deviceToken: $deviceToken) { name unit }
+}`)
 
 // Bound the per-row provenance/output expansion even when compact upstream rows
 // fit the byte ceiling. Refuse the whole result; never return a truncated trend.
@@ -169,13 +220,20 @@ func (t *Tools) AggregateMeasurements(ctx context.Context, req *mcp.CallToolRequ
 	var resp struct {
 		BucketedMeasurements []measurementBucketRaw `json:"bucketedMeasurements"`
 	}
+	asked := time.Now()
 	if err := t.gql.Query(ctx, aggregateMeasurementsQuery, token, map[string]any{"criteria": criteria}, &resp); err != nil {
 		return nil, AggregateMeasurementsOutput{}, err
 	}
 	if len(resp.BucketedMeasurements) > maxAggregateBuckets {
 		return nil, AggregateMeasurementsOutput{}, fmt.Errorf("aggregate_measurements exceeds %d rows; narrow the request (a shorter time range, a wider interval, or one metric)", maxAggregateBuckets)
 	}
-	out := AggregateMeasurementsOutput{Buckets: []MeasurementBucket{}}
+	end := in.EndTime
+	if end == "" { // the platform's own default
+		end = asked.UTC().Format(time.RFC3339)
+	}
+	out := AggregateMeasurementsOutput{Buckets: []MeasurementBucket{},
+		Window: &AggregateWindow{DeviceToken: in.DeviceToken, StartTime: in.StartTime, EndTime: end, IntervalSeconds: in.IntervalSeconds}}
+	out.Units, out.UnitsUnavailable = t.metricUnits(ctx, token, in.DeviceToken, resp.BucketedMeasurements)
 	for _, b := range resp.BucketedMeasurements {
 		out.Buckets = append(out.Buckets, MeasurementBucket{
 			BucketStart: b.BucketStart, Avg: b.Avg, Min: b.Min, Max: b.Max, Sum: b.Sum, Count: b.Count,

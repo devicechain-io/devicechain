@@ -253,6 +253,24 @@ Qué esperar de ellas:
 
 Los nombres de las skills, las URI de los recursos y los nombres de los prompts están [cubiertos desde v2.0](../deployment/versioning-policy.md#covered-interfaces). El texto de una skill puede cambiar en cualquier versión.
 
+## Vistas (vista previa) {#views}
+
+Algunos asistentes pueden mostrar un pequeño panel interactivo en la conversación, mediante la extensión [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). Para ellos, el servidor ofrece vistas del resultado de una herramienta:
+
+| Vista | Aparece con | Qué muestra |
+| --- | --- | --- |
+| Gráfico de telemetría | `aggregate_measurements` | Una métrica cada vez, como línea, con la banda entre la lectura más baja y la más alta, la unidad, el intervalo de tiempo y la zona horaria. Los intervalos sin lecturas quedan abiertos y se cuentan. Los valores también están disponibles como tabla. |
+
+Qué esperar de ellas:
+
+- **La respuesta es la misma.** Una vista dibuja el resultado que el asistente ya recibió y no le añade datos. Un asistente que no muestra vistas recibe el mismo resultado como texto, igual que antes. Claude Code y otros clientes de terminal muestran el texto.
+- **Nada que activar.** Que una vista aparezca depende del asistente. Los asistentes alojados, como Claude en la web, llegan a tu instancia desde internet, así que necesitan [un punto de acceso público](#where-to-point-a-client).
+- **Ningún acceso nuevo.** Una vista no tiene token y no puede llegar por sí misma a tu instancia. Todo lo que pide pasa por el asistente como una llamada a herramienta normal, comprobada como cualquier otra.
+- **Aislada.** Una vista es una sola página autónoma incluida en el binario del servidor. No carga scripts, estilos, fuentes ni imágenes de ningún sitio, y declara una política que se lo prohíbe. El texto escrito por un dispositivo, una persona o un asistente se muestra como texto con subrayado punteado, nunca como marcado.
+- **Solo en inglés** en esta vista previa.
+
+Las vistas están en el [nivel de vista previa](../deployment/versioning-policy.md#preview-interfaces): sus direcciones, su contenido y los campos de resultado añadidos para ellas pueden cambiar en una versión menor.
+
 ## El modelo de seguridad
 
 MCP se está convirtiendo en una forma estándar de dar a los asistentes de IA capacidades reales. El riesgo es que una implementación descuidada entregue a un agente una clave poderosa y de alcance amplio. El servidor de DeviceChain está diseñado para que eso no pueda ocurrir.
