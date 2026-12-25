@@ -5,7 +5,12 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"sort"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
@@ -26,19 +31,127 @@ func (ep *EventPersistenceWorker) claimLiveTrackedSource(ctx context.Context, tx
 }
 
 func claimTrackedSource(ctx context.Context, tx *gorm.DB, event resolvedevent.ResolvedEvent) (bool, error) {
+	receipt, err := trackedReceipt(&event, time.Now().UTC())
+	if err != nil || receipt == nil {
+		return err == nil, err
+	}
+	won, err := model.ClaimReplayReceipts(ctx, tx, []*model.ReplayReceipt{receipt})
+	return won == 1, err
+}
+
+// trackedReceipt is the receipt event's source must claim before the event is stored, or nil
+// when the source has none to claim.
+func trackedReceipt(event *resolvedevent.ResolvedEvent, at time.Time) (*model.ReplayReceipt, error) {
 	if event.RecoverySource == "" || event.DeviceIncarnation == 0 ||
 		event.SenderPrincipalKind == nil || *event.SenderPrincipalKind != resolvedevent.PrincipalKind_DEVICE_DIRECT {
-		return true, nil
+		return nil, nil
 	}
-	if _, ok := messaging.ReplaySourceRoute(event.RecoverySource); !ok {
-		return false, fmt.Errorf("%w: invalid recovery source", ErrDeterministic)
+	if _, ok := messaging.ReplaySourceRoute(event.RecoverySource); !ok || event.DeviceIncarnation > math.MaxInt64 {
+		return nil, fmt.Errorf("%w: invalid recovery source", ErrDeterministic)
 	}
-	if replayReadingCount(&event) == 0 {
+	if replayReadingCount(event) == 0 {
 		// Ordinary persistence can acknowledge an empty envelope without an
 		// event row. That acknowledgement is not evidence of recovered history.
-		return true, nil
+		return nil, nil
 	}
-	return model.ClaimReplayReceipt(ctx, tx, event.DeviceIncarnation, event.RecoverySource, time.Now().UTC())
+	return &model.ReplayReceipt{Incarnation: event.DeviceIncarnation, Source: event.RecoverySource, CreatedAt: at}, nil
+}
+
+// receiptGroup is one tenant's receipts in a batch, claimed with one statement.
+type receiptGroup struct {
+	tenantGroup       // ctx and first only: what a fence read and blame need
+	idx         []int // the batch index of each receipt
+	receipts    []*model.ReplayReceipt
+}
+
+// batchReceipts files the receipts a batch must claim by tenant, without any SQL. Tenants
+// and sources are in one order for every writer, so two batches that share sources (a
+// redelivery) wait for each other rather than deadlock.
+func (ep *EventPersistenceWorker) batchReceipts(batch []pendingEvent) ([]*receiptGroup, int, error) {
+	if !ep.replayEnabled {
+		return nil, -1, nil
+	}
+	now := time.Now().UTC()
+	byTenant := make(map[string]*receiptGroup)
+	for i, p := range batch {
+		receipt, err := trackedReceipt(p.event, now)
+		if err != nil {
+			return nil, i, err
+		}
+		if receipt == nil {
+			continue
+		}
+		tenant, ok := core.TenantFromContext(p.ctx)
+		if !ok {
+			return nil, i, core.ErrNoTenant
+		}
+		g := byTenant[tenant]
+		if g == nil {
+			g = &receiptGroup{tenantGroup: tenantGroup{ctx: p.ctx, first: i}}
+			byTenant[tenant] = g
+		}
+		g.idx = append(g.idx, i)
+		g.receipts = append(g.receipts, receipt)
+	}
+	groups := make([]*receiptGroup, 0, len(byTenant))
+	for _, tenant := range slices.Sorted(maps.Keys(byTenant)) {
+		g := byTenant[tenant]
+		sort.Stable(g)
+		groups = append(groups, g)
+	}
+	return groups, -1, nil
+}
+
+func (g *receiptGroup) Len() int           { return len(g.receipts) }
+func (g *receiptGroup) Less(i, j int) bool { return g.receipts[i].Source < g.receipts[j].Source }
+func (g *receiptGroup) Swap(i, j int) {
+	g.receipts[i], g.receipts[j] = g.receipts[j], g.receipts[i]
+	g.idx[i], g.idx[j] = g.idx[j], g.idx[i]
+}
+
+// claimReceipts claims every group's receipts with one plain INSERT per tenant. A source that
+// is already claimed is a unique violation, which sends the batch to claimFreeReceipts.
+func claimReceipts(tx *gorm.DB, groups []*receiptGroup) (int, error) {
+	for _, g := range groups {
+		if _, err := model.ClaimReplayReceipts(rdb.WithPlainInsert(g.ctx), tx, g.receipts); err != nil {
+			return blame(&g.tenantGroup, g.idx, err)
+		}
+	}
+	return -1, nil
+}
+
+// claimFreeReceipts claims the receipts nobody holds and returns the messages to skip: those
+// whose source is already claimed, and every later message of the batch with the same source.
+// A receipt another transaction claims between the read and the insert cannot be named, so
+// that batch is written again one message at a time.
+func claimFreeReceipts(tx *gorm.DB, groups []*receiptGroup) (map[int]bool, int, error) {
+	skipped := make(map[int]bool)
+	for _, g := range groups {
+		held, err := model.ReplayReceiptsHeld(g.ctx, tx, g.receipts)
+		if err != nil {
+			failedAt, err := blame(&g.tenantGroup, g.idx, err)
+			return nil, failedAt, err
+		}
+		var free []*model.ReplayReceipt
+		for i, r := range g.receipts {
+			if held[r.Key()] {
+				skipped[g.idx[i]] = true
+				continue
+			}
+			held[r.Key()] = true
+			free = append(free, r)
+		}
+		won, err := model.ClaimReplayReceipts(g.ctx, tx, free)
+		if err == nil && won != int64(len(free)) {
+			err = errors.New("a recovery source was claimed by another writer")
+			return nil, -1, fmt.Errorf("%w: %w", errGroupUnattributed, err)
+		}
+		if err != nil {
+			failedAt, err := blame(&g.tenantGroup, g.idx, err)
+			return nil, failedAt, err
+		}
+	}
+	return skipped, -1, nil
 }
 
 // replayWrite first arbitrates the parent on the same SQL keys as ordinary persistence.
