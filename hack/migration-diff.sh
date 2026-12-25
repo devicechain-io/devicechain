@@ -628,8 +628,8 @@ stage_bulk_change() {
       cd "$ROOT/backend/services/device-management" &&
       # The dormant ota.assign create: replay after a lost reply, and both orders of a device
       # delete against the seal. They need row locks, so SQLite cannot stand in for them.
-      DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGOTA' ./model |
-      record_fleetpg_count fleet_ota TestFleetPGOTA 15 15
+      DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPG(OTA|Commands)' ./model |
+      record_fleetpg_count fleet_ota TestFleetPG 16 16
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
     exit 1

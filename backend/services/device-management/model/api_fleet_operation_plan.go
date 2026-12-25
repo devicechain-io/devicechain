@@ -99,6 +99,7 @@ type FleetOperationCreateRequest struct {
 	DevicesSetEnabled *FleetDevicesSetEnabledIntent
 	GroupsMembership  *FleetGroupsMembershipIntent
 	OTAAssign         *FleetOTAAssignIntent
+	CommandsSend      *FleetCommandsSendIntent
 	DeviceTokens      []string
 	Safety            FleetSafetyRequest
 }
@@ -208,7 +209,15 @@ func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
 	if req.OTAAssign != nil && req.Kind != FleetKindOTAAssign {
 		return nil, fleetErr(FleetCodeInvalidRequest, "otaAssign is only accepted for ota.assign")
 	}
+	if (req.CommandsSend != nil) != (req.Kind == FleetKindCommandsSend) {
+		return nil, fleetErr(FleetCodeInvalidRequest, "commandsSend is the only intent accepted for kind commands.send, and for no other")
+	}
 	switch req.Kind {
+	case FleetKindCommandsSend:
+		if req.OTAAssign != nil || req.ConfigSet != nil || req.FacetsSet != nil || req.DevicesSetEnabled != nil || req.GroupsMembership != nil {
+			return nil, fleetErr(FleetCodeInvalidRequest, "commandsSend must be the sole intent for commands.send")
+		}
+		return normalizeFleetCommands(*req.CommandsSend)
 	case FleetKindOTAAssign:
 		if !fleetKindExecutable(req.Kind) {
 			return nil, fleetErr(FleetCodeKindNotExecutable, "kind %q is not executable by this build", req.Kind)
@@ -359,10 +368,8 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 	if err != nil {
 		return nil, err
 	}
-	if n.kind == FleetKindOTAAssign {
-		if err := checkFleetOTAWriter(ctx, ""); err != nil {
-			return nil, err
-		}
+	if err := checkFleetHandoffWriter(ctx, n.kind, ""); err != nil {
+		return nil, err
 	}
 	if err := n.validateNewIntent(req); err != nil {
 		return nil, err
@@ -373,6 +380,9 @@ func (api *Api) PlanFleetOperation(ctx context.Context, req *FleetOperationCreat
 func (api *Api) planFleetAdmission(ctx context.Context, n *fleetNormalized) (*FleetPlan, error) {
 	if n.kind == FleetKindOTAAssign {
 		return api.planFleetOTA(ctx, n)
+	}
+	if n.kind == FleetKindCommandsSend {
+		return api.planFleetCommands(ctx, n)
 	}
 	// A replay finishing PLANNING must not depend on the group still existing.
 	if intent, ok := n.intent.(FleetGroupsMembershipIntent); ok {
@@ -453,7 +463,7 @@ func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusa
 				taken[id] = struct{}{}
 				v := id
 				line.TargetId = &v
-				if n.kind == FleetKindOTAAssign {
+				if isFleetHandoffKind(n.kind) {
 					line.TargetIncarnation = deviceIncarnationOf(id)
 					if generation, ok := generations[id]; ok {
 						line.UnitGeneration = &generation
@@ -490,7 +500,7 @@ func buildFleetPlanWithDecisions(n *fleetNormalized, ids map[string]uint, refusa
 func sealFleetPlan(plan *FleetPlan, n *fleetNormalized, digestLines []ledger.PlanLine, overrides ledger.Overrides) error {
 	plan.RequestDigest = n.requestDigest
 	var err error
-	if n.kind == FleetKindOTAAssign {
+	if isFleetHandoffKind(n.kind) {
 		// Bind each incarnation independently of the local primary key. All lines
 		// belong to the single implicit wave (zero). Refusals store no identifiers.
 		tuples := make([][]any, len(digestLines))

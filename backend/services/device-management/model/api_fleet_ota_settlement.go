@@ -21,6 +21,9 @@ func fleetOTACanaryLine(db *gorm.DB, operation uint, line *FleetOperationLine) e
 }
 
 func fleetOTACanary(db *gorm.DB, op *FleetOperation) (*FleetOperationLine, error) {
+	if op.Kind != FleetKindOTAAssign {
+		return nil, nil
+	}
 	var intent fleetOTAContractIntent
 	if err := json.Unmarshal([]byte(op.Intent), &intent); err != nil || !intent.CanaryFirst {
 		return nil, err
@@ -82,15 +85,34 @@ func (p FleetOTAPeer) FleetOTAAttemptStatus(ctx context.Context, req ota.FleetHa
 	return out.Status, err
 }
 
-func (api *Api) settleFleetOTA(ctx context.Context, op *FleetOperation) error {
+// settleFleetHandoff reads what became of posted lines, then closes an operation nothing is owed to.
+func (api *Api) settleFleetHandoff(ctx context.Context, op *FleetOperation) error {
 	db := api.RDB.DB(ctx)
+	limit, settle := FleetDriverWorkers, api.settleFleetOTA
+	if op.Kind == FleetKindCommandsSend {
+		limit, settle = fleetCommandOutcomes, api.settleFleetCommands
+	}
 	var lines []FleetOperationLine
 	if err := db.Where("operation_id = ? AND "+fleetOTAPostedUnresolved+" AND ota_attempt_token IS NOT NULL", op.ID).
 		Where("next_attempt_at IS NULL OR next_attempt_at <= ?", fleetTimestamp(db)).
-		Order("next_attempt_at NULLS FIRST, id").Limit(FleetDriverWorkers).Find(&lines).Error; err != nil {
+		Order("next_attempt_at NULLS FIRST, id").Limit(limit).Find(&lines).Error; err != nil {
 		return err
 	}
 	var failures error
+	if len(lines) != 0 {
+		failures = settle(ctx, db, op, lines)
+	}
+	if op.Dispatch == FleetDispatchDispatched || op.Dispatch == FleetDispatchAborted {
+		remaining := db.Model(&FleetOperationLine{}).Select("1").Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID)
+		err := fleetOperationAudit(db, op.Kind).Model(&FleetOperation{}).Where("id = ? AND ("+fleetHandoffSQL+")", op.ID).
+			Where("evidence = 'OPEN' AND dispatch IN ('DISPATCHED','ABORTED') AND NOT EXISTS (?)", remaining).
+			UpdateColumns(map[string]any{"evidence": fleetEvidenceClosedText, "closed_at": fleetTimestamp(db)}).Error
+		failures = errors.Join(failures, err)
+	}
+	return failures
+}
+
+func (api *Api) settleFleetOTA(ctx context.Context, db *gorm.DB, op *FleetOperation, lines []FleetOperationLine) (failures error) {
 	for _, line := range lines {
 		req, err := fleetOTARequest(op, &line)
 		var status *ota.FleetAttemptStatus
@@ -107,13 +129,6 @@ func (api *Api) settleFleetOTA(ctx context.Context, op *FleetOperation) error {
 			err = markFleetOTAUnreadable(db, &line)
 		}
 		failures = errors.Join(failures, err, applyFleetOTAStatus(db, &line, status))
-	}
-	if op.Dispatch == FleetDispatchDispatched || op.Dispatch == FleetDispatchAborted {
-		remaining := db.Model(&FleetOperationLine{}).Select("1").Where("operation_id = ? AND "+fleetOTAUnresolved, op.ID)
-		err := fleetOperationAudit(db, op.Kind).Model(&FleetOperation{}).Where("id = ? AND "+fleetOTASQL, op.ID).
-			Where("evidence = 'OPEN' AND dispatch IN ('DISPATCHED','ABORTED') AND NOT EXISTS (?)", remaining).
-			UpdateColumns(map[string]any{"evidence": fleetEvidenceClosedText, "closed_at": fleetTimestamp(db)}).Error
-		failures = errors.Join(failures, err)
 	}
 	return failures
 }
@@ -149,40 +164,53 @@ func markFleetOTAUnreadable(db *gorm.DB, line *FleetOperationLine) error {
 }
 
 func applyFleetOTAStatus(db *gorm.DB, line *FleetOperationLine, status *ota.FleetAttemptStatus) error {
+	if status == nil || !status.State.Valid() {
+		return applyFleetHandoffEvidence(db, line, nil)
+	}
+	found := fleetHandoffEvidence{version: status.Version, code: string(status.State), detail: status.FailureDetail}
+	switch status.State {
+	case ota.StateUpdated:
+		found.settlement = ledger.SettlementConfirmed
+	case ota.StateFailed, ota.StateTimedOut:
+		found.settlement = ledger.SettlementFailed
+	case ota.StateUnknown:
+		found.settlement = ledger.SettlementAmbiguous
+	case ota.StateCancelled:
+		found.settlement = ledger.SettlementSuperseded
+	}
+	if found.detail == "" {
+		found.detail = status.FailureCode
+	}
+	// F7 closes the lifecycle while preserving the last reducer state.
+	if !status.State.Terminal() && status.FailureCode == ota.FleetDeviceReplaced {
+		found.settlement, found.code, found.detail = ledger.SettlementSuperseded, ota.FleetDeviceReplaced, string(ota.StateUnknown)
+	}
+	return applyFleetHandoffEvidence(db, line, &found)
+}
+
+// fleetHandoffEvidence is what the other service knows of a line. An empty settlement is still open.
+type fleetHandoffEvidence struct {
+	settlement   ledger.Settlement
+	code, detail string
+	version      int64
+}
+
+// applyFleetHandoffEvidence stores evidence newer than the line has, on the exact handoff it belongs to.
+func applyFleetHandoffEvidence(db *gorm.DB, line *FleetOperationLine, found *fleetHandoffEvidence) error {
 	q := db.Model(&FleetOperationLine{}).Where("id = ? AND tenant_id = ? AND operation_id = ? AND "+fleetOTAPostedUnresolved,
 		line.ID, line.TenantId, line.OperationId).
 		Where("ota_source_instance = ? AND ota_tenant_epoch = ? AND ota_assignment_token = ? AND ota_attempt_token = ?",
 			line.OTASourceInstance, line.OTATenantEpoch, line.OTAAssignmentToken, line.OTAAttemptToken)
 	// Advance the poll position even on a miss or dependency error so other lines get a turn.
-	if status == nil || !status.State.Valid() || status.Version < 0 ||
-		line.EvidenceRevision.Valid && status.Version <= line.EvidenceRevision.Int64 {
+	if found == nil || found.version < 0 ||
+		line.EvidenceRevision.Valid && found.version <= line.EvidenceRevision.Int64 {
 		return q.UpdateColumn("next_attempt_at", fleetTimestampAfter(db, fleetOTAPollDelay(line.PostedAt, time.Now()), time.Time{})).Error
 	}
-	var settlement ledger.Settlement
-	switch status.State {
-	case ota.StateUpdated:
-		settlement = ledger.SettlementConfirmed
-	case ota.StateFailed, ota.StateTimedOut:
-		settlement = ledger.SettlementFailed
-	case ota.StateUnknown:
-		settlement = ledger.SettlementAmbiguous
-	case ota.StateCancelled:
-		settlement = ledger.SettlementSuperseded
-	}
-	detail := status.FailureDetail
-	if detail == "" {
-		detail = status.FailureCode
-	}
-	code := string(status.State)
-	// F7 closes the lifecycle while preserving the last reducer state.
-	if !status.State.Terminal() && status.FailureCode == ota.FleetDeviceReplaced {
-		settlement, code, detail = ledger.SettlementSuperseded, ota.FleetDeviceReplaced, string(ota.StateUnknown)
-	}
 	var verdict, at any
-	if settlement != "" {
-		verdict, at = settlement, fleetTimestamp(db)
+	if found.settlement != "" {
+		verdict, at = found.settlement, fleetTimestamp(db)
 	}
-	return q.Where("evidence_revision IS NULL OR evidence_revision < ?", status.Version).
-		UpdateColumns(map[string]any{"settlement": verdict, "settled_at": at, "evidence_revision": status.Version,
-			"code": code, "detail": detail, "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
+	return q.Where("evidence_revision IS NULL OR evidence_revision < ?", found.version).
+		UpdateColumns(map[string]any{"settlement": verdict, "settled_at": at, "evidence_revision": found.version,
+			"code": found.code, "detail": truncateFleetDetail(found.detail), "next_attempt_at": fleetTimestampAfter(db, time.Second, time.Time{})}).Error
 }

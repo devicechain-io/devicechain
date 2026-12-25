@@ -82,7 +82,6 @@ type FleetDriveResult struct {
 }
 
 var fleetStandingAuthorities = strings.Fields(fleetStartAuthorities)
-var fleetOTAStandingAuthorities = strings.Fields(fleetOTAStartAuthorities)
 
 // DriveFleetOperation runs one pass for one operation. A token that names no drivable RUNNING operation is a no-op.
 func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps FleetCaps) (_ *FleetDriveResult, passErr error) {
@@ -124,9 +123,9 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// An abandoned marker expires; PostgreSQL never consults the process clock.
 	db := api.RDB.DB(ctx)
 	var canary *FleetOperationLine
-	if fleetOTAExplicit(op) {
-		recoverErr := api.retryFleetOTA(ctx, op, caps, mode, res)
-		settleErr := api.settleFleetOTA(ctx, op)
+	if fleetHandedOver(op) {
+		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res)
+		settleErr := api.settleFleetHandoff(ctx, op)
 		if err := errors.Join(recoverErr, settleErr); err != nil || op.Dispatch != FleetDispatchRunning {
 			return res, err
 		}
@@ -161,7 +160,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if finish && canary == nil {
 		return api.finishDriven(ctx, res, op)
 	}
-	if !post || fleetOTAExplicit(op) && !api.FleetOTAActive() {
+	if !post || fleetHandedOver(op) && !api.FleetHandoffActive(op.Kind) {
 		return res, nil
 	}
 	// A continuous POST_ERROR hold is the first failure time, on the database clock.
@@ -351,6 +350,11 @@ posting:
 			}
 			started := time.Now() // a duration on this process's monotonic clock, never compared with stored time
 			r, perr := api.PostFleetLine(ctx, op.ID, lineID, *lease)
+			if perr == nil && r.Outcome == FleetPostReserved && op.Kind == FleetKindCommandsSend {
+				// Nothing limits how many commands are in flight, so the reservation goes out at once
+				// under the permit it already holds. One left over is recovered by the retry above.
+				r, perr = api.sendFleetHandoff(ctx, op, lineID)
+			}
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
 			if perr != nil {
 				// An undecided error is neither a refusal nor a reason to starve later lines. Keep it
@@ -560,8 +564,8 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 	defer cancel()
 	sent := time.Now() // the lease counts from when the question was SENT, on this process's monotonic clock
 	required := fleetStandingAuthorities
-	if op.Kind == FleetKindOTAAssign {
-		required = fleetOTAStandingAuthorities
+	if k, ok := fleetHandoffKinds[op.Kind]; ok {
+		required = strings.Fields(k.startAuthorities())
 	}
 	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
 	if err != nil || answer == nil {

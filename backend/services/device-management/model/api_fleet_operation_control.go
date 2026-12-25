@@ -63,20 +63,19 @@ const (
 
 // Dispatch states and event kinds the control path writes.
 const (
-	FleetDispatchRunning     = string(ledger.DispatchRunning)
-	FleetDispatchPaused      = string(ledger.DispatchPaused)
-	FleetDispatchAborted     = string(ledger.DispatchAborted)
-	FleetPostingCancelled    = string(ledger.PostingCancelled)
-	FleetPostingPosted       = string(ledger.PostingPosted)
-	fleetEventStart          = "START"
-	fleetEventPause          = "PAUSE"
-	fleetEventResume         = "RESUME"
-	fleetEventAbort          = "ABORT"
-	fleetEventHandover       = "HANDOVER"
-	fleetEventExpire         = "EXPIRE"
-	fleetStartAuthorities    = "device:write fleet:operate"
-	fleetOTAStartAuthorities = fleetStartAuthorities + " artifact:write"
-	fleetEvidenceClosedText  = "CLOSED"
+	FleetDispatchRunning    = string(ledger.DispatchRunning)
+	FleetDispatchPaused     = string(ledger.DispatchPaused)
+	FleetDispatchAborted    = string(ledger.DispatchAborted)
+	FleetPostingCancelled   = string(ledger.PostingCancelled)
+	FleetPostingPosted      = string(ledger.PostingPosted)
+	fleetEventStart         = "START"
+	fleetEventPause         = "PAUSE"
+	fleetEventResume        = "RESUME"
+	fleetEventAbort         = "ABORT"
+	fleetEventHandover      = "HANDOVER"
+	fleetEventExpire        = "EXPIRE"
+	fleetStartAuthorities   = "device:write fleet:operate"
+	fleetEvidenceClosedText = "CLOSED"
 )
 
 // fleetFenceWait bounds how long a control transition waits for the posters in flight. Each poster
@@ -88,7 +87,7 @@ var fleetFenceWait = "15s"
 var fleetActivationCheck = CheckFleetOperationActivation
 
 func fleetCheckWriterActivation(tx *gorm.DB, op *FleetOperation) error {
-	if fleetOTAExplicit(op) {
+	if fleetHandedOver(op) {
 		return nil
 	}
 	return fleetActivationCheck(tx)
@@ -155,17 +154,17 @@ type FleetResumeSafety struct {
 }
 
 func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error {
-	if fleetOTAExplicit(op) {
+	if fleetHandedOver(op) {
 		switch transition {
 		case fleetEventStart, fleetEventResume:
-			if !api.FleetOTAActive() {
-				return fleetErr(FleetCodeNotActivated, "OTA rollout admission is closed")
+			if !api.FleetHandoffActive(op.Kind) {
+				return fleetErr(FleetCodeNotActivated, "bulk changes of kind %s are not available right now", op.Kind)
 			}
 			return nil
 		case fleetEventAbort, fleetEventExpire:
 			return nil
 		case fleetEventDispatched, fleetEventAutoPause:
-			if api.OTAHandoff != nil {
+			if api.fleetHandoffWired(op.Kind) {
 				return nil
 			}
 		}
@@ -219,7 +218,7 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 	if err := api.fleetControlRefusal(head, transition); err != nil {
 		return nil, err
 	}
-	if (transition == fleetEventStart || transition == fleetEventResume) && !fleetOTAExplicit(head) {
+	if (transition == fleetEventStart || transition == fleetEventResume) && !fleetHandedOver(head) {
 		if err := api.fleetCheckOrphans(ctx); err != nil {
 			return nil, err
 		}
@@ -375,11 +374,11 @@ func (api *Api) fleetBrokerFailClosed() bool {
 func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest string, by FleetApprover) (*FleetOperation, error) {
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventStart, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
-		if op.Kind == FleetKindOTAAssign {
-			if err := checkFleetOTAWriter(ctx, by.Name); err != nil {
+		if k, ok := fleetHandoffKinds[op.Kind]; ok {
+			if err := checkFleetHandoffWriter(ctx, op.Kind, by.Name); err != nil {
 				return nil, nil, err
 			}
-			by.Authorities = fleetOTAStartAuthorities
+			by.Authorities = k.startAuthorities()
 		}
 		if op.Dispatch != FleetDispatchReady {
 			return nil, nil, illegal(op, "started")
@@ -558,8 +557,8 @@ func fleetSnapshotExposure(tx *gorm.DB, candidate uint) (int64, error) {
 
 const fleetOTAExposurePending = fleetOTAPendingSQL + " AND ota_source_instance IS NOT NULL"
 
-// fleetOTAExposure counts the OTA lines that are reserved but not yet posted. They hold no evidence
-// open yet, but they will. Only an OTA operation's admission asks for it, as a statement of its
+// fleetOTAExposure counts the handoff lines that are reserved but not yet posted. They hold no evidence
+// open yet, but they will. Only a handoff kind's admission asks for it, as a statement of its
 // own, so every other operation's admission count stays exactly the two it always was.
 func fleetOTAExposure(tx *gorm.DB) (int64, error) {
 	var n int64
@@ -597,7 +596,7 @@ func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 			return 0, err
 		}
 	}
-	if fleetOTAExplicit(op) {
+	if fleetHandedOver(op) {
 		var err error
 		if reserved, err = fleetOTAExposure(tx); err != nil {
 			return 0, err
@@ -727,7 +726,7 @@ func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, re
 		}
 		posted = total.Posted
 	} else if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND (posting = ? OR (? AND "+fleetOTAPendingSQL+"))",
-		op.ID, FleetPostingPosted, fleetOTAExplicit(op)).Count(&posted).Error; err != nil {
+		op.ID, FleetPostingPosted, fleetHandedOver(op)).Count(&posted).Error; err != nil {
 		return nil, nil, err
 	}
 	changes := map[string]any{"dispatch": FleetDispatchAborted, "pause_reason": reason, "state_changed_by": actor,
@@ -879,13 +878,11 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 	if op == nil {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if op.Kind == FleetKindOTAAssign {
-		if err := checkFleetOTAWriter(ctx, ""); err != nil {
-			return nil, err
-		}
-		if err := checkFleetOTARead(ctx, op); err != nil {
-			return nil, err
-		}
+	if err := checkFleetHandoffWriter(ctx, op.Kind, ""); err != nil {
+		return nil, err
+	}
+	if err := checkFleetHandoffRead(ctx, op); err != nil {
+		return nil, err
 	}
 	if err := api.fleetControlRefusal(op, fleetEventResume); err != nil {
 		return nil, err
@@ -917,10 +914,8 @@ func (api *Api) PreviewFleetOperationResume(ctx context.Context, token string, i
 func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest string, in *FleetResumeSafety, by FleetApprover) (*FleetOperation, error) {
 	tenant, _ := core.TenantFromContext(ctx)
 	return api.fleetControl(ctx, token, fleetEventResume, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
-		if op.Kind == FleetKindOTAAssign {
-			if err := checkFleetOTAWriter(ctx, by.Name); err != nil {
-				return nil, nil, err
-			}
+		if err := checkFleetHandoffWriter(ctx, op.Kind, by.Name); err != nil {
+			return nil, nil, err
 		}
 		if op.Dispatch != FleetDispatchPaused {
 			return nil, nil, illegal(op, "resumed")
@@ -929,7 +924,7 @@ func (api *Api) ResumeFleetOperation(ctx context.Context, token, contractDigest 
 		if contractDigest != op.ContractDigest {
 			return nil, nil, fleetErr(FleetCodeContractDigestMismatch, "the contract digest presented is not the operation's current one")
 		}
-		if fleetOTAExplicit(op) {
+		if fleetHandedOver(op) {
 			canary, err := fleetOTACanary(tx.Clauses(clause.Locking{Strength: "SHARE"}), op)
 			if err != nil {
 				return nil, nil, err

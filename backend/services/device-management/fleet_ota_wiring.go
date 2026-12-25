@@ -26,22 +26,34 @@ func wireFleetOTAWarning(api *model.Api, infra config.InfrastructureConfiguratio
 	if raw == "" {
 		return nil // update-management is not installed: firmware rollouts are not offered, by design.
 	}
-	// Each refusal below says what is missing and never its value, so an operator can see why firmware
-	// rollouts are unavailable without the log carrying a URL or a credential.
-	target, err := url.Parse(raw)
-	if err != nil || target.Hostname() == "" || target.Scheme != "http" || target.User != nil {
-		warn("DC_FLEET_OTA_PEER_URL", "firmware rollouts are unavailable: the update-management address is not a plain http URL with a host and no credentials")
+	target := fleetPeerURL(infra, raw, "DC_FLEET_OTA_PEER_URL", auth.FleetOTACaller, "firmware rollouts", warn)
+	if target == "" {
 		return nil
 	}
-	if err := svcclient.BoundMintReady(infra, auth.FleetOTACaller); err != nil {
-		warn(auth.FleetOTACaller, "firmware rollouts are unavailable: the fleet-ota credential is not mounted or not readable")
-		return nil
-	}
-	peer := model.NewFleetOTAPeer(infra.UserManagement, target.String())
+	peer := model.NewFleetOTAPeer(infra.UserManagement, target)
 	api.OTAHandoff = peer
 	api.OTAEligibility = model.FleetOTAEligibilityReader(peer.Seam)
 	if getenv("DC_FLEET_OTA_ADMISSION") == "4" {
 		return model.RegisterFleetOTA()
 	}
 	return nil
+}
+
+// fleetPeerURL returns the peer's address when it and the caller's credential are usable, or "". Each
+// refusal says what is missing and never its value, so an operator can see why the feature is
+// unavailable without the log carrying a URL or a credential.
+func fleetPeerURL(infra config.InfrastructureConfiguration, raw, variable, caller, feature string, warn func(what, msg string)) string {
+	if raw == "" {
+		return ""
+	}
+	target, err := url.Parse(raw)
+	if err != nil || target.Hostname() == "" || target.Scheme != "http" || target.User != nil {
+		warn(variable, feature+" are unavailable: the peer's address is not a plain http URL with a host and no credentials")
+		return ""
+	}
+	if err := svcclient.BoundMintReady(infra, caller); err != nil {
+		warn(caller, feature+" are unavailable: the "+caller+" credential is not mounted or not readable")
+		return ""
+	}
+	return target.String()
 }
