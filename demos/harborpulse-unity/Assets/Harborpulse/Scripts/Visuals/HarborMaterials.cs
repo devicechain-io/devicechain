@@ -28,13 +28,17 @@ namespace DeviceChain.Harborpulse.Visuals
         /// <summary>The radius of a lit lamp's glow seen close; from far off the shader holds it at a least angle instead.</summary>
         public const float LampGlowRadiusM = 1.7f;
 
-        readonly Shader lit;
+        static readonly int Pattern = Shader.PropertyToID("_Pattern");
+
+        readonly Shader lit, facade;
         readonly Dictionary<string, Material> byName = new Dictionary<string, Material>(StringComparer.Ordinal);
 
         public HarborMaterials(Shader litShader)
         {
             lit = litShader != null ? litShader : Shader.Find("Universal Render Pipeline/Lit");
             if (lit == null) throw new InvalidOperationException("URP's Lit shader is not available: is the project's render pipeline asset assigned?");
+            facade = Resources.Load<Shader>("HarborFacade");
+            if (facade == null) throw new InvalidOperationException("HarborFacade shader missing from Resources");
 
             // the matte surfaces take no environment reflection: the reflection probe is the Editor's default sky, not this scene's
             // time of day, and at grazing angles it painted the far land and the night's facades daylight blue
@@ -48,15 +52,16 @@ namespace DeviceChain.Harborpulse.Visuals
             Ground = Matte(Make("ground", new Color(0.28f, 0.42f, 0.22f), 0.1f));
             Paving = Matte(Make("paving", new Color(0.62f, 0.60f, 0.56f), 0.2f));
             Asphalt = Matte(Make("asphalt", new Color(0.13f, 0.13f, 0.14f), 0.3f));
-            Stone = Matte(Make("stone", new Color(0.47f, 0.45f, 0.42f), 0.2f));
-            Coping = Matte(Make("coping", new Color(0.59f, 0.57f, 0.53f), 0.25f));
+            Stone = Wall("stone", new Color(0.47f, 0.45f, 0.42f), Plain);
+            Coping = Wall("coping", new Color(0.59f, 0.57f, 0.53f), Plain);
             Seabed = Matte(Make("seabed", new Color(0.30f, 0.27f, 0.20f), 0.05f));
             Timber = Matte(Make("timber", new Color(0.36f, 0.26f, 0.17f), 0.2f));
             Steel = Make("steel", new Color(0.33f, 0.35f, 0.38f), 0.55f, 0.6f);
             DarkSteel = Make("dark-steel", new Color(0.12f, 0.13f, 0.14f), 0.5f, 0.5f);
-            Brick = Matte(Make("brick", new Color(0.52f, 0.28f, 0.21f), 0.15f));
+            Brick = Wall("brick", new Color(0.52f, 0.28f, 0.21f), BrickBond);
             Render = Matte(Make("render", new Color(0.80f, 0.77f, 0.70f), 0.2f));
-            Slate = Matte(Make("slate", new Color(0.22f, 0.24f, 0.27f), 0.3f));
+            Slate = Wall("slate", new Color(0.22f, 0.24f, 0.27f), Slates);
+            RibbedSteel = Wall("ribbed-steel", new Color(0.40f, 0.44f, 0.47f), Ribbed);
             Glass = Make("glass", new Color(0.20f, 0.28f, 0.32f), 0.9f, 0.2f);
             GaugeBoard = Make("gauge-board", new Color(0.92f, 0.92f, 0.88f), 0.4f);
             // Signal emission is tuned for the player, where (since U3) the emission variant is actually compiled: bright enough to read
@@ -72,20 +77,20 @@ namespace DeviceChain.Harborpulse.Visuals
             Grass = Matte(Make("grass", new Color(0.24f, 0.36f, 0.20f), 0.1f));
 
             // the town: weathered clapboard paints, brick, cedar shingle and painted trim, with a few colour accents
-            ClapWhite = Matte(Make("clapboard-white", new Color(0.86f, 0.85f, 0.81f), 0.15f));
-            ClapCream = Matte(Make("clapboard-cream", new Color(0.84f, 0.78f, 0.64f), 0.15f));
-            ClapGrey = Matte(Make("clapboard-grey", new Color(0.60f, 0.62f, 0.62f), 0.15f));
-            ClapBlue = Matte(Make("clapboard-blue", new Color(0.44f, 0.56f, 0.66f), 0.15f));
-            ClapSage = Matte(Make("clapboard-sage", new Color(0.53f, 0.60f, 0.48f), 0.15f));
-            ClapYellow = Matte(Make("clapboard-yellow", new Color(0.86f, 0.69f, 0.35f), 0.15f));
-            BarnRed = Matte(Make("barn-red", new Color(0.52f, 0.19f, 0.15f), 0.15f));
-            Shingle = Matte(Make("cedar-shingle", new Color(0.47f, 0.43f, 0.38f), 0.1f));
-            BrickDark = Matte(Make("brick-dark", new Color(0.38f, 0.21f, 0.17f), 0.15f));
+            ClapWhite = Wall("clapboard-white", new Color(0.86f, 0.85f, 0.81f), Clapboard);
+            ClapCream = Wall("clapboard-cream", new Color(0.84f, 0.78f, 0.64f), Clapboard);
+            ClapGrey = Wall("clapboard-grey", new Color(0.60f, 0.62f, 0.62f), Clapboard);
+            ClapBlue = Wall("clapboard-blue", new Color(0.44f, 0.56f, 0.66f), Clapboard);
+            ClapSage = Wall("clapboard-sage", new Color(0.53f, 0.60f, 0.48f), Clapboard);
+            ClapYellow = Wall("clapboard-yellow", new Color(0.86f, 0.69f, 0.35f), Clapboard);
+            BarnRed = Wall("barn-red", new Color(0.52f, 0.19f, 0.15f), Clapboard);
+            Shingle = Wall("cedar-shingle", new Color(0.47f, 0.43f, 0.38f), Slates);
+            BrickDark = Wall("brick-dark", new Color(0.38f, 0.21f, 0.17f), BrickBond);
             Trim = Matte(Make("trim", new Color(0.92f, 0.91f, 0.88f), 0.2f));
             DoorDark = Matte(Make("door", new Color(0.12f, 0.13f, 0.14f), 0.3f));
-            RoofBrown = Matte(Make("roof-brown", new Color(0.31f, 0.25f, 0.21f), 0.2f));
-            RoofGreen = Matte(Make("roof-green", new Color(0.24f, 0.32f, 0.29f), 0.2f));
-            RoofRed = Matte(Make("roof-red", new Color(0.40f, 0.17f, 0.13f), 0.2f));
+            RoofBrown = Wall("roof-brown", new Color(0.31f, 0.25f, 0.21f), Slates);
+            RoofGreen = Wall("roof-green", new Color(0.24f, 0.32f, 0.29f), Slates);
+            RoofRed = Wall("roof-red", new Color(0.40f, 0.17f, 0.13f), Slates);
             AwningGreen = Matte(Make("awning-green", new Color(0.12f, 0.36f, 0.27f), 0.2f));
             AwningBlue = Matte(Make("awning-blue", new Color(0.13f, 0.30f, 0.50f), 0.2f));
             Lane = Matte(Make("lane", new Color(0.20f, 0.21f, 0.21f), 0.25f));
@@ -108,13 +113,9 @@ namespace DeviceChain.Harborpulse.Visuals
             Flow = Emissive("flow", new Color(0.1f, 0.55f, 1f), 1.2f);
             WorldCue = Emissive("world-cue", new Color(0.55f, 0.75f, 0.88f), 1.1f);
             // translucent: a streak lets the scene through (it was an opaque emissive ribbon and overpowered everything behind it)
-            Rain = Emissive("rain", RainCool, 0.45f);
-            Rain.SetFloat("_Surface", 1);
-            Rain.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            Rain.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            Rain.SetFloat("_ZWrite", 0);
-            Rain.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            Rain.renderQueue = 3100;
+            Rain = SeeThrough(Emissive("rain", RainCool, 0.3f), 3100);
+            // the sea thrown over the wall: lit by the day and the lamps, with no light of its own
+            Spray = SeeThrough(Matte(Make("spray", new Color(0.82f, 0.88f, 0.90f, 0.30f), 0.1f)), 3050);
             Failed = Emissive("failed", new Color(1f, 0.32f, 0.25f), 1.2f);
             EastWindows = Emissive("east-windows", new Color(1f, 0.78f, 0.48f), 0);
             WellGlass = Make("well-glass", new Color(0.55f, 0.8f, 0.85f, 0.12f), 0.85f);
@@ -126,7 +127,7 @@ namespace DeviceChain.Harborpulse.Visuals
             WellGlass.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             WellGlass.renderQueue = 3000;
             for (var i = 0; i < 6; i++)
-                Courses[i] = Matte(Make("stone-course-" + i, new Color(0.43f + i * 0.025f, 0.42f + i * 0.023f, 0.39f + i * 0.022f), 0.2f));
+                Courses[i] = Wall("stone-course-" + i, new Color(0.43f + i * 0.025f, 0.42f + i * 0.023f, 0.39f + i * 0.022f), Plain);
             LampOn = Emissive("lamp-on", new Color(1.0f, 0.86f, 0.62f), 4f);
             var glowShader = Resources.Load<Shader>("HarborGlow");
             if (glowShader == null) throw new InvalidOperationException("HarborGlow shader missing from Resources");
@@ -171,6 +172,7 @@ namespace DeviceChain.Harborpulse.Visuals
         public Material WorldCue { get; }
         /// <summary>The rain in the air: the WORLD cue's cool white, warmed when the low sun lights it through the break under the deck.</summary>
         public Material Rain { get; }
+        public Material Spray { get; }
         static readonly Color RainCool = new Color(0.55f, 0.75f, 0.88f);
         public Material Failed { get; }
         public Material EastWindows { get; }
@@ -196,6 +198,8 @@ namespace DeviceChain.Harborpulse.Visuals
         public Material Timber { get; }
         public Material Steel { get; }
         public Material DarkSteel { get; }
+        /// <summary>The profiled sheet the works depot is clad in.</summary>
+        public Material RibbedSteel { get; }
         public Material Brick { get; }
         public Material Render { get; }
         public Material Slate { get; }
@@ -285,9 +289,23 @@ namespace DeviceChain.Harborpulse.Visuals
         {
             var warm = new Color((float)sky.BreakColor.R, (float)sky.BreakColor.G, (float)sky.BreakColor.B);
             var c = Color.Lerp(RainCool, warm, (float)sky.HorizonBreak * 0.7f);
+            // the break is far brighter than white: a drop takes its hue, never its glare
+            c *= 0.62f / Mathf.Max(0.62f, c.maxColorComponent);
             c.a = (float)DeviceChain.Harborpulse.Model.RainField.Opacity;
             Rain.SetColor(BaseColor, c);
-            Rain.SetColor(EmissionColor, c * 0.45f);
+            Rain.SetColor(EmissionColor, c * 0.22f);
+        }
+
+        const float Plain = 0, BrickBond = 1, Clapboard = 2, Slates = 3, Ribbed = 4;
+
+        /// <summary>A wall or a roof on the facade shader, which draws the material's own pattern, its dirt and the rain on it.</summary>
+        Material Wall(string name, Color color, float pattern)
+        {
+            var m = new Material(facade) { name = "Harbor/" + name, enableInstancing = true };
+            m.SetColor(BaseColor, color);
+            m.SetFloat(Pattern, pattern);
+            byName[name] = m;
+            return m;
         }
 
         Material Make(string name, Color color, float smoothness, float metallic = 0)
@@ -297,6 +315,17 @@ namespace DeviceChain.Harborpulse.Visuals
             m.SetFloat(Smoothness, smoothness);
             m.SetFloat(Metallic, metallic);
             byName[name] = m;
+            return m;
+        }
+
+        static Material SeeThrough(Material m, int queue)
+        {
+            m.SetFloat("_Surface", 1);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0);
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.renderQueue = queue;
             return m;
         }
 

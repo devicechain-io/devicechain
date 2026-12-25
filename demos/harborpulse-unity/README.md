@@ -786,8 +786,8 @@ from 20-45 m. Each building and vehicle therefore has two levels.
 - **NEAR (within 110 m of the active camera).** An extra set per building or vehicle, drawn on top of the far level:
   window frames, sashes, mullions, sills and heads, shutters on some houses (chosen from a hash of the building's
   position, never from the town's seeded streams), flower boxes, panelled doors with lights and transoms, stoops,
-  porch rails with balusters, newel posts and stairs, a bench, pots, firewood or a barrel on some porches, clapboard
-  and brick courses, board-and-batten, corrugated ribs, friezes, gutters and downpipes, shingle courses, dormer frames
+  porch rails with balusters, newel posts and stairs, a bench, pots, firewood or a barrel on some porches,
+  friezes, gutters and downpipes, dormer frames
   and a second dormer, an attic window in some front gables, chimney flashing, corbels and pots, shopfront bays over a
   bulkhead with a valance and brackets, sliding shed doors on their track with ramps, lobster pots and buoys, the lofts'
   entrance, string courses, pilasters, loading doors and roof plant, the church's framed and pointed windows,
@@ -1469,7 +1469,7 @@ flip between places. The works truck is the one moving subject: its pin follows 
 truck in its final place for the frame before the HUD is drawn. (It used to be drawn between the truck view's easing toward the
 scenario's own coordinates and the map's placement, so the truck's pin stood off the truck and swung about as it drove.)
 
-**Rain is weather.** Streaks are translucent (30 %), under a pixel wide and about 40 cm long; how hard it rains is how many
+**Rain is weather.** Streaks are translucent (17 %), under a pixel wide and about 40 cm long; how hard it rains is how many
 there are. The HUD is drawn after the scene, so no streak crosses a panel.
 
 **Frame statistics that see through a frame cap.** `-hp-frame-stats` now also logs, every ten seconds, the sim hour, the
@@ -1486,4 +1486,28 @@ Unity -projectPath demos/harborpulse-unity -executeMethod DeviceChain.Harborpuls
 # both cuts over a recorded day: every caption's and line's fate (run from Dotnet~ after a Release build)
 HARBORPULSE_RECORDING=<day.ndjson or recording dir> HARBORPULSE_TRACE_DIR=<dir> \
   dotnet test --no-build -c Release --filter "FullyQualifiedName~RecordedDayTool" --logger "console;verbosity=detailed"
+```
+
+## The v2 look
+
+**Walls, roofs and quay stone** use one shader, `Harborpulse/Facade`. It draws the material's own pattern from the world
+position (brick bond, clapboard, slates, ribbed steel, or cast bays on level stone), dirt at the foot of a wall and
+streaks down it. There are no textures. Each pattern fades out before it is smaller than a pixel, so HOME sees the flat
+colour. The near sets no longer draw brick courses, clapboard edges, ribs or shingle lines as geometry.
+
+**The ground takes shadows.** `Harborpulse/CoastalScenery` reads the sun's shadow map within 260 m of the camera, so
+cars, posts and buildings stand on the quay. A near set that replaces a hidden body (a vehicle) casts that body's
+shadow; the other near sets still cast none.
+
+**Rain wets the quay.** The ground darkens, puddles mirror the sky and a lamp's light is drawn out in them, by the
+rain's strength (`HarborWeathering.hlsl`). The water, the pins and the HUD are not touched by any of this.
+
+**A look check.** `-hp-look` holds fixed views of a recorded day without the HUD, and writes a PNG for each view and
+their frame times (`look.json`), to compare two builds from the same cameras at the same recorded moments:
+
+```bash
+Harborpulse.exe -hp-resolution 1920x1080 -hp-replay <day.ndjson> -hp-look views.txt -hp-render-dir <dir>
+# views.txt, one view a line: name, sim hour, and a story pose or camera/look/fov numbers
+# 01-home-noon 12.4 pose:home
+# 07-corner 17.7 40/6/80/52/4/92/45
 ```

@@ -38,8 +38,6 @@ namespace DeviceChain.Harborpulse.Model
             var p = new NearPlan("lofts");
             var rear = NearFacade.Rear(w, d); var front = NearFacade.Front(w, d); var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d);
             // brick coursing on every wall
-            NearBuildings.Courses(p, rear, NearTone.Mortar, w, .6f, h - .4f, .36f, .035f); NearBuildings.Courses(p, front, NearTone.Mortar, w, .6f, h - .4f, .36f, .035f);
-            NearBuildings.Courses(p, left, NearTone.Mortar, d, .6f, h - .4f, .36f, .035f); NearBuildings.Courses(p, right, NearTone.Mortar, d, .6f, h - .4f, .36f, .035f);
             // every pane gets a surround, mullion and transom
             PaneRow(u =>
             {
@@ -93,19 +91,20 @@ namespace DeviceChain.Harborpulse.Model
         /// </summary>
         public const float TerminalOffsetX = -7;
 
+        /// <summary>Whether the hall has a window at <paramref name="u"/> on a floor: the ground floor's end bays are the luggage doors.</summary>
+        public static bool TerminalPane(int floor, float u) => floor > 0 || Math.Abs(Math.Abs(u) - (TerminalW / 2 - 4)) > 2.5f;
+
         public static NearPlan Terminal()
         {
             const float w = TerminalW, d = TerminalD, h = TerminalH, rise = 5f;
             var p = new NearPlan("terminal");
             var rear = NearFacade.Rear(w, d); var front = NearFacade.Front(w, d); var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d);
-            NearBuildings.Courses(p, rear, NearTone.PaintDark, w, .5f, h - .3f, .3f); NearBuildings.Courses(p, front, NearTone.PaintDark, w, .5f, h - .3f, .3f);
-            NearBuildings.Courses(p, left, NearTone.PaintDark, d, .5f, h - .3f, .3f); NearBuildings.Courses(p, right, NearTone.PaintDark, d, .5f, h - .3f, .3f);
             p.Fb(rear, NearTone.Trim, 0, h - .22f, .05f, w + .1f, .28f, .1f).Fb(front, NearTone.Trim, 0, h - .22f, .05f, w + .1f, .28f, .1f)
                 .Fb(left, NearTone.Trim, 0, h - .22f, .05f, d + .1f, .28f, .1f).Fb(right, NearTone.Trim, 0, h - .22f, .05f, d + .1f, .28f, .1f);
             p.Fb(rear, NearTone.Trim, 0, 3.3f, .06f, w, .16f, .12f);
             PaneRow(u =>
             {
-                for (var f = 0; f < 2; f++) NearBuildings.WindowFrame(p, rear, u, 1.7f + f * 3.2f, 1.4f, 1.5f, Cladding);
+                for (var f = 0; f < 2; f++) if (TerminalPane(f, u)) NearBuildings.WindowFrame(p, rear, u, 1.7f + f * 3.2f, 1.4f, 1.5f, Cladding);
             }, w);
             // the passenger entrance: wide double doors, a transom and a hood, in the bay between two panes
             const float eu = .4f;
@@ -123,7 +122,6 @@ namespace DeviceChain.Harborpulse.Model
             // roof: gutters and shingle courses
             var zg = (d + .6f) / 2 + .1f;
             p.Box(NearTone.Metal, 0, h - .14f, -zg, w + .6f, .1f, .08f).Box(NearTone.Metal, 0, h - .14f, zg, w + .6f, .1f, .08f);
-            NearBuildings.RoofCourses(p, w + .6f, d + .6f, h, rise, NearTone.RoofDark);
             Downpipes(p, w, d, h);
             // a flue and a ridge vent
             p.Drum(NearTone.MetalDark, -12, h + 3.6f, -2, .3f, 2f, 8).Box(NearTone.Metal, 8, h + rise + .15f, 0, 3f, .3f, .6f);
@@ -138,8 +136,6 @@ namespace DeviceChain.Harborpulse.Model
             var p = new NearPlan("depot");
             var rear = NearFacade.Rear(w, d); var front = NearFacade.Front(w, d); var left = NearFacade.Left(w, d); var right = NearFacade.Right(w, d);
             // corrugated steel: a rib every half metre on each wall
-            NearBuildings.Ribs(p, rear, NearTone.MetalDark, w, .3f, h - .3f, .5f, .07f); NearBuildings.Ribs(p, front, NearTone.MetalDark, w, .3f, h - .3f, .5f, .07f);
-            NearBuildings.Ribs(p, left, NearTone.MetalDark, d, .3f, h - .3f, .5f, .07f); NearBuildings.Ribs(p, right, NearTone.MetalDark, d, .3f, h - .3f, .5f, .07f);
             p.Fb(rear, NearTone.Trim, 0, h - .22f, .05f, w + .1f, .28f, .1f).Fb(front, NearTone.Trim, 0, h - .22f, .05f, w + .1f, .28f, .1f)
                 .Fb(left, NearTone.Trim, 0, h - .22f, .05f, d + .1f, .28f, .1f).Fb(right, NearTone.Trim, 0, h - .22f, .05f, d + .1f, .28f, .1f);
             PaneRow(u => NearBuildings.WindowFrame(p, rear, u, 1.7f, 1.4f, 1.5f, Cladding), w);
@@ -156,7 +152,6 @@ namespace DeviceChain.Harborpulse.Model
             }
             var zg = (d + .6f) / 2 + .1f;
             p.Box(NearTone.Metal, 0, h - .14f, -zg, w + .6f, .1f, .08f).Box(NearTone.Metal, 0, h - .14f, zg, w + .6f, .1f, .08f);
-            NearBuildings.RoofCourses(p, w + .6f, d + .6f, h, rise, NearTone.RoofDark);
             Downpipes(p, w, d, h);
             p.Box(NearTone.Metal, 4, h + rise + .15f, 0, 4f, .3f, .6f).Drum(NearTone.MetalDark, -7, h + 3.3f, 1, .25f, 1.9f, 8);
             return p;
