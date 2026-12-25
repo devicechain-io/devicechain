@@ -118,6 +118,11 @@ def retry(doc):
             and stored(row, "ENFORCE", "ADMITTED"))
 
 
+def delivery(doc):
+    """A command that waited through the activation reaches its device under enforcement, once."""
+    return doc["delivered"] == dict(before=["HELD"], copies=1, after=["SUCCESSFUL"])
+
+
 def returned(doc):
     row = doc["returned"]
     status = row["status"]
@@ -132,7 +137,7 @@ def complete(doc):
 
 
 JUDGES = {f.__name__: f for f in (complete, artifacts, paths, readiness, activation, isolation, refusal, peer,
-                                  retry, returned)}
+                                  retry, delivery, returned)}
 
 
 def judge(name, doc):

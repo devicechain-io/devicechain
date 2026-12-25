@@ -7,7 +7,7 @@ They use the served APIs as an operator would and read the stores to check them.
 in claims_qualification.py leave the working directory. No credential is among them.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import socket
 import ssl
@@ -52,29 +52,74 @@ def gql(url, query, variables, auth=""):
     return result
 
 
-def publish(port, instance, tenant, topic, messages):
-    """Connect as apiprobe's device over MQTT 3.1.1, publish each message at QoS 1, wait for the answers and leave."""
+class Device:
+    """apiprobe's device, connected over MQTT 3.1.1 until it is closed."""
+
+    def __init__(self, port, instance, tenant):
+        self.prefix, self.sent, self.data = f"{instance}/{tenant}/", 0, b""
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the tunnel ends on this host
+        self.conn = context.wrap_socket(socket.create_connection(("127.0.0.1", port), 20))
+        self.packet(0x10, self.text("MQTT") + bytes([4, 0xC2, 0, 0]) + self.text(f"{instance}:{tenant}:{DEVICE}")
+                    + self.text(f"{tenant}:{DEVICE}") + self.text("apiprobe-secret-0001"))
+        q.check(self.read(20) == (0x20, b"\0\0"), "the broker refused the device")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        with self.conn:
+            self.packet(0xE0, b"")
+
+    @staticmethod
     def text(value):
         return struct.pack(">H", len(value.encode())) + value.encode()
 
-    def packet(kind, body):
+    def packet(self, kind, body):
         size, left = b"", len(body)
-        while True:
+        while not size or left:
             left, digit = divmod(left, 128)
             size += bytes([digit | (128 if left else 0)])
-            if not left:
-                return bytes([kind]) + size + body
-    context = ssl.create_default_context()
-    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the tunnel ends on this host
-    with socket.create_connection(("127.0.0.1", port), 20) as plain, context.wrap_socket(plain) as conn:
-        stream = conn.makefile("rb")
-        conn.sendall(packet(0x10, text("MQTT") + bytes([4, 0xC2, 0, 60]) + text(f"{instance}:{tenant}:{DEVICE}")
-                            + text(f"{tenant}:{DEVICE}") + text("apiprobe-secret-0001")))
-        q.check(stream.read(4) == b"\x20\x02\x00\x00", "the broker refused the device")
-        for number, message in enumerate(messages, 1):
-            conn.sendall(packet(0x32, text(topic) + struct.pack(">H", number) + json.dumps(message).encode()))
-            q.check(stream.read(4) == b"\x40\x02" + struct.pack(">H", number), "the broker did not take a response")
-        conn.sendall(b"\xe0\x00")
+        self.conn.sendall(bytes([kind]) + size + body)
+
+    def read(self, seconds):
+        """The next packet, or None when none is complete in time."""
+        self.conn.settimeout(seconds)
+        while True:
+            size = at = 0
+            for at, digit in enumerate(self.data[1:5], 1):
+                size |= (digit & 127) << 7 * (at - 1)
+                if digit < 128:
+                    break
+            if at and self.data[at] < 128 and len(self.data) > at + size:
+                kind, body, self.data = self.data[0], self.data[at + 1:at + 1 + size], self.data[at + 1 + size:]
+                return kind, body
+            try:
+                more = self.conn.recv(65536)
+            except TimeoutError:
+                return None
+            q.check(more, "the broker closed the device's connection")
+            self.data += more
+
+    def answer(self, command):
+        self.sent += 1
+        self.packet(0x32, self.text(self.prefix + "command-responses/" + DEVICE) + struct.pack(">H", self.sent)
+                    + json.dumps(dict(command, success=True)).encode())
+
+    def commands(self, seconds):
+        """Yield each command that arrives in this time, after answering it."""
+        self.packet(0x82, b"\0\1" + self.text(self.prefix + "device-commands/" + DEVICE) + b"\1")
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            kind, body = self.read(left) or (0, b"")
+            if kind >> 4 == 3:
+                at = 2 + struct.unpack(">H", body[:2])[0]
+                if kind & 6:
+                    self.packet(0x40, body[at:at + 2])
+                    at += 2
+                command = json.loads(body[at:])
+                self.answer({key: command[key] for key in ("commandToken", "dispatchNonce")})
+                yield command["commandToken"]
 
 
 def soon(offset):
@@ -170,6 +215,11 @@ class Drill:
         finally:
             print("paths", json.dumps(self.doc["paths"]), flush=True)
 
+    @contextmanager
+    def device(self):
+        with self.cluster.forward("svc/dc-nats", 1883) as port, Device(port, self.cluster.instance, EAST) as device:
+            yield device
+
     def finish_work(self):
         """End what the routes wait for: apiprobe's queued update, and each sent command, answered as the device would."""
         found = self.call(OTA, EAST, "query($c:UpdateAssignmentSearchCriteria!){updateAssignments(criteria:$c)"
@@ -178,17 +228,34 @@ class Drill:
             self.call(OTA, EAST, "mutation($t:String!){cancelUpdate(assignmentToken:$t){token}}", t=row["token"])
 
         def settled():
-            sent = self.sql(CD, f"""SELECT jsonb_build_object('commandToken',token,'dispatchNonce',dispatch_nonce,
-                'success',true) FROM commands WHERE tenant_id='{EAST}' AND status='SENT'""")
+            sent = self.sql(CD, f"""SELECT jsonb_build_object('commandToken',token,'dispatchNonce',dispatch_nonce)
+                FROM commands WHERE tenant_id='{EAST}' AND status='SENT'""")
             if not sent:
                 return True
-            with self.cluster.forward("svc/dc-nats", 1883) as port:
-                publish(port, self.cluster.instance, EAST, f"{self.cluster.instance}/{EAST}/command-responses/{DEVICE}",
-                        sent)
+            with self.device() as device:
+                for command in sent:
+                    device.answer(command)
+                    q.check((device.read(20) or [0])[0] == 0x40, "the broker did not take a response")
             time.sleep(3)
         until("the sent commands to be answered", settled, 120)
         # The device has left, so what the campaign still had for it is held. Call that off too.
         self.call(CD, EAST, "mutation($d:String!){cancelDeviceCommands(deviceToken:$d){cancelled}}", d=DEVICE)
+        # One more waits for the device through the whole activation.
+        self.call(CD, EAST, "mutation($r:CommandCreateRequest!){createCommand(request:$r){command{token}}}", r=dict(
+            token="waiting-" + self.nonce, name="reboot", payload='{"delaySeconds":5}', deviceToken=DEVICE))
+        until("the command to be held", lambda: self.waiting() == ["HELD"], 120)
+
+    def waiting(self):
+        return self.sql(CD, f"""SELECT to_jsonb(status) FROM commands
+            WHERE tenant_id='{EAST}' AND token='waiting-{self.nonce}'""")
+
+    def delivery(self):
+        """The device returns to the enforcing tenant, which owes it the command that waited."""
+        row = self.doc["delivered"] = dict(before=self.waiting())
+        with self.device() as device:
+            row["copies"] = list(device.commands(60)).count("waiting-" + self.nonce)
+        row["after"] = self.waiting()
+        self.judged("delivery")
 
     def owners(self, tenant):
         row = {}
@@ -307,6 +374,7 @@ class Drill:
             self.judged("activation")
             self.tick("activation")
             self.held()
+            self.delivery()
             self.tick("hold")
             self.request("returnTenantControlToShadow")
             self.doc["returned"] = self.settled("SHADOW")

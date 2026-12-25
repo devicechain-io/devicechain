@@ -57,6 +57,7 @@ def recording():
                      api=dict(batch=None, rejection=dict(code="CONTROL_HOLD"))),
         peer=accepted("claims-west", "dcb7-000000", "SHADOW", "WOULD_REFUSE", hold=HOLD),
         retried=accepted("claims-east", "dcb9-000000", "ENFORCE", "ADMITTED", released=True),
+        delivered=dict(before=["HELD"], copies=1, after=["SUCCESSFUL"]),
         returned=dict(status=status("SHADOW", "4"), owners=owners("SHADOW", 4), peer=owners("SHADOW", None)))
 
 
@@ -81,6 +82,7 @@ DEFECTS = {
     "retry": {"retried.api": dict(batch=None, rejection=dict(code="CONTROL_HOLD")), "retried.token": "another",
               "retried.released": False, "retried.journal.0.2": "SHADOW", "retried.commands.0.device": "another",
               "retried.batches": [], "retried.journal": []},
+    "delivery": {"delivered.before": [], "delivered.copies": 0, "delivered.after": ["TIMEOUT"]},
     "returned": {"returned.status.active": True, "returned.status.phase": "QUEUED", "returned.status.requestedMode": "ENFORCE",
                  "returned.owners.command-delivery.0": "ENFORCE", "returned.status.effectiveMode": "ENFORCE"},
 }
