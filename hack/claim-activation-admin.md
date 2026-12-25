@@ -70,6 +70,31 @@ Use the same variable shape with current revisions, a **new** request ID and the
 
 Repeat the exact mutation with the same operator, request ID, revisions and reason after a lost reply. Reusing the ID for different input fails. `control admission policy revision has changed` means another write landed first. Read the revisions again and send a new request.
 
+## Confirm the claims before a return from enforcement
+
+A return from ENFORCE waits in `PREPARE` with the blocker `CLAIMS_UNCONFIRMED`. Once it completes, claims no longer hold any command back. Read every live claim first, passing `nextAfter` as `after` until it is null:
+
+```graphql
+query Claims($tenant: String!, $after: String) {
+  tenantControlClaims(tenant: $tenant, after: $after) {
+    generation live incarnation requestId epoch confirmed nextAfter
+    claims { token holder scopeKind scope reason expiresAt }
+  }
+}
+```
+
+All pages must show the same `generation`. If it moved, start again. Then confirm exactly that generation for that return:
+
+```graphql
+mutation Confirm($request: ControlClaimsConfirmationRequest!) {
+  confirmTenantControlClaims(request: $request) { requestId phase blockers { area code } }
+}
+```
+
+Copy `requestId`, `incarnation`, `epoch` and `generation` from the query. Give the reason and the incident. The operator, both texts and the time are kept for as long as the tenant exists. Repeating the same confirmation changes nothing. If a claim changes before device management has staged the return, the return waits again: read `tenantControlClaims`, and when `confirmed` is false, look at the claims again and confirm the new generation. `CLAIMS_UNCONFIRMED` is shown only until the first confirmation, so always check `confirmed`. While the return is staged, holders cannot place, renew or release a claim. If you do not want to go on, abort the return.
+
+This build always refuses both operations, because it cannot reach the owning services.
+
 ## Abort before COMMIT
 
 ```graphql

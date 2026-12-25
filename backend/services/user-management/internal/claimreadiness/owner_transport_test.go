@@ -179,6 +179,8 @@ func TestRegisteredNeedsAFreshAnswerAndAStillInventory(t *testing.T) {
 	got, err := w.owners.Registered(t.Context(), census, w.proof)
 	require.NoError(t, err, "control: a fresh answer over a still inventory")
 	require.Equal(t, boots, got)
+	_, err = w.owners.Claims(t.Context(), w.census, cj.ClaimsLook{Tenant: "acme"})
+	require.ErrorIs(t, err, cj.ErrOwnerProof, "no device-management pod in the inventory")
 
 	*w.reply = func([]byte, cj.OwnerBoot) []byte { return first }
 	_, err = w.owners.Registered(t.Context(), census, w.proof)
