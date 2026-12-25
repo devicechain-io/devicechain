@@ -49,6 +49,7 @@ export function FormulaHistory({
   maxValue,
   inputs,
   constants,
+  windowOnly = [],
   skipLabel,
   inputTypes,
 }: {
@@ -61,6 +62,8 @@ export function FormulaHistory({
   inputs: string[];
   /** The device constants the formula reads (`device.name`), read from the device's metadata. */
   constants: string[];
+  /** The inputs read only through a time function, which no single reading has to carry. */
+  windowOnly?: string[];
   skipLabel: (reason: string) => string;
   /**
    * The data type of each metric the formula may read, when the caller holds the version the
@@ -164,7 +167,7 @@ export function FormulaHistory({
       {state.status === 'done' && <HistoryOutcome
           result={state.result}
           skipLabel={skipLabel}
-          inputs={state.sent}
+          inputs={state.sent.filter((k) => !windowOnly.includes(k))}
           missingConstants={state.missingConstants}
         />}
     </div>

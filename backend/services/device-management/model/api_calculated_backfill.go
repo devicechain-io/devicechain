@@ -71,6 +71,9 @@ type CalculatedPlanMetric struct {
 	Inputs         []string
 	MeasuredInputs []string
 	Constants      []string
+	// Windows are the time functions the formula itself uses, as written; nil when the three
+	// above are.
+	Windows []string
 }
 
 // CalculatedMetricPlan is one published profile version's calculated metrics.
@@ -132,6 +135,10 @@ func (r ProfileResolution) planDescription() ([]CalculatedPlanInput, []Calculate
 			out.Constants = append([]string{}, f.ConstantKeys()...)
 			for _, u := range upstream {
 				out.Constants = append(out.Constants, u.ConstantKeys()...)
+			}
+			out.Windows = []string{}
+			for _, w := range f.Windows() {
+				out.Windows = append(out.Windows, w.String())
 			}
 			sort.Strings(out.Constants)
 			out.Constants = slices.Compact(out.Constants)

@@ -1829,6 +1829,12 @@ type CalculatedMetricPlanMetric {
     sorted and distinct. Null exactly when inputs is.
     """
     constants: [String!]
+    """
+    Preview. The time functions the formula uses, each written as `window.avg(temp, "10m")`.
+    A metric that uses one is computed from the readings before it as well, and a backfill
+    cannot fill it. Null exactly when inputs is.
+    """
+    windows: [String!]
 }
 
 """The calculated metrics of one published profile version, as the live resolver runs them."""

@@ -117,6 +117,15 @@ describe('the backfill offer after a publish', () => {
     expect(confirmMock).not.toHaveBeenCalled();
   });
 
+  it('asks nothing when the only metric added has a time function', async () => {
+    confirmMock.mockResolvedValue(true);
+    const calls = install([{ ...ADDS[0], windows: ['window.avg(temp, "10m")'] } as (typeof ADDS)[number]]);
+    await publish();
+    await waitFor(() => expect(calls.some((c) => c.op === 'CalculatedMetricPlan' && c.vars.version === 4)).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
   it('never asks a customer-scoped caller, and does not look at the plan', async () => {
     authState.claims = claims(['device:write', 'device:read', 'event:read'], ['customer:acme']);
     confirmMock.mockResolvedValue(true);

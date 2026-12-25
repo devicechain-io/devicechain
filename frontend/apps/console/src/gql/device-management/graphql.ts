@@ -3256,10 +3256,11 @@ export type TestMetricFormulaQueryVariables = Exact<{
   maxValue?: number | null | undefined;
   sample: Array<MetricValueInput> | MetricValueInput;
   constants?: Array<MetricValueInput> | MetricValueInput | null | undefined;
+  windows?: Array<MetricValueInput> | MetricValueInput | null | undefined;
 }>;
 
 
-export type TestMetricFormulaQuery = { testMetricFormula: { compileError: string | null, value: string | null, skippedReason: string | null, inputs: Array<string>, chain: Array<string>, measuredInputs: Array<string>, constants: Array<string>, warnings: Array<string>, estimatedCost: number | null } };
+export type TestMetricFormulaQuery = { testMetricFormula: { compileError: string | null, value: string | null, skippedReason: string | null, inputs: Array<string>, chain: Array<string>, measuredInputs: Array<string>, constants: Array<string>, windows: Array<string>, warnings: Array<string>, estimatedCost: number | null } };
 
 export type DeleteMetricDefinitionMutationVariables = Exact<{
   token: string;
@@ -3367,7 +3368,7 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 }>;
 
 
-export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
+export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null, windows: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
 
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
@@ -6062,7 +6063,7 @@ export const UpdateMetricDefinitionDocument = new TypedDocumentString(`
 }
     `) as unknown as TypedDocumentString<UpdateMetricDefinitionMutation, UpdateMetricDefinitionMutationVariables>;
 export const TestMetricFormulaDocument = new TypedDocumentString(`
-    query TestMetricFormula($profileToken: String!, $expression: String!, $dataType: String!, $metricKey: String, $minValue: Float, $maxValue: Float, $sample: [MetricValueInput!]!, $constants: [MetricValueInput!]) {
+    query TestMetricFormula($profileToken: String!, $expression: String!, $dataType: String!, $metricKey: String, $minValue: Float, $maxValue: Float, $sample: [MetricValueInput!]!, $constants: [MetricValueInput!], $windows: [MetricValueInput!]) {
   testMetricFormula(
     profileToken: $profileToken
     expression: $expression
@@ -6072,6 +6073,7 @@ export const TestMetricFormulaDocument = new TypedDocumentString(`
     maxValue: $maxValue
     sample: $sample
     constants: $constants
+    windows: $windows
   ) {
     compileError
     value
@@ -6080,6 +6082,7 @@ export const TestMetricFormulaDocument = new TypedDocumentString(`
     chain
     measuredInputs
     constants
+    windows
     warnings
     estimatedCost
   }
@@ -6258,6 +6261,7 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
       inputs
       measuredInputs
       constants
+      windows
     }
     measured {
       key

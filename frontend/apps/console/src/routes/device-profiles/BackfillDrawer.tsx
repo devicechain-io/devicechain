@@ -32,6 +32,7 @@ import {
   BACKFILL_MAX_DEVICES,
   backfillRangeProblem,
   defaultBackfillRange,
+  fillable,
   parseDeviceTokens,
   toLocalInput,
 } from './backfillRange';
@@ -100,7 +101,7 @@ export function BackfillDrawer({
     const r = defaultBackfillRange(current.activeSince, new Date());
     setFrom(toLocalInput(r.from));
     setTo(toLocalInput(r.to));
-    setPicked(new Set(current.calculated.filter((m) => m.newInVersion).map((m) => m.key)));
+    setPicked(new Set(current.calculated.filter((m) => m.newInVersion && fillable(m)).map((m) => m.key)));
   }, [current]);
 
   const [fromInvalid, setFromInvalid] = useState(false);
@@ -188,13 +189,19 @@ export function BackfillDrawer({
               <label className="flex items-center gap-2 text-sm">
                 <Checkbox
                   checked={selected.has(m.key)}
+                  disabled={!fillable(m)}
                   onCheckedChange={(c) => toggle(m.key, c === true)}
                   aria-label={m.key}
                 />
                 <span className="font-mono">{m.key}</span>
                 {m.newInVersion && <span className="text-xs text-muted-foreground">{t('backfillMetricNew')}</span>}
               </label>
-              {m.changedSinceEarlier && (
+              {!fillable(m) && (
+                <p className="ml-6 text-xs text-muted-foreground" data-testid={`bf-windowed-${m.key}`}>
+                  {t('backfillMetricWindowed')}
+                </p>
+              )}
+              {m.changedSinceEarlier && fillable(m) && (
                 <p className="ml-6 text-xs text-amber-600 dark:text-amber-500" data-testid={`bf-changed-${m.key}`}>
                   {t('backfillMetricChanged')}
                 </p>
