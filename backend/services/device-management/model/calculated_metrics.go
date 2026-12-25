@@ -34,11 +34,10 @@ import (
 // compiled once per cached ProfileResolution) and the resolver that appends its values. It
 // compiles with the same environment rule as newProfileFormulas below, so a formula this
 // gate admits is one the resolver can run. Whether a tenant may publish any at all is its
-// tier's calculatedMetricsPerProfile ceiling, zero on default tiers until the feature's
-// cost has been measured.
+// tier's calculatedMetricsPerProfile ceiling, else the platform default.
 
 // CalculatedMetricsCeilingResolver reads how many calculated metrics one of the tenant's
-// profiles may publish: its tier's setting, else the platform default (zero). A narrow
+// profiles may publish: its tier's setting, else the platform default. A narrow
 // READ seam like GeoFenceCapsResolver, and like it the error travels: the ceiling is
 // enforced at publish, where a wrong answer produces a durable version, and a tier may sit
 // at zero, so there is no number to assume for a tenant whose ceiling cannot be read.
@@ -47,8 +46,8 @@ type CalculatedMetricsCeilingResolver interface {
 }
 
 // calculatedMetricsCeiling resolves the calling tenant's ceiling. With no resolver wired (a
-// unit test, an instance with no user-management coordinate) it is the platform default,
-// zero: calculated metrics are off, which is the direction a governance limit must fail.
+// unit test, an instance with no user-management coordinate) it is the platform default: no
+// tier can be read there, so none can have turned calculated metrics off.
 func (api *Api) calculatedMetricsCeiling(ctx context.Context) (int, error) {
 	if api.CalculatedMetricsCeiling == nil {
 		return governance.DefaultCalculatedMetricsPerProfile, nil
@@ -186,11 +185,12 @@ func (p *profileFormulas) hasKey(key string) bool {
 }
 
 // measuredInputsOf is the measured metrics f and the formulas it depends on read, in the
-// plan's input order.
-func measuredInputsOf(plan *calcfield.Plan, f *calcfield.Formula, upstream []*calcfield.Formula) []string {
+// plan's input order. reads says what one formula reads, here and in upstreamFormulas: its
+// InputKeys for one sample, or its Reads to include what its time functions read.
+func measuredInputsOf(plan *calcfield.Plan, f *calcfield.Formula, upstream []*calcfield.Formula, reads func(*calcfield.Formula) []string) []string {
 	read := map[string]bool{}
 	for _, g := range append([]*calcfield.Formula{f}, upstream...) {
-		for _, k := range g.InputKeys() {
+		for _, k := range reads(g) {
 			if !plan.Env().IsCalculated(k) {
 				read[k] = true
 			}

@@ -5474,7 +5474,7 @@ Idempotent: re-running create against an existing sim reconciles it (and keeps t
 stored password in sync with the identity).
 
 A scenario that needs more than the default tier allows gets its own. towerpulse and
-harborpulse publish calculated metrics, which are off in every platform tier, so create
+harborpulse publish calculated metrics, which a tier may turn off, so create
 ensures a tier of the scenario's own (tp-showcase: calculated metrics on, ingest sized
 for the scenario; hp-governed: calculated metrics on, 40 readings/s and burst 256,
 so ordinary ticks fit and the restore burst is rate limited) before creating the tenant. It is
