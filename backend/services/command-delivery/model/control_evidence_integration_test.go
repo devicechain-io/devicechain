@@ -1057,6 +1057,13 @@ func enforceVerdictReplicas(t *testing.T, db *gorm.DB, replicas []*Api) {
 		INSERT INTO control_admission_policies SELECT DISTINCT tenant_id,'ENFORCE','ENFORCE',3,now(),17 FROM commands;
 		INSERT INTO command_control_floors SELECT DISTINCT tenant_id,0,0,'PRESENT',7,4,0,now(),now() FROM commands`).Error)
 
+	// An enforcing build also asks each replica for the released owner of the activation.
+	if control.Enforced {
+		installReleasedCommandOwner(t, db, 17, 3)
+		for _, api := range replicas {
+			releaseForTest(t, api, 17, 3)
+		}
+	}
 	for _, api := range replicas {
 		scaleJournal(t, api)
 		api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
