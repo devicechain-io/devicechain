@@ -15,7 +15,7 @@ import type { AdminTenant } from '@/lib/api/admin';
 const { updateTenant, deleteTenant } = vi.hoisted(() => ({ updateTenant: vi.fn(), deleteTenant: vi.fn() }));
 
 const TIER = { token: 'gold', name: 'Gold', color: '#d4af37' };
-function tenant(token: string, name: string): AdminTenant {
+function tenant(token: string, name: string, ssoEnforced = false): AdminTenant {
   return {
     id: `id-${token}`,
     revision: `rev-${token}`,
@@ -24,7 +24,7 @@ function tenant(token: string, name: string): AdminTenant {
     enabled: true,
     purgeState: 'active',
     purgeEpoch: null,
-    ssoEnforced: false,
+    ssoEnforced,
     mfaRequired: false,
     mfaRequiredByTier: false,
     tier: TIER,
@@ -54,7 +54,7 @@ vi.mock('@/lib/api/admin', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/admin')>();
   return {
     ...actual,
-    listTenants: () => Promise.resolve([tenant('acme', 'Acme Corp'), tenant('globex', 'Globex Inc')]),
+    listTenants: () => Promise.resolve([tenant('acme', 'Acme Corp'), tenant('globex', 'Globex Inc', true)]),
     listTenantTiers: () => Promise.resolve([TIER]),
     deleteTenant,
     updateTenant: (...args: unknown[]) => {
@@ -68,7 +68,7 @@ vi.mock('@/auth/AuthProvider', () => ({
 }));
 // The side panels read their own areas; none of them is what this test is about.
 vi.mock('@/routes/admin/tenants/TenantSettingsPanel', () => ({ TenantSettingsPanel: () => null }));
-vi.mock('@/routes/admin/tenants/TenantSsoPanel', () => ({ TenantSsoPanel: () => null }));
+vi.mock('@/routes/admin/tenants/TenantSsoPanel', () => ({ TenantSsoPanel: () => 'sso panel' }));
 vi.mock('@/routes/admin/tenants/TenantAiModelsPanel', () => ({ TenantAiModelsPanel: () => null }));
 vi.mock('./TenantDeletionPanel', () => ({ TenantDeletionPanel: () => null }));
 vi.mock('@/components/AreaUnavailable', () => ({ AreaGate: () => null }));
@@ -114,6 +114,24 @@ describe('TenantDetailPage across a direct tenant-to-tenant navigation', () => {
     fireEvent.click(save);
     await waitFor(() => expect(updateTenant).toHaveBeenCalledTimes(1));
     expect(updateTenant).toHaveBeenCalledWith('globex', { expectedRevision: 'rev-globex', name: 'Globex Plus' });
+  });
+
+  it('keeps the sign-in rules in their own tab and says in the header when one is on', async () => {
+    render(
+      <MemoryRouter initialEntries={['/admin/tenants/globex']}>
+        <ConfirmProvider>
+          <Routes>
+            <Route path="/admin/tenants/:token" element={<TenantDetailPage />} />
+          </Routes>
+        </ConfirmProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('SSO required')).toBeTruthy();
+    expect(screen.queryByText('Two-factor required')).toBeNull();
+    expect(screen.queryByText('sso panel')).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Security' }));
+    expect(screen.getByText('sso panel')).toBeTruthy();
+    expect(screen.getByText('Two-factor authentication')).toBeTruthy();
   });
 
   it('confirms deletion with the tenant name and ID before sending that ID', async () => {

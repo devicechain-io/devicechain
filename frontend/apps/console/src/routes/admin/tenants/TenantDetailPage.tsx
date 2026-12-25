@@ -9,6 +9,7 @@ import { Ban, Power, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
 import { useToast } from '@/components/ui/toast';
@@ -106,9 +107,11 @@ function TenantDetail() {
       title={name}
       titleAdornment={<CopyToken value={tenant.token} />}
       description={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <TierPill label={tenant.tier.token} color={tenant.tier.color} />
           <StatusBadge enabled={tenant.enabled} />
+          {!purged && tenant.ssoEnforced && <Badge variant="secondary">{t('ssoBadge')}</Badge>}
+          {!purged && (tenant.mfaRequired || tenant.mfaRequiredByTier) && <Badge variant="secondary">{t('mfaBadge')}</Badge>}
           {purged && <PurgeBadge state={tenant.purgeState} epoch={tenant.purgeEpoch} />}
         </div>
       }
@@ -133,28 +136,6 @@ function TenantDetail() {
           tab is the read-only RESULT of what Settings sets, folded onto the tenant's
           tier — re-read after every save, not another way to edit it. TenantForm renders
           its own per-tab SectionPanels, so it is not wrapped here. */}
-      {/* Not offered once the tenant is deleted: there is nobody left to require it of. */}
-      {!purged && (
-        <div className="mb-6">
-          <TenantSsoPanel
-            tenant={tenant.token}
-            name={tenant.name}
-            enforced={tenant.ssoEnforced}
-            onChanged={reload}
-          />
-        </div>
-      )}
-      {!purged && (
-        <div className="mb-6">
-          <TenantMfaPanel
-            tenant={tenant.token}
-            name={tenant.name}
-            required={tenant.mfaRequired}
-            byTier={tenant.mfaRequiredByTier}
-            onChanged={reload}
-          />
-        </div>
-      )}
       <TenantForm
         tenant={tenant}
         onConflict={reload}
@@ -162,6 +143,19 @@ function TenantDetail() {
           toast(t('tenantUpdatedToast', { name }));
           reload();
         }}
+        // Not offered once the tenant is deleted: there is nobody left to require it of.
+        securityPanel={purged ? undefined : (
+          <>
+            <TenantSsoPanel tenant={tenant.token} name={tenant.name} enforced={tenant.ssoEnforced} onChanged={reload} />
+            <TenantMfaPanel
+              tenant={tenant.token}
+              name={tenant.name}
+              required={tenant.mfaRequired}
+              byTier={tenant.mfaRequiredByTier}
+              onChanged={reload}
+            />
+          </>
+        )}
         effectiveSettingsPanel={<TenantSettingsPanel tenant={tenant} />}
         aiModelsPanel={
           // Gated at the MOUNT SITE, not inside the panel: React never mounts an

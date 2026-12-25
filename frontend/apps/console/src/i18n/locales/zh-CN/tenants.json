@@ -155,5 +155,8 @@
   "mfaEnableConfirmTitle": "要求 {{name}} 使用双因素",
   "mfaEnableConfirm": "{{name}} 中使用密码登录但没有第二重验证的成员，需要先设置第二重验证才能进入；已在其中的密码会话将在下次刷新时结束。",
   "mfaEnabledToast": "{{name}} 现在要求双因素身份验证",
-  "mfaDisabledToast": "{{name}} 不再要求双因素身份验证"
+  "mfaDisabledToast": "{{name}} 不再要求双因素身份验证",
+  "tabSecurity": "安全",
+  "ssoBadge": "必须使用 SSO",
+  "mfaBadge": "必须使用双因素"
 }

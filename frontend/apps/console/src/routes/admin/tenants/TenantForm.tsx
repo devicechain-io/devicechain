@@ -87,6 +87,7 @@ export function TenantForm({
   tenant,
   onDone,
   onConflict,
+  securityPanel,
   effectiveSettingsPanel,
   aiModelsPanel,
   deletionPanel,
@@ -97,6 +98,8 @@ export function TenantForm({
   // When provided (edit only), the form renders tabbed and this is the read-only
   // Effective-settings tab.
   effectiveSettingsPanel?: ReactNode;
+  /** How the tenant's people must sign in. Saved on its own, not with the form. */
+  securityPanel?: ReactNode;
   // The AI-models tab (edit only): the operator's per-function model assignment for this
   // tenant (ADR-065 S5c′). Its own mutations, not part of the tenant save — like the
   // Effective tab, the caller passes it in.
@@ -512,6 +515,7 @@ export function TenantForm({
       <Tabs defaultValue="basic">
         <TabsList>
           <TabsTrigger value="basic">{t('tabBasic')}</TabsTrigger>
+          {securityPanel !== undefined && <TabsTrigger value="security">{t('tabSecurity')}</TabsTrigger>}
           <TabsTrigger value="settings">{t('tabSettings')}</TabsTrigger>
           <TabsTrigger value="effective">{t('tabEffective')}</TabsTrigger>
           {aiModelsPanel !== undefined && <TabsTrigger value="ai-models">{t('tabAiModels')}</TabsTrigger>}
@@ -525,6 +529,9 @@ export function TenantForm({
             </div>
           </SectionPanel>
         </TabsContent>
+        {securityPanel !== undefined && (
+          <TabsContent value="security" className="space-y-6">{securityPanel}</TabsContent>
+        )}
         <TabsContent value="settings">
           <SectionPanel>
             <div className="space-y-4">

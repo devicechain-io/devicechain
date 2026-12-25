@@ -155,5 +155,8 @@
   "mfaEnableConfirmTitle": "Require two-factor for {{name}}",
   "mfaEnableConfirm": "Members of {{name}} who sign in with a password and no second factor will be asked to set one up before they can enter, and password sessions already inside end at their next refresh.",
   "mfaEnabledToast": "{{name}} now requires two-factor authentication",
-  "mfaDisabledToast": "{{name}} no longer requires two-factor authentication"
+  "mfaDisabledToast": "{{name}} no longer requires two-factor authentication",
+  "tabSecurity": "Security",
+  "ssoBadge": "SSO required",
+  "mfaBadge": "Two-factor required"
 }

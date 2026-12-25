@@ -155,5 +155,8 @@
   "mfaEnableConfirmTitle": "Exigir dos pasos en {{name}}",
   "mfaEnableConfirm": "Los miembros de {{name}} que inicien sesión con contraseña y sin segundo factor tendrán que configurar uno antes de entrar, y las sesiones con contraseña que ya estén dentro terminan en su próxima renovación.",
   "mfaEnabledToast": "{{name}} ahora exige autenticación en dos pasos",
-  "mfaDisabledToast": "{{name}} ya no exige autenticación en dos pasos"
+  "mfaDisabledToast": "{{name}} ya no exige autenticación en dos pasos",
+  "tabSecurity": "Seguridad",
+  "ssoBadge": "SSO obligatorio",
+  "mfaBadge": "Doble factor obligatorio"
 }

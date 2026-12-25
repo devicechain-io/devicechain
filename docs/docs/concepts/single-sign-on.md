@@ -92,7 +92,7 @@ The limits are deliberate:
 
 ## Requiring single sign-on for a tenant {#require-sso}
 
-A superuser can set **Require SSO** on a tenant (**Admin → Tenants → the tenant**, or `setTenantSsoEnforced`). Then:
+A superuser can set **Require SSO** on a tenant (**Admin → Tenants → the tenant → Security**, or `setTenantSsoEnforced`). Then:
 
 - A password session cannot enter that tenant. The console explains why and sends the person to **Sign in with SSO**; passwords on the MCP authorization page are refused the same way.
 - Password sessions already inside the tenant end at their next refresh.

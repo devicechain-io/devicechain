@@ -155,5 +155,8 @@
   "mfaEnableConfirmTitle": "Zwei-Faktor für {{name}} verlangen",
   "mfaEnableConfirm": "Mitglieder von {{name}}, die sich mit einem Passwort und ohne zweiten Faktor anmelden, werden aufgefordert, einen einzurichten, bevor sie eintreten können, und bereits bestehende Passwort-Sitzungen enden bei der nächsten Aktualisierung.",
   "mfaEnabledToast": "{{name}} verlangt jetzt Zwei-Faktor-Authentifizierung",
-  "mfaDisabledToast": "{{name}} verlangt keine Zwei-Faktor-Authentifizierung mehr"
+  "mfaDisabledToast": "{{name}} verlangt keine Zwei-Faktor-Authentifizierung mehr",
+  "tabSecurity": "Sicherheit",
+  "ssoBadge": "SSO erforderlich",
+  "mfaBadge": "Zwei-Faktor erforderlich"
 }
