@@ -63,7 +63,7 @@ func TestReportsOnTheReplacementTopicAreTheDevices(t *testing.T) {
 		"config.status": `{"v":1,"kind":"config.status","revision":1,"digest":"sha256:` +
 			strings.Repeat("a", 64) + `","status":"APPLIED"}`,
 		"edge.status": `{"v":1,"kind":"edge.status","agent":{"version":"2.1.0","os":"linux","arch":"arm64","startedAt":"2026-12-25T10:00:00Z",` +
-			`"everySeconds":60,"backlogEvents":0,"backlogBytes":0,"droppedEvents":0,"commandsEnabled":true,"waitingCommands":0}}`,
+			`"everySeconds":60,"backlogEvents":0,"backlogBytes":0,"droppedEvents":0,"commandsEnabled":false,"waitingCommands":0}}`,
 	}
 	for _, body := range bodies {
 		msg := messaging.NewConsumedMessage("dc.acme.device-reports.dev-1~42", []byte(body), 1, nil, &fakeAck{}).
