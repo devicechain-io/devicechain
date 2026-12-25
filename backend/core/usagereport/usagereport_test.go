@@ -41,6 +41,7 @@ func TestSlotsHoldSixtyTwoConsecutiveDays(t *testing.T) {
 		seen[Slot(day.AddDate(0, 0, i))] = true
 	}
 	require.Len(t, seen, Slots)
+	require.Equal(t, 62, Slots, "the chart's Roles name this many ConfigMaps")
 	require.Equal(t, Slot(day), Slot(day.AddDate(0, 0, Slots)))
 	require.Equal(t, "dc-acme-usage-07", ConfigMapName("acme", 7))
 }

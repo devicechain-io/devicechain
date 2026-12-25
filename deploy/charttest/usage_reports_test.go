@@ -4,6 +4,7 @@
 package charttest
 
 import (
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -13,8 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
-
-	"github.com/devicechain-io/dc-microservice/usagereport"
 )
 
 // The publisher may touch the usage ConfigMaps by name and nothing else, and only
@@ -74,8 +73,9 @@ func TestUsageReportsCredentialReachesOnlyTheReportConfigMaps(t *testing.T) {
 func checkUsageObjects(t *testing.T, manifest, name string) {
 	t.Helper()
 	var slots []string
-	for i := range usagereport.Slots {
-		slots = append(slots, usagereport.ConfigMapName("devicechain", i))
+	// core/usagereport's Slots and ConfigMapName, which its own test pins to the same values.
+	for i := range 62 {
+		slots = append(slots, fmt.Sprintf("dc-devicechain-usage-%02d", i))
 	}
 	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	var account corev1.ServiceAccount

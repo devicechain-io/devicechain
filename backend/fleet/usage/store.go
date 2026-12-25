@@ -89,6 +89,11 @@ type correctionRow struct {
 
 func (correctionRow) TableName() string { return "provider_usage_corrections" }
 
+// instanceRow is the inventory row of an observed instance, which package provider owns and writes.
+type instanceRow struct{}
+
+func (instanceRow) TableName() string { return "provider_instances" }
+
 var sourceKey = []clause.Column{{Name: "project_id"}, {Name: "cluster_id"}, {Name: "instance_name"}}
 
 const (
@@ -101,12 +106,12 @@ const (
 // current enrollment.
 func (s *Store) Sources(ctx context.Context, project, cluster string) ([]Source, error) {
 	var out []Source
-	err := s.db.WithContext(ctx).Table("provider_instances AS i").
-		Select("i.project_id, i.cluster_id, i.instance_name").
-		Joins("JOIN provider_clusters AS c ON c.project_id = i.project_id AND c.id = i.cluster_id").
-		Where("i.project_id = ? AND i.cluster_id = ? AND i.instance_uid IS NOT NULL AND NOT i.deleting", project, cluster).
-		Where("c.enrollment_verified AND c.registered_enrollment_uid = c.current_enrollment_uid AND i.enrollment_uid = c.current_enrollment_uid").
-		Order("i.instance_name").Scan(&out).Error
+	err := s.db.WithContext(ctx).Model(&instanceRow{}).
+		Select("provider_instances.project_id, provider_instances.cluster_id, provider_instances.instance_name").
+		Joins("JOIN provider_clusters AS c ON c.project_id = provider_instances.project_id AND c.id = provider_instances.cluster_id").
+		Where("provider_instances.project_id = ? AND provider_instances.cluster_id = ? AND provider_instances.instance_uid IS NOT NULL AND NOT provider_instances.deleting", project, cluster).
+		Where("c.enrollment_verified AND c.registered_enrollment_uid = c.current_enrollment_uid AND provider_instances.enrollment_uid = c.current_enrollment_uid").
+		Order("provider_instances.instance_name").Scan(&out).Error
 	return out, err
 }
 
