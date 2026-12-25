@@ -74,6 +74,10 @@ type State struct {
 	Instance    string
 	KubeContext string
 
+	// OperationUID is the request this run executes for a runner, or "". See
+	// AnnotationLastOperation.
+	OperationUID string
+
 	// What install's first Instance storage preflight judged: whether a missing CRD was a
 	// first install, and the UID of the CRD it read ("" when there was none). The recheck
 	// before the apply is held to both.

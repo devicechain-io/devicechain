@@ -29,7 +29,7 @@ const executorNamespace = "dc-executor-system"
 const executorName = "dc-executor"
 const executorManagedByLabel = "app.kubernetes.io/managed-by"
 const executorFieldManager = "dcctl-executor"
-const executorPreview = "Preview: the executor is installed and verified but executes no operations in this release"
+const executorPreview = "Preview: the executor accepts requests only while a runner is connected (dcctl executor run), and only for instances and releases you approved"
 
 type ExecutorEnrollOptions struct {
 	Owner, Image, KubeContext, EscrowDir, InstallCommand string
@@ -111,7 +111,7 @@ func EnrollExecutor(ctx context.Context, opts ExecutorEnrollOptions, out io.Writ
 	if err := waitForExecutor(ctx, typed, dyn, opts.Image, 5*time.Minute); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Executor enrollment is Ready; capability executes no operations.")
+	fmt.Fprintln(out, "Executor enrollment is Ready. It refuses requests until a runner is connected (dcctl executor run).")
 	return nil
 }
 
