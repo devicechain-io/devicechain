@@ -64,6 +64,7 @@ backend/services/command-delivery postgres TestClaimsV20CDCreationAcceptsThePlac
 backend/services/command-delivery postgres TestClaimsV20CDCreationLosesToConcurrentGrantPostgres
 backend/services/command-delivery postgres TestClaimsV20CDGrantWithoutAKeyBlocksABirth
 backend/services/command-delivery postgres TestClaimsV20CDObservedClearance
+backend/services/command-delivery postgres TestClaimsV20CDHeldRouteRecoveryPostgres
 backend/services/command-delivery postgres TestClaimsV20CDRecoveryPostgres
 backend/services/command-delivery postgres TestClaimsV20CDPublisherInstallMeetsOldWriters
 backend/services/command-delivery postgres TestShadowClearanceSeesCommittedBeginPG
@@ -75,4 +76,5 @@ backend/services/device-management postgres TestClaimsV20DMRouteOperationOnOneDa
 backend/services/device-management postgres TestClaimsV20DMRouteAbortPostgres
 backend/services/command-delivery postgres TestPublisherDecisionRecordPG
 backend/services/command-delivery postgres TestPublisherDecisionEndsSendsPG
+backend/services/command-delivery postgres TestPublisherAnswersOnListenerPG
 backend/services/command-delivery postgres TestPublisherReviewClearsStoppedBootPG

@@ -126,6 +126,9 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 	require.NoError(t, sys.Exec(`UPDATE control_external_route_history SET state = 'EXPOSED', generation = generation + 1`).Error)
 	require.ErrorIs(t, step(second, j.ReceiptWritersIdle), errControlDeferred)
 	require.ErrorIs(t, step(second, j.ReceiptAck), errControlDeferred)
+	recovery := second
+	recovery.Recovery = true
+	require.ErrorIs(t, step(recovery, j.ReceiptAck), errControlDeferred, "this owner holds no delivery")
 	next.ProofRound++
 	third := o.NewRound(t, j.CommandDelivery, next, own, 3)
 	abort := op
@@ -135,6 +138,82 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 		require.NoError(t, o.Plain(t, api, ctx, abort), "an owner that missed the last round still aborts")
 	}
 	require.Error(t, step(third, j.ReceiptStaged))
+}
+
+// The history is exposed after COMMIT. Only the recovery steps, under this owner's own delivery
+// hold, finish the activation, and only a completed return to SHADOW opens delivery again.
+func TestClaimsV20CDHeldRouteRecoveryPostgres(t *testing.T) {
+	api, ctx, sys := historyPostgres(t, "dcclaimsrouterec")
+	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, control_activation_rounds, control_activation_aborts, control_activation_undo, control_delivery_holds`).Error)
+	ownerqual.RaiseWriterFloor(t, sys, j.CommandDelivery)
+	key := historyKey(t, api, ctx)
+	require.NoError(t, initializeCleanHistory(api.RDB.DB(ctx), key))
+	for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull} {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+		_, err = api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	qualified := adapterEvidence(key, true)
+	require.NoError(t, commandRouteEvidence(sys, &qualified, key))
+	shipped := buildCapability
+	t.Cleanup(func() { buildCapability = shipped })
+	buildCapability = qualified
+	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+	o := ownerqual.New(t, op.Boot)
+	api.PlacementMirror = o.Mirror
+	round := o.NewRound(t, j.CommandDelivery, op.ActivationProof, qualified.RouteComponents, 1)
+	recovery := round
+	recovery.Recovery = true
+	step := func(r ownerqual.Round, kind j.ReceiptKind) error {
+		op := op
+		op.Action, op.ActivationProof = kind, r.Proof
+		if kind == j.ReceiptAck || kind == j.ReceiptReleased {
+			op.DeviceErasureEpoch = new(int64)
+		}
+		if kind == j.ReceiptReleased {
+			op.Release = commandReleaseFor(t, r.Proof)
+		}
+		return o.Route(t, api, ctx, r, op)
+	}
+	require.NoError(t, step(round, j.ReceiptStaged))
+	require.NoError(t, sys.Exec(`UPDATE control_external_route_history SET state = 'EXPOSED', generation = generation + 1`).Error)
+	require.ErrorIs(t, step(round, j.ReceiptAck), errControlDeferred, "the parts are gone")
+	require.ErrorIs(t, step(recovery, j.ReceiptAck), errControlDeferred, "no hold, no recovery")
+	deliver := func(msg j.DeliveryOperation, proof j.ActivationProof) error {
+		return ownerqual.Deliver(t, api, ctx, &api.PlacementMirror, msg, proof, time.Now().UTC().Add(20*time.Second))
+	}
+	held := round.Proof
+	hold := j.DeliveryOperation{Held: held.ActivationBinding, Boot: op.Boot, Deadline: time.Now().UTC().Truncate(time.Microsecond).Add(10 * time.Second)}
+	require.NoError(t, deliver(hold, held))
+	api.PlacementMirror = o.Mirror
+	require.Error(t, step(recovery, j.ReceiptStaged), "recovery stages nothing")
+	require.ErrorIs(t, step(round, j.ReceiptAck), errControlDeferred, "an ordinary step still needs the parts")
+	for _, kind := range []j.ReceiptKind{j.ReceiptAck, j.ReceiptAck, j.ReceiptReleased, j.ReceiptReleased} {
+		require.NoError(t, step(recovery, kind), kind)
+		require.Error(t, j.RequireDeliveryOpen(sys, op.TenantId))
+	}
+
+	back := op
+	back.Target, back.RequestID, back.Epoch, back.Revision = control.ModeShadow, "return", op.Epoch+1, op.Revision+1
+	for _, kind := range []j.ReceiptKind{j.ReceiptStaged, j.ReceiptWritersIdle, j.ReceiptGrantsClear, j.ReceiptAck, j.ReceiptReleased} {
+		step := back
+		step.Action = kind
+		if kind == j.ReceiptAck || kind == j.ReceiptReleased {
+			step.DeviceErasureEpoch = new(int64)
+		}
+		if kind == j.ReceiptReleased {
+			step.Release = commandReleaseFor(t, back.ActivationProof)
+		}
+		require.NoError(t, o.Plain(t, api, ctx, step), kind)
+		require.Error(t, j.RequireDeliveryOpen(sys, op.TenantId), "closed until the lift")
+	}
+	hold.Return, hold.Release = &back.ActivationProof, commandReleaseFor(t, back.ActivationProof)
+	require.NoError(t, deliver(hold, back.ActivationProof))
+	require.NoError(t, j.RequireDeliveryOpen(sys, op.TenantId))
+	active, err := api.commandActivation(api.RDB.DB(ctx))
+	require.NoError(t, err)
+	require.False(t, active.Verified)
 }
 
 type movingShard struct{ generation uint64 }

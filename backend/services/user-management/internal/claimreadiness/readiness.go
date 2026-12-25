@@ -68,6 +68,9 @@ type Census struct {
 	// Collect needs. Neither reader accepts the other's document.
 	Continuity, RouteContinuity []byte
 	Floors                      controljournal.ErasureFloors
+	// Held says both owners acknowledged a delivery hold on the committed round
+	// this census finishes, so Collect asks for its steps without the lost parts.
+	Held bool
 	// Populated only after the command owner has read back the stage.
 	Boots    []controljournal.ShadowBoot
 	Writers  map[string][]Writer

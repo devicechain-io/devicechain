@@ -288,8 +288,15 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.resumeAbort(ctx, row, generation, census, set)
 	}
 	census := c.census(ctx, row.TenantId, revision).ForIncarnation(row.Incarnation)
+	slot := storeProof(cj.UserManagement, cj.ReceiptCensus)
+	if pin, ok := set[slot]; ok {
+		if err := c.pinnedCensus(db, pin, &census); err != nil {
+			return err
+		}
+	}
+	census.Held = held
 	if row.committedEnforce() && !held {
-		reason, err := c.backgroundDeliveryLoss(ctx, census, row.TenantId)
+		reason, err := c.backgroundDeliveryLoss(ctx, census, row)
 		if err != nil {
 			return err
 		}
@@ -322,12 +329,6 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		if err := c.withLeasedRequest(ctx, row, generation, func(tx *gorm.DB, p ControlAdmissionPolicyRevision, _ time.Time) error {
 			return c.requireHolds(tx, row, p)
 		}); err != nil {
-			return err
-		}
-	}
-	slot := storeProof(cj.UserManagement, cj.ReceiptCensus)
-	if pin, ok := set[slot]; ok {
-		if err := c.pinnedCensus(db, pin, &census); err != nil {
 			return err
 		}
 	}
@@ -529,8 +530,8 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 				if err := c.requireHolds(tx, row, p); err != nil {
 					return err
 				}
-			} else if deliveryLoss(census, row.TenantId) != "" {
-				return errActivationFenced
+			} else if reason, err := deliveryLoss(census, row); err != nil || reason != "" {
+				return errors.Join(errActivationFenced, err)
 			}
 		}
 		changes := map[string]any{"lease_owner": nil, "lease_until": nil, "updated_at": now}

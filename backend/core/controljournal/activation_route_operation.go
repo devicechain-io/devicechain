@@ -60,9 +60,23 @@ func VerifyRouteContinuity(raw []byte, live KeyLookup, pin RoutePin, now time.Ti
 // separately signed or marked Authenticated for the legacy apply path.
 // Issue a fresh request on retry, even for a frozen RELEASE.
 type RouteOperation struct {
-	Version             int
+	Version             int // 2, or recoveryVersion
 	Operation           OwnerOperation
 	ManifestHash, Nonce []byte
+}
+
+// recoveryVersion lets a committed ENFORCE finish after a part of its manifest
+// was lost. It carries the same frozen round and manifest, for ACK and RELEASED
+// alone. User-management signs one only after both owners acknowledged their
+// delivery holds, and the owner takes it only while its own hold on that very
+// activation is open. See CheckRound.
+const recoveryVersion = 3
+
+// NewRecoveryOperation is NewRouteOperation for a held, committed ENFORCE.
+func NewRecoveryOperation(o OwnerOperation, routes RouteProof) (RouteOperation, error) {
+	q, err := NewRouteOperation(o, routes)
+	q.Version = recoveryVersion
+	return q, err
 }
 
 func NewRouteOperation(o OwnerOperation, routes RouteProof) (RouteOperation, error) {
@@ -87,7 +101,7 @@ func (q RouteOperation) Encode(pin RoutePin, live KeyLookup, now time.Time) ([]b
 
 func (q RouteOperation) check(pin RoutePin, live KeyLookup, now time.Time) (RouteContinuity, error) {
 	o := q.Operation
-	if q.Version != 2 || !routeDigest(q.Nonce) || !routeDigest(q.ManifestHash) || !o.validShape() ||
+	if q.Version != 2 && (q.Version != recoveryVersion || !o.committed()) || !routeDigest(q.Nonce) || !routeDigest(q.ManifestHash) || !o.validShape() ||
 		!now.Before(o.Deadline) || o.Deadline.After(now.Add(OperationLifetime)) {
 		return RouteContinuity{}, ErrOwnerProof
 	}

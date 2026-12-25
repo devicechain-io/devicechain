@@ -23,6 +23,8 @@ type Round struct {
 	Pin    j.RoutePin
 	Routes j.RouteProof
 	Proof  j.ActivationProof
+	// Recovery asks for the step as user-management does once both owners hold deliveries.
+	Recovery bool
 }
 
 // NewRound builds a complete manifest from the area's own parts. Parts another
@@ -54,7 +56,7 @@ func (o *Owner) NewRound(t testing.TB, area string, p j.ActivationProof, own []j
 	require.NoError(t, err)
 	p.CensusHash, err = routes.CensusHash()
 	require.NoError(t, err)
-	return Round{m.RoutePin, routes, p}
+	return Round{Pin: m.RoutePin, Routes: routes, Proof: p}
 }
 
 // RouteAPI is the route-bound half of an owner.
@@ -75,9 +77,16 @@ func (o *Owner) Route(t testing.TB, api RouteAPI, ctx context.Context, r Round, 
 	raw, err := s.Encode(r.Pin)
 	require.NoError(t, err)
 	op.Continuity, op.Deadline = o.Sign(t, j.PurposeContinuity, raw), deadline
-	q, err := j.NewRouteOperation(op, r.Routes)
+	bind := j.NewRouteOperation
+	if r.Recovery {
+		bind = j.NewRecoveryOperation
+	}
+	q, err := bind(op, r.Routes)
 	require.NoError(t, err)
 	raw, err = q.Encode(r.Pin, o.Live, time.Now())
+	if r.Recovery && err != nil {
+		return err
+	}
 	require.NoError(t, err)
 	_, err = api.AnswerRouteOperation(ctx, o.OwnerProcess, o.Sign(t, j.PurposeActivationBinding, raw))
 	return err
