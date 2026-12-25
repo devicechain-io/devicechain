@@ -15,7 +15,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
-	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -618,7 +617,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		AiExternalEnabled: in.AiExternalEnabled,
 	}
 	in.applyTo(t)
-	if control.Enforced {
+	if s.restrictCreation {
 		var match func(*iam.Tenant) bool
 		if in.Token != nil {
 			match = func(row *iam.Tenant) bool {
@@ -633,7 +632,9 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		err = s.iam.CreateTenant(ctx, t)
 	}
 	if err != nil {
-		if rdb.SQLState(err) == schema.TenantTokenRetiredState {
+		// A chosen token whose tenant has been deleted answers as it does with
+		// enforcement off.
+		if rdb.SQLState(err) == schema.TenantTokenRetiredState || in.Token != nil && errors.Is(err, iam.ErrTenantPurging) {
 			return nil, ErrTenantTokenReserved
 		}
 		// The existing trigger raises the case collision with the default RAISE
@@ -654,7 +655,7 @@ func (s *Service) CreateTenant(ctx context.Context, in TenantInput) (*iam.Tenant
 		return nil, err
 	}
 	created, err := s.iam.TenantByToken(ctx, token)
-	if control.Enforced {
+	if s.restrictCreation {
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (created.ID != t.ID || created.PurgeState.Deleted())) {
 			err = iam.ErrTenantPurging
 		}

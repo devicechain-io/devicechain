@@ -16,6 +16,7 @@ package admin
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"time"
 
@@ -60,6 +61,9 @@ type Service struct {
 	agentActuation   bool
 	tenantActuation  TenantActuation
 	initializeTenant iam.TenantCreationInitializer
+	// restrictCreation is control.Enforced, held so tests can create as an
+	// enforcing build does.
+	restrictCreation bool
 
 	delegatedAlarmAck bool
 
@@ -115,7 +119,8 @@ func (s *Service) SetViewerBaseline(authorities []string) {
 // two windows so deletion progress can be reported from the same values it decides on.
 func NewService(store *iam.Store, settle, tokenHold time.Duration,
 	dead *deadletters.Store) *Service {
-	return &Service{iam: store, settle: settle, tokenHold: tokenHold, dead: dead}
+	return &Service{iam: store, settle: settle, tokenHold: tokenHold, dead: dead,
+		restrictCreation: control.Enforced}
 }
 
 // DeadLetters returns a page of work the platform gave up on (ADR-024).
