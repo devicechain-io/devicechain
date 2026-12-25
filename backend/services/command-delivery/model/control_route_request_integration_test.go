@@ -46,7 +46,16 @@ func TestClaimsV20CDRequestedRoutesPostgres(t *testing.T) {
 	checkAdapters(t, db, key, true, false)
 	require.NoError(t, db.Where("tenant_id = ?", "acme").Delete(&externalRouteHistory{}).Error)
 	require.NoError(t, initializeCleanHistory(db, key))
+	// A pull the device may still answer is waited for too, not an error.
+	pulled := func(attempts any) {
+		require.NoError(t, db.Model(&Command{}).Where("tenant_id = ? AND token = ?", "acme", "held").
+			UpdateColumn("delivery_attempts", attempts).Error)
+	}
+	pulled(1)
 	closing := ask(cj.RouteClose)
+	require.Equal(t, RouteClosing, closing[RouteHTTPPull].State)
+	require.Contains(t, closing[RouteHTTPPull].Note, "outstanding attempts")
+	pulled(nil)
 	require.Equal(t, RouteClosing, closing[RouteMarkCommandSent].State)
 	require.EqualValues(t, 1, closing[RouteMarkCommandSent].Total)
 	require.NotEmpty(t, closing[RouteMarkCommandSent].Note)

@@ -9,7 +9,6 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -41,6 +40,7 @@ type boundRound struct {
 	action    ReceiptKind
 	deadline  time.Time
 	want      ActivationRound
+	held      *RecoveryKey // the activation this owner must hold, for a recovery step
 }
 
 // Bound reports that this process opened o for the owner transaction, with
@@ -112,8 +112,16 @@ func (p *OwnerProcess) AnswerRoute(ctx context.Context, raw []byte, mirror Place
 		check := ctx.Value(placementKey{}).(placementCheck)
 		check.pin = &pin
 		bound := context.WithValue(ctx, placementKey{}, check)
-		return apply(context.WithValue(bound, roundKey{}, boundRound{sha256.Sum256(data), o.Action, o.Deadline, ActivationRound{
-			o.TenantId, o.Incarnation, o.Epoch, o.ProofRound, o.RequestID, bytes.Clone(o.CensusHash), bytes.Clone(s.Routes.Manifest)}}), q.Operation)
+		round := boundRound{operation: sha256.Sum256(data), action: o.Action, deadline: o.Deadline, want: ActivationRound{
+			o.TenantId, o.Incarnation, o.Epoch, o.ProofRound, o.RequestID, bytes.Clone(o.CensusHash), bytes.Clone(s.Routes.Manifest)}}
+		if q.Version == recoveryVersion {
+			key, err := recoveryKey(o.ActivationBinding)
+			if err != nil {
+				return time.Time{}, err
+			}
+			round.held = &key
+		}
+		return apply(context.WithValue(bound, roundKey{}, round), q.Operation)
 	})
 }
 
@@ -135,6 +143,11 @@ func StoredPlacement(physical rdb.EvidencePlacement, pin uint64) rdb.EvidencePla
 // caller must refuse once it has committed. own reads this owner's parts at the
 // pinned placement generation: the live table may have advanced since admission.
 //
+// A recovery step finishes a committed round whose parts may be gone. It must
+// still match the stored round, but this owner's open delivery hold on that
+// activation takes the place of its parts: nothing is delivered under the hold,
+// and only a completed return to SHADOW lifts it.
+//
 // A step without a route-bound request passes: a return to SHADOW, or an ABORT.
 func CheckRound(ctx context.Context, tx *gorm.DB, area string, unstaged bool, own func() ([]RouteComponentEvidence, error)) error {
 	r, ok := ctx.Value(roundKey{}).(boundRound)
@@ -150,21 +163,24 @@ func CheckRound(ctx context.Context, tx *gorm.DB, area string, unstaged bool, ow
 	if !record && !reflect.DeepEqual(stored, r.want) {
 		return ErrOwnerProof
 	}
-	m, err := DecodeRouteManifest(r.want.Manifest)
-	if err != nil {
-		return err
-	}
-	parts, err := own()
-	if err != nil {
-		return err
-	}
-	for _, c := range m.Components {
-		if c.Owner != area {
-			continue
+	if r.held != nil {
+		var h DeliveryHold
+		if err := tx.Where("tenant_id = ?", r.want.TenantId).Limit(1).Find(&h).Error; err != nil {
+			return err
 		}
-		i := slices.IndexFunc(parts, func(e RouteComponentEvidence) bool { return e.Route == c.Route && e.Part == c.Part })
-		if i < 0 || parts[i].Generation != c.Generation ||
-			parts[i].AdmissionGeneration != c.AdmissionGeneration || !bytes.Equal(parts[i].Digest, c.Digest) {
+		if h.ReturnedEpoch != nil || !r.held.matches(h.RecoveryKey) {
+			return ErrOwnerProof
+		}
+	} else {
+		m, err := DecodeRouteManifest(r.want.Manifest)
+		if err != nil {
+			return err
+		}
+		parts, err := own()
+		if err != nil {
+			return err
+		}
+		if m.Lost(area, parts, true) != nil {
 			return ErrOwnerProof
 		}
 	}

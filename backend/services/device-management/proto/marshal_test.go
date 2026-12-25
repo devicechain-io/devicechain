@@ -114,9 +114,11 @@ func TestMarshalDetectionRulesPublishedEventRoundTrips(t *testing.T) {
 func TestMarshalDeviceRosterEventRoundTrips(t *testing.T) {
 	since := time.Date(2026, 7, 10, 8, 0, 0, 987654321, time.UTC)
 	event := &model.DeviceRosterEvent{
-		DeviceToken:   "device-001",
-		ProfileToken:  "sensor-profile",
-		ExpectedSince: since,
+		DeviceToken:       "device-001",
+		ProfileToken:      "sensor-profile",
+		ExpectedSince:     since,
+		DeviceIncarnation: 17,
+		StateGeneration:   new(int64),
 	}
 	bytes, err := MarshalDeviceRosterEvent(event)
 	require.NoError(t, err)
@@ -127,6 +129,9 @@ func TestMarshalDeviceRosterEventRoundTrips(t *testing.T) {
 	assert.Equal(t, "sensor-profile", got.ProfileToken)
 	assert.True(t, got.ExpectedSince.Equal(since), "expected-since round-trip (nanos): got %s want %s", got.ExpectedSince, since)
 	assert.False(t, got.Disabled, "an enabled device's fact decodes as enabled")
+	assert.EqualValues(t, 17, got.DeviceIncarnation)
+	require.NotNil(t, got.StateGeneration, "an explicit generation zero survives the wire")
+	assert.Zero(t, *got.StateGeneration)
 
 	event.Disabled = true
 	bytes, err = MarshalDeviceRosterEvent(event)
@@ -155,6 +160,8 @@ func TestUnmarshalDeviceRosterEventWithoutDisabledField(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "device-001", got.DeviceToken)
 	assert.False(t, got.Disabled)
+	assert.Zero(t, got.DeviceIncarnation)
+	assert.Nil(t, got.StateGeneration)
 }
 
 func TestMarshalDeviceAttributeEventRoundTrips(t *testing.T) {

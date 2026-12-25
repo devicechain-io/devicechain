@@ -198,7 +198,7 @@ func TestInstanceDatabaseResizeThroughTheUpgradeSteps(t *testing.T) {
 	st := func() *State {
 		return &State{
 			Instance:     "rs-g",
-			EnabledAreas: []string{"user-management", "device-management"},
+			EnabledAreas: []string{"user-management", "dashboard-management"},
 			Install:      &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 200}}},
 		}
 	}

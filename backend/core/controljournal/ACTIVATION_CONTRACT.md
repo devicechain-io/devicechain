@@ -209,6 +209,11 @@ statements, `Continuity` for the registry read-back and delivery, and
 `RouteContinuity`, signed for each step, for `Collect`. ACK and RELEASED accept
 writers that changed since the round, because no new round can follow COMMIT.
 
+A return to SHADOW has no route manifest, because a lost route is a reason to
+return. Its round is bound to the writers alone. `Collect` sends every step of it
+to the plain `operation` endpoint with the `Continuity` statement and the pinned
+floors. The target alone selects the format, and `Collect` refuses the other one.
+
 ### The owner's stored round
 
 An owner takes an ENFORCE step only as a `route-operation`. `AnswerControlOperation`
@@ -228,6 +233,12 @@ the row and the owner's own parts under the owner lock.
   the wait for the row may have outlived the request.
 * ABORT has the plain placement statement and no manifest. It must work after a
   closure is lost, and at an owner that never staged the round.
+* A recovery step finishes a committed round whose parts may be gone: ACK and
+  RELEASED only, as version 3 of the same request. The row must still match.
+  In place of the parts the owner requires its own open delivery hold on that
+  activation. User-management signs one only after both owners acknowledged
+  their holds. The hold outlives the release, and only the completed return to
+  SHADOW lifts it.
 * The row stays after release and ABORT, for replays. The next activation
   overwrites it and a purge sweeps it.
 
@@ -240,9 +251,6 @@ nothing calls the route protocol. Each must be closed before it is enabled.
   statement it carries: `RouteOperation` refuses an operation deadline past
   the placement deadline, because only the operation deadline is persisted.
   Owners still compare both deadlines against their database clock.
-* **A part lost after COMMIT.** ACK replays and RELEASED compare the parts too.
-  If command-delivery's history loses CLEAN between COMMIT and RELEASED, the
-  tenant stays staged and fenced, and nothing can finish or cancel the epoch.
 * **LoRaWAN (6a).** Shared CLEAN history alone misses LoRaWAN's cross-placement
   exposure and the non-broker reservation vetoes. Qualifying that component
   must keep both checks.
@@ -250,11 +258,9 @@ nothing calls the route protocol. Each must be closed before it is enabled.
   its own operation format, or an extension of the boot area, floor matching
   and the ABORTED and ACK vocabulary. Today's validators and SQL exclude those
   outcomes.
-* **SHADOW return (7e).** A fresh return to SHADOW cannot require all 14
-  positive components once an exclusion is lost. It needs a separate recovery
-  proof that references the frozen ENFORCE evidence. Until then `Collect`
-  refuses every step of a return, so an enforcing tenant cannot come back. An
-  ABORT before CENSUS needs an explicit path of its own.
+* **SHADOW return (7e).** An operator must confirm that claims will stop holding
+  commands back, and confirm again if a claim was added since. Nothing asks for
+  that yet. An ABORT before CENSUS needs an explicit path of its own.
 
 ## Owner enrolment
 
@@ -1065,7 +1071,10 @@ recognize, or one reported by the wrong owner, blocks as `ROUTE_UNRECOGNIZED`.
 Before COMMIT, lost exclusion stops ENFORCE. A queued return waits for
 exclusion to be proved again or for a signed ABORT and both readbacks.
 After COMMIT, loss of exclusion or writer participation fences the tenant
-even if ENFORCE already completed. Only the committed operation can finish
+even if ENFORCE already completed. A route that opened and closed again reads
+excluded, so user-management also compares both owners' parts with the frozen
+manifest. A new admission generation counts only until the activation completes:
+it moves with the writer floor and opens no route. Only the committed operation can finish
 under [both durable delivery holds](DELIVERY_HOLD.md), with qualified
 writers and its original proof and RELEASE. A queued SHADOW return then
 runs under the same placement fence. Both SHADOW releases and both verified

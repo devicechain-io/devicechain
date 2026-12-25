@@ -311,6 +311,10 @@ func applyReplacementPreflight(ctx context.Context, ms *core.Microservice, raw [
 	if err != nil {
 		return err
 	}
+	// The Job migrates as the serving pods do: through the login that acts as the schema's owner.
+	if err := cfg.Persistence.Rdb.ApplyAreaDatabaseLogin(ms.InstanceId, "device-management", os.Getenv); err != nil {
+		return err
+	}
 	mgr := replacementPreflightManager(ms, cfg.Persistence.Rdb)
 	if err := mgr.ExecuteInitialize(ctx); err != nil {
 		return preflightFailure(err)
@@ -1436,6 +1440,20 @@ func wireRulesCeilingResolver(peers *svcclient.Peers) {
 	Api.RulesCeiling = governance.NewRulesCeilingResolver(seam.Client, seam.URL)
 }
 
+// wireControlHolds connects control holds to command-delivery's dispatch gate. A build that enforces
+// claims does not start without it: every hold would be refused.
+func wireControlHolds() error {
+	if !control.Enforced {
+		return nil
+	}
+	gate, evidence := model.NewControlHoldCoordination(Microservice, ownerProcess, servicePeers.Client(auth.TenantRead))
+	if gate == nil {
+		return controljournal.ErrOwnerProof
+	}
+	Api.ConfigureControlHoldCoordination(gate, evidence)
+	return nil
+}
+
 // Called after microservice has been initialized.
 // safetyGates reports whether this service's optional safety gates are wired
 // (<area>_safety_gate_enabled). Built once in afterMicroserviceInitialized.
@@ -1546,6 +1564,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			}
 			Api.OwnerTransport = ownerTransport
 			Api.PlacementMirror = ownerTransport.Mirror
+			if err = wireControlHolds(); err != nil {
+				return err
+			}
 			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromSeam(servicePeers.UserManagement(auth.TenantRead)))
 			Api.OpenCommandEvidence()
 			Api.ControlJournal.OpenStores()

@@ -308,6 +308,9 @@ func (api *Api) ReviewPublisher(ctx context.Context, q cj.PublisherReview) (cj.P
 		// A row without a pod can never be reviewed, and must not hide the rest.
 		err = s.db.WithContext(ctx).Model(&shadowBoot{}).Where("boot_id > ? AND pod_name <> '' AND pod_uid <> ''", q.After).
 			Order("boot_id").Limit(publisherReviewPage).Find(&out.Boots).Error
+		if len(out.Boots) == 0 {
+			out.Boots = nil // the signed form omits an empty list, and refuses one that is not nil
+		}
 	}
 	if err != nil {
 		log.Info().Err(err).Msg("Publisher review step refused")

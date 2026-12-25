@@ -46,6 +46,7 @@ const (
 	PurposeUnitClose            ActivationPurpose = "unit-close-v1"
 	PurposeUnitRelease          ActivationPurpose = "unit-release-v1"
 	PurposeUnitSettle           ActivationPurpose = "unit-settle-v1"
+	PurposeGateView             ActivationPurpose = "gate-view-v1"
 	PurposeRouteControl         ActivationPurpose = "route-control-v1"
 )
 
@@ -61,7 +62,7 @@ func (p ActivationPurpose) valid() bool {
 	switch p {
 	case PurposeReleasedContinuity, PurposeRegistered, PurposeIdentify, PurposeIdentified, PurposeRenew, PurposeRenewed, PurposePublisherStart, PurposePublisherDecision, PurposeContinuity, PurposeFloorChallenge, PurposeFloorResponse, PurposeKeyEndorsement, PurposeActivationBinding, PurposeOwnerOperation,
 		PurposeStoredReceipt, PurposeAbortAuthorization, PurposeReleaseAuthorization,
-		PurposeMQTT5Challenge, PurposeMQTT5Report, PurposeUnitClose, PurposeUnitRelease, PurposeUnitSettle, PurposeRouteControl:
+		PurposeMQTT5Challenge, PurposeMQTT5Report, PurposeUnitClose, PurposeUnitRelease, PurposeUnitSettle, PurposeGateView, PurposeRouteControl:
 		return true
 	}
 	return false

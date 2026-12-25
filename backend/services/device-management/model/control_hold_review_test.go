@@ -69,6 +69,7 @@ func TestHoldDecisionCrashReplay(t *testing.T) {
 				require.Equal(t, stored.Body.ClaimToken, claim.Token)
 				require.EqualValues(t, 1, controlGeneration(t, pod, ctx))
 			}
+			require.Equal(t, 1, next.prepared, "a new signature needs a credential")
 			require.Len(t, next.answers, 1)
 			require.Equal(t, stored.Body, next.answers[0].Body)
 			require.NotEqual(t, stored.Signature, next.answers[0].Signature)
@@ -105,7 +106,7 @@ func TestHoldScopedJoin(t *testing.T) {
 }
 
 func TestHoldSystemPrivate(t *testing.T) {
-	for _, op := range []string{holdLoss, holdPurge, "REPAIR"} {
+	for _, op := range []string{holdLoss, holdPurge, holdRepair} {
 		t.Run(op, func(t *testing.T) {
 			e := claimsPost(t)
 			f := installHoldFake(e.api)

@@ -105,7 +105,9 @@ github.com/devicechain-io/dcctl/bootstrap TestAPlanLeavesNoMergedKubeconfigBehin
 github.com/devicechain-io/dcctl/bootstrap TestEachRunnerSiteIsHandedTheCallersKubeContext # Windows cannot execute the POSIX fake tofu.
 github.com/devicechain-io/dcctl/bootstrap TestLiveObjectStoreRolloutCheck # Live object-store rollout runs under hack/tofu-rerun-rig.sh with a real cluster.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseV2PauseTimescale # migration-diff.sh provides the TimescaleDB fixture via DCCTL_TEST_POSTGRES_URL.
-github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseWriterCutover # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseSchemaOwnerCutover/schemas_of_the_instance_login # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseSchemaOwnerCutover/no_schemas # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseBootstrapHoldsTheServingLoginsShare # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseTenantPurgeLoginInheritsAndCannotSetRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseBudgetRefusalSaysWhatIsMissing # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestV2PauseRefusesStandby # Opt-in DCCTL_TEST_STANDBY_URL requires a physical standby.
@@ -131,6 +133,8 @@ github.com/devicechain-io/dcctl/product TestExportNeverDeletesThroughASymlinkedM
 github.com/devicechain-io/dcctl/product TestExportRefusesASymlinkedEntryAndKeepsTheBundle # Windows symlink creation may require privileges.
 github.com/devicechain-io/dcctl/product TestConfinedRejectsAPathThatResolvesOutside # Windows symlink creation may require privileges.
 github.com/devicechain-io/dcctl/product TestExportRefusesAManagedDirectoryLinkedToAnotherInsideTheBundle # Windows symlink creation may require privileges.
+github.com/devicechain-io/dc-command-delivery/model TestPostgresRosterFactOrdering # Requires the tagged PostgreSQL integration fixture.
+github.com/devicechain-io/dc-command-delivery/model TestPostgresRosterGateMigrationReplayWithOldConnection # Requires the tagged PostgreSQL integration fixture.
 github.com/devicechain-io/dc-command-delivery/model TestRigFiftyThousandFixturesDimAtTheirOwnDusk # Opt-in DC_SCHEDULE_RIG 50k-fixture campaign measurement.
 github.com/devicechain-io/dc-command-delivery/model TestRigCondemnsAPlantedWrongLocationSource # Opt-in DC_SCHEDULE_RIG 50k-fixture campaign measurement.
 github.com/devicechain-io/dc-event-processing/processor TestLoopPhaseOverhead # Opt-in DC_LOOP_PHASE_BENCH stopwatch overhead measurement.

@@ -1338,7 +1338,9 @@ CREATE TABLE "command-delivery".device_gates (
  disabled boolean NOT NULL,
  updated_at timestamp with time zone,
  deleted_through timestamp with time zone,
- deleted_incarnation bigint
+ deleted_incarnation bigint,
+ roster_incarnation bigint,
+ roster_generation bigint
 );
 CREATE TABLE "command-delivery".purged_tenants (
  token character varying(128) NOT NULL,

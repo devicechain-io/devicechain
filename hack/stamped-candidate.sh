@@ -88,7 +88,9 @@ case "${1:-}" in
     export DC_UPGRADE_PHASE_STATUS
     trap 'rm -f -- "$DC_UPGRADE_PHASE_STATUS"' EXIT
     bash hack/upgrade-rig.sh "$@"
-    record "upgrade-$phase" "$(<"$DC_UPGRADE_PHASE_STATUS")"
+    status="" detail=""
+    read -r status detail <"$DC_UPGRADE_PHASE_STATUS" || true # Empty when the phase ran.
+    record "upgrade-$phase" "$status" "$detail"
     ;;
   accept)
     jq -e -f hack/lib/candidate-jobs.jq <<<"${PHASE_JOBS:?missing job results}" >/dev/null

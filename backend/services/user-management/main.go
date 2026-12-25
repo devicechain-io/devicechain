@@ -730,6 +730,7 @@ func registerAdminHandler() {
 			AdminService.SetTenantCreationInitializer(coordinator.InitializeTenantCreation)
 		}
 		if control.Enforced {
+			adminProviders[graphql.ContextPublisherDecisionsKey] = claimreadiness.NewPublisherDecisions(Microservice.InstanceId, owner)
 			ClaimsResume = claimsTask("claims_resume", 5*time.Second, coordinator.Resume)
 			ClaimsRenewal = claimsTask("claims_renewal", iam.RenewalPause, func(ctx context.Context) error {
 				return coordinator.RenewReleased(ctx, func(ctx context.Context, writers map[string][]claimreadiness.Writer, tenants int) iam.ReleasePass {

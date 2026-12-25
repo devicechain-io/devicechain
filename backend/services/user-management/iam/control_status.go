@@ -34,11 +34,17 @@ func (c *Coordinator) liveStatus(ctx context.Context, key journalKey, census *cr
 		return nil, ErrOutsideSnapshot
 	}
 	v := c.census(ctx, release.TenantId, release.Revision)
-	reason := deliveryLoss(v, release.TenantId)
+	if err := c.pinCommitted(c.store.sys(ctx), release, &v); err != nil {
+		return nil, err
+	}
+	reason, err := deliveryLoss(v, release)
+	if err != nil {
+		return nil, err
+	}
 	// Only the background renewal records a loss. A read reports it.
 	if census != nil {
 		*census = v
-		if reason, err = c.backgroundDeliveryLoss(ctx, v, release.TenantId); err != nil {
+		if reason, err = c.backgroundDeliveryLoss(ctx, v, release); err != nil {
 			return nil, err
 		}
 		if reason != "" {

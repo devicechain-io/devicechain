@@ -110,3 +110,26 @@ Never mark the store erased by hand or manufacture a receipt.
 A request answered with `RECOVERY_REQUIRED` recorded nothing and called nobody. Repeating it does not help. Policy changes for that tenant, and for the instance default, can be refused while the state stands.
 
 Do not edit the journal or the policy rows, and do not delete grants. Keep the tenant's writers as they are, record the output of `Inspect`, and wait for a build that includes recovery. Before any binary fallback, verify SHADOW on every affected tenant.
+
+## Sends that nobody can settle
+
+A command-delivery process that crashed and whose pod is gone can leave sends open. They block activation for every tenant, and no review can end them. List the processes, one page at a time:
+
+```graphql
+query Blocked($after: String) {
+  blockedCommandPublishers(after: $after) {
+    nextCursor
+    publishers { bootId podName podUid nodeName cause scopeHash openSends tenants { tenant incarnation sender openSends } }
+  }
+}
+```
+
+Leave `UNDER_REVIEW` alone: the automatic review can still finish it. If its node will never return, delete the node object first. For `POD_GONE`, `NODE_GONE` or `BROKERS_CHANGED`, make sure that the pod or its node is stopped or cut off for good. A pod that is no longer listed can still run on a node that lost its connection. Then decide:
+
+```graphql
+mutation Assume($request: CommandPublisherDecisionRequest!) {
+  assumeCommandPublisherSends(request: $request) { state tenant reason }
+}
+```
+
+The sends end as assumed delivered and are never sent again. This cannot be undone. Repeat the same request if the answer is lost or is `PENDING`. After `REFUSED`, read `reason`, list the process again and send its new `scopeHash`.

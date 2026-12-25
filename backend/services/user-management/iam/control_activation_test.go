@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -213,7 +214,14 @@ func ownerFixture(_ context.Context, _ cr.Census, p cj.ActivationProof, w cr.Req
 // a pinned manifest bound to this very proof, and a statement signed for it.
 func collectable(db *gorm.DB, v cr.Census, p cj.ActivationProof, key fixtureKeys) error {
 	if p.Target != control.ModeEnforce {
-		return nil // a return carries no routes yet, and the real transport refuses it
+		// A return is collected over the plain placement statement.
+		raw, err := key.Verify(db, cj.PurposeContinuity, v.Continuity)
+		var s cj.Continuity
+		if err != nil || json.Unmarshal(raw, &s) != nil || v.RoutePin != nil || s.Floors == nil || *s.Floors != v.Floors ||
+			s.ActivationBinding != p.ActivationBinding || s.ProofRound != p.ProofRound {
+			return errors.New("fixture: a return without its placement statement")
+		}
+		return nil
 	}
 	if v.RoutePin == nil {
 		return errors.New("fixture: collected without a pinned manifest")

@@ -218,6 +218,23 @@ func TestCollectAfterCommitSurvivesAReplacedPod(t *testing.T) {
 	}
 	require.NoError(t, collect(census, cj.ReceiptStaged), "control: the frozen writers")
 
+	version := func() int {
+		require.Len(t, *w.calls, 1)
+		payload, err := cj.VerifyActivationEvidence(cj.PurposeActivationBinding, (*w.calls)[0].request, w.client.keys(t.Context()).Live)
+		require.NoError(t, err)
+		var q cj.RouteOperation
+		require.NoError(t, json.Unmarshal(payload, &q))
+		return q.Version
+	}
+	require.NoError(t, collect(census, cj.ReceiptAck))
+	require.Equal(t, 2, version())
+	held := census
+	held.Held = true
+	require.NoError(t, collect(held, cj.ReceiptAck))
+	require.Equal(t, 3, version(), "a held activation finishes with a recovery step")
+	require.ErrorIs(t, collect(held, cj.ReceiptStaged), cj.ErrOwnerProof)
+	require.Empty(t, *w.calls, "recovery stages nothing")
+
 	rolled := census
 	rolled.Writers = replaced(census.Writers, cj.UserManagement)
 	*w.writers = rolled.Writers
@@ -282,8 +299,105 @@ func TestRegisteredAsksTheCommandOwnerForAnIdleReadback(t *testing.T) {
 	})
 }
 
-// The transport carries every owner step, and asks no owner for a receipt while the census
-// has no pinned route manifest.
+// A return to SHADOW has no route manifest: a lost route is why an operator returns. Every step
+// goes to the plain endpoint, signed for the exact writers, floors and placement of its round.
+func TestCollectReturnsToShadowWithoutRoutes(t *testing.T) {
+	w := newWiring(t)
+	census, proof := w.complete(), w.proof
+	proof.Target, proof.CensusHash = control.ModeShadow, census.Hash()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	state := cj.Continuity{ActivationProof: proof, Instance: "acme", FirstEpoch: 1, FromGeneration: 1, Generation: 2,
+		VPartition: 4, IssuedAt: now, Deadline: now.Add(cj.ContinuityLifetime), Floors: &census.Floors}
+	sign := func(s cj.Continuity) []byte {
+		raw, err := s.Encode()
+		require.NoError(t, err)
+		raw, err = cj.SignActivationEvidence(cj.PurposeContinuity, w.issuer, raw)
+		require.NoError(t, err)
+		return raw
+	}
+	census.Continuity = sign(state)
+	census.Boots = []cj.ShadowBoot{{BootID: "publisher", PodName: "cd", PodUID: "cd-uid"}}
+	*w.reply, *w.writers = w.receipt, census.Writers
+	decision, err := workload.Canonical(cj.ActivationReceipt{ActivationProof: proof, Owner: cj.UserManagement, Kind: cj.ReceiptRelease,
+		Subject: cj.StoreSubject, ObservedAt: now})
+	require.NoError(t, err)
+	decision, err = cj.SignActivationEvidence(cj.PurposeReleaseAuthorization, w.issuer, decision)
+	require.NoError(t, err)
+	keys := w.client.keys
+	w.client.keys = func(ctx context.Context) cj.CollectorKeys {
+		k := keys(ctx)
+		k.Stored = k.Live
+		return k
+	}
+	collect := func(c Census, p cj.ActivationProof, kind cj.ReceiptKind) (cj.ActivationReceipt, error) {
+		*w.calls = nil
+		var release *cj.ActivationReceipt
+		if kind == cj.ReceiptReleased {
+			release = &cj.ActivationReceipt{Evidence: decision}
+		}
+		return w.owners.Collect(t.Context(), c, p, Requirement{cj.CommandDelivery, kind, cj.StoreSubject}, release)
+	}
+	for _, kind := range []cj.ReceiptKind{cj.ReceiptStaged, cj.ReceiptWritersIdle, cj.ReceiptGrantsClear, cj.ReceiptAck, cj.ReceiptReleased} {
+		got, err := collect(census, proof, kind)
+		require.NoError(t, err, kind)
+		require.Len(t, *w.calls, 1)
+		sent := (*w.calls)[0]
+		require.Equal(t, "operation", sent.action)
+		payload, err := cj.VerifyActivationEvidence(cj.PurposeActivationBinding, sent.request, keys(t.Context()).Live)
+		require.NoError(t, err)
+		var op cj.OwnerOperation
+		require.NoError(t, json.Unmarshal(payload, &op))
+		require.Equal(t, state.Deadline, op.Deadline, "never past the placement statement")
+		require.EqualValues(t, 9, *op.ErasureEpoch)
+		require.Equal(t, sent.boot, op.Boot)
+		committed := kind == cj.ReceiptAck || kind == cj.ReceiptReleased
+		require.Equal(t, committed, op.DeviceErasureEpoch != nil)
+		require.Equal(t, committed, got.ValidUntil == nil)
+		if kind == cj.ReceiptGrantsClear {
+			require.Equal(t, []string{"publisher"}, op.ClearedBoots)
+		}
+	}
+
+	rolled := census
+	rolled.Writers = replaced(census.Writers, cj.UserManagement)
+	*w.writers = rolled.Writers
+	_, err = collect(rolled, proof, cj.ReceiptStaged)
+	require.ErrorIs(t, err, cj.ErrOwnerProof)
+	require.Empty(t, *w.calls, "no owner is asked for a round that is over")
+	_, err = collect(rolled, proof, cj.ReceiptAck)
+	require.NoError(t, err, "a committed return has no later round")
+	*w.writers = census.Writers
+	_, err = collect(rolled, proof, cj.ReceiptAck)
+	require.ErrorIs(t, err, cj.ErrOwnerProof, "a writer changed during the call")
+
+	for name, change := range map[string]func(*Census, *cj.ActivationProof){
+		"ENFORCE without routes": func(_ *Census, p *cj.ActivationProof) { p.Target = control.ModeEnforce },
+		"a return with routes":   func(c *Census, _ *cj.ActivationProof) { c.RoutePin = &cj.RoutePin{} },
+		"no statement":           func(c *Census, _ *cj.ActivationProof) { c.Continuity = nil },
+	} {
+		c, p := census, proof
+		change(&c, &p)
+		_, err := collect(c, p, cj.ReceiptAck)
+		require.Error(t, err, name)
+		require.Empty(t, *w.calls, name)
+	}
+	for name, change := range map[string]func(*cj.Continuity){
+		"another round": func(s *cj.Continuity) { s.ProofRound++ },
+		"another floor": func(s *cj.Continuity) { s.Floors = &cj.ErasureFloors{Device: 7, Command: 10} },
+		"expired": func(s *cj.Continuity) {
+			s.IssuedAt, s.Deadline = now.Add(-cj.ContinuityLifetime-time.Second), now.Add(-time.Second)
+		},
+	} {
+		s, c := state, census
+		change(&s)
+		c.Continuity = sign(s)
+		_, err := collect(c, proof, cj.ReceiptAck)
+		require.ErrorIs(t, err, cj.ErrOwnerProof, name)
+	}
+}
+
+// The transport carries every owner step, and asks no owner for an ENFORCE receipt while the
+// census has no pinned route manifest.
 func TestOwnersCollectNothingWithoutAPinnedManifest(t *testing.T) {
 	w := newWiring(t)
 	require.NotNil(t, w.owners.Capabilities)

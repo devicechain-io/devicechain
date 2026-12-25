@@ -42,6 +42,9 @@ func (g *sharedGate) Coordinates(ctx context.Context) (holdCoordinates, error) {
 	defer g.mu.Unlock()
 	return g.fake.Coordinates(ctx)
 }
+func (g *sharedGate) Prepare(ctx context.Context, b handoff.Binding) error {
+	return g.fake.Prepare(ctx, b)
+}
 func (g *sharedGate) Current(ctx context.Context, r holdRequest, c holdCoordinates, now time.Time) (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

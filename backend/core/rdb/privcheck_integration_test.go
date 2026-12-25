@@ -228,7 +228,7 @@ func TestVerifyOnlyStartAfterRoleLossNamesLoginAndRemedy(t *testing.T) {
 	fxExec(t, f.super, `DROP OWNED BY `+qr, `DROP ROLE `+qr)
 	m, err := f.serve(1, fxManifest())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), fmt.Sprintf("the database login %q was refused (absent or wrong password)", f.role))
+	assert.Contains(t, err.Error(), fmt.Sprintf("the database login %q was refused (absent, disabled or wrong password)", f.role))
 	assert.Contains(t, err.Error(), "`dcctl upgrade` recreates it")
 	assert.Contains(t, []string{"28P01", "28000"}, sqlState(err))
 	assert.Nil(t, m.Database)

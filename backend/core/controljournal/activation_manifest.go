@@ -132,6 +132,25 @@ func (m RouteManifest) valid() bool {
 	return true
 }
 
+// Lost names the first part of this manifest that area proves and that parts, the
+// evidence it holds now, no longer matches. The admission generation counts while
+// the owner still has to answer for the activation: it moves with the writer floor
+// and reopens no route, so an upgrade must not end a completed activation. The
+// roster is left out, because writers may be replaced after COMMIT.
+func (m RouteManifest) Lost(area string, parts []RouteComponentEvidence, admission bool) *RouteRequirement {
+	for _, c := range m.Components {
+		if c.Owner != area {
+			continue
+		}
+		i := slices.IndexFunc(parts, func(e RouteComponentEvidence) bool { return e.Route == c.Route && e.Part == c.Part })
+		if i < 0 || parts[i].Generation != c.Generation || !bytes.Equal(parts[i].Digest, c.Digest) ||
+			admission && parts[i].AdmissionGeneration != c.AdmissionGeneration {
+			return &c.RouteRequirement
+		}
+	}
+	return nil
+}
+
 // Encode accepts inventory in any order. Never reorder the caller's snapshot.
 func (m RouteManifest) Encode() ([]byte, error) {
 	if len(m.Components) != len(RouteRequirements()) {

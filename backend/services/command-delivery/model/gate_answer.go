@@ -51,11 +51,31 @@ func (api *Api) AnswerSeal(ctx context.Context, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := store.Seal(core.WithTenant(ctx, in.Body.Binding.Activation.Tenant), in)
+	ctx = core.WithTenant(ctx, in.Body.Binding.Activation.Tenant)
+	if p, ok := store.Authority.(gatePreparer); ok {
+		if err := p.PrepareDrain(ctx, in); err != nil {
+			return nil, err
+		}
+	}
+	out, err := store.Seal(ctx, in)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(out)
+}
+
+// AnswerView serves the gate's coordinates in every gate state. The listener has checked that a
+// registered device-management process signed for exactly this tenant.
+func (api *Api) AnswerView(ctx context.Context, tenant string) ([]byte, error) {
+	store, err := api.gateStore()
+	if err != nil {
+		return nil, err
+	}
+	b, err := store.BrokerBinding(core.WithTenant(ctx, tenant))
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(b)
 }
 
 // AnswerReopen serves device-management's decision. It answers with an empty envelope on success,
@@ -69,7 +89,13 @@ func (api *Api) AnswerReopen(ctx context.Context, raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := store.Reopen(core.WithTenant(ctx, in.Body.Intent.Binding.Activation.Tenant), in); err != nil {
+	ctx = core.WithTenant(ctx, in.Body.Intent.Binding.Activation.Tenant)
+	if p, ok := store.Authority.(gatePreparer); ok {
+		if err := p.PrepareDecision(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := store.Reopen(ctx, in); err != nil {
 		return nil, err
 	}
 	return []byte(`{}`), nil

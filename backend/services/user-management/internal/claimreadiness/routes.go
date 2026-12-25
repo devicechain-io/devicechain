@@ -111,6 +111,28 @@ func (c Census) unrecognizedRoutes() []cj.ReadinessBlocker {
 	return out
 }
 
+// LostPart names a part of the pinned manifest that device-management or
+// command-delivery proved and no longer reports as it was. The route can still
+// read excluded: it may have opened and closed again. An owner that has not
+// finished the activation refuses its next step over the same difference, so
+// admission says whether it still has one. A pin that cannot be read is an error.
+func (c Census) LostPart(tenant string, admission bool) (string, error) {
+	m, err := cj.DecodeRouteManifest(c.Routes.Manifest)
+	if err != nil || c.RoutePin == nil || m.RoutePin != *c.RoutePin || m.TenantId != tenant {
+		return "", cj.ErrOwnerProof
+	}
+	for _, owner := range []string{cj.DeviceManagement, cj.CommandDelivery} {
+		e := c.Evidence[owner]
+		if e.Tenant != tenant {
+			return owner, nil
+		}
+		if lost := m.Lost(owner, e.RouteComponents, admission); lost != nil {
+			return lost.Route + " " + lost.Part, nil
+		}
+	}
+	return "", nil
+}
+
 // ReadinessBlockers adds what only an activation needs: every part of the route manifest, proven
 // for this tenant. An owner's exclusion of MQTT 5, for one, accounts for the database and the
 // policy lease, not for a listener's sockets, queued packets and cached answers. Without the

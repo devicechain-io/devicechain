@@ -266,6 +266,7 @@ func testPauseInterruption(t *testing.T, fault string, after bool) {
 	}
 	rollOTADeployments(t, secrets, base)
 	base.checkPauseWriterIsolation = true
+	base.Install = &InstallRecord{}
 	stubWriterIsolation(t)
 	areas, err := functionalarea.ResolveProfileAreas(base.Profile, nil)
 	require.NoError(t, err)
@@ -321,7 +322,16 @@ func testPauseInterruption(t *testing.T, fault string, after bool) {
 		}
 		return true, next, nil
 	})
-	proved := false
+	proved, moved := false, false
+	settle := settleSchemaOwners
+	t.Cleanup(func() { settleSchemaOwners = settle })
+	settleSchemaOwners = func(ctx context.Context, _ *State, _ ClusterRdb, idle func(context.Context) error) error {
+		require.Equal(t, "migration-started", phase, "a source restore could follow the move")
+		require.True(t, proved, "schemas moved before the final proof")
+		require.False(t, submitStarted, "schemas moved after the submit marker")
+		moved = true
+		return idle(ctx)
+	}
 	sql := func(_ context.Context, queries ...string) (string, error) {
 		q := queries[len(queries)-1]
 		switch {
@@ -362,6 +372,7 @@ func testPauseInterruption(t *testing.T, fault string, after bool) {
 		withAreaMintCredentialStamps(previous, stamps)
 		return applyRelease(ctx, secrets, st, previous, nil, instanceConfigSecretSet{}, map[string]any{}, func(context.Context, map[string]any) error {
 			require.True(t, proved, "Helm hook before final proof")
+			require.True(t, moved, "Helm hook before the schemas moved to their own logins")
 			require.True(t, submitStarted, "Helm hook before the submit marker was saved")
 			require.False(t, scheduled)
 			submits++

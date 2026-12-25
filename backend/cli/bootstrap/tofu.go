@@ -128,6 +128,12 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 	if err := provisionInstanceDatabase(ctx, st, st.Install.Outputs.Rdb); err != nil {
 		return err
 	}
+	// Before the release, so a new or restored instance starts on the logins an upgraded one ends on.
+	if err := settleSchemaOwners(ctx, st, st.Install.Outputs.Rdb, func(ctx context.Context) error {
+		return ownLoginPodsOnly(ctx, typed, st.KubeContext, st.Instance)
+	}); err != nil {
+		return err
+	}
 
 	return applyInstanceInfra(ctx, st, inst.tf, instanceVars)
 }

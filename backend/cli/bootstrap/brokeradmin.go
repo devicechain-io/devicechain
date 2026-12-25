@@ -144,7 +144,9 @@ func releaseHookJobs(st *State) []hookJob {
 					retry: "Fix what the Job reports and run the install or upgrade again.",
 				})
 			default:
-				jobs = append(jobs, areaMigrateHookJob(st.Instance, a.Area))
+				if servingLoginArea(a.Area) == "" { // Those services migrate their own schema.
+					jobs = append(jobs, areaMigrateHookJob(st.Instance, a.Area))
+				}
 			}
 		}
 	}

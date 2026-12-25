@@ -32,8 +32,7 @@ import (
 // and renewing its certificate read the table either way.)
 //
 // Owed before any build wires it:
-//   - Both owners close admission, commands are reissued, and rollout
-//     supplies authoritative installation and historical writer evidence.
+//   - Both owners close admission, and commands are reissued.
 //   - Command writes take the authoritative generation in their transaction,
 //     and replacements recorded before closure existed are reconciled.
 //   - Rollout qualification excludes overlapping pods that have no boundary.
@@ -49,9 +48,9 @@ type ReplacementBoundary interface {
 }
 
 type ReplacementOwners interface {
-	// RouteProof must pin local rollout/owner evidence for this tenant incarnation
-	// and locked device through tx. Never call another service under these locks.
-	RouteProof(*gorm.DB, *Device) (ReplacementProof, error)
+	// ClosedRoutes reports whether the tenant's desired configuration and MQTT 5 routes are
+	// closed, and with pin keeps them closed through tx. It calls no other service.
+	ClosedRoutes(tx *gorm.DB, tenant string, pin bool) (configuration, mqtt5 bool, err error)
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
 	// Admit runs before anything is prepared or closed. It returns the claims
 	// activation that Drain and Qualify must find unchanged, zero for a tenant that
