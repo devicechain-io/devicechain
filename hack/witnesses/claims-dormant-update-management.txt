@@ -1,0 +1,7 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+TestClaimsV20OTAAssignmentDormantPostgres
+TestClaimsV20OTADormantPostgres
+TestClaimsV20OTAEffectsDormantPostgres
+TestClaimsV20OTARolloutCancelDormantPostgres

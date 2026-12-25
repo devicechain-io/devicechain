@@ -739,9 +739,20 @@ stage_claims_journal() {
     "^(TestClaimsV20DM.*|TestEveryEdgeDeleteHoldsItsRowWhenItStampsTheDeletion|TestClaimsWriterAndCleanupOnPostgres|TestAttributeJournalHoldBracketsFleetPostingOnPostgres|$(IFS='|'; echo "${fixture_witnesses[*]}"))\$" \
     "${witness_names[@]}" "${fixture_witnesses[@]}"
 
+  # The tests whose subject is the switched-off build run under claims_dormant, by exact
+  # name, and the enforcing runs leave them out.
+  local off_build
+  claims_witnesses claims-dormant-update-management
+  off_build="^($(IFS='|'; echo "${witness_names[*]}"))\$"
+  run_claims_tests backend/services/update-management ./model integration,claims_dormant "$off_build" "${witness_names[@]}"
+
   echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
   claims_witnesses claims-update-management
-  run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' "${witness_names[@]}"
+  CLAIMS_SKIP="$off_build" run_claims_tests backend/services/update-management ./model integration '^TestClaimsV20OTA' "${witness_names[@]}"
+
+  claims_witnesses claims-dormant-command-delivery
+  run_claims_tests backend/services/command-delivery ./model integration,claims_dormant \
+    "^($(IFS='|'; echo "${witness_names[*]}"))\$" "${witness_names[@]}"
 
   echo "==> Running command-delivery claims owner tests on PostgreSQL $claims_major"
   claims_witnesses claims-command-delivery
@@ -768,12 +779,14 @@ claims_fixture_witnesses() {
 }
 
 # run_claims_tests <module> <package> <tags> <run pattern> <TestName>...
+# CLAIMS_SKIP, when set, is a go test -skip pattern.
 run_claims_tests() {
   local module="$1" package="$2" tags="$3" pattern="$4" claims_out
   shift 4
   # device-management's suite takes three and a half minutes in CI and still grows.
   if ! claims_out="$(cd "$ROOT/$module" && DC_IT_PGHOST=127.0.0.1 DC_IT_PGPORT="$HOST_PORT" \
-      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 8m -v -run "$pattern" "$package" 2>&1)"; then
+      DC_IT_PGMAJOR="$claims_major" go test -tags "$tags" -count=1 -timeout 8m -v -run "$pattern" \
+      ${CLAIMS_SKIP:+-skip "$CLAIMS_SKIP"} "$package" 2>&1)"; then
     printf '%s\n' "$claims_out"
     exit 1
   fi

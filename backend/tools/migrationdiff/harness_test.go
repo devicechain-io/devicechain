@@ -230,6 +230,8 @@ func TestReplayWorkers(t *testing.T) {
 		{"missing guard traffic witness", "guard-traffic", "missing PostgreSQL 16 pass for TestMigrationLockContinuousWriters"},
 		{"missing orphan sweep witness", "orphan-sweep", "missing PostgreSQL 16 pass for TestAttributeOrphanSweepRunsOnOneReplicaPostgres"},
 		{"missing issuer witness", "claims-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTAReplacementPostgres"},
+		{"missing off-build issuer witness", "claims-off-ota", "missing PostgreSQL 16 pass for TestClaimsV20OTADormantPostgres"},
+		{"missing off-build CD witness", "claims-off-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDBrokerDormantPostgres"},
 		{"missing writer witness", "writer", "missing PostgreSQL 16 pass for TestClaimsV20CDWriterRaceAndReplay"},
 		{"missing purge history witness", "history", "missing PostgreSQL 16 pass for TestClaimsV20CDExternalPurgePostgres"},
 		{"missing recovery witness", "claims-cd", "missing PostgreSQL 16 pass for TestClaimsV20CDRecoveryPostgres"},
@@ -571,6 +573,14 @@ witness_test() {
       done
       ;;
 # AREA_WITNESS_STUBS
+    *'-tags integration,claims_dormant '*'ClaimsV20OTA'*)
+      if [[ "$WORKER_PLANT" == claims-off-ota ]]; then omit=TestClaimsV20OTADormantPostgres; fi
+      witness_passes claims-dormant-update-management "$omit"
+      ;;
+    *'-tags integration,claims_dormant '*'ClaimsV20CD'*)
+      if [[ "$WORKER_PLANT" == claims-off-cd ]]; then omit=TestClaimsV20CDBrokerDormantPostgres; fi
+      witness_passes claims-dormant-command-delivery "$omit"
+      ;;
     *'^TestPurgeTwoSlots'*)
       if [[ "$WORKER_PLANT" == purge-two-slots ]]; then omit=TestPurgeTwoSlotsCompletes; fi
       witness_passes purge-two-slots "$omit"
