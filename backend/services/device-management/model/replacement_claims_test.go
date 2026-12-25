@@ -27,11 +27,12 @@ import (
 // owner (swapOwners), the route evidence and the broker proof are stand-ins.
 type claimsSwap struct {
 	ClaimsReplacement
-	steps []string
-	asked []unitswap.Request
-	open  []int // answers to settle, the last one repeated
-	clear func()
-	mqtt5 bool
+	steps  []string
+	asked  []unitswap.Request
+	open   []int // answers to settle, the last one repeated
+	clear  func()
+	mqtt5  bool // the MQTT 5 route is open
+	routes bool // read the real route records
 
 	updates []unitswap.OpenUpdate
 }
@@ -89,10 +90,11 @@ func (s *claimsSwap) ClearMQTT(context.Context, unitswap.Binding, string, func(c
 	return nil
 }
 
-func (s *claimsSwap) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) {
-	proof := directMQTT
-	proof.MQTT5ListenerAbsent = !s.mqtt5
-	return proof, nil
+func (s *claimsSwap) ClosedRoutes(tx *gorm.DB, tenant string, pin bool) (bool, bool, error) {
+	if s.routes {
+		return s.ClaimsReplacement.ClosedRoutes(tx, tenant, pin)
+	}
+	return false, !s.mqtt5, nil
 }
 
 func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
@@ -100,6 +102,7 @@ func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 	enabled := attributeClaimsEnabled
 	t.Cleanup(func() { attributeClaimsEnabled = enabled })
 	attributeClaimsEnabled = true
+	api.DeviceAuthMode = "required"
 	s := &claimsSwap{}
 	s.ClaimsReplacement = ClaimsReplacement{Api: api, wait: time.Millisecond, unitOwners: swapOwners{swap: s, Client: &unitclient.Client{
 		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call}}}
@@ -299,6 +302,46 @@ func TestReplacementConfirmationWarnsAboutDeviceAuthentication(t *testing.T) {
 		require.Equal(t, warns, strings.Contains(swap(nil).Error(), fmt.Sprintf("device authentication is %q", mode)), mode)
 	}
 	require.NoError(t, swap(nil, &ReplacementConfirmation{Reason: "burnt out"}), "a warning refuses nothing")
+}
+
+func TestClaimsReplacementNeedsRequiredDeviceAuthentication(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	for _, mode := range []string{"", "optional", "disabled"} {
+		api.DeviceAuthMode = mode
+		require.ErrorContains(t, swap(nil), fmt.Sprintf("deviceAuthMode is %q. Set it to required", mode))
+		require.Empty(t, owner.steps)
+	}
+	api.DeviceAuthMode = "required"
+	require.NoError(t, swap(nil))
+}
+
+// An adapter's own registration is recognized by its token. An external ID alone is not a sign of
+// an adapter: ordinary devices carry a serial number there.
+func TestReplacementOfADeviceAnAdapterRegistered(t *testing.T) {
+	for prefix, route := range map[string]string{core.LwM2MTokenPrefix: RouteLwM2M, core.SparkplugTokenPrefix: RouteSparkplug} {
+		api, ctx, owner, _ := claimsSwapFixture(t)
+		external := "plant-a/node-3"
+		seed := func(token string) error {
+			d := seedReplacementDevice(t, api, ctx, token)
+			require.NoError(t, api.RDB.DB(ctx).Model(d).Update("external_id", external).Error)
+			_, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: token}, "tech", time.Now())
+			return err
+		}
+		token := core.DeriveDeviceToken(external, prefix)
+		require.ErrorContains(t, seed(token), "outside its own MQTT session: "+route+". ")
+		activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+		again := func() error {
+			_, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: token}, "tech", time.Now())
+			return err
+		}
+		require.ErrorContains(t, again(), route+". Remove the device from the adapter")
+		require.Empty(t, owner.steps)
+		require.NoError(t, api.RDB.DB(ctx).Model(&Device{}).Where("token = ?", token).Update("external_id", nil).Error)
+		require.NoError(t, again())
+		external = "VIN-7"
+		require.NoError(t, seed("truck-7"))
+	}
 }
 
 func TestReplacementConfirmedStopsWhenEnforcementBegins(t *testing.T) {
