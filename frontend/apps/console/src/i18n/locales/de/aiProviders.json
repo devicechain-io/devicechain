@@ -20,7 +20,7 @@
   "description": "Auf dieser Instanz registrierte KI-Modelle. Das Registrieren bietet ein Modell niemandem an – geben Sie es unter KI-Paketierung einer Stufe frei, um es in das Menü der Mandanten dieser Stufe aufzunehmen.",
   "dirtyTestWarning": "Sie haben ungespeicherte Änderungen. Getestet wird die zuletzt gespeicherte Konfiguration – speichern Sie zuerst, um Ihre Änderungen zu testen.",
   "emptyProviders": "Noch keine Anbieter. Erstellen Sie einen und geben Sie ihn dann einer Stufe frei, damit deren Mandanten Regeln in eigenen Worten beschreiben können.",
-  "enabledHint": "– ein deaktivierter Anbieter bleibt aufgelistet, bedient aber nie einen Aufruf.",
+  "enabledHint": "Ein deaktivierter Anbieter bleibt aufgelistet, bedient aber nie einen Aufruf.",
   "endpointDescription": "Überschreibt die Standard-Basis-URL der Art (selbst gehostet / über Proxy). Leer = der integrierte Standard. Erforderlich für eine Art ohne Standard, etwa openai-compatible.",
   "endpointInvalidError": "Der Endpunkt muss eine http(s)-URL sein, oder leer für den Standard der Art.",
   "endpointLabel": "Endpunkt",
