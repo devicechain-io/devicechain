@@ -170,6 +170,10 @@ func protoBuilder(mode protoMode, k int) engineBuilder {
 				i := sh(x.Rule, x.Series)
 				parts[i].Newest = append(parts[i].Newest, x)
 			}
+			for _, x := range s.Derive {
+				i := sh(x.Rule, x.Series)
+				parts[i].Derive = append(parts[i].Derive, x)
+			}
 			for i := range parts {
 				b, _ := json.Marshal(parts[i])
 				e, err := Restore(rules, l, b)
@@ -424,7 +428,9 @@ func (p *protoSharded) Snapshot() ([]byte, error) {
 		m.Presence = append(m.Presence, x.Presence...)
 		m.Pending = append(m.Pending, x.Pending...)
 		m.Newest = append(m.Newest, x.Newest...)
+		m.Derive = append(m.Derive, x.Derive...)
 	}
+	sortByRuleSeries(m.Derive, func(i int) (string, string) { return m.Derive[i].Rule, m.Derive[i].Series })
 	sortByRuleSeries(m.Pending, func(i int) (string, string) { return m.Pending[i].Rule, m.Pending[i].Series })
 	sortByRuleSeries(m.Newest, func(i int) (string, string) { return m.Newest[i].Rule, m.Newest[i].Series })
 	sortByRuleSeries(m.Active, func(i int) (string, string) { return m.Active[i].Rule, m.Active[i].Series })

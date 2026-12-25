@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -310,4 +311,63 @@ func (w WindowState) Value(fn WindowFunc, length time.Duration, at time.Time) (f
 		return sum / float64(count), true
 	}
 	return 0, false
+}
+
+// Windows is a fixed list of time functions and the distinct windows behind them. It holds no
+// state: the caller keeps one []WindowState per device, from New.
+type Windows struct {
+	Reads    []WindowRead
+	distinct []Window
+	at       []int // the window of each read
+}
+
+// NewWindows prepares reads for Add and Values.
+func NewWindows(reads []WindowRead) *Windows {
+	w := &Windows{Reads: reads, at: make([]int, len(reads))}
+	for i, r := range reads {
+		n := slices.Index(w.distinct, r.Window)
+		if n < 0 {
+			n = len(w.distinct)
+			w.distinct = append(w.distinct, r.Window)
+		}
+		w.at[i] = n
+	}
+	return w
+}
+
+// New is the empty state of one device.
+func (w *Windows) New() []WindowState { return make([]WindowState, len(w.distinct)) }
+
+// Add records one sample's readings, given by reading, at the instant at. A reading that is not
+// a number is left out. Samples must be added in time order.
+func (w *Windows) Add(state []WindowState, at time.Time, reading func(metric string) (string, bool)) {
+	for i, x := range w.distinct {
+		if raw, ok := reading(x.Metric); ok {
+			if v, err := strconv.ParseFloat(raw, 64); err == nil {
+				state[i].Add(x.Length, at, v)
+			}
+		}
+	}
+}
+
+// Values is the value of each of Reads at the instant at, nil where its window has none to give.
+func (w *Windows) Values(state []WindowState, at time.Time) []*float64 {
+	out := make([]*float64, len(w.Reads))
+	for i, r := range w.Reads {
+		if v, ok := state[w.at[i]].Value(r.Func, r.Length, at); ok {
+			out[i] = &v
+		}
+	}
+	return out
+}
+
+// Constants is Values as Sample.UseWindows takes them.
+func (w *Windows) Constants(values []*float64) []Constant {
+	out := make([]Constant, 0, len(values))
+	for i, v := range values {
+		if v != nil {
+			out = append(out, w.Reads[i].Value(*v))
+		}
+	}
+	return out
 }

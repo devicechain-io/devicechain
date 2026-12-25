@@ -429,6 +429,7 @@ func restoreSharded(k int, salt uint32, rules []Rule, allowedLateness time.Durat
 	splitBy(snap.Presence, k, salt, func(x snapPresence) (string, string) { return x.Rule, x.Series }, func(i int, x snapPresence) { parts[i].Presence = append(parts[i].Presence, x) })
 	splitBy(snap.Pending, k, salt, func(x snapPending) (string, string) { return x.Rule, x.Series }, func(i int, x snapPending) { parts[i].Pending = append(parts[i].Pending, x) })
 	splitBy(snap.Newest, k, salt, func(x snapNewest) (string, string) { return x.Rule, x.Series }, func(i int, x snapNewest) { parts[i].Newest = append(parts[i].Newest, x) })
+	splitBy(snap.Derive, k, salt, func(x snapDerive) (string, string) { return x.Rule, x.Series }, func(i int, x snapDerive) { parts[i].Derive = append(parts[i].Derive, x) })
 	s := &Sharded{salt: salt, lateness: allowedLateness, shards: make([]*Engine, k), scratch: make([][]Event, k)}
 	for i := range parts {
 		s.shards[i] = restoreState(rules, allowedLateness, parts[i])

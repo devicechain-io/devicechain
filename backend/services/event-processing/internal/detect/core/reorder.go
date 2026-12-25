@@ -54,6 +54,9 @@ type pendingSample struct {
 	v     float64
 	match bool
 	unit  *SourceUnit
+	// derive is a Derive rule's sample; the kind holds one per instant, so before never has to
+	// order two.
+	derive *DeriveSample
 }
 
 // before is the total order a run is kept in: time, then non-match before match, then value and source unit.
@@ -179,18 +182,23 @@ func (e *Engine) hold(ev Event, r Rule) bool {
 		}
 		return false
 	}
-	x := pendingSample{t: ev.Time, v: ev.Value, match: ev.Match, unit: ev.Unit}
-	run := e.pending[ev.Key]
+	e.insertPending(ev.Key, pendingSample{t: ev.Time, v: ev.Value, match: ev.Match, unit: ev.Unit})
+	return true
+}
+
+// insertPending puts x in its place in the series' run.
+func (e *Engine) insertPending(key SeriesKey, x pendingSample) {
+	run := e.pending[key]
 	if run == nil {
-		run = &pendingRun{key: ev.Key, samples: []pendingSample{x}, index: -1}
-		e.pending[ev.Key] = run
+		run = &pendingRun{key: key, samples: []pendingSample{x}, index: -1}
+		e.pending[key] = run
 		heap.Push(&e.pendHeap, run)
-		return true
+		return
 	}
 	n := len(run.samples)
 	if !x.before(run.samples[n-1]) {
 		run.samples = append(run.samples, x) // in order: the common path, no search and no move
-		return true
+		return
 	}
 	j := sort.Search(n, func(i int) bool { return x.before(run.samples[i]) })
 	run.samples = append(run.samples, pendingSample{})
@@ -199,7 +207,6 @@ func (e *Engine) hold(ev Event, r Rule) bool {
 	if j == 0 {
 		heap.Fix(&e.pendHeap, run.index) // the run's earliest sample moved
 	}
-	return true
 }
 
 // finalThrough is the time of the series' newest FINAL sample under r, if it has one: DeltaRate's
@@ -256,6 +263,8 @@ func (e *Engine) finalize(key SeriesKey, r Rule, s pendingSample) {
 		e.finalizeDeltaRate(key, r, s)
 	case CountWindow:
 		e.finalizeCountWindow(key, r, s)
+	case Derive:
+		e.finalizeDerive(key, r, s)
 	}
 }
 
@@ -282,6 +291,8 @@ type snapPending struct {
 	Matches []bool      `json:"matches"`
 
 	Units []*SourceUnit `json:"units,omitempty"`
+	// Derive is each sample's readings, for a Derive rule's run only.
+	Derive []*DeriveSample `json:"derive,omitempty"`
 }
 
 func (e *Engine) snapshotPending() []snapPending {
@@ -296,6 +307,9 @@ func (e *Engine) snapshotPending() []snapPending {
 					s.Units = make([]*SourceUnit, n)
 				}
 				s.Units[i] = x.unit
+			}
+			if x.derive != nil {
+				s.Derive = append(s.Derive, x.derive)
 			}
 		}
 		out = append(out, s)
@@ -320,6 +334,9 @@ func (e *Engine) restorePending(in []snapPending) {
 			sample := pendingSample{t: s.Times[i], v: s.Values[i], match: s.Matches[i]}
 			if len(s.Units) == len(s.Times) {
 				sample.unit = s.Units[i]
+			}
+			if len(s.Derive) == len(s.Times) {
+				sample.derive = s.Derive[i]
 			}
 			run.samples = append(run.samples, sample)
 		}
