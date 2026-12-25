@@ -57,6 +57,7 @@ ALTER SEQUENCE "device-management".geo_fences_id_seq OWNED BY "device-management
 ALTER SEQUENCE "device-management".integration_device_types_id_seq OWNED BY "device-management".integration_device_types.id;
 ALTER SEQUENCE "device-management".integration_unregistered_devices_id_seq OWNED BY "device-management".integration_unregistered_devices.id;
 ALTER SEQUENCE "device-management".integrations_id_seq OWNED BY "device-management".integrations.id;
+ALTER SEQUENCE "device-management".intent_permits_id_seq OWNED BY "device-management".intent_permits.id;
 ALTER SEQUENCE "device-management".maintenance_windows_id_seq OWNED BY "device-management".maintenance_windows.id;
 ALTER SEQUENCE "device-management".metric_definitions_id_seq OWNED BY "device-management".metric_definitions.id;
 ALTER SEQUENCE "device-management".pending_alarm_events_id_seq OWNED BY "device-management".pending_alarm_events.id;
@@ -422,8 +423,13 @@ ALTER TABLE ONLY "device-management".integrations
 ALTER TABLE ONLY "device-management".integrations ALTER COLUMN id SET DEFAULT nextval('"device-management".integrations_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".intent_execution_policies
  ADD CONSTRAINT intent_execution_policies_pkey PRIMARY KEY (tenant_id);
-ALTER TABLE ONLY "device-management".intent_executions
- ADD CONSTRAINT intent_executions_pkey PRIMARY KEY (tenant_id, intent_token);
+ALTER TABLE ONLY "device-management".intent_offers
+ ADD CONSTRAINT intent_offers_pkey PRIMARY KEY (tenant_id, token);
+ALTER TABLE ONLY "device-management".intent_permit_devices
+ ADD CONSTRAINT intent_permit_devices_pkey PRIMARY KEY (tenant_id, permit_id, device_id);
+ALTER TABLE ONLY "device-management".intent_permits
+ ADD CONSTRAINT intent_permits_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".intent_permits ALTER COLUMN id SET DEFAULT nextval('"device-management".intent_permits_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".issued_customer_tokens
  ADD CONSTRAINT issued_customer_tokens_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".issued_group_tokens
@@ -2023,6 +2029,12 @@ CREATE SEQUENCE "device-management".integrations_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE SEQUENCE "device-management".intent_permits_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
 CREATE SEQUENCE "device-management".maintenance_windows_id_seq
  START WITH 1
  INCREMENT BY 1
@@ -3437,6 +3449,7 @@ CREATE TABLE "device-management".fleet_operation_lines (
  ota_assignment_token character varying(128),
  ota_attempt_token character varying(128),
  ota_tenant_epoch timestamp with time zone,
+ intent_permit_id bigint,
  CONSTRAINT chk_fleet_operation_lines_posting CHECK (((posting)::text = ANY ((ARRAY['PLANNED'::character varying, 'POSTED'::character varying, 'REFUSED'::character varying, 'SKIPPED'::character varying, 'CANCELLED'::character varying, 'DISPATCHING'::character varying, 'POSTING_UNKNOWN'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operation_lines_prior CHECK (((prior IS NULL) OR ((posting)::text = 'POSTED'::text))),
  CONSTRAINT chk_fleet_operation_lines_settlement CHECK (((settlement IS NULL) OR (((posting)::text = 'POSTED'::text) AND ((settlement)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'FAILED'::character varying, 'SUPERSEDED'::character varying, 'AMBIGUOUS'::character varying, 'RESOLVED_CONFIRMED'::character varying, 'RESOLVED_FAILED'::character varying, 'SERVER_APPLIED'::character varying])::text[])))))
@@ -3548,6 +3561,7 @@ CREATE TABLE "device-management".fleet_operations (
  active_wave integer,
  planning_spec text,
  claims_required boolean,
+ intent_permit_id bigint,
  CONSTRAINT chk_fleet_operations_dispatch CHECK (((dispatch)::text = ANY ((ARRAY['PLANNING'::character varying, 'READY'::character varying, 'RUNNING'::character varying, 'PAUSED'::character varying, 'DISPATCHED'::character varying, 'ABORTED'::character varying, 'DRAFT'::character varying])::text[]))),
  CONSTRAINT chk_fleet_operations_driver_protocol CHECK ((driver_protocol >= 1)),
  CONSTRAINT chk_fleet_operations_evidence CHECK (((evidence)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSED'::character varying])::text[])))
@@ -3660,7 +3674,34 @@ CREATE TABLE "device-management".intent_execution_policies (
  changed_at timestamp with time zone NOT NULL,
  changed_by character varying(320) NOT NULL
 );
-CREATE TABLE "device-management".intent_executions (
+CREATE TABLE "device-management".intent_offers (
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ intent_token character varying(128) NOT NULL,
+ intent_id bigint NOT NULL,
+ version integer NOT NULL,
+ epoch bigint NOT NULL,
+ compiler_build character varying(64) NOT NULL,
+ spec text NOT NULL,
+ spec_digest character varying(71) NOT NULL,
+ approval_digest character varying(71) NOT NULL,
+ approval_round integer NOT NULL,
+ reviewers text NOT NULL,
+ terms_digest character varying(71) NOT NULL,
+ device_count integer NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ offered_at timestamp with time zone NOT NULL,
+ reviewed text NOT NULL
+);
+CREATE TABLE "device-management".intent_permit_devices (
+ tenant_id character varying(128) NOT NULL,
+ permit_id bigint NOT NULL,
+ device_id bigint NOT NULL,
+ incarnation bigint NOT NULL,
+ token character varying(128) NOT NULL
+);
+CREATE TABLE "device-management".intent_permits (
+ id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
  intent_token character varying(128) NOT NULL,
  intent_id bigint NOT NULL,
@@ -3671,20 +3712,22 @@ CREATE TABLE "device-management".intent_executions (
  spec_digest character varying(71) NOT NULL,
  approval_digest character varying(71) NOT NULL,
  approval_round integer NOT NULL,
- reviewed text NOT NULL,
+ reviewers text NOT NULL,
  terms_digest character varying(71) NOT NULL,
+ device_count integer NOT NULL,
  expires_at timestamp with time zone NOT NULL,
  offered_at timestamp with time zone NOT NULL,
- state character varying(16) NOT NULL,
- stop_code character varying(64) DEFAULT ''::character varying NOT NULL,
- started_by character varying(320) DEFAULT ''::character varying NOT NULL,
- started_session character varying(128) DEFAULT ''::character varying NOT NULL,
- started_at timestamp with time zone,
- stopped_by character varying(320) DEFAULT ''::character varying NOT NULL,
- stopped_at timestamp with time zone,
+ daily_limit bigint NOT NULL,
+ started_by character varying(320) NOT NULL,
+ started_session character varying(128) NOT NULL,
+ started_at timestamp with time zone NOT NULL,
+ lease_until timestamp with time zone,
  last_wave_at timestamp with time zone,
  last_wave_token character varying(128) DEFAULT ''::character varying NOT NULL,
- last_code character varying(64) DEFAULT ''::character varying NOT NULL
+ last_code character varying(64) DEFAULT ''::character varying NOT NULL,
+ closed_at timestamp with time zone,
+ stop_code character varying(64) DEFAULT ''::character varying NOT NULL,
+ closed_by character varying(320) DEFAULT ''::character varying NOT NULL
 );
 CREATE TABLE "device-management".issued_customer_tokens (
  tenant_id character varying(128) NOT NULL,
@@ -4054,6 +4097,8 @@ CREATE UNIQUE INDEX uix_geo_fences_tenant_token ON "device-management".geo_fence
 CREATE UNIQUE INDEX uix_integration_device_types_pair ON "device-management".integration_device_types USING btree (integration_id, device_type_id);
 CREATE UNIQUE INDEX uix_integration_unregistered_devices_key ON "device-management".integration_unregistered_devices USING btree (integration_id, scheme, value);
 CREATE UNIQUE INDEX uix_integrations_tenant_token ON "device-management".integrations USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_intent_permits_approval ON "device-management".intent_permits USING btree (tenant_id, approval_digest);
+CREATE UNIQUE INDEX uix_intent_permits_open ON "device-management".intent_permits USING btree (tenant_id, intent_token) WHERE (closed_at IS NULL);
 CREATE UNIQUE INDEX uix_maintenance_windows_tenant_token ON "device-management".maintenance_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_metric_definitions_tenant_token ON "device-management".metric_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);
