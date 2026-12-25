@@ -260,11 +260,16 @@ func TestClaimsV20CDEveryInsertShapeIsJudged(t *testing.T) {
 	} {
 		require.ErrorContains(t, db.Exec(stmt).Error, "command enqueue requires admission", name)
 	}
-	// This build makes the previous release's calls while enforcement is off.
+	// A build with enforcement off makes the previous release's calls and reaches the
+	// guard. An enforcing build refuses the staged tenant itself.
+	refusal := "command enqueue requires admission"
+	if control.Enforced {
+		refusal = errControlDeferred.Error()
+	}
 	_, err = create("new")
-	require.ErrorContains(t, err, "command enqueue requires admission")
+	require.ErrorContains(t, err, refusal)
 	_, err = api.CreateCommandBatch(ctx, batchRequest("second", []string{"pump"}))
-	require.ErrorContains(t, err, "command enqueue requires admission")
+	require.ErrorContains(t, err, refusal)
 	require.Equal(t, before, count(), "a refusal undoes its whole statement")
 
 	// A replay writes nothing, so there is nothing to refuse: the caller gets the
@@ -435,6 +440,7 @@ func TestDispatchGatePostgresWriterAndDrain(t *testing.T) {
 	cmd := pgCommand(t, api, f.ctx, "command", "pump", CommandQueued, time.Time{}, time.Time{}, "")
 	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
 	installReleasedCommandOwner(t, f.db, 17, 3)
+	releaseForTest(t, f.API, 17, 3)
 	require.NoError(t, f.db.Create(&f.gate).Error)
 	send := f.reserve(t)
 	nonce := send.Body.Attempts[0].WinningNonce
@@ -552,6 +558,7 @@ func pgDispatchFixtureSeeded(t *testing.T, database string, seed func(*dispatchF
 	}
 	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
 	installReleasedCommandOwner(t, f.db, 17, 3)
+	releaseForTest(t, f.API, 17, 3)
 	require.NoError(t, f.db.Create(&f.gate).Error)
 	return f, sys, requests
 }

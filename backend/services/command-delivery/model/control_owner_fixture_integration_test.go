@@ -162,6 +162,7 @@ func TestClaimsV20CDApplyControlOperationPostgres(t *testing.T) {
 			require.NoError(t, query.Remove("test:guard_gone"))
 			require.NoError(t, apply(kind))
 		}
+		releaseOpForTest(t, api, op)
 		active, err := api.commandActivation(api.RDB.DB(ctx))
 		require.NoError(t, err)
 		require.Equal(t, target == control.ModeEnforce, active.Verified)

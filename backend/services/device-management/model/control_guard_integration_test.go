@@ -107,7 +107,7 @@ WHERE tenant_id = ? AND entity_type = 'device' AND scope = 'SHARED' AND attr_key
 	require.NoError(t, err)
 	require.Zero(t, remaining)
 	require.NoError(t, api.ControlJournal.Close(ctx))
-	require.False(t, control.Enforced)
+	require.Equal(t, control.Enforced, attributeClaimsEnabled)
 	plan, err := tenantpurge.Classify(sys, db)
 	require.NoError(t, err)
 	var direct bool

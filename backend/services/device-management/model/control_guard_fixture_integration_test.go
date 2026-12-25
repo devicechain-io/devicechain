@@ -42,6 +42,7 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 		require.NoError(t, prepare.Raw("SELECT pg_try_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", who).Scan(&acquired).Error)
 		require.Equal(t, who != tenant, acquired)
 	}
+	closeRoutesForTest(t, api, ctx)
 	op := ownerFixture(ctx, 17, 3, control.ModeEnforce)
 	err := ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.Equal(t, "55P03", rdb.SQLState(err))
@@ -84,6 +85,7 @@ func TestClaimsV20DMFirstPrepareContentionAndPurge(t *testing.T) {
 	require.NoError(t, db.Model(&controljournal.ActivationStage{}).Where("tenant_id = ?", tenant).Count(&stages).Error)
 	require.Zero(t, stages)
 	op.ErasureEpoch = &erased
+	closeRoutesForTest(t, api, ctx)
 	err = ownerStep(api, ctx, controljournal.ReceiptStaged, op)
 	require.NoError(t, err)
 }
@@ -104,6 +106,7 @@ func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const guard = `ALTER TABLE "device-management".entity_attributes %s TRIGGER dc_enforce_attr_protocol`
 	for _, target := range []control.Mode{control.ModeEnforce, control.ModeShadow} {
+		closeRoutesForTest(t, api, ctx)
 		op := ownerFixture(ctx, 18, 4, target)
 		if target == control.ModeShadow {
 			op = ownerFixture(ctx, 19, 5, target)
@@ -132,6 +135,7 @@ func TestClaimsV20DMApplyControlOperationPostgres(t *testing.T) {
 				require.NoError(t, apply(kind), "%s %s", target, kind)
 			}
 		}
+		releaseForTest(t, api, ctx, op)
 		require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			active, err := api.attributeActivation(tx, api.RDB.EvidencePlacementOf(ctx))
 			require.Equal(t, target == control.ModeEnforce, active.Verified)
@@ -147,6 +151,7 @@ func TestClaimsV20DMRecoveryPostgres(t *testing.T) {
 	sys := core.WithSystemContext(ctx)
 	db := api.RDB.DB(sys)
 
+	closeRoutesForTest(t, api, ctx)
 	owner := ownerqual.New(t, op.Boot)
 	api.PlacementMirror = owner.Mirror
 	_, probeErr := owner.Probe(t, api, ctx, op.ActivationProof)

@@ -184,6 +184,7 @@ func TestClaimsV20DMSignedHoldDrainAndReplayPostgres(t *testing.T) {
 	var stored holdAnswer
 	require.NoError(t, json.Unmarshal(row.Decision, &stored))
 	restarted := NewApi(one.RDB)
+	sharePlacement(one, restarted)
 	restarted.ConfigureControlHoldCoordination(f, f)
 	claim, err = restarted.PlaceControlHold(ctx, req)
 	require.NoError(t, err)
