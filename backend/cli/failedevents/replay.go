@@ -32,6 +32,15 @@ type ReplayResult struct {
 	Items     []ReplayItem  `json:"items"`
 }
 
+// ReplaySummary is a replay job without its events.
+type ReplaySummary struct {
+	ID          string        `json:"id"`
+	CreatedAt   string        `json:"createdAt"`
+	RequestedBy string        `json:"requestedBy"`
+	Complete    bool          `json:"complete"`
+	Counts      []ReplayCount `json:"counts"`
+}
+
 type ReplayCount struct {
 	Status string `json:"status"`
 	Count  int    `json:"count"`
@@ -57,6 +66,26 @@ const replayMutation = `mutation ReplayFailedEvents($input: ReplayFailedEventsIn
 const replayStatusQuery = `query FailedEventReplay($id: ID!) {
 	failedEventReplay(id: $id) { ` + replayFields + ` }
 }`
+
+const replayAvailableQuery = `query FailedEventReplayAvailable { failedEventReplayAvailable }`
+
+const replaysQuery = `query FailedEventReplays($limit: Int!) {
+	failedEventReplays(limit: $limit) { id createdAt requestedBy complete counts { status count } }
+}`
+
+// ReplayAvailable asks whether the instance accepts replays now.
+func ReplayAvailable(ctx context.Context, client Client, endpoint string) (bool, error) {
+	var out struct{ FailedEventReplayAvailable bool }
+	err := client.Query(ctx, endpoint, replayAvailableQuery, nil, &out)
+	return out.FailedEventReplayAvailable, replayServerError(err)
+}
+
+// RecentReplays lists the tenant's newest replay jobs.
+func RecentReplays(ctx context.Context, client Client, endpoint string, limit int) ([]ReplaySummary, error) {
+	out := struct{ FailedEventReplays []ReplaySummary }{FailedEventReplays: []ReplaySummary{}}
+	err := client.Query(ctx, endpoint, replaysQuery, map[string]any{"limit": limit}, &out)
+	return out.FailedEventReplays, replayServerError(err)
+}
 
 func Replay(ctx context.Context, client Client, opts ReplayOptions) (ReplayResult, error) {
 	input := map[string]any{"limit": opts.Limit, "dryRun": opts.DryRun}
@@ -104,6 +133,10 @@ func replayServerError(err error) error {
 		messages = unsupported.Messages
 	}
 	for _, message := range messages {
+		if strings.Contains(message, `Cannot query field "failedEventReplayAvailable" on type "Query"`) ||
+			strings.Contains(message, `Cannot query field "failedEventReplays" on type "Query"`) {
+			return errors.New("this instance does not support failed-event replay; it needs event-management v2.1 or later")
+		}
 		if strings.Contains(message, `Cannot query field "replayFailedEvents" on type "Mutation"`) ||
 			strings.Contains(message, `Cannot query field "failedEventReplay" on type "Query"`) ||
 			strings.Contains(message, `Unknown type "ReplayFailedEventsInput"`) {
@@ -127,4 +160,22 @@ func PrintReplay(w io.Writer, result ReplayResult) error {
 		return err
 	}
 	return nil
+}
+
+// PrintReplays prints one line per job, with its outcomes in the order the server counts them.
+func PrintReplays(w io.Writer, jobs []ReplaySummary) error {
+	if len(jobs) == 0 {
+		_, err := fmt.Fprintln(w, "No replay jobs.")
+		return err
+	}
+	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(table, "JOB\tSUBMITTED\tBY\tCOMPLETE\tRESULTS")
+	for _, job := range jobs {
+		counts := make([]string, len(job.Counts))
+		for i, c := range job.Counts {
+			counts[i] = fmt.Sprintf("%s=%d", c.Status, c.Count)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%t\t%s\n", job.ID, job.CreatedAt, job.RequestedBy, job.Complete, strings.Join(counts, " "))
+	}
+	return table.Flush()
 }

@@ -4,13 +4,19 @@
 package cmd
 
 import (
-	"context"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/graphql/schemaplane"
 )
 
 func TestParseWhen(t *testing.T) {
@@ -87,9 +93,8 @@ func TestEventsFailedReplayHelp(t *testing.T) {
 	if err != nil || cmd.Name() != "replay" {
 		t.Fatalf("events failed replay not found: %v", err)
 	}
-	if cmd.Short != "Failed-event replay is not available in this release" ||
-		!strings.Contains(cmd.Long, "planned for a later release") ||
-		!strings.Contains(cmd.Long, "including dry runs") {
+	if !strings.Contains(cmd.Short, "(Preview)") ||
+		!strings.Contains(cmd.Long, "No instance accepts them in this release, dry runs\nincluded") {
 		t.Errorf("replay help must describe the release lock: %q / %q", cmd.Short, cmd.Long)
 	}
 	for _, name := range []string{"id", "reason", "device", "source-area", "since", "until", "limit", "dry-run", "request-id", "output"} {
@@ -97,69 +102,153 @@ func TestEventsFailedReplayHelp(t *testing.T) {
 			t.Errorf("replay flag --%s was removed", name)
 		}
 	}
-	if flag := cmd.Flags().Lookup("dry-run"); flag != nil && !strings.Contains(flag.Usage, "unavailable in this release") {
-		t.Errorf("dry-run help must describe the release lock: %q", flag.Usage)
+}
+
+// replayServer answers sign-in, and the replay documents with the given availability. A
+// negative control in the test turns availability on and expects the mutation.
+func replayServer(t *testing.T, available bool) (host string, documents func() []string) {
+	t.Helper()
+	sdl, served, err := schemaplane.SDLAt(filepath.Join("..", "..", "services", "event-management", "graphql"), schemaplane.MountTenant)
+	if err != nil || !served {
+		t.Fatalf("read the served event-management schema: %v", err)
+	}
+	var mu sync.Mutex
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			_ = json.NewEncoder(w).Encode(map[string]any{"format": 1, "schema": sdl})
+			return
+		}
+		var body struct{ Query string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		reply := func(data string) { _, _ = io.WriteString(w, `{"data":`+data+`}`) }
+		job := `{"id":"job-1","dryRun":false,"truncated":false,"complete":true,"counts":[{"status":"REPLAYED","count":1}],` +
+			`"items":[{"failureId":"f1","status":"REPLAYED","detailCode":"COMMITTED"}]}`
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "event-management") {
+			mu.Lock()
+			seen = append(seen, body.Query)
+			mu.Unlock()
+		}
+		switch {
+		case strings.Contains(body.Query, "failedEventReplayAvailable"):
+			reply(fmt.Sprintf(`{"failedEventReplayAvailable":%t}`, available))
+		case strings.Contains(body.Query, "replayFailedEvents("):
+			reply(`{"replayFailedEvents":` + job + `}`)
+		case strings.Contains(body.Query, "failedEventReplays("):
+			reply(`{"failedEventReplays":[{"id":"job-1","createdAt":"2027-01-01T00:00:00Z","requestedBy":"ops","complete":true,"counts":[{"status":"REPLAYED","count":1}]}]}`)
+		case strings.Contains(body.Query, "failedEventReplay("):
+			reply(`{"failedEventReplay":` + job + `}`)
+		case strings.Contains(body.Query, "login("):
+			reply(`{"login":{"identityToken":"idt","memberships":[{"tenant":"acme","tenantName":"Acme","roles":[]}]}}`)
+		case strings.Contains(body.Query, "selectTenant("):
+			reply(`{"selectTenant":{"accessToken":"act"}}`)
+		default:
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://"), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
 	}
 }
 
-func TestEventsFailedReplayRefusesBeforeRequest(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		http.Error(w, "unexpected request", http.StatusBadRequest)
-	}))
-	defer server.Close()
-
-	cmd, _, err := rootCmd.Find([]string{"events", "failed", "replay"})
-	if err != nil || cmd.Name() != "replay" || cmd.RunE == nil {
-		t.Fatalf("events failed replay not found: %v", err)
+// runEventsCommand runs one `events failed` subcommand with the given flags and restores them.
+func runEventsCommand(t *testing.T, name string, flags map[string]string, args ...string) (string, error) {
+	t.Helper()
+	cmd, _, err := rootCmd.Find([]string{"events", "failed", name})
+	if err != nil || cmd.Name() != name {
+		t.Fatalf("events failed %s not found: %v", name, err)
 	}
-	ctx := cmd.Context()
-	cmd.SetContext(context.Background())
-	t.Cleanup(func() { cmd.SetContext(ctx) })
+	previous := cmd.Context()
+	cmd.SetContext(t.Context())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
 	cmd.InheritedFlags()
+	defer func() {
+		cmd.SetContext(previous)
+		cmd.SetOut(nil)
+		cmd.SetErr(nil)
+	}()
+	for flagName, value := range flags {
+		flag := cmd.Flags().Lookup(flagName)
+		if flag == nil {
+			t.Fatalf("missing --%s", flagName)
+		}
+		old, changed := flag.Value.String(), flag.Changed
+		defer func() {
+			if err := flag.Value.Set(old); err != nil {
+				t.Error(err)
+			}
+			flag.Changed = changed
+		}()
+		if err := cmd.Flags().Set(flagName, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = cmd.RunE(cmd, args)
+	return out.String(), err
+}
 
+func replayFlags(host string, more map[string]string) map[string]string {
+	flags := map[string]string{"tenant": "acme", "email": "ops@example.invalid", "password": "pw", "server": host}
+	for k, v := range more {
+		flags[k] = v
+	}
+	return flags
+}
+
+// While the instance has replay off, neither a submission nor a dry run sends the mutation.
+// The last case is the control: with replay on, the same command does send it.
+func TestEventsFailedReplayAsksTheInstanceFirst(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		flags map[string]string
+		name, dryRun string
+		available    bool
 	}{
-		{name: "without credentials or with an invalid selector", flags: map[string]string{
-			"tenant": "", "email": "", "password": "", "since": "invalid",
-		}},
-		{name: "submission", flags: map[string]string{
-			"tenant": "acme", "email": "ops@example.invalid", "password": "pw",
-			"server": strings.TrimPrefix(server.URL, "http://"), "device": "sensor-17", "dry-run": "false",
-		}},
-		{name: "dry run", flags: map[string]string{
-			"tenant": "acme", "email": "ops@example.invalid", "password": "pw",
-			"server": strings.TrimPrefix(server.URL, "http://"), "device": "sensor-17", "dry-run": "true",
-		}},
+		{"submission while off", "false", false},
+		{"dry run while off", "true", false},
+		{"submission while on", "false", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for name, value := range tc.flags {
-				flag := cmd.Flags().Lookup(name)
-				if flag == nil {
-					t.Fatalf("missing --%s", name)
-				}
-				previous := flag.Value.String()
-				t.Cleanup(func() {
-					if err := flag.Value.Set(previous); err != nil {
-						t.Error(err)
-					}
-				})
-				if err := flag.Value.Set(value); err != nil {
-					t.Fatal(err)
-				}
+			host, documents := replayServer(t, tc.available)
+			out, err := runEventsCommand(t, "replay", replayFlags(host, map[string]string{"device": "sensor-17", "dry-run": tc.dryRun}))
+			sent := strings.Contains(strings.Join(documents(), "\n"), "replayFailedEvents(")
+			if sent != tc.available {
+				t.Fatalf("mutation sent = %t with replay available = %t (err %v)", sent, tc.available, err)
 			}
-			requests.Store(0)
-			const want = "Failed-event replay is not available in this release. It is planned for a later release."
-			if err := cmd.RunE(cmd, nil); err == nil || err.Error() != want {
-				t.Errorf("replay returned %v, want %q", err, want)
+			if !tc.available {
+				if err == nil || !strings.Contains(err.Error(), "switched off on this instance") {
+					t.Fatalf("err = %v, want the switched-off message", err)
+				}
+				return
 			}
-			if got := requests.Load(); got != 0 {
-				t.Errorf("replay sent %d requests, want zero", got)
+			if err != nil || !strings.Contains(out, "REPLAYED") {
+				t.Fatalf("out %q, err %v", out, err)
 			}
 		})
+	}
+}
+
+func TestEventsFailedReplaysListsAndShowsJobs(t *testing.T) {
+	host, _ := replayServer(t, false)
+	out, err := runEventsCommand(t, "replays", replayFlags(host, nil))
+	if err != nil || !strings.Contains(out, "job-1") || !strings.Contains(out, "REPLAYED=1") {
+		t.Fatalf("list: out %q, err %v", out, err)
+	}
+	out, err = runEventsCommand(t, "replays", replayFlags(host, nil), "job-1")
+	if err != nil || !strings.Contains(out, "COMMITTED") {
+		t.Fatalf("one job: out %q, err %v", out, err)
+	}
+	for name, flags := range map[string]map[string]string{
+		"--limit must be":  {"limit": "51"},
+		"--output must be": {"output": "yaml"},
+	} {
+		if _, err := runEventsCommand(t, "replays", replayFlags(host, flags)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("err = %v, want %q", err, name)
+		}
 	}
 }
 
