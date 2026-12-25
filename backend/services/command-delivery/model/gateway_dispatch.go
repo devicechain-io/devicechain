@@ -5,7 +5,6 @@ package model
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,22 +16,22 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
-// CommandGatewayDispatch is the current dispatch of a command that went through a gateway. It is
-// replaced by the command's next claim and removed with the command.
+// CommandGatewayDispatch is the current dispatch of a command that went through a gateway. The
+// claim writes it before anything is sent. It is replaced by the command's next claim and removed
+// with the command.
 type CommandGatewayDispatch struct {
 	TenantId      string `gorm:"primaryKey;size:128"`
 	CommandID     uint   `gorm:"primaryKey;autoIncrement:false"`
 	DispatchNonce string
 	Gateway       string
-	// GatewayId is that gateway's device identity: a token used again names another gateway.
-	GatewayId uint64
+	// StoreId is the one agent store this dispatch is for, and DeviceId the device's identity.
+	StoreId     string
+	DeviceId    uint64
+	FirstSentAt time.Time
 	// Repeats counts how often this dispatch was sent again, and RepeatAt is when it is due
 	// next, null when it is not repeated any more.
 	Repeats  int
 	RepeatAt *time.Time
-	// FirstSentAt is when an earlier dispatch may have reached the gateway although its publish
-	// was not confirmed. Null otherwise: a command's own sent_time says it then.
-	FirstSentAt *time.Time
 }
 
 func (CommandGatewayDispatch) AuditExempt() bool { return true }
@@ -41,55 +40,42 @@ func (CommandGatewayDispatch) AuditExempt() bool { return true }
 // gateway again. The broker hands a command to a connected gateway once and keeps no copy.
 const GatewayRepeatAfter = 2 * time.Minute
 
+// gatewayRepeatFor is how long a dispatch is repeated. It is well inside the 14 days an agent
+// remembers a command, after which a repeat would look new to it.
+const gatewayRepeatFor = 7 * 24 * time.Hour
+
 type gatewayDispatchKey struct{}
 
-// gatewayDispatch is the gateway a claim is sent through; the zero value is none.
-type gatewayDispatch struct {
-	token string
-	id    uint64
+// GatewayDispatch is where a claim is sent: a gateway, its agent's store, and the device's identity.
+type GatewayDispatch struct {
+	Token, StoreID string
+	DeviceID       uint64
 }
 
-// WithGatewayDispatch marks a claim as one sent through gateway. To claims enforcement it is a
+// WithGatewayDispatch marks a claim as one sent through a gateway. To claims enforcement it is a
 // legacy route: a gateway keeps a command and delivers it later, which no reservation covers, so
 // a tenant that enforces claims refuses it and a tenant that used it cannot start enforcing.
-func WithGatewayDispatch(ctx context.Context, gateway string, id uint64) context.Context {
-	return context.WithValue(withLegacyRoute(ctx, RouteMarkCommandSent), gatewayDispatchKey{}, gatewayDispatch{gateway, id})
+func WithGatewayDispatch(ctx context.Context, to GatewayDispatch) context.Context {
+	return context.WithValue(withLegacyRoute(ctx, RouteMarkCommandSent), gatewayDispatchKey{}, to)
 }
 
-func gatewayDispatchOf(ctx context.Context) gatewayDispatch {
-	gateway, _ := ctx.Value(gatewayDispatchKey{}).(gatewayDispatch)
-	return gateway
+func gatewayDispatchOf(ctx context.Context) GatewayDispatch {
+	to, _ := ctx.Value(gatewayDispatchKey{}).(GatewayDispatch)
+	return to
 }
 
 // recordGatewayDispatch runs in the winning claim's transaction.
-func recordGatewayDispatch(tx *gorm.DB, gateway gatewayDispatch, id uint, nonce string) error {
+func recordGatewayDispatch(tx *gorm.DB, to GatewayDispatch, id uint, nonce string) error {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok {
 		return core.ErrNoTenant
 	}
-	due := time.Now().Add(GatewayRepeatAfter)
+	now := time.Now()
+	due := now.Add(GatewayRepeatAfter)
 	return tx.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "command_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"dispatch_nonce", "gateway", "gateway_id", "repeats", "repeat_at"}),
-	}).Create(&CommandGatewayDispatch{TenantId: tenant, CommandID: id, DispatchNonce: nonce, Gateway: gateway.token, GatewayId: gateway.id, RepeatAt: &due}).Error
-}
-
-// GatewayPublishUncertain records that a dispatch may have reached its gateway although its
-// publish failed. Call it before the claim is released: the next dispatch then tells the gateway
-// since when it may already hold the command.
-func (api *Api) GatewayPublishUncertain(ctx context.Context, id uint, nonce string) error {
-	return api.RDB.DB(ctx).Model(&CommandGatewayDispatch{}).
-		Where("command_id = ? AND dispatch_nonce = ? AND first_sent_at IS NULL", id, nonce).
-		Update("first_sent_at", time.Now()).Error
-}
-
-// GatewayFirstSent is when an earlier dispatch of the command may have reached a gateway.
-func (api *Api) GatewayFirstSent(ctx context.Context, id uint) (sql.NullTime, error) {
-	var rows []CommandGatewayDispatch
-	if err := api.RDB.DB(ctx).Where("command_id = ? AND first_sent_at IS NOT NULL", id).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
-		return sql.NullTime{}, err
-	}
-	return sql.NullTime{Time: *rows[0].FirstSentAt, Valid: true}, nil
+		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "command_id"}}, UpdateAll: true,
+	}).Create(&CommandGatewayDispatch{TenantId: tenant, CommandID: id, DispatchNonce: nonce,
+		Gateway: to.Token, StoreId: to.StoreID, DeviceId: to.DeviceID, FirstSentAt: now, RepeatAt: &due}).Error
 }
 
 // deleteGatewayDispatches removes the gateway dispatches of hard-deleted commands, as
@@ -142,20 +128,28 @@ const (
 type GatewayRepeat struct {
 	Dispatch CommandGatewayDispatch
 	Command  *Command
-	// FirstSentAt is since when the gateway may hold the command.
-	FirstSentAt sql.NullTime
 }
 
-// DueGatewayRepeats lists dispatches whose answer is overdue, at most perTenant of one tenant and
-// limit in all. Tenants take turns, so one tenant's backlog cannot keep another's waiting.
-func (api *Api) DueGatewayRepeats(ctx context.Context, now time.Time, perTenant, limit int) ([]CommandGatewayDispatch, error) {
+// GatewayRepeatTenants lists the tenants with a dispatch whose answer is overdue.
+func (api *Api) GatewayRepeatTenants(ctx context.Context, now time.Time) ([]string, error) {
+	return api.RDB.TenantsWithMatching(ctx, &CommandGatewayDispatch{}, func(q *gorm.DB) *gorm.DB {
+		return q.Where("repeat_at IS NOT NULL AND repeat_at <= ?", now)
+	})
+}
+
+// DueGatewayRepeats lists one tenant's overdue dispatches, the longest overdue first.
+func (api *Api) DueGatewayRepeats(ctx context.Context, now time.Time, limit int) ([]CommandGatewayDispatch, error) {
 	due := make([]CommandGatewayDispatch, 0)
-	ranked := api.RDB.DB(ctx).Model(&CommandGatewayDispatch{}).
-		Select("*, ROW_NUMBER() OVER (PARTITION BY tenant_id ORDER BY repeat_at, command_id) AS turn").
-		Where("repeat_at IS NOT NULL AND repeat_at <= ?", now)
-	err := api.RDB.DB(ctx).Table("(?) AS ranked", ranked).Where("turn <= ?", perTenant).
-		Order("turn, repeat_at, tenant_id").Limit(limit).Find(&due).Error
+	err := api.RDB.DB(ctx).Where("repeat_at IS NOT NULL AND repeat_at <= ?", now).
+		Order("repeat_at, command_id").Limit(limit).Find(&due).Error
 	return due, err
+}
+
+// GatewayConnected makes the open dispatches of a gateway due now: its agent may have restarted,
+// and hands a stored command over only after the platform has repeated it.
+func (api *Api) GatewayConnected(ctx context.Context, gateway string, now time.Time) error {
+	return api.RDB.DB(ctx).Model(&CommandGatewayDispatch{}).
+		Where("gateway = ? AND repeat_at IS NOT NULL AND repeat_at > ?", gateway, now).Update("repeat_at", now).Error
 }
 
 // repeatable selects the commands whose dispatch may be sent again: still sent, not expired, of a
@@ -172,8 +166,8 @@ func (api *Api) startable(ctx context.Context, q *gorm.DB) *gorm.DB {
 }
 
 // ReadyGatewayRepeats answers which of one tenant's overdue dispatches may be sent again. The
-// others are settled here: a command that ended or was dispatched again is not repeated any more,
-// and one that may not start right now waits. There are at most rdb.MaxLookupKeys.
+// others are settled here: a command that ended, was dispatched again or was first sent too long ago
+// is not repeated any more, and one that may not start right now waits. There are at most rdb.MaxLookupKeys.
 func (api *Api) ReadyGatewayRepeats(ctx context.Context, due []CommandGatewayDispatch, now time.Time) ([]GatewayRepeat, error) {
 	ids := make([]uint, len(due))
 	for i := range due {
@@ -196,16 +190,12 @@ func (api *Api) ReadyGatewayRepeats(ctx context.Context, due []CommandGatewayDis
 	for _, d := range due {
 		cmd := commands[d.CommandID]
 		switch {
-		case cmd == nil || cmd.DispatchNonce.String != d.DispatchNonce:
+		case cmd == nil || cmd.DispatchNonce.String != d.DispatchNonce || now.Sub(d.FirstSentAt) > gatewayRepeatFor:
 			ended = append(ended, d)
 		case !slices.Contains(startable, d.CommandID):
 			waiting = append(waiting, d)
 		default:
-			first := cmd.SentTime
-			if d.FirstSentAt != nil {
-				first = sql.NullTime{Time: *d.FirstSentAt, Valid: true}
-			}
-			ready = append(ready, GatewayRepeat{Dispatch: d, Command: cmd, FirstSentAt: first})
+			ready = append(ready, GatewayRepeat{Dispatch: d, Command: cmd})
 		}
 	}
 	if err := api.RescheduleGatewayRepeats(ctx, ended, nil); err != nil {

@@ -33,7 +33,7 @@ func (a *Agent) status() (*ota.EdgeStatusReport, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.WaitingCommands = int64(inbox.State.Msgs)
+		s.WaitingCommands, s.StoreID = int64(inbox.State.Msgs), a.cmd.storeID
 	}
 	return &ota.EdgeStatusReport{V: ota.ReportVersion, Kind: ota.KindEdgeStatus, Agent: s}, nil
 }
@@ -44,28 +44,33 @@ func (a *Agent) statusLoop(ctx context.Context) {
 	every := time.Duration(min(a.cfg.Status.IntervalSeconds, ota.MaxEdgeStatusSeconds)) * time.Second
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
+	connected := false // not yet said in a report that was sent
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-a.uplink.connected:
 			ticker.Reset(every)
+			connected = true
 		case <-ticker.C:
 		}
 		if !a.uplink.Connected() {
 			continue
 		}
-		if err := a.reportStatus(); err != nil {
+		if err := a.reportStatus(connected); err != nil {
 			a.log.Warn("could not report the agent's status; the next report will say it", "err", err)
+		} else {
+			connected = false
 		}
 	}
 }
 
-func (a *Agent) reportStatus() error {
+func (a *Agent) reportStatus(connected bool) error {
 	report, err := a.status()
 	if err != nil {
 		return err
 	}
+	report.Agent.Connected = connected
 	body, err := json.Marshal(report)
 	if err != nil {
 		return err

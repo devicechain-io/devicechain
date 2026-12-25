@@ -3197,7 +3197,8 @@ CREATE TABLE "device-management".edge_agents (
  backlog_bytes bigint NOT NULL,
  dropped_events bigint NOT NULL,
  commands_enabled boolean NOT NULL,
- waiting_commands bigint NOT NULL
+ waiting_commands bigint NOT NULL,
+ store_id character varying(36) NOT NULL
 );
 CREATE TABLE "device-management".effect_permits (
  tenant_id character varying(128) NOT NULL,

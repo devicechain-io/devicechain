@@ -173,8 +173,10 @@ func (api *Api) PullDevices(ctx context.Context, deviceTokens []string) ([]strin
 // CommandGateway is a device behind a gateway, and that gateway.
 type CommandGateway struct {
 	DeviceToken, GatewayToken string
-	// GatewayID is the gateway's device row: a token used again names another gateway.
-	GatewayID uint
+	// DeviceID is the row of the device behind the gateway: a token used again names another device.
+	DeviceID uint
+	// StoreID is the command store of the gateway's edge agent, empty when it takes no commands.
+	StoreID string
 	// Enabled is false while an operator has disabled the gateway.
 	Enabled bool
 }
@@ -203,6 +205,7 @@ func (api *Api) CommandGateways(ctx context.Context, deviceTokens []string) ([]C
 			ids = append(ids, *children[i].GatewayId)
 		}
 		byID := make(map[uint]*Device, len(ids))
+		stores := make(map[uint]string, len(ids))
 		for chunk := range slices.Chunk(ids, rdb.MaxLookupKeys) {
 			var gateways []Device
 			if err := api.RDB.DB(ctx).Where("id IN ?", chunk).Find(&gateways).Error; err != nil {
@@ -211,10 +214,18 @@ func (api *Api) CommandGateways(ctx context.Context, deviceTokens []string) ([]C
 			for i := range gateways {
 				byID[gateways[i].ID] = &gateways[i]
 			}
+			var agents []EdgeAgent
+			if err := api.RDB.DB(ctx).Select("device_id", "store_id").Where("device_id IN ?", chunk).Find(&agents).Error; err != nil {
+				return nil, err
+			}
+			for _, a := range agents {
+				stores[a.DeviceId] = a.StoreId
+			}
 		}
 		for i := range children {
 			if g := byID[*children[i].GatewayId]; g != nil {
-				out = append(out, CommandGateway{DeviceToken: children[i].Token, GatewayToken: g.Token, GatewayID: g.ID, Enabled: !g.IsDisabled()})
+				out = append(out, CommandGateway{DeviceToken: children[i].Token, GatewayToken: g.Token,
+					DeviceID: children[i].ID, StoreID: stores[g.ID], Enabled: !g.IsDisabled()})
 			}
 		}
 	}

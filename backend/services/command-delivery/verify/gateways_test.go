@@ -29,21 +29,40 @@ func (q *gatewayQuery) Query(_ context.Context, _, _, _ string, _ map[string]any
 }
 
 func TestGatewaysNamesTheGatewayAndRemembersIt(t *testing.T) {
-	q := &gatewayQuery{body: `{"commandGateways":[{"deviceToken":"c1","gatewayToken":"gw","gatewayId":"7","enabled":true}]}`}
+	q := &gatewayQuery{body: `{"commandGateways":[{"deviceToken":"c1","gatewayToken":"gw","deviceId":"7","storeId":"s","enabled":true},{"deviceToken":"c2","gatewayToken":"gw","deviceId":"8","storeId":null,"enabled":true}]}`}
 	g := NewGateways(q, "http://dm")
 	for range 2 {
-		got, err := g.DeviceGateways(tenantCtx(), []string{"c1", "alone"})
+		got, err := g.DeviceGateways(tenantCtx(), []string{"c1", "c2", "alone"})
 		require.NoError(t, err)
-		require.Equal(t, map[string]presence.Gateway{"c1": {Token: "gw", ID: 7, Enabled: true}, "alone": {}}, got)
+		require.Equal(t, map[string]presence.Gateway{"c1": {Token: "gw", StoreID: "s", DeviceID: 7, Enabled: true}, "c2": {}, "alone": {}}, got)
 	}
 	require.Equal(t, 1, q.calls)
+
+	// Asking about now goes past the remembered answer and replaces it.
+	q.body = `{"commandGateways":[{"deviceToken":"c1","gatewayToken":"gw2","deviceId":"7","storeId":"s2","enabled":true}]}`
+	moved := presence.Gateway{Token: "gw2", StoreID: "s2", DeviceID: 7, Enabled: true}
+	now, err := g.CurrentGateway(tenantCtx(), "c1")
+	require.NoError(t, err)
+	require.Equal(t, moved, now)
+	got, err := g.DeviceGateways(tenantCtx(), []string{"c1"})
+	require.NoError(t, err)
+	require.Equal(t, moved, got["c1"])
+	require.Equal(t, 2, q.calls)
 }
 
-// GUARD: kills reading an old or broken device-management as "no device is behind a gateway".
+// GUARD: kills reading a broken device-management as "no device is behind a gateway".
 func TestGatewaysNeverReadsSilenceAsNone(t *testing.T) {
 	_, err := NewGateways(&gatewayQuery{body: `{}`}, "http://dm").DeviceGateways(tenantCtx(), []string{"c1"})
 	require.Error(t, err)
-	_, err = NewGateways(&gatewayQuery{err: errors.New(`Cannot query field "commandGateways" on type "Query".`)}, "http://dm").
+	_, err = NewGateways(&gatewayQuery{err: errors.New("down")}, "http://dm").DeviceGateways(tenantCtx(), []string{"c1"})
+	require.Error(t, err)
+}
+
+// The previous release cannot be asked, and no agent has told it that it takes commands: every
+// device is commanded as before. GUARD: kills holding every command back during an upgrade.
+func TestThePreviousReleaseHasNoGatewaysThatTakeCommands(t *testing.T) {
+	got, err := NewGateways(&gatewayQuery{err: errors.New(`Cannot query field "commandGateways" on type "Query".`)}, "http://dm").
 		DeviceGateways(tenantCtx(), []string{"c1"})
-	require.ErrorIs(t, err, ErrGatewaysUnsupported)
+	require.NoError(t, err)
+	require.Equal(t, map[string]presence.Gateway{"c1": {}}, got)
 }

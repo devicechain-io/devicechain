@@ -238,7 +238,7 @@ type dispatchCapture struct {
 	row                  []any
 	provenance, previous string
 	// gateway is the gateway the claimed command is sent through, and gatewayCommand its id.
-	gateway        gatewayDispatch
+	gateway        GatewayDispatch
 	gatewayCommand uint
 
 	admission   *controljournal.Row
@@ -420,7 +420,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		q = q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(q.Statement.Context)))
 	}
 	// A claim that records its route cannot take the one-statement path.
-	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil && capture.gateway.token == "" {
+	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil && capture.gateway.Token == "" {
 		return api.claimRow(q, updates, capture)
 	}
 	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
@@ -536,7 +536,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 				return err
 			}
 		}
-		if capture.gateway.token != "" && won && result.Error == nil {
+		if capture.gateway.Token != "" && won && result.Error == nil {
 			if err := recordGatewayDispatch(tx, capture.gateway, capture.gatewayCommand, updates["dispatch_nonce"].(sql.NullString).String); err != nil {
 				return err
 			}

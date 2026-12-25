@@ -74,8 +74,14 @@ type CommandGatewayResolver struct{ M model.CommandGateway }
 
 func (r *CommandGatewayResolver) DeviceToken() string  { return r.M.DeviceToken }
 func (r *CommandGatewayResolver) GatewayToken() string { return r.M.GatewayToken }
-func (r *CommandGatewayResolver) GatewayId() string {
-	return strconv.FormatUint(uint64(r.M.GatewayID), 10)
+func (r *CommandGatewayResolver) DeviceId() string {
+	return strconv.FormatUint(uint64(r.M.DeviceID), 10)
+}
+func (r *CommandGatewayResolver) StoreId() *string {
+	if r.M.StoreID == "" {
+		return nil
+	}
+	return &r.M.StoreID
 }
 func (r *CommandGatewayResolver) Enabled() bool { return r.M.Enabled }
 

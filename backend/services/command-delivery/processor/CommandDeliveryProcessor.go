@@ -234,6 +234,8 @@ type CommandDeliveryProcessor struct {
 	// GatewayCommands sends the command of a device behind a gateway. MAY BE NIL, and such a
 	// command then stays queued.
 	GatewayCommands GatewayCommandSender
+	// Gateways says which gateway carries a device right now. MAY BE NIL with GatewayCommands.
+	Gateways presence.GatewayResolver
 
 	// Presence answers, for a batch of one tenant's devices, whether dispatching to
 	// each is worth doing right now. MAY BE NIL — read it through presenceStates, never
@@ -905,8 +907,14 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	if route.transport == transport.LwM2M {
 		claimCtx = model.WithLwM2MBroker(claimCtx)
 	}
+	var to model.GatewayDispatch
 	if route.gateway != "" {
-		claimCtx = model.WithGatewayDispatch(claimCtx, route.gateway, route.gatewayID)
+		var same bool
+		if to, same, err = cproc.gatewayNow(tenantCtx, cmd, route.gateway); err != nil || !same {
+			return err // still queued; the next pass sees the device's new route
+		}
+		// The assignment can still change in the milliseconds between that answer and this claim.
+		claimCtx = model.WithGatewayDispatch(claimCtx, to)
 	}
 	nonce, claimed, err := cproc.Api.MarkSent(model.WithDispatchRoute(claimCtx, string(path)), cmd.ID)
 	if err != nil {
@@ -932,7 +940,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 	// name. (See model.Command.DispatchNonce.)
 	msg, err := cproc.commandMessage(cmd, nonce, route)
 	if err == nil && route.gateway != "" {
-		msg.Value, err = cproc.gatewayEnvelope(tenantCtx, cmd, msg.Value)
+		msg.Value, err = gatewayEnvelope(cmd, msg.Value, to.StoreID, to.DeviceID, false)
 	}
 	if err != nil {
 		// The claim is already placed, so a marshal failure must undo it rather than
@@ -986,7 +994,7 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 		// This does not use the writer's socket, so nothing can prove later that a failed send
 		// ended: an unconfirmed one stays on record until the process stops.
 		barrier = messaging.PublishBarrier{}
-		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, nonce, msg.Value)
+		err = cproc.sendThroughGateway(tenantCtx, cmd, route.gateway, "sent", msg.Value)
 	} else {
 		barrier, notSent, err = messaging.WriteTracked(tenantCtx, writer, cmd.DeviceToken, msg)
 	}
@@ -1006,6 +1014,11 @@ func (cproc *CommandDeliveryProcessor) deliverCommand(ctx context.Context, cmd *
 				incr(cproc.ClaimsStranded, 1)
 				return errors.Join(err, deferErr)
 			}
+			return err
+		}
+		if route.gateway != "" {
+			// The gateway may have it. The command stays sent and is repeated under the same nonce;
+			// without an answer it ends with its outcome unknown.
 			return err
 		}
 		// The transport may already have confirmed the publish despite a lost

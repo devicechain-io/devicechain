@@ -86,7 +86,7 @@ func (p *GatewayCommandPublisher) PublishGatewayCommand(ctx context.Context, ten
 	return nil
 }
 
-// gatewayResponseTimeout bounds the handling of one answer, so a stalled store cannot hold the
+// gatewayResponseTimeout bounds the handling of one message, so a stalled store cannot hold the
 // subscription for ever.
 const gatewayResponseTimeout = 10 * time.Second
 
@@ -95,7 +95,23 @@ const gatewayResponseTimeout = 10 * time.Second
 // keeps it, and gives it again when the command is repeated.
 func SubscribeGatewayResponses(nc *nats.Conn, instanceId, area string,
 	handle func(ctx context.Context, subject string, body []byte)) error {
-	_, err := QueueSubscribeSynced(nc, GatewayResponsesWildcard(instanceId), area+"-gateway-responses", func(m *nats.Msg) {
+	return subscribeOnce(nc, GatewayResponsesWildcard(instanceId), area+"-gateway-responses", handle)
+}
+
+// DeviceReportsWildcard is the pattern over every report a device sends about itself.
+func DeviceReportsWildcard(instanceId string) string {
+	return DeviceScopedSubject(instanceId, "*", SubjectDeviceReports, "*")
+}
+
+// SubscribeDeviceReports hands every device's report to handle as it passes, once across the
+// replicas of area. It is a hint only: the report's own readers take it from the stream.
+func SubscribeDeviceReports(nc *nats.Conn, instanceId, area string,
+	handle func(ctx context.Context, subject string, body []byte)) error {
+	return subscribeOnce(nc, DeviceReportsWildcard(instanceId), area+"-device-reports", handle)
+}
+
+func subscribeOnce(nc *nats.Conn, subject, queue string, handle func(ctx context.Context, subject string, body []byte)) error {
+	_, err := QueueSubscribeSynced(nc, subject, queue, func(m *nats.Msg) {
 		ctx, cancel := context.WithTimeout(context.Background(), gatewayResponseTimeout)
 		defer cancel()
 		handle(ctx, m.Subject, m.Data)

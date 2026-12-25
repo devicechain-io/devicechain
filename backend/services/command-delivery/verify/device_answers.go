@@ -42,6 +42,13 @@ func newDeviceAnswers[V any]() deviceAnswers[V] {
 	return deviceAnswers[V]{now: time.Now, known: make(map[deviceKey]deviceAnswer[V])}
 }
 
+// remember stores one answer.
+func (a *deviceAnswers[V]) remember(tenant, device string, value V) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.known[deviceKey{tenant, device}] = deviceAnswer[V]{value: value, expires: a.now().Add(pullTTL)}
+}
+
 // lookup answers for every device, or for those decided before the first failed chunk, together
 // with its error. ask returns what it was told; a device it leaves out has the zero answer.
 func (a *deviceAnswers[V]) lookup(ctx context.Context, devices []string,

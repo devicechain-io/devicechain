@@ -30,14 +30,13 @@ type routing struct {
 	source string
 	// gateway is the gateway the command goes through, empty for a device that is reached
 	// directly. Nothing else is set then: no adapter takes part.
-	gateway   string
-	gatewayID uint64
+	gateway string
 }
 
 // routeFor is the routing of one device's presence state.
 func routeFor(s presence.State) routing {
 	if s.Gateway != "" {
-		return routing{gateway: s.Gateway, gatewayID: s.GatewayID}
+		return routing{gateway: s.Gateway}
 	}
 	return routingOf(s.Known, s.Source)
 }

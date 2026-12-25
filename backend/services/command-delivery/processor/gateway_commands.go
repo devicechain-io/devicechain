@@ -4,10 +4,11 @@
 package processor
 
 import (
+	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
+	"github.com/devicechain-io/dc-microservice/streams"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 )
@@ -27,9 +30,9 @@ type GatewayCommandSender interface {
 
 // gatewayStore is what the gateway route keeps beside a command. *model.Api implements it.
 type gatewayStore interface {
-	GatewayPublishUncertain(ctx context.Context, id uint, nonce string) error
-	GatewayFirstSent(ctx context.Context, id uint) (sql.NullTime, error)
-	DueGatewayRepeats(ctx context.Context, now time.Time, perTenant, limit int) ([]model.CommandGatewayDispatch, error)
+	GatewayRepeatTenants(ctx context.Context, now time.Time) ([]string, error)
+	DueGatewayRepeats(ctx context.Context, now time.Time, limit int) ([]model.CommandGatewayDispatch, error)
+	GatewayConnected(ctx context.Context, gateway string, now time.Time) error
 	ReadyGatewayRepeats(ctx context.Context, due []model.CommandGatewayDispatch, now time.Time) ([]model.GatewayRepeat, error)
 	ClaimGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, now time.Time) (bool, error)
 	ReturnGatewayRepeat(ctx context.Context, d model.CommandGatewayDispatch, at time.Time) error
@@ -39,144 +42,126 @@ type gatewayStore interface {
 	BrokerDispatchEnforced(ctx context.Context) (bool, error)
 }
 
-// withGatewayFields adds what only a gateway reads to a device's command envelope. The gateway
-// forwards the envelope, and a device ignores fields it does not know.
-func withGatewayFields(envelope []byte, expiresAt, firstSentAt sql.NullTime) ([]byte, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(envelope, &fields); err != nil {
+// gatewayEnvelope adds what only a gateway reads to a device's command envelope: when the command
+// expires, because the gateway may hold it, the agent store and the device it is for, and whether
+// it was sent before. The gateway forwards the envelope, and a device ignores fields it does not
+// know.
+func gatewayEnvelope(cmd *model.Command, envelope []byte, storeID string, deviceID uint64, repeated bool) ([]byte, error) {
+	var fields map[string]any
+	dec := json.NewDecoder(bytes.NewReader(envelope))
+	dec.UseNumber()
+	if err := dec.Decode(&fields); err != nil {
 		return nil, err
 	}
-	for name, at := range map[string]sql.NullTime{"expiresAt": expiresAt, "firstSentAt": firstSentAt} {
-		if at.Valid {
-			fields[name], _ = json.Marshal(at.Time.UTC().Format(time.RFC3339Nano))
-		}
+	fields["storeId"], fields["deviceIncarnation"] = storeID, strconv.FormatUint(deviceID, 10)
+	if cmd.ExpiresAt.Valid {
+		fields["expiresAt"] = cmd.ExpiresAt.Time.UTC().Format(time.RFC3339Nano)
+	}
+	if repeated {
+		fields["repeated"] = true
 	}
 	return json.Marshal(fields)
 }
 
-// gatewayEnvelope is the envelope of a fresh dispatch through a gateway: when the command
-// expires, because the gateway may hold it, and since when an earlier attempt may have arrived.
-func (cproc *CommandDeliveryProcessor) gatewayEnvelope(ctx context.Context, cmd *model.Command, envelope []byte) ([]byte, error) {
-	store, ok := cproc.Api.(gatewayStore)
-	if !ok {
-		return nil, errors.New("no store for commands sent through a gateway")
+// gatewayNow asks which gateway carries the command's device at this moment. It answers false when
+// that is not gateway any more, or the device is not the one the command was made for.
+func (cproc *CommandDeliveryProcessor) gatewayNow(ctx context.Context, cmd *model.Command, gateway string) (model.GatewayDispatch, bool, error) {
+	if cproc.Gateways == nil {
+		return model.GatewayDispatch{}, false, errors.New("nobody can say which gateway carries a device")
 	}
-	first, err := store.GatewayFirstSent(ctx, cmd.ID)
-	if err != nil {
-		return nil, err
-	}
-	return withGatewayFields(envelope, cmd.ExpiresAt, first)
+	g, err := cproc.Gateways.CurrentGateway(ctx, cmd.DeviceToken)
+	ok := err == nil && g.Token == gateway && g.StoreID != "" && g.Enabled &&
+		(!cmd.DeviceIncarnation.Valid || uint64(cmd.DeviceIncarnation.Int64) == g.DeviceID)
+	return model.GatewayDispatch{Token: g.Token, StoreID: g.StoreID, DeviceID: g.DeviceID}, ok, err
 }
 
-// sendThroughGateway publishes a claimed command to its gateway. A failure that may still have
-// reached the gateway is recorded before the caller releases the claim.
-func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, cmd *model.Command, gateway, nonce string, envelope []byte) error {
+// sendThroughGateway publishes a command to its gateway. Only ErrDevicePublishUnavailable says that
+// nothing was sent; after any other error the gateway may have the command.
+func (cproc *CommandDeliveryProcessor) sendThroughGateway(ctx context.Context, cmd *model.Command, gateway, sent string, envelope []byte) error {
 	if cproc.GatewayCommands == nil {
 		return messaging.ErrDevicePublishUnavailable
 	}
 	err := cproc.GatewayCommands.PublishGatewayCommand(ctx, cmd.TenantId, gateway, cmd.DeviceToken, envelope)
-	if err == nil {
-		incrLabel(cproc.GatewayCommandsTotal, "sent")
-		return nil
-	}
-	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
+	switch {
+	case err == nil:
+		incrLabel(cproc.GatewayCommandsTotal, sent)
+	case errors.Is(err, messaging.ErrDevicePublishUnavailable):
 		incrLabel(cproc.GatewayCommandsTotal, "not_listening")
-		return err
-	}
-	incrLabel(cproc.GatewayCommandsTotal, "unconfirmed")
-	if store, ok := cproc.Api.(gatewayStore); ok {
-		if rerr := store.GatewayPublishUncertain(ctx, cmd.ID, nonce); rerr != nil {
-			log.Error().Err(rerr).Str("command", cmd.Token).
-				Msg("Could not record that a gateway may already hold this command.")
-			return errors.Join(err, rerr)
-		}
+	default:
+		incrLabel(cproc.GatewayCommandsTotal, "unconfirmed")
 	}
 	return err
 }
 
-// One sweep repeats at most this many commands, and at most this many of one tenant. The rest are
-// the longest overdue next time.
-const (
-	gatewayRepeatLimit       = 500
-	gatewayRepeatTenantLimit = 100
-)
+// gatewayRepeatLimit is how many commands one sweep repeats for one tenant. The rest are the
+// longest overdue next time.
+const gatewayRepeatLimit = 100
 
 // repeatGatewayCommands sends commands to their gateways again when no answer has come.
 //
 // The broker hands a command to a connected gateway once and keeps no copy, and it keeps no copy
 // of the answer for this service either. One repeat covers both losses: a gateway that never got
 // the command takes it now, and one that did answers again without acting twice, because the
-// repeat is the SAME dispatch (same token, same nonce). Callers hold the sweep lock.
+// repeat is the SAME dispatch (same token, same nonce, same store). Callers hold the sweep lock.
 func (cproc *CommandDeliveryProcessor) repeatGatewayCommands(ctx context.Context, now time.Time) {
 	store, ok := cproc.Api.(gatewayStore)
 	if !ok || cproc.GatewayCommands == nil {
 		return
 	}
-	// System context: this finds overdue dispatches of every tenant. Each is then handled in its own.
-	due, err := store.DueGatewayRepeats(core.WithSystemContext(ctx), now, gatewayRepeatTenantLimit, gatewayRepeatLimit)
+	tenants, err := store.GatewayRepeatTenants(ctx, now)
 	if err != nil {
 		log.Error().Err(err).Msg("Could not read the gateway commands to send again; the next sweep will.")
 		return
 	}
-	var tenants []string
-	byTenant := map[string][]model.CommandGatewayDispatch{}
-	for _, d := range due {
-		if byTenant[d.TenantId] == nil {
-			tenants = append(tenants, d.TenantId)
-		}
-		byTenant[d.TenantId] = append(byTenant[d.TenantId], d)
-	}
-	for _, tenant := range tenants {
-		if ctx.Err() != nil {
-			return
-		}
+	if _, err := core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
 		if cproc.tenantDeleted(tenant) {
-			continue
+			return nil
 		}
-		if err := cproc.repeatTenantGatewayCommands(core.WithTenant(ctx, tenant), store, byTenant[tenant], now); err != nil {
+		err := cproc.repeatTenantGatewayCommands(ctx, store, now)
+		if err != nil {
 			log.Warn().Err(err).Str("tenant", tenant).
 				Msg("Could not send every overdue command to its gateway again; a later sweep will.")
 		}
+		return err
+	}); err != nil {
+		log.Error().Err(err).Msg("The pass that sends gateway commands again did not finish.")
 	}
 }
 
-// repeatTenantGatewayCommands repeats one tenant's overdue dispatches. A dispatch is repeated only
-// to the gateway its device is behind now: a device that moved, or whose gateway was replaced
-// under the same token, keeps waiting for the answer to what was sent.
-func (cproc *CommandDeliveryProcessor) repeatTenantGatewayCommands(ctx context.Context, store gatewayStore,
-	due []model.CommandGatewayDispatch, now time.Time) error {
+// repeatTenantGatewayCommands repeats one tenant's overdue dispatches.
+func (cproc *CommandDeliveryProcessor) repeatTenantGatewayCommands(ctx context.Context, store gatewayStore, now time.Time) error {
 	later := now.Add(model.GatewayRepeatAfter)
+	due, err := store.DueGatewayRepeats(ctx, now, gatewayRepeatLimit)
+	if err != nil {
+		return err
+	}
 	ready, err := store.ReadyGatewayRepeats(ctx, due, now)
 	if err != nil {
 		return err
 	}
-	commands := make([]*model.Command, len(ready))
-	for i := range ready {
-		commands[i] = ready[i].Command
-	}
-	states := cproc.presenceStates(ctx, distinctDevices(commands))
 	var waiting []model.CommandGatewayDispatch
 	var failed error
 	silent := map[string]bool{}
 	for _, repeat := range ready {
-		d, state := repeat.Dispatch, states[repeat.Command.DeviceToken]
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if silent[d.Gateway] || state.GatewayUnavailable || state.Gateway != d.Gateway || state.GatewayID != d.GatewayId {
-			waiting = append(waiting, d)
+		gateway := repeat.Dispatch.Gateway
+		if silent[gateway] {
+			waiting = append(waiting, repeat.Dispatch)
 			continue
 		}
 		answering, err := cproc.repeatGatewayCommand(ctx, store, repeat, now, later)
-		silent[d.Gateway] = !answering
+		silent[gateway] = !answering
 		failed = errors.Join(failed, err)
 	}
 	return errors.Join(failed, store.RescheduleGatewayRepeats(ctx, waiting, &later))
 }
 
-// repeatGatewayCommand sends one dispatch again. It answers false when the gateway did not take
-// it, or when the tenant enforces claims and may not use a gateway: that speaks for everything
-// else due at that gateway.
+// repeatGatewayCommand sends one dispatch again, if its device is still behind that gateway and the
+// agent there still has the store it was sent to. Otherwise the command keeps waiting for the
+// answer to what was sent. It answers false when the gateway did not take it, or when the tenant
+// enforces claims and may not use a gateway: that speaks for everything else due at that gateway.
 func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context, store gatewayStore,
 	repeat model.GatewayRepeat, now, later time.Time) (bool, error) {
 	d := repeat.Dispatch
@@ -184,7 +169,7 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	if err != nil {
 		return true, err
 	}
-	body, err := withGatewayFields(msg.Value, repeat.Command.ExpiresAt, repeat.FirstSentAt)
+	body, err := gatewayEnvelope(repeat.Command, msg.Value, d.StoreId, d.DeviceId, true)
 	if err != nil {
 		return true, err
 	}
@@ -192,23 +177,44 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	if err != nil {
 		return true, err
 	}
-	if enforced {
-		return false, store.RescheduleGatewayRepeats(ctx, []model.CommandGatewayDispatch{d}, &later)
+	to, same, err := cproc.gatewayNow(ctx, repeat.Command, d.Gateway)
+	if err != nil {
+		return false, err
 	}
+	if enforced || !same || to.StoreID != d.StoreId || to.DeviceID != d.DeviceId {
+		return !enforced, store.RescheduleGatewayRepeats(ctx, []model.CommandGatewayDispatch{d}, &later)
+	}
+	// The assignment can still change in the milliseconds between that answer and this claim.
 	if claimed, err := store.ClaimGatewayRepeat(ctx, d, now); err != nil || !claimed {
 		return true, err
 	}
-	err = cproc.GatewayCommands.PublishGatewayCommand(ctx, d.TenantId, d.Gateway, repeat.Command.DeviceToken, body)
+	err = cproc.sendThroughGateway(ctx, repeat.Command, d.Gateway, "repeated", body)
 	if errors.Is(err, messaging.ErrDevicePublishUnavailable) {
-		incrLabel(cproc.GatewayCommandsTotal, "not_listening")
 		return false, store.ReturnGatewayRepeat(ctx, d, later)
 	}
-	if err != nil {
-		incrLabel(cproc.GatewayCommandsTotal, "unconfirmed")
-		return false, err
+	return err == nil, err
+}
+
+// HandleGatewayReport hears every device's reports for one thing: an edge agent that has just
+// connected. A report nobody heard costs time only, because the repeats go on as scheduled.
+func (cproc *CommandDeliveryProcessor) HandleGatewayReport(ctx context.Context, subject string, body []byte) {
+	if !bytes.Contains(body, []byte(ota.KindEdgeStatus)) {
+		return
 	}
-	incrLabel(cproc.GatewayCommandsTotal, "repeated")
-	return true, nil
+	report, err := ota.DecodeDeviceReport(body)
+	if err != nil || report.EdgeStatus == nil || !report.EdgeStatus.Agent.Connected {
+		return
+	}
+	tenantCtx, tenant, ok := messaging.TenantContextFromSubject(ctx, subject)
+	gateway, parsed := messaging.ParseDeviceFromScopedSubject(subject, streams.DeviceReports)
+	store, stored := cproc.Api.(gatewayStore)
+	if !ok || !parsed || !stored || cproc.tenantDeleted(tenant) {
+		return
+	}
+	if err := store.GatewayConnected(tenantCtx, gateway, time.Now()); err != nil {
+		log.Warn().Err(err).Str("tenant", tenant).Str("gateway", gateway).
+			Msg("Could not make a connected gateway's open commands due; they are sent again as scheduled.")
+	}
 }
 
 // HandleGatewayResponse records one answer a gateway sent for a device behind it. A failure is

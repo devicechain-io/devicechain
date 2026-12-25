@@ -13,7 +13,7 @@ import (
 //
 //	up  {"v":1,"kind":"edge.status","agent":{"version":"2.1.0","os":"linux","arch":"arm64",
 //	     "startedAt":"…","everySeconds":60,"backlogEvents":12,"backlogBytes":4096,
-//	     "droppedEvents":0,"commandsEnabled":true,"waitingCommands":0}}
+//	     "droppedEvents":0,"commandsEnabled":true,"waitingCommands":0,"storeId":"…","connected":true}}
 const KindEdgeStatus = "edge.status"
 
 // The bounds of EverySeconds, how often an agent reports.
@@ -46,7 +46,14 @@ type EdgeAgentStatus struct {
 	// WaitingCommands are the commands the agent holds for devices that have not taken them.
 	CommandsEnabled bool  `json:"commandsEnabled"`
 	WaitingCommands int64 `json:"waitingCommands"`
+	// StoreID names the store that remembers which commands this agent has had. A command belongs
+	// to one store, so an agent must name its own to be sent any.
+	StoreID string `json:"storeId,omitempty"`
+	// Connected marks the first report after the agent connected.
+	Connected bool `json:"connected,omitempty"`
 }
+
+var edgeStoreGrammar = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 var edgePlatformGrammar = regexp.MustCompile(`^[a-z0-9]{1,32}$`)
 
@@ -66,6 +73,8 @@ func (r EdgeStatusReport) Validate() error {
 		return fmt.Errorf("ota: agent startedAt is required")
 	case a.EverySeconds < MinEdgeStatusSeconds || a.EverySeconds > MaxEdgeStatusSeconds:
 		return fmt.Errorf("ota: agent everySeconds must be from %d to %d", MinEdgeStatusSeconds, MaxEdgeStatusSeconds)
+	case a.CommandsEnabled != edgeStoreGrammar.MatchString(a.StoreID):
+		return fmt.Errorf("ota: an agent that takes commands, and no other, names its store by a UUID")
 	case min(a.BacklogEvents, a.BacklogBytes, a.DroppedEvents, a.WaitingCommands) < 0:
 		return fmt.Errorf("ota: agent counts must not be negative")
 	}

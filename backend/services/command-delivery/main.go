@@ -185,6 +185,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		tenantLifecycleGate(servicePeers, safetyGates),
 		withGateways(withPullChannels(presenceGate)), deadLetters, DeliveryMetrics)
 	CommandDeliveryProcessor.GatewayCommands = messaging.NewGatewayCommandPublisher(nmgr.Conn, Microservice.InstanceId)
+	CommandDeliveryProcessor.Gateways = gatewayResolver
 	if err := wireBrokerDispatch(); err != nil {
 		return err
 	}
@@ -242,6 +243,10 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// before the store is.
 	if err := messaging.SubscribeGatewayResponses(nmgr.Conn(), Microservice.InstanceId, Microservice.FunctionalArea,
 		CommandDeliveryProcessor.HandleGatewayResponse); err != nil {
+		return err
+	}
+	if err := messaging.SubscribeDeviceReports(nmgr.Conn(), Microservice.InstanceId, Microservice.FunctionalArea,
+		CommandDeliveryProcessor.HandleGatewayReport); err != nil {
 		return err
 	}
 

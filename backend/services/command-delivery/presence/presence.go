@@ -54,8 +54,6 @@ type State struct {
 	// Gateway is the gateway that carries this device's commands, empty when none does. The
 	// presence above is then the gateway's. Set by WithGateways, never by a projection.
 	Gateway string
-	// GatewayID is that gateway's device identity.
-	GatewayID uint64
 	// GatewayUnavailable means the device's gateway could not be resolved, or is disabled.
 	GatewayUnavailable bool
 }

@@ -27,6 +27,7 @@ type edgeAgentSnapshot struct {
 	DroppedEvents   int64     `gorm:"not null"`
 	CommandsEnabled bool      `gorm:"not null"`
 	WaitingCommands int64     `gorm:"not null"`
+	StoreId         string    `gorm:"not null;size:36"`
 }
 
 func (edgeAgentSnapshot) TableName() string { return "edge_agents" }

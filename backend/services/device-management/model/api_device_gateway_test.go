@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -314,12 +315,16 @@ func TestCommandGatewaysNamesEachChildsGateway(t *testing.T) {
 	_, err := api.UpdateDevice(ctx, "gw2", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
 	require.NoError(t, err)
 
+	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&EdgeAgent{}))
+	store := "5f0c2a52-9a53-4a0e-8d0c-3a4f4b1f2c11"
+	require.NoError(t, api.ApplyEdgeAgentStatus(ctx, "gw", ota.EdgeAgentStatus{Version: "2.1.0", CommandsEnabled: true, StoreID: store}, time.Now()))
+
 	ask := []string{"c1", "c2", "alone", "gw", "no-such", "c1"}
 	got, err := api.CommandGateways(ctx, ask)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []CommandGateway{
-		{DeviceToken: "c1", GatewayToken: "gw", GatewayID: deviceOf(t, api, ctx, "gw").ID, Enabled: true},
-		{DeviceToken: "c2", GatewayToken: "gw2", GatewayID: deviceOf(t, api, ctx, "gw2").ID}}, got)
+		{DeviceToken: "c1", GatewayToken: "gw", DeviceID: deviceOf(t, api, ctx, "c1").ID, StoreID: store, Enabled: true},
+		{DeviceToken: "c2", GatewayToken: "gw2", DeviceID: deviceOf(t, api, ctx, "c2").ID}}, got)
 
 	got, err = api.CommandGateways(core.WithTenant(context.Background(), "other"), ask)
 	require.NoError(t, err)

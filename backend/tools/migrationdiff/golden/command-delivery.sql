@@ -656,7 +656,7 @@ CREATE INDEX idx_campaign_elements_due ON "command-delivery".campaign_elements U
 CREATE INDEX idx_campaign_elements_due_campaign ON "command-delivery".campaign_elements USING btree (tenant_id, campaign_id, due_at) WHERE ((status)::text = 'PENDING'::text);
 CREATE INDEX idx_command_batches_retry_of ON "command-delivery".command_batches USING btree (tenant_id, retry_of) WHERE (retry_of IS NOT NULL);
 CREATE INDEX idx_command_control_verdicts_refresh ON "command-delivery".command_control_verdicts USING btree (refresh_after);
-CREATE INDEX idx_command_gateway_dispatches_due ON "command-delivery".command_gateway_dispatches USING btree (repeat_at) WHERE (repeat_at IS NOT NULL);
+CREATE INDEX idx_command_gateway_dispatches_due ON "command-delivery".command_gateway_dispatches USING btree (tenant_id, repeat_at) WHERE (repeat_at IS NOT NULL);
 CREATE INDEX idx_commands_batch_token ON "command-delivery".commands USING btree (tenant_id, batch_token) WHERE ((batch_token IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_commands_device_time ON "command-delivery".commands USING btree (tenant_id, device_token, COALESCE(sent_time, queued_time)) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_commands_dispatchable_status ON "command-delivery".commands USING btree (status, id) WHERE ((deleted_at IS NULL) AND ((status)::text = ANY ((ARRAY['QUEUED'::character varying, 'HELD'::character varying])::text[])));
@@ -967,10 +967,11 @@ CREATE TABLE "command-delivery".command_gateway_dispatches (
  command_id bigint NOT NULL,
  dispatch_nonce text NOT NULL,
  gateway character varying(128) NOT NULL,
- gateway_id bigint DEFAULT 0 NOT NULL,
+ store_id character varying(36) NOT NULL,
+ device_id bigint NOT NULL,
+ first_sent_at timestamp with time zone NOT NULL,
  repeats bigint DEFAULT 0 NOT NULL,
- repeat_at timestamp with time zone,
- first_sent_at timestamp with time zone
+ repeat_at timestamp with time zone
 );
 CREATE TABLE "command-delivery".command_shadow_boots (
  boot_id text NOT NULL,

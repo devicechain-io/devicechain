@@ -31,6 +31,8 @@ type EdgeAgent struct {
 	DroppedEvents   int64
 	CommandsEnabled bool
 	WaitingCommands int64
+	// StoreId is the agent's command store, empty when the agent takes no commands.
+	StoreId string
 }
 
 func (EdgeAgent) AuditExempt() bool { return true }
@@ -54,7 +56,7 @@ func (api *Api) ApplyEdgeAgentStatus(ctx context.Context, gatewayToken string, s
 	row := EdgeAgent{TenantId: tenant, DeviceId: id, Version: s.Version, OS: s.OS, Arch: s.Arch,
 		StartedAt: s.StartedAt.UTC(), ReportedAt: reportedAt.UTC(), EverySeconds: s.EverySeconds,
 		BacklogEvents: s.BacklogEvents, BacklogBytes: s.BacklogBytes, DroppedEvents: s.DroppedEvents,
-		CommandsEnabled: s.CommandsEnabled, WaitingCommands: s.WaitingCommands}
+		CommandsEnabled: s.CommandsEnabled, WaitingCommands: s.WaitingCommands, StoreId: s.StoreID}
 	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockConfigurationParent(tx, id); err != nil {
 			return refuseUnknownReporter(err)

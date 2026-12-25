@@ -12,7 +12,7 @@ import (
 
 const edgeStatus = `{"v":1,"kind":"edge.status","agent":{"version":"2.1.0","os":"linux","arch":"arm64",` +
 	`"startedAt":"2026-12-25T10:00:00Z","everySeconds":60,"backlogEvents":12,"backlogBytes":4096,` +
-	`"droppedEvents":0,"commandsEnabled":true,"waitingCommands":2}}`
+	`"droppedEvents":0,"commandsEnabled":true,"waitingCommands":2,"storeId":"5f0c2a52-9a53-4a0e-8d0c-3a4f4b1f2c11","connected":true}}`
 
 func TestEdgeStatusDecodes(t *testing.T) {
 	r, err := DecodeDeviceReport([]byte(edgeStatus))
@@ -27,6 +27,7 @@ func TestEdgeStatusDecodes(t *testing.T) {
 		"odd platform":     {`"arm64"`, `"arm 64"`},
 		"no start":         {`"startedAt":"2026-12-25T10:00:00Z",`, ``},
 		"reports too fast": {`"everySeconds":60`, `"everySeconds":1`},
+		"no store":         {`"storeId":"5f0c2a52-9a53-4a0e-8d0c-3a4f4b1f2c11",`, ``},
 		"negative":         {`"backlogEvents":12`, `"backlogEvents":-1`},
 		"update keys":      {`"v":1,`, `"v":1,"component":"agent",`},
 	} {

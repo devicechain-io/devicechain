@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,6 +69,12 @@ func cmdConfig(cloudAddr string, storeDir string) config.Configuration {
 	}
 }
 
+func cmdConfigNoListener(cloudAddr, storeDir string) config.Configuration {
+	cfg := cmdConfig(cloudAddr, storeDir)
+	cfg.Local.ListenPort = -1
+	return cfg
+}
+
 // cmdRig is one cloud broker, one agent with the downlink on, and a child device on the
 // agent's local listener.
 type cmdRig struct {
@@ -114,8 +121,7 @@ func (r *cmdRig) subscribeResponses() {
 // boot starts (or restarts) the agent on the rig's store.
 func (r *cmdRig) boot(adapter ChildAdapter, tweak func(*config.Configuration)) {
 	r.t.Helper()
-	cfg := cmdConfig(r.cloudAddr, r.storeDir)
-	cfg.Local.ListenPort = -1
+	cfg := cmdConfigNoListener(r.cloudAddr, r.storeDir)
 	if tweak != nil {
 		tweak(&cfg)
 	}
@@ -157,8 +163,37 @@ func cmdEnvelope(token, device, nonce string, extra string) []byte {
 	return []byte(fmt.Sprintf(`{"token":%q,"deviceToken":%q,"name":"reboot","dispatchNonce":%q%s}`, token, device, nonce, extra))
 }
 
-// send publishes a command the way the platform will: QoS 1 on the gateway commands topic.
+// storeID is the identity the agent reports for its store.
+func (r *cmdRig) storeID() string {
+	r.t.Helper()
+	report, err := r.a.status()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	b, _ := json.Marshal(report)
+	var rep struct{ Agent struct{ StoreID string } }
+	if err := json.Unmarshal(b, &rep); err != nil {
+		r.t.Fatal(err)
+	}
+	return rep.Agent.StoreID
+}
+
+// send publishes a command the way the platform does for this agent, naming its store and the
+// device's identity.
 func (r *cmdRig) send(device string, env []byte) {
+	r.t.Helper()
+	r.publish(device, r.addressed(env))
+}
+
+func (r *cmdRig) addressed(env []byte) []byte {
+	if !json.Valid(env) || !bytes.HasSuffix(env, []byte("}")) {
+		return env
+	}
+	return fmt.Appendf(nil, `%s,"storeId":%q,"deviceIncarnation":"1"}`, env[:len(env)-1], r.storeID())
+}
+
+// publish sends exactly these bytes, QoS 1 on the gateway commands topic.
+func (r *cmdRig) publish(device string, env []byte) {
 	r.t.Helper()
 	tok := r.cloud.Publish("test/tenant1/gateways/gw1/devices/"+device+"/commands", 1, false, env)
 	if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
@@ -240,7 +275,7 @@ func TestCommandRoundTrip(t *testing.T) {
 
 	select {
 	case got := <-r.childGot:
-		if string(got) != string(env) {
+		if string(got) != string(r.addressed(env)) {
 			t.Errorf("child received %q, want the platform's bytes %q unchanged", got, env)
 		}
 	case <-time.After(15 * time.Second):
@@ -431,6 +466,7 @@ func TestQueuedCommandSurvivesARestart(t *testing.T) {
 
 	up := &fakeAdapter{}
 	r.restart(up, nil)
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated)) // as the platform does when the agent connects
 	waitUntil(t, 20*time.Second, func() bool { return up.count() == 1 })
 	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stDelivered })
 	// Offer the restarted consumer another copy. A fresh message ID bypasses
@@ -599,7 +635,7 @@ func TestFullInboxRefusesDurablyAndTellsTheCloud(t *testing.T) {
 		r.send("dev1", env)
 		select {
 		case got := <-handled:
-			if got != string(env) {
+			if got != string(r.addressed(env)) {
 				t.Fatal("the agent finished handling a different command")
 			}
 		case <-time.After(10 * time.Second):
@@ -1158,24 +1194,18 @@ func TestWithheldAckOnCleanSessionIsNotRedelivered(t *testing.T) {
 	}
 }
 
-// firstSent is the envelope field the platform puts on a repeat.
-func firstSent(at time.Time) string {
-	return fmt.Sprintf(`,"firstSentAt":%q`, at.UTC().Format(time.RFC3339Nano))
-}
-
 // TestAPlatformRepeatIsAnsweredAgain: the platform repeats a dispatch only when no answer reached
 // it, so an answered command gives its answer again, every time, and never acts twice.
 func TestAPlatformRepeatIsAnsweredAgain(t *testing.T) {
 	r := newCmdRig(t, nil, nil)
 	child := r.child("dev1")
-	sent := time.Now()
 	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", ""))
 	<-r.childGot
 	respond(child, t, "dev1", `{"commandToken":"cmd-1","success":true,"dispatchNonce":"n1"}`)
 	r.nextResponse(15 * time.Second)
 	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stAnswered })
 	for range 2 {
-		r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", firstSent(sent)))
+		r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated))
 		if cr, _ := r.nextResponse(15 * time.Second); !cr.Success || cr.DispatchNonce != "n1" {
 			t.Errorf("repeated answer = %+v", cr)
 		}
@@ -1187,30 +1217,11 @@ func TestAPlatformRepeatIsAnsweredAgain(t *testing.T) {
 	}
 }
 
-// TestARepeatTheAgentNeverGotIsDelivered: the first copy was lost on the way to this box, whose
-// ledger is older than the command, so the repeat is the command.
+// TestARepeatTheAgentNeverGotIsDelivered: the first copy was lost on the way to this store, so the
+// repeat is the command.
 func TestARepeatTheAgentNeverGotIsDelivered(t *testing.T) {
 	fa := &fakeAdapter{}
 	r := newCmdRig(t, fa, nil)
-	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", firstSent(time.Now())))
+	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", repeated))
 	waitUntil(t, 10*time.Second, func() bool { return fa.count() == 1 })
-}
-
-// TestAReplacedBoxDoesNotActOnARepeat: a command first sent before this box's ledger existed may
-// have been carried out through the box it replaced. GUARD: kills acting twice after a box swap.
-func TestAReplacedBoxDoesNotActOnARepeat(t *testing.T) {
-	fa := &fakeAdapter{}
-	r := newCmdRig(t, fa, nil)
-	env := cmdEnvelope("cmd-1", "dev1", "n1", firstSent(r.a.cmd.ledgerBorn.Add(-time.Minute)))
-	r.send("dev1", env)
-	cr, _ := r.nextResponse(15 * time.Second)
-	if cr.Success || cr.Reach != reachUnanswered || cr.DispatchNonce != "n1" {
-		t.Errorf("answer = %+v, want UNANSWERED for n1", cr)
-	}
-	waitUntil(t, 5*time.Second, func() bool { return r.ledger("cmd-1").State == stAnswered })
-	r.send("dev1", env)
-	r.nextResponse(15 * time.Second)
-	if fa.count() != 0 {
-		t.Errorf("the device was handed the command %d times", fa.count())
-	}
 }

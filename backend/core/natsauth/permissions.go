@@ -146,7 +146,7 @@ const (
 	// gateway's own accepts and notices subjects.
 	gatewayAcceptArea = "event-sources"
 	// gatewayCommandArea sends the commands of devices behind a gateway on the gateway's own
-	// subjects, and reads the answers the gateway sends for them.
+	// subjects, reads the answers the gateway sends for them, and hears when its agent connects.
 	gatewayCommandArea = "command-delivery"
 	// tenantPurgeArea erases a deleted tenant's data across every stream and bucket.
 	tenantPurgeArea = "user-management"
@@ -370,6 +370,7 @@ func controlGrant(g *grant, instance, area string) {
 	if area == gatewayCommandArea {
 		g.publish(messaging.GatewayCommandsWildcard(instance))
 		g.subscribe(messaging.GatewayResponsesWildcard(instance))
+		g.subscribe(messaging.DeviceReportsWildcard(instance))
 	}
 	if area == detectPurgeResponderArea {
 		g.subscribe(messaging.DetectPurgeSubject(instance))

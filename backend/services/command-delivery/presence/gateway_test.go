@@ -32,8 +32,12 @@ func (f fixedGateways) DeviceGateways(context.Context, []string) (map[string]Gat
 	return f.of, f.err
 }
 
+func (f fixedGateways) CurrentGateway(_ context.Context, device string) (Gateway, error) {
+	return f.of[device], f.err
+}
+
 func TestADeviceBehindAGatewayIsReachableWhenItsGatewayIs(t *testing.T) {
-	up, down := Gateway{Token: "up", Enabled: true}, Gateway{Token: "down", Enabled: true}
+	up, down := Gateway{Token: "up", StoreID: "s", Enabled: true}, Gateway{Token: "down", StoreID: "s", Enabled: true}
 	r := WithGateways(fixedStates{
 		"up":     {Known: true, Active: true, Asserted: true, Source: "mqtt1"},
 		"down":   {Known: true, Asserted: true, Source: "mqtt1"},
@@ -41,9 +45,11 @@ func TestADeviceBehindAGatewayIsReachableWhenItsGatewayIs(t *testing.T) {
 		"direct": {Known: true, Active: true, Asserted: true, Source: "mqtt1"},
 		"lwm2m":  {Known: true, Source: "lwm2m:x"},
 		"pull":   {PullChannel: true},
-	}, fixedGateways{of: map[string]Gateway{"quiet": up, "waits": down, "new": {Token: "never-seen", Enabled: true},
-		"off": {Token: "up"}, "direct": down, "lwm2m": down, "pull": up, "alone": {}}})
-	states, err := r.StatesFor(context.Background(), []string{"quiet", "waits", "new", "off", "direct", "lwm2m", "pull", "alone"})
+		// Directly connected before, away now: v2.0 holds its commands until it is back.
+		"never opted in": {Known: true, Asserted: true, Source: "mqtt1"},
+	}, fixedGateways{of: map[string]Gateway{"quiet": up, "waits": down, "new": {Token: "never-seen", StoreID: "s", Enabled: true},
+		"off": {Token: "up", StoreID: "s"}, "never opted in": {Token: "up", Enabled: true}, "direct": down, "lwm2m": down, "pull": up, "alone": {}}})
+	states, err := r.StatesFor(context.Background(), []string{"quiet", "waits", "new", "off", "direct", "lwm2m", "pull", "alone", "never opted in"})
 	require.NoError(t, err)
 	for token, want := range map[string]struct {
 		verdict Verdict
@@ -51,6 +57,7 @@ func TestADeviceBehindAGatewayIsReachableWhenItsGatewayIs(t *testing.T) {
 	}{
 		"quiet": {Dispatch, "up"}, "waits": {Hold, "down"}, "new": {Dispatch, "never-seen"}, "off": {Defer, ""},
 		"direct": {Dispatch, ""}, "lwm2m": {Dispatch, ""}, "pull": {Hold, ""}, "alone": {Dispatch, ""},
+		"never opted in": {Hold, ""},
 	} {
 		require.Equal(t, want.verdict, Decide(states[token], Capabilities{}), token)
 		require.Equal(t, want.gateway, states[token].Gateway, token)

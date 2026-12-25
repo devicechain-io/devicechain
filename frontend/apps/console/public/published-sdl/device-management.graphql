@@ -1323,14 +1323,16 @@ type EdgeAgentStatus {
     waitingCommands: Float!
 }
 
-"""Preview. The gateway that carries a device's commands."""
+"""Preview. The gateway a device is behind, and what sending a command through it needs."""
 type CommandGateway {
     """Token of the device behind the gateway."""
     deviceToken: String!
     """Token of the gateway device."""
     gatewayToken: String!
-    """Identity of the gateway device, in decimal. A gateway deleted and created again under the same token has another."""
-    gatewayId: String!
+    """Identity of the device, in decimal. A device deleted and created again under the same token has another."""
+    deviceId: String!
+    """The command store of the edge agent signed in as the gateway. Null when that agent has not reported that it takes commands: the device is then commanded as if it were behind no gateway."""
+    storeId: String
     """False while the gateway is disabled: nothing is sent through it."""
     enabled: Boolean!
 }
