@@ -264,7 +264,7 @@ class Drill:
         with self.device(tenant) as device:
             device.subscribe()
             owed["live"] = self.command(tenant, "live-" + step)
-            got = list(device.commands(45))
+            got = list(device.commands(75))  # a refused send is tried again after 30 s
         for name, token in owed.items():
             row[name] = [*row.get(name, []), got.count(token), *self.status(tenant, token)]
         print("delivered", step, json.dumps(row), flush=True)
