@@ -22,9 +22,9 @@ type policy struct {
 	ActivationEpoch *int64
 }
 
-// identity and release are the two owners' activation records; both services
+// activationIdentity and release are the two owners' activation records; both services
 // declare them with these columns.
-type identity struct {
+type activationIdentity struct {
 	TenantId                                      string `gorm:"primaryKey"`
 	Incarnation                                   uint
 	PlacementGroup                                int32
@@ -36,7 +36,7 @@ type identity struct {
 	CommittedAt, ReleasedAt                       *time.Time
 }
 
-func (identity) TableName() string { return "control_activation_identities" }
+func (activationIdentity) TableName() string { return "control_activation_identities" }
 
 type release struct {
 	controljournal.ActivationBinding
@@ -53,7 +53,7 @@ func (release) TableName() string { return "control_activation_releases" }
 func Tables(t testing.TB, db *gorm.DB) {
 	t.Helper()
 	if err := db.AutoMigrate(&controljournal.DeliveryHold{}, &policy{}, &controljournal.ActivationStage{},
-		&identity{}, &release{}); err != nil {
+		&activationIdentity{}, &release{}); err != nil {
 		t.Fatalf("control tables: %v", err)
 	}
 }
