@@ -1502,6 +1502,11 @@ shadow; the other near sets still cast none. Trees within 60 m of the quays cast
 **Rain wets the quay.** The ground darkens, puddles mirror the sky and a lamp's light is drawn out in them, by the
 rain's strength (`HarborWeathering.hlsl`). The water, the pins and the HUD are not touched by any of this.
 
+**In a browser** (Chrome on Windows, WebGL 2 through ANGLE on Direct3D 11, 1920x1080, Quadro P2200, headless, frame limit
+off) the offline preview starts and draws all of it at noon, in the storm and at night, with no shader error. Ten-second
+means were 4.7-10.2 ms after loading; the slowest spans, in the storm, had a p95 near 18 ms. Unity warns that its FSR upscaling
+shader is not supported: WebGL 2 cannot run it, and the player does not upscale. No other browser and no phone was tried.
+
 **A look check.** `-hp-look` holds fixed views of a recorded day without the HUD, and writes a PNG for each view and
 their frame times (`look.json`), to compare two builds from the same cameras at the same recorded moments:
 
