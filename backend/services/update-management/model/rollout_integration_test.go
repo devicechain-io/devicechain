@@ -68,7 +68,13 @@ func wireAsServing(t *testing.T, a *Api, podUID string) {
 	}
 	a.SetControlPolicySource(ordinaryPolicy)
 	require.NoError(t, a.StartControlIssuer(context.Background(), podUID))
-	t.Cleanup(func() { require.NoError(t, a.RetireControlIssuer(context.Background())) })
+	t.Cleanup(func() {
+		// A test that empties or takes over the registry leaves no row of this process to retire,
+		// which the retirement reports as a refusal.
+		if err := a.RetireControlIssuer(context.Background()); err != nil {
+			require.ErrorIs(t, err, errUpdateDeferred)
+		}
+	})
 }
 
 func newPGRollouts(t *testing.T, n int) *pgRollouts {
