@@ -498,6 +498,9 @@ func newReservationHarness(t *testing.T, name string) *reservationHarness {
 		result: control.OutcomeAdmitted, code: codes.Content}
 	c := &reservationConn{h: h}
 	h.d = NewDispatcher(nil, &fakePublisher{}, c, NewOps(), nil, nil, Metrics{}, Options{})
+	// Only a dispatcher that does not fence its sends reserves: an enforcing build refuses the
+	// reservation path outright (TestFenceDoesNotAcceptOldReservation).
+	h.d.fenceCommands = false
 	h.d.reservations = &dispatchReservations{client: h, proofs: h, outbox: h, singleDatagram: func(mux.Conn) func() int32 {
 		return func() int32 { c.mid++; return c.mid }
 	}}

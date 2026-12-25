@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/plgd-dev/go-coap/v3/message"
@@ -46,6 +47,7 @@ type routeCD struct {
 	onConfirm func()
 	onRotate  func(string)
 	confirm   string
+	ordinary  bool // the tenant does not enforce, on a build that does
 }
 
 func (cd *routeCD) Query(_ context.Context, target, tenant, query string, vars map[string]any, out any) error {
@@ -90,6 +92,9 @@ func (cd *routeCD) Query(_ context.Context, target, tenant, query string, vars m
 			cd.afterMark()
 		}
 	} else if cd.status == "SENT" && previous == cd.nonce && previous != "" {
+		if cd.ordinary {
+			next = cmddownlink.ShadowDispatchPrefix + next
+		}
 		switch cd.confirm {
 		case "shadow":
 			next = cmddownlink.ShadowDispatchPrefix + next
@@ -176,6 +181,10 @@ func (dev *routeDevice) pod(cd *routeCD) *Dispatcher {
 
 func (dev *routeDevice) newPod(cd *routeCD, fenced bool) *Dispatcher {
 	cd.t.Helper()
+	// An enforcing build has no unfenced pod: the pod a test asks for without fencing is an
+	// ordinary tenant's, and command-delivery tags its confirmations SHADOW.
+	cd.ordinary = control.Enforced && !fenced
+	fenced = fenced || control.Enforced
 	var opts []udp.Option
 	if fenced {
 		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))
@@ -196,7 +205,7 @@ func (dev *routeDevice) newPod(cd *routeCD, fenced bool) *Dispatcher {
 		NewCommandClaimer(cd, "cd"), Metrics{}, Options{Parker: NewCommandParker(cd, "cd"),
 			Workers: 1, ReadPacer: core.NewReadPacer(nil, "device commands").UseClock(core.VirtualClock())})
 	table.SetOnLive(d.OnLive)
-	require.False(cd.t, d.fenceCommands, "SHADOW startup must retain the original executor")
+	require.Equal(cd.t, control.Enforced, d.fenceCommands, "startup follows the build constant")
 	if fenced {
 		d.fenceCommands = true
 	}
@@ -316,12 +325,19 @@ func TestCommandSendConformance(t *testing.T) {
 			Payload: strptr(`{"batteryLevel":42,"firmwareVersion":"42","manufacturer":"42","missing":[],"modelNumber":"42","serialNumber":"42"}`)}}
 	}
 	// Off-path expectations pinned at 04967d92a. This adapter does no local SQL.
+	// A build that enforces confirms every command before it is sent; for a
+	// tenant that did not ask for enforcement the answer is a shadow nonce, and
+	// a drain makes that one confirmation on top of the mark.
+	wakeOff := observation{"pending,mark", answer("n2")}
+	if control.Enforced {
+		wakeOff = observation{"pending,mark,confirm n2", answer("SHADOW:n3")}
+	}
 	for _, row := range []struct {
 		site  handoffqual.Site
 		cases []handoffqual.BoundaryCase[observation]
 	}{
 		{handoffqual.LwM2MLive, []handoffqual.BoundaryCase[observation]{
-			{Name: "off", Wire: gets, Want: observation{"confirm broker", answer("n1")}},
+			{Name: "off", Wire: gets, Want: observation{"confirm broker", answer(confirmation("n1"))}},
 			{Name: "open", Wire: gets, Want: observation{"confirm broker,confirm n1,confirm n2,confirm n3,confirm n4", answer("n5")}},
 			{Name: "stale", Want: observation{rpc: "confirm broker"}},
 			{Name: "echo", Want: observation{rpc: "confirm broker"}},
@@ -331,7 +347,7 @@ func TestCommandSendConformance(t *testing.T) {
 			{Name: "close-between-gets", Wire: gets[:1], Want: observation{rpc: "confirm broker,confirm n1"}},
 		}},
 		{handoffqual.LwM2MWake, []handoffqual.BoundaryCase[observation]{
-			{Name: "off", Wire: gets, Want: observation{"pending,mark", answer("n2")}},
+			{Name: "off", Wire: gets, Want: wakeOff},
 			{Name: "open", Wire: gets, Want: observation{"pending,mark,confirm n2,confirm n3,confirm n4,confirm n5,confirm n6", answer("n7")}},
 			{Name: "stale", Want: observation{rpc: "pending,mark,confirm n2"}},
 			{Name: "echo", Want: observation{rpc: "pending,mark,confirm n2"}},

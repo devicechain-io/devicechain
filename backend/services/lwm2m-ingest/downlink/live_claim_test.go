@@ -86,7 +86,7 @@ func TestLiveResponseQuotesTheClaimedNonce(t *testing.T) {
 
 	resp := pub.responses()
 	require.Len(t, resp, 1, "a response is published")
-	assert.Equal(t, "confirmed-nonce-1", resp[0].DispatchNonce,
+	assert.Equal(t, confirmation("confirmed-nonce-1"), resp[0].DispatchNonce,
 		"the outcome must quote the nonce the confirmation returned, not the envelope's")
 	assert.True(t, ack.acked(), "a confirmed, actuated command is acked (seal-fate)")
 }
@@ -192,7 +192,7 @@ func (c *rowClaimer) ClaimDispatch(_ context.Context, _, token, quoted string) (
 	if c.status[token] != "SENT" || c.nonce[token] != quoted {
 		return "", false, nil
 	}
-	c.nonce[token] = c.mint()
+	c.nonce[token] = confirmation(c.mint())
 	return c.nonce[token], true, nil
 }
 
