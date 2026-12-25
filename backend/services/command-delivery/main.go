@@ -959,7 +959,7 @@ func wireBrokerDispatch() error {
 	store := &model.DispatchStore{API: Api, Authority: model.NewSignedDispatchAuthority(proofs), Primary: primary}
 	broker, err := processor.NewBrokerHandoff(store, proofs)
 	if err == nil {
-		Api.Dispatch = store
+		Api.Dispatch, Api.DispatchGate = store, store
 		CommandDeliveryProcessor.BrokerHandoff = broker
 	}
 	return err

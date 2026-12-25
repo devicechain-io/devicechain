@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 	"github.com/stretchr/testify/require"
@@ -164,5 +165,40 @@ func TestGateClientIsOffWithoutEnforcement(t *testing.T) {
 	_, err := gate.Seal(t.Context(), handoff.Envelope[handoff.Intent]{})
 	require.ErrorIs(t, err, ErrGateUnknown)
 	err = gate.Reopen(t.Context(), handoff.Envelope[handoff.Decision]{})
+	require.ErrorIs(t, err, ErrGateUnknown)
+}
+
+func TestGateClientViewsOnlyItsOwnTenant(t *testing.T) {
+	good := handoff.Binding{Activation: control.PolicyStamp{Tenant: "acme", Epoch: 3, Revision: 2}, Incarnation: 2, CDErasureEpoch: 4, GateSequence: 9}
+	view := func(ctx context.Context, b handoff.Binding) (handoff.Binding, error) {
+		raw, _ := json.Marshal(b)
+		r := newGateRig(gatePod{status: 200, answer: func([]byte) []byte { return raw }})
+		got, err := r.View(ctx)
+		for _, body := range r.bodies {
+			require.Equal(t, "acme", string(body))
+		}
+		return got, err
+	}
+	ctx := core.WithTenant(ctxFor(t), "acme")
+	got, err := view(ctx, good)
+	require.NoError(t, err)
+	require.Equal(t, good, got)
+	for name, bend := range map[string]func(*handoff.Binding){
+		"another tenant": func(b *handoff.Binding) { b.Activation.Tenant = "rival" },
+		"a request":      func(b *handoff.Binding) { b.RequestID = "req" },
+		"no gate":        func(b *handoff.Binding) { b.GateSequence = 0 },
+	} {
+		bad := good
+		bend(&bad)
+		_, err := view(core.WithTenant(ctxFor(t), "acme"), bad)
+		require.ErrorIs(t, err, ErrGateUnknown, name)
+	}
+	r := newGateRig(gatePod{status: 404})
+	_, err = r.View(core.WithTenant(ctxFor(t), "acme"))
+	require.ErrorIs(t, err, ErrGateUnknown, "an old pod")
+	_, err = view(t.Context(), good)
+	require.ErrorIs(t, err, ErrGateUnknown, "no tenant")
+	var none *GateClient
+	_, err = none.View(ctx)
 	require.ErrorIs(t, err, ErrGateUnknown)
 }

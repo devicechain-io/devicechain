@@ -91,7 +91,7 @@ func (api *Api) guardHeldJoin(tx *gorm.DB, ref string) error {
 	if len(tokens) == 0 {
 		return nil
 	}
-	if state == nil || state.barrier.request.Operation != holdJoin && state.barrier.request.Operation != "REPAIR" {
+	if state == nil || state.barrier.request.Operation != holdJoin && state.barrier.request.Operation != holdRepair {
 		return errControlDeferred
 	}
 	state.barrier.joins = append(state.barrier.joins, tokens...)

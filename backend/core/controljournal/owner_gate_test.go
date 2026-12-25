@@ -19,6 +19,7 @@ import (
 type gateWire struct {
 	wireAPI
 	seals, reopens [][]byte
+	views          []string
 	err            error
 	reply          []byte
 }
@@ -30,6 +31,11 @@ func (g *gateWire) AnswerSeal(_ context.Context, raw []byte) ([]byte, error) {
 
 func (g *gateWire) AnswerReopen(_ context.Context, raw []byte) ([]byte, error) {
 	g.reopens = append(g.reopens, bytes.Clone(raw))
+	return g.reply, g.err
+}
+
+func (g *gateWire) AnswerView(_ context.Context, tenant string) ([]byte, error) {
+	g.views = append(g.views, tenant)
 	return g.reply, g.err
 }
 

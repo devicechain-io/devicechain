@@ -239,6 +239,49 @@ func TestDispatchGateSerializesAndRevokes(t *testing.T) {
 	require.EqualValues(t, 9, g.Generation)
 }
 
+// DM saved its intent and died before the seal left. Its cancellation finds no seal here.
+func TestDispatchCancellationOfALostSeal(t *testing.T) {
+	exerciseLostSeal(t, newDispatchFixture(t))
+}
+
+func exerciseLostSeal(t *testing.T, f *dispatchFixture) {
+	at := func() (g dispatchGate) { require.NoError(t, f.db.Take(&g).Error); return g }
+	before := at()
+	commit := f.decision(h.Committed)
+	commit.Body.Generation, commit.Body.CoverageEpoch, commit.Body.ClaimToken = 8, 5, "claim"
+	require.Error(t, f.Reopen(f.ctx, commit), "a commit needs the seal")
+	drained := f.decision(h.Cancelled)
+	drained.Body.DrainedHash = h.Digest{9}
+	require.Error(t, f.Reopen(f.ctx, drained), "no drain was signed")
+	stale := f.decision(h.Cancelled)
+	stale.Body.Intent.Binding.Activation.Revision++
+	require.Error(t, f.Reopen(f.ctx, stale), "another activation")
+	ahead := f.decision(h.Cancelled)
+	ahead.Body.Intent.Binding.GateSequence++
+	require.Error(t, f.Reopen(f.ctx, ahead), "another sequence")
+	require.Equal(t, before, at())
+
+	cancel := f.decision(h.Cancelled)
+	require.NoError(t, f.Reopen(f.ctx, cancel))
+	require.NoError(t, f.Reopen(f.ctx, cancel), "the reply was lost")
+	require.Error(t, f.Reopen(f.ctx, commit), "it is decided")
+	g := at()
+	require.Equal(t, h.GateOpen, g.State)
+	require.Equal(t, before.Sequence+1, g.Sequence)
+	_, err := f.Seal(f.ctx, f.seal)
+	require.Error(t, err, "the late seal closes nothing")
+	require.Equal(t, g, at())
+
+	// While another hold has the gate closed, a cancellation cannot open it.
+	f.seal.Body.Binding, f.seal.Body.OperationSequence = g.binding(uuid.NewString()), 2
+	_, err = f.Seal(f.ctx, f.seal)
+	require.NoError(t, err)
+	cancel = f.decision(h.Cancelled)
+	cancel.Body.Intent.Binding.RequestID = uuid.NewString()
+	require.Error(t, f.Reopen(f.ctx, cancel))
+	require.Equal(t, h.GateDrained, at().State)
+}
+
 // Isolate the in-process right from the store's independent state check.
 func TestBrokerRightClosesBeforePublish(t *testing.T) {
 	right := &sendRight{deliver: func(send func(time.Time) error) error { return send(time.Now()) }}

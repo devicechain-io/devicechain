@@ -269,7 +269,7 @@ var liveSends = map[string]func(*testing.T, *liveSend){
 	},
 	"user-management stalls after the publish": func(t *testing.T, l *liveSend) {
 		l.atWire = func() {
-			l.proofs.warm = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+			l.proofs.Warm = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		}
 		r := l.reserve()
 		require.NoError(t, l.send(r), "the credential in hand is still good")
@@ -286,7 +286,7 @@ var liveSends = map[string]func(*testing.T, *liveSend){
 	"evicted and not renewable": func(t *testing.T, l *liveSend) {
 		r := l.reserve()
 		delete(l.scopes.prepared, h.OpAuthorize)
-		l.proofs.warm = func(context.Context) error { return errStalled }
+		l.proofs.Warm = func(context.Context) error { return errStalled }
 		require.ErrorIs(t, l.send(r), errStalled)
 		l.ends(r.Attempt(), h.NotSent, CommandQueued, 0)
 	},

@@ -6,7 +6,7 @@ package model
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
@@ -34,6 +34,7 @@ const (
 	holdLoss    = "HOLDER_LOSS"
 	holdJoin    = "MEMBERSHIP"
 	holdPurge   = "PURGE"
+	holdRepair  = "REPAIR"
 )
 
 var (
@@ -85,17 +86,21 @@ type holdCoordinates struct {
 type ControlHoldRequest = holdRequest
 
 // ControlHoldEvidence supplies the trusted CD gate view and the credentials
-// already obtained from workload registration. Only ReadGate may perform I/O.
+// already obtained from workload registration. Only ReadGate and Prepare may
+// perform I/O. Both leave a credential for a seal and a decision behind.
 // It must authenticate a fresh primary observation for this tenant in any
 // gate state, with an empty RequestID. Authorize rechecks live standing, scope
 // and lifecycle, including evidence for holder loss or purge. DrainIssuer
-// supplies the independently trusted signing boot for this drain. Those
-// methods and SigningKey use local evidence and refuse missing or expired data.
+// supplies the trusted issuer and key for a drain's certificate. Any CD pod may
+// have signed it, so the producer is the certificate's own, once its workload is
+// CD. Those methods and SigningKey use local evidence and refuse missing or
+// expired data.
 type ControlHoldEvidence interface {
 	ReadGate(context.Context) (handoff.Binding, error)
+	Prepare(context.Context, handoff.Binding) error
 	Authorize(context.Context, ControlHoldRequest, handoff.Binding, time.Time) (bool, error)
-	SigningKey(handoff.Binding, handoff.Operation, time.Time) (handoff.Certification, ed25519.PrivateKey, error)
-	DrainIssuer(context.Context, handoff.Binding, time.Time) (string, *rsa.PublicKey, handoff.Producer, error)
+	SigningKey(handoff.Binding, handoff.Operation, time.Time) (handoff.Certification, crypto.Signer, error)
+	DrainIssuer(handoff.Certification) (string, *rsa.PublicKey, error)
 }
 
 type signedHoldAuthority struct{ evidence ControlHoldEvidence }
@@ -120,6 +125,10 @@ func (a signedHoldAuthority) Coordinates(ctx context.Context) (holdCoordinates, 
 	return holdCoordinates{Sequence: b.GateSequence, Erasure: b.CDErasureEpoch, peer: &b}, nil
 }
 
+func (a signedHoldAuthority) Prepare(ctx context.Context, b handoff.Binding) error {
+	return a.evidence.Prepare(ctx, b)
+}
+
 func (a signedHoldAuthority) Current(ctx context.Context, req holdRequest, c holdCoordinates, now time.Time) (bool, error) {
 	return a.evidence.Authorize(ctx, req, *c.peer, now)
 }
@@ -141,22 +150,23 @@ func (a signedHoldAuthority) SignDecision(body handoff.Decision, now time.Time) 
 }
 
 func (a signedHoldAuthority) Verify(ctx context.Context, proof holdProof, intent handoff.Intent, sealHash handoff.Digest, now time.Time) error {
-	issuer, key, producer, err := a.evidence.DrainIssuer(ctx, intent.Binding, now)
+	if proof.Certificate.Operation != handoff.OpDrained || proof.Certificate.Producer.Workload != controljournal.CommandDelivery {
+		return errControlDeferred
+	}
+	issuer, key, err := a.evidence.DrainIssuer(proof.Certificate)
 	if err != nil {
 		return err
 	}
-	if proof.Certificate.Operation != handoff.OpDrained || producer.Workload != controljournal.CommandDelivery {
-		return errControlDeferred
-	}
 	_, err = handoffidentity.Verify(ctx, proof, handoffidentity.Expected{
-		Issuer: issuer, Key: key, Producer: producer, Audience: controljournal.DeviceManagement,
+		Issuer: issuer, Key: key, Producer: proof.Certificate.Producer, Audience: controljournal.DeviceManagement,
 		Binding: intent.Binding, Intent: intent, SealHash: sealHash,
 	}, now, nil)
 	return err
 }
 
-// Coordinates is the ONLY method allowed to perform I/O. It runs outside
-// all transactions, both before sealing and after drain. Under a lock there
+// Coordinates and Prepare are the ONLY methods allowed to perform I/O. They run
+// outside all transactions: Coordinates both before sealing and after drain,
+// Prepare before a decision with no Coordinates just before it. Under a lock there
 // must be no I/O (including RPC, key refresh or certificate acquisition).
 // Current must locally revalidate the supplied coordinates, standing, scope,
 // lifecycle and verified holder loss at the locked clock. Missing evidence
@@ -164,6 +174,7 @@ func (a signedHoldAuthority) Verify(ctx context.Context, proof holdProof, intent
 // binding and window. Return ErrHoldProofExpired on expiry.
 type holdAuthority interface {
 	Coordinates(context.Context) (holdCoordinates, error)
+	Prepare(context.Context, handoff.Binding) error
 	Current(context.Context, holdRequest, holdCoordinates, time.Time) (bool, error)
 	SignSeal(handoff.Intent, time.Time) (holdSeal, error)
 	Verify(context.Context, holdProof, handoff.Intent, handoff.Digest, time.Time) error
@@ -642,6 +653,9 @@ func (r *holdRound) decide(db *gorm.DB, now time.Time, d handoff.Decision, drain
 
 func (r *holdRound) cancel(ctx context.Context) (holdAnswer, error) {
 	var answer holdAnswer
+	if err := r.api.holds.authority.Prepare(controlFactContext(ctx), r.seal.Body.Binding); err != nil {
+		return answer, err
+	}
 	err := r.api.runControlClaimTx(controlFactContext(ctx), false, func(tx *gorm.DB, now time.Time) error {
 		var err error
 		answer, err = r.decide(tx, now, handoff.Decision{Kind: handoff.Cancelled, Intent: r.seal.Body, SealHash: sha256.Sum256(r.row.Seal)}, nil)
@@ -680,6 +694,12 @@ func (api *Api) deliverHold(ctx context.Context, row holdIntent) error {
 	// the durable answer (also the compare-and-set key below).
 	if !now.Before(d.ValidUntil) || !now.Before(d.Certificate.ValidUntil) {
 		body := d.Body
+		if err := api.holds.authority.Prepare(ctx, seal.Body.Binding); err != nil {
+			return err
+		}
+		if now, err = controlClaimNow(api.passDB(ctx)); err != nil {
+			return err
+		}
 		d, err = api.holds.authority.SignDecision(body, now)
 		if err != nil {
 			return err
