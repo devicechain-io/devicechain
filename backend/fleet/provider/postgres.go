@@ -54,7 +54,7 @@ type inventoryRow struct {
 	Generation                                          int64
 	ObservedAt                                          time.Time
 	Spec, Status                                        datatypes.JSON
-	ManagementDigest                                    string
+	ManagementDigest, ApprovalID                        string
 }
 
 const inventorySelect = `provider_instances.id, provider_instances.project_id AS project,
@@ -138,7 +138,7 @@ func (r inventoryRow) record() (InventoryRecord, error) {
 		CurrentEnrollmentUID: r.CurrentEnrollmentUID, EnrollmentVerified: r.EnrollmentVerified,
 		Connected: r.Connected, Adopted: r.Adopted, PendingLaunch: r.PendingLaunch, Deleting: r.Deleting,
 		Generation: r.Generation, ObservedAt: r.ObservedAt,
-		managementDigest: r.ManagementDigest,
+		managementDigest: r.ManagementDigest, approvalID: r.ApprovalID,
 	}
 	if len(r.Spec) > 0 {
 		if err := json.Unmarshal(r.Spec, &out.Spec); err != nil {
@@ -191,7 +191,7 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 				return err
 			}
 		}
-		return nil
+		return storeManagedInstances(tx, cluster, uid, enrollment.Spec.ManagedInstances)
 	})
 }
 

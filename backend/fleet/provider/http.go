@@ -32,6 +32,7 @@ const (
 	PermissionRead   = "inventory:read"
 	PermissionPlan   = "adoption:plan"
 	PermissionAccept = "adoption:accept"
+	PermissionManage = "management:authorize"
 	defaultPage      = 50
 	maxPage          = 100
 	planLifetime     = 15 * time.Minute
@@ -88,6 +89,8 @@ type Store interface {
 	AdoptionTarget(context.Context, string, string, string) (InventoryRecord, error)
 	RecordPlan(context.Context, InventoryRecord, Actor, ResolveAreas) (adoptionPlan, error)
 	AcceptPlan(context.Context, string, Actor, string, ResolveAreas, time.Duration) error
+	Management(context.Context, string, string) (Management, error)
+	AuthorizeManagement(context.Context, string, string, string, Actor) error
 }
 
 // ResolveAreas resolves a declaration against the trusted catalog for a particular release.
@@ -199,6 +202,8 @@ func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *
 	handle("GET "+project+"/instances", h.require(PermissionRead, h.list))
 	handle("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
 	handle("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))
+	handle("GET "+project+"/instances/{id}/management", h.require(PermissionRead, h.management))
+	handle("POST "+project+"/instances/{id}/management", h.require(PermissionManage, h.manage))
 	handle("GET "+project+"/releases/{release}/profiles", h.require(PermissionRead, h.profiles))
 	handle("POST "+project+"/instance-plans", h.require(PermissionPlan, h.plan))
 	handle("POST "+project+"/instance-adoptions", h.require(PermissionAccept, h.accept))
@@ -465,21 +470,29 @@ func buildPlan(record InventoryRecord, actor Actor, expires time.Time, areas Res
 	return plan, nil
 }
 
-func (h *handler) accept(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+// planDigest reads a request naming one accepted or issued plan, or answers that it does not.
+func planDigest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var request struct {
 		Digest string `json:"digest"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || len(request.Digest) != sha256.Size*2 {
-		fail(w, http.StatusBadRequest, "InvalidPlanDigest")
+	if decoder.Decode(&request) == nil && decoder.Decode(new(any)) == io.EOF {
+		raw, err := hex.DecodeString(request.Digest)
+		if err == nil && len(raw) == sha256.Size && hex.EncodeToString(raw) == request.Digest {
+			return request.Digest, true
+		}
+	}
+	fail(w, http.StatusBadRequest, "InvalidPlanDigest")
+	return "", false
+}
+
+func (h *handler) accept(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
+	digest, ok := planDigest(w, r)
+	if !ok {
 		return
 	}
-	if raw, err := hex.DecodeString(request.Digest); err != nil || hex.EncodeToString(raw) != request.Digest {
-		fail(w, http.StatusBadRequest, "InvalidPlanDigest")
-		return
-	}
-	if err := h.store.AcceptPlan(r.Context(), project, actor, request.Digest, h.areas, h.maxAge); err != nil {
+	if err := h.store.AcceptPlan(r.Context(), project, actor, digest, h.areas, h.maxAge); err != nil {
 		storeError(w, err)
 		return
 	}

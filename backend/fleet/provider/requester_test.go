@@ -29,6 +29,7 @@ type memoryDelivery struct {
 	op        opjournal.Operation
 	dispatch  commitpoint.Dispatch
 	target    InventoryRecord
+	targetErr error
 	d         delivery
 	events    []opjournal.Change
 	saveErr   error
@@ -42,7 +43,7 @@ func (m *memoryDelivery) load(context.Context, string, string) (opjournal.Operat
 }
 
 func (m *memoryDelivery) Get(context.Context, string, string) (InventoryRecord, error) {
-	return m.target, nil
+	return m.target, m.targetErr
 }
 
 func (m *memoryDelivery) save(_ context.Context, op opjournal.Operation, d *delivery, change *opjournal.Change) error {
@@ -201,6 +202,7 @@ func newDelivery(t *testing.T, action string) *deliveryFixture {
 	dispatch.Record, dispatch.RecordDigest, err = opjournal.CanonicalRequest(record)
 	require.NoError(t, err)
 	f.target.Adopted, f.target.managementDigest = true, "accepted-plan"
+	f.target.approvalID = "instance-approval"
 	return &deliveryFixture{
 		memoryDelivery: &memoryDelivery{op: f.op, target: f.target, atReserve: f.target, dispatch: dispatch},
 		kube:           &scriptedAPI{enrollment: f.enrollment, instance: f.instance},
@@ -327,7 +329,6 @@ func TestDeliveryNotExecutableAfterRestart(t *testing.T) {
 }
 
 func TestDeliveryPreflight(t *testing.T) {
-	require.Empty(t, executor.ExecutableActions())
 	for _, tc := range []struct {
 		name string
 		edit func(*deliveryFixture)
@@ -347,7 +348,7 @@ func TestDeliveryPreflight(t *testing.T) {
 			f.kube.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionBootstrap}
 		}},
 		{"empty registry", func(f *deliveryFixture) {
-			f.kube.enrollment.Status.Capability.ExecutableActions = executor.ExecutableActions()
+			f.kube.enrollment.Status.Capability.ExecutableActions = nil
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -383,7 +384,7 @@ func TestDeliveryRecoversAfterSuccessfulCreateCheckpointFailure(t *testing.T) {
 	require.Empty(t, f.events)
 
 	f.saveErr, f.kube.beforeCreate = nil, nil
-	f.kube.decide(executor.Registry{api.ActionUpgrade: nil})
+	f.kube.decide(executor.Registry{api.ActionUpgrade: {Release: "v1.17.0"}})
 	f.kube.object.Status.Phase = api.OperationSucceeded
 	f.now = f.d.RetryAt.Add(time.Second)
 	reads := f.kube.reads
@@ -424,8 +425,8 @@ func TestDeliveryLostResponseAndVerdicts(t *testing.T) {
 			if tc.phase == api.OperationRefused {
 				f.kube.decide(nil)
 			} else {
-				f.kube.decide(executor.Registry{obj.Spec.Action: nil})
-				require.Equal(t, api.OperationRunning, obj.Status.Phase)
+				f.kube.decide(executor.Registry{obj.Spec.Action: {Release: "v1.17.0"}})
+				require.Equal(t, api.OperationPending, obj.Status.Phase)
 				require.NoError(t, f.reconcile(ctx))
 				obj.Status.Phase, obj.Status.Reason = tc.phase, tc.reason
 				if tc.action == "Bootstrap" {
@@ -521,7 +522,7 @@ func TestDeliveryQuarantine(t *testing.T) {
 			f := newDelivery(t, "Bootstrap")
 			ctx := t.Context()
 			require.NoError(t, f.reconcile(ctx))
-			f.kube.decide(executor.Registry{api.ActionBootstrap: nil})
+			f.kube.decide(executor.Registry{api.ActionBootstrap: {Release: "v1.17.0"}})
 			f.kube.object.Status.Phase = api.OperationSucceeded
 			tc.edit(f)
 			require.ErrorIs(t, f.reconcile(ctx), errQuarantined)
@@ -688,11 +689,21 @@ func TestDeliverySettlementOutlivesEligibility(t *testing.T) {
 	require.Empty(t, f.events)
 }
 
+func TestDeliveryUnreadableAuthorization(t *testing.T) {
+	f := newDelivery(t, "Upgrade")
+	f.targetErr = errors.New("management authorization unreadable")
+	require.ErrorIs(t, f.reconcile(t.Context()), f.targetErr)
+	require.Zero(t, f.kube.reads)
+	require.Zero(t, f.kube.creates)
+	require.Zero(t, f.d.Revision)
+}
+
 func TestDeliveryRequiresBothDecisionsBeforeClusterRead(t *testing.T) {
 	for _, action := range []string{"Upgrade", "Bootstrap"} {
 		for _, edit := range []func(*InventoryRecord){
 			func(r *InventoryRecord) { r.Adopted = false },
 			func(r *InventoryRecord) { r.managementDigest = "" },
+			func(r *InventoryRecord) { r.approvalID = "" },
 		} {
 			f := newDelivery(t, action)
 			edit(&f.target)
@@ -709,6 +720,8 @@ func TestDeliveryReservationRechecksAdoption(t *testing.T) {
 		func(r *InventoryRecord) { r.Adopted = false },
 		func(r *InventoryRecord) { r.managementDigest = "" },
 		func(r *InventoryRecord) { r.managementDigest = "another-plan" },
+		func(r *InventoryRecord) { r.approvalID = "" },
+		func(r *InventoryRecord) { r.approvalID = "replacement" },
 		func(r *InventoryRecord) { r.Binding.InstanceUID = "replacement" },
 		func(r *InventoryRecord) { r.Generation++ },
 	} {

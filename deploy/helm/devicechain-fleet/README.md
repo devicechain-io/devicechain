@@ -105,6 +105,10 @@ values file; add `ca.crt` to its database Secret first.
    GRANT INSERT (plan_digest, project_id, cluster_id, enrollment_uid, instance_id, instance_name,
        instance_uid, generation, actor_issuer, actor_subject, actor_incarnation, actor_sid, accepted_at)
        ON fleet.provider_adoptions TO fleet_provider;
+   GRANT SELECT ON fleet.provider_adoptions, fleet.provider_management_approvals,
+       fleet.provider_management_authorizations TO fleet_provider;
+   GRANT UPDATE (consumed_at) ON fleet.provider_management_approvals TO fleet_provider;
+   GRANT INSERT ON fleet.provider_management_authorizations TO fleet_provider;
    GRANT UPDATE (adopted) ON fleet.provider_instances TO fleet_provider;
    GRANT SELECT, INSERT, UPDATE, DELETE ON fleet.provider_browser_states TO fleet_provider;
    ```

@@ -29,6 +29,12 @@ var (
 	requestRelease       = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 )
 
+// clusterRefusal is what the instance's executor would answer, found before asking it.
+type clusterRefusal struct{ reason, message string }
+
+func (r clusterRefusal) Error() string      { return "requester: " + r.reason + ": " + r.message }
+func (clusterRefusal) Is(target error) bool { return target == errInvalidRequest }
+
 func requesterAction(action stepapproval.Action) (api.OperationAction, error) {
 	switch action {
 	case stepapproval.ActionBootstrap:
@@ -86,15 +92,15 @@ func (requested requestTranslation) build(op opjournal.Operation, target Invento
 	// Decide sees the body's own (optional) digest assertion, exactly as submitted.
 	asserted := requested.spec
 	asserted.BootstrapDigest = body.BootstrapDigest
-	// Decide is pure. A local membership marker lets us reuse the executor's release,
-	// incarnation and Bootstrap checks without installing a runner in either process.
+	// Decide is pure. Assuming a runner of the requested release lets us reuse the executor's
+	// release, incarnation, approval and Bootstrap checks without one in either process.
 	verdict := executor.Decide(executor.DecideInput{
 		Enrollment: enrollment, Verification: executor.Verification{Ready: verified},
 		Instance: instance, Operation: &api.InstanceOperation{Spec: asserted},
-		Registry: executor.Registry{action: nil},
+		Registry: executor.Registry{action: {Release: body.Release}},
 	})
-	if verdict.Phase != api.OperationRunning {
-		return requesterSpec{}, fmt.Errorf("%w: %s", errInvalidRequest, verdict.Reason)
+	if verdict.Phase != api.OperationPending {
+		return requesterSpec{}, clusterRefusal{verdict.Reason, verdict.Message}
 	}
 	// Decide computes BootstrapInput.Digest() even when the body omitted its optional assertion.
 	// Settlement rebuilds the spec without Decide, so the two must agree.

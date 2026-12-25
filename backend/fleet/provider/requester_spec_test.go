@@ -70,6 +70,7 @@ func newRequestFixture(t *testing.T, action string) *requestFixture {
 			ObjectMeta: metav1.ObjectMeta{Name: "cluster", UID: "enrollment-1", Generation: 1},
 			Spec: api.ExecutorEnrollmentSpec{
 				ProtocolVersion: 2, ExecutorImage: "executor", ApprovedReleases: []api.ApprovedRelease{release},
+				ManagedInstances: []api.ManagedInstance{{Name: "test", InstanceUID: "uid-1", ApprovalID: "instance-approval"}},
 			},
 			Status: api.ExecutorEnrollmentStatus{
 				ObservedGeneration: 1, ObservedImage: "executor", ObservedImageID: "image-id",

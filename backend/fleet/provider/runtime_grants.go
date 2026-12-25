@@ -24,6 +24,9 @@ func RuntimeGrants() []rdb.Grant {
 		{Table: "provider_instances", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adopted"}}},
 		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},
 		{Table: "provider_adoption_plans", Privs: []rdb.Priv{s, d}, Columns: map[rdb.Priv][]string{i: {"digest", "project_id", "cluster_id", "instance_id", "actor_incarnation", "expires_at"}, u: {"consumed_at"}}},
-		{Table: "provider_adoptions", Columns: map[rdb.Priv][]string{i: {"plan_digest", "project_id", "cluster_id", "enrollment_uid", "instance_id", "instance_name", "instance_uid", "generation", "actor_issuer", "actor_subject", "actor_incarnation", "actor_sid", "accepted_at"}}},
+		{Table: "provider_adoptions", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{i: {"plan_digest", "project_id", "cluster_id", "enrollment_uid", "instance_id", "instance_name", "instance_uid", "generation", "actor_issuer", "actor_subject", "actor_incarnation", "actor_sid", "accepted_at"}}},
+		// The instance's decisions are read and spent here, never made here.
+		{Table: "provider_management_approvals", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"consumed_at"}}},
+		{Table: "provider_management_authorizations", Privs: []rdb.Priv{s, i}},
 	}
 }

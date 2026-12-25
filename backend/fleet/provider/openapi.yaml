@@ -118,6 +118,43 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '501': {$ref: '#/components/responses/Disabled'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /instances/{id}/management:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getManagement
+      x-project-permission: inventory:read
+      description: Preview. Where the two approvals needed to change this Instance stand.
+      responses:
+        '200':
+          description: The Instance owner's approval and the provider's confirmation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Management'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: confirmManagement
+      x-project-permission: management:authorize
+      description: Preview. Confirms management under the accepted adoption plan. The Instance's owner must have approved the same plan first, with dcctl executor manage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest]
+              properties:
+                digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '204': {description: The Instance may now be changed through operations.}
+        '400': {description: Invalid plan digest.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 'The owner has not approved this plan, the approval was used or withdrawn, or the binding is stale.'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /releases/{release}/profiles:
     get:
       operationId: getReleaseProfiles
@@ -267,6 +304,15 @@ components:
     Mode:
       type: string
       enum: [discovered, observeOnly, pendingLaunch]
+    Management:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [notAdopted, awaitingInstance, awaitingProvider, managed, approvalSpent]
+        planDigest: {type: string, description: The accepted adoption plan the Instance's owner approves.}
+        approvedAt: {type: string, format: date-time}
     Binding:
       type: object
       additionalProperties: false

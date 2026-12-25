@@ -36,6 +36,15 @@ type contractStore struct {
 	deny        bool
 	authErr     error
 	adoptionErr error
+	manageErr   error
+}
+
+func (s *contractStore) Management(context.Context, string, string) (Management, error) {
+	return Management{State: ManagementNotApproved}, nil
+}
+
+func (s *contractStore) AuthorizeManagement(context.Context, string, string, string, Actor) error {
+	return s.manageErr
 }
 
 func (s *contractStore) Authorized(_ context.Context, _ string, _ Actor, permission string) (bool, error) {
@@ -201,6 +210,12 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 				store.adoptionErr = ErrStaleBinding
 				request("good", path, digest)
 				store.adoptionErr = nil
+			case strings.HasPrefix(route, "POST ") && strings.HasSuffix(route, "/management"):
+				request("good", path, digest)
+				request("good", path, "")
+				store.manageErr = ErrStaleBinding
+				request("good", path, digest)
+				store.manageErr = nil
 			case strings.HasSuffix(route, "/profiles"):
 				request("good", path, "")
 				request("good", strings.Replace(path, record.Spec.ImageVersion, "unknown", 1), "")

@@ -39,6 +39,9 @@ func TestServedRoutesAreObserveOnly(t *testing.T) {
 		"POST " + project + "/instance-plans",
 		// Records the acceptance and marks inventory observe-only; nothing reaches the cluster.
 		"POST " + project + "/instance-adoptions",
+		"GET " + project + "/instances/{id}/management",
+		// Spends the instance owner's own approval in the provider's database; nothing reaches the cluster.
+		"POST " + project + "/instances/{id}/management",
 		// The two execution routes exist only to refuse.
 		"POST " + project + "/instances",
 		"POST " + project + "/instances/{id}/operations",
