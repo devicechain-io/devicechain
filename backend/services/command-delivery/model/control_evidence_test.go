@@ -2274,9 +2274,9 @@ func TestCommandEntryPointCoverage(t *testing.T) {
 		"decideCommandBatch":    {"CreateCommandBatch", "decideRetry", "dispatchCampaignBatch"},
 		"decideRetry":           {"RetryCommandBatch"},
 		"journalCampaignFiring": {"settleElements"},
-		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull", "ReserveDispatch"},
+		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull", "reserveDispatch"},
 		"rotateDispatch":        {"ConfirmDispatch"},
-		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull", "ReserveDispatch"},
+		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull", "reserveDispatch"},
 		"claimForPull":          {"PullCommands"},
 	}
 	names := make([]string, 0, len(inventory))

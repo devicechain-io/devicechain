@@ -99,3 +99,4 @@ backend/services/command-delivery postgres TestClaimsV20CDEnforcedSendPostgres
 backend/services/command-delivery postgres TestClaimsV20CDRouteAnswerPostgres
 backend/services/command-delivery postgres TestClaimsV20CDSwitchWithWaitingCommandsPostgres
 backend/services/device-management postgres TestClaimsV20DMRouteAnswerPostgres
+backend/services/command-delivery postgres TestClaimsV20CDOvertakenFloorPostgres

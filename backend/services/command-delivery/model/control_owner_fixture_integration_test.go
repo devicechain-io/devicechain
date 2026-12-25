@@ -496,31 +496,98 @@ func TestClaimsV20CDEnforcedSendPostgres(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// newDispatchFixture replaces the boundary and has no transport, so build on the real API.
-			api := newPostgresApiOn(t, "dcdispatchenforced")
-			ctx := as(tenantCtx(), personClaims())
-			sys := api.RDB.DB(core.WithSystemContext(t.Context()))
-			require.NoError(t, sys.Exec(`TRUNCATE commands, command_batches, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
-				command_control_verdicts, command_control_floors, control_activation_identities, control_activation_releases,
-				control_activation_stages, control_activation_undo, control_activation_aborts, control_delivery_holds, control_admission_policies, purged_tenants CASCADE`).Error)
-			f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: handoff.GateOpen}}
-			f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
-			pgCommand(t, api, ctx, "mqtt", "pump", CommandQueued, time.Time{}, time.Time{}, "")
-			require.NoError(t, seed(t, api, ctx))
-			require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
-			installReleasedCommandOwner(t, f.db, 17, 3)
-			require.NoError(t, f.db.Create(&f.gate).Error)
-			op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
-			op.Epoch, op.Revision, op.RequestID = 17, 3, "17"
-			_, release := ownerqual.Owned(t, f.ctx, f.API, &op)
-			f.API.OwnerTransport = release()
-			f.API.PlacementMirror = f.API.OwnerTransport.Mirror
-
+			f := enforcedDispatchPG(t, seed)
 			_, sent, err := f.API.MarkSentByToken(f.ctx, "mqtt")
 			require.ErrorIs(t, err, errControlDeferred)
 			require.False(t, sent)
-			exerciseLiveSend(t, f, handoff.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: "mqtt",
-				Transport: handoff.MQTT, Site: handoff.SiteMQTT}, liveSends["acknowledged"])
+			exerciseLiveSend(t, f, f.request.Body, liveSends["acknowledged"])
+		})
+	}
+}
+
+// enforcedDispatchPG is one QUEUED command of a tenant that enforces, on the real API boundary.
+func enforcedDispatchPG(t *testing.T, seed func(*testing.T, *Api, context.Context) error) *dispatchFixture {
+	t.Helper()
+	// newDispatchFixture replaces the boundary and has no transport, so build on the real API.
+	api := newPostgresApiOn(t, "dcdispatchenforced")
+	ctx := as(tenantCtx(), personClaims())
+	sys := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, sys.Exec(`TRUNCATE commands, command_batches, command_dispatch_gates, command_dispatch_reservations, control_handoff_receipts,
+		command_control_verdicts, command_control_floors, control_activation_identities, control_activation_releases,
+		control_activation_stages, control_activation_undo, control_activation_aborts, control_delivery_holds, control_admission_policies, purged_tenants CASCADE`).Error)
+	f := &dispatchFixture{ctx: ctx, db: api.RDB.DB(ctx), gate: dispatchGate{TenantId: "acme", Incarnation: 1, Epoch: 17, Revision: 3, Sequence: 1, State: handoff.GateOpen}}
+	f.DispatchStore = &DispatchStore{API: api, Authority: f, Primary: f}
+	pgCommand(t, api, ctx, "mqtt", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+	require.NoError(t, seed(t, api, ctx))
+	require.NoError(t, sys.Exec(`INSERT INTO control_admission_policies VALUES ('acme','ENFORCE','ENFORCE',3,now(),17)`).Error)
+	installReleasedCommandOwner(t, f.db, 17, 3)
+	require.NoError(t, f.db.Create(&f.gate).Error)
+	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+	op.Epoch, op.Revision, op.RequestID = 17, 3, "17"
+	_, release := ownerqual.Owned(t, f.ctx, f.API, &op)
+	f.API.OwnerTransport = release()
+	f.API.PlacementMirror = f.API.OwnerTransport.Mirror
+	f.request.Certificate.Producer = handoff.Producer{Workload: "command-delivery", BootID: "holder"}
+	f.request.ValidUntil = time.Now().Add(time.Minute)
+	f.request.Body = handoff.ReserveRequest{Binding: f.gate.binding(uuid.NewString()), CommandToken: "mqtt", Transport: handoff.MQTT, Site: handoff.SiteMQTT}
+	return f
+}
+
+// overtakenPrimary stores another send's later look at the floor after each of its first reads.
+type overtakenPrimary struct {
+	*dispatchFixture
+	t          *testing.T
+	times      int
+	generation int64
+}
+
+func (p *overtakenPrimary) ReadDispatch(ctx context.Context, r handoff.ReserveRequest, c Command) (DispatchObservation, error) {
+	out, err := p.dispatchFixture.ReadDispatch(ctx, r, c)
+	if p.times--; p.times >= 0 {
+		later := observedFloor(out.Floor, r.Binding.CDErasureEpoch, true)
+		later.PlacementEpoch = uint64(r.Binding.PlacementEpoch)
+		later.Generation += p.generation
+		later.ObservedAt = later.ObservedAt.Add(time.Microsecond)
+		stored, err := persistControlFloor(p.db, later, true)
+		require.NoError(p.t, err)
+		require.True(p.t, stored.sameVersion(later))
+	}
+	return out, err
+}
+
+// Two sends of a tenant read the floor and the later read is stored first. The other send reads
+// again, once. A floor of another version is a change of the evidence, and is not repeated.
+func TestClaimsV20CDOvertakenFloorPostgres(t *testing.T) {
+	for name, c := range map[string]struct {
+		times      int
+		generation int64
+		reads      int64
+		reserved   bool
+	}{
+		"once":            {times: 1, reads: 2, reserved: true},
+		"each time":       {times: 5, reads: 2},
+		"another version": {times: 1, generation: 1, reads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := enforcedDispatchPG(t, func(*testing.T, *Api, context.Context) error { return nil })
+			f.Primary = &overtakenPrimary{dispatchFixture: f, t: t, times: c.times, generation: c.generation}
+			_, err := f.ReserveDispatch(f.ctx, f.request)
+			require.EqualValues(t, c.reads, f.reads.Load())
+			var cmd Command
+			require.NoError(t, f.db.Where("token = ?", "mqtt").Take(&cmd).Error)
+			if c.reserved {
+				require.NoError(t, err)
+				require.True(t, cmd.DispatchNonce.Valid)
+				return
+			}
+			require.ErrorIs(t, err, errControlDeferred)
+			require.Equal(t, CommandQueued.String(), cmd.Status)
+			require.False(t, cmd.DispatchNonce.Valid)
+			for _, row := range []any{&dispatchReservation{}, &handoffReceipt{}, &commandControlVerdict{}} {
+				var n int64
+				require.NoError(t, f.db.Model(row).Count(&n).Error)
+				require.Zero(t, n, "%T", row)
+			}
 		})
 	}
 }
