@@ -390,6 +390,31 @@ func TestReplacementConfirmsOnlyNamedOpenUpdates(t *testing.T) {
 	}
 }
 
+// A ticket in a pod that can still send is not the operator's to accept.
+func TestReplacementRefusesATicketOfALivePod(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	confirm := &ReplacementConfirmation{Reason: "node is off", OpenUpdates: &[]string{"unit:0:x"}}
+	owner.updates = []unitswap.OpenUpdate{{Ticket: "unit:0:x", PodUID: "pod-1", Live: true}}
+	err := swap(nil, confirm)
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
+	require.ErrorContains(t, err, "ticket unit:0:x in pod pod-1, which still exists or cannot be checked now")
+	b := owner.asked[0].Binding
+	require.ErrorIs(t, swap(&b, confirm), unitswap.ErrBlocked)
+	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+	require.EqualValues(t, 1, oldCredentials(t, api, ctx))
+	owner.updates[0].Live = false
+	require.NoError(t, swap(&b, confirm))
+	require.JSONEq(t, `[{"Ticket":"unit:0:x","PodUID":"pod-1"}]`, string(lastSwap(t, api, ctx).OpenUpdates))
+
+	// The ticket names no device, so it is still open for the next device's swap.
+	seedReplacementDevice(t, api, ctx, "crane")
+	seedCredential(t, api, ctx, "crane", "crane-old", "crane-unit-0123456789abcdefghi", true, nil)
+	_, err = api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: "crane"}, "tech", time.Now())
+	require.ErrorContains(t, err, "ticket unit:0:x in pod pod-1")
+	require.EqualValues(t, 1, rowsOf(t, api, ctx, &DeviceReplacement{}))
+}
+
 // A ticket that ended after the operator named it leaves nothing to accept.
 func TestReplacementConfirmationReadsTheUpdatesAgain(t *testing.T) {
 	api, ctx, owner, swap := claimsSwapFixture(t)

@@ -513,7 +513,9 @@ This can take a few minutes.
   claims, the platform cannot rule out everything meant for the old unit, such as a command it fetched
   over HTTP before the replacement. Enter a reason, tick the box and select **Replace unit** again.
   The history records that you confirmed it. If the message lists firmware messages that have not
-  ended, wait and try again, or confirm them by their tickets through the API.
+  ended, wait and try again. If you cannot wait, first stop the node of each pod the message names and
+  delete the pod: otherwise firmware meant for the old unit may still reach the new one. Then confirm
+  every listed ticket through the API. A ticket is not accepted while its pod still exists.
 - **If a replacement stops part way**, the device receives no commands or updates until it is
   finished. Open the tab and select **Replace unit** again. Anyone who may change devices can do this.
 - **Remove the old unit from its LwM2M or Sparkplug adapter first**, if it uses one. Otherwise its

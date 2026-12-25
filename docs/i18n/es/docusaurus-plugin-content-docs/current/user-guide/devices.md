@@ -549,8 +549,10 @@ de firmware destinados a la unidad anterior y termina su conexión. Esto puede t
   reclamaciones (claims), la plataforma no puede descartar todo lo destinado a la unidad anterior,
   por ejemplo un comando que obtuvo por HTTP antes de la sustitución. Escribe un motivo, marca la
   casilla y vuelve a seleccionar **Sustituir unidad**. El historial registra que lo confirmaste. Si el
-  mensaje enumera mensajes de firmware sin terminar, espera e inténtalo de nuevo, o confírmalos por su
-  ticket mediante la API.
+  mensaje enumera mensajes de firmware sin terminar, espera e inténtalo de nuevo. Si no puedes esperar,
+  detén antes el nodo de cada pod que nombra el mensaje y elimina el pod: de lo contrario, el firmware
+  destinado a la unidad anterior todavía puede llegar a la nueva. Después, confirma mediante la API
+  todos los tickets de la lista. Un ticket no se acepta mientras su pod siga existiendo.
 - **Si una sustitución se detiene a medias**, el dispositivo no recibe comandos ni actualizaciones
   hasta que se termine. Abre la pestaña y vuelve a seleccionar **Sustituir unidad**. Puede hacerlo
   cualquiera que tenga permiso para modificar dispositivos.

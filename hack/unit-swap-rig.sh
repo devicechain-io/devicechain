@@ -133,7 +133,7 @@ YAML
     kn exec swap-device -- test -s /tmp/ca.pem && break
     kn get secret -o json | python3 -Ic 'import base64, json, sys
 print(next(base64.b64decode(s["data"]["ca.crt"]).decode() for s in json.load(sys.stdin)["items"] if s["metadata"]["name"].endswith("nats-tls")))' |
-      kn exec -i swap-device -- sh -c 'cat >/tmp/ca.pem'
+      kn exec -i swap-device -- sh -c 'cat >/tmp/ca.pem' || true
   done
   kn exec swap-device -- test -s /tmp/ca.pem || fail "the device pod did not get the broker's CA"
 }

@@ -112,6 +112,36 @@ func (p *OwnerProcess) lookBrokers(ctx context.Context, client *http.Client, bas
 	return a.Brokers, nil
 }
 
+// PodsPath serves device-management alone.
+const PodsPath = "/pods"
+
+// PodsRequest names pods by UID. PodsAnswer holds those that Kubernetes no longer lists.
+type (
+	PodsRequest struct {
+		OwnerHello
+		UIDs []string
+	}
+	PodsAnswer struct{ Gone []string }
+)
+
+// GonePods has user-management read the pods now. A pod it does not name may still run.
+func (p *OwnerProcess) GonePods(ctx context.Context, uids []string) (gone []string, err error) {
+	if !control.Enforced || p == nil || p.task == nil || p.hello.Area != DeviceManagement {
+		return nil, ErrOwnerProof
+	}
+	body, err := ownerBytes(PodsRequest{p.hello, uids})
+	if err != nil {
+		return nil, err
+	}
+	err = ownerChannel(ctx, func(ctx context.Context, client *http.Client, base, token string) error {
+		var a PodsAnswer
+		err := postOwner(ctx, client, base+PodsPath, token, body, &a)
+		gone = a.Gone
+		return err
+	})
+	return gone, err
+}
+
 // The chart's startup probe allows 150 seconds. A reviewer source may send ten
 // requests in ten seconds, and one attempt sends two.
 const (

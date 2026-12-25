@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -56,6 +57,7 @@ type enrolment struct {
 	issuer    OwnerIssuer
 	publisher reviewPublisher
 	brokers   func(context.Context, cj.OwnerBoot) (cj.BrokerPin, error)
+	pods      func(context.Context) ([]pod, error)
 	check     checkOwner
 	review    reviewOwner
 	requests  *cj.OwnerLimit
@@ -81,7 +83,7 @@ func (e *enrolment) share(path string) ownerShare {
 	switch path {
 	case cj.DispatchPath:
 		return e.tenants
-	case cj.BrokersPath:
+	case cj.BrokersPath, cj.PodsPath:
 		return e.looks
 	}
 	return ownerShare{e.requests, e.working, e.slots}
@@ -237,18 +239,42 @@ func (e *enrolment) bindPublisher(ctx context.Context, token string, a cj.OwnerA
 // lookBrokers reads the brokers for a device-management pod that Kubernetes confirms now. Nothing
 // is kept: a failed look has no answer.
 func (e *enrolment) lookBrokers(ctx context.Context, token string, q cj.OwnerHello) (cj.BrokerAnswer, error) {
-	if q.Area != cj.DeviceManagement || len(q.PublicKey) != ed25519.PublicKeySize || e.check(token, q) != nil {
-		return cj.BrokerAnswer{}, errReview
-	}
-	boot, _, err := e.review(ctx, token, q)
+	boot, err := e.reviewDevices(ctx, token, q)
 	if err != nil {
-		return cj.BrokerAnswer{}, errReview
+		return cj.BrokerAnswer{}, err
 	}
 	pin, err := e.brokers(ctx, boot)
 	if err != nil || !pin.Valid() {
 		return cj.BrokerAnswer{}, errReview
 	}
 	return cj.BrokerAnswer{Brokers: pin}, nil
+}
+
+// reviewDevices accepts only a device-management pod that Kubernetes confirms now.
+func (e *enrolment) reviewDevices(ctx context.Context, token string, q cj.OwnerHello) (cj.OwnerBoot, error) {
+	if q.Area != cj.DeviceManagement || len(q.PublicKey) != ed25519.PublicKeySize || e.check(token, q) != nil {
+		return cj.OwnerBoot{}, errReview
+	}
+	boot, _, err := e.review(ctx, token, q)
+	if err != nil {
+		return cj.OwnerBoot{}, errReview
+	}
+	return boot, nil
+}
+
+// gonePods is the rule for a command
+// publisher (PublisherPodGone): a pod is gone once the namespace no longer lists its UID.
+func (e *enrolment) gonePods(ctx context.Context, token string, q cj.PodsRequest) (cj.PodsAnswer, error) {
+	if _, err := e.reviewDevices(ctx, token, q.OwnerHello); err != nil {
+		return cj.PodsAnswer{}, err
+	}
+	pods, err := e.pods(ctx)
+	if err != nil {
+		return cj.PodsAnswer{}, errReview
+	}
+	return cj.PodsAnswer{Gone: slices.DeleteFunc(q.UIDs, func(uid string) bool {
+		return uid == "" || slices.ContainsFunc(pods, func(p pod) bool { return p.Metadata.UID == uid })
+	})}, nil
 }
 
 type DispatchIssuer interface {
@@ -269,7 +295,8 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	dispatch := r.URL.Path == cj.DispatchPath && e.dispatch != nil
 	look := r.URL.Path == cj.BrokersPath && e.brokers != nil
-	if !dispatch && !look && r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
+	gone := r.URL.Path == cj.PodsPath && e.pods != nil
+	if !dispatch && !look && !gone && r.URL.Path != "/challenge" && r.URL.Path != "/endorse" && r.URL.Path != "/publisher/challenge" && r.URL.Path != "/publisher/bind" {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -302,6 +329,10 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var q cj.OwnerHello
 		err = cj.DecodeEnrolment(body, &q)
 		work = func(ctx context.Context) (any, error) { return e.lookBrokers(ctx, token, q) }
+	} else if err == nil && gone {
+		var q cj.PodsRequest
+		err = cj.DecodeEnrolment(body, &q)
+		work = func(ctx context.Context) (any, error) { return e.gonePods(ctx, token, q) }
 	} else if err == nil && (r.URL.Path == "/challenge" || r.URL.Path == "/publisher/challenge") {
 		var h cj.PublisherHello
 		if r.URL.Path == "/challenge" {

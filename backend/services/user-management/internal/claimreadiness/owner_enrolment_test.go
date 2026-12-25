@@ -223,6 +223,41 @@ func brokerPin(t *testing.T, container string) cj.BrokerPin {
 	return pin
 }
 
+// A pod is gone only when a list that was read now leaves its UID out.
+func TestGonePodsAnswersDeviceManagementAlone(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	e := newEnrolment(untouchedIssuer{t}, anyOwner, func(context.Context, string, cj.OwnerHello) (cj.OwnerBoot, time.Time, error) {
+		return cj.OwnerBoot{}, time.Now().Add(time.Minute), nil
+	})
+	ask := func(area string) (int, cj.PodsAnswer) {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, enrolmentRequest(t, cj.PodsPath, cj.PodsRequest{OwnerHello: cj.OwnerHello{Area: area, PodName: "p", PodUID: "u", PublicKey: pub},
+			UIDs: []string{"here", "gone", ""}}))
+		var got cj.PodsAnswer
+		if w.Code == 200 {
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		}
+		return w.Code, got
+	}
+	code, _ := ask(cj.DeviceManagement)
+	require.Equal(t, 404, code, "no pod source")
+	var failed error
+	e.pods = func(context.Context) ([]pod, error) {
+		var p pod
+		p.Metadata.UID = "here"
+		return []pod{p}, failed
+	}
+	code, _ = ask(cj.CommandDelivery)
+	require.Equal(t, 403, code)
+	code, got := ask(cj.DeviceManagement)
+	require.Equal(t, 200, code)
+	require.Equal(t, []string{"gone"}, got.Gone)
+	failed = errors.New("no list")
+	code, _ = ask(cj.DeviceManagement)
+	require.Equal(t, 403, code)
+}
+
 // Only device-management gets the list, every request reads it again, and a failure has no answer.
 func TestBrokerLookIsFreshAndForDeviceManagementAlone(t *testing.T) {
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
