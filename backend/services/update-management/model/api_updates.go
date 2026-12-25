@@ -1089,7 +1089,7 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		}
 		// The window goes first: an assignment without it would be installed at once.
 		if window != nil {
-			if err := api.publish(ctx, v.Assignment.DeviceToken, window, "update.window"); err != nil {
+			if err := api.publishWindow(ctx, v, window); err != nil {
 				return err
 			}
 		}
@@ -1099,6 +1099,15 @@ func (api *Api) publishAssignment(ctx context.Context, v *UpdateAssignmentView, 
 		api.Undelivered.Add(1)
 	}
 	return err
+}
+
+// publishWindow sends the opening an update may begin to install in. That lets a device which holds a
+// verified image install it, so it is admitted on its own, as the assignment is.
+func (api *Api) publishWindow(ctx context.Context, v *UpdateAssignmentView, body []byte) error {
+	if err := api.admitUpdate(ctx, v.Assignment.DeviceToken, v.Artifact.Token); err != nil {
+		return notIssued(err)
+	}
+	return api.publish(ctx, v.Assignment.DeviceToken, body, "update.window")
 }
 
 func (api *Api) checkPublicationUnit(ctx context.Context, asg UpdateAssignment) error {
