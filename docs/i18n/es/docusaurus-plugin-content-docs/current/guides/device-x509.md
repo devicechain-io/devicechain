@@ -300,7 +300,7 @@ El cuerpo debe nombrar el dispositivo, y el certificado debe estar registrado ex
 | `429` | El tenant supera su límite de ingesta. Reinténtalo más tarde. |
 | `503` | No se pudo comprobar el certificado, o la ingesta está aplicando contrapresión. Reinténtalo pasado el tiempo de `Retry-After`. |
 
-- Un certificado revocado o desactivado se rechaza en un máximo de 10 segundos, también en una conexión que sigue abierta.
+- Un certificado revocado o desactivado se rechaza al cabo de unos 10 segundos, también en una conexión que sigue abierta.
 - Un dispositivo no se registra ni renueva su certificado por HTTPS. Haz ambas cosas por MQTT, o fija antes el certificado. Tras una renovación, conecta una vez por MQTT con el certificado nuevo: hasta entonces HTTPS lo rechaza.
 - Aquí solo se sirve `/events`. La consulta de comandos y los payloads sin procesar siguen en la dirección habitual con un token o una credencial básica.
 

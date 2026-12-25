@@ -32,7 +32,7 @@ import (
 
 const (
 	// CertificateVerdictTTL is how long an accepted certificate is not asked about again, and so
-	// the longest a revoked one is still accepted.
+	// about how long a revoked one is still accepted.
 	CertificateVerdictTTL = 10 * time.Second
 	// CertificateCheckTimeout bounds one question. It leaves room for an OCSP request.
 	CertificateCheckTimeout = 5 * time.Second
@@ -102,6 +102,7 @@ func (es *HttpEventSource) stopCertificateListener(ctx context.Context) error {
 
 // refusesCertificates answers a request on the HTTPS device listener that presents no certificate,
 // or a chain no device may present, before it is charged to the tenant and before its body is read.
+// Any other certificate is charged and read before it is checked, like a credential in a body.
 func (es *HttpEventSource) refusesCertificates(w http.ResponseWriter, r *http.Request, tenant string) bool {
 	if es.certificates == nil || r.TLS == nil {
 		return false

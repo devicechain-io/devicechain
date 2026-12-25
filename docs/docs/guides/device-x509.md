@@ -298,7 +298,7 @@ The body must name the device, and the certificate must be registered to exactly
 | `429` | The tenant is over its ingest ceiling. Retry later. |
 | `503` | The certificate could not be checked, or ingest is applying backpressure. Retry after the time in `Retry-After`. |
 
-- A certificate that is revoked or disabled is refused within 10 seconds, also on a connection that stays open.
+- A certificate that is revoked or disabled is refused after about 10 seconds, also on a connection that stays open.
 - A device does not register itself or renew its certificate over HTTPS. Do both over MQTT, or pin the certificate first. After a renewal, connect once over MQTT with the new certificate: until then HTTPS refuses it.
 - Only `/events` is served here. Command polling and raw payloads stay on the ordinary address with a token or basic credential.
 

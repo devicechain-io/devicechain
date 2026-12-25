@@ -173,8 +173,9 @@ func TestPlainListenerAssertsNothing(t *testing.T) {
 }
 
 // Attack: anyone who reaches the address posts for a tenant without a certificate, or with a chain
-// no device may present, to use up that tenant's ceiling or have bodies read and chains asked about.
-func TestCertificateRequestIsRefusedBeforeItCostsAnything(t *testing.T) {
+// no device may present. Neither is charged, read or asked about; any other certificate is charged
+// before it is checked, like a credential in a body.
+func TestRequestWithoutAUsableChainIsNeitherChargedNorRead(t *testing.T) {
 	r := newCertRig(t)
 	charged := 0
 	r.es.allow = func(string, string, time.Time, bool, Origin) bool { charged++; return true }

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -127,11 +128,13 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 	}
 
 	var source DeviceRevocationListSource
+	kept := false // the list just stored is this anchor's, so a refusal must say it is in force
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		locked, err := identity.LockTrustAnchorByToken(tx, token)
 		if err != nil {
 			return err
 		}
+		kept = stored.List.TrustAnchorId == locked.ID
 		if locked.ID != named.ID {
 			return identity.InvalidAnchor("trust anchor %q was replaced while its list was being fetched; repeat it", token)
 		}
@@ -152,7 +155,7 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 				if req.RevocationMode == nil {
 					return identity.InvalidAnchor("an anchor's first revocation list source makes it refuse certificates with "+
 						"no current list, and that is not possible yet. Send revocationMode ENTRIES to add this source "+
-						"without it. The list itself was fetched and is stored: %v", err)
+						"without it: %v", err)
 				}
 				return err
 			}
@@ -169,6 +172,9 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 		}
 		return tx.Create(&source).Error
 	})
+	if err != nil && kept {
+		return nil, fmt.Errorf("%w. The list itself was fetched and is stored", err)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -342,5 +342,27 @@ func TestCrlSourceLimitHoldsForRequestsAtOnce(t *testing.T) {
 	}
 	_, err := f.setSource(func(r *DeviceRevocationListSourceSetRequest) { r.Url += "2" })
 	requireInvalid(t, err, "the other request took it")
+	assert.Contains(t, err.Error(), "already has 1 revocation list sources")
+	assert.Contains(t, err.Error(), "was fetched and is stored")
 	assert.Equal(t, crlUrl, f.source().Url)
+}
+
+// Whether every issuer has a current list can only be judged with this one stored. The refusal
+// says that it is.
+func TestCrlSourceRefusedAfterItsFetchSaysTheListIsStored(t *testing.T) {
+	for name, mode := range map[string]*string{"by default": nil, "asked for": strp(string(x509trust.ModeRequireCurrent))} {
+		t.Run(name, func(t *testing.T) {
+			f, fake := newCrlSourceFixture(t)
+			inter := newPki(t, f.ca, pkiOpts{cn: "Line CA", ca: true})
+			_, err := f.api.CreateDeviceCredential(f.ctx, x509Create("c-1", "dev", inter.leaf(t, "SN-1").pem()+inter.pem(), "maker"))
+			require.NoError(t, err)
+			fake.lists[crlUrl] = f.ca.crl(t, crlSpec{})
+			_, err = f.setSource(func(r *DeviceRevocationListSourceSetRequest) { r.RevocationMode = mode })
+			requireInvalid(t, err, "the intermediate has no list")
+			assert.Contains(t, err.Error(), "was fetched and is stored")
+			lists, err := f.api.DeviceRevocationListsOf(f.ctx, f.anchor.ID)
+			require.NoError(t, err)
+			assert.Len(t, lists, 1)
+		})
+	}
 }
