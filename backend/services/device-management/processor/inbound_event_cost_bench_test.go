@@ -48,6 +48,7 @@ func BenchmarkInboundEventCost(b *testing.B) {
 		}
 		rez := NewEventResolver(1, rig.capi, config.AuthModeRequired, EventTimePolicy{}, nil, nil, nil, nil, nil, nil)
 		rez.SecretTransit = testSecretTransit(b)
+		rez.deviceGeneration = benchScopeVersion
 
 		values := map[string]string{"temp": "21.5"}
 		for i := 0; len(values) < readings; i++ {
