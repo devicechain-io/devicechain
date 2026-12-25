@@ -174,3 +174,25 @@ func TestOperationBodies(t *testing.T) {
 		}
 	}
 }
+
+// A request id names one change: a retry matches it whole, except for the release that an area
+// change takes from the instance.
+func TestARetryAsksForTheSameChange(t *testing.T) {
+	mcp := &api.AreaChangeInput{Disable: "mcp"}
+	for _, tc := range []struct {
+		journalled string
+		asked      changeRequest
+		same       bool
+	}{
+		{"Upgrade", changeRequest{Action: "Upgrade", Release: "v1.17.0"}, true},
+		{"Upgrade", changeRequest{Action: "Upgrade", Release: "v1.18.0"}, false},
+		{"Upgrade", changeRequest{Action: "AreaChange", AreaChange: mcp}, false},
+		{"AreaChange", changeRequest{Action: "AreaChange", AreaChange: mcp}, true},
+		{"AreaChange", changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Disable: "automation"}}, false},
+		{"AreaChange", changeRequest{Action: "AreaChange"}, false},
+	} {
+		same, err := tc.asked.asked(newRequestFixture(t, tc.journalled).op)
+		require.NoError(t, err)
+		require.Equal(t, tc.same, same, "%+v", tc.asked)
+	}
+}

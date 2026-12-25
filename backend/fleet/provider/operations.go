@@ -4,6 +4,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,25 @@ type changeRequest struct {
 	Action     string               `json:"action"`
 	Release    string               `json:"release,omitempty"`
 	AreaChange *api.AreaChangeInput `json:"areaChange,omitempty"`
+}
+
+// asked reports whether op is this same change. An area change does not choose the release its
+// request carries.
+func (c changeRequest) asked(op opjournal.Operation) (bool, error) {
+	body, err := decodeRequesterBody(op.Request)
+	if err != nil {
+		return false, err
+	}
+	prior := changeRequest{Action: op.Action, Release: body.Release, AreaChange: body.AreaChange}
+	if c.AreaChange != nil {
+		c.Release, prior.Release = "", ""
+	}
+	want, err := json.Marshal(c)
+	if err != nil {
+		return false, err
+	}
+	got, err := json.Marshal(prior)
+	return bytes.Equal(want, got), err
 }
 
 // Problem is one reason a change cannot be requested now. Detail is the executor's own wording.
@@ -314,6 +334,11 @@ func (o *operations) request(ctx context.Context, project, id, requestID string,
 	}
 	for _, op := range ops {
 		if op.RequestID == requestID && op.Requester == actor.session() {
+			if same, err := change.asked(op); err != nil {
+				return Operation{}, err
+			} else if !same {
+				return Operation{}, opjournal.ErrRequestReused
+			}
 			return o.view(ctx, op, false)
 		}
 		if o.overdue(op) {
