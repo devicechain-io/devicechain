@@ -47,6 +47,8 @@ SUPPLY = {
 GATE = "backend/core/unitswap/gate.go"
 PLANTS = {
     "close-commands": (CD + "model/unit_closure.go", "\t\treturn closeReplacedCommands(tx, b, \"\")\n", "\t\treturn nil\n"),
+    # Without enforcement the settle step closes them a second time.
+    "settle-commands": (CD + "model/unit_closure.go", "\t\t\tif err := closeReplacedCommands(tx, b, in.DeviceToken); err != nil {\n", "\t\t\tif err := error(nil); err != nil {\n"),
     "campaign-unit": (CD + "model/api_campaign.go", "\tif api.Replacement != nil {\n\t\topts.expected = make",
         "\tif false && api.Replacement != nil {\n\t\topts.expected = make"),
     "source-unit": (CD + "model/api.go", "\t\tif automation && (err == nil || isVerdict && unit.DeviceID != 0) {",
@@ -61,7 +63,7 @@ PLANTS = {
 }
 # A planted swap: its defects, the images they need, and the reason each named judge must give.
 CONTROLS = {
-    "P1": (["close-commands", "campaign-unit", "source-unit", "close-firmware", "repeat-close"], ["command-delivery", "update-management"],
+    "P1": (["close-commands", "settle-commands", "campaign-unit", "source-unit", "close-firmware", "repeat-close"], ["command-delivery", "update-management"],
            {"queued": "ROW_OPEN", "sent": "ROW_OPEN", "campaign": "NOT_SKIPPED", "firmware": "ROW_OPEN",
             "absence": "LATE_QUEUED", "late answer": "CREDITED", "retry": "GATE_CHANGED"}),
     "P2": (["release", "slot", "route"], ["command-delivery", "device-management"],
@@ -687,10 +689,10 @@ class Rig:
                         f"WHERE tenant_id = '{self.tenant}' AND originator_id = {self.ids[dev]} AND alarm_key = '{key}'")
         return rows[0]["at"] if rows else None
 
-    def replace(self, dev, operation=None):
+    def replace(self, dev, operation=None, confirm=True):
         """The mutation outlives an ingress timeout, so its rows are what the rig reads, not its answer."""
         r = {"deviceToken": dev, "credentialType": "MQTT_BASIC", "credentialId": dev + "-b", "credentialValue": self.password[dev, "b"], "credentialToken": dev + "-b"}
-        if "two guarantee levels" not in missing(ROOT, PIECES):
+        if confirm and "two guarantee levels" not in missing(ROOT, PIECES):
             r["confirmation"] = {"reason": "unit swap rig"}  # this tenant does not enforce claims
         if operation:
             return self.gql("device-management", "mutation($o:String!,$r:DeviceReplaceRequest!){resumeDeviceReplacement(operation:$o,request:$r){__typename}}", errors=True, o=operation, r=r)
@@ -805,7 +807,7 @@ class Rig:
         dm = "device-management"
         self.gql(dm, "mutation($r:DeviceTypeCreateRequest){createDeviceType(request:$r){token}}", r={"token": "pull", "name": "Pull", "profileToken": "swap", "commandChannel": "HTTP_PULL"})
         self.device("swap-pull", "pull")
-        ev["route_error"] = self.replace("swap-pull")
+        ev["route_error"] = self.replace("swap-pull", confirm=False)  # the refusal names what a confirmation covers
         self.ids = {"swap-pull": self.sql(dm, f"SELECT id FROM devices WHERE tenant_id = '{self.tenant}' AND token = 'swap-pull'")[0]["id"]}
         ev["route_gates"] = len(self.gates("swap-pull"))
 
