@@ -45,7 +45,7 @@ func newPGDeadlineSweep(t *testing.T) (*Api, time.Time) {
 	var now time.Time
 	require.NoError(t, db.Raw("SELECT clock_timestamp()").Scan(&now).Error)
 	api := &Api{RDB: mgr, Policy: testPolicy}
-	api.SetControlPolicySource(ordinaryPolicy)
+	wireAsServing(t, api, "deadline-sweep")
 	return api, now
 }
 

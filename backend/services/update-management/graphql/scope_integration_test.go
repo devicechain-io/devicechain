@@ -83,10 +83,15 @@ func pgPlane(t *testing.T) *plane {
 	api.Profiles = fakeProfiles{}
 	api.AllowUnverified = true
 	api.Desired = &sink{}
-	// main.go wires user-management's policy read where claims enforcement is compiled in.
-	api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
-		return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
-	})
+	// main.go wires user-management's policy read and registers the issuer where claims
+	// enforcement is compiled in.
+	if control.Enforced {
+		api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+			return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
+		})
+		require.NoError(t, api.StartControlIssuer(context.Background(), "scope-plane"))
+		t.Cleanup(func() { require.NoError(t, api.RetireControlIssuer(context.Background())) })
+	}
 	api.Devices = ownedDevices{
 		"dev-acme":   {"customer:acme", "area:north"},
 		"dev-globex": {"customer:globex"},

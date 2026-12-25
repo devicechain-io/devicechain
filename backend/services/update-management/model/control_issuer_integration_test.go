@@ -334,7 +334,7 @@ func TestClaimsV20OTAPurgeAndReusePostgres(t *testing.T) {
 func TestClaimsV20OTAIssuerLifecyclePostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)
 	ctx := e.ctx()
-	old := e.replica()
+	old := e.bareReplica()
 	old.issuerEnabledForTest = true
 	pod := e.tenant
 	require.NoError(t, old.StartControlIssuer(t.Context(), pod))
@@ -347,7 +347,7 @@ func TestClaimsV20OTAIssuerLifecyclePostgres(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start a fresh API over the same registry without a graceful shutdown.
-	next := e.replica()
+	next := e.bareReplica()
 	next.issuerEnabledForTest = true
 	require.NoError(t, next.StartControlIssuer(t.Context(), pod))
 	require.NotEqual(t, before.BootID, next.issuerBoot.BootID)

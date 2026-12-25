@@ -31,7 +31,7 @@ type assignmentTrace struct {
 
 func TestClaimsV20OTAObservingAssignmentPostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)
-	api := e.replica()
+	api := e.bareReplica()
 	api.issuerEnabledForTest = true
 	require.NoError(t, api.StartControlIssuer(t.Context(), e.tenant))
 	reads := 0
@@ -52,7 +52,7 @@ func TestClaimsV20OTAObservingAssignmentPostgres(t *testing.T) {
 
 func TestClaimsV20OTAMissingAssignmentAdmissionPostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)
-	api := e.replica()
+	api := e.bareReplica()
 	api.issuerEnabledForTest = true
 	require.NoError(t, api.StartControlIssuer(t.Context(), e.tenant))
 	deferred := func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestClaimsV20OTAMissingAssignmentAdmissionPostgres(t *testing.T) {
 }
 
 func (e *pgRollouts) issuerReplica() *Api {
-	api := e.replica()
+	api := e.bareReplica()
 	api.issuerEnabledForTest = true
 	api.issuerBoot = firstIssuer
 	api.updateControl = func(_ context.Context, tenant, _, _ string) (updateAdmission, error) {
