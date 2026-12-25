@@ -818,7 +818,7 @@ Envías un comando a un dispositivo tras el agente igual que a cualquier otro. L
 
 Actívalo en la configuración del agente con `commands.enabled`, después de actualizar todas las réplicas de `command-delivery` y `device-management` y los permisos del broker. Asigna antes el dispositivo a la pasarela.
 
-La plataforma usa una pasarela solo después de que su agente haya informado de que acepta comandos. Si `commands.enabled` está desactivado, si el [informe de estado](#agent-status) del agente está desactivado o si el agente es anterior a v2.1, nada pasa por la pasarela y los comandos se tratan como si el dispositivo no tuviera ninguna. La página **Agentes de borde** muestra qué agentes aceptan comandos.
+La plataforma usa una pasarela solo después de que su agente haya informado de que acepta comandos. Si `commands.enabled` está desactivado o si el agente es anterior a v2.1, nada pasa por la pasarela y los comandos se tratan como si el dispositivo no tuviera ninguna. Un agente con `commands.enabled` no arranca si su [informe de estado](#agent-status) está desactivado. Cuando desactives los comandos, deja activo el informe para que la plataforma lo sepa. La página **Agentes de borde** muestra qué agentes aceptan comandos.
 
 Un dispositivo que tiene su propia sesión activa con el broker de la plataforma sigue recibiendo ahí sus comandos. Mientras está desconectado, sus comandos pasan por la pasarela a la que está asignado.
 
@@ -831,7 +831,7 @@ Qué ocurre con un comando:
 | El dispositivo responde mientras el enlace ascendente está caído | El agente guarda la respuesta en disco y la envía al reconectar. |
 | El dispositivo lo recibió y nunca responde | El comando termina en `TIMEOUT`: puede que el dispositivo haya actuado. |
 | El enlace falla mientras se envía el comando | La plataforma no puede saber si el agente lo tiene. El comando sigue en `SENT` y se envía de nuevo. Si no llega respuesta antes de su plazo, termina en `TIMEOUT` con el resultado `UNKNOWN`. Nunca se muestra como no entregado. |
-| El equipo se reinicia mientras guarda el comando | El agente espera a que la plataforma lo haya enviado de nuevo antes de entregarlo. Si la planta está sin conexión, eso ocurre cuando vuelve el enlace. Si antes vence el plazo, el comando no se entrega. |
+| El equipo se reinicia o pierde el enlace mientras guarda el comando | El agente espera a que la plataforma lo haya enviado de nuevo antes de entregarlo. Si la planta está sin conexión, eso ocurre cuando vuelve el enlace. Si antes vence el plazo, el comando no se entrega. |
 | Entretanto se sustituyó el dispositivo de ese token | El dispositivo nuevo no recibe el comando del anterior. |
 
 Cada comando termina una sola vez, y el agente se lo entrega al dispositivo como máximo una vez. Si a los dos minutos no ha llegado ninguna respuesta a la plataforma, o cuando el agente vuelve a conectarse, la plataforma envía de nuevo el mismo comando al agente, durante un máximo de 7 días. Un agente que ya lo entregó no lo entrega otra vez; repite la respuesta que guardó. El agente recuerda los comandos durante 14 días.
@@ -839,7 +839,7 @@ Cada comando termina una sola vez, y el agente se lo entrega al dispositivo como
 :::warning Sustituir el equipo
 Un comando pertenece al almacén del equipo al que se envió. Un equipo nuevo, o uno que perdió su almacén, tiene un almacén nuevo y no recibe los comandos del anterior. Terminan en `TIMEOUT` con el resultado `UNKNOWN`, porque el equipo anterior puede haberlos entregado. Comprueba el dispositivo y envía el comando de nuevo si aún hace falta.
 
-Nunca pongas en marcha una copia del disco de un equipo junto al original. Ambos tienen el mismo almacén, y cada uno puede entregar el mismo comando.
+Usa un solo agente por identidad de pasarela. Antes de activar los comandos, actualiza o retira cualquier otro agente que use la misma pasarela: un agente anterior a v2.1 no comprueba para qué almacén es un comando y puede entregar uno que otro equipo ya entregó. Nunca pongas en marcha una copia del disco de un equipo junto al original. Ambos tienen el mismo almacén, y cada uno puede entregar el mismo comando.
 :::
 
 **Reclamaciones de control.** Un comando que pasa por un agente no queda cubierto por las reclamaciones de control, porque el agente lo entrega más tarde. Un inquilino que las hace cumplir no puede enviar comandos por esta vía: quedan sin entregar hasta que caducan. Un inquilino que ha enviado comandos a través de un agente no puede activar ese cumplimiento.
