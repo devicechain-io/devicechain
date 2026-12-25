@@ -186,7 +186,8 @@ const unitClosedToCommand = `EXISTS (SELECT 1 FROM unit_admission_gates g
 func (api *Api) responseOnTerminal(ctx context.Context, cmd *Command) (*Command, error) {
 	if api.Replacement != nil && CommandStatus(cmd.Status).Terminal() {
 		var unit CommandUnit
-		err := api.RDB.DB(ctx).Where("command_id = ? AND closing_operation IS NOT NULL", cmd.ID).Limit(1).Find(&unit).Error
+		// A command without a row, or without a generation, belongs to the original unit.
+		err := api.RDB.DB(ctx).Where("command_id = ?", cmd.ID).Limit(1).Find(&unit).Error
 		if err != nil {
 			return nil, err
 		}

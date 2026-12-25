@@ -130,7 +130,7 @@ type Api struct {
 	// Devices resolves a device's profile in device-management; Desired puts messages on a
 	// device's desired-state channel; Secrets holds each tenant's capability key.
 	Devices DeviceLookup
-	// PhysicalUnits stays off until the replacement boundary and issuer drain are qualified.
+	// PhysicalUnits is on in a build that enforces claims.
 	PhysicalUnits bool
 	Desired       DesiredPublisher
 	Secrets       secrets.SecretStore

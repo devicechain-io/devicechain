@@ -6,7 +6,7 @@ order: 1
 ## en
 
 - **The upgrade from v1.18 to v2.0 is a planned pause: the whole instance stops.** `dcctl upgrade` shows the plan and asks you to accept it. In a script, pass `--accept-major-pause`. It then stops every service of the instance, moves the databases to v2.0 and starts the v2.0 services. The API and the Console are unavailable until it finishes. How long that takes depends on the size of your databases. Later upgrades within v2 stay rolling. Work in this order:
-  1. **While still on v1.18, finish the preparations in this section**: Instance storage, the Gateway, OAuth scopes, `read committed` and hardware replacements.
+  1. **While still on v1.18, finish the preparations in this section**: Instance storage, the Gateway, OAuth scopes, `read committed`, hardware replacements, firmware rollouts, and open commands and campaign cycles.
   2. **Take a backup of both databases**, the relational store and the event store, and check that you can restore it. Keep the root key escrow and your values file with it. There is no way back to v1.18 without them. See [Disaster recovery](./disaster-recovery.md#two-tiers).
   3. **Run `dcctl install` with the v2.0 `dcctl`**, once for the cluster.
   4. **Run `dcctl upgrade <provider> <instance>`** for each instance. Add `--dry-run` first to see the plan without changing anything.
@@ -18,7 +18,7 @@ order: 1
 ## es
 
 - **La actualización de v1.18 a v2.0 es una pausa planificada: toda la instancia se detiene.** `dcctl upgrade` muestra el plan y te pide que lo aceptes. En un script, usa `--accept-major-pause`. Después detiene todos los servicios de la instancia, lleva las bases de datos a v2.0 e inicia los servicios de v2.0. La API y la consola no están disponibles hasta que termina. La duración depende del tamaño de tus bases de datos. Las actualizaciones posteriores dentro de v2 siguen siendo graduales. Sigue este orden:
-  1. **Mientras sigas en v1.18, termina los preparativos de esta sección**: el almacenamiento de Instance, el Gateway, los ámbitos de OAuth, `read committed` y las sustituciones de hardware.
+  1. **Mientras sigas en v1.18, termina los preparativos de esta sección**: el almacenamiento de Instance, el Gateway, los ámbitos de OAuth, `read committed`, las sustituciones de hardware, los despliegues de firmware, y los comandos y ciclos de campaña abiertos.
   2. **Haz una copia de seguridad de las dos bases de datos**, la relacional y la de eventos, y comprueba que puedes restaurarla. Guarda con ella la copia de custodia de la clave raíz y tu archivo de valores. Sin ellos no hay forma de volver a v1.18. Consulta [Recuperación ante desastres](./disaster-recovery.md#two-tiers).
   3. **Ejecuta `dcctl install` con el `dcctl` de v2.0**, una vez para el clúster.
   4. **Ejecuta `dcctl upgrade <provider> <instance>`** para cada instancia. Añade antes `--dry-run` para ver el plan sin cambiar nada.
@@ -30,7 +30,7 @@ order: 1
 ## zh-CN
 
 - **从 v1.18 升级到 v2.0 是一次计划内停机：整个实例都会停止。** `dcctl upgrade` 会显示计划并请你确认。在脚本中请使用 `--accept-major-pause`。随后它会停止该实例的所有服务，将数据库迁移到 v2.0，并启动 v2.0 服务。完成之前，API 和控制台不可用。所需时间取决于数据库的大小。之后 v2 内的升级仍为滚动升级。请按以下顺序操作：
-  1. **在仍运行 v1.18 时，完成本节中的准备工作**：Instance 存储、Gateway、OAuth 作用域、`read committed` 和硬件更换。
+  1. **在仍运行 v1.18 时，完成本节中的准备工作**：Instance 存储、Gateway、OAuth 作用域、`read committed`、硬件更换、固件发布，以及未完成的命令和活动周期。
   2. **备份两个数据库**（关系型存储和事件存储），并确认备份可以恢复。请将根密钥托管文件和 values 文件与备份一起保存。没有它们就无法回到 v1.18。参见[灾难恢复](./disaster-recovery.md#two-tiers)。
   3. **使用 v2.0 的 `dcctl` 运行 `dcctl install`**，每个集群一次。
   4. **对每个实例运行 `dcctl upgrade <provider> <instance>`。** 可先加上 `--dry-run` 查看计划，此时不会做任何更改。
