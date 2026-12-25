@@ -119,7 +119,7 @@ type claudeResponse struct {
 func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 	body, err := json.Marshal(claudeRequest{
 		Model:     p.model,
-		MaxTokens: p.maxTokens,
+		MaxTokens: in.outputCap(p.maxTokens),
 		System:    in.System,
 		Messages:  []claudeMessage{{Role: "user", Content: in.Prompt}},
 	})

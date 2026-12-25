@@ -137,7 +137,7 @@ func (p *openAICompatibleProvider) Infer(ctx context.Context, in Input) (Output,
 	messages = append(messages, openAIMessage{Role: "user", Content: in.Prompt})
 
 	body, err := json.Marshal(openAIRequest{
-		Model: p.model, MaxTokens: p.maxTokens, Messages: messages,
+		Model: p.model, MaxTokens: in.outputCap(p.maxTokens), Messages: messages,
 	})
 	if err != nil {
 		return Output{}, fmt.Errorf("marshal inference request: %w", err)
