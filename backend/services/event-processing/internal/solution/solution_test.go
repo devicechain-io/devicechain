@@ -43,7 +43,7 @@ func TestChecksOnBothSidesOfTheLimit(t *testing.T) {
 		{"leak", metricJSON("leak", "BOOLEAN", ""), alarmJSON("leak", "leak", "eq", 1, 0), 0, 1},
 		{"zero", metricJSON("flow", "DOUBLE", "l/s"), alarmJSON("stopped", "flow", "le", 0, 0), 0.1, 0},
 		{"tiny", metricJSON("leakage", "DOUBLE", "mA"), alarmJSON("high", "leakage", "gt", 0.002, 0), 0.002, 0.0022},
-		{"huge", metricJSON("count", "DOUBLE", ""), alarmJSON("high", "count", "gt", 1e12, 0), 1e12, 1.0001e12},
+		{"huge", metricJSON("count", "DOUBLE", ""), alarmJSON("high", "count", "gt", 1e11, 0), 1e11, 1.0001e11},
 	} {
 		for _, lateness := range []time.Duration{0, 5 * time.Second} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, lateness), func(t *testing.T) {
@@ -124,6 +124,26 @@ func TestCompileBuildsWhatDeviceManagementReads(t *testing.T) {
 	require.Equal(t, "s-t", b.Metrics[0].Token)
 	require.JSONEq(t, `{"name":"a","type":"duration","severity":"major","hold":"30s","when":{"metric":"t","op":"gt","threshold":5},`+
 		`"actions":[{"type":"raiseAlarm","raiseAlarm":{"alarmKey":"a"}}]}`, string(b.Rules[0].Definition))
+}
+
+// Ingestion refuses a magnitude of 1e12 or more, so an alarm only such a value passes can never raise.
+func TestCompileRefusesALimitNoReadingPasses(t *testing.T) {
+	for _, tc := range []struct {
+		dataType, op string
+		limit        float64
+		ok           bool
+	}{
+		{"INT", "gt", 999999999999, false}, {"INT", "ge", 999999999999, true}, {"INT", "gt", 999999999998, true},
+		{"INT", "lt", -999999999999, false}, {"INT", "le", -999999999999, true},
+		{"DOUBLE", "gt", 1e12, false}, {"DOUBLE", "ge", 1e12, false}, {"DOUBLE", "gt", 1e11, true},
+	} {
+		_, diags := Compile(recipe(metricJSON("t", tc.dataType, ""), alarmJSON("a", "t", tc.op, tc.limit, 0)))
+		if tc.ok {
+			require.Empty(t, diags, "%+v", tc)
+		} else {
+			require.Equal(t, []Diagnostic{{"alarms[0].threshold", CodeOutOfRange}}, diags, "%+v", tc)
+		}
+	}
 }
 
 func TestCompileRefuses(t *testing.T) {

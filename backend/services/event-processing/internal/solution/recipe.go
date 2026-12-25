@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
+	"github.com/devicechain-io/dc-microservice/calcfield"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/solutionwire"
 )
@@ -29,14 +30,13 @@ import (
 const RecipeVersion = 1
 
 const (
-	maxRecipeBytes  = 32 << 10
-	maxTokenBytes   = 48
-	maxKeyBytes     = 32
-	maxNameRunes    = 80
-	maxTextRunes    = 400
-	maxUnitRunes    = 16
-	maxHoldSeconds  = 24 * 60 * 60
-	maxAbsThreshold = 1e12
+	maxRecipeBytes = 32 << 10
+	maxTokenBytes  = 48
+	maxKeyBytes    = 32
+	maxNameRunes   = 80
+	maxTextRunes   = 400
+	maxUnitRunes   = 16
+	maxHoldSeconds = 24 * 60 * 60
 )
 
 // Diagnostic codes. The Console words them and a repair turn quotes them, so they carry no text
@@ -295,9 +295,14 @@ func (c *checker) comparison(at string, a Alarm, dataType string) {
 	switch {
 	case a.Threshold == nil:
 		c.add(at+"threshold", CodeRequired)
-	case math.Abs(*a.Threshold) > maxAbsThreshold,
+	case math.Abs(*a.Threshold) >= calcfield.StoredMagnitude,
 		dataType == "BOOLEAN" && *a.Threshold != 0 && *a.Threshold != 1,
 		dataType == "INT" && *a.Threshold != math.Trunc(*a.Threshold):
 		c.add(at+"threshold", CodeOutOfRange)
+	default:
+		// The checks feed the engine directly; a value ingestion refuses would pass there and never live.
+		if quiet, alarm := sides(a, dataType); max(math.Abs(quiet), math.Abs(alarm)) >= calcfield.StoredMagnitude {
+			c.add(at+"threshold", CodeOutOfRange)
+		}
 	}
 }

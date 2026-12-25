@@ -96,10 +96,10 @@ func sides(a Alarm, dataType string) (quiet, alarm float64) {
 	if a.Op == "eq" {
 		return 1 - limit, limit
 	}
-	step := 0.1
+	step, tidy := 0.1, round
 	switch size := math.Abs(limit); {
 	case dataType == "INT":
-		step = 1
+		step, tidy = 1, func(v float64) float64 { return v } // Whole numbers have no noise, and every digit counts.
 	case size >= 1e4:
 		step = size / 1e4
 	case size > 0 && size < 1:
@@ -107,13 +107,13 @@ func sides(a Alarm, dataType string) (quiet, alarm float64) {
 	}
 	switch a.Op {
 	case "gt":
-		return limit, round(limit + step)
+		return limit, tidy(limit + step)
 	case "ge":
-		return round(limit - step), limit
+		return tidy(limit - step), limit
 	case "lt":
-		return limit, round(limit - step)
+		return limit, tidy(limit - step)
 	default: // le
-		return round(limit + step), limit
+		return tidy(limit + step), limit
 	}
 }
 
