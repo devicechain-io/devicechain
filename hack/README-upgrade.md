@@ -151,8 +151,8 @@ judges. The live run requires the attested RC artifacts and the exact RC checkou
 and workflow run and attempt. On a Linux/amd64 drill VM it installs that
 candidate fresh on a private kind cluster, activates one of two tenants, and
 checks a held effect in both. The stamped runner reads the live receipt and its
-evidence from `DC_CLAIMS_QUALIFICATION_DIR`. While enforcement is compiled off
-the activation request is refused, so the live gate remains blocked.
+evidence from `DC_CLAIMS_QUALIFICATION_DIR`. A build that cannot enforce has no
+receipt.
 See the [qualification rig](claims-release-qualification-rig.sh) for the
 live command and artifact inputs.
 

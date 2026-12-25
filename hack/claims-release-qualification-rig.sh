@@ -24,9 +24,8 @@
 #
 # "rehearse" takes the same steps on an instance that is already installed (and
 # has no claims-east or claims-west tenant from an earlier attempt) and
-# passes only when this build refuses the activation request as compiled off.
-# It never writes a receipt. While enforcement is compiled off a "run" fails, so
-# no receipt exists and the gate stays blocked, never passing.
+# never writes a receipt. Its tenants must have been created with
+# claimReadinessCensus.enabled on. A build that cannot enforce fails both.
 #
 # The directory is a trusted handoff shared with the stamped rig runner
 # (repository variable DC_CLAIMS_QUALIFICATION_DIR). Start as soon as the RC

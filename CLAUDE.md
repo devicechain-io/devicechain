@@ -174,9 +174,7 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               red, all offline in `selftest`. Only `run` writes the receipt and its companion,
                               which the release workflow's `claims-qualification` phase reads from
                               DC_CLAIMS_QUALIFICATION_DIR; `rehearse` takes the same steps on an installed
-                              instance up to an activation request the build refuses as compiled off, and
-                              while it is compiled off no receipt exists, so the gate stays blocked, never
-                              passing. Run it on every release candidate and whenever claims enforcement, its
+                              instance and writes none. Run it on every release candidate and whenever claims enforcement, its
                               judges or the stamped verdict change).
                               `provider-console-rig.sh` checks the stamped private rollout, enrollment,
                               publication, both sign-ins, project isolation, revocation, databases and

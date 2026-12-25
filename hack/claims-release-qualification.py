@@ -55,11 +55,12 @@ def run(args):
 
 
 def rehearse(args):
-    """The live steps on an instance that is already installed, up to the refused activation. No receipt."""
+    """The live steps on an instance that is already installed. Never a receipt."""
     cluster = release.Cluster(dict(os.environ), args.context, args.instance)
     with tempfile.TemporaryDirectory(prefix="claims-rehearsal-") as scratch:
         state = Path(scratch)
-        live.Drill(cluster, state, release.seed_tenants(args.apiprobe, state, cluster)).steps(rehearsal=True)
+        live.Drill(cluster, state, release.seed_tenants(args.apiprobe, state, cluster)).steps()
+    print("REHEARSED: every live step passed. No receipt was written")
 
 
 def intake():

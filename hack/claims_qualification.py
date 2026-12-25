@@ -22,6 +22,10 @@ PATHS = [[CD, "campaign_firing", "BULK", "DISPATCHED"],
          [CD, "command_enqueue", "DIRECT", "COMMITTED"],
          [DM, "attribute_observation", "BULK", "COMMITTED"],
          [DM, "attribute_observation", "DIRECT", "COMMITTED"]]
+# Only the request for enforcement closes these, so they are all that may stand in its way.
+ROUTES = sorted([[CD, "MARK_COMMAND_SENT"], [CD, "CONFIRM_COMMAND_DISPATCH"], [CD, "HTTP_PULL"], [CD, "LORAWAN"],
+                 [CD, "LWM2M"], [CD, "SPARKPLUG"], [DM, "DESIRED_CONFIGURATION"], ["event-sources", "MQTT5"],
+                 ["update-management", "OTA"]])
 HELD = {"batch": None, "rejection": {"code": "CONTROL_HOLD"}}
 
 
@@ -72,8 +76,12 @@ def paths(doc):
 
 
 def readiness(doc):
-    return doc["readiness"] == dict(tenant=EAST, effectiveMode="SHADOW", ready=True, prepared=True,
-                                    active=False, blockers=[])
+    """Nothing but the routes that the request itself closes is left to prove."""
+    row = doc["readiness"]
+    return (row == dict(tenant=EAST, effectiveMode="SHADOW", ready=False, prepared=False, active=False,
+                        blockers=row["blockers"])
+            and sorted([b["area"], b["code"]] for b in row["blockers"])
+            == [[area, route + "_EXCLUSION_UNPROVEN"] for area, route in ROUTES])
 
 
 def activation(doc):
@@ -125,13 +133,6 @@ def complete(doc):
 
 JUDGES = {f.__name__: f for f in (complete, artifacts, paths, readiness, activation, isolation, refusal, peer,
                                   retry, returned)}
-
-
-def compiled_off(status):
-    """This build cannot enforce, says so, and allocated nothing."""
-    return (status["tenant"] == EAST and status["phase"] == "BLOCKED" and status["requestedMode"] == "ENFORCE"
-            and status["effectiveMode"] == "SHADOW" and status["active"] is False and status["epoch"] is None
-            and {"area": UM, "code": "ENFORCEMENT_UNAVAILABLE", "subject": ""} in status["blockers"])
 
 
 def judge(name, doc):

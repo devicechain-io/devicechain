@@ -253,9 +253,12 @@ activated tenant and leaves nothing stored, and it is accepted in the other.
 The same request succeeds after the hold is released, and the tenant returns to
 SHADOW. Every fact is read back from both owners' stores.
 
-`rehearse` takes the same steps on an instance that is already installed, up to
-the activation request. It passes only when the build refuses that request as
-compiled off, and it never writes a receipt.
+The request closes the command routes that nothing else can prove idle, so
+readiness must name exactly those before it and nothing else. The return waits
+until the operator confirms the tenant's claims. None is live by then.
+
+`rehearse` takes the same steps on an instance that is already installed, and
+it never writes a receipt.
 
 Keep intent activation unserved until writer coverage, transport coverage
 and the guards qualify. Check that a live hold becomes tenant-owned when

@@ -147,12 +147,30 @@ class Drill:
                 FROM control_admission_policies WHERE tenant_id='{tenant}'""")
         return row
 
-    def request(self, mutation):
+    def request(self, mutation, **confirm):
+        """Send one audited request, and repeat it under the same ID while its routes are still closing."""
         policy = self.admin("query($t:String!){tenantControlAdmissionPolicy(tenant:$t)"
                             "{activationRevision effectiveRevision}}", t=EAST)
-        return self.admin("mutation($r:ControlActivationRequest!){" + mutation + "(request:$r){" + STATUS + "}}", r=dict(
-            tenant=EAST, expectedRevision=policy["activationRevision"], requestId=str(uuid.uuid4()),
-            expectedEffectiveRevision=policy["effectiveRevision"], reason="claims release check"))
+        body = dict(tenant=EAST, expectedRevision=policy["activationRevision"], requestId=str(uuid.uuid4()),
+                    expectedEffectiveRevision=policy["effectiveRevision"], reason="claims release check", **confirm)
+
+        def send():
+            status = self.admin("mutation($r:ControlActivationRequest!){" + mutation + "(request:$r){" + STATUS + "}}",
+                                r=body)
+            print(mutation, status["phase"], flush=True)
+            return status["phase"] != "CLOSING_ROUTES" and status
+        return until("the routes to close", send, 600)
+
+    def confirm_claims(self):
+        """A return waits until an operator confirms the claims it ends. The released holds leave none."""
+        row = self.admin("query($t:String!){tenantControlClaims(tenant:$t)"
+                         "{generation live incarnation requestId epoch confirmed}}", t=EAST)
+        if row["requestId"] and not row["confirmed"]:
+            q.check(row["live"] == "0", "a claim is still live: " + json.dumps(row))
+            self.admin("mutation($r:ControlClaimsConfirmationRequest!){confirmTenantControlClaims(request:$r){phase}}",
+                       r=dict(tenant=EAST, requestId=row["requestId"], expectedIncarnation=row["incarnation"],
+                              expectedEpoch=row["epoch"], claimGeneration=row["generation"],
+                              reason="claims release check", incident="claims release check"))
 
     def settled(self, mode):
         """Wait for the requested activation or return to finish, then read both owners of both tenants."""
@@ -160,21 +178,23 @@ class Drill:
             status = self.admin("query($t:String!){tenantControlActivation(tenant:$t){" + STATUS + "}}", t=EAST)
             print(mode, status["phase"], flush=True)
             q.check(status["phase"] not in ("ABORTED", "BLOCKED", "RECOVERY_REQUIRED"), json.dumps(status))
+            if any(b["code"] == "CLAIMS_UNCONFIRMED" for b in status["blockers"]):
+                self.confirm_claims()
             return status["phase"] == "COMPLETE" and status["requestedMode"] == mode and status
         status = until(mode, read, 900)
         until(mode + " at both owners", lambda: all(v[0] == mode for v in self.owners(EAST).values()), 120)
         return dict(status=status, owners=self.owners(EAST), peer=self.owners(WEST))
 
-    def readiness(self, seconds):
+    def readiness(self):
         def read():
             row = self.doc["readiness"] = self.admin(
                 "query($t:String!){tenantControlAdmissionReadiness(tenant:$t)"
                 "{tenant effectiveMode ready prepared active blockers{area code subject}}}", t=EAST)
-            return row["ready"]
+            return q.judge("readiness", self.doc)
         try:
-            until("readiness", read, seconds)
+            until("readiness", read, 300)
         except ValueError:
-            pass  # The judge, or the rehearsal, reports what still blocks.
+            pass  # The judge reports what still blocks.
 
     def place_hold(self, tenant):
         hold = dict(scope=dict(kind="DEVICE", token=DEVICE), points=[dict(kind="ALL")], reason="claims release check")
@@ -217,7 +237,7 @@ class Drill:
         self.doc["retried"] = self.batch(EAST, token, released=True)
         self.judged("retry")
 
-    def steps(self, rehearsal=False):
+    def steps(self):
         with ExitStack() as ports:
             self.url = {area: "http://127.0.0.1:%d/graphql" % ports.enter_context(
                 self.cluster.forward("svc/" + area, 8080)) for area in (UM, DM, CD)}
@@ -227,17 +247,9 @@ class Drill:
             self.use_paths()
             self.judged("paths")
             self.tick("paths")
-            self.readiness(15 if rehearsal else 300)
-            if rehearsal:
-                print("still blocking:", json.dumps(self.doc["readiness"]["blockers"]), flush=True)
-            else:
-                self.judged("readiness")
-            status = self.request("requestTenantControlEnforcement")
-            if rehearsal:
-                q.check(q.compiled_off(status), "not refused as compiled off: " + json.dumps(status))
-                q.check(q.policies(self.owners(EAST), "SHADOW", None), "the refused request changed an owner")
-                print("REHEARSED: up to the activation request, which this build refuses as compiled off")
-                return
+            self.readiness()
+            self.judged("readiness")
+            status = self.request("requestTenantControlEnforcement", confirmRouteClosures=True)
             q.check(status["phase"] != "BLOCKED", "activation refused: " + json.dumps(status))
             self.doc["activation"] = self.settled("ENFORCE")
             self.judged("activation")
