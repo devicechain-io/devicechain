@@ -6711,54 +6711,6 @@ type AgentBulkChangeCurrentValue {
     deviceCount: Int!
 }
 
-"""(Preview: may change in a minor release.) An AI agent's request for a bulk change. Give the one change its kind takes."""
-input AgentBulkChangeProposalInput {
-    """(Preview: may change in a minor release.) Name shown to people, 1 to 128 characters."""
-    name: String!
-    """(Preview: may change in a minor release.) config.set, facets.set, devices.setEnabled or groups.membership."""
-    kind: String!
-    """(Preview: may change in a minor release.) The change, for config.set."""
-    configSet: BulkChangeConfigSetInput
-    """(Preview: may change in a minor release.) The change, for facets.set."""
-    facetsSet: BulkChangeFacetsSetInput
-    """(Preview: may change in a minor release.) The change, for devices.setEnabled."""
-    devicesSetEnabled: BulkChangeDevicesSetEnabledInput
-    """(Preview: may change in a minor release.) The change, for groups.membership."""
-    groupsMembership: BulkChangeGroupsMembershipInput
-    """(Preview: may change in a minor release.) The devices, by token: 1 to 1000. Duplicates count once. A device that cannot be changed refuses the whole proposal."""
-    deviceTokens: [String!]!
-    """(Preview: may change in a minor release.) The limits to run under."""
-    safety: BulkChangeCreateSafety
-    """(Preview: may change in a minor release.) The agent's own key for this request, as for proposeAlarmAction."""
-    requestId: String!
-    """(Preview: may change in a minor release.) Why the agent asks, at most 2048 bytes. Stored and shown to approvers as untrusted text."""
-    rationale: String
-    """(Preview: may change in a minor release.) When true, plan and decide but store nothing."""
-    dryRun: Boolean
-}
-
-"""(Preview: may change in a minor release.) The answer to an agent's bulk-change request."""
-type AgentBulkChangeProposalOutcome {
-    """(Preview: may change in a minor release.) What happened to the request."""
-    status: AgentProposalStatus!
-    """(Preview: may change in a minor release.) The stored proposal, or null when nothing was stored (a dry run, or a refusal at the rate limits)."""
-    proposal: AgentProposal
-    """(Preview: may change in a minor release.) The tenant's verdict."""
-    verdict: AgentProposalVerdict!
-    """(Preview: may change in a minor release.) How many distinct people must approve: 0 when refused, otherwise 1 or 2."""
-    requiredApprovals: Int!
-    """(Preview: may change in a minor release.) Platform-defined codes saying why, including the plan's own refusals such as TARGET_NOT_FOUND."""
-    reasons: [String!]!
-    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan."""
-    digest: String!
-    """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
-    expiresAt: String
-    """(Preview: may change in a minor release.) How many devices the proposal names."""
-    targetCount: Int!
-    """(Preview: may change in a minor release.) The plan the platform computed, or null for a repeated request."""
-    plan: BulkChangePlan
-}
-
 """(Preview: may change in a minor release.) Filters for listing agent proposals."""
 input AgentProposalSearchCriteria {
     """(Preview: may change in a minor release.) The page to return, starting at 1."""
@@ -12198,4 +12150,52 @@ type IntentBulkChangeReadiness {
   refused with SEAM_TIMEOUT or SEAM_BUSY instead.
   """
   ready: Boolean
+}
+
+"""(Preview: may change in a minor release.) An AI agent's request for a bulk change. Give the one change its kind takes."""
+input AgentBulkChangeProposalInput {
+    """(Preview: may change in a minor release.) Name shown to people, 1 to 128 characters."""
+    name: String!
+    """(Preview: may change in a minor release.) config.set, facets.set, devices.setEnabled or groups.membership."""
+    kind: String!
+    """(Preview: may change in a minor release.) The change, for config.set."""
+    configSet: BulkChangeConfigSetInput
+    """(Preview: may change in a minor release.) The change, for facets.set."""
+    facetsSet: BulkChangeFacetsSetInput
+    """(Preview: may change in a minor release.) The change, for devices.setEnabled."""
+    devicesSetEnabled: BulkChangeDevicesSetEnabledInput
+    """(Preview: may change in a minor release.) The change, for groups.membership."""
+    groupsMembership: BulkChangeGroupsMembershipInput
+    """(Preview: may change in a minor release.) The devices, by token: 1 to 1000. Duplicates count once. A device that cannot be changed refuses the whole proposal."""
+    deviceTokens: [String!]!
+    """(Preview: may change in a minor release.) The limits to run under."""
+    safety: BulkChangeCreateSafety
+    """(Preview: may change in a minor release.) The agent's own key for this request, as for proposeAlarmAction."""
+    requestId: String!
+    """(Preview: may change in a minor release.) Why the agent asks, at most 2048 bytes. Stored and shown to approvers as untrusted text."""
+    rationale: String
+    """(Preview: may change in a minor release.) When true, plan and decide but store nothing."""
+    dryRun: Boolean
+}
+
+"""(Preview: may change in a minor release.) The answer to an agent's bulk-change request."""
+type AgentBulkChangeProposalOutcome {
+    """(Preview: may change in a minor release.) What happened to the request."""
+    status: AgentProposalStatus!
+    """(Preview: may change in a minor release.) The stored proposal, or null when nothing was stored (a dry run, or a refusal at the rate limits)."""
+    proposal: AgentProposal
+    """(Preview: may change in a minor release.) The tenant's verdict."""
+    verdict: AgentProposalVerdict!
+    """(Preview: may change in a minor release.) How many distinct people must approve: 0 when refused, otherwise 1 or 2."""
+    requiredApprovals: Int!
+    """(Preview: may change in a minor release.) Platform-defined codes saying why, including the plan's own refusals such as TARGET_NOT_FOUND."""
+    reasons: [String!]!
+    """(Preview: may change in a minor release.) The digest an approval must name. It covers the plan."""
+    digest: String!
+    """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
+    expiresAt: String
+    """(Preview: may change in a minor release.) How many devices the proposal names."""
+    targetCount: Int!
+    """(Preview: may change in a minor release.) The plan the platform computed, or null for a repeated request."""
+    plan: BulkChangePlan
 }
