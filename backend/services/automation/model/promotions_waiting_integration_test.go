@@ -45,3 +45,11 @@ func TestIntentApprovalsWaitingOnPostgres(t *testing.T) {
 	require.Empty(t, waiting(first))
 	require.Len(t, waiting(second), 1)
 }
+
+func TestFinishedIntentReviewsDoNotHideALiveOneOnPostgres(t *testing.T) {
+	finishedReviewsDoNotHideALiveOne(t, pgStorage(t))
+}
+
+func TestIntentApprovalsWaitingReadsAFixedNumberOfStatementsOnPostgres(t *testing.T) {
+	waitingReadsAFixedNumberOfStatements(t, pgStorage(t))
+}

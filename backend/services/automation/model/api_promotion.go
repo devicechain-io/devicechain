@@ -240,14 +240,22 @@ func loadPromotionRow(db *gorm.DB, tenant, digest string) (promotionRow, Promoti
 	if err != nil {
 		return row, evidence, nil, err
 	}
-	if promotionDigest([]byte(row.Evidence)) != digest || json.Unmarshal([]byte(row.Evidence), &evidence) != nil ||
-		evidence.Subject.Tenant != tenant {
-		return row, evidence, nil, refuse(CodeStaleEvidence, "stored review evidence is invalid")
+	evidence, rounds, err = decodePromotion(row)
+	return row, evidence, rounds, err
+}
+
+// decodePromotion reads a stored review, refusing one whose evidence is not what its digest names.
+func decodePromotion(row promotionRow) (PromotionEvidence, []promotionRound, error) {
+	var evidence PromotionEvidence
+	var rounds []promotionRound
+	if promotionDigest([]byte(row.Evidence)) != row.Digest || json.Unmarshal([]byte(row.Evidence), &evidence) != nil ||
+		evidence.Subject.Tenant != row.TenantId {
+		return evidence, nil, refuse(CodeStaleEvidence, "stored review evidence is invalid")
 	}
 	if err := json.Unmarshal([]byte(row.Reviews), &rounds); err != nil || len(rounds) == 0 {
-		return row, evidence, nil, refuse(CodeStaleEvidence, "stored review history is invalid")
+		return evidence, nil, refuse(CodeStaleEvidence, "stored review history is invalid")
 	}
-	return row, evidence, rounds, nil
+	return evidence, rounds, nil
 }
 
 func savePromotionReviews(tx *gorm.DB, row *promotionRow, rounds []promotionRound, insert bool) error {
@@ -373,8 +381,7 @@ func (api *Api) promotionStillCurrent(db *gorm.DB, subject PromotionSubject) (bo
 	if err != nil {
 		return false, err
 	}
-	if in.ID != subject.IntentID || !in.PublishedVersion.Valid || in.PublishedVersion.Int32 != subject.Version ||
-		in.Epoch != subject.Epoch || in.Lifecycle != string(intent.LifecycleShadow) || subject.PlanID == 0 {
+	if !subjectPublished(subject, in) {
 		return false, nil
 	}
 	policy, err := api.currentActuationPolicy(db, subject.Tenant)
@@ -386,7 +393,16 @@ func (api *Api) promotionStillCurrent(db *gorm.DB, subject PromotionSubject) (bo
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}
-	return rt.LastPlanId.Valid && rt.LastPlanId.Int64 == int64(subject.PlanID), err
+	return subjectPlanned(subject, rt), err
+}
+
+func subjectPublished(subject PromotionSubject, in *Intent) bool {
+	return in.ID == subject.IntentID && in.Token == subject.Token && in.PublishedVersion.Valid && in.PublishedVersion.Int32 == subject.Version &&
+		in.Epoch == subject.Epoch && in.Lifecycle == string(intent.LifecycleShadow) && subject.PlanID != 0
+}
+
+func subjectPlanned(subject PromotionSubject, rt IntentRuntime) bool {
+	return rt.LastPlanId.Valid && rt.LastPlanId.Int64 == int64(subject.PlanID)
 }
 
 // ApproveIntentActivation records a vote only while the observed subject, tenant opt-in
@@ -399,9 +415,11 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 		return out, err
 	}
 	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || claims == nil || claims.Tenant != tenant || claims.SessionID == "" ||
-		!auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, api.now()) {
+	if !ok || claims == nil || claims.Tenant != tenant || claims.SessionID == "" {
 		return out, refuse(CodeInvalidStanding, "review needs a person's own sign-in with recent TOTP step-up")
+	}
+	if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, api.now()) {
+		return out, &Error{Code: CodeInvalidStanding, Message: "review needs a person's own sign-in with recent TOTP step-up", StepUpRequired: true}
 	}
 	if err := checkActor(claims.Username); err != nil {
 		return out, err
@@ -460,7 +478,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 			return refuse(CodeReviewClosed, "this review round has expired")
 		}
 		if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, now) {
-			return refuse(CodeInvalidStanding, "the second factor is no longer recent")
+			return &Error{Code: CodeInvalidStanding, Message: "the second factor is no longer recent", StepUpRequired: true}
 		}
 		round.Votes = append(round.Votes, promotionVote{PromotionSession: reviewer, At: now.UTC(), StepUpAt: claims.MfaTime.Time.UTC(), StandingCheckedAt: standingCheckedAt})
 		if int32(len(round.Votes)) >= subject.RequiredApprovals {

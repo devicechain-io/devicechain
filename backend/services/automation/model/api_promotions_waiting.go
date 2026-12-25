@@ -5,7 +5,6 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -15,9 +14,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// promotionScanLimit bounds the unrevoked review rows one list reads. A row is written only when a
-// person opens a review, and a review collects votes for a day.
-const promotionScanLimit = 1000
+// promotionScanLimit bounds the open rounds one list reads, the soonest deadline first. A round collects
+// votes for a day, and the evidence of each is read with it.
+const promotionScanLimit = 200
 
 // WaitingPromotions are the open reviews one person may vote in, soonest deadline first.
 type WaitingPromotions struct {
@@ -34,6 +33,20 @@ func independentReviewer(subject PromotionSubject, rounds []promotionRound, pers
 	}
 	return !slices.ContainsFunc(rounds, func(r promotionRound) bool { return r.RequestedBy == person }) &&
 		!slices.ContainsFunc(rounds[len(rounds)-1].Votes, func(v promotionVote) bool { return v.Principal == person })
+}
+
+// openPromotions selects the reviews whose latest round still collects votes at now, soonest deadline
+// first. The database filters them, so finished rounds never use up the limit. The rounds are a JSON
+// array, and the last one is the current one.
+func openPromotions(tx *gorm.DB, tenant string, now time.Time) *gorm.DB {
+	expires, reviewBy, at := "reviews::jsonb -> -1 ->> 'ExpiresAt'", "(reviews::jsonb -> -1 ->> 'ReviewBy')::timestamptz", "?"
+	var clock any = now
+	if !isPostgres(tx) {
+		expires, reviewBy, at = "json_extract(reviews, '$[#-1].ExpiresAt')", "julianday(json_extract(reviews, '$[#-1].ReviewBy'))", "julianday(?)"
+		clock = now.UTC().Format(time.RFC3339Nano)
+	}
+	return tx.Where("tenant_id = ? AND revoked_at IS NULL", tenant).
+		Where("("+expires+") IS NULL").Where(reviewBy+" > "+at, clock).Order(reviewBy).Order("digest")
 }
 
 // IntentApprovalsWaiting lists the open reviews that wait for THIS person's vote. It votes on
@@ -61,35 +74,54 @@ func (api *Api) IntentApprovalsWaiting(ctx context.Context) (WaitingPromotions, 
 		if err != nil {
 			return err
 		}
-		// The evidence is large, so it is read only for the rounds still open.
 		var rows []promotionRow
-		if err := tx.Select("digest", "reviews").Where("tenant_id = ? AND revoked_at IS NULL", tenant).
-			Order("digest").Limit(promotionScanLimit + 1).Find(&rows).Error; err != nil {
+		if err := openPromotions(tx, tenant, now).Limit(promotionScanLimit + 1).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) > promotionScanLimit {
 			rows, out.Limited = rows[:promotionScanLimit], true
 		}
+		type candidate struct {
+			row      promotionRow
+			evidence PromotionEvidence
+			rounds   []promotionRound
+		}
+		var candidates []candidate
+		var ids []uint
 		for _, row := range rows {
-			var rounds []promotionRound
-			if err := json.Unmarshal([]byte(row.Reviews), &rounds); err != nil || len(rounds) == 0 {
-				return refuse(CodeStaleEvidence, "stored review history is invalid")
-			}
-			if last := rounds[len(rounds)-1]; last.ExpiresAt != nil || !now.Before(last.ReviewBy) {
-				continue
-			}
-			full, evidence, rounds, err := loadPromotionRow(tx, tenant, row.Digest)
+			evidence, rounds, err := decodePromotion(row)
 			if err != nil {
 				return err
 			}
-			if !independentReviewer(evidence.Subject, rounds, claims.Username) {
-				continue
+			if independentReviewer(evidence.Subject, rounds, claims.Username) && evidence.Subject.PolicyGeneration == policy.Generation {
+				candidates = append(candidates, candidate{row, evidence, rounds})
+				ids = append(ids, evidence.Subject.IntentID)
 			}
-			current, err := api.promotionStillCurrent(tx, evidence.Subject)
-			if err != nil {
-				return err
-			}
-			if receipt := promotionReceipt(full, evidence, rounds, now, current); receipt.State == string(approval.StateRequested) {
+		}
+		if len(candidates) == 0 {
+			return nil
+		}
+		// What promotionStillCurrent asks of one review, read once for all of them.
+		intents, err := rdb.FindByIds[Intent](tx.Where("tenant_id = ?", tenant), ids)
+		if err != nil {
+			return err
+		}
+		var runtimes []IntentRuntime
+		if err := rdb.FindByKeys(tx.Select("intent_id", "last_plan_id").Where("tenant_id = ?", tenant), &runtimes, "intent_id", ids); err != nil {
+			return err
+		}
+		published, planned := make(map[uint]*Intent, len(intents)), make(map[uint]IntentRuntime, len(runtimes))
+		for _, in := range intents {
+			published[in.ID] = in
+		}
+		for _, rt := range runtimes {
+			planned[uint(rt.IntentId)] = rt
+		}
+		for _, c := range candidates {
+			subject := c.evidence.Subject
+			in := published[subject.IntentID]
+			current := in != nil && subjectPublished(subject, in) && subjectPlanned(subject, planned[subject.IntentID])
+			if receipt := promotionReceipt(c.row, c.evidence, c.rounds, now, current); receipt.State == string(approval.StateRequested) {
 				out.Reviews = append(out.Reviews, receipt)
 			}
 		}
