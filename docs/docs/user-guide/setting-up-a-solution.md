@@ -70,7 +70,7 @@ are drafts: nothing runs until you publish them.
 If the browser closes or the connection drops while this happens, open the page again in the same
 browser. It shows the unfinished setup, and **Finish creating** creates only what is missing. It
 never creates anything twice and never overwrites a dashboard that someone else made with the same
-ID.
+ID. If someone changed or deleted the created parts in the meantime, it stops and says so.
 
 ## 5. Make it live {#next}
 

@@ -69,7 +69,7 @@ borradores: nada se ejecuta hasta que los publiques.
 Si el navegador se cierra o se corta la conexión mientras tanto, abre la página de nuevo en el
 mismo navegador. Muestra la configuración sin terminar, y **Terminar de crear** crea solo lo que
 falta. Nunca crea nada dos veces ni sobrescribe un panel que otra persona haya creado con el mismo
-ID.
+ID. Si alguien cambió o eliminó mientras tanto las partes creadas, se detiene y lo indica.
 
 ## 5. Ponla en marcha {#next}
 
