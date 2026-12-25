@@ -68,8 +68,9 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	             VALUES (?, ?, '89049032123451234512345678901235', 'DEVICE_REPORT', now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".edge_agents
 	               (tenant_id, device_id, version, os, arch, started_at, reported_at, every_seconds,
-	                backlog_events, backlog_bytes, dropped_events, commands_enabled, waiting_commands)
-	             VALUES (?, ?, '2.1.0', 'linux', 'arm64', now(), now(), 60, 0, 0, 0, true, 0)`, tenant, base+3)
+	                backlog_events, backlog_bytes, dropped_events, commands_enabled, waiting_commands, store_id)
+	             VALUES (?, ?, '2.1.0', 'linux', 'arm64', now(), now(), 60, 0, 0, 0, true, 0,
+	                     '00000000-0000-4000-8000-000000000001')`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".delegated_alarm_proposals
 	               (created_at, expires_at, tenant_id, token, membership, customer, request_id, principal, session_id, digest, terms)
 	             VALUES (now(), now() + interval '15 minutes', ?, 'shared-proposal', 'shared-member',
