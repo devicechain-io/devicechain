@@ -76,3 +76,4 @@ backend/services/device-management postgres TestClaimsV20DMRouteOperationOnOneDa
 backend/services/device-management postgres TestClaimsV20DMRouteAbortPostgres
 backend/services/command-delivery postgres TestPublisherDecisionRecordPG
 backend/services/command-delivery postgres TestPublisherDecisionEndsSendsPG
+backend/services/command-delivery postgres TestPublisherReviewClearsStoppedBootPG
