@@ -78,6 +78,7 @@ const (
 	resolvedSenderPrincipalId    = protowire.Number(23)
 	resolvedRecoverySource       = protowire.Number(24)
 	resolvedUnitGeneration       = protowire.Number(25)
+	resolvedComputed             = protowire.Number(26)
 
 	anchorType           = protowire.Number(1)
 	anchorToken          = protowire.Number(2)
@@ -291,6 +292,7 @@ func marshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFormat) ([]
 		out = protowire.AppendTag(out, resolvedUnitGeneration, protowire.VarintType)
 		out = protowire.AppendVarint(out, *event.UnitGeneration)
 	}
+	out = appendUint(out, resolvedComputed, boolVarint(event.Computed))
 
 	// The sizing and writing passes read the same event, so they agree unless it changed
 	// between them, which only a caller mutating it concurrently could do. That is a
@@ -348,6 +350,9 @@ func sizeResolvedEnvelope(event *ResolvedEvent, occurred, processed wireInstant)
 	}
 	if event.UnitGeneration != nil {
 		size += protowire.SizeTag(resolvedUnitGeneration) + protowire.SizeVarint(*event.UnitGeneration)
+	}
+	if event.Computed {
+		size += protowire.SizeTag(resolvedComputed) + 1
 	}
 	return size, nil
 }

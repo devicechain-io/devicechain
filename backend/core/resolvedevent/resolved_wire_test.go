@@ -130,6 +130,7 @@ func referenceMarshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFo
 		SourceDeviceToken:    event.SourceDeviceToken,
 		DeviceIncarnation:    event.DeviceIncarnation,
 		UnitGeneration:       event.UnitGeneration,
+		Computed:             event.Computed,
 		Anchors:              anchors,
 		DeviceTypeToken:      referenceOptionalString(event.DeviceTypeToken),
 		ProfileVersionToken:  referenceOptionalString(event.ProfileVersionToken),
@@ -203,6 +204,7 @@ func resolvedShapes() map[string]*ResolvedEvent {
 			e.ExternalId = "grp/node/dev"
 			e.FenceSetVersion = 7
 			e.SourceDeviceDisabled = true
+			e.Computed = true
 			e.GatewayToken = "edge-gw-1"
 		}),
 		"gateway token alone": with(func(e *ResolvedEvent) { e.GatewayToken = "g" }),
