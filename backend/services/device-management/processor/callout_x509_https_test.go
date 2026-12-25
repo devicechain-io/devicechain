@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/devicechain-io/dc-microservice/x509trust/ocspclient"
 	"github.com/stretchr/testify/require"
@@ -92,7 +93,7 @@ func TestHTTPSCertificateRefusals(t *testing.T) {
 		"a deleted tenant": {func() { r.resp.tenantDeleted = func(string) bool { return true } },
 			func() { r.resp.tenantDeleted = realGate }},
 		"a tenant being erased": {func() {
-			r.resp.tenantFenced = func(context.Context, string) error { return errors.New("fenced") }
+			r.resp.tenantFenced = func(context.Context, string) error { return rdb.ErrTenantPurged }
 		}, func() { r.resp.tenantFenced = realFence }},
 	} {
 		step.do()
@@ -112,6 +113,15 @@ func TestHTTPSCertificateLookupFailureIsNoAnswer(t *testing.T) {
 	r.pin("c-1", "sensor-001", "maker", leaf)
 	r.resp.api = &faultyRevocationApi{DeviceManagementApi: r.resp.api, err: errors.New("the database is unreachable")}
 	ok, err := r.resp.CheckDeviceCertificate(t.Context(), r.tenant, "sensor-001", pemsOf(leaf))
+	require.ErrorIs(t, err, errCertificateUndecided)
+	require.False(t, ok)
+
+	r = newJitRig(t, jitRigOpts{})
+	r.device("sensor-001")
+	leaf = r.ca.simDevice(t, "SN-1", time.Hour)
+	r.pin("c-1", "sensor-001", "maker", leaf)
+	r.resp.tenantFenced = func(context.Context, string) error { return errors.New("the fence could not be read") }
+	ok, err = r.resp.CheckDeviceCertificate(t.Context(), r.tenant, "sensor-001", pemsOf(leaf))
 	require.ErrorIs(t, err, errCertificateUndecided)
 	require.False(t, ok)
 }

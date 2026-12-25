@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/devicechain-io/dc-microservice/x509trust/ocspclient"
 	"github.com/nats-io/jwt/v2"
@@ -44,8 +45,10 @@ func (c *CalloutResponder) CheckDeviceCertificate(parent context.Context, tenant
 		_, refusal = c.verifyX509(ctx, tenant, chain, found)
 	}
 	if refusal == "" {
-		if err := c.tenantFenced(ctx, tenant); err != nil {
+		if err := c.tenantFenced(ctx, tenant); errors.Is(err, rdb.ErrTenantPurged) {
 			refusal = x509ResultTenantRefused
+		} else if err != nil {
+			refusal = x509ResultError
 		}
 	}
 	switch refusal {
