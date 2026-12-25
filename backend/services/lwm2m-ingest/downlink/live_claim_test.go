@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/plgd-dev/go-coap/v3/udp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -281,12 +282,18 @@ func TestLiveClaimAbortedByEvictionIsNeitherAckedNorCounted(t *testing.T) {
 // nothing. So it parks quoting the CONFIRMED nonce, and leaves the message unacked.
 func TestEvictionBetweenClaimAndOpParksTheNewDispatch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	// The enforcing build needs a real session before it asks for the confirmation.
+	conn, err := udp.Dial("127.0.0.1:9")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	look := liveLook()
+	look.conn = conn
 	ack := newAck()
 	exec := &fakeExecutor{}
 	claimer := &fakeClaimer{won: true}
 	claimer.onLive = cancel // evicted while the (successful) confirmation is in flight
 	parker := &fakeParker{parked: true}
-	d := NewDispatcher(nil, &fakePublisher{}, liveLook(), exec, nil, claimer, liveMetrics(), Options{Parker: parker})
+	d := NewDispatcher(nil, &fakePublisher{}, look, exec, nil, claimer, liveMetrics(), Options{Parker: parker})
 
 	d.dispatch(ctx, liveWorkNonce("acme", "pump-1", "c1", CommandRead, `{"path":"/3/0/9"}`, "n-env", ack))
 
