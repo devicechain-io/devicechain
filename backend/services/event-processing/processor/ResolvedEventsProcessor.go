@@ -504,9 +504,10 @@ type ResolvedEventsProcessor struct {
 	// windows computes the calculated metrics with a time function before the engine is given a
 	// reading. It is replaced with the engine (newWindows) and saved in its snapshot.
 	windows *runtime.WindowStore
-	// computed is what it computed and publishComputed has still to write.
+	// computed is what it computed and publishComputed has still to write. computedOff is set when
+	// this service has no right to.
 	computed    []runtime.ComputedOutput
-	computedTo  computedRight
+	computedOff bool
 	pendingAcks []messaging.Message
 	// pendingEvents is how many EVENTS the messages in pendingAcks carry (an event envelope
 	// carries many), and appliedEvents how many the last applyResolved took. The checkpoint

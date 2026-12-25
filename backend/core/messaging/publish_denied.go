@@ -42,5 +42,5 @@ func (nmgr *NatsManager) PublishDenied(ctx context.Context, suffix string) (bool
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, errors.New("the broker reported denials of other subjects each time")
 }

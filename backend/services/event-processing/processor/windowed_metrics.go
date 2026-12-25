@@ -41,15 +41,6 @@ func (rp *ResolvedEventsProcessor) removeRuleState(id string) {
 // computedConcurrency is how many computed values are written at once.
 const computedConcurrency = 64
 
-// computedRight is what is known of this service's right to publish to resolved-events.
-type computedRight uint8
-
-const (
-	computedUnknown computedRight = iota // nothing has failed yet, or the broker did not answer
-	computedAllowed
-	computedDenied
-)
-
 // Reasons a computed value was not stored (recordComputedDropped).
 const (
 	computedRefused  = "refused"
@@ -62,11 +53,12 @@ const (
 //
 // Two failures are not that, and drop the values instead, counted, so that they hold up no alarm:
 // the stream refuses them, or this service has no right to publish there, which is so after an
-// upgrade that left out the instance infrastructure. The second is asked of the broker once, at
-// the first failure, because it looks like an outage (messaging.NatsManager.PublishDenied).
+// upgrade that left out the instance infrastructure. The second looks like an outage, so after a
+// failure the broker is asked (messaging.NatsManager.PublishDenied), and values are off for good
+// once it says so.
 func (rp *ResolvedEventsProcessor) publishComputed(ctx context.Context) error {
 	for len(rp.computed) > 0 {
-		if rp.computedTo == computedDenied || rp.cfg.ResolvedWriter == nil {
+		if rp.computedOff || rp.cfg.ResolvedWriter == nil {
 			rp.metrics.recordComputedDropped(computedNoRights, len(rp.computed))
 			rp.computed = nil
 			return nil
@@ -101,7 +93,7 @@ func (rp *ResolvedEventsProcessor) publishComputed(ctx context.Context) error {
 		}
 		rp.metrics.recordComputedDropped(computedRefused, refused)
 		rp.computed = slices.Concat(again, rp.computed[len(batch):])
-		if failure != nil && rp.computedTo != computedDenied {
+		if failure != nil && !rp.computedOff {
 			return fmt.Errorf("write calculated values: %w", failure)
 		}
 	}
@@ -115,18 +107,13 @@ func refusedByStream(err error) bool {
 }
 
 func (rp *ResolvedEventsProcessor) askComputedRight(tenant string) {
-	if rp.computedTo != computedUnknown || rp.cfg.ResolvedDenied == nil {
+	if rp.cfg.ResolvedDenied == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(core.WithTenant(rp.pctx(), tenant), 2*time.Second)
 	defer cancel()
-	denied, err := rp.cfg.ResolvedDenied(ctx)
-	switch {
-	case err != nil:
-	case !denied:
-		rp.computedTo = computedAllowed
-	default:
-		rp.computedTo = computedDenied
+	if denied, err := rp.cfg.ResolvedDenied(ctx); err == nil && denied {
+		rp.computedOff = true
 		log.Error().Msg("This service has no right to publish to resolved-events, so the values of calculated metrics with a " +
 			"time function are NOT STORED until it restarts with that right. Rules and alarms go on, with these values. " +
 			"Run the upgrade again with the instance infrastructure included, then restart event-processing.")

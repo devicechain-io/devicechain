@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
+	dmmodel "github.com/devicechain-io/dc-device-management/model"
 	detectcore "github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/preview"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
@@ -270,7 +272,7 @@ func TestATimedRuleGetsAWindowedValueBeforeItCloses(t *testing.T) {
 }
 
 // A stream that refuses a value holds back neither the checkpoint nor an alarm: the value is
-// dropped and counted. The broker is asked once whether the right is missing.
+// dropped and counted.
 func TestARefusedValueHoldsNothingBack(t *testing.T) {
 	onEveryEngine(t, func(t *testing.T, shards int) {
 		r := newWindowedRig(t, shards, map[string]string{"hot": riseRule})
@@ -284,7 +286,7 @@ func TestARefusedValueHoldsNothingBack(t *testing.T) {
 		assert.NotEmpty(t, r.fired("hot"))
 		assert.Empty(t, r.rp.computed)
 		assert.Equal(t, 5.0, testutil.ToFloat64(r.rp.metrics.computedDropped.WithLabelValues(computedRefused)))
-		assert.Equal(t, 1, r.asked)
+		assert.False(t, r.rp.computedOff)
 
 		r.resolved.fail(nil)
 		r.feed(windowedReading("d1", 5*time.Minute, "temp", "1"))
@@ -307,7 +309,6 @@ func TestAnOutageHoldsTheCheckpointAndLosesNoValue(t *testing.T) {
 		assert.False(t, r.checkpoint())
 		assert.Len(t, r.rp.computed, 1)
 		assert.Equal(t, r.seq-1, r.rp.committedSeq)
-		assert.Equal(t, computedUnknown, r.rp.computedTo)
 		if crash {
 			r.restart()
 			r.feed(second)
@@ -528,4 +529,25 @@ func TestThePreviewOfAWindowedRuleAgreesWithLive(t *testing.T) {
 	late := run(3 * time.Minute)
 	assert.Equal(t, raised(all)[1:], raised(late))
 	assert.Equal(t, 3, late.Stats.EventsScanned, "what only filled the windows is not counted")
+
+	// A draft whose window reads another of its formulas: the readings that only fill it are
+	// computed under the draft too.
+	formula := func(id uint, key, expr string) *dmmodel.MetricDefinition {
+		d := &dmmodel.MetricDefinition{MetricKey: key, DataType: "DOUBLE", Expression: sql.NullString{String: expr, Valid: expr != ""}}
+		d.ID = id
+		return d
+	}
+	draft := dmmodel.NewProfileResolution(dmmodel.ProfileScope{}, []*dmmodel.MetricDefinition{
+		formula(1, "temp", ""), formula(2, "twice", "temp * 2.0"), formula(3, "peak", `window.max(twice, "10m")`)})
+	entry, err := draft.WindowedRule()
+	require.NoError(t, err)
+	scoped, failed := runtime.CompilePublishedRules("acme", "p@1", []dmcontract.PublishedDetectionRule{*entry,
+		{Token: "high", Definition: `{"name":"high","type":"threshold","when":{"metric":"peak","op":"gt","threshold":50}}`}})
+	require.Zero(t, failed)
+	res, err := preview.Run(context.Background(), &previewOpener{msgs: r.sent}, "resolved-events", runtime.NewRuleRegistry(scoped),
+		"acme", "p@1", preview.TimeRange{Start: testBase.Add(3 * time.Minute), End: testBase.Add(time.Hour)}, 0, 0, 0, nil, &draft)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Firings)
+	assert.Equal(t, testBase.Add(3*time.Minute), res.Firings[0].OccurredAt)
+	assert.Equal(t, 3, res.Stats.RecalculatedSamples)
 }

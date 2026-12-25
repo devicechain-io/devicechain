@@ -244,15 +244,19 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 		Span: replayinput.TimeRange{Start: readFrom, End: tr.End}, MaxScan: maxScan, MaxRead: maxRead, AppliedGuard: o.appliedGuard,
 	}, func(msg messaging.Message, event *resolvedevent.ResolvedEvent, enveloped bool) {
 		occurred := event.OccurredTime
-		if inWindow = !replayinput.Before(event, tr.Start); !inWindow {
+		inWindow = !replayinput.Before(event, tr.Start)
+		stats := &res.Stats
+		if !inWindow {
 			leadIn++
-			windows.Apply(tenant, event, msg.AppendTime)
-			return
+			stats = &Stats{}
 		}
 		if draft != nil {
-			event = recalculated(event, *draft, o.constants[event.SourceDeviceToken], &res.Stats)
+			event = recalculated(event, *draft, o.constants[event.SourceDeviceToken], stats)
 		}
 		windows.Apply(tenant, event, msg.AppendTime)
+		if !inWindow {
+			return
+		}
 		// nil attr: a preview resolves no device attributes, so every device previews as having none.
 		// A structured dynamic threshold therefore does not fire (its positive presence guard reads
 		// absent state as a non-match), while a raw-CEL leaf written with a fallback for a missing
