@@ -309,3 +309,113 @@ func TestClaimsV20CDHTTPPullInvalidAttemptsPostgres(t *testing.T) {
 	require.NoError(t, sys.Raw("SELECT state FROM control_http_pull_exclusions WHERE tenant_id = 'acme'").Scan(&state).Error)
 	require.Equal(t, RouteClosing, state)
 }
+
+// pauseUpdate stops the first update that match accepts, inside its transaction.
+func pauseUpdate(t *testing.T, api *Api, name string, match func(*gorm.DB) bool) (entered chan struct{}, release func()) {
+	t.Helper()
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var enter, open sync.Once
+	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register(name, func(tx *gorm.DB) {
+		if match(tx) {
+			enter.Do(func() { close(entered); <-gate })
+		}
+	}))
+	release = func() { open.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return entered, release
+}
+
+func reached(t *testing.T, entered <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s never reached its write", what)
+	}
+}
+
+// An ACK and the closure meet on the route lock. The ACK that is first commits before the
+// route can settle; the one that is second waits, then is refused. An ACK whose replica
+// stops inside its transaction cannot hold the closure back for good.
+func TestClaimsV20CDHTTPPullAckBesideClosePostgres(t *testing.T) {
+	const name = "dcclaimshttpack"
+	api, ctx, sys := historyPostgres(t, name)
+	closer := reopenPostgresApi(t, name, len(Migrations))
+	hung := reopenPostgresApi(t, name, len(Migrations))
+	oneway := func(token string) {
+		t.Helper()
+		routeCommand(t, api, ctx, token)
+		require.NoError(t, sys.Exec("UPDATE commands SET delivery_mode = ? WHERE token = ?", DeliveryModeOneway, token).Error)
+		got, err := api.PullCommands(ctx, "pump-"+token, 1)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+	}
+	oneway("first")
+	oneway("hung")
+	acked := func(tx *gorm.DB) bool {
+		updates, ok := tx.Statement.Dest.(map[string]any)
+		return ok && tx.Statement.Table == "commands" && updates["delivered_time"] != nil
+	}
+	type answer struct {
+		ok  bool
+		err error
+	}
+	ack := func(api *Api, token string) chan answer {
+		done := make(chan answer, 1)
+		go func() {
+			ok, err := api.AcknowledgeDelivery(ctx, token, "pump-"+token)
+			done <- answer{ok, err}
+		}()
+		return done
+	}
+	try := func(change func(context.Context, string) (CommandRouteExclusion, error)) error {
+		_, err := change(ctx, RouteHTTPPull)
+		return err
+	}
+	closeRoute := func(ctx context.Context, route string) (CommandRouteExclusion, error) {
+		return closer.CloseCommandRoute(ctx, route, "ops", "retire")
+	}
+
+	entered, release := pauseUpdate(t, api, "test:pause_ack", acked)
+	first := ack(api, "first")
+	reached(t, entered, "the first ACK")
+	closing := make(chan error, 1)
+	go func() { closing <- try(closeRoute) }()
+	waitForWaiterUnlessReturned(t, sys, closing, "the closure")
+	release()
+	require.Equal(t, answer{ok: true}, <-first)
+	require.NoError(t, <-closing)
+
+	entered, release = pauseUpdate(t, hung, "test:hang_ack", acked)
+	stuck := ack(hung, "hung")
+	reached(t, entered, "the hung ACK")
+	require.Error(t, try(closer.SettleCommandRoute))
+	require.Eventually(t, func() bool {
+		var pending *PullDrainingError
+		return errors.As(try(closer.SettleCommandRoute), &pending)
+	}, 20*time.Second, 200*time.Millisecond, "the hung ACK kept the route lock")
+	release()
+	require.Error(t, (<-stuck).err)
+	require.Equal(t, CommandSent.String(), commandStatus(t, sys, "hung"))
+
+	// A parked command still counts: the device can answer it.
+	require.NoError(t, sys.Exec("UPDATE commands SET status = ? WHERE token = 'hung'", CommandParked.String()).Error)
+	var pending *PullDrainingError
+	require.ErrorAs(t, try(closer.SettleCommandRoute), &pending)
+	require.EqualValues(t, 1, pending.Attempts)
+	_, err := api.RecordPulledResponse(ctx, "hung", "pump-hung", true, nil, nil)
+	require.NoError(t, err)
+
+	entered, release = pauseUpdate(t, closer, "test:pause_settle", func(tx *gorm.DB) bool {
+		return strings.Contains(tx.Statement.Table, "control_http_pull_exclusions")
+	})
+	go func() { closing <- try(closer.SettleCommandRoute) }()
+	reached(t, entered, "the settlement")
+	second := ack(api, "first")
+	waiting := make(chan error, 1)
+	waitForWaiterUnlessReturned(t, sys, waiting, "the second ACK")
+	release()
+	require.NoError(t, <-closing)
+	require.Equal(t, answer{}, <-second)
+	require.Equal(t, CommandFailed.String(), commandStatus(t, sys, "first"))
+}

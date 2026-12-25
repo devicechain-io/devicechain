@@ -143,7 +143,8 @@ un `HttpClient` propiedad del host. El tipo de dispositivo debe tener habilitado
 1. `PullAsync(waitSeconds, cancellationToken)` devuelve `IReadOnlyList<PulledCommand>`;
    la espera predeterminada es `DefaultWaitSeconds` (25), con un intervalo de 0 a `MaxWaitSeconds` (30).
    Una lista vacía significa que no ha llegado ningún comando.
-2. Llama a `AcknowledgeAsync(command.Token, cancellationToken)` antes de actuar. `Attempt`
+2. Llama a `AcknowledgeAsync(command.Token, cancellationToken)` antes de actuar y actúa
+   solo cuando termine sin error. Lanza una excepción ante cualquier respuesta distinta de `204`; ante un `409`, descarta el comando. `Attempt`
    identifica una posible reentrega, así que haz que la operación del dispositivo sea idempotente.
 3. Si `DeliveryMode` es `"ONEWAY"`, la confirmación completa la entrega; no respondas.
    En caso contrario, llama a `RespondAsync(command.Token, success, payload, error, cancellationToken)`

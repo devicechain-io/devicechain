@@ -192,13 +192,14 @@ qualified itself and the listener observation. A digest covers:
 | --- | --- |
 | CLOSED, TYPES_CLOSED, CLAIMS_CLOSED, LEASE_CLOSED | the owner's CLOSED record and its `closureDigest` |
 | PUBLISHERS_CLEAR | the same record, reported only while no publish is unfinished |
+| RESPONSES_CLEAR | the CLAIMS_CLOSED record: from CLOSED on, command-delivery refuses every acknowledgement |
 | CLEAN | the tenant's one CLEAN history row |
 | LISTENERS_CLEAR, POLICY_PROBED | the MQTT 5 closure the listeners answered for, equal to LEASE_CLOSED. The roster digest covers the listeners |
 
 A missing part is the route's `_EXCLUSION_UNPROVEN` blocker for that tenant and
 names the part. No activation opens with one, so none opens without a manifest
-to pin. Nothing supplies HTTP_PULL RESPONSES_CLEAR, the OTA part with the issuer
-floor, or a listener inventory yet, so every tenant is blocked today.
+to pin. Nothing supplies the OTA part with the issuer floor, a listener
+inventory, or a qualified adapter transport yet, so every tenant is blocked today.
 
 PREPARE asks both owners for their floors, then signs pin and manifest together
 in the CENSUS. Later steps and a takeover read them from that receipt. Every
@@ -722,9 +723,10 @@ same readiness snapshot. The writer census still checks every replica.
 The broker's per-boot drain is independent.
 
 With enforcement compiled off there is no history read or write. With the
-fence enabled, a winning mark by token, confirmation or direct pull
-(including reclaim) records EXPOSED and advances the generation in the
-claim transaction. A terminal response, cancellation or expiry cannot
+fence enabled, a winning mark by token or confirmation records EXPOSED and advances the
+generation in the claim transaction. A direct pull or its reclaim does not:
+no adapter receives that command, and HTTP_PULL's own closure and drain
+account for it. A terminal response, cancellation or expiry cannot
 recall the grant. If the local capture is unknown, any CLEAN evidence for
 that token in the store becomes UNKNOWN. Missing history is also UNKNOWN.
 
@@ -1003,11 +1005,20 @@ closure generation, placement or completed purge epoch. The lock is never
 held over the response. The companion table `control_http_pull_exclusions`
 has the same close, settle and reopen protocol as the two routes above.
 
-Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT
-pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
-Even CLOSED is diagnostic only. Terminal status cannot recall an earlier
-response. Response receipts, composite evidence in user-management, and
-stage pins through release are still required. A v1.18 writer can still
+Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT and
+PARKED pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
+The state alone is diagnostic: device-management's exclusion is the other half.
+
+Terminal status cannot recall an earlier response, so CLOSED does not try to.
+A device may act on a command only after its acknowledgement is accepted, and
+`withPullAck` refuses every one from CLOSED on, under the route's shared lock. A
+copy that arrives late, from a stopped replica or a proxy, is therefore never
+acted on. No clock takes part. A device whose acknowledgement was accepted before
+CLOSED may still act later, as an MQTT device that holds its command may. A
+ONEWAY command recorded as done by such an acknowledgement becomes FAILED with
+outcome UNKNOWN if the device asks again. Firmware that acts without reading the
+answer is outside this proof, and so is a v1.18 command-delivery pod, which
+answers without the lock. A v1.18 writer can still
 claim and reclaim during closure without recording exposure. Writer
 admission and a continuous qualified census must exclude such writers,
 and a period of unqualified grants cannot establish clean history.
@@ -1019,15 +1030,9 @@ still discards a partial answer on error and the committed attempts stand.
 A stale binding or a digest that does not match gives UNKNOWN. An attempt
 count that is not positive on a SENT pull command is an error, never zero:
 settlement refuses it, the readiness scan fails, and the route cannot reach
-CLOSED. Three things this closure does not cover, all owed before the route
+CLOSED. Two things this closure does not cover, all owed before the route
 can be reported excluded:
 
-* **A parked attempt is still answerable.** CLOSED counts attempts on SENT
-  commands only. A dual-stack device whose latest presence is LwM2M can have
-  its unacknowledged pull command parked by the stranded-command pass. A
-  PARKED command keeps its dispatch nonce and a response can still be
-  recorded against it, yet it drops out of the count. Count every
-  nonterminal pull attempt that can still be answered.
 * **No writer-admission coverage.** `control_http_pull_exclusions` is not in
   the writer-admission guard's table list, so a writer that is not admitted
   could change it without being refused. Cover it before the interlock floor
@@ -1164,7 +1169,6 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
-* Prove the HTTP_PULL response drain (see Command routes). User-management already requires both owners’ parts.
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Require the coordinator checks in the [owner transport table](#owner-transport-enablement-blockers) before allowing an abort.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.

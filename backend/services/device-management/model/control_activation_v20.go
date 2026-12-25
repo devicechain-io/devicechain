@@ -307,8 +307,7 @@ func (api *Api) applyDeviceStep(ctx context.Context, step controljournal.Receipt
 			return err
 		}
 		if err := controljournal.CheckRound(ctx, tx, controljournal.DeviceManagement, !same, func() ([]controljournal.RouteComponentEvidence, error) {
-			pinned := placement // the closures were bound before the live table advanced
-			pinned.Generation = uint64(b.PlacementEpoch)
+			pinned := controljournal.StoredPlacement(placement, uint64(b.PlacementEpoch))
 			own := controljournal.ReadinessEvidence{Tenant: tenant}
 			err := deviceRouteEvidence(tx, &own, routeBinding{tenant: tenant, placement: pinned, epoch: epoch, known: true})
 			return own.RouteComponents, err
