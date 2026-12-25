@@ -262,8 +262,8 @@ func (e *enrolment) reviewDevices(ctx context.Context, token string, q cj.OwnerH
 	return boot, nil
 }
 
-// gonePods is the rule for a command
-// publisher (PublisherPodGone): a pod is gone once the namespace no longer lists its UID.
+// gonePods is the rule for a command publisher (PublisherPodGone): a pod is gone once the
+// namespace no longer lists its UID.
 func (e *enrolment) gonePods(ctx context.Context, token string, q cj.PodsRequest) (cj.PodsAnswer, error) {
 	if _, err := e.reviewDevices(ctx, token, q.OwnerHello); err != nil {
 		return cj.PodsAnswer{}, err
