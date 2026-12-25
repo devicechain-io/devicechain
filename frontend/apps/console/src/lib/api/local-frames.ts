@@ -4,6 +4,7 @@
 // Typed GraphQL operations for local coordinate frames, served by device-management.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
+import { servedAfterUpgrade, unservedField } from '@/lib/api/rolling-upgrade';
 import type {
   LocalFrameCreateRequest,
   LocalFrameRevisionsQuery,
@@ -39,7 +40,8 @@ const LOCAL_FRAMES = graphql(`
 `);
 
 export async function listLocalFrames(page: { pageNumber: number; pageSize: number }) {
-  return (await gql('device-management', LOCAL_FRAMES, { criteria: page })).localFrames;
+  return (await servedAfterUpgrade(unservedField('Query', 'localFrames'), () =>
+    gql('device-management', LOCAL_FRAMES, { criteria: page }))).localFrames;
 }
 
 const LOCAL_FRAME_BY_TOKEN = graphql(`
@@ -60,8 +62,8 @@ const LOCAL_FRAME_BY_TOKEN = graphql(`
 `);
 
 export async function getLocalFrame(token: string): Promise<LocalFrame | null> {
-  const data = await gql('device-management', LOCAL_FRAME_BY_TOKEN, { tokens: [token] });
-  return data.localFramesByToken[0] ?? null;
+  return (await servedAfterUpgrade(unservedField('Query', 'localFramesByToken'), () =>
+    gql('device-management', LOCAL_FRAME_BY_TOKEN, { tokens: [token] }))).localFramesByToken[0] ?? null;
 }
 
 const LOCAL_FRAME_REVISIONS = graphql(`
@@ -79,7 +81,8 @@ const LOCAL_FRAME_REVISIONS = graphql(`
 
 /** Every placement the frame has had, newest first, up to the server's bound. */
 export async function listLocalFrameRevisions(token: string): Promise<LocalFrameRevision[]> {
-  return (await gql('device-management', LOCAL_FRAME_REVISIONS, { token })).localFrameRevisions;
+  return (await servedAfterUpgrade(unservedField('Query', 'localFrameRevisions'), () =>
+    gql('device-management', LOCAL_FRAME_REVISIONS, { token }))).localFrameRevisions;
 }
 
 const CREATE_LOCAL_FRAME = graphql(`
@@ -91,7 +94,8 @@ const CREATE_LOCAL_FRAME = graphql(`
 `);
 
 export async function createLocalFrame(request: LocalFrameCreateRequest) {
-  return (await gql('device-management', CREATE_LOCAL_FRAME, { request })).createLocalFrame;
+  return (await servedAfterUpgrade(unservedField('Mutation', 'createLocalFrame'), () =>
+    gql('device-management', CREATE_LOCAL_FRAME, { request }))).createLocalFrame;
 }
 
 const UPDATE_LOCAL_FRAME = graphql(`
@@ -105,7 +109,8 @@ const UPDATE_LOCAL_FRAME = graphql(`
 
 /** A partial update: a field left out keeps its value. A changed placement adds a revision. */
 export async function updateLocalFrame(token: string, request: LocalFrameUpdateRequest) {
-  return (await gql('device-management', UPDATE_LOCAL_FRAME, { token, request })).updateLocalFrame;
+  return (await servedAfterUpgrade(unservedField('Mutation', 'updateLocalFrame'), () =>
+    gql('device-management', UPDATE_LOCAL_FRAME, { token, request }))).updateLocalFrame;
 }
 
 const DELETE_LOCAL_FRAME = graphql(`
@@ -115,5 +120,6 @@ const DELETE_LOCAL_FRAME = graphql(`
 `);
 
 export async function deleteLocalFrame(token: string): Promise<boolean> {
-  return (await gql('device-management', DELETE_LOCAL_FRAME, { token })).deleteLocalFrame;
+  return (await servedAfterUpgrade(unservedField('Mutation', 'deleteLocalFrame'), () =>
+    gql('device-management', DELETE_LOCAL_FRAME, { token }))).deleteLocalFrame;
 }

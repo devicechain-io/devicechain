@@ -9,7 +9,7 @@
 // parses the taxonomy, so this is where a bad rule is actually caught.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/event-processing';
-import { refusedAsUnserved } from './rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 import type {
   GateCrossingsQuery,
   RuleHealthQuery,
@@ -331,7 +331,8 @@ export async function listGateCrossings(input: {
   endTime: string;
   after: string | null;
 }): Promise<GateCrossingsQuery['gateCrossings']> {
-  return (await gql('event-processing', GATE_CROSSINGS, { ...input, pageSize: 100 })).gateCrossings;
+  return (await servedAfterUpgrade(unservedField('Query', 'gateCrossings'), () =>
+    gql('event-processing', GATE_CROSSINGS, { ...input, pageSize: 100 }))).gateCrossings;
 }
 
 // ── Live detection feed (ADR-037 / ADR-057 slice 7c) ──────────────────────

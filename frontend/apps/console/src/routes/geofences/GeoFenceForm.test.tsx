@@ -237,6 +237,24 @@ describe('GeoFenceForm height range', () => {
     expect(screen.queryByLabelText(TOGGLE)).toBeNull();
   });
 
+  it('saves a flat fence, with no error, while a pod of the previous release answers', async () => {
+    const message = 'Cannot query field "geoFenceKinds" on type "Query".';
+    gqlMock.mockImplementation((service: string, document: unknown) =>
+      service === 'user-management/settings'
+        ? Promise.resolve({ tokenMasks: '{}' })
+        : String(document).includes('geoFenceKinds')
+          ? Promise.reject(new GraphQLRequestError(message, 200, [{ message }]))
+          : Promise.resolve({ createGeoFence: {} }));
+    const done = vi.fn();
+    render(<GeoFenceForm onDone={done} />);
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'yard' } });
+    draw(ROME);
+    fireEvent.click(button(CREATE_ACTION));
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByLabelText(TOGGLE)).toBeNull();
+  });
+
   it('sends the range, and refuses to save one that is incomplete or upside down', async () => {
     serve(['POLYGON_2D', 'POLYGON_2_5D']);
     render(<GeoFenceForm onDone={vi.fn()} />);

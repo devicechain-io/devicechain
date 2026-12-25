@@ -14,6 +14,7 @@ import { listLocalFrames } from '@/lib/api/local-frames';
 import { listMaintenanceWindows } from '@/lib/api/maintenance-windows';
 import { listNotificationPolicyRecords } from '@/lib/api/notifications';
 import { listProvisioningProfiles } from '@/lib/api/provisioning';
+import { isAvailableAfterUpgrade } from '@/lib/api/rolling-upgrade';
 import { listTrustAnchors } from '@/lib/api/trust-anchors';
 import { listArtifacts, listRollouts } from '@/lib/api/update-management';
 
@@ -84,6 +85,8 @@ export async function readSearchLists(paths: readonly string[], query?: string):
     } catch (error) {
       // An authority can change after the menu was rendered. A refused list contributes
       // neither results nor a visible error. Other failures leave coverage unknown.
+      // Nor does one the server offers only after the upgrade.
+      if (isAvailableAfterUpgrade(error)) return;
       if (isForbiddenError(error)) batch.refusedSearchPaths.add(path);
       else batch.unavailable = true;
     }

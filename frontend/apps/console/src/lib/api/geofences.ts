@@ -17,6 +17,7 @@
 //      mutation's consequence, not a separate action.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
+import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
 import type {
   GeoFencesQuery,
   GeoFenceCreateRequest,
@@ -69,9 +70,16 @@ const GEO_FENCE_KINDS = graphql(`
   }
 `);
 
-/** The geometry kinds this instance accepts on write. */
+const GEO_FENCE_KINDS_REFUSAL = unservedField('Query', 'geoFenceKinds');
+
+/** The geometry kinds this instance accepts on write. An older pod accepts the flat polygon alone. */
 export async function getGeoFenceKinds(): Promise<string[]> {
-  return (await gql('device-management', GEO_FENCE_KINDS, undefined)).geoFenceKinds;
+  try {
+    return (await gql('device-management', GEO_FENCE_KINDS, undefined)).geoFenceKinds;
+  } catch (err) {
+    if (!refusedAsUnserved(err, [GEO_FENCE_KINDS_REFUSAL])) throw err;
+    return ['POLYGON_2D'];
+  }
 }
 
 // The getter and both mutations select the same shape as the list query so every
