@@ -64,7 +64,7 @@ func TestAgentApprovalAccessWire(t *testing.T) {
 			}
 			ctx = context.WithValue(core.WithTenant(auth.WithClaims(ctx, c), c.Tenant), ContextIdentityKey, mgr)
 			schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
-			res := schema.Exec(ctx, `{ agentApprovalAccess { instanceEnabled canApprove } }`, "", nil)
+			res := schema.Exec(ctx, `{ agentApprovalAccess { instanceEnabled canApprove canApproveCommands mayConfirmOwn } }`, "", nil)
 			if tc.refused {
 				require.NotEmpty(t, res.Errors)
 				require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"])
@@ -73,7 +73,8 @@ func TestAgentApprovalAccessWire(t *testing.T) {
 			require.Empty(t, res.Errors)
 			var got map[string]any
 			require.NoError(t, json.Unmarshal(res.Data, &got))
-			require.Equal(t, map[string]any{"agentApprovalAccess": map[string]any{"instanceEnabled": tc.name != "disabled", "canApprove": tc.want}}, got)
+			require.Equal(t, map[string]any{"agentApprovalAccess": map[string]any{"instanceEnabled": tc.name != "disabled", "canApprove": tc.want,
+				"canApproveCommands": false, "mayConfirmOwn": tc.name != "disabled" && tc.name != "no policy"}}, got)
 		})
 	}
 }

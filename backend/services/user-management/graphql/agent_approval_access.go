@@ -15,6 +15,10 @@ type AgentApprovalAccessResolver struct{ access identity.ApprovalAccess }
 
 func (r *AgentApprovalAccessResolver) InstanceEnabled() bool { return r.access.InstanceEnabled }
 func (r *AgentApprovalAccessResolver) CanApprove() bool      { return r.access.CanApprove }
+func (r *AgentApprovalAccessResolver) CanApproveCommands() bool {
+	return r.access.CanApproveCommands
+}
+func (r *AgentApprovalAccessResolver) MayConfirmOwn() bool { return r.access.MayConfirmOwn }
 
 func (r *SchemaResolver) AgentApprovalAccess(ctx context.Context) (*AgentApprovalAccessResolver, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
