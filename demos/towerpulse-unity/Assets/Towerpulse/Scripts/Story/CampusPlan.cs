@@ -33,6 +33,13 @@ namespace DeviceChain.Towerpulse.Story
         public List<string> FanNodes = new List<string>();
     }
 
+    /// <summary>Something that stands on the campus and tells no story: a tree, a parked car, a neighbour's building.</summary>
+    public sealed class SceneryItem
+    {
+        public string Model;
+        public double X, Y, Z, Yaw, ScaleX, ScaleY, ScaleZ;
+    }
+
     /// <summary>
     /// The campus on paper, read from the layout file the art build writes (<c>Data/campus_layout.json</c>): where each building, zone, piece of furniture, seat
     /// and unit goes. Pure data, read strictly, so the scene builder and the tests see the same thing.
@@ -45,6 +52,7 @@ namespace DeviceChain.Towerpulse.Story
         public List<ZonePlan> Zones = new List<ZonePlan>();
         public List<UnitPlan> RooftopUnits = new List<UnitPlan>();
         public List<UnitPlan> Chillers = new List<UnitPlan>();
+        public List<SceneryItem> Scenery = new List<SceneryItem>();
 
         public ZonePlan Zone(string id)
         {
@@ -101,22 +109,31 @@ namespace DeviceChain.Towerpulse.Story
             }
             var g = Obj(root.TryGetValue("ground", out var gv) ? gv : null, "the ground");
             plan.GroundModel = S(g, "model");
+            foreach (var o in Arr(root, "scenery"))
+            {
+                var d = Obj(o, "a piece of scenery");
+                var pos = Vec(d, "position", 3);
+                var k = Vec(d, "scale", 3);
+                plan.Scenery.Add(new SceneryItem { Model = S(d, "model"), X = pos[0], Y = pos[1], Z = pos[2], Yaw = N(d, "yaw"), ScaleX = k[0], ScaleY = k[1], ScaleZ = k[2] });
+            }
             if (plan.Zones.Count == 0) throw new FormatException("the layout has no zones");
             return plan;
         }
 
         /// <summary>
-        /// Where people stand when a room holds more than it has seats for: spread round the zone's centre, facing in, deterministic. The caller bounds
-        /// how many it asks for by what the room can plausibly hold.
+        /// Where people stand when a room holds more than it has seats for: along the walls round the zone's centre, near and far by turns and turned a little
+        /// towards a neighbour, so they read as people who found a place and not as a ring. Deterministic. The caller bounds how many it asks for by what the
+        /// room can plausibly hold.
         /// </summary>
-        public static List<PropSpot> StandingSpots(ZonePlan zone, int count, double radius = 2.9)
+        public static List<PropSpot> StandingSpots(ZonePlan zone, int count, double radius = 2.2)
         {
             var list = new List<PropSpot>();
             for (int i = 0; i < count; i++)
             {
                 double a = (i + 0.5) * (2 * Math.PI / Math.Max(count, 1)) + 0.35;
-                double x = zone.CentreX + Math.Cos(a) * radius, z = zone.CentreZ + Math.Sin(a) * radius;
-                double yaw = Math.Atan2(zone.CentreX - x, zone.CentreZ - z) * 180.0 / Math.PI; // Unity yaw: 0 faces +Z
+                double near = i % 3 == 0 ? 0.88 : (i % 3 == 1 ? 1.0 : 1.14);
+                double x = zone.CentreX + Math.Cos(a) * radius * near, z = zone.CentreZ + Math.Sin(a) * (radius + 0.75) * near;
+                double yaw = Math.Atan2(zone.CentreX - x, zone.CentreZ - z) * 180.0 / Math.PI + (i % 2 == 0 ? 24 : -20); // Unity yaw: 0 faces +Z
                 list.Add(new PropSpot { Prop = "person_standing", X = x, Z = z, Yaw = yaw });
             }
             return list;
