@@ -53,7 +53,10 @@ func TestBulkProposalDoors(t *testing.T) {
 	require.Equal(t, "Move site", change.Name())
 	require.JSONEq(t, `{"key":"site","unset":false,"value":"north","valueType":"STRING"}`, change.Change())
 
-	args := struct{ Token, Digest string }{token, out.Digest()}
+	args := struct {
+		Token, Digest string
+		ApprovalsSeen *int32
+	}{token, out.Digest(), nil}
 	for _, one := range []auth.Authority{auth.AlarmWrite, auth.FleetOperate, auth.DeviceWrite} {
 		person.Authorities = []string{string(one)}
 		_, err = r.ApproveAgentProposal(auth.WithClaims(ctx, person), args)

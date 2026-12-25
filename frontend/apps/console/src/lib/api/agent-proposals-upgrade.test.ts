@@ -18,7 +18,7 @@ const refused = (message: string) => new GraphQLRequestError(message, 200, [{ me
 const calls: [string, string, () => Promise<unknown>][] = [
   ['Query', 'agentProposals', () => listIntentProposals({ pageNumber: 1, pageSize: 25 })],
   ['Query', 'agentProposal', () => getIntentProposal('p')],
-  ['Mutation', 'approveAgentProposal', () => approveIntentProposal('p', 'd')],
+  ['Mutation', 'approveAgentProposal', () => approveIntentProposal('p', 'd', 0)],
   ['Mutation', 'rejectAgentProposal', () => rejectIntentProposal('p')],
   ['AgentProposal', 'bulkChange', () => getBulkChangeProposal('p')],
 ];

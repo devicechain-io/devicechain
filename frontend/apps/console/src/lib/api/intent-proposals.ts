@@ -22,8 +22,8 @@ const DETAIL = graphql(`
   }
 `);
 const APPROVE = graphql(`
-  mutation ApproveIntentAgentProposal($token: String!, $digest: String!) {
-    approveAgentProposal(token: $token, digest: $digest) { token state reasons }
+  mutation ApproveIntentAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {
+    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen) { token state reasons }
   }
 `);
 const REJECT = graphql(`
@@ -43,8 +43,8 @@ export async function listIntentProposals(criteria: AgentProposalSearchCriteria)
 export async function getIntentProposal(token: string): Promise<IntentAgentProposal> {
   return (await orStillUpgrading(gql('automation', DETAIL, { token }), INTENT_PROPOSALS_UNSERVED)).agentProposal;
 }
-export async function approveIntentProposal(token: string, digest: string) {
-  return (await orStillUpgrading(gql('automation', APPROVE, { token, digest }), INTENT_PROPOSALS_UNSERVED)).approveAgentProposal;
+export async function approveIntentProposal(token: string, digest: string, approvalsSeen: number) {
+  return (await orStillUpgrading(gql('automation', APPROVE, { token, digest, approvalsSeen }), INTENT_PROPOSALS_UNSERVED)).approveAgentProposal;
 }
 export async function rejectIntentProposal(token: string, note?: string): Promise<void> {
   await orStillUpgrading(gql('automation', REJECT, { token, note }), INTENT_PROPOSALS_UNSERVED);

@@ -64,6 +64,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "listAgentProposals",
 		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ApproveShownAgentProposal": {
+		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
+		Symbol: "APPROVALS_SEEN_UNSERVED",
+		Why:    "An older pod does not take approvalsSeen and refuses the document before it decides anything. approveDeviceProposal recognises exactly that refusal and sends ApproveAgentProposal, as the previous console does.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChangeProposal": {
 		Probe:  "frontend/apps/console/src/lib/api/change-proposals.ts",
 		Symbol: "BULK_UNSERVED",

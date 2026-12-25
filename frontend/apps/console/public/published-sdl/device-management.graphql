@@ -9513,6 +9513,8 @@ type Mutation {
         token: String!
         """(Preview: may change in a minor release.) The digest shown for the proposal."""
         digest: String!
+        """(Preview: may change in a minor release.) How many approvals the person was shown. When this approval would carry the proposal out and that number did not say so, it is refused with CONCURRENT_APPROVAL: reload the proposal and ask the person again. Omitted, it counts as 0 for a bulk change and is not checked for an alarm action."""
+        approvalsSeen: Int
     ): AgentProposal!
     """
     (Preview: may change in a minor release.) A person rejects an agent proposal that is still
@@ -12082,6 +12084,8 @@ type ConfigurationKeyStateDigest {
   presentCount: Int!
   """Members whose stored value is longer than 1024 bytes; such a value is reported by its length and not read."""
   oversizeCount: Int!
+  """The digest of those longer values, each read whole, in ascending device id order; null when there are none. The digest field covers only their lengths."""
+  oversizeDigest: String
 }
 
 """One member's state for one configuration key."""

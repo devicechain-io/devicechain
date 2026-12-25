@@ -198,7 +198,13 @@ func agentIntents(t *testing.T, st storage) {
 	require.NoError(t, err)
 	require.Equal(t, string(actiongate.StateProposed), half.State)
 	noIntent("p5")
-	done, err = api.ApproveAgentProposal(ctx, approving("raj@acme.test"), pair.Proposal.Token, pair.Proposal.Digest)
+	raj := approving("raj@acme.test")
+	_, err = api.ApproveAgentProposal(ctx, raj, pair.Proposal.Token, pair.Proposal.Digest)
+	require.True(t, actiongate.IsCode(err, actiongate.CodeConcurrentApproval), "the final approver was not shown the first approval: %v", err)
+	noIntent("p5")
+	one := 1
+	raj.ApprovalsSeen = &one
+	done, err = api.ApproveAgentProposal(ctx, raj, pair.Proposal.Token, pair.Proposal.Digest)
 	require.NoError(t, err)
 	require.Equal(t, string(actiongate.StateExecuted), done.State)
 	d.required = 1

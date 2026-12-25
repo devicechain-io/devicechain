@@ -9,6 +9,7 @@ import { listCommandProposals, getCommandProposal, approveCommandProposal, rejec
 import { listIntentProposals, getIntentProposal, approveIntentProposal, rejectIntentProposal, type IntentAgentProposal } from './intent-proposals';
 import type { AgentProposalSearchCriteria as CommandProposalSearchCriteria } from '@/gql/command-delivery/graphql';
 
+import { refusedAsUnserved, unservedArgument } from './rolling-upgrade';
 import { PROPOSAL_AREAS, type ProposalArea } from '@/lib/proposal-areas';
 export { COMMAND_PROPOSAL_AREA, INTENT_PROPOSAL_AREA, PROPOSAL_AREAS, type ProposalArea } from '@/lib/proposal-areas';
 export type AgentProposal = AgentProposalsQuery['agentProposals']['results'][number] | CommandAgentProposal | IntentAgentProposal;
@@ -42,6 +43,21 @@ const APPROVE = graphql(`
     approveAgentProposal(token: $token, digest: $digest) { token state reasons }
   }
 `);
+const APPROVE_SHOWN = graphql(`
+  mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {
+    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen) { token state reasons }
+  }
+`);
+const APPROVALS_SEEN_UNSERVED = [unservedArgument('Mutation', 'approveAgentProposal', 'approvalsSeen')];
+/** Approves with the number of approvals the person was shown. An older server does not take it and refuses before it decides anything, so it is asked again without. */
+async function approveDeviceProposal(token: string, digest: string, approvalsSeen: number) {
+  try {
+    return (await gql('device-management', APPROVE_SHOWN, { token, digest, approvalsSeen })).approveAgentProposal;
+  } catch (err) {
+    if (!refusedAsUnserved(err, APPROVALS_SEEN_UNSERVED)) throw err;
+    return (await gql('device-management', APPROVE, { token, digest })).approveAgentProposal;
+  }
+}
 const REJECT = graphql(`
   mutation RejectAgentProposal($token: String!, $note: String) {
     rejectAgentProposal(token: $token, note: $note) { token }
@@ -73,15 +89,11 @@ export async function getAgentProposal(first: string, second?: string): Promise<
   if (area === 'automation') return getIntentProposal(token);
   return area === 'command-delivery' ? getCommandProposal(token) : (await gql('device-management', DETAIL, { token })).agentProposal;
 }
-export async function approveAgentProposal(token: string, digest: string): Promise<Awaited<ReturnType<typeof approveCommandProposal>>>;
-export async function approveAgentProposal(area: ProposalArea, token: string, digest: string): Promise<Awaited<ReturnType<typeof approveCommandProposal>>>;
-export async function approveAgentProposal(first: string, second: string, third?: string) {
-  const area = third === undefined ? 'device-management' : first;
-  const token = third === undefined ? first : second;
-  const digest = third ?? second;
+/** approvalsSeen is how many approvals the page showed: the server refuses an approval that would carry the proposal out when the person was not told so. */
+export async function approveAgentProposal(area: ProposalArea, token: string, digest: string, approvalsSeen: number) {
   checkArea(area);
-  if (area === 'automation') return approveIntentProposal(token, digest);
-  return area === 'command-delivery' ? approveCommandProposal(token, digest) : (await gql('device-management', APPROVE, { token, digest })).approveAgentProposal;
+  if (area === 'automation') return approveIntentProposal(token, digest, approvalsSeen);
+  return area === 'command-delivery' ? approveCommandProposal(token, digest) : approveDeviceProposal(token, digest, approvalsSeen);
 }
 export async function rejectAgentProposal(token: string, note?: string): Promise<void>;
 export async function rejectAgentProposal(area: ProposalArea, token: string, note: string | undefined): Promise<void>;

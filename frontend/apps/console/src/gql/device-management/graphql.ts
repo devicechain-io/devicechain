@@ -2350,6 +2350,15 @@ export type ApproveAgentProposalMutationVariables = Exact<{
 
 export type ApproveAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
 
+export type ApproveShownAgentProposalMutationVariables = Exact<{
+  token: string;
+  digest: string;
+  approvalsSeen?: number | null | undefined;
+}>;
+
+
+export type ApproveShownAgentProposalMutation = { approveAgentProposal: { token: string, state: AgentProposalState, reasons: Array<string> } };
+
 export type RejectAgentProposalMutationVariables = Exact<{
   token: string;
   note?: string | null | undefined;
@@ -3925,6 +3934,19 @@ export const ApproveAgentProposalDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ApproveAgentProposalMutation, ApproveAgentProposalMutationVariables>;
+export const ApproveShownAgentProposalDocument = new TypedDocumentString(`
+    mutation ApproveShownAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {
+  approveAgentProposal(
+    token: $token
+    digest: $digest
+    approvalsSeen: $approvalsSeen
+  ) {
+    token
+    state
+    reasons
+  }
+}
+    `) as unknown as TypedDocumentString<ApproveShownAgentProposalMutation, ApproveShownAgentProposalMutationVariables>;
 export const RejectAgentProposalDocument = new TypedDocumentString(`
     mutation RejectAgentProposal($token: String!, $note: String) {
   rejectAgentProposal(token: $token, note: $note) {

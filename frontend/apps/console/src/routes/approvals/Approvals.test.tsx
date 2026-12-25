@@ -102,7 +102,7 @@ describe('bulk-change proposals', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('starts this bulk change on 2 devices with impact DISRUPTIVE');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(h.approve).toHaveBeenCalledWith(bulk.token, bulk.digest));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledWith('device-management', bulk.token, bulk.digest, 0));
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The bulk change was started.'));
   });
   it('shows two values that differ only in whitespace as two values', async () => {
@@ -153,7 +153,7 @@ describe('intent proposals', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('publishes it over 12 devices');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('automation', intent.token, intent.digest));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('automation', intent.token, intent.digest, 0));
     await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The intent was created and published in SHADOW.'));
   });
   it('offers no decision to a person who may not approve intents', async () => {
@@ -260,7 +260,7 @@ describe('command proposals in the same approvals inbox', () => {
     const button = within(dialog).getByRole('button', { name: 'Approve' });
     expect(button.className).toContain('destructive');
     fireEvent.click(button);
-    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('command-delivery', 'proposal-17', proposal.digest));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('command-delivery', 'proposal-17', proposal.digest, proposal.approvals.length));
   });
   it('uses the destructive confirmation with the delivery warning on a non-final approval of a destructive command', async () => {
     h.get.mockResolvedValue({ ...commandProposal, impact: 'DESTRUCTIVE', requiredApprovals: 2, approvals: [] });
@@ -459,7 +459,7 @@ describe('proposal decisions', () => {
     expect(screen.getByText(proposal.payload).textContent).toBe(proposal.payload);
     expect(screen.getByText('alarm-9').tagName).toBe('LI');
     await approve();
-    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('proposal-17', proposal.digest));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledExactlyOnceWith('device-management', 'proposal-17', proposal.digest, proposal.approvals.length));
     await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
   });
   it('falls back to sign-in only when step-up is unavailable and saves the detail return path', async () => {

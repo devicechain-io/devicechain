@@ -55,6 +55,7 @@ export type IntentAgentProposalDetailQuery = { agentProposal: { token: string, k
 export type ApproveIntentAgentProposalMutationVariables = Exact<{
   token: string;
   digest: string;
+  approvalsSeen?: number | null | undefined;
 }>;
 
 
@@ -163,8 +164,12 @@ export const IntentAgentProposalDetailDocument = new TypedDocumentString(`
 }
     `) as unknown as TypedDocumentString<IntentAgentProposalDetailQuery, IntentAgentProposalDetailQueryVariables>;
 export const ApproveIntentAgentProposalDocument = new TypedDocumentString(`
-    mutation ApproveIntentAgentProposal($token: String!, $digest: String!) {
-  approveAgentProposal(token: $token, digest: $digest) {
+    mutation ApproveIntentAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {
+  approveAgentProposal(
+    token: $token
+    digest: $digest
+    approvalsSeen: $approvalsSeen
+  ) {
     token
     state
     reasons

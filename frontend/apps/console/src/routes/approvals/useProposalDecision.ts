@@ -48,7 +48,7 @@ export function useProposalDecision(area: ProposalArea, token: string, current: 
         setInfo(t('approvalExpired', { seconds: 0 })); reload(); return;
       }
       if (approve) {
-        const outcome = area === 'device-management' ? await approveAgentProposal(token, displayed.digest) : await approveAgentProposal(area, token, displayed.digest);
+        const outcome = await approveAgentProposal(area, token, displayed.digest, displayed.approvals.length);
         if (outcome.state === 'REFUSED') {
           const message = [t(refusedKey(displayed.kind)), ...outcome.reasons.map(reason => t(refusalReasonKey(reason, displayed.kind), { reason }))].join(' ');
           setInfo(message); toast(message, 'info');

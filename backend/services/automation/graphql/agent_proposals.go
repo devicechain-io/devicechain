@@ -117,14 +117,15 @@ func (r *SchemaResolver) proposalApprover(ctx context.Context, rule boundaryRule
 
 // ApproveAgentProposal records a person's approval; the final one publishes the intent.
 func (r *SchemaResolver) ApproveAgentProposal(ctx context.Context, args struct {
-	Token  string
-	Digest string
+	Token         string
+	Digest        string
+	ApprovalsSeen *int32
 }) (*AgentProposalResolver, error) {
 	api, approver, err := r.proposalApprover(ctx, boundaryRequired)
 	if err != nil {
 		return nil, err
 	}
-	return newAgentProposal(api.ApproveAgentProposal(ctx, approver, args.Token, args.Digest))
+	return newAgentProposal(api.ApproveAgentProposal(ctx, approver.Shown(args.ApprovalsSeen), args.Token, args.Digest))
 }
 
 // RejectAgentProposal records a person's rejection.

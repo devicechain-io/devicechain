@@ -1113,6 +1113,8 @@ type Mutation {
         token: String!
         """(Preview: may change in a minor release.) The digest shown for the proposal."""
         digest: String!
+        """(Preview: may change in a minor release.) How many approvals the person was shown. When this approval would carry the proposal out and that number did not say so, it is refused with CONCURRENT_APPROVAL: reload the proposal and ask the person again. Omitted, it counts as 0."""
+        approvalsSeen: Int
     ): AgentProposal!
     """
     (Preview: may change in a minor release.) A person rejects an agent proposal that is still waiting. Needs

@@ -145,6 +145,49 @@ func TestBulkProposalIsVoidWhenACurrentValueChanges(t *testing.T) {
 	}
 }
 
+// 🔴 The person whose approval starts the change was told so. Somebody who confirmed the ordinary
+// prompt, while another person's approval landed, is told and asked again.
+func TestBulkProposalStartsOnlyUnderAPersonToldItWould(t *testing.T) {
+	const raj = "raj@example.invalid"
+	two := func(t *testing.T) (*bulkRig, *AgentProposal, func(who string, seen *int) (*AgentProposal, error)) {
+		r := newBulkRig(t)
+		r.decider.act.RequiredApprovals, r.decider.exec = 2, execApprove(2, boss, raj)
+		p := r.ask(t, bulkReq("r1", "d1")).Proposal
+		return r, p, func(who string, seen *int) (*AgentProposal, error) {
+			a := approver(who, time.Now())
+			a.ApprovalsSeen = seen
+			return r.api.ApproveAgentProposal(r.ctx, a, p.Token, p.Digest)
+		}
+	}
+	none, one := 0, 1
+	t.Run("another approval landed first", func(t *testing.T) {
+		r, _, approve := two(t)
+		_, err := approve(raj, &none)
+		require.NoError(t, err)
+		for _, seen := range []*int{&none, nil} {
+			_, err = approve(boss, seen)
+			require.True(t, actiongate.IsCode(err, actiongate.CodeConcurrentApproval), "got %v", err)
+			require.Empty(t, r.changes(t))
+		}
+		done, err := approve(boss, &one)
+		require.NoError(t, err)
+		require.Equal(t, string(actiongate.StateExecuted), done.State)
+	})
+	t.Run("the policy now asks for one", func(t *testing.T) {
+		r, p, approve := two(t)
+		r.decider.exec = execApprove(1, boss)
+		_, err := approve(boss, &none)
+		require.True(t, actiongate.IsCode(err, actiongate.CodeConcurrentApproval), "got %v", err)
+		require.Empty(t, r.changes(t))
+		now, err := r.api.AgentProposalByToken(r.ctx, p.Token, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, now.RequiredApprovals, "the reloaded review says one approval starts it")
+		done, err := approve(boss, &none)
+		require.NoError(t, err)
+		require.Equal(t, string(actiongate.StateExecuted), done.State)
+	})
+}
+
 // The digest binds the plan, the name and the limits: a stored row edited after review no longer
 // passes, because the contract it names is not the one the platform plans.
 func TestBulkProposalRefusesAnEditedPayload(t *testing.T) {

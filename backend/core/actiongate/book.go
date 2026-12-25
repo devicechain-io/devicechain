@@ -519,6 +519,17 @@ func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, d
 	next := slices.DeleteFunc(slices.Clone(approvals), func(a Approval) bool { return a.Sub == approver.Principal })
 	next = append(next, Approval{Sub: approver.Principal, Sid: approver.Sid, Amr: approver.Amr, MfaTime: approver.MfaTime, At: now})
 	if Tally(next, dec.ValidApprovers, rec.ProposerSub, dec.RequiredApprovals, dec.AllowSelfConfirm, dec.StepUp, now) >= dec.RequiredApprovals {
+		if !rec.toldFinal(approver.ApprovalsSeen) {
+			// Another approval landed, or the policy asks for fewer, since this person was shown the
+			// proposal. Theirs would carry it out, and the page did not say so.
+			if dec.RequiredApprovals != rec.RequiredApprovals {
+				// The stored number is what a reloaded page shows.
+				if err := RecordApproval(b.DB(ctx), new(T), rec.Token, rec.Revision, approvals, dec.RequiredApprovals, now); err != nil {
+					return nil, landedFirst(err)
+				}
+			}
+			return nil, ErrConcurrentApproval
+		}
 		done, err := execute(ctx, p, next, dec.RequiredApprovals, willRetry)
 		return done, landedFirst(err)
 	}
@@ -526,6 +537,20 @@ func (b Book[T, P]) approveOnce(ctx context.Context, approver Approver, token, d
 		return nil, landedFirst(err)
 	}
 	return b.ByToken(ctx, rec.Token, nil)
+}
+
+// toldFinal reports whether a page that showed seen approvals told the person that the next one
+// carries the proposal out. A caller that does not say what it showed is trusted for the kinds an
+// earlier release approved without it.
+func (r *Record) toldFinal(seen *int) bool {
+	shown := 0
+	switch {
+	case seen != nil:
+		shown = *seen
+	case r.Kind != string(KindBulkChange) && r.Kind != string(KindIntentPublish):
+		return true
+	}
+	return shown+1 >= r.RequiredApprovals
 }
 
 // DecisionError keeps a refusal of the caller's own standing and hides every other failure to decide.

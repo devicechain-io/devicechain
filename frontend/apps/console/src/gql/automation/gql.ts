@@ -17,13 +17,13 @@ import * as types from './graphql';
 type Documents = {
     "\n  query IntentAgentProposals($criteria: AgentProposalSearchCriteria!) {\n    agentProposals(criteria: $criteria) {\n      results { token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note resultRef }\n      pagination { pageStart pageEnd totalRecords }\n    }\n  }\n": typeof types.IntentAgentProposalsDocument,
     "\n  query IntentAgentProposalDetail($token: String!) {\n    agentProposal(token: $token) { token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note resultRef payload intent { token name description spec specDigest } }\n  }\n": typeof types.IntentAgentProposalDetailDocument,
-    "\n  mutation ApproveIntentAgentProposal($token: String!, $digest: String!) {\n    approveAgentProposal(token: $token, digest: $digest) { token state reasons }\n  }\n": typeof types.ApproveIntentAgentProposalDocument,
+    "\n  mutation ApproveIntentAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {\n    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen) { token state reasons }\n  }\n": typeof types.ApproveIntentAgentProposalDocument,
     "\n  mutation RejectIntentAgentProposal($token: String!, $note: String) {\n    rejectAgentProposal(token: $token, note: $note) { token }\n  }\n": typeof types.RejectIntentAgentProposalDocument,
 };
 const documents: Documents = {
     "\n  query IntentAgentProposals($criteria: AgentProposalSearchCriteria!) {\n    agentProposals(criteria: $criteria) {\n      results { token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note resultRef }\n      pagination { pageStart pageEnd totalRecords }\n    }\n  }\n": types.IntentAgentProposalsDocument,
     "\n  query IntentAgentProposalDetail($token: String!) {\n    agentProposal(token: $token) { token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note resultRef payload intent { token name description spec specDigest } }\n  }\n": types.IntentAgentProposalDetailDocument,
-    "\n  mutation ApproveIntentAgentProposal($token: String!, $digest: String!) {\n    approveAgentProposal(token: $token, digest: $digest) { token state reasons }\n  }\n": types.ApproveIntentAgentProposalDocument,
+    "\n  mutation ApproveIntentAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {\n    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen) { token state reasons }\n  }\n": types.ApproveIntentAgentProposalDocument,
     "\n  mutation RejectIntentAgentProposal($token: String!, $note: String) {\n    rejectAgentProposal(token: $token, note: $note) { token }\n  }\n": types.RejectIntentAgentProposalDocument,
 };
 
@@ -38,7 +38,7 @@ export function graphql(source: "\n  query IntentAgentProposalDetail($token: Str
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation ApproveIntentAgentProposal($token: String!, $digest: String!) {\n    approveAgentProposal(token: $token, digest: $digest) { token state reasons }\n  }\n"): typeof import('./graphql').ApproveIntentAgentProposalDocument;
+export function graphql(source: "\n  mutation ApproveIntentAgentProposal($token: String!, $digest: String!, $approvalsSeen: Int) {\n    approveAgentProposal(token: $token, digest: $digest, approvalsSeen: $approvalsSeen) { token state reasons }\n  }\n"): typeof import('./graphql').ApproveIntentAgentProposalDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
