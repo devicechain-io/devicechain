@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Demostración en vivo en el inicio de la consola.** En un entorno sin dispositivos, inicia una demostración con 12 sensores de cámaras frigoríficas y consulta temperaturas, lecturas de puertas y una alarma en un panel publicado. La demostración se ejecuta en la pestaña del navegador. Puedes reanudarla tras recargar la página o eliminar sus recursos desde el inicio.
+- **Demostración en vivo en el inicio de la consola.** En un inquilino sin dispositivos, inicia una demostración con 12 sensores de cámaras frigoríficas y consulta temperaturas, lecturas de puertas y una alarma en un panel publicado. La demostración se ejecuta en la pestaña del navegador. Puedes reanudarla tras recargar la página o eliminar sus recursos desde el inicio.
 
 ## zh-CN
 

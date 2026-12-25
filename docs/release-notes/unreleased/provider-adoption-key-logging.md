@@ -12,4 +12,4 @@ section: before-upgrade
 
 ## zh-CN
 
-- **在新旧 Pod 同时提供服务前保护 Fleet 接管密钥。** 为 Fleet 运行时登录角色设置 `log_parameter_max_length = 0` 和 `log_parameter_max_length_on_error = 0`。将 `debug_print_parse`、`debug_print_rewritten` 和 `debug_print_plan` 设为 `off`。如果已加载 auto_explain 模块，请设置 `auto_explain.log_min_duration = -1`。对提供方和 dcctl 的连接禁用参数审计，并避开记录 SQL 的代理。请在现有服务会话（包括 v1.18 连接池）中用 `SHOW` 验证实际值。角色默认值仅在登录时生效。若无法验证，请暂停接管，排空连接池，重新连接并验证新会话，再开始升级。请持续保留这些措施。新 Pod 和 dcctl 会在接管事务内禁用并验证这三项内置调试设置，然后才绑定密钥。它们还会检查参数日志和 `auto_explain`。旧 Pod 没有这些保护。
+- **在新旧 Pod 同时提供服务前保护 舰队接管密钥。** 为 舰队运行时登录角色设置 `log_parameter_max_length = 0` 和 `log_parameter_max_length_on_error = 0`。将 `debug_print_parse`、`debug_print_rewritten` 和 `debug_print_plan` 设为 `off`。如果已加载 auto_explain 模块，请设置 `auto_explain.log_min_duration = -1`。对提供方和 dcctl 的连接禁用参数审计，并避开记录 SQL 的代理。请在现有服务会话（包括 v1.18 连接池）中用 `SHOW` 验证实际值。角色默认值仅在登录时生效。若无法验证，请暂停接管，排空连接池，重新连接并验证新会话，再开始升级。请持续保留这些措施。新 Pod 和 dcctl 会在接管事务内禁用并验证这三项内置调试设置，然后才绑定密钥。它们还会检查参数日志和 `auto_explain`。旧 Pod 没有这些保护。

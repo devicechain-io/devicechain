@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- **La eliminación de tenants usa su propio inicio de sesión en la base de datos.** `dcctl bootstrap` y `dcctl upgrade` crean el rol `<id>_tenant-purge` y su Secret `dci-<id>-rdb-tenant-purge`, y los entregan solo a user-management. El rol necesita 4 conexiones más en el almacén relacional por cada instancia; si no hay espacio para ellas, la actualización se rechaza antes de cambiar nada. User-management no arranca sin este rol: si se elimina su Secret, ejecuta `dcctl upgrade` para volver a crearlo.
+- **La eliminación de inquilinos usa su propio inicio de sesión en la base de datos.** `dcctl bootstrap` y `dcctl upgrade` crean el rol `<id>_tenant-purge` y su Secret `dci-<id>-rdb-tenant-purge`, y los entregan solo a user-management. El rol necesita 4 conexiones más en el almacén relacional por cada instancia; si no hay espacio para ellas, la actualización se rechaza antes de cambiar nada. User-management no arranca sin este rol: si se elimina su Secret, ejecuta `dcctl upgrade` para volver a crearlo.
 
 ## zh-CN
 

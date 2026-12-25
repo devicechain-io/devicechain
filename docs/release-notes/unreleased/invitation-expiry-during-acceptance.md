@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Una invitación que caduca mientras se acepta se rechaza.** Si la aceptación tenía que esperar y la invitación caducaba entretanto, se aceptaba igualmente. Ahora se rechaza como no válida y no se cambia nada. Pida al administrador del tenant que envíe una invitación nueva.
+- **Una invitación que caduca mientras se acepta se rechaza.** Si la aceptación tenía que esperar y la invitación caducaba entretanto, se aceptaba igualmente. Ahora se rechaza como no válida y no se cambia nada. Pida al administrador del inquilino que envíe una invitación nueva.
 
 ## zh-CN
 

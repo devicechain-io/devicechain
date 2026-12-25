@@ -10,7 +10,7 @@ section: whats-new
 
 ## es
 
-- **Gestiona los enlaces públicos de paneles en la consola.** Cuando un operador de la instancia activa los enlaces públicos para un tenant, los miembros autorizados pueden crear, copiar y revocar enlaces a paneles publicados desde Compartir.
+- **Gestiona los enlaces públicos de paneles en la consola.** Cuando un operador de la instancia activa los enlaces públicos para un inquilino, los miembros autorizados pueden crear, copiar y revocar enlaces a paneles publicados desde Compartir.
 
 ## zh-CN
 

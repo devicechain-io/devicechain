@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Plazos de actualización de dispositivos.** Los intentos de actualización caducan según el reloj de la base de datos. La revisión de plazos da un turno a cada tenant, de modo que la acumulación de intentos o los fallos de escritura repetidos de un tenant no impiden que caduquen los intentos vencidos de otro.
+- **Plazos de actualización de dispositivos.** Los intentos de actualización caducan según el reloj de la base de datos. La revisión de plazos da un turno a cada inquilino, de modo que la acumulación de intentos o los fallos de escritura repetidos de un inquilino no impiden que caduquen los intentos vencidos de otro.
 
 ## zh-CN
 

@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Nombres de tenants en la API de inicio de sesión.** La lista de membresías ahora puede devolver el nombre visible actual de cada tenant activo que el usuario puede seleccionar. Los clientes pueden solicitar `tenantName` y seguir usando el ID del tenant para seleccionarlo.
+- **Nombres de inquilinos en la API de inicio de sesión.** La lista de membresías ahora puede devolver el nombre visible actual de cada inquilino activo que el usuario puede seleccionar. Los clientes pueden solicitar `tenantName` y seguir usando el ID del inquilino para seleccionarlo.
 
 ## zh-CN
 

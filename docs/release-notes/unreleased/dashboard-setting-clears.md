@@ -12,4 +12,4 @@ section: before-upgrade
 
 ## zh-CN
 
-- **使用深度或场景轮播前，请先完成 dashboard-management 的滚动部署。** 如果已有草稿使用这些设置，请暂停保存定义，直到旧 Pod 全部退出。恢复操作前，请重新加载已打开的控制台编辑器。从 v2.0 起，替换草稿定义时必须保留已设置的 `canvas.depth` 和 `broadcast`。如需清除任一设置，请在 `clearSettings` 中指定 `CANVAS_DEPTH`、`BROADCAST` 或两者，并同时提供草稿当前的 `expectedUpdatedAt`。如果替换操作会清除未明确指定的设置，服务器将返回 `DASHBOARD_SETTING_CLEAR_REQUIRED`。
+- **使用立体或场景轮播设置前，请先完成 dashboard-management 的滚动部署。** 如果已有草稿使用这些设置，请暂停保存定义，直到旧 Pod 全部退出。恢复操作前，请重新加载已打开的控制台编辑器。从 v2.0 起，替换草稿定义时必须保留已设置的 `canvas.depth` 和 `broadcast`。如需清除任一设置，请在 `clearSettings` 中指定 `CANVAS_DEPTH`、`BROADCAST` 或两者，并同时提供草稿当前的 `expectedUpdatedAt`。如果替换操作会清除未明确指定的设置，服务器将返回 `DASHBOARD_SETTING_CLEAR_REQUIRED`。

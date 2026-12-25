@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **IDs de tenant generados en la API de administración.** `createTenant` genera un UUIDv4 si se omite el token o se envía null. Los clientes que puedan reintentar deben guardar y enviar su propio UUID. Los IDs explícitos siguen funcionando.
+- **IDs de inquilino generados en la API de administración.** `createTenant` genera un UUIDv4 si se omite el token o se envía null. Los clientes que puedan reintentar deben guardar y enviar su propio UUID. Los IDs explícitos siguen funcionando.
 
 ## zh-CN
 

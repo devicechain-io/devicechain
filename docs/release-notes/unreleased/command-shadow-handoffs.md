@@ -8,7 +8,7 @@ section: before-upgrade
 
 ## es
 
-- El servicio de entrega de comandos registra cada proceso al arrancar en la base de datos que ya necesita. Si falla la inserción, esa réplica no puede arrancar, declararse lista ni entregar comandos. Una caída o un envío al intermediario sin confirmar puede dejar un registro que bloquee la activación futura para todos los inquilinos. Las réplicas sanas siguen entregando comandos en modo SHADOW. La aplicación de las reglas de control sigue desactivada. El chart define ahora `DC_POD_NAME`, `DC_NODE_NAME` y `DC_COMMAND_RELEASE` para el servicio de entrega de comandos. Las entradas con esos nombres en `functionalAreas.command-delivery.extraEnv` se ignoran y se pueden eliminar.
+- El servicio de entrega de comandos registra cada proceso al arrancar en la base de datos que ya necesita. Si falla la inserción, esa réplica no puede arrancar, declararse lista ni entregar comandos. Una caída o un envío al broker sin confirmar puede dejar un registro que bloquee la activación futura para todos los inquilinos. Las réplicas sanas siguen entregando comandos en modo SHADOW. La aplicación de las reglas de control sigue desactivada. El chart define ahora `DC_POD_NAME`, `DC_NODE_NAME` y `DC_COMMAND_RELEASE` para el servicio de entrega de comandos. Las entradas con esos nombres en `functionalAreas.command-delivery.extraEnv` se ignoran y se pueden eliminar.
 
 ## zh-CN
 

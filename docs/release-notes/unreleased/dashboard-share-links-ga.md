@@ -10,7 +10,7 @@ section: whats-new
 
 ## es
 
-- **Enlaces públicos a paneles.** Cualquiera que tenga un enlace válido puede ver la versión publicada y guardada del panel y las lecturas disponibles de los dispositivos del cliente sin iniciar sesión. La vista es de solo lectura y los enlaces existentes siguen mostrando su versión guardada mientras sean válidos, aunque se publique una versión más reciente. La función sigue desactivada por defecto y se conservan las listas de entornos autorizados. La cobertura de compatibilidad empezó en v1.16, dos versiones menores después de su introducción en v1.14.
+- **Enlaces públicos a paneles.** Cualquiera que tenga un enlace válido puede ver la versión publicada y guardada del panel y las lecturas disponibles de los dispositivos del cliente sin iniciar sesión. La vista es de solo lectura y los enlaces existentes siguen mostrando su versión guardada mientras sean válidos, aunque se publique una versión más reciente. La función sigue desactivada por defecto y se conservan las listas de inquilinos autorizados. La cobertura de compatibilidad empezó en v1.16, dos versiones menores después de su introducción en v1.14.
 
 ## zh-CN
 

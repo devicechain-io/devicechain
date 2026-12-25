@@ -10,7 +10,7 @@ section: whats-new
 ## es
 
 - **Volver a SHADOW.** `returnTenantControlToShadow` requiere `tenant:write`. La aplicación de las reglas de control está desactivada en esta compilación. Las solicitudes locales que cumplen los requisitos se completan de inmediato. Si el retorno necesita los servicios responsables, devuelve `RECOVERY_REQUIRED`.
-- **Recupera un comprobante de SHADOW.** Para recuperar un comprobante guardado, vuelve a intentarlo como el mismo operador, con el `requestId`, el motivo, `expectedRevision` y `expectedEffectiveRevision` originales de ese inquilino, aunque las revisiones actuales hayan cambiado. Si el tenant ya está explícitamente en SHADOW, el sistema guarda un comprobante solo si el censo de preparación (`claimReadinessCensus.enabled`, desactivado por defecto) confirma que todos los pods de user-management ejecutan esta versión, hasta 100 solicitudes por revisión de la política. Si no hay un comprobante guardado, el reintento se evalúa como una solicitud nueva.
+- **Recupera un comprobante de SHADOW.** Para recuperar un comprobante guardado, vuelve a intentarlo como el mismo operador, con el `requestId`, el motivo, `expectedRevision` y `expectedEffectiveRevision` originales de ese inquilino, aunque las revisiones actuales hayan cambiado. Si el inquilino ya está explícitamente en SHADOW, el sistema guarda un comprobante solo si el censo de preparación (`claimReadinessCensus.enabled`, desactivado por defecto) confirma que todos los pods de user-management ejecutan esta versión, hasta 100 solicitudes por revisión de la política. Si no hay un comprobante guardado, el reintento se evalúa como una solicitud nueva.
 
 ## zh-CN
 

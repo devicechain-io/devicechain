@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Registro LwM2M durante la purga de un tenant.** Durante la purga de su tenant, un dispositivo con un registro reciente podía recibir `2.01 Created` al volver a registrarse enseguida y reanudar brevemente las observaciones. Una vez que el servidor detecta la purga, un nuevo intento inmediato que antes habría tenido éxito ahora cierra la sesión y recibe `4.03 Forbidden`, la misma respuesta que para un registro nuevo durante la purga.
+- **Registro LwM2M durante la purga de un inquilino.** Durante la purga de su inquilino, un dispositivo con un registro reciente podía recibir `2.01 Created` al volver a registrarse enseguida y reanudar brevemente las observaciones. Una vez que el servidor detecta la purga, un nuevo intento inmediato que antes habría tenido éxito ahora cierra la sesión y recibe `4.03 Forbidden`, la misma respuesta que para un registro nuevo durante la purga.
 
 ## zh-CN
 

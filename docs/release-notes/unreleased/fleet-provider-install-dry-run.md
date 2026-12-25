@@ -16,5 +16,5 @@ section: whats-new
 
 ## zh-CN
 
-- **舰队提供程序控制台安装（预览）。** 运行 `dcctl fleet-manager provider install` 时提供 `--console-ca` 和 `--builtin-ca`，可用 `--dry-run` 预览 Helm 阶段。安装程序验证接管隔离后在私有网络中部署控制台。分别完成 `provider enroll` 和 `provider finalize`，再使用原请求 ID 和密钥托管文件重复安装。发布前会通过私有 HTTPS 逐一验证控制台端点，确认通过 Gateway 的 HTTPS 访问成功后才显示登录地址。
+- **舰队提供方控制台安装（预览）。** 运行 `dcctl fleet-manager provider install` 时提供 `--console-ca` 和 `--builtin-ca`，可用 `--dry-run` 预览 Helm 阶段。安装程序验证接管隔离后在私有网络中部署控制台。分别完成 `provider enroll` 和 `provider finalize`，再使用原请求 ID 和密钥托管文件重复安装。发布前会通过私有 HTTPS 逐一验证控制台端点，确认通过 Gateway 的 HTTPS 访问成功后才显示登录地址。
   - 脚本执行实际安装时，退出状态 `20` 且标准输出为 `provider-install-outcome: awaiting-enrollment`，表示私有工作负载已就绪，仍需注册和最终确认。退出状态 `0` 表示发布已完成并通过验证。其他安装失败返回状态 `1`。

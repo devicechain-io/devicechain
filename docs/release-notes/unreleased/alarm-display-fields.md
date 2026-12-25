@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Campos de visualización de alarmas en GraphQL.** Los clientes pueden solicitar el nombre de la alarma definido en la regla, la métrica y la unidad de la última lectura y el nombre actual del dispositivo. Para consultar estos campos se requiere `device:read` para todo el entorno, además de acceso a la alarma. Los registros antiguos pueden carecer de detalles de la regla o de la lectura.
+- **Campos de visualización de alarmas en GraphQL.** Los clientes pueden solicitar el nombre de la alarma definido en la regla, la métrica y la unidad de la última lectura y el nombre actual del dispositivo. Para consultar estos campos se requiere `device:read` para todo el inquilino, además de acceso a la alarma. Los registros antiguos pueden carecer de detalles de la regla o de la lectura.
 
 ## zh-CN
 

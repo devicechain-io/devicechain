@@ -12,7 +12,7 @@ section: whats-new
 ## es
 
 - **`dcctl` reintenta las descargas de charts tras fallos de red.** Al instalar, actualizar o recuperar, solo reintenta si todos los errores notificados se deben a fallos de red al descargar el chart.
-  - Se hacen hasta tres intentos, con esperas de 5 y 15 segundos. Solo se programa un reintento si la espera cabe en los diez minutos desde el inicio del primer intento. Antes de volver a aplicar los cambios, `dcctl` verifica que la identidad del clúster siga siendo la misma y que aún conserve la concesión del clúster. Si se agotan los reintentos, el error indica el servidor y el número de intentos. Vuelve a ejecutar el mismo comando `dcctl install` para reanudar una instalación interrumpida.
+  - Se hacen hasta tres intentos, con esperas de 5 y 15 segundos. Solo se programa un reintento si la espera cabe en los diez minutos desde el inicio del primer intento. Antes de volver a aplicar los cambios, `dcctl` verifica que la identidad del clúster siga siendo la misma y que aún conserve el bloqueo del clúster. Si se agotan los reintentos, el error indica el servidor y el número de intentos. Vuelve a ejecutar el mismo comando `dcctl install` para reanudar una instalación interrumpida.
 
 ## zh-CN
 
