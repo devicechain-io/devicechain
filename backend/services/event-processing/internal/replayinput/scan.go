@@ -30,6 +30,10 @@ type Admission struct {
 	UpperSeq         uint64
 	MaxScan, MaxRead int
 	AppliedGuard     bool
+	// JoinComputed visits each reading with the values of its calculated metrics with a time
+	// function, which are stored after it as an event of their own. Without it they are left out.
+	// Readings are then visited up to joinWait of stream late, and the last ones after ctx ends.
+	JoinComputed bool
 }
 type Counts struct {
 	Read, Scanned, Corrupt, Disabled int
@@ -57,6 +61,21 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 	var guard *runtime.AppliedGuard
 	if adm.AppliedGuard {
 		guard = runtime.NewAppliedGuard(0, 0)
+	}
+	if adm.JoinComputed {
+		j := &joiner{visit: visit, samples: map[joinKey]*resolvedevent.ResolvedMeasurementsEntry{}}
+		visit = func(m messaging.Message, ev *resolvedevent.ResolvedEvent, enveloped bool) {
+			if ev.Computed {
+				j.join(ev)
+				return
+			}
+			j.add(queued{m, ev, enveloped})
+		}
+		defer func() {
+			if err == nil {
+				j.flush()
+			}
+		}()
 	}
 	defer func() {
 		if e := ctx.Err(); e != nil {
@@ -136,6 +155,12 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 			}
 			first, last := occurredSpan(ev)
 			if last.Before(adm.Span.Start) || first.After(adm.Span.End) {
+				continue
+			}
+			if ev.Computed { // no reading of its own: it is not counted as one
+				if adm.JoinComputed {
+					visit(msg, ev, enveloped)
+				}
 				continue
 			}
 			if c.Scanned >= maxScan {

@@ -231,6 +231,7 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	counts, stop, err := replayinput.Scan(ctx, reader, replayinput.Admission{
 		Tenant: tenant, AdmitVersion: func(v string) bool { return v == profileVersion },
 		Span: replayinput.TimeRange{Start: tr.Start, End: tr.End}, MaxScan: maxScan, MaxRead: maxRead, AppliedGuard: o.appliedGuard,
+		JoinComputed: !reg.ReadsPositions(),
 	}, func(msg messaging.Message, event *resolvedevent.ResolvedEvent, enveloped bool) {
 		occurred := event.OccurredTime
 		if draft != nil {

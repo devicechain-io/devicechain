@@ -363,7 +363,7 @@ func readWindow(ctx context.Context, p Params, w Window, lead time.Duration, dev
 		}
 		n, e := strconv.ParseUint(tail, 10, 64)
 		return e == nil && n > 0
-	}, Devices: set, Span: replayinput.TimeRange{Start: wr.LeadInStart, End: w.End}, UpperSeq: upper, MaxScan: p.MaxScan, MaxRead: p.MaxRead, AppliedGuard: p.AppliedGuard}, func(_ messaging.Message, ev *resolvedevent.ResolvedEvent, _ bool) {
+	}, Devices: set, Span: replayinput.TimeRange{Start: wr.LeadInStart, End: w.End}, UpperSeq: upper, MaxScan: p.MaxScan, MaxRead: p.MaxRead, AppliedGuard: p.AppliedGuard, JoinComputed: true}, func(_ messaging.Message, ev *resolvedevent.ResolvedEvent, _ bool) {
 		payload, ok := ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
 		if !ok {
 			return
