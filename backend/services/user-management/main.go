@@ -58,9 +58,10 @@ var (
 	// ControlActivationSigner signs and checks the claims activation journal, and endorses
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
-	// ClaimsTasks is empty in a build that does not enforce. The two tasks that only read the
-	// writer census are left out where it is not configured.
-	ClaimsTasks []*core.PeriodicTask
+	// These three are set together, only in a build that enforces.
+	ClaimsResume, ClaimsRenewal, ClaimsReview *core.PeriodicTask
+	// These two also need the writer census, and are set together only where it is configured.
+	OwnerSignerBootstrap, ClaimsPublisherRecovery *core.PeriodicTask
 	// OwnerServer is the owner enrolment listener, nil unless the chart turned it on.
 	OwnerServer     *claimreadiness.OwnerServer
 	SettingsService *settings.Service
@@ -472,8 +473,15 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// system authority. Registered here, before the GraphQL server starts in
 	// afterMicroserviceStarted.
 	registerAdminHandler()
-	if err := eachClaimsTask(ctx, (*core.PeriodicTask).Initialize); err != nil {
-		return err
+	if OwnerSignerBootstrap != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Initialize(ctx), ClaimsPublisherRecovery.Initialize(ctx)); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Initialize(ctx), ClaimsRenewal.Initialize(ctx), ClaimsReview.Initialize(ctx)); err != nil {
+			return err
+		}
 	}
 
 	// Instance-scoped settings API (ADR-042 P2), served at /settings/graphql on the
@@ -717,38 +725,28 @@ func registerAdminHandler() {
 		}
 		if control.Enforced {
 			adminProviders[graphql.ContextPublisherDecisionsKey] = claimreadiness.NewPublisherDecisions(Microservice.InstanceId, owner)
-			ClaimsTasks = []*core.PeriodicTask{
-				claimsTask("claims_resume", 5*time.Second, coordinator.Resume),
-				claimsTask("claims_renewal", iam.RenewalPause, func(ctx context.Context) error {
-					return coordinator.RenewReleased(ctx, func(ctx context.Context, writers map[string][]claimreadiness.Writer, tenants int) iam.ReleasePass {
-						return owner.OpenPass(ctx, writers, tenants)
-					})
-				}),
-				claimsTask("claims_review", 2*time.Second, coordinator.ReviewReleased),
-			}
+			ClaimsResume = claimsTask("claims_resume", 5*time.Second, coordinator.Resume)
+			ClaimsRenewal = claimsTask("claims_renewal", iam.RenewalPause, func(ctx context.Context) error {
+				return coordinator.RenewReleased(ctx, func(ctx context.Context, writers map[string][]claimreadiness.Writer, tenants int) iam.ReleasePass {
+					return owner.OpenPass(ctx, writers, tenants)
+				})
+			})
+			ClaimsReview = claimsTask("claims_review", 2*time.Second, coordinator.ReviewReleased)
 			if claimreadiness.CensusConfigured() {
 				issuers, bootstrapped := claimreadiness.InClusterIssuerInventory(Microservice.InstanceId), false
-				ClaimsTasks = append(ClaimsTasks,
-					claimsTask("claims_signer_bootstrap", 5*time.Second, func(ctx context.Context) error {
-						if bootstrapped {
-							return nil
-						}
-						err := claimreadiness.BootstrapSigner(ctx, issuers, ControlActivationSigner.Mint)
-						bootstrapped = err == nil
-						return err
-					}),
-					claimsTask("claims_publisher_recovery", 5*time.Second, claimreadiness.NewPublisherRecovery(owner).Run))
+				OwnerSignerBootstrap = claimsTask("claims_signer_bootstrap", 5*time.Second, func(ctx context.Context) error {
+					if bootstrapped {
+						return nil
+					}
+					err := claimreadiness.BootstrapSigner(ctx, issuers, ControlActivationSigner.Mint)
+					bootstrapped = err == nil
+					return err
+				})
+				ClaimsPublisherRecovery = claimsTask("claims_publisher_recovery", 5*time.Second, claimreadiness.NewPublisherRecovery(owner).Run)
 			}
 		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
-}
-
-func eachClaimsTask(ctx context.Context, step func(*core.PeriodicTask, context.Context) error) (err error) {
-	for _, t := range ClaimsTasks {
-		err = errors.Join(err, step(t, ctx))
-	}
-	return err
 }
 
 func claimsTask(name string, every time.Duration, run func(context.Context) error) *core.PeriodicTask {
@@ -1044,16 +1042,30 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := eachClaimsTask(ctx, (*core.PeriodicTask).Start); err != nil {
-		return err
+	if OwnerSignerBootstrap != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Start(ctx), ClaimsPublisherRecovery.Start(ctx)); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Start(ctx), ClaimsRenewal.Start(ctx), ClaimsReview.Start(ctx)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	if err := eachClaimsTask(ctx, (*core.PeriodicTask).Stop); err != nil {
-		return err
+	if OwnerSignerBootstrap != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Stop(ctx), ClaimsPublisherRecovery.Stop(ctx)); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Stop(ctx), ClaimsRenewal.Stop(ctx), ClaimsReview.Stop(ctx)); err != nil {
+			return err
+		}
 	}
 	if err := GraphQLManager.Stop(ctx); err != nil {
 		return err
@@ -1114,8 +1126,15 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 
 // Called before microservice has been terminated.
 func beforeMicroserviceTerminated(ctx context.Context) error {
-	if err := eachClaimsTask(ctx, (*core.PeriodicTask).Terminate); err != nil {
-		return err
+	if OwnerSignerBootstrap != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Terminate(ctx), ClaimsPublisherRecovery.Terminate(ctx)); err != nil {
+			return err
+		}
+	}
+	if ClaimsResume != nil {
+		if err := errors.Join(ClaimsResume.Terminate(ctx), ClaimsRenewal.Terminate(ctx), ClaimsReview.Terminate(ctx)); err != nil {
+			return err
+		}
 	}
 	if err := GraphQLManager.Terminate(ctx); err != nil {
 		return err

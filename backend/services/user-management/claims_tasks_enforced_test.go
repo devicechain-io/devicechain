@@ -28,7 +28,9 @@ func TestCensusTasksNeedTheCensus(t *testing.T) {
 			t.Setenv("DC_CLAIM_READINESS_CONFIG_SECRET", secret)
 			t.Setenv("KUBERNETES_SERVICE_HOST", "")
 			ms := newUserManagementForRoutes(t, "")
-			t.Cleanup(func() { ClaimsTasks = nil })
+			t.Cleanup(func() {
+				ClaimsResume, ClaimsRenewal, ClaimsReview, OwnerSignerBootstrap, ClaimsPublisherRecovery = nil, nil, nil, nil, nil
+			})
 			registry := prometheus.NewRegistry()
 			ms.UseMetricsRegistry(registry)
 			registerAdminHandler()
@@ -39,7 +41,8 @@ func TestCensusTasksNeedTheCensus(t *testing.T) {
 			}
 			require.Equal(t, 1, made("claims_resume"))
 			if secret == "" {
-				require.Len(t, ClaimsTasks, 3)
+				require.Nil(t, OwnerSignerBootstrap)
+				require.Nil(t, ClaimsPublisherRecovery)
 				require.Zero(t, made(signer)+made(recovery))
 				return
 			}
@@ -58,7 +61,8 @@ func TestCensusTasksNeedTheCensus(t *testing.T) {
 				}
 				return n
 			}
-			require.Len(t, ClaimsTasks, 5)
+			require.NotNil(t, OwnerSignerBootstrap)
+			require.NotNil(t, ClaimsPublisherRecovery)
 			// An empty key registry: only the first key needs the census.
 			db := sqlitetest.OpenMemory(t, nil)
 			require.NoError(t, db.Exec("CREATE TABLE iam_control_activation_signing_keys (kid text, active boolean)").Error)
@@ -66,10 +70,11 @@ func TestCensusTasksNeedTheCensus(t *testing.T) {
 			t.Cleanup(func() { ControlActivationSigner = signerBefore })
 			ControlActivationSigner = identity.NewActivationSigner(&rdb.RdbManager{Database: db}, nil)
 			require.ErrorIs(t, ControlActivationSigner.Mint(t.Context(), claimreadiness.Census{}), claimreadiness.ErrOldIssuer)
-			ClaimsTasks = ClaimsTasks[3:] // the other three need a database
-			require.NoError(t, eachClaimsTask(t.Context(), (*core.PeriodicTask).Initialize))
-			require.NoError(t, eachClaimsTask(t.Context(), (*core.PeriodicTask).Start))
-			t.Cleanup(func() { require.NoError(t, eachClaimsTask(t.Context(), (*core.PeriodicTask).Stop)) })
+			for _, task := range []*core.PeriodicTask{OwnerSignerBootstrap, ClaimsPublisherRecovery} {
+				require.NoError(t, task.Initialize(t.Context()))
+				require.NoError(t, task.Start(t.Context()))
+				t.Cleanup(func() { require.NoError(t, task.Stop(t.Context())) })
+			}
 			require.Eventually(t, func() bool { return failed(signer) > 0 && failed(recovery) > 0 }, 10*time.Second, 10*time.Millisecond)
 		})
 	}
