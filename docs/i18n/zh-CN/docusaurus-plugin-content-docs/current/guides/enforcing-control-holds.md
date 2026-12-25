@@ -122,7 +122,7 @@ mutation Enforce($request: ControlActivationRequest!) {
 | --- | --- |
 | `BLOCKED` | 没有任何更改。请处理 `blockers` 指出的问题，然后发送新的请求。 |
 | `CONFIRM_ROUTE_CLOSURES` | 没有任何更改。请查看将要关闭的路径及其代价，然后带上 `confirmRouteClosures: true` 重复该请求。 |
-| `CLOSING_ROUTES` | 某条路径仍在完成之前的工作。请重复同一请求。 |
+| `CLOSING_ROUTES` | 某条路径仍在完成之前的工作。关闭会一直等到该租户没有任何命令处于 `SENT` 状态：请暂停自动发送，并让已发送的命令完成、过期或被取消。请重复同一请求。 |
 | `COMPLETE` | 当 `active` 为 true 且 `fenced` 为 false 时，租户已强制执行。 |
 
 如果没有收到回答，请使用相同的值重复同一请求。不要同时为一个租户请求强制执行和返回 `SHADOW`：该请求可能以受阻告终，并且其路径保持关闭。返回 `SHADOW` 可以修复这种情况。

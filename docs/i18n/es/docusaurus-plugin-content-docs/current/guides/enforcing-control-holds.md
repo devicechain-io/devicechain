@@ -122,7 +122,7 @@ mutation Enforce($request: ControlActivationRequest!) {
 | --- | --- |
 | `BLOCKED` | No ha cambiado nada. Corrige lo que indica `blockers` y envía una solicitud nueva. |
 | `CONFIRM_ROUTE_CLOSURES` | No ha cambiado nada. Lee qué rutas se cerrarían y qué cuesta cada una, y repite la solicitud con `confirmRouteClosures: true`. |
-| `CLOSING_ROUTES` | Una ruta aún está terminando trabajo anterior. Repite la misma solicitud. |
+| `CLOSING_ROUTES` | Una ruta aún está terminando trabajo anterior. El cierre espera hasta que ningún comando del inquilino esté en `SENT`: pausa los envíos automatizados y deja que los comandos enviados terminen, caduquen o se cancelen. Repite la misma solicitud. |
 | `COMPLETE` | El inquilino aplica las retenciones cuando `active` es true y `fenced` es false. |
 
 Si se pierde una respuesta, repite la misma solicitud con los mismos valores. No solicites a la vez la aplicación y el regreso a `SHADOW` para un mismo inquilino: la solicitud puede quedar bloqueada con sus rutas cerradas. Un regreso a `SHADOW` lo repara.
