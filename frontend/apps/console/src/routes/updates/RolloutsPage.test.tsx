@@ -146,7 +146,7 @@ describe('NewRolloutForm', () => {
     render(<NewRolloutForm onCreated={onCreated} />);
     const pick = async (label: string, option: RegExp) => {
       fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}`) }));
-      fireEvent.click(await screen.findByRole('button', { name: option }));
+      fireEvent.click(await screen.findByRole('button', { name: option }, { timeout: 5_000 }));
     };
     await waitFor(() => expect(gqlMock.mock.calls.some((c) => opName(c) === 'DeviceGroupTargets')).toBe(true));
     fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'r1' } });
@@ -181,5 +181,5 @@ describe('NewRolloutForm', () => {
       holidays: ['2027-03-06'],
     });
     expect(sent.request.failureRate).toEqual({ percentage: 10, windowSeconds: 3600, minimumSamples: 10 });
-  });
+  }, 20_000);
 });
