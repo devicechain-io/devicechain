@@ -12,6 +12,10 @@ type DriverProtocol int32
 // SupportedDriverProtocol is the highest protocol this build's engine can drive.
 const SupportedDriverProtocol DriverProtocol = 2
 
+// StandingApprovalProtocol is what ProtocolFeatures.StandingApproval requires. Protocol 5 is taken by
+// the handoff of commands to command-delivery.
+const StandingApprovalProtocol DriverProtocol = 6
+
 // ControlClaimsSupported describes posting and settlement capability only.
 // It neither enables enforcement nor proves that every writer has upgraded.
 const ControlClaimsSupported = true
@@ -23,13 +27,13 @@ type ProtocolFeatures struct {
 	// StandingApproval marks a bulk change an intent started under a standing approval. An engine
 	// that does not know it would post the lines without asking whether that approval still stands.
 	StandingApproval bool
-	OTAAssignment bool
-	Counters      bool
-	Waves         bool
-	Snapshot      bool
-	MultiKey      bool
-	KindDispatch  bool
-	ControlClaims bool
+	OTAAssignment    bool
+	Counters         bool
+	Waves            bool
+	Snapshot         bool
+	MultiKey         bool
+	KindDispatch     bool
+	ControlClaims    bool
 }
 
 // RequiredProtocol is the ONE place an operation's protocol is decided. A creator must call it
@@ -37,7 +41,7 @@ type ProtocolFeatures struct {
 // first time a release adds a feature. The column has no default and refuses less than 1.
 func RequiredProtocol(f ProtocolFeatures) DriverProtocol {
 	if f.StandingApproval {
-		return 5
+		return StandingApprovalProtocol
 	}
 	// OTA handoffs are distinct from claims-bound facets. Device Management
 	// advertises OTA only after its peer and compatible workloads are ready.

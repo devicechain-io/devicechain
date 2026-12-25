@@ -353,7 +353,7 @@ func TestAWaveIsAnOrdinaryBoundedBulkChange(t *testing.T) {
 	e.run(t, "")
 	op := e.operation(t)
 	require.Equal(t, FleetDispatchRunning, op.Dispatch)
-	require.Equal(t, int32(5), op.DriverProtocol, "no v2.0 driver selects this protocol")
+	require.Equal(t, int32(6), op.DriverProtocol, "no v2.0 driver selects this protocol")
 	require.Equal(t, "intent:dim-lamps@2", op.Initiator)
 	require.Equal(t, alice.Name, op.Grantee, "the person's standing is re-checked by the ordinary lease")
 	require.Equal(t, []int32{1, 1, 1}, []int32{op.MaxPostsPerSecond, op.FailureThreshold.Int32, op.AmbiguityThreshold.Int32})
@@ -449,7 +449,7 @@ func seedIntentWaves(t *testing.T, e *actingEnv, n int) {
 	t.Helper()
 	for i := range n {
 		op := seedExpiryOperation(t, e.api, e.ctx, "old"+string(rune('A'+i/26))+string(rune('a'+i%26)), FleetDispatchAborted, e.now)
-		require.NoError(t, e.api.RDB.DB(e.ctx).Model(op).Updates(map[string]any{"driver_protocol": 5, "created_at": e.now.Add(-12 * time.Hour)}).Error)
+		require.NoError(t, e.api.RDB.DB(e.ctx).Model(op).Updates(map[string]any{"driver_protocol": int32(fleetProtocolIntent), "created_at": e.now.Add(-12 * time.Hour)}).Error)
 	}
 }
 

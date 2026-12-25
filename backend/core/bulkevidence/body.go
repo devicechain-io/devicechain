@@ -33,7 +33,7 @@ func (s *bodyState) readHeader(line []byte) error {
 		return err
 	}
 	h := s.header
-	standing := ledger.RequiredProtocol(ledger.ProtocolFeatures{StandingApproval: true})
+	standing := ledger.StandingApprovalProtocol
 	config := h.Kind == "config.set" && (h.DriverProtocol == 1 || h.DriverProtocol == 2 || h.DriverProtocol == int64(standing))
 	otaProtocol := ledger.RequiredProtocol(ledger.ProtocolFeatures{OTAAssignment: true})
 	otaAssign := h.Kind == "ota.assign" && h.DriverProtocol == int64(otaProtocol)
@@ -143,7 +143,7 @@ func (s *bodyState) readRecord(kind string, raw []byte) error {
 // approvalKind is the one approval the header's protocol admits: an intent's bulk change runs under
 // the intent's standing approval, and every other one under the person who started it.
 func (s *bodyState) approvalKind() string {
-	if s.header.DriverProtocol == int64(ledger.RequiredProtocol(ledger.ProtocolFeatures{StandingApproval: true})) {
+	if s.header.DriverProtocol == int64(ledger.StandingApprovalProtocol) {
 		return string(approval.KindIntentStanding)
 	}
 	return "HUMAN_DIRECT"

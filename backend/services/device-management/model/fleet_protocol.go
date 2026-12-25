@@ -4,6 +4,8 @@
 package model
 
 import (
+	"fmt"
+
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"gorm.io/gorm"
@@ -29,10 +31,11 @@ func ConfigureFleetMembershipPreview(getenv func(string) string) error {
 var fleetConfigSettlementSQL, fleetDrivableSQL = fleetProtocolSQL()
 
 func fleetProtocolSQL() (string, string) {
-	protocol := "driver_protocol IN (1, 5)"
+	protocols := "1"
 	if attributeClaimsEnabled {
-		protocol = "driver_protocol IN (1, 2, 5)"
+		protocols = "1, 2"
 	}
+	protocol := fmt.Sprintf("driver_protocol IN (%s, %d)", protocols, ledger.StandingApprovalProtocol)
 	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
 	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 	if attributeClaimsEnabled && facetClaimsEnabled {
@@ -189,7 +192,7 @@ func fleetIsSnapshotPlan(op *FleetOperation) bool {
 
 // fleetProtocolIntent is the protocol of a bulk change an acting intent started. Each of its lines
 // asks intentLineGate before it is applied, which is why no older driver may post one.
-var fleetProtocolIntent = ledger.RequiredProtocol(ledger.ProtocolFeatures{StandingApproval: true})
+const fleetProtocolIntent = ledger.StandingApprovalProtocol
 
 func fleetIntentStarted(op *FleetOperation) bool {
 	return ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolIntent
