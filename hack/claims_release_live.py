@@ -9,6 +9,9 @@ in claims_qualification.py leave the working directory. No credential is among t
 
 from contextlib import ExitStack
 import json
+import socket
+import ssl
+import struct
 import time
 from urllib.request import Request, urlopen
 import uuid
@@ -16,6 +19,8 @@ import uuid
 import claims_qualification as q
 from claims_qualification import CD, DEVICE, DM, EAST, UM, WEST
 import claims_release_install as release
+
+OTA = "update-management"
 
 STATUS = "tenant phase requestedMode effectiveMode epoch active fenced deviceAcknowledged commandAcknowledged " \
          "blockers{area code subject}"
@@ -27,13 +32,13 @@ class Refused(ValueError):
     pass
 
 
-def until(what, read, seconds):
+def until(what, read, seconds, every=1):
     end = time.monotonic() + seconds
     while True:
         if result := read():
             return result
         q.check(time.monotonic() < end, "timed out waiting for " + what)
-        time.sleep(1)
+        time.sleep(every)
 
 
 def gql(url, query, variables, auth=""):
@@ -45,6 +50,31 @@ def gql(url, query, variables, auth=""):
         raise Refused("; ".join(e["message"] for e in body["errors"]))
     result, = body["data"].values()
     return result
+
+
+def publish(port, instance, tenant, topic, messages):
+    """Connect as apiprobe's device over MQTT 3.1.1, publish each message at QoS 1, wait for the answers and leave."""
+    def text(value):
+        return struct.pack(">H", len(value.encode())) + value.encode()
+
+    def packet(kind, body):
+        size, left = b"", len(body)
+        while True:
+            left, digit = divmod(left, 128)
+            size += bytes([digit | (128 if left else 0)])
+            if not left:
+                return bytes([kind]) + size + body
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the tunnel ends on this host
+    with socket.create_connection(("127.0.0.1", port), 20) as plain, context.wrap_socket(plain) as conn:
+        stream = conn.makefile("rb")
+        conn.sendall(packet(0x10, text("MQTT") + bytes([4, 0xC2, 0, 60]) + text(f"{instance}:{tenant}:{DEVICE}")
+                            + text(f"{tenant}:{DEVICE}") + text("apiprobe-secret-0001")))
+        q.check(stream.read(4) == b"\x20\x02\x00\x00", "the broker refused the device")
+        for number, message in enumerate(messages, 1):
+            conn.sendall(packet(0x32, text(topic) + struct.pack(">H", number) + json.dumps(message).encode()))
+            q.check(stream.read(4) == b"\x40\x02" + struct.pack(">H", number), "the broker did not take a response")
+        conn.sendall(b"\xe0\x00")
 
 
 def soon(offset):
@@ -140,6 +170,26 @@ class Drill:
         finally:
             print("paths", json.dumps(self.doc["paths"]), flush=True)
 
+    def finish_work(self):
+        """End what the routes wait for: apiprobe's queued update, and each sent command, answered as the device would."""
+        found = self.call(OTA, EAST, "query($c:UpdateAssignmentSearchCriteria!){updateAssignments(criteria:$c)"
+                          "{results{token}}}", c=dict(pageNumber=1, pageSize=100))
+        for row in found["results"]:
+            self.call(OTA, EAST, "mutation($t:String!){cancelUpdate(assignmentToken:$t){token}}", t=row["token"])
+
+        def settled():
+            sent = self.sql(CD, f"""SELECT jsonb_build_object('commandToken',token,'dispatchNonce',dispatch_nonce,
+                'success',true) FROM commands WHERE tenant_id='{EAST}' AND status='SENT'""")
+            if not sent:
+                return True
+            with self.cluster.forward("svc/dc-nats", 1883) as port:
+                publish(port, self.cluster.instance, EAST, f"{self.cluster.instance}/{EAST}/command-responses/{DEVICE}",
+                        sent)
+            time.sleep(3)
+        until("the sent commands to be answered", settled, 120)
+        # The device has left, so what the campaign still had for it is held. Call that off too.
+        self.call(CD, EAST, "mutation($d:String!){cancelDeviceCommands(deviceToken:$d){cancelled}}", d=DEVICE)
+
     def owners(self, tenant):
         row = {}
         for area in (DM, CD):
@@ -157,16 +207,15 @@ class Drill:
         def send():
             status = self.admin("mutation($r:ControlActivationRequest!){" + mutation + "(request:$r){" + STATUS + "}}",
                                 r=body)
-            print(mutation, status["phase"], flush=True)
+            print(mutation, status["phase"], [b["subject"] for b in status["blockers"]], flush=True)
             return status["phase"] != "CLOSING_ROUTES" and status
-        return until("the routes to close", send, 600)
+        return until("the routes to close", send, 600, 5)
 
     def confirm_claims(self):
-        """A return waits until an operator confirms the claims it ends. The released holds leave none."""
+        """A return waits until an operator confirms the claims it ends. apiprobe's own is one."""
         row = self.admin("query($t:String!){tenantControlClaims(tenant:$t)"
                          "{generation live incarnation requestId epoch confirmed}}", t=EAST)
         if row["requestId"] and not row["confirmed"]:
-            q.check(row["live"] == "0", "a claim is still live: " + json.dumps(row))
             self.admin("mutation($r:ControlClaimsConfirmationRequest!){confirmTenantControlClaims(request:$r){phase}}",
                        r=dict(tenant=EAST, requestId=row["requestId"], expectedIncarnation=row["incarnation"],
                               expectedEpoch=row["epoch"], claimGeneration=row["generation"],
@@ -176,12 +225,12 @@ class Drill:
         """Wait for the requested activation or return to finish, then read both owners of both tenants."""
         def read():
             status = self.admin("query($t:String!){tenantControlActivation(tenant:$t){" + STATUS + "}}", t=EAST)
-            print(mode, status["phase"], flush=True)
+            print(mode, status["phase"], [b["code"] for b in status["blockers"]], flush=True)
             q.check(status["phase"] not in ("ABORTED", "BLOCKED", "RECOVERY_REQUIRED"), json.dumps(status))
             if any(b["code"] == "CLAIMS_UNCONFIRMED" for b in status["blockers"]):
                 self.confirm_claims()
             return status["phase"] == "COMPLETE" and status["requestedMode"] == mode and status
-        status = until(mode, read, 900)
+        status = until(mode, read, 900, 5)  # each look reads the owners, which answer one evidence read a second
         until(mode + " at both owners", lambda: all(v[0] == mode for v in self.owners(EAST).values()), 120)
         return dict(status=status, owners=self.owners(EAST), peer=self.owners(WEST))
 
@@ -192,7 +241,7 @@ class Drill:
                 "{tenant effectiveMode ready prepared active blockers{area code subject}}}", t=EAST)
             return q.judge("readiness", self.doc)
         try:
-            until("readiness", read, 300)
+            until("readiness", read, 300, 5)
         except ValueError:
             pass  # The judge reports what still blocks.
 
@@ -240,12 +289,14 @@ class Drill:
     def steps(self):
         with ExitStack() as ports:
             self.url = {area: "http://127.0.0.1:%d/graphql" % ports.enter_context(
-                self.cluster.forward("svc/" + area, 8080)) for area in (UM, DM, CD)}
+                self.cluster.forward("svc/" + area, 8080)) for area in (UM, DM, CD, OTA)}
             # An inherited policy has no revision to activate from. State SHADOW explicitly.
             self.request("returnTenantControlToShadow")
             until("the explicit SHADOW policy", lambda: self.owners(EAST), 120)
             self.use_paths()
             self.judged("paths")
+            self.finish_work()
+            time.sleep(65)  # an idle tenant stays ready
             self.tick("paths")
             self.readiness()
             self.judged("readiness")
