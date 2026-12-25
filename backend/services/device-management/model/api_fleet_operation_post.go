@@ -686,7 +686,11 @@ func fleetClaimImagesOnTx(tx *gorm.DB, op *FleetOperation, lineID uint, prior, p
 	if verdict.Valid {
 		claim["claim_verdict"] = verdict
 	}
-	return fleetClaimLineOnTx(tx, lineID, claim, expected)
+	q := tx
+	if fleetIntentStarted(op) {
+		q = underIntentPermit(tx, tx)
+	}
+	return fleetClaimLineOnTx(q, lineID, claim, expected)
 }
 
 // The claim is last: losing it rolls back the effect and derived writes.

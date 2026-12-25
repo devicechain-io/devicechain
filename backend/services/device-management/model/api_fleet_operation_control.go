@@ -141,8 +141,8 @@ type FleetApprover struct {
 	Name        string
 	Authorities string
 	Session     string
-	// standing says the person approved the intent, not this one bulk change. Only runIntentWave sets it.
-	standing bool
+	// permit says the person started the intent, not this one bulk change. Only RunIntentWave sets it.
+	permit *IntentPermit
 }
 
 // FleetResumeSafety is an optional change to the effective limits at resume. A nil field keeps the
@@ -157,6 +157,9 @@ type FleetResumeSafety struct {
 }
 
 func (api *Api) fleetControlRefusal(op *FleetOperation, transition string) error {
+	if transition == fleetEventResume && fleetIntentStarted(op) {
+		return fleetErr(FleetCodeInvalidRequest, "a bulk change an intent started cannot be resumed or handed over; abort it, and the intent needs a new review")
+	}
 	if fleetOTAExplicit(op) {
 		switch transition {
 		case fleetEventStart, fleetEventResume:
@@ -383,7 +386,7 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 			}
 			by.Authorities = fleetOTAStartAuthorities
 		}
-		if fleetIntentStarted(op) && !by.standing {
+		if fleetIntentStarted(op) && by.permit == nil {
 			return nil, nil, fleetErr(FleetCodeInvalidRequest, "an intent starts its own bulk changes; stop the intent or abort this one")
 		}
 		if op.Dispatch != FleetDispatchReady {
@@ -403,6 +406,11 @@ func (api *Api) StartFleetOperation(ctx context.Context, token, contractDigest s
 		}
 		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, op.EffPostsPerSecond); err != nil {
 			return nil, nil, err
+		}
+		if by.permit != nil {
+			if _, err := lockIntentPermit(tx, by.permit.ID, "SHARE"); err != nil {
+				return nil, nil, err // The intent was stopped after this wave was made.
+			}
 		}
 		if err := api.fleetApproveContract(tx, op, by, now); err != nil {
 			return nil, nil, err

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -37,6 +39,11 @@ const (
 	IntentExecutionExpired      = "APPROVAL_EXPIRED"
 	IntentExecutionNotActive    = "NOT_ACTIVE"
 	IntentExecutionUserStop     = "USER"
+	// IntentExecutionUnconfirmed: started, and the approval is not confirmed yet since.
+	IntentExecutionUnconfirmed = "AWAITING_CONFIRMATION"
+	// The next two close a permit: a counted reviewer no longer qualifies, or the reviewed plan is not the latest.
+	IntentExecutionReviewerLost = "REVIEWER_LOST"
+	IntentExecutionPlanChanged  = "PLAN_CHANGED"
 	intentExecutionConflict     = "ILLEGAL_STATE"
 )
 
@@ -53,51 +60,105 @@ type IntentExecutionPolicy struct {
 
 func (IntentExecutionPolicy) TableName() string { return "intent_execution_policies" }
 
-// IntentExecution is one intent's permission to act, held here and not by the automation area: the
-// area's credential may offer the terms of a finished review and ask for the next wave, and neither
-// confers authority. A person starts exactly the terms TermsDigest names, under their own sign-in.
-type IntentExecution struct {
-	TenantId      string `gorm:"primaryKey;size:128;not null"`
-	IntentToken   string `gorm:"primaryKey;size:128;not null"`
-	IntentId      int64  `gorm:"not null"`
-	Version       int32  `gorm:"not null"`
-	Epoch         int64  `gorm:"not null"`
-	CompilerBuild string `gorm:"size:64;not null"`
-	Spec          string `gorm:"type:text;not null"`
-	SpecDigest    string `gorm:"size:71;not null"`
-	// ApprovalDigest and ApprovalRound name the review. A stopped intent never restarts on the same one.
+// IntentTerms are what people reviewed, and what a permit lets happen: this publication, this value,
+// these devices, under this approval.
+type IntentTerms struct {
+	IntentToken    string    `gorm:"size:128;not null"`
+	IntentId       int64     `gorm:"not null"`
+	Version        int32     `gorm:"not null"`
+	Epoch          int64     `gorm:"not null"`
+	CompilerBuild  string    `gorm:"size:64;not null"`
+	Spec           string    `gorm:"type:text;not null"`
+	SpecDigest     string    `gorm:"size:71;not null"`
 	ApprovalDigest string    `gorm:"size:71;not null"`
 	ApprovalRound  int32     `gorm:"not null"`
-	Reviewed       string    `gorm:"type:text;not null"` // the reviewed devices, id and token, ascending
+	Reviewers      string    `gorm:"type:text;not null"` // sign-in names with the identity incarnation that voted
 	TermsDigest    string    `gorm:"size:71;not null"`
+	DeviceCount    int32     `gorm:"not null"`
 	ExpiresAt      time.Time `gorm:"not null"`
 	OfferedAt      time.Time `gorm:"not null"`
+}
 
-	State          string `gorm:"size:16;not null"`
-	StopCode       string `gorm:"size:64;not null;default:''"`
-	StartedBy      string `gorm:"size:320;not null;default:''"`
-	StartedSession string `gorm:"size:128;not null;default:''"`
-	StartedAt      *time.Time
-	StoppedBy      string `gorm:"size:320;not null;default:''"`
-	StoppedAt      *time.Time
+// IntentOffer is terms that wait for a person to start them. It permits nothing.
+type IntentOffer struct {
+	TenantId string `gorm:"primaryKey;size:128;not null"`
+	Token    string `gorm:"primaryKey;size:128;not null"`
+	IntentTerms
+	Reviewed string `gorm:"type:text;not null"` // the reviewed devices, id and token, ascending
+}
 
-	// LastWaveAt outlives a new review, so stopping and restarting never buys an earlier wave.
+func (IntentOffer) TableName() string    { return "intent_offers" }
+func (o IntentOffer) AuditLabel() string { return o.Token }
+
+// IntentPermit is one person's decision to let one approval act. Every bulk change of the intent, and
+// each of its lines, names the permit it runs under, and the statement that marks a line posted requires
+// that permit to be open and to hold the line's device. A permit is never reopened and an approval
+// never opens a second one.
+type IntentPermit struct {
+	ID       uint   `gorm:"primarykey"`
+	TenantId string `gorm:"size:128;not null"`
+	IntentTerms
+	DailyLimit     int64     `gorm:"not null"`
+	StartedBy      string    `gorm:"size:320;not null"`
+	StartedSession string    `gorm:"size:128;not null"`
+	StartedAt      time.Time `gorm:"not null"`
+	// LeaseUntil is null until the approval was first confirmed after the start.
+	LeaseUntil *time.Time
+
 	LastWaveAt    *time.Time
 	LastWaveToken string `gorm:"size:128;not null;default:''"`
 	// LastCode is why the latest request for a wave made none, or empty when it made one.
 	LastCode string `gorm:"size:64;not null;default:''"`
+
+	ClosedAt *time.Time
+	StopCode string `gorm:"size:64;not null;default:''"`
+	ClosedBy string `gorm:"size:320;not null;default:''"`
 }
 
-func (IntentExecution) TableName() string    { return "intent_executions" }
-func (e IntentExecution) AuditLabel() string { return e.IntentToken }
+func (IntentPermit) TableName() string    { return "intent_permits" }
+func (p IntentPermit) AuditLabel() string { return p.IntentToken }
 
-func (e *IntentExecution) request() (IntentExecutionRequest, error) {
-	r := IntentExecutionRequest{IntentID: e.IntentId, Version: int64(e.Version), Epoch: e.Epoch, CompilerBuild: e.CompilerBuild}
-	var err error
-	if r.Spec, err = intent.Parse([]byte(e.Spec)); err != nil {
-		return r, err
+// intentPermitRuntime is the part of a permit that changes every minute and decides nothing new, so it
+// is not journaled.
+type intentPermitRuntime struct {
+	ID         uint
+	TenantId   string
+	LeaseUntil *time.Time
+	LastCode   string
+}
+
+func (intentPermitRuntime) TableName() string { return "intent_permits" }
+func (intentPermitRuntime) AuditExempt() bool { return true }
+
+// IntentPermitDevice is one reviewed device of an open permit. Closing the permit deletes them.
+type IntentPermitDevice struct {
+	TenantId    string `gorm:"primaryKey;size:128;not null"`
+	PermitId    int64  `gorm:"primaryKey;autoIncrement:false"`
+	DeviceId    int64  `gorm:"primaryKey;autoIncrement:false"`
+	Incarnation int64  `gorm:"not null"`
+	Token       string `gorm:"size:128;not null"`
+}
+
+func (IntentPermitDevice) TableName() string { return "intent_permit_devices" }
+func (IntentPermitDevice) AuditExempt() bool { return true }
+
+// IntentExecution is what a person sees of one intent: terms waiting to be started, or its latest permit.
+type IntentExecution struct {
+	IntentTerms
+	State  string
+	Permit IntentPermit // zero while the terms only wait
+}
+
+func (o *IntentOffer) view() *IntentExecution {
+	return &IntentExecution{IntentTerms: o.IntentTerms, State: IntentExecutionOffered}
+}
+
+func (p *IntentPermit) view() *IntentExecution {
+	out := &IntentExecution{IntentTerms: p.IntentTerms, State: IntentExecutionActive, Permit: *p}
+	if p.ClosedAt != nil {
+		out.State = IntentExecutionStopped
 	}
-	return r, json.Unmarshal([]byte(e.Reviewed), &r.Reviewed)
+	return out
 }
 
 // IntentExecutionOffer is the terms of one finished review, as the automation area holds them.
@@ -109,6 +170,7 @@ type IntentExecutionOffer struct {
 	Spec                       string
 	SpecDigest, ApprovalDigest string
 	Members                    []int64
+	Reviewers                  []PrincipalIncarnation
 	ExpiresAt                  time.Time
 }
 
@@ -162,7 +224,10 @@ func (api *Api) SetIntentExecutionPolicy(ctx context.Context, enabled bool, acto
 		if enabled {
 			return nil
 		}
-		waves, err = stopIntentExecutions(tx, tx.Where("tenant_id = ?", tenant), IntentExecutionTenantOff, actor)
+		if err := tx.Where("tenant_id = ?", tenant).Delete(&IntentOffer{}).Error; err != nil {
+			return err
+		}
+		waves, err = closeIntentPermits(tx, tx.Where("tenant_id = ?", tenant), IntentExecutionTenantOff, actor)
 		return err
 	})
 	if err != nil {
@@ -172,20 +237,61 @@ func (api *Api) SetIntentExecutionPolicy(ctx context.Context, enabled bool, acto
 	return out, nil
 }
 
-// IntentExecution reads one intent's permission, or nil when none was ever offered.
+// IntentExecution reads the terms that wait to be started or, when none do, the latest permit. It is nil
+// when no terms were ever offered.
 func (api *Api) IntentExecution(ctx context.Context, token string) (*IntentExecution, error) {
-	return readIntentExecution(api.RDB.DB(ctx), token, "")
+	db := api.RDB.DB(ctx)
+	offer, err := readIntentOffer(db, token)
+	if err != nil {
+		return nil, err
+	}
+	if offer != nil {
+		return offer.view(), nil
+	}
+	permit, err := oneIntentPermit(db.Where("intent_token = ?", token).Order("id DESC"))
+	if err != nil || permit == nil {
+		return nil, err
+	}
+	return permit.view(), nil
 }
 
-func readIntentExecution(tx *gorm.DB, token, lock string) (*IntentExecution, error) {
-	if lock != "" {
-		tx = tx.Clauses(clause.Locking{Strength: lock})
-	}
-	var rows []IntentExecution
-	if err := tx.Where("intent_token = ?", token).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+// IntentPermits lists the tenant's open permits, for the automation area to confirm each approval.
+func (api *Api) IntentPermits(ctx context.Context) ([]IntentPermit, error) {
+	var rows []IntentPermit
+	return rows, api.RDB.DB(ctx).Where("closed_at IS NULL").Order("id").Find(&rows).Error
+}
+
+func readIntentOffer(tx *gorm.DB, token string) (*IntentOffer, error) {
+	var rows []IntentOffer
+	if err := tx.Where("token = ?", token).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return &rows[0], nil
+}
+
+func oneIntentPermit(q *gorm.DB) (*IntentPermit, error) {
+	var rows []IntentPermit
+	if err := q.Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+// checkIntentApprovalUnused refuses an approval that ever opened a permit, whatever was offered since,
+// and any approval while the intent acts under another. The two unique keys of intent_permits decide a race.
+func checkIntentApprovalUnused(tx *gorm.DB, token, digest string) error {
+	used, err := oneIntentPermit(tx.Where("approval_digest = ?", digest))
+	if err != nil {
+		return err
+	}
+	if used != nil {
+		return fleetErr(IntentExecutionNeedsReview, "this approval was already used; a new review is required")
+	}
+	open, err := oneIntentPermit(tx.Where("intent_token = ? AND closed_at IS NULL", token))
+	if err == nil && open != nil {
+		err = fleetErr(intentExecutionConflict, "this intent is acting under another approval; stop it first")
+	}
+	return err
 }
 
 // OfferIntentExecution stores the terms a person may then start. It starts nothing. The reviewed
@@ -204,12 +310,11 @@ func (api *Api) OfferIntentExecution(ctx context.Context, o IntentExecutionOffer
 		return nil, err
 	}
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		policy, err := readIntentExecutionPolicy(tx, tenant, true)
-		if err != nil {
+		if err := requireIntentPolicy(tx, tenant); err != nil {
 			return err
 		}
-		if !policy.Enabled {
-			return fleetErr(IntentExecutionTenantOff, "this tenant does not allow intents to act")
+		if err := checkIntentApprovalUnused(tx, row.Token, row.ApprovalDigest); err != nil {
+			return err
 		}
 		if row.OfferedAt, err = fleetDBNow(tx); err != nil {
 			return err
@@ -220,33 +325,25 @@ func (api *Api) OfferIntentExecution(ctx context.Context, o IntentExecutionOffer
 		if !row.OfferedAt.Before(row.ExpiresAt) {
 			return fleetErr(IntentExecutionExpired, "this approval has expired")
 		}
-		old, err := readIntentExecution(tx, o.IntentToken, "UPDATE")
-		if err != nil {
-			return err
-		}
-		if old == nil {
-			return tx.Create(row).Error
-		}
-		same := old.ApprovalDigest == row.ApprovalDigest && old.ApprovalRound == row.ApprovalRound
-		switch {
-		case old.State == IntentExecutionActive && !same:
-			return fleetErr(intentExecutionConflict, "this intent is acting under another approval; stop it first")
-		case old.State == IntentExecutionStopped && same:
-			return fleetErr(IntentExecutionNeedsReview, "this approval was already used and stopped (%s); a new review is required", old.StopCode)
-		case same:
-			row = old
-			return nil
-		}
-		row.LastWaveAt, row.LastWaveToken = old.LastWaveAt, old.LastWaveToken
-		return tx.Where("tenant_id = ? AND intent_token = ?", tenant, row.IntentToken).Select("*").Updates(row).Error
+		return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(row).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	return row, nil
+	return row.view(), nil
 }
 
-func (api *Api) intentExecutionTerms(ctx context.Context, tenant string, o IntentExecutionOffer) (*IntentExecution, error) {
+// requireIntentPolicy shares the tenant's switch, so turning it off waits for this transaction and
+// then closes what it opened.
+func requireIntentPolicy(tx *gorm.DB, tenant string) error {
+	policy, err := readIntentExecutionPolicy(tx, tenant, true)
+	if err == nil && !policy.Enabled {
+		err = fleetErr(IntentExecutionTenantOff, "this tenant does not allow intents to act")
+	}
+	return err
+}
+
+func (api *Api) intentExecutionTerms(ctx context.Context, tenant string, o IntentExecutionOffer) (*IntentOffer, error) {
 	invalid := func(err error) error {
 		return fleetErr(FleetCodeInvalidRequest, "the offered terms are not valid: %s", err)
 	}
@@ -259,6 +356,9 @@ func (api *Api) intentExecutionTerms(ctx context.Context, tenant string, o Inten
 	}
 	if core.ValidateToken(o.IntentToken) != nil || o.ApprovalRound < 1 || len(o.ApprovalDigest) != 71 {
 		return nil, invalid(errors.New("an intent token and the exact approval are required"))
+	}
+	if len(o.Reviewers) == 0 || slices.ContainsFunc(o.Reviewers, func(p PrincipalIncarnation) bool { return p.Principal == "" || p.Incarnation == "" }) {
+		return nil, invalid(errors.New("every reviewer's identity is required"))
 	}
 	ids := make([]uint, 0, len(o.Members))
 	for _, id := range o.Members {
@@ -286,23 +386,47 @@ func (api *Api) intentExecutionTerms(ctx context.Context, tenant string, o Inten
 	if err != nil {
 		return nil, err
 	}
-	digest, err := ledger.Digest(struct {
-		Kind, Tenant, Token, ApprovalDigest string
-		ApprovalRound                       int32
-		ExpiresAt                           time.Time
-		Request                             IntentExecutionRequest
-	}{"intent.execution", tenant, o.IntentToken, o.ApprovalDigest, o.ApprovalRound, o.ExpiresAt.UTC(), r})
+	reviewers, err := json.Marshal(o.Reviewers)
 	if err != nil {
 		return nil, err
 	}
-	return &IntentExecution{TenantId: tenant, IntentToken: o.IntentToken, IntentId: o.IntentID, Version: o.Version, Epoch: o.Epoch,
-		CompilerBuild: o.CompilerBuild, Spec: o.Spec, SpecDigest: o.SpecDigest, ApprovalDigest: o.ApprovalDigest,
-		ApprovalRound: o.ApprovalRound, Reviewed: string(reviewed), TermsDigest: digest, ExpiresAt: o.ExpiresAt.UTC(),
-		State: IntentExecutionOffered}, nil
+	digest, err := ledger.Digest(struct {
+		Kind, Tenant, Token, ApprovalDigest string
+		ApprovalRound                       int32
+		Reviewers                           []PrincipalIncarnation
+		ExpiresAt                           time.Time
+		Request                             IntentExecutionRequest
+	}{"intent.execution", tenant, o.IntentToken, o.ApprovalDigest, o.ApprovalRound, o.Reviewers, o.ExpiresAt.UTC(), r})
+	if err != nil {
+		return nil, err
+	}
+	return &IntentOffer{TenantId: tenant, Token: o.IntentToken, Reviewed: string(reviewed),
+		IntentTerms: IntentTerms{IntentToken: o.IntentToken, IntentId: o.IntentID, Version: o.Version, Epoch: o.Epoch,
+			CompilerBuild: o.CompilerBuild, Spec: o.Spec, SpecDigest: o.SpecDigest, ApprovalDigest: o.ApprovalDigest,
+			ApprovalRound: o.ApprovalRound, Reviewers: string(reviewers), TermsDigest: digest,
+			DeviceCount: int32(len(r.Reviewed)), ExpiresAt: o.ExpiresAt.UTC()}}, nil
 }
 
-// StartIntentExecution lets the offered intent act, on the strength of the terms digest the person
-// presents. The person becomes the one every wave runs on behalf of, and must keep the authorities.
+// intentReviewAuthorities are what a reviewer had to hold to vote, and must keep while the intent acts.
+var intentReviewAuthorities = []string{string(auth.IntentRead), string(auth.DeviceRead), string(auth.DeviceWrite), string(auth.FleetOperate)}
+
+// checkIntentReviewers confirms that every person whose vote counted still qualifies. It is bound to the
+// identity that voted, so it survives a sign-out, and not a lost role, a reset or a deleted identity.
+func (api *Api) checkIntentReviewers(ctx context.Context, terms *IntentTerms) error {
+	var reviewers []PrincipalIncarnation
+	if err := json.Unmarshal([]byte(terms.Reviewers), &reviewers); err != nil {
+		return err
+	}
+	approvers := make([]reviewApprover, len(reviewers))
+	for i, p := range reviewers {
+		approvers[i] = reviewApprover{Sub: p.Principal, Incarnation: p.Incarnation}
+	}
+	return api.checkStandingOf(ctx, approvers, intentReviewAuthorities)
+}
+
+// StartIntentExecution opens the permit for the offered terms, on the strength of the terms digest the
+// person presents. The person becomes the one every wave runs on behalf of, and must keep the
+// authorities. Nothing is changed until the automation area has confirmed the approval once more.
 func (api *Api) StartIntentExecution(ctx context.Context, token, termsDigest string, by FleetApprover) (*IntentExecution, error) {
 	tenant, err := intentTenant(ctx)
 	if err != nil {
@@ -319,66 +443,114 @@ func (api *Api) StartIntentExecution(ctx context.Context, token, termsDigest str
 	} else if code != "" {
 		return nil, fleetErr(code, "desired configuration is closed for this tenant while it enforces claims, so an intent cannot act")
 	}
-	var row *IntentExecution
+	offered := func(tx *gorm.DB) (*IntentOffer, error) {
+		offer, err := readIntentOffer(tx, token)
+		switch {
+		case err != nil:
+			return nil, err
+		case offer == nil:
+			return nil, fleetErr(intentExecutionConflict, "no approved terms wait to be started for this intent")
+		case offer.TermsDigest != termsDigest:
+			return nil, fleetErr(IntentExecutionTermsChanged, "the terms digest presented is not the current one; read the terms again")
+		}
+		return offer, nil
+	}
+	offer, err := offered(api.RDB.DB(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if err := api.checkIntentReviewers(ctx, &offer.IntentTerms); err != nil {
+		return nil, err
+	}
+	var permit *IntentPermit
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		policy, err := readIntentExecutionPolicy(tx, tenant, true)
-		if err != nil {
+		if err := requireIntentPolicy(tx, tenant); err != nil {
 			return err
 		}
-		if !policy.Enabled {
-			return fleetErr(IntentExecutionTenantOff, "this tenant does not allow intents to act")
-		}
-		if row, err = readIntentExecution(tx, token, "UPDATE"); err != nil {
+		if offer, err = offered(tx.Clauses(clause.Locking{Strength: "UPDATE"})); err != nil {
 			return err
 		}
-		if row == nil {
-			return rdb.NewNotFound("no approved terms are offered for this intent")
-		}
-		if row.TermsDigest != termsDigest {
-			return fleetErr(IntentExecutionTermsChanged, "the terms digest presented is not the current one; read the terms again")
-		}
-		if row.State != IntentExecutionOffered {
-			return fleetErr(intentExecutionConflict, "this intent is %s, not waiting to start", row.State)
+		if err := checkIntentApprovalUnused(tx, token, offer.ApprovalDigest); err != nil {
+			return err
 		}
 		now, err := fleetDBNow(tx)
 		if err != nil {
 			return err
 		}
-		if !now.Before(row.ExpiresAt) {
+		if !now.Before(offer.ExpiresAt) {
 			return fleetErr(IntentExecutionExpired, "this approval has expired")
 		}
-		row.State, row.StartedBy, row.StartedSession, row.StartedAt = IntentExecutionActive, by.Name, by.Session, &now
-		return updateIntentExecution(tx, row, map[string]any{"state": row.State, "started_by": by.Name,
-			"started_session": by.Session, "started_at": now, "last_code": ""})
+		permit, err = openIntentPermit(tx, offer, by, now)
+		return err
+	})
+	if rdb.IsUniqueViolation(err) {
+		return nil, fleetErr(intentExecutionConflict, "this intent was started at the same time; read it again")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return permit.view(), nil
+}
+
+func openIntentPermit(tx *gorm.DB, offer *IntentOffer, by FleetApprover, now time.Time) (*IntentPermit, error) {
+	spec, err := intent.Parse([]byte(offer.Spec))
+	if err != nil {
+		return nil, err
+	}
+	var reviewed []ExecutionIdentity
+	if err := json.Unmarshal([]byte(offer.Reviewed), &reviewed); err != nil {
+		return nil, err
+	}
+	permit := &IntentPermit{TenantId: offer.TenantId, IntentTerms: offer.IntentTerms, DailyLimit: spec.Reconcile.MaxActuationsPerDevicePerDay,
+		StartedBy: by.Name, StartedSession: by.Session, StartedAt: now, LastCode: IntentExecutionUnconfirmed}
+	if err := tx.Create(permit).Error; err != nil {
+		return nil, err
+	}
+	devices := make([]IntentPermitDevice, len(reviewed))
+	for i, d := range reviewed {
+		devices[i] = IntentPermitDevice{TenantId: offer.TenantId, PermitId: int64(permit.ID), DeviceId: d.DeviceID,
+			Incarnation: deviceIncarnationOf(uint(d.DeviceID)), Token: d.Token}
+	}
+	if err := tx.CreateInBatches(&devices, fleetLinesPerInsert).Error; err != nil {
+		return nil, err
+	}
+	return permit, tx.Where("token = ?", offer.Token).Delete(&IntentOffer{}).Error
+}
+
+// StopIntentExecution closes the intent's permit and withdraws terms that wait. It takes the row lock
+// every line of its waves shares, so once it returns no further device is changed. The open wave is
+// then aborted.
+func (api *Api) StopIntentExecution(ctx context.Context, token, actor string) (*IntentExecution, error) {
+	before, err := api.IntentExecution(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if before == nil {
+		return nil, rdb.NewNotFound("this intent was never allowed to act")
+	}
+	err = api.closeIntentPermit(ctx, IntentExecutionUserStop, actor, func(tx *gorm.DB) (*gorm.DB, error) {
+		return tx.Where("intent_token = ?", token), tx.Where("token = ?", token).Delete(&IntentOffer{}).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	return row, nil
-}
-
-func updateIntentExecution(tx *gorm.DB, row *IntentExecution, changes map[string]any) error {
-	return tx.Model(&IntentExecution{}).Where("tenant_id = ? AND intent_token = ?", row.TenantId, row.IntentToken).Updates(changes).Error
-}
-
-// StopIntentExecution ends the intent's permission. It takes the row lock every line of its waves
-// shares, so once it returns no further device is changed. The open wave is then aborted.
-func (api *Api) StopIntentExecution(ctx context.Context, token, actor string) (*IntentExecution, error) {
-	if err := api.stopIntentExecution(ctx, token, IntentExecutionUserStop, actor); err != nil {
-		return nil, err
+	after, err := api.IntentExecution(ctx, token)
+	if err != nil || after != nil {
+		return after, err
 	}
-	row, err := api.IntentExecution(ctx, token)
-	if err == nil && row == nil {
-		err = rdb.NewNotFound("this intent was never allowed to act")
-	}
-	return row, err
+	before.State, before.Permit.StopCode = IntentExecutionStopped, IntentExecutionUserStop
+	return before, nil
 }
 
-func (api *Api) stopIntentExecution(ctx context.Context, token, code, actor string) error {
+// closeIntentPermit closes the open permits scope names, then aborts what they had started.
+func (api *Api) closeIntentPermit(ctx context.Context, code, actor string, scope func(*gorm.DB) (*gorm.DB, error)) error {
 	var waves []string
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		waves, err = stopIntentExecutions(tx, tx.Where("intent_token = ?", token), code, actor)
+		q, err := scope(tx)
+		if err != nil {
+			return err
+		}
+		waves, err = closeIntentPermits(tx, q, code, actor)
 		return err
 	})
 	if err == nil {
@@ -387,12 +559,11 @@ func (api *Api) stopIntentExecution(ctx context.Context, token, code, actor stri
 	return err
 }
 
-// stopIntentExecutions stops the scope's rows and answers their latest waves. The reviewed device list
-// goes with the permission: it is of no further use, and it names devices.
-func stopIntentExecutions(tx, scope *gorm.DB, code, actor string) ([]string, error) {
-	var rows []IntentExecution
-	if err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Where("state <> ?", IntentExecutionStopped).
-		Order("intent_token").Find(&rows).Error; err != nil {
+// closeIntentPermits closes the scope's open permits for good and answers their latest waves. The device
+// list goes with the permission: it is of no further use, and it names devices.
+func closeIntentPermits(tx, scope *gorm.DB, code, actor string) ([]string, error) {
+	var rows []IntentPermit
+	if err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Where("closed_at IS NULL").Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	now, err := fleetDBNow(tx)
@@ -401,8 +572,10 @@ func stopIntentExecutions(tx, scope *gorm.DB, code, actor string) ([]string, err
 	}
 	var waves []string
 	for i := range rows {
-		if err := updateIntentExecution(tx, &rows[i], map[string]any{"state": IntentExecutionStopped, "stop_code": code,
-			"stopped_by": actor, "stopped_at": now, "reviewed": "[]"}); err != nil {
+		if err := tx.Model(&rows[i]).Updates(map[string]any{"closed_at": now, "stop_code": code, "closed_by": actor}).Error; err != nil {
+			return nil, err
+		}
+		if err := tx.Where("permit_id = ?", rows[i].ID).Delete(&IntentPermitDevice{}).Error; err != nil {
 			return nil, err
 		}
 		if rows[i].LastWaveToken != "" {
@@ -412,8 +585,8 @@ func stopIntentExecutions(tx, scope *gorm.DB, code, actor string) ([]string, err
 	return waves, nil
 }
 
-// abortIntentWaves tidies up after a stop. The stop itself already holds: every line asks for the
-// permission again. A wave that is finished, or that this cannot abort now, is left as it is.
+// abortIntentWaves tidies up after a stop. The stop itself already holds: no line is
+// posted under a closed permit. A wave that is finished, or that this cannot abort now, is left as it is.
 func (api *Api) abortIntentWaves(ctx context.Context, waves []string, actor string) {
 	for _, wave := range waves {
 		if _, err := api.AbortFleetOperation(ctx, wave, actor); err != nil && !isStaleDecision(err) && !errors.Is(err, gorm.ErrRecordNotFound) {

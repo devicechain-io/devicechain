@@ -137,6 +137,10 @@ func qualifyingReviewApprovers(r *AutomationReview, p ReviewPolicySettings) ([]r
 //     review's expiry window. Retiring this check requires draining those pending reviews
 //     as well as any unexpired approved reviews that still depend on the old binding.
 func (api *Api) checkReviewStanding(ctx context.Context, approvers []reviewApprover) error {
+	return api.checkStandingOf(ctx, approvers, reviewStandingAuthorities)
+}
+
+func (api *Api) checkStandingOf(ctx context.Context, approvers []reviewApprover, authorities []string) error {
 	if api.PrincipalStanding == nil {
 		return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
 	}
@@ -153,7 +157,7 @@ func (api *Api) checkReviewStanding(ctx context.Context, approvers []reviewAppro
 	defer cancel()
 	qualifies := map[string]bool{}
 	if len(byEmail) > 0 {
-		standing, err := api.PrincipalStanding.PrincipalStanding(ctx, byEmail, reviewStandingAuthorities)
+		standing, err := api.PrincipalStanding.PrincipalStanding(ctx, byEmail, authorities)
 		if err != nil || ctx.Err() != nil || len(standing) != len(byEmail) {
 			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
 		}
@@ -170,7 +174,7 @@ func (api *Api) checkReviewStanding(ctx context.Context, approvers []reviewAppro
 		if !ok {
 			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
 		}
-		standing, err := checker.PrincipalIncarnationStanding(ctx, bound, reviewStandingAuthorities)
+		standing, err := checker.PrincipalIncarnationStanding(ctx, bound, authorities)
 		if err != nil || ctx.Err() != nil || len(standing) != len(bound) {
 			return reviewRefusal("REVIEW_UNAVAILABLE", "approver standing is unavailable")
 		}

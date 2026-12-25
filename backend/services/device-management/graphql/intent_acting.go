@@ -6,8 +6,9 @@ package graphql
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -31,7 +32,6 @@ type IntentExecutionResolver struct{ M model.IntentExecution }
 func (r *IntentExecutionResolver) IntentToken() string    { return r.M.IntentToken }
 func (r *IntentExecutionResolver) Version() int32         { return r.M.Version }
 func (r *IntentExecutionResolver) State() string          { return r.M.State }
-func (r *IntentExecutionResolver) StopCode() *string      { return optional(r.M.StopCode) }
 func (r *IntentExecutionResolver) TermsDigest() string    { return r.M.TermsDigest }
 func (r *IntentExecutionResolver) ApprovalDigest() string { return r.M.ApprovalDigest }
 func (r *IntentExecutionResolver) ApprovalRound() int32   { return r.M.ApprovalRound }
@@ -42,19 +42,26 @@ func (r *IntentExecutionResolver) ExpiresAt() string {
 func (r *IntentExecutionResolver) OfferedAt() string {
 	return r.M.OfferedAt.UTC().Format(time.RFC3339Nano)
 }
-func (r *IntentExecutionResolver) StartedBy() *string { return optional(r.M.StartedBy) }
-func (r *IntentExecutionResolver) StartedAt() *string { return optionalTime(r.M.StartedAt) }
-func (r *IntentExecutionResolver) StoppedBy() *string { return optional(r.M.StoppedBy) }
-func (r *IntentExecutionResolver) StoppedAt() *string { return optionalTime(r.M.StoppedAt) }
-func (r *IntentExecutionResolver) LastBulkChange() *string {
-	return optional(r.M.LastWaveToken)
+func (r *IntentExecutionResolver) ReviewedDevices() int32 { return r.M.DeviceCount }
+func (r *IntentExecutionResolver) StopCode() *string      { return optional(r.M.Permit.StopCode) }
+func (r *IntentExecutionResolver) StartedBy() *string     { return optional(r.M.Permit.StartedBy) }
+func (r *IntentExecutionResolver) StartedAt() *string     { return util.FormatTime(r.M.Permit.StartedAt) }
+func (r *IntentExecutionResolver) StoppedBy() *string     { return optional(r.M.Permit.ClosedBy) }
+func (r *IntentExecutionResolver) StoppedAt() *string     { return optionalTime(r.M.Permit.ClosedAt) }
+func (r *IntentExecutionResolver) ConfirmedUntil() *string {
+	return optionalTime(r.M.Permit.LeaseUntil)
 }
-func (r *IntentExecutionResolver) LastBulkChangeAt() *string { return optionalTime(r.M.LastWaveAt) }
-func (r *IntentExecutionResolver) WaitingCode() *string      { return optional(r.M.LastCode) }
-func (r *IntentExecutionResolver) ReviewedDevices() (int32, error) {
-	var reviewed []json.RawMessage
-	err := json.Unmarshal([]byte(r.M.Reviewed), &reviewed)
-	return int32(len(reviewed)), err
+func (r *IntentExecutionResolver) LastBulkChange() *string {
+	return optional(r.M.Permit.LastWaveToken)
+}
+func (r *IntentExecutionResolver) LastBulkChangeAt() *string {
+	return optionalTime(r.M.Permit.LastWaveAt)
+}
+func (r *IntentExecutionResolver) WaitingCode() *string {
+	if r.M.State != model.IntentExecutionActive {
+		return nil
+	}
+	return optional(r.M.Permit.LastCode)
 }
 
 func optionalTime(t *time.Time) *string {
@@ -71,15 +78,34 @@ func intentExecutionResult(row *model.IntentExecution, err error) (*IntentExecut
 	return &IntentExecutionResolver{M: *row}, nil
 }
 
-// IntentExecution answers a person with device:read, and the automation area, which reads which
-// approval an acting intent runs under before it asks for a wave.
 func (r *SchemaResolver) IntentExecution(ctx context.Context, args struct{ IntentToken string }) (*IntentExecutionResolver, error) {
-	if intentSeamCaller(ctx) != nil {
-		if _, err := fleetCaller(ctx, fleetReadAuthorities...); err != nil {
-			return nil, err
-		}
+	if _, err := fleetCaller(ctx, fleetReadAuthorities...); err != nil {
+		return nil, err
 	}
 	return intentExecutionResult(r.GetApi(ctx).IntentExecution(ctx, args.IntentToken))
+}
+
+type IntentPermitResolver struct{ m model.IntentPermit }
+
+func (r *IntentPermitResolver) PermitId() string       { return strconv.FormatUint(uint64(r.m.ID), 10) }
+func (r *IntentPermitResolver) IntentToken() string    { return r.m.IntentToken }
+func (r *IntentPermitResolver) ApprovalDigest() string { return r.m.ApprovalDigest }
+func (r *IntentPermitResolver) ApprovalRound() int32   { return r.m.ApprovalRound }
+
+// IntentPermits tells the automation area which approvals to confirm.
+func (r *SchemaResolver) IntentPermits(ctx context.Context) ([]*IntentPermitResolver, error) {
+	if err := intentSeamCaller(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := r.GetApi(ctx).IntentPermits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*IntentPermitResolver, len(rows))
+	for i := range rows {
+		out[i] = &IntentPermitResolver{rows[i]}
+	}
+	return out, nil
 }
 
 func (r *SchemaResolver) IntentExecutionPolicy(ctx context.Context) (*IntentExecutionPolicyResolver, error) {
@@ -129,7 +155,10 @@ type IntentExecutionOfferInput struct {
 	Epoch, CompilerBuild, Spec, SpecDigest, ApprovalDigest string
 	ApprovalRound                                          int32
 	ExpiresAt, Members                                     string
+	Reviewers                                              []IntentReviewerInput
 }
+
+type IntentReviewerInput struct{ Principal, Incarnation string }
 
 // OfferIntentExecution and RunIntentWave are the only writes the automation area may ask for. Neither
 // lets it act: the first waits for a person, and the second is judged on what that person started.
@@ -158,41 +187,41 @@ func (r *SchemaResolver) OfferIntentExecution(ctx context.Context, args struct{ 
 	if err != nil {
 		return nil, err
 	}
-	return intentExecutionResult(r.GetApi(ctx).OfferIntentExecution(ctx, model.IntentExecutionOffer{IntentID: id, Epoch: epoch,
+	reviewers := make([]model.PrincipalIncarnation, len(in.Reviewers))
+	for i, p := range in.Reviewers {
+		reviewers[i] = model.PrincipalIncarnation(p)
+	}
+	return intentExecutionResult(r.GetApi(ctx).OfferIntentExecution(ctx, model.IntentExecutionOffer{Reviewers: reviewers, IntentID: id, Epoch: epoch,
 		IntentToken: in.IntentToken, Version: in.Version, ApprovalRound: in.ApprovalRound, CompilerBuild: in.CompilerBuild,
 		Spec: in.Spec, SpecDigest: in.SpecDigest, ApprovalDigest: in.ApprovalDigest, Members: members, ExpiresAt: expires}))
-}
-
-type IntentWaveInput struct {
-	IntentId, IntentToken      string
-	Version                    int32
-	Epoch                      string
-	SpecDigest, ApprovalDigest string
-	ApprovalRound              int32
-	Standing                   bool
 }
 
 type IntentWaveResultResolver struct{ code string }
 
 func (r *IntentWaveResultResolver) Code() *string { return optional(r.code) }
 
-func (r *SchemaResolver) RunIntentWave(ctx context.Context, args struct{ Input IntentWaveInput }) (*IntentWaveResultResolver, error) {
+func (r *SchemaResolver) RunIntentWave(ctx context.Context, args struct {
+	PermitId string
+	StopCode *string
+}) (*IntentWaveResultResolver, error) {
 	if err := intentSeamCaller(ctx); err != nil {
 		return nil, err
 	}
-	in := args.Input
-	id, err := executionID(in.IntentId)
+	id, err := executionID(args.PermitId)
 	if err != nil {
 		return nil, err
 	}
-	epoch, err := executionID(in.Epoch)
-	if err != nil {
-		return nil, err
+	stop := ""
+	if args.StopCode != nil {
+		if stop = *args.StopCode; !intentStopCode.MatchString(stop) {
+			return nil, errors.New("stopCode must be an upper-case code")
+		}
 	}
-	code, err := r.GetApi(ctx).RunIntentWave(ctx, model.IntentWaveRequest{IntentID: id, Epoch: epoch, IntentToken: in.IntentToken,
-		Version: in.Version, ApprovalRound: in.ApprovalRound, SpecDigest: in.SpecDigest, ApprovalDigest: in.ApprovalDigest, Standing: in.Standing})
+	code, err := r.GetApi(ctx).RunIntentWave(ctx, uint(id), stop)
 	if err != nil {
 		return nil, err
 	}
 	return &IntentWaveResultResolver{code}, nil
 }
+
+var intentStopCode = regexp.MustCompile(`^[A-Z][A-Z_]{0,63}$`)

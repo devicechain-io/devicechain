@@ -143,7 +143,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		}
 		return api.fleetCreateStepTwo(ctx, tenant, existing, plan, actor)
 	}
-	if existing.RequestDigest != n.requestDigest || fleetIntentStarted(existing) != n.standing {
+	if existing.RequestDigest != n.requestDigest || fleetIntentStarted(existing) != (n.permit != nil) {
 		return nil, fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
 	}
 	if n.kind == FleetKindOTAAssign {
@@ -206,6 +206,11 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		if n.permit != nil {
+			if err := admitIntentWave(tx, n.permit, req.Token); err != nil {
+				return err
+			}
+		}
 		if err := api.fleetAdmit(ctx, tx, len(plan.Lines), nil); err != nil {
 			return err
 		}
@@ -229,15 +234,16 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		if n.kind == FleetKindFacetsSet && active.Mode == control.ModeEnforce && !facetClaimsEnabled {
 			return fleetErr(FleetCodeNotActivated, "facets.set requires a newer claims protocol")
 		}
-		if n.standing && active.Mode == control.ModeEnforce {
+		if n.permit != nil && active.Mode == control.ModeEnforce {
 			return fleetErr(IntentExecutionClosed, "desired configuration is closed while the tenant enforces claims")
 		}
 		protocol := fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)
-		if n.standing {
-			protocol = fleetProtocolIntent
+		var permitID sql.NullInt64
+		if n.permit != nil {
+			protocol, permitID = fleetProtocolIntent, sql.NullInt64{Int64: int64(n.permit.ID), Valid: true}
 		}
 		op := &FleetOperation{
-			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf,
+			Token: req.Token, Name: req.Name, Kind: n.kind, ReversalOf: reversalOf, IntentPermitId: permitID,
 			Dispatch: FleetDispatchPlanning, Evidence: FleetEvidenceOpen,
 			RequestDigest: n.requestDigest, Intent: plan.Intent, ContractVersion: 1,
 			ClaimsRequired: sql.NullBool{Bool: active.Mode == control.ModeEnforce, Valid: true},
@@ -463,7 +469,7 @@ func (api *Api) fleetCreateStepTwo(ctx context.Context, tenant string, op *Fleet
 func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor string) error {
 	lines := make([]FleetOperationLine, 0, len(plan.Lines))
 	for _, l := range plan.Lines {
-		row := FleetOperationLine{OperationId: int64(op.ID), Ordinal: l.Ordinal, Posting: FleetPostingPlanned, OverrideChanged: l.OverrideChanged}
+		row := FleetOperationLine{OperationId: int64(op.ID), Ordinal: l.Ordinal, Posting: FleetPostingPlanned, OverrideChanged: l.OverrideChanged, IntentPermitId: op.IntentPermitId}
 		if op.Kind == FleetKindOTAAssign {
 			row.WaveNo = sql.NullInt32{Valid: true}
 			if l.TargetId != nil {
@@ -485,6 +491,9 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 			// device is never surfaced. A reversal's refused line names the original's device.
 			row.TargetId = sql.NullInt64{Int64: int64(*l.TargetId), Valid: true}
 			row.TargetKey = l.Token
+			if op.IntentPermitId.Valid {
+				row.TargetIncarnation = sql.NullInt64{Int64: deviceIncarnationOf(*l.TargetId), Valid: true}
+			}
 		}
 		if l.ReversesLineId != nil {
 			row.ReversesLineId = sql.NullInt64{Int64: int64(*l.ReversesLineId), Valid: true}
