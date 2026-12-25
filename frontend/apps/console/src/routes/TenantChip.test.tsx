@@ -50,7 +50,7 @@ describe('the tenant chip', () => {
   it('names no scope for a member who sees the whole tenant', () => {
     h.scope = [];
     render(<TenantChip />);
-    expect(screen.getByText('OEM')).toBeTruthy();
+    expect(screen.getAllByText('OEM')).not.toHaveLength(0);
     expect(screen.queryByText(/viewer/)).toBeNull();
   });
 });

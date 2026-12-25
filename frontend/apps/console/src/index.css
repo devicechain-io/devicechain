@@ -342,15 +342,18 @@
 }
 /* Fields side by side (components/ui/form-row.tsx): every field takes three shared lines, for its
  * label, its control and its hint. */
-.form-row > * {
-  grid-row: span 3;
-}
-.form-row > [data-form-field] {
-  display: grid;
-  grid-template-rows: subgrid;
-}
-.form-row > [data-form-field] > * {
-  margin-block: 0;
+@media (min-width: 40rem) {
+  .form-row > * {
+    grid-row: span 3;
+    padding-bottom: 0.375rem;
+  }
+  .form-row > [data-form-field] {
+    display: grid;
+    grid-template-rows: subgrid;
+  }
+  .form-row > [data-form-field] > * {
+    margin-block: 0;
+  }
 }
 
 /* The automation canvas's zoom controls (@xyflow/react). The library paints them with its

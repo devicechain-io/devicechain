@@ -63,7 +63,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { LoadingState } from '@/components/ui/loading-state';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useToast } from '@/components/ui/toast';
 import {
   DataTable,
@@ -492,30 +492,24 @@ function OtherAttributesTable({
   onChanged: () => void;
 }) {
   const { t } = useTranslation('facets');
-  const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
 
   const remove = async (attr: EntityAttribute) => {
-    if (
-      !(await confirm({
+    await confirmed(
+      {
         title: t('deleteAttributeTitle'),
         description: t('deleteAttributeConfirm', { key: attr.attrKey, scope: attr.scope }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await clearFacetValue({
+      },
+      () => clearFacetValue({
         entityType,
         entity: entityToken,
         attrKey: attr.attrKey,
         scope: attr.scope,
-      });
-      toast(t('valueCleared', { key: attr.attrKey }));
-      onChanged();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
+      }),
+      t('valueCleared', { key: attr.attrKey }),
+      onChanged,
+    );
   };
 
   return (

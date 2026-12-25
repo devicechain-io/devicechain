@@ -186,11 +186,13 @@ export default function DeviceDetailPage() {
         </>}
       />}
     >
-      <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
-      <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
+      <div className="space-y-3 empty:hidden">
+        <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
+        <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
+        {canWriteDevice && <DeviceRejectedNotice deviceToken={device.token} />}
+      </div>
       {/* Connectivity + events sit in their own tabs, so they load only when
           opened and the page stays digestible. */}
-      {canWriteDevice && <DeviceRejectedNotice deviceToken={device.token} />}
       <Tabs value={tab} onValueChange={setTab} activationMode={MANUAL_ACTIVATION}>
         <TabsList aria-label={t('overviewDeviceTabs')} className="overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
           <TabsTrigger value="overview">{t('overviewTab')}</TabsTrigger>

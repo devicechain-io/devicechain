@@ -17,19 +17,17 @@ import { RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SectionPanel } from '@/components/ui/section-panel';
-import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { Detail, DetailList } from '@/components/ui/detail-list';
 import { useQuery } from '@/lib/hooks/use-query';
-import { errMessage, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { getDeviceProvisioning, resetDeviceProvisioning, type ProfileRef } from '@/lib/api/provisioning';
 
 const profileLink = (p: ProfileRef) => `/provisioning-profiles/${encodeURIComponent(p.token)}`;
 
 export function DeviceProvisioningPanel({ deviceToken, canWrite }: { deviceToken: string; canWrite: boolean }) {
   const { t } = useTranslation('devices');
-  const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const [version, reload] = useReload();
   const { data } = useQuery(() => getDeviceProvisioning(deviceToken), [deviceToken, version]);
   // A failed read renders nothing rather than an error box on a page whose main job is elsewhere.
@@ -37,21 +35,16 @@ export function DeviceProvisioningPanel({ deviceToken, canWrite }: { deviceToken
 
   const reset = async () => {
     const names = data.issued.map((i) => i.profile.name || i.profile.token).join(', ');
-    if (
-      !(await confirm({
+    await confirmed(
+      {
         title: t('resetProvisioningTitle'),
         description: t('resetProvisioningConfirm', { token: deviceToken, profile: names }),
         confirmLabel: t('resetProvisioningAction'),
-      }))
-    )
-      return;
-    try {
-      await resetDeviceProvisioning(deviceToken);
-      toast(t('resetProvisioningToast', { token: deviceToken }));
-      reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
+      },
+      () => resetDeviceProvisioning(deviceToken),
+      t('resetProvisioningToast', { token: deviceToken }),
+      reload,
+    );
   };
 
   return (

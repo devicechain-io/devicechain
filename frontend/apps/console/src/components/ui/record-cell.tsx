@@ -26,7 +26,7 @@ export function RecordCell({
 }) {
   const name = recordName(record);
   return (
-    <span className="flex min-w-0 flex-col">
+    <span className="flex min-w-36 flex-col">
       <span className="inline-flex flex-wrap items-center gap-x-2 font-medium text-foreground">
         {to ? (
           <DataTableLink to={to}>{name}</DataTableLink>

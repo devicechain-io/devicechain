@@ -23,8 +23,7 @@ export function DeviceRejectedNotice({ deviceToken }: { deviceToken: string }) {
   return (
     <Notice
       role="status"
-      className="mb-4"
-      action={<Link className="underline underline-offset-2" to={`/ingest-failures?device=${encodeURIComponent(deviceToken)}`}>{t('deviceCalloutLink')}</Link>}
+      action={<Link className="text-sm font-medium text-primary underline-offset-4 hover:underline" to={`/ingest-failures?device=${encodeURIComponent(deviceToken)}`}>{t('deviceCalloutLink')}</Link>}
     >
       {t('deviceCallout', { count: data })}
     </Notice>

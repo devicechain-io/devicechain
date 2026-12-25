@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { scopeAnchorRefs } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
-import { TenantName } from '@/routes/admin/tenants/TenantName';
+import { TenantName, tenantName } from '@/routes/admin/tenants/TenantName';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
 import { scopeName, scopeRefs, useScopeNames } from '@/routes/members/ScopeBadges';
 
@@ -41,8 +41,10 @@ export function TenantChip() {
           <Building2 className="size-3.5" />
         </span>
       )}
-      <div className="min-w-0 text-sm leading-tight [&>span]:grid [&>span]:gap-0">
-        <TenantName token={tenant.token} name={tenant.name} />
+      <div className="min-w-0 text-sm leading-tight">
+        {/* A phone has room for the name only. */}
+        <span className="block truncate font-medium sm:hidden">{tenantName(tenant)}</span>
+        <div className="max-sm:hidden [&>span]:grid [&>span]:gap-0"><TenantName token={tenant.token} name={tenant.name} /></div>
         {scopeLine && <small className="block truncate text-[11px] text-muted-foreground" data-shot="tenant-chip-scope">{scopeLine}</small>}
       </div>
     </div>
