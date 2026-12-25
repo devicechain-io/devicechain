@@ -28,7 +28,7 @@ type Registry map[Action]*Runner
 // runnable is the actions a live runner executes. Activation requires a released refusal
 // foundation: every dcctl of the previous release must already refuse an instance that has a
 // request in progress.
-var runnable = Registry{api.ActionUpgrade: nil}
+var runnable = Registry{api.ActionUpgrade: nil, api.ActionAreaChange: nil}
 
 // registryOf is what can be executed while runner is live: nothing when it is nil.
 func registryOf(runner *Runner) Registry {

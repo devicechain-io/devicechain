@@ -125,6 +125,33 @@ func TestTheRunnerRehearsesThenRuns(t *testing.T) {
 	}
 }
 
+func TestTheRunnerChangesAreas(t *testing.T) {
+	for name, change := range map[string]dcapi.AreaChangeInput{
+		"enable":  {Enable: []dcapi.AreaName{"mcp"}},
+		"disable": {Disable: "automation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			op, enrollment := acceptedOperation(), runnerEnrollment()
+			op.Spec.Action, op.Spec.AreaChange = dcapi.ActionAreaChange, &change
+			images := &enrollment.Spec.ApprovedReleases[0].Images
+			*images = append(*images, dcapi.ApprovedImage{Name: "mcp", Digest: (*images)[0].Digest})
+			h := newRunnerHarness(t, op, enrollment, runnerInstance(nil), nil)
+			if err := h.loop(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got := h.status(t)
+			if got.Phase != dcapi.OperationSucceeded || len(h.calls) != 2 || !h.calls[0].opts.DryRun {
+				t.Fatalf("calls %+v status %+v", h.calls, got)
+			}
+			for _, c := range h.calls {
+				if c.opts.ImageVersion != "" || c.opts.DisableArea != string(change.Disable) || len(c.opts.EnableAreas) != len(change.Enable) {
+					t.Fatalf("call %+v", c)
+				}
+			}
+		})
+	}
+}
+
 func TestHowARunEnds(t *testing.T) {
 	refused := errors.New("refusing an upgrade: fetch https://user:hunter2@example.test/x\n  failed")
 	for _, tc := range []struct {

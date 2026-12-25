@@ -22,7 +22,10 @@ import (
 
 func TestPreflight(t *testing.T) {
 	upgrade := changeRequest{Action: "Upgrade", Release: "v1.17.0"}
-	disable := changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Disable: "mcp"}}
+	disable := changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Disable: "automation"}}
+	enable := func(area api.AreaName) changeRequest {
+		return changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Enable: []api.AreaName{area}}}
+	}
 	type input struct {
 		record  InventoryRecord
 		managed Management
@@ -40,6 +43,17 @@ func TestPreflight(t *testing.T) {
 			i.change = disable
 			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
 		}, ""},
+		{"enable an area", func(i *input) {
+			i.change = enable("mcp")
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, ""},
+		{"enable an area that is on", func(i *input) {
+			i.change = enable("device-management")
+			i.facts.enrollment.Spec.ApprovedReleases[0].Release = "v1.14.0"
+		}, "AreaNotAvailable"},
+		{"disable an area that holds data others use", func(i *input) {
+			i.change = changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Disable: "device-management"}}
+		}, "AreaNotAvailable"},
 		{"area change of an unlisted release", func(i *input) { i.change = disable }, "ReleaseNotAllowed"},
 		{"both area directions", func(i *input) {
 			i.change = changeRequest{Action: "AreaChange", AreaChange: &api.AreaChangeInput{Enable: []api.AreaName{"mcp"}, Disable: "automation"}}
@@ -65,6 +79,7 @@ func TestPreflight(t *testing.T) {
 			now := f.target.ObservedAt
 			f.enrollment.Status.Capability.ExecutableActions = []api.OperationAction{api.ActionUpgrade, api.ActionAreaChange}
 			f.target.Adopted = true
+			f.target.Spec.ExtraFunctionalAreas = []string{"automation"}
 			in := input{f.target, Management{State: ManagementActive}, clusterFacts{f.enrollment, &now}, false, upgrade}
 			tc.edit(&in)
 			o := &operations{maxAge: time.Minute, now: func() time.Time { return now }}

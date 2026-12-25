@@ -116,7 +116,7 @@ func TestOnlyALiveRunnerIsAdvertised(t *testing.T) {
 		want  []api.OperationAction
 	}{
 		{"none", nil, []api.OperationAction{}},
-		{"live", runnerLease(nil), []api.OperationAction{api.ActionUpgrade}},
+		{"live", runnerLease(nil), []api.OperationAction{api.ActionAreaChange, api.ActionUpgrade}},
 		{"expired", runnerLease(func(l *coordinationv1.Lease) {
 			old := metav1.NewMicroTime(time.Now().Add(-181 * time.Second))
 			l.Spec.RenewTime = &old

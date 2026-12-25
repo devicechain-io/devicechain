@@ -17,7 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/auth"
 
 	"github.com/devicechain-io/dc-fleet/commitpoint"
 	"github.com/devicechain-io/dc-fleet/opjournal"
@@ -61,10 +63,13 @@ type Problem struct {
 // Preflight is what is known before anything is asked of the cluster. The runner still rehearses
 // the change against the live instance before it changes anything.
 type Preflight struct {
-	Ready          bool      `json:"ready"`
-	CurrentRelease string    `json:"currentRelease"`
-	Releases       []string  `json:"releases"`
-	Problems       []Problem `json:"problems"`
+	Ready          bool     `json:"ready"`
+	CurrentRelease string   `json:"currentRelease"`
+	Releases       []string `json:"releases"`
+	// EnableAreas and DisableAreas are what an area change may name on this instance.
+	EnableAreas  []string  `json:"enableAreas"`
+	DisableAreas []string  `json:"disableAreas"`
+	Problems     []Problem `json:"problems"`
 }
 
 type Progress struct {
@@ -165,12 +170,15 @@ func (o *operations) preflight(ctx context.Context, project, id string, change c
 
 func (o *operations) check(record InventoryRecord, managed Management, facts clusterFacts, active bool, change changeRequest) (Preflight, json.RawMessage) {
 	now := o.now()
-	out := Preflight{CurrentRelease: record.Spec.ImageVersion, Releases: []string{}, Problems: []Problem{}}
+	out := Preflight{CurrentRelease: record.Spec.ImageVersion, Releases: []string{}, EnableAreas: []string{}, DisableAreas: []string{}, Problems: []Problem{}}
 	problem := func(code, detail string) { out.Problems = append(out.Problems, Problem{code, detail}) }
 	if facts.enrollment != nil {
 		for _, r := range facts.enrollment.Spec.ApprovedReleases {
 			out.Releases = append(out.Releases, r.Release)
 		}
+	}
+	if facts.enrollment != nil {
+		out.EnableAreas, out.DisableAreas = areaChoices(record, facts.enrollment.Spec.ApprovedReleases)
 	}
 	if managed.State != ManagementActive {
 		problem("NotManaged", "")
@@ -199,6 +207,10 @@ func (o *operations) check(record InventoryRecord, managed Management, facts clu
 	release := change.Release
 	if action == api.ActionAreaChange {
 		release = record.Spec.ImageVersion // an area change never moves the release
+		if c := change.AreaChange; c != nil && (c.Disable != "" && !slices.Contains(out.DisableAreas, string(c.Disable)) ||
+			slices.ContainsFunc(c.Enable, func(a api.AreaName) bool { return !slices.Contains(out.EnableAreas, string(a)) })) {
+			problem("AreaNotAvailable", "")
+		}
 	} else if from, to := semver(record.Spec.ImageVersion), semver(release); from != nil && to != nil && to.LessThan(from) {
 		problem("OlderRelease", "")
 	}
@@ -232,6 +244,29 @@ func (o *operations) check(record InventoryRecord, managed Management, facts clu
 	}
 	out.Ready = len(out.Problems) == 0
 	return out, canonical
+}
+
+// areaChoices are the areas that could be enabled, which the approved release has an image for, and
+// those that could be disabled: areas added to the profile that keep their data by themselves.
+func areaChoices(record InventoryRecord, approved []api.ApprovedRelease) (enable, disable []string) {
+	enable, disable = []string{}, []string{}
+	for _, area := range record.Spec.ExtraFunctionalAreas {
+		if auth.IsAreaBoundCaller(area) {
+			disable = append(disable, area)
+		}
+	}
+	on, err := functionalarea.ResolveProfileAreas(record.Spec.Profile, record.Spec.ExtraFunctionalAreas)
+	i := slices.IndexFunc(approved, func(r api.ApprovedRelease) bool { return r.Release == record.Spec.ImageVersion })
+	if err != nil || i < 0 {
+		return enable, disable
+	}
+	for _, image := range approved[i].Images {
+		if functionalarea.Known(functionalarea.FunctionalArea(image.Name)) && !slices.Contains(on, image.Name) {
+			enable = append(enable, image.Name)
+		}
+	}
+	slices.Sort(enable)
+	return enable, disable
 }
 
 func semver(release string) *version.Version {

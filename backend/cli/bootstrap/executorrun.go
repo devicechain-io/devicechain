@@ -272,9 +272,18 @@ func (r *executorRunner) run(ctx context.Context, op *dcapi.InstanceOperation) o
 	if r.opts.EscrowDir != "" {
 		opts.EscrowFile = filepath.Join(r.opts.EscrowDir, filepath.Base(mustDefaultEscrowPath(op.Spec.Instance)))
 	}
-	switch op.Spec.Action {
-	case dcapi.ActionUpgrade:
+	done := "The instance runs " + op.Spec.Release + "."
+	switch change := op.Spec.AreaChange; {
+	case op.Spec.Action == dcapi.ActionUpgrade:
 		opts.ImageVersion = op.Spec.Release
+	case op.Spec.Action == dcapi.ActionAreaChange && change != nil && change.Disable != "":
+		opts.DisableArea = string(change.Disable)
+		done = "Area " + opts.DisableArea + " is disabled. Its data is kept."
+	case op.Spec.Action == dcapi.ActionAreaChange && change != nil:
+		for _, area := range change.Enable {
+			opts.EnableAreas = append(opts.EnableAreas, string(area))
+		}
+		done = "Enabled: " + strings.Join(opts.EnableAreas, ", ") + "."
 	default:
 		return failed("NotAllowed", "Nothing was changed. This runner does not perform "+string(op.Spec.Action)+".")
 	}
@@ -294,7 +303,7 @@ func (r *executorRunner) run(ctx context.Context, op *dcapi.InstanceOperation) o
 		}
 		return failed("RunFailed", "It failed while "+report.last()+". The instance may be part changed; correct the cause and request it again. "+operationErrorText(err))
 	}
-	return operationVerdict{phase: dcapi.OperationSucceeded, reason: "Completed", message: "The instance runs " + op.Spec.Release + "."}
+	return operationVerdict{phase: dcapi.OperationSucceeded, reason: "Completed", message: done}
 }
 
 // began reports whether the instance's declaration names this request, which the run writes in the
