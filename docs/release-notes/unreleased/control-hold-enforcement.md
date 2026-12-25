@@ -9,7 +9,7 @@ order: 110
   - Only tenants created on v2.0 with the writer census on can be switched. The tenants you upgrade from v1.18 stay in `SHADOW`.
   - Only commands over MQTT 3.1.1 are covered, so HTTP command pull, desired configuration, MQTT 5 connections and firmware updates are closed for a tenant while it enforces.
   - The admin API requests enforcement, aborts a request, and returns a tenant to `SHADOW` after an operator has confirmed the holds that end with it. `tenantControlAdmissionReadiness` names what blocks a tenant.
-  - If a command delivery process stopped while it was sending, enforcement stays blocked for every tenant. `blockedCommandPublishers` lists such processes. `assumeCommandPublisherSends` records your decision that their sends count as delivered and are never sent again.
+  - If a command delivery process stopped while it was sending, enforcement stays blocked for every tenant. `blockedCommandPublishers` lists such processes. Once you have made sure that such a process is stopped for good, `assumeCommandPublisherSends` records that its commands may have been delivered. They are never sent again and end with an unknown outcome.
 
 ## es
 
@@ -17,7 +17,7 @@ order: 110
   - Solo se pueden cambiar los inquilinos creados en la v2.0 con el censo de escritores activado. Los que actualizas desde v1.18 permanecen en `SHADOW`.
   - Solo se cubren los comandos por MQTT 3.1.1, por lo que la recogida de comandos por HTTP, la configuración deseada, las conexiones MQTT 5 y las actualizaciones de firmware quedan cerradas para un inquilino mientras aplica las retenciones.
   - La API de administración solicita la aplicación, cancela una solicitud y devuelve un inquilino a `SHADOW` después de que un operador confirme las retenciones que dejan de tener efecto. `tenantControlAdmissionReadiness` indica qué impide el cambio de un inquilino.
-  - Si un proceso de entrega de comandos se detuvo mientras enviaba, la aplicación queda bloqueada para todos los inquilinos. `blockedCommandPublishers` muestra esos procesos. `assumeCommandPublisherSends` registra tu decisión de dar sus envíos por entregados y no repetirlos nunca.
+  - Si un proceso de entrega de comandos se detuvo mientras enviaba, la aplicación queda bloqueada para todos los inquilinos. `blockedCommandPublishers` muestra esos procesos. Cuando te hayas asegurado de que ese proceso está detenido definitivamente, `assumeCommandPublisherSends` registra que sus comandos pueden haberse entregado. No se vuelven a enviar nunca y terminan con un resultado desconocido.
 
 ## zh-CN
 
@@ -25,4 +25,4 @@ order: 110
   - 只有在 v2.0 上、写入者普查已开启时创建的租户才能切换。从 v1.18 升级而来的租户会一直处于 `SHADOW`。
   - 只有通过 MQTT 3.1.1 发送的命令受到覆盖，因此租户强制执行期间，HTTP 命令拉取、期望配置、MQTT 5 连接和固件更新都会关闭。
   - 管理 API 可以请求强制执行、中止请求，并在运维人员确认随之失效的保持之后让租户返回 `SHADOW`。`tenantControlAdmissionReadiness` 会指出阻止租户切换的原因。
-  - 如果某个命令投递进程在发送过程中停止，所有租户的强制执行都会被阻止。`blockedCommandPublishers` 会列出这些进程。`assumeCommandPublisherSends` 会记录你的决定：将其发送视为已送达，并且绝不重新发送。
+  - 如果某个命令投递进程在发送过程中停止，所有租户的强制执行都会被阻止。`blockedCommandPublishers` 会列出这些进程。在你确认该进程已彻底停止后，`assumeCommandPublisherSends` 会记录其命令可能已送达。这些命令绝不会重新发送，并以结果未知告终。
