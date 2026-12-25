@@ -256,6 +256,31 @@ func (api *Api) ReplayStatus(ctx context.Context, id string) (*ReplayJob, []Repl
 	return &job, items, err
 }
 
+// ReplayStatusCount is how many of one job's items are in one status.
+type ReplayStatusCount struct {
+	JobID  string
+	Status string
+	Items  int32
+}
+
+// RecentReplays returns the tenant's newest jobs, newest first, with their items counted by status.
+func (api *Api) RecentReplays(ctx context.Context, limit int) ([]ReplayJob, []ReplayStatusCount, error) {
+	db := api.RDB.DB(ctx)
+	var jobs []ReplayJob
+	if err := db.Select("id", "actor", "created_at").Order("created_at DESC, id").Limit(limit).
+		Find(&jobs).Error; err != nil || len(jobs) == 0 {
+		return nil, nil, err
+	}
+	ids := make([]string, len(jobs))
+	for i, job := range jobs {
+		ids[i] = job.ID
+	}
+	var counts []ReplayStatusCount
+	err := db.Model(&ReplayItem{}).Select("job_id, status, count(*) AS items").
+		Where("job_id IN ?", ids).Group("job_id, status").Scan(&counts).Error
+	return jobs, counts, err
+}
+
 // ReplayStatusByRequest checks the existing idempotency key before new work.
 func (api *Api) ReplayStatusByRequest(ctx context.Context, requestID, selectors string) (*ReplayJob, []ReplayItem, error) {
 	var prior ReplayJob
