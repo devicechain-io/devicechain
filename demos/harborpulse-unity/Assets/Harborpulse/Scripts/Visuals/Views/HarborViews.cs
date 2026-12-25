@@ -63,8 +63,14 @@ namespace DeviceChain.Harborpulse.Visuals
                 var anchor = localFrame.Local(rig.Root.position);
                 var x = (float)placement.At.X;
                 var spray = new MeshKit();
-                for (var i = 0; i < 30; i++) spray.Rod(new Vector3(i * 2, 0, 0), new Vector3(i * 2 - 0.5f, 1 + i % 4 * 0.3f, -0.6f), 0.035f);
-                var t = spray.Spawn("SeawallSpray", world.Root, mats.WorldCue, false).transform;
+                // uneven bursts of fine drops thrown up the wall and back over the coping
+                for (var i = 0; i < 260; i++)
+                {
+                    var burst = Mathf.Floor(i / 13f); float a = NearHash.Unit(i, burst, 3), b = NearHash.Unit(i, burst, 7), c = NearHash.Unit(burst, 1, 11);
+                    var from = new Vector3((burst + c * .8f) * 3 + (a - .5f) * 1.5f, b * .9f * (.5f + c), -b * .5f);
+                    spray.Rod(from, from + new Vector3((a - .5f) * .35f, .12f + .4f * (1 - b) * (.4f + c), -.1f), .009f + .007f * a);
+                }
+                var t = spray.Spawn("SeawallSpray", world.Root, mats.Spray, false).transform;
                 t.position = localFrame.World(new Vector3(anchor.x - 10, 2.8f, .6f));
                 t.rotation = localFrame.Rotation;
                 var over = new MeshKit().Box(Vector3.zero, new Vector3(65, 0.04f, 4)).Spawn("ObservedOvertopping", world.Root, mats.Flow, false).transform;

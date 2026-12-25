@@ -167,7 +167,7 @@ namespace DeviceChain.Harborpulse.Visuals
                     var localCar=f.Local(V(car.At))-f.Local(V(at));
                     r = ChargerBuilder.Build(local, parent, mats, localCar, Detail);
                     r.Box("CarPark", localCar+new Vector3(0, -.035f, -1), new Vector3(5, .05f, 9), mats.Asphalt);
-                    r.Box("ChargeCanopy", localCar+new Vector3(0, 3.1f, -2.5f), new Vector3(3.8f, .15f, 4), mats.Steel);
+                    ChargerBuilder.Canopy(r, mats, localCar+new Vector3(0, 3.1f, -2.5f), d.Quay.IndexOf("east", StringComparison.OrdinalIgnoreCase) >= 0);
                     break;
                 case DeviceKind.MqttCharger: case DeviceKind.CertCharger:
                     var bay=props.Find("car:"+d.Token);

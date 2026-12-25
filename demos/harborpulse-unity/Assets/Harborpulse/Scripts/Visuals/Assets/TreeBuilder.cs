@@ -14,7 +14,9 @@ namespace DeviceChain.Harborpulse.Visuals
     /// </summary>
     internal sealed class TreeBuilder
     {
-        readonly Dictionary<(int, int, int, bool), SceneryMesh> tiles = new Dictionary<(int, int, int, bool), SceneryMesh>();
+        /// <summary>Trees this near the quays cast a shadow. The forest behind them does not: nobody stands beside it, and it is most of the crowns.</summary>
+        const float ShadowReachM = 60;
+        readonly Dictionary<(int, int, int, bool, bool), SceneryMesh> tiles = new Dictionary<(int, int, int, bool, bool), SceneryMesh>();
 
         // The vertex alpha is the shader's surface code (1 for scenery): colours scale in RGB only.
         static Color C(TreeStyle.Colour c, float scale = 1) => new Color((float)c.R * scale, (float)c.G * scale, (float)c.B * scale, 1);
@@ -25,7 +27,7 @@ namespace DeviceChain.Harborpulse.Visuals
             var d = (float)CoastalTerrain.CoreDistance(at.x, at.z);
             var lod = TreeStyle.Lod(d);
             var tileSize = lod == TreeLod.Near ? 300 : lod == TreeLod.Mid ? 450 : 900;
-            var key = (Mathf.FloorToInt(at.x / tileSize), Mathf.FloorToInt(at.z / tileSize), (int)lod, town);
+            var key = (Mathf.FloorToInt(at.x / tileSize), Mathf.FloorToInt(at.z / tileSize), (int)lod, town, d <= ShadowReachM);
             if (!tiles.TryGetValue(key, out var mesh)) tiles[key] = mesh = new SceneryMesh();
             var roll = (float)CoastalTerrain.Hash(Mathf.RoundToInt(at.x * 7), Mathf.RoundToInt(at.z * 7));
             var roll2 = (float)CoastalTerrain.Hash(Mathf.RoundToInt(at.z * 5) + 17, Mathf.RoundToInt(at.x * 5) - 9);
@@ -122,7 +124,7 @@ namespace DeviceChain.Harborpulse.Visuals
         public void Flush(Transform town, Transform forest, Material material)
         {
             foreach (var tile in tiles)
-                tile.Value.Spawn("Woodland stands " + (TreeLod)tile.Key.Item3 + " " + tile.Key.Item1 + "," + tile.Key.Item2, tile.Key.Item4 ? town : forest, material, TownBuilder.FoliageLayer);
+                tile.Value.Spawn("Woodland stands " + (TreeLod)tile.Key.Item3 + " " + tile.Key.Item1 + "," + tile.Key.Item2, tile.Key.Item4 ? town : forest, material, TownBuilder.FoliageLayer, tile.Key.Item5);
             tiles.Clear();
         }
     }
