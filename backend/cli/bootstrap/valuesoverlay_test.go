@@ -781,11 +781,11 @@ func TestTheConnectionLimitCountsTheOverlaysReplicasAndPools(t *testing.T) {
 				}
 				st.ValuesOverlay = o
 			}
-			got, err := instanceConnectionLimit(st)
+			need, err := instanceConnectionNeed(st) // In all: two of the areas are on logins of their own.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tc.want {
+			if got := need.total(); got != tc.want {
 				t.Errorf("limit %d, want %d", got, tc.want)
 			}
 		})

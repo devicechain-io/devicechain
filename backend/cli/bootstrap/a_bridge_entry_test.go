@@ -644,11 +644,15 @@ func TestRollingV2UpgradesSkipPausePreview(t *testing.T) {
 		require.NoError(t, err)
 	}
 	probes := stubMajorPauseProbe(t, nil)
+	typed.ClearActions()
 	for _, target := range []string{"v2.0.1", "v2.1.0"} {
 		stampBridgeTestReleases(t, areas, target)
 		st.ImageVersion = target
-		_, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
+		pause, err := precheckV2Upgrade(t.Context(), dyn, typed, ns, st)
 		require.NoError(t, err, target)
+		require.Nil(t, pause, target)
+		require.False(t, st.majorPause, target) // Only this sends Upgrade to the stop.
+		assertV2EntryReadOnly(t, typed.Actions())
 		shown := captureOutput(t, func() { previewMajorPause(t.Context(), typed, st) })
 		require.Empty(t, shown, target)
 		require.Zero(t, *probes, target)

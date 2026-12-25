@@ -266,8 +266,9 @@ spec:
         instance; the Secret's value is never a chart value, nor is anything computed from it. */}}
         checksum/area-credentials: {{ . | quote }}
         {{- end }}
-        {{- if has $area $dbLoginAreas }}
-        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) $area }}
+        {{- $dbLoginKey := include "devicechain.areaDatabaseLoginKey" (dict "areas" $dbLoginAreas "area" $area) }}
+        {{- if $dbLoginKey }}
+        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) $dbLoginKey }}
         {{/* The area's own database login is read once, at container start, from a Secret that keeps
         its name when dcctl mints it again. dcctl stamps every mint with a fresh, non-secret
         generation and passes it here, so a new password rolls the pods that hold the old one. A
@@ -579,12 +580,12 @@ spec:
             login: the service has no other login it is allowed to use (it refuses the instance's),
             so a pod without its Secret has nothing to start with, and saying so at the pod is
             clearer than a crash loop. The area's migration Job is never given it. */}}
-            {{- if has $area $dbLoginAreas }}
+            {{- if $dbLoginKey }}
             {{- range $env, $key := dict "DC_RDB_USER" "username" "DC_RDB_PASSWORD" "password" }}
             - name: {{ $env }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" $area) | quote }}
+                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" $dbLoginKey) | quote }}
                   key: {{ $key }}
             {{- end }}
             {{- end }}

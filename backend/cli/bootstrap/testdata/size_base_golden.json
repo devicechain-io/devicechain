@@ -21,6 +21,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -121,6 +123,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -198,6 +202,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -276,6 +282,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -354,6 +362,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -431,6 +441,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -531,6 +543,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
@@ -608,6 +622,8 @@
       "instance": {
         "areaDatabaseSecrets": {
           "automation": "dci-dctest-rdb-automation",
+          "cd-serve": "dci-dctest-rdb-cd-serve",
+          "dm-serve": "dci-dctest-rdb-dm-serve",
           "tenant-purge": "dci-dctest-rdb-tenant-purge"
         },
         "config": {
