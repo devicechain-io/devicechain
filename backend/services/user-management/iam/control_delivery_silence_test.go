@@ -33,7 +33,7 @@ func TestBackgroundLossNeedsAnAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := &Coordinator{losses: &lossWatch{clock: time.Now}, capable: func(context.Context, string, ...string) cr.Census { return tc.probe }}
-			reason, err := c.backgroundDeliveryLoss(t.Context(), tc.scan, "acme")
+			reason, err := c.backgroundDeliveryLoss(t.Context(), tc.scan, journalRequest{TenantId: "acme"})
 			if tc.lost {
 				require.NoError(t, err)
 				require.Equal(t, "PARTICIPATION_LOST", reason)
@@ -45,16 +45,27 @@ func TestBackgroundLossNeedsAnAnswer(t *testing.T) {
 	}
 }
 
+// pinnedScan is a clean census that carries the manifest of its own activation.
+func pinnedScan(t *testing.T, c *Coordinator) cr.Census {
+	t.Helper()
+	v := c.census(t.Context(), "acme", 1)
+	pin := cj.RoutePin{Instance: "instance", TenantId: "acme", Incarnation: 1}
+	routes, err := v.RouteProof(pin)
+	require.NoError(t, err)
+	v.PinRoutes(pin, routes)
+	return v
+}
+
 // Another replica supplied the evidence, so only the busy one is unverified.
 func TestBackgroundLossAsksAgainForABusyReplica(t *testing.T) {
 	c, _ := coordinatorFixture(t)
-	good := c.census(t.Context(), "acme", 1)
+	good := pinnedScan(t, c)
 	require.Contains(t, good.Evidence, cj.UpdateManagement, "it has no guard, and is no owner")
 	scan, probe := good, good
 	c.capable = func(context.Context, string, ...string) cr.Census { return probe }
 	check := func(reason string, want error) {
 		t.Helper()
-		got, err := c.backgroundDeliveryLoss(t.Context(), scan, "acme")
+		got, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
 		require.Equal(t, reason, got)
 		require.ErrorIs(t, err, want)
 	}
@@ -73,20 +84,20 @@ func TestBackgroundLossAsksAgainForABusyReplica(t *testing.T) {
 // A route this build does not judge stops an activation. It is not a loss to record.
 func TestBackgroundLossIgnoresAnUnknownRoute(t *testing.T) {
 	c, _ := coordinatorFixture(t)
-	scan := c.census(t.Context(), "acme", 1)
+	scan := pinnedScan(t, c)
 	scan.Evidence = maps.Clone(scan.Evidence)
 	e := scan.Evidence[cj.CommandDelivery]
 	known := e.Routes
 	e.Routes = append(slices.Clone(known), cj.RouteEvidence{Route: "NEW_ROUTE", Subject: "CLOSED"})
 	scan.Evidence[cj.CommandDelivery] = e
-	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, "acme")
+	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
 	require.ErrorIs(t, err, errActivationFenced)
 	require.Empty(t, reason)
 	require.Equal(t, "command-delivery/NEW_ROUTE", c.losses.unknownRoutes, "the warning names the owner and the route")
 	// A route that really opened is a loss, whatever else is reported.
 	e.Routes = e.Routes[1:]
 	scan.Evidence[cj.CommandDelivery] = e
-	reason, err = c.backgroundDeliveryLoss(t.Context(), scan, "acme")
+	reason, err = c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	require.Equal(t, "EXCLUSION_LOST", reason)
 }
@@ -95,7 +106,7 @@ func TestBackgroundLossIgnoresAnUnknownRoute(t *testing.T) {
 // about its HTTP pull fence are a known diagnostic: device-management judges that route.
 func TestBackgroundLossRecordsAReopenedRouteOfEitherOwner(t *testing.T) {
 	c, _ := coordinatorFixture(t)
-	scan := c.census(t.Context(), "acme", 1)
+	scan := pinnedScan(t, c)
 	good := scan.Evidence
 	check := func(owner string, routes []cj.RouteEvidence, want string) {
 		t.Helper()
@@ -103,7 +114,7 @@ func TestBackgroundLossRecordsAReopenedRouteOfEitherOwner(t *testing.T) {
 		e := good[owner]
 		e.Routes = routes
 		scan.Evidence[owner] = e
-		reason, err := c.backgroundDeliveryLoss(t.Context(), scan, "acme")
+		reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
 		require.NoError(t, err)
 		require.Equal(t, want, reason, "%s %v", owner, routes)
 	}
@@ -150,17 +161,17 @@ func TestBackgroundLossWaitsForLastingSilence(t *testing.T) {
 			c, _ := coordinatorFixture(t)
 			now := time.Unix(1_800_000_000, 0)
 			c.losses.clock = func() time.Time { return now }
-			good := c.census(t.Context(), "acme", 1)
+			good := pinnedScan(t, c)
 			silent := good
 			silent.Blockers = []cj.ReadinessBlocker{{Area: cd, Code: "WRITER_UNVERIFIED", Subject: "one"}}
 			review := func(v cr.Census) (string, error) {
 				c.capable = func(context.Context, string, ...string) cr.Census { return v }
-				return c.backgroundDeliveryLoss(t.Context(), v, "acme")
+				return c.backgroundDeliveryLoss(t.Context(), v, journalRequest{TenantId: "acme"})
 			}
 			reason, err := review(silent)
 			require.ErrorIs(t, err, errActivationFenced, "one silent review is a retry")
 			require.Empty(t, reason)
-			_, err = c.backgroundDeliveryLoss(t.Context(), silent, "peer")
+			_, err = c.backgroundDeliveryLoss(t.Context(), silent, journalRequest{TenantId: "peer"})
 			require.ErrorIs(t, err, errActivationFenced, "another tenant counts on its own")
 			if tc.between != nil {
 				now = now.Add(tc.apart / 2)
@@ -187,16 +198,47 @@ func TestBackgroundLossWaitsForLastingSilence(t *testing.T) {
 // A silent replica does not delay what the others show about a route.
 func TestBackgroundLossRecordsAnOpenRouteBesideASilentReplica(t *testing.T) {
 	c, _ := coordinatorFixture(t)
-	scan := c.census(t.Context(), "acme", 1)
+	scan := pinnedScan(t, c)
 	scan.Blockers = []cj.ReadinessBlocker{{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "one"}}
 	scan.Evidence = maps.Clone(scan.Evidence)
 	e := scan.Evidence[cj.CommandDelivery]
 	e.Routes = e.Routes[1:]
 	scan.Evidence[cj.CommandDelivery] = e
 	c.capable = func(context.Context, string, ...string) cr.Census { return scan }
-	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, "acme")
+	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	require.Equal(t, "EXCLUSION_LOST", reason)
+}
+
+// Neither a silent replica nor a route this build does not judge hides a replaced part.
+func TestBackgroundLossRecordsAReplacedPartBesideOtherNews(t *testing.T) {
+	for name, change := range map[string]func(*cr.Census, *cj.ReadinessEvidence){
+		"a silent replica": func(v *cr.Census, _ *cj.ReadinessEvidence) {
+			v.Blockers = []cj.ReadinessBlocker{{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "one"}}
+		},
+		"an unknown route": func(_ *cr.Census, e *cj.ReadinessEvidence) {
+			e.Routes = append(slices.Clone(e.Routes), cj.RouteEvidence{Route: "NEW_ROUTE", Subject: "CLOSED"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := coordinatorFixture(t)
+			scan := pinnedScan(t, c)
+			scan.Evidence = maps.Clone(scan.Evidence)
+			e := scan.Evidence[cj.CommandDelivery]
+			change(&scan, &e)
+			scan.Evidence[cj.CommandDelivery] = e
+			c.capable = func(context.Context, string, ...string) cr.Census { return scan }
+			reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
+			require.ErrorIs(t, err, errActivationFenced)
+			require.Empty(t, reason)
+			e.RouteComponents = slices.Clone(e.RouteComponents)
+			e.RouteComponents[0].Generation++
+			scan.Evidence[cj.CommandDelivery] = e
+			reason, err = c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
+			require.NoError(t, err)
+			require.Equal(t, "EXCLUSION_LOST", reason)
+		})
+	}
 }
 
 // An owner that lists no pod has no UID to compare. The area counts, and any pod ends it.
@@ -206,7 +248,7 @@ func TestBackgroundLossWaitsForAnOwnerWithNoPod(t *testing.T) {
 			c, _ := coordinatorFixture(t)
 			now := time.Unix(1_800_000_000, 0)
 			c.losses.clock = func() time.Time { return now }
-			none := c.census(t.Context(), "acme", 1)
+			none := pinnedScan(t, c)
 			none.Writers, none.Evidence = maps.Clone(none.Writers), maps.Clone(none.Evidence)
 			starting := none.Writers[cj.CommandDelivery]
 			delete(none.Writers, cj.CommandDelivery)
@@ -214,7 +256,7 @@ func TestBackgroundLossWaitsForAnOwnerWithNoPod(t *testing.T) {
 			none.Blockers = []cj.ReadinessBlocker{{Area: cj.CommandDelivery, Code: "WRITER_INVENTORY_UNAVAILABLE"}, {Area: cj.CommandDelivery, Code: "STORE_EVIDENCE_UNAVAILABLE"}}
 			review := func(v cr.Census) (string, error) {
 				c.capable = func(context.Context, string, ...string) cr.Census { return v }
-				return c.backgroundDeliveryLoss(t.Context(), v, "acme")
+				return c.backgroundDeliveryLoss(t.Context(), v, journalRequest{TenantId: "acme"})
 			}
 			_, err := review(none)
 			require.ErrorIs(t, err, errActivationFenced)
@@ -260,14 +302,14 @@ func TestSilenceNamesTheWritersThatDidNotAnswer(t *testing.T) {
 // every route closed.
 func TestBackgroundLossWaitsForAStartingPod(t *testing.T) {
 	c, _ := coordinatorFixture(t)
-	scan := c.census(t.Context(), "acme", 1)
+	scan := pinnedScan(t, c)
 	scan.Writers = maps.Clone(scan.Writers)
 	starting := cr.Writer{Name: "starting", UID: "starting", Trusted: true, ExpectedArea: true}
 	scan.Writers[cj.CommandDelivery] = append(slices.Clone(scan.Writers[cj.CommandDelivery]), starting)
 	scan.Blockers = append(slices.Clone(scan.Blockers), cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "starting"})
 	probe := scan
 	c.capable = func(context.Context, string, ...string) cr.Census { return probe }
-	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, "acme")
+	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
 	require.ErrorIs(t, err, errActivationFenced)
 	require.Empty(t, reason)
 }

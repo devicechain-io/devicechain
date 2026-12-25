@@ -74,7 +74,7 @@ func TestARenewalAnswerEndsASilence(t *testing.T) {
 			}
 			review := func() (string, error) {
 				c.capable = func(context.Context, string, ...string) cr.Census { return silent }
-				return c.backgroundDeliveryLoss(t.Context(), silent, in.Tenant)
+				return c.backgroundDeliveryLoss(t.Context(), silent, journalRequest{TenantId: in.Tenant})
 			}
 			_, err := review()
 			require.ErrorIs(t, err, errActivationFenced)

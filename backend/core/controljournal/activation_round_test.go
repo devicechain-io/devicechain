@@ -86,6 +86,43 @@ func TestCheckRoundJudgesTheLockedRow(t *testing.T) {
 	require.Equal(t, later, stored())
 }
 
+// Under a hold the owner's parts may be gone. Its own open hold on that very activation stands in
+// for them, and nothing else about the round is relaxed.
+func TestCheckRoundFinishesAHeldActivationWithoutItsParts(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&ActivationRound{}, &DeliveryHold{}))
+	manifest, err := manifestFixture().Encode()
+	require.NoError(t, err)
+	round := ActivationRound{"acme", 1, 7, 2, "r", bytes.Repeat([]byte{3}, 32), manifest}
+	require.NoError(t, db.Create(&round).Error)
+	key := RecoveryKey{TenantId: "acme", Incarnation: 1, Epoch: 7, BindingHash: bytes.Repeat([]byte{5}, 32)}
+	check := func(want ActivationRound, held *RecoveryKey, deadline time.Time) error {
+		ctx := context.WithValue(t.Context(), roundKey{}, boundRound{action: ReceiptAck, deadline: deadline, want: want, held: held})
+		return CheckRound(ctx, db, DeviceManagement, false, func() ([]RouteComponentEvidence, error) { return nil, nil })
+	}
+	soon := time.Now().Add(time.Minute)
+	require.ErrorIs(t, check(round, &key, soon), ErrOwnerProof, "no hold")
+	hold := DeliveryHold{RecoveryKey: key}
+	require.NoError(t, db.Create(&hold).Error)
+	require.NoError(t, check(round, &key, soon))
+	require.ErrorIs(t, check(round, nil, soon), ErrOwnerProof, "an ordinary step still needs the parts")
+	require.ErrorIs(t, check(round, &key, time.Now()), ErrOwnerProof, "expired")
+	for name, change := range map[string]func(*RecoveryKey){
+		"epoch":   func(k *RecoveryKey) { k.Epoch-- },
+		"binding": func(k *RecoveryKey) { k.BindingHash = bytes.Repeat([]byte{6}, 32) },
+	} {
+		other := key
+		change(&other)
+		require.ErrorIs(t, check(round, &other, soon), ErrOwnerProof, name)
+	}
+	later := round
+	later.ProofRound++
+	require.ErrorIs(t, check(later, &key, soon), ErrOwnerProof, "another round")
+	require.NoError(t, db.Model(&hold).Update("returned_epoch", 8).Error)
+	require.ErrorIs(t, check(round, &key, soon), ErrOwnerProof, "a lifted hold")
+}
+
 func TestBoundPinsTheOpenedOperation(t *testing.T) {
 	op := newOperationFixture(t).op
 	data, err := op.Encode()
