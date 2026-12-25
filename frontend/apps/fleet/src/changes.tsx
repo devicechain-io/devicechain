@@ -219,8 +219,10 @@ function OperationView({ op }: { op: Operation }) {
   const title = areaChange?.disable ? t('changes.titles.disable', { area: areaChange.disable }) :
     areaChange ? t('changes.titles.enable', { areas: areaChange.enable?.join(', ') }) :
     t('changes.titles.upgrade', { release: op.release });
+  // The journal has to end it as failed; what happened on the instance is not known.
+  const unknown = op.reason === 'ClosedUnknownOutcome';
   const color = op.state === 'SUCCEEDED' ? 'text-success' : active.includes(op.state) ? 'text-warning' :
-    op.state === 'CANCELLED' ? 'text-muted-foreground' : 'text-destructive';
+    op.state === 'CANCELLED' ? 'text-muted-foreground' : unknown ? 'text-warning' : 'text-destructive';
   const rows: [string, ReactNode][] = [
     [t('changes.requestedBy'), op.requestedBy], [t('changes.requestedAt'), at(op.requestedAt)],
     [t('changes.updatedAt'), at(progress?.reportedAt ?? op.updatedAt)],
@@ -234,7 +236,7 @@ function OperationView({ op }: { op: Operation }) {
   return (
     <article className="space-y-3 border-t pt-4" aria-label={title}>
       <h3 className="flex flex-wrap justify-between gap-2 font-medium">
-        {title}<span className={color}>{t('changes.operationStates.' + op.state)}</span>
+        {title}<span className={color}>{t('changes.operationStates.' + (unknown ? 'UNKNOWN' : op.state))}</span>
       </h3>
       <Fields rows={rows} />
       {op.approval && <Approval op={op} approval={op.approval} />}

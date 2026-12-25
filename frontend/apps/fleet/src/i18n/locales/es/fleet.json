@@ -121,6 +121,7 @@
       "DISPATCHED": "En curso",
       "SUCCEEDED": "Completado",
       "FAILED": "Fallido",
+      "UNKNOWN": "Resultado desconocido",
       "REFUSED": "Rechazado",
       "EXPIRED": "Vencido",
       "CANCELLED": "Cancelado"

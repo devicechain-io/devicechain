@@ -148,6 +148,10 @@ it('never calls an unknown outcome a success or a failure, and closes it only wh
   expect(posts).toHaveLength(0);
   await click(en.changes.closeConfirm);
   expect(posts).toEqual([{ path: '/operations/op-1/close', body: undefined }]);
+  cleanup();
+  await open({ operations: [{ ...stuck, state: 'FAILED', reason: 'ClosedUnknownOutcome', progress: undefined }] });
+  expect(screen.getByText(en.changes.operationStates.UNKNOWN)).toBeTruthy();
+  expect(screen.queryByText(en.changes.operationStates.FAILED)).toBeNull();
 });
 
 it('shows how a change ended, and stays read-only where changes are off', async () => {

@@ -121,6 +121,7 @@
       "DISPATCHED": "Läuft",
       "SUCCEEDED": "Erfolgreich",
       "FAILED": "Fehlgeschlagen",
+      "UNKNOWN": "Ergebnis unbekannt",
       "REFUSED": "Abgelehnt",
       "EXPIRED": "Abgelaufen",
       "CANCELLED": "Abgebrochen"

@@ -121,6 +121,7 @@
       "DISPATCHED": "In progress",
       "SUCCEEDED": "Succeeded",
       "FAILED": "Failed",
+      "UNKNOWN": "Outcome unknown",
       "REFUSED": "Refused",
       "EXPIRED": "Expired",
       "CANCELLED": "Cancelled"
