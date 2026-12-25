@@ -401,3 +401,67 @@ func TestClaimsV20CDOwnerTLS(t *testing.T) {
 	registered := registerTestBoot(t, api, "publisher", "v2")
 	ownerqual.CheckTLS(t, op, api.OwnerTransport, db, registered)
 }
+
+// Waiting commands without a verdict do not hold up the switch, and none of them can be sent
+// afterwards on the strength of that. A SENT command holds it up whatever its verdict is.
+func TestClaimsV20CDSwitchWithWaitingCommandsPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dcclaimswaiting")
+	api.commandBoundary = func(*controljournal.Row, control.Activation, control.PolicyStamp) control.Action {
+		return control.ActionContinue
+	}
+	ctx := core.WithTenant(t.Context(), "acme")
+	db := api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`TRUNCATE commands, command_control_verdicts, command_control_floors, command_dispatch_gates, command_dispatch_reservations,
+		control_handoff_receipts, control_activation_identities, control_activation_releases, control_activation_stages, control_admission_policies, purged_tenants CASCADE`).Error)
+	var waiting []*Command
+	for _, status := range []CommandStatus{CommandHeld, CommandQueued, CommandParked} {
+		waiting = append(waiting, pgCommand(t, api, ctx, "waiting-"+status.String(), "pump", status, time.Time{}, time.Time{}, ""))
+	}
+	// The database has the last word on every claim, whatever the caller checked.
+	send := func(cmd *Command) (rows int64) {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec(`SELECT set_config('dc.dispatch_nonce', 'n', true)`).Error)
+			res := tx.Exec(`UPDATE commands SET status = 'SENT', dispatch_nonce = 'n' WHERE id = ?`, cmd.ID)
+			rows = res.RowsAffected
+			return res.Error
+		}))
+		return rows
+	}
+	sent := pgCommand(t, api, ctx, "sent", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+	require.EqualValues(t, 1, send(sent), "SHADOW")
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	op := commandOwnerFixture(control.ModeEnforce, now)
+	op.Deadline = now.Add(time.Minute)
+	o := ownerqual.New(t, op.Boot)
+	api.PlacementMirror = o.Mirror
+	_, err := o.Probe(t, api, ctx, op.ActivationProof)
+	require.NoError(t, err)
+	apply := func(kind controljournal.ReceiptKind) error {
+		r := op
+		r.Action = kind
+		if kind == controljournal.ReceiptAck || kind == controljournal.ReceiptReleased {
+			r.DeviceErasureEpoch = new(int64)
+		}
+		if kind == controljournal.ReceiptReleased {
+			r.Release = commandReleaseFor(t, op.ActivationProof)
+		}
+		_, err := ownerqual.Apply(t, api, ctx, r)
+		return err
+	}
+	require.NoError(t, apply(controljournal.ReceiptStaged))
+	require.NoError(t, apply(controljournal.ReceiptWritersIdle))
+	require.ErrorIs(t, apply(controljournal.ReceiptGrantsClear), errControlDeferred, "a SENT command is open")
+	require.ErrorIs(t, apply(controljournal.ReceiptAck), errControlDeferred, "committed over a SENT command")
+	require.NoError(t, db.Model(&Command{}).Where("id = ?", sent.ID).UpdateColumn("status", CommandTimeout.String()).Error)
+	for _, kind := range []controljournal.ReceiptKind{controljournal.ReceiptGrantsClear, controljournal.ReceiptAck, controljournal.ReceiptReleased} {
+		require.NoError(t, apply(kind), "%s", kind)
+	}
+
+	var verdicts int64
+	require.NoError(t, db.Model(&commandControlVerdict{}).Count(&verdicts).Error)
+	require.Zero(t, verdicts)
+	for _, cmd := range waiting {
+		require.Zero(t, send(cmd), "%s without a verdict", cmd.Status)
+	}
+}

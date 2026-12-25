@@ -221,6 +221,19 @@ func (c Census) ActivationBlockers(tenant string) []cj.ReadinessBlocker {
 	return c.RecoveryBlockers()
 }
 
+// RoundBlockers applies once the request is recorded. A stage stops command-delivery's verdict
+// refresh, so any waiting command's verdict lapses and cannot return before the round ends.
+// That command stays unsent until it has a verdict under the new policy.
+func (c Census) RoundBlockers(tenant string) []cj.ReadinessBlocker {
+	blockers := slices.DeleteFunc(c.ReadinessBlockers(tenant), func(b cj.ReadinessBlocker) bool {
+		return b.Area == cj.CommandDelivery && b.Code == "COMMAND_VERDICT_STALE"
+	})
+	if len(blockers) > 0 {
+		return blockers
+	}
+	return c.RecoveryBlockers()
+}
+
 // RecoveryBlockers also applies to returns and to finishing a committed round.
 // Store observations can lag the change being recovered. Never waive a failed
 // replica probe, including one from a pod that did not supply store evidence.
