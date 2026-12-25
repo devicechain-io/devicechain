@@ -812,7 +812,6 @@ func TestCreateTenantFollowsTheStaticEnrolment(t *testing.T) {
 			t.Setenv("DC_OWNER_DM_ACCOUNT", tc.dm)
 			t.Setenv("DC_OWNER_CD_ACCOUNT", tc.cd)
 			s, db := newPurgeTestServiceDB(t)
-			require.NoError(t, db.AutoMigrate(&iam.AgentPolicy{}))
 			require.NoError(t, schema.NewTenantCreationMigration().Migrate(db.WithContext(ctx)))
 			notReady := errors.New("no trusted owner yet")
 			s.SetTenantCreationInitializer(func(context.Context, string, uint) (rdb.EvidencePlacement, error) {
