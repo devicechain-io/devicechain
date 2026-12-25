@@ -9,6 +9,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,4 +100,43 @@ func TestFetchCRLSaysWhyThereIsNone(t *testing.T) {
 		_, reason := NewCRLFetcher(NewHTTPClient(http.DefaultTransport), 1).FetchCRL(ctx, srv.URL, 100)
 		require.Equal(t, ReasonTimeout, reason)
 	})
+}
+
+// Attack: a tenant names an address that never answers and asks for it again and again, so that
+// other tenants' lists are not fetched, grow old and get their devices refused.
+func TestFetchCRLForOneTenantHoldsUpNobodyElse(t *testing.T) {
+	const slots = 2
+	arrived, release := make(chan struct{}, 10), make(chan struct{})
+	stall := crlServer(t, func(http.ResponseWriter, *http.Request) { arrived <- struct{}{}; <-release })
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	good := crlServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("list")) })
+	f := NewCRLFetcher(NewHTTPClient(http.DefaultTransport), slots)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan struct{}, slots)
+	stalled := func(tenant string) {
+		go func() { _, _ = f.FetchCRLFor(ctx, tenant, stall.URL, 100); done <- struct{}{} }()
+		<-arrived
+	}
+
+	stalled("a")
+	_, reason := f.FetchCRLFor(ctx, "a", good.URL, 100)
+	require.Equal(t, ReasonSaturated, reason, "a tenant has one")
+	_, reason = f.FetchCRLFor(ctx, "b", good.URL, 100)
+	require.Equal(t, ReasonNone, reason, "another tenant's request is served")
+
+	stalled("b")
+	_, reason = f.FetchCRLFor(ctx, "c", good.URL, 100)
+	require.Equal(t, ReasonSaturated, reason, "all together are bounded, and nobody waits")
+	bg, cancelBg := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelBg()
+	_, reason = f.FetchCRL(bg, good.URL, 100)
+	require.Equal(t, ReasonNone, reason, "the background refresh has its own slots")
+
+	letGo()
+	<-done
+	<-done
+	_, reason = f.FetchCRLFor(ctx, "a", good.URL, 100)
+	require.Equal(t, ReasonNone, reason, "a finished request gives its slot back")
 }

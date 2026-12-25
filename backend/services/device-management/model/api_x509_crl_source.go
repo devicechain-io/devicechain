@@ -35,19 +35,32 @@ const (
 
 // CrlFetcher downloads one list, or says in a code why there is none.
 type CrlFetcher interface {
+	// FetchCRL is the background refresh: it waits for a slot.
 	FetchCRL(ctx context.Context, url string, maxBytes int) ([]byte, ocspclient.Reason)
+	// FetchCRLFor is a tenant's request, from slots the refresh does not use, one per tenant.
+	FetchCRLFor(ctx context.Context, tenant, url string, maxBytes int) ([]byte, ocspclient.Reason)
 }
 
-// fetchRevocationList downloads the list at url and stores it. A stored list whose newly revoked
+// fetchRevocationList downloads the list at url and stores it. asker is the tenant whose request
+// this is, or empty for the background refresh. A stored list whose newly revoked
 // sessions could not be confirmed ended is a success: that retry has its own queue.
-func (api *Api) fetchRevocationList(ctx context.Context, anchorToken, url, chain string) (*RevocationListPutResult, error) {
+func (api *Api) fetchRevocationList(ctx context.Context, asker, anchorToken, url, chain string) (*RevocationListPutResult, error) {
 	if api.CrlFetcher == nil {
 		return nil, identity.InvalidAnchor("this instance does not fetch revocation lists")
 	}
 	maxBytes := api.RevocationLimits().MaxCrlBytes
 	fctx, cancel := context.WithTimeout(ctx, crlFetchTimeout)
-	raw, reason := api.CrlFetcher.FetchCRL(fctx, url, maxBytes)
+	var raw []byte
+	var reason ocspclient.Reason
+	if asker == "" {
+		raw, reason = api.CrlFetcher.FetchCRL(fctx, url, maxBytes)
+	} else {
+		raw, reason = api.CrlFetcher.FetchCRLFor(fctx, asker, url, maxBytes)
+	}
 	cancel()
+	if reason == ocspclient.ReasonSaturated {
+		return nil, identity.InvalidAnchor("another revocation list is being fetched right now; try again in a few seconds")
+	}
 	if reason != ocspclient.ReasonNone {
 		return nil, identity.InvalidAnchor("the revocation list could not be fetched: %s", reason)
 	}
@@ -95,7 +108,7 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 	if req.IssuerChainPem != nil {
 		chain = strings.TrimSpace(*req.IssuerChainPem)
 	}
-	stored, err := api.fetchRevocationList(ctx, token, req.Url, chain)
+	stored, err := api.fetchRevocationList(ctx, tenant, token, req.Url, chain)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +255,7 @@ func (api *Api) fetchDueRevocationList(ctx context.Context, tenant string, s *De
 		}
 		return err
 	}
-	stored, err := api.fetchRevocationList(ctx, anchor.Token, s.Url, s.IssuerChainPem)
+	stored, err := api.fetchRevocationList(ctx, "", anchor.Token, s.Url, s.IssuerChainPem)
 	// The outcome is written even when the tenant's budget ran out during the fetch.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), crlFetchTimeout)
 	defer cancel()

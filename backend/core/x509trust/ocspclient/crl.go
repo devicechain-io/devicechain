@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"sync"
 )
 
 // ReasonTooLarge is a revocation list over the caller's size bound.
@@ -17,17 +18,39 @@ const ReasonTooLarge Reason = "too_large"
 type CRLFetcher struct {
 	doer  HTTPDoer
 	slots chan struct{}
+
+	mu     sync.Mutex
+	asking map[string]bool
 }
 
 // NewCRLFetcher builds a fetcher over a guarded client (NewHTTPClient). At most concurrent lists
-// are in memory at once.
+// are downloaded by FetchCRL at once, and as many again by FetchCRLFor.
 func NewCRLFetcher(doer HTTPDoer, concurrent int) *CRLFetcher {
-	return &CRLFetcher{doer: doer, slots: make(chan struct{}, max(concurrent, 1))}
+	return &CRLFetcher{doer: doer, slots: make(chan struct{}, max(concurrent, 1)), asking: map[string]bool{}}
+}
+
+// FetchCRLFor is FetchCRL for a tenant's own request. It has slots of its own, so requests cannot
+// hold up the background refresh that keeps every tenant's list current, and a tenant has one of
+// them, so an address that stalls costs only the tenant that named it. It never waits.
+func (f *CRLFetcher) FetchCRLFor(ctx context.Context, tenant, target string, maxBytes int) ([]byte, Reason) {
+	f.mu.Lock()
+	if f.asking[tenant] || len(f.asking) >= cap(f.slots) {
+		f.mu.Unlock()
+		return nil, ReasonSaturated
+	}
+	f.asking[tenant] = true
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(f.asking, tenant)
+		f.mu.Unlock()
+	}()
+	return f.fetch(ctx, target, maxBytes)
 }
 
 // FetchCRL GETs one list of at most maxBytes, or says why there is none. The reason is a code:
 // nothing the server sent, and no address, is in it, so a tenant cannot read a host's answer
-// through it. The deadline is the context's.
+// through it. The deadline is the context's, and it covers the wait for a slot.
 func (f *CRLFetcher) FetchCRL(ctx context.Context, target string, maxBytes int) ([]byte, Reason) {
 	select {
 	case f.slots <- struct{}{}:
@@ -35,6 +58,10 @@ func (f *CRLFetcher) FetchCRL(ctx context.Context, target string, maxBytes int) 
 	case <-ctx.Done():
 		return nil, ReasonTimeout
 	}
+	return f.fetch(ctx, target, maxBytes)
+}
+
+func (f *CRLFetcher) fetch(ctx context.Context, target string, maxBytes int) ([]byte, Reason) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, ReasonUnreachable

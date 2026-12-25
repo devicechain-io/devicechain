@@ -200,6 +200,10 @@ func (c wireCrls) FetchCRL(context.Context, string, int) ([]byte, ocspclient.Rea
 	return []byte(c), ocspclient.ReasonNone
 }
 
+func (c wireCrls) FetchCRLFor(context.Context, string, string, int) ([]byte, ocspclient.Reason) {
+	return []byte(c), ocspclient.ReasonNone
+}
+
 func TestRevocationListSourceOverTheWire(t *testing.T) {
 	f := newTrustAnchorWireFixture(t)
 	ctx := f.operator()

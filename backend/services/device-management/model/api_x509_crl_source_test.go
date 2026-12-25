@@ -25,16 +25,29 @@ type fakeCrls struct {
 	mu    sync.Mutex
 	lists map[string][]byte
 	calls int
+	// asker is the tenant of the last fetch, empty for the background refresh; busy refuses requests.
+	asker string
+	busy  bool
 }
 
 func (f *fakeCrls) FetchCRL(_ context.Context, url string, _ int) ([]byte, ocspclient.Reason) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	f.asker = ""
 	if raw, ok := f.lists[url]; ok {
 		return raw, ocspclient.ReasonNone
 	}
 	return nil, ocspclient.ReasonUnreachable
+}
+
+func (f *fakeCrls) FetchCRLFor(ctx context.Context, tenant, url string, maxBytes int) ([]byte, ocspclient.Reason) {
+	if f.busy {
+		return nil, ocspclient.ReasonSaturated
+	}
+	raw, reason := f.FetchCRL(ctx, url, maxBytes)
+	f.asker = tenant
+	return raw, reason
 }
 
 func newCrlSourceFixture(t *testing.T) (*revFixture, *fakeCrls) {
@@ -261,4 +274,23 @@ func TestNextCrlFetch(t *testing.T) {
 	assert.Equal(t, now.Add(time.Hour), nextCrlFetch(now, hour, now.Add(24*time.Hour)))
 	assert.Equal(t, now.Add(20*time.Minute), nextCrlFetch(now, hour, now.Add(20*time.Minute)), "when the list expires")
 	assert.Equal(t, now.Add(crlFetchRetry), nextCrlFetch(now, hour, now.Add(time.Second)), "never in a loop")
+}
+
+// A request is counted against its tenant and the background refresh against nobody: that is what
+// keeps one tenant's stalling address away from every other tenant's refresh.
+func TestCrlSourceFetchesAreCountedAgainstWhoAskedForThem(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{})
+	_, err := f.setSource(nil)
+	require.NoError(t, err)
+	assert.Equal(t, f.source().TenantId, fake.asker)
+
+	fake.busy = true
+	_, err = f.setSource(nil)
+	requireInvalid(t, err, "the tenant's slot is taken")
+	assert.Contains(t, err.Error(), "try again")
+	f.due()
+	require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
+	assert.Empty(t, fake.asker)
+	assert.Nil(t, f.source().LastError, "the refresh does not need a request's slot")
 }
