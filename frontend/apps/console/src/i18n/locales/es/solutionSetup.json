@@ -121,7 +121,7 @@
   "finish": "Terminar de crear",
   "changePlan": "Volver y cambiarlo",
   "stopHere": "Conservar lo que existe y parar",
-  "setupReplaced": "{{id}} no es lo que creó esta configuración: mientras tanto se cambió o eliminó un perfil de dispositivo, una alarma o un tipo de dispositivo. No se ha creado nada más. Revisa {{id}} o empieza de nuevo con otro ID.",
+  "setupReplaced": "Lo que ahora tiene el ID {{id}} no es lo que creó esta configuración: mientras tanto se cambió o eliminó un perfil de dispositivo, una alarma o un tipo de dispositivo. No se ha creado nada más. Vuelve atrás y elige otro ID.",
   "dashboardDiffers": "Ya existe otro panel con el ID {{id}}, así que no se ha tocado. El perfil y el tipo de dispositivo están creados. Cambia el ID de ese panel o elimínalo para terminar, o detente aquí.",
   "doneTitle": "{{name}} está listo como borrador",
   "doneHelp": "Tres pasos lo ponen en marcha.",

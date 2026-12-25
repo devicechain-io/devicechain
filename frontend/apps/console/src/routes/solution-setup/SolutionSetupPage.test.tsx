@@ -110,9 +110,11 @@ describe('setting up a solution', () => {
     h.stage.mockRejectedValueOnce(new GraphQLRequestError('removed', 200, [{ message: 'removed', extensions: { code: 'CONFLICT' } }]));
     h.type.mockResolvedValue({ token: 'cold-1' });
     press('Finish creating');
-    expect(await screen.findByText(/cold-1 is not what this setup created/)).toBeTruthy();
+    expect(await screen.findByText(/What now has the ID cold-1 is not what this setup created/)).toBeTruthy();
     expect(h.create).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Keep what exists and stop' })).toBeTruthy();
+    expect(screen.queryByText(/· Created/)).toBeNull();
+    press('Go back and change it');
+    expect(screen.getByDisplayValue('cold-1')).toBeTruthy();
   });
 
   it('brings the review and what must be fixed into view, and leaves typing alone', async () => {

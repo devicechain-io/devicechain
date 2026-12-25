@@ -97,7 +97,10 @@ export async function createSolution(plan: ApprovedPlan, save: (plan: ApprovedPl
     await stageSolutionDevices(plan.requestId, plan.deviceBundleJson, options);
   } catch (err) {
     if (isEditConflict(err)) {
-      if (retry) throw new SetupReplacedError(token);
+      if (retry) {
+        save({ ...plan, devicesDone: false });
+        throw new SetupReplacedError(token);
+      }
       // All or nothing: a first try that is refused created nothing.
       if (await idInUse(token, options).catch(() => false)) throw new IdTakenError(token);
     }
