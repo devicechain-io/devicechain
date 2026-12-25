@@ -18,6 +18,8 @@ var tableSweepExemptionsEventProcessing = tableSweepArea{
 			"transaction that deletes a superseded version's rule_stats rows after a week without a fire. " +
 			"No fire means no rule_stats row to sweep (see event-processing.rule_stats), so no record. The " +
 			"record and its delete are proved by event-processing's Postgres sweep tests.",
+		"event-processing.gate_crossings": "written only when a published crossing rule finds a passage through " +
+			"a box geofence, a Preview that is off by default. The seed enables no rule.",
 		"event-processing.detect_rules": "projected from a DetectionRulesPublishedEvent, and the publish gate " +
 			"submits only a profile's ENABLED draft rules. Both seeded detection rules are authored " +
 			"DISABLED on purpose: the probe asserts that the rule document and its scope survive an " +

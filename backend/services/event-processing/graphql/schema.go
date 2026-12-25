@@ -64,6 +64,11 @@ type SchemaResolver struct {
 	// engine's frontier the same distance behind the newest event, so an out-of-order reading is
 	// used or declined in a test exactly as live uses or declines it.
 	EvaluationLateness time.Duration
+	// Crossings reads recorded passages through gates.
+	Crossings *model.GateCrossingStore
+	// Areas3D is whether 3D areas are switched on (config.EnvAreas3DPreview). A crossing rule is
+	// refused at publish while they are off.
+	Areas3D bool
 }
 
 // EventProcessingInfo resolves the scaffold identity query.

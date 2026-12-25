@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"slices"
 	"time"
 
@@ -96,6 +97,12 @@ var (
 	// RuleStatSweep removes the rule-health stat rows a re-publish strands (superseded versions
 	// that have stopped firing). One replica sweeps at a time, under an advisory lock.
 	RuleStatSweep *core.PeriodicTask
+	// GateCrossingStore holds the passages crossing rules found, and GateCrossingSweep removes the
+	// ones past their retention.
+	GateCrossingStore *model.GateCrossingStore
+	GateCrossingSweep *core.PeriodicTask
+	// areas3D is whether 3D areas are switched on (config.EnvAreas3DPreview).
+	areas3D bool
 
 	// The Prometheus instruments this service exports — roughly thirty-five collectors
 	// between them. Both are built ONCE, in the initialize phase, and shared by every
@@ -492,7 +499,8 @@ func wireReactDispatcher(nmgr *messaging.NatsManager, peers *svcclient.Peers) er
 			PerTenantBurst:     Configuration.ShedLetterBurst,
 			GlobalPerSecond:    Configuration.ShedLetterGlobalPerSecond,
 			GlobalBurst:        Configuration.ShedLetterGlobalBurst,
-		}, ReactMetrics, react.WithCommandRateGate(commandRate))
+		}, ReactMetrics, react.WithCommandRateGate(commandRate),
+		react.WithCrossings(processor.NewCrossingRecorder(GateCrossingStore)))
 	// The same gate the reader is built on: deliveries the reader handed to lanes before the term
 	// was lost must not start on a replica that no longer detects.
 	ReactDispatcher.SetTermGate(DetectTermGate.Held)
@@ -762,6 +770,15 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := RuleStatSweep.Initialize(ctx); err != nil {
 				return err
 			}
+			var err error
+			if areas3D, err = config.Areas3DPreview(os.Getenv); err != nil {
+				return err
+			}
+			GateCrossingStore = model.NewGateCrossingStore(RdbManager)
+			GateCrossingSweep = processor.NewGateCrossingSweep(Microservice, GateCrossingStore)
+			if err := GateCrossingSweep.Initialize(ctx); err != nil {
+				return err
+			}
 			// The dead-man read-models (ADR-051 slice 4c-2b): the devices expected to report and which
 			// version is active per profile token (with its publish time, the grace base). The roster/
 			// entity-deleted/rule consumers maintain them before acking; slice 4c-2b-2's engine arming is
@@ -816,6 +833,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return &graphql.SchemaResolver{
 					DetectRules: DetectRuleStore,
 					RuleStats:   RuleStatStore,
+					Crossings:   GateCrossingStore,
+					Areas3D:     areas3D,
 					Profiles:    ProfileActiveStore,
 					Drafter:     Drafter,
 					// The replay preview resolves each replayed event's STAMPED fence-set version through
@@ -870,6 +889,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := RuleStatSweep.Start(ctx); err != nil {
 		return err
 	}
+	if err := GateCrossingSweep.Start(ctx); err != nil {
+		return err
+	}
 	// AFTER the processor, never before, and the reason has changed shape now that Start no
 	// longer blocks on the first leadership term.
 	//
@@ -921,6 +943,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 			return err
 		}
 	}
+	if GateCrossingSweep != nil {
+		if err := GateCrossingSweep.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if err := ResolvedEventsProcessor.Stop(ctx); err != nil {
 		return err
 	}
@@ -961,6 +988,11 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if RuleStatSweep != nil {
 		if err := RuleStatSweep.Terminate(ctx); err != nil {
+			return err
+		}
+	}
+	if GateCrossingSweep != nil {
+		if err := GateCrossingSweep.Terminate(ctx); err != nil {
 			return err
 		}
 	}
