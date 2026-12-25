@@ -228,6 +228,8 @@ está bloqueado dentro de una llamada.
 | `detect_tenants_over_retained_sample_budget` | Inquilinos que superan actualmente el presupuesto de muestras retenidas por inquilino. |
 | `detect_tenants_over_rule_budget` | Inquilinos que superan actualmente el presupuesto de número de reglas por inquilino. |
 | `detect_watermark_lag_seconds` | Hora del reloj de pared menos la marca de agua del motor en el último punto de control. |
+| `detect_windowed_metrics_total{outcome}` | [Métricas calculadas](../user-guide/calculated-metrics.md#time-functions) cuya fórmula usa una función de tiempo, contadas una vez por métrica y lectura según el resultado: `computed`, `over_limit` (no hay sitio para las ventanas de un dispositivo nuevo, consulta `maxWindowBytesPerTenant`), o el motivo por el que no hay valor (`missing_input` cuando una ventana está vacía). |
+| `detect_windowed_unstored_total{reason}` | Lecturas cuyos valores para estas métricas se calcularon y usaron en las reglas, pero no se almacenaron. `refused`: el flujo de eventos no los aceptó. `denied`: event-processing no tiene permiso para publicarlos, lo que ocurre tras una actualización que omitió la infraestructura; actualiza de nuevo con ella y reinicia event-processing. Debería ser cero. |
 
 ## Event processing: reacciones {#event-processing-react}
 

@@ -221,6 +221,8 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_tenants_over_retained_sample_budget` | Tenants currently exceeding the per-tenant retained-sample budget. |
 | `detect_tenants_over_rule_budget` | Tenants currently exceeding the per-tenant rule-count budget. |
 | `detect_watermark_lag_seconds` | Wall-clock time minus the engine watermark at the last checkpoint. |
+| `detect_windowed_metrics_total{outcome}` | [Calculated metrics](../user-guide/calculated-metrics.md#time-functions) whose formula uses a time function, counted once per metric and reading by outcome: `computed`, `over_limit` (no room for the windows of a new device, see `maxWindowBytesPerTenant`), or the reason there is no value (`missing_input` when a window is empty). |
+| `detect_windowed_unstored_total{reason}` | Readings whose values for these metrics were computed and used by rules, but not stored. `refused`: the event stream did not take them. `denied`: event-processing has no right to publish them, which happens after an upgrade that skipped the infrastructure; upgrade again with it, then restart event-processing. Should be zero. |
 
 ## Event processing: reactions {#event-processing-react}
 

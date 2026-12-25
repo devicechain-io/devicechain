@@ -75,7 +75,7 @@ Una revisión que no puede demostrar que el borrador es seguro nunca pasa. Compr
 
 Se pueden reproducir reglas de umbral, duración y agregación con ventanas fijas consecutivas o deslizantes. Las acciones admitidas son activar alarma, enviar comando, llamada HTTP y publicar en un conector.
 
-Lo siguiente produce `fidelity.status: UNSUPPORTED`, resultado `INCONCLUSIVE` y ninguna diferencia: reglas de tasa de variación, repetición, ausencia, correlación y conectividad; agregaciones con ventanas de sesión o recuento; reglas que leen atributos de dispositivo o posición de geocerca; correlación por anclas de relación; reglas con ámbito de grupo; métricas calculadas cuyas fórmulas leen constantes de dispositivo; y cualquier otro tipo de acción.
+Lo siguiente produce `fidelity.status: UNSUPPORTED`, resultado `INCONCLUSIVE` y ninguna diferencia: reglas de tasa de variación, repetición, ausencia, correlación y conectividad; agregaciones con ventanas de sesión o recuento; reglas que leen atributos de dispositivo o posición de geocerca; correlación por anclas de relación; reglas con ámbito de grupo; métricas calculadas cuyas fórmulas leen constantes de dispositivo o usan una función de tiempo; y cualquier otro tipo de acción.
 
 ## Expectativas {#expectations}
 
@@ -129,7 +129,7 @@ La protección no cubre crear, habilitar, deshabilitar o eliminar dispositivos; 
 
 ## Elegibilidad {#eligibility}
 
-Para activar la protección, todas las reglas habilitadas de la versión activa deben ser elegibles. El borrador publicado con protección también debe superar la comprobación. Ninguna regla habilitada puede leer atributos de dispositivo, leer una métrica calculada cuya fórmula lea constantes de dispositivo, tener ámbito de grupo, correlacionar dispositivos mediante anclas de relación ni leer posición de geocerca.
+Para activar la protección, todas las reglas habilitadas de la versión activa deben ser elegibles. El borrador publicado con protección también debe superar la comprobación. Ninguna regla habilitada puede leer atributos de dispositivo, leer una métrica calculada cuya fórmula lea constantes de dispositivo o use una función de tiempo, tener ámbito de grupo, correlacionar dispositivos mediante anclas de relación ni leer posición de geocerca.
 
 Esas entradas pueden cambiar el comportamiento sin publicar, por lo que la telemetría registrada no respalda la garantía. La comprobación es conservadora: mencionar una entrada así, o que la comprobación no pueda leer una regla, cuenta como usarla. La protección no elegible se rechaza con `PROTECTION_INELIGIBLE` y motivos.
 

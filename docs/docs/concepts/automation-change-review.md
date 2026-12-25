@@ -75,7 +75,7 @@ A review that cannot prove the draft is safe never passes. Check these causes:
 
 Threshold, duration, and aggregate rules with tumbling or sliding windows can be replayed. Supported actions are raise alarm, send command, HTTP call and publish to a connector.
 
-The following produce `fidelity.status: UNSUPPORTED`, outcome `INCONCLUSIVE`, and no diff: delta-rate, repeating, absence, correlation and connectivity rules; aggregate rules with session or count windows; rules reading device attributes or geofence position; relationship-anchor correlation; group-scoped rules; calculated metrics whose formulas read device constants; and any other action type.
+The following produce `fidelity.status: UNSUPPORTED`, outcome `INCONCLUSIVE`, and no diff: delta-rate, repeating, absence, correlation and connectivity rules; aggregate rules with session or count windows; rules reading device attributes or geofence position; relationship-anchor correlation; group-scoped rules; calculated metrics whose formulas read device constants or use a time function; and any other action type.
 
 ## Expectations {#expectations}
 
@@ -129,7 +129,7 @@ Protection does not cover creating, enabling, disabling or deleting devices; add
 
 ## Eligibility {#eligibility}
 
-To enable protection, every enabled rule in the active version must be eligible. A draft published under protection must also pass the eligibility check. No enabled rule may read device attributes, read a calculated metric whose formula reads device constants, be group-scoped, correlate devices through relationship anchors, or read geofence position.
+To enable protection, every enabled rule in the active version must be eligible. A draft published under protection must also pass the eligibility check. No enabled rule may read device attributes, read a calculated metric whose formula reads device constants or uses a time function, be group-scoped, correlate devices through relationship anchors, or read geofence position.
 
 Those inputs can change rule behaviour without publishing, so recorded telemetry cannot support the guarantee. The check is conservative: mentioning such an input, or a rule the check cannot read, counts as using it. Ineligible protection is refused with `PROTECTION_INELIGIBLE` and reasons.
 

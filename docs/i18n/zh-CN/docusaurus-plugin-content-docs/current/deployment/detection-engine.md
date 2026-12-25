@@ -247,6 +247,7 @@ dcctl dead-letters list --server <host> --email <you> --password <secret> \
 | `maxRulesPerTenant` | 500 | 运行时报告阈值。发布和回滚**仅在租户层级显式设置 `rulesPerTenant` 时**执行规则上限；缺失或 `null` 时仅报告，不拒绝操作。 |
 | `maxLiveKeysPerTenant` | 1000000 | 每租户活动窗口和定时器上限，同样仅测量。 |
 | `maxRetainedSamplesPerTenant` | 5000000 | 每租户打开窗口中保留读数上限，同样仅测量。 |
+| `maxWindowBytesPerTenant` | 8388608 | 一个租户[使用时间函数的计算指标](../user-guide/calculated-metrics.md#time-functions)的窗口在检测快照中最多可占用的字节数。**强制执行**：超出后，新设备得不到这些指标的值。一个检测分区的所有租户共用 48 MiB（50331648），这也是最大值：对于只有一个大租户的安装，可以提高该值。 |
 | `outboundCallsPerSecond` | 100 | 每租户连接器调用（`httpCall` 和 `publish`）的派发速率。命令获得大小相同的独立预算，沿用相同设置和租户自定义上限；两项预算都按触发遥测到达平台时刻计量。租户自定义上限优先。 |
 | `outboundBurst` | 200 | 两个独立预算各自的突发额度。 |
 | `shedLetterPerSecond` | 1 | 每租户被拒绝的命令和被丢弃对外动作单独记录为死信的速率。 |
