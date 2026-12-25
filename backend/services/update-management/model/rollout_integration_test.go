@@ -23,6 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
+
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -44,6 +47,12 @@ type pgRollouts struct {
 	groups  *fakeGroups
 	desired *recorder
 	tenant  string
+}
+
+// ordinaryPolicy stands in for user-management's policy read, which main.go wires where claims
+// enforcement is compiled in, answering for an ordinary tenant.
+func ordinaryPolicy(_ context.Context, tenant string) (cj.Policy, error) {
+	return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
 }
 
 func newPGRollouts(t *testing.T, n int) *pgRollouts {
@@ -194,6 +203,7 @@ func (e *pgRollouts) replica() *Api {
 	a.Devices, a.Groups, a.Desired = e.devices, e.groups, e.desired
 	a.Incarnations = e.devices
 	a.Policy, a.AllowUnverified = testPolicy, true
+	a.SetControlPolicySource(ordinaryPolicy)
 	return a
 }
 

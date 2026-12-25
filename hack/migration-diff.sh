@@ -745,6 +745,9 @@ stage_claims_journal() {
   claims_witnesses claims-dormant-update-management
   off_build="^($(IFS='|'; echo "${witness_names[*]}"))\$"
   run_claims_tests backend/services/update-management ./model integration,claims_dormant "$off_build" "${witness_names[@]}"
+  claims_witnesses claims-dormant-update-management-startup
+  run_claims_tests backend/services/update-management . integration,claims_dormant \
+    "^($(IFS='|'; echo "${witness_names[*]}"))\$" "${witness_names[@]}"
 
   echo "==> Running update-management issuer tests on PostgreSQL $claims_major"
   claims_witnesses claims-update-management

@@ -44,7 +44,9 @@ func newPGDeadlineSweep(t *testing.T) (*Api, time.Time) {
 	require.NoError(t, db.Exec("TRUNCATE TABLE update_attempts, update_assignments").Error)
 	var now time.Time
 	require.NoError(t, db.Raw("SELECT clock_timestamp()").Scan(&now).Error)
-	return &Api{RDB: mgr, Policy: testPolicy}, now
+	api := &Api{RDB: mgr, Policy: testPolicy}
+	api.SetControlPolicySource(ordinaryPolicy)
+	return api, now
 }
 
 func seedDeadlineAttempts(t *testing.T, api *Api, tenant, prefix string, at time.Time, count int) []UpdateAttempt {

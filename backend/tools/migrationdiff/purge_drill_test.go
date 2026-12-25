@@ -641,11 +641,12 @@ func drillTenant(t *testing.T, db *gorm.DB, token string) func(string) tenantpur
 	mustExec(t, db, `INSERT INTO "user-management".iam_tenants (token, name, enabled, tier_id)
 		SELECT ?, 'drill', false, (SELECT min(id) FROM "user-management".iam_tenant_tiers)
 		WHERE NOT EXISTS (SELECT 1 FROM "user-management".iam_tenants WHERE token = ?)`, token, token)
-	state := func(to iam.PurgeState) {
-		mustExec(t, db, `UPDATE "user-management".iam_tenants SET purge_state = ? WHERE token = ?`, to, token)
-	}
-	state(iam.PurgePurging)
-	t.Cleanup(func() { state(iam.PurgeActive) })
+	// Each cut takes a later epoch, which the database requires.
+	mustExec(t, db, `UPDATE "user-management".iam_tenants SET purge_state = ?, purge_epoch = now() WHERE token = ?`,
+		iam.PurgePurging, token)
+	t.Cleanup(func() {
+		mustExec(t, db, `UPDATE "user-management".iam_tenants SET purge_state = ? WHERE token = ?`, iam.PurgeActive, token)
+	})
 	return func(tenant string) tenantpurge.Precondition {
 		check := purge.StillPurging(tenant)
 		return func(tx *gorm.DB) error {
