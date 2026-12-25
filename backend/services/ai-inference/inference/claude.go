@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/httpsink"
@@ -27,8 +28,6 @@ const (
 	// maxInferenceResponseBytes caps the response read so a misbehaving endpoint cannot
 	// exhaust memory. A rule candidate is small; 1 MiB is generous headroom.
 	maxInferenceResponseBytes = 1 << 20
-	// errSnippetBytes bounds the provider error body echoed for diagnosis.
-	errSnippetBytes = 512
 )
 
 // noFollowRedirect returns a 3xx as the response rather than following it, so an
@@ -152,10 +151,9 @@ func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 		// in the returned error: the body is the ENDPOINT's, not ours, and a reflecting
 		// proxy/gateway/WAF error page could echo the request header and leak the key into
 		// the tenant-facing error and the logs. This mirrors core/httpsink's suppression
-		// of a secret-bearing call's body. A redacted snippet is logged server-side for
-		// operator diagnosis; the caller learns only the status code.
-		log.Warn().Int("status", resp.StatusCode).Str("body", redact(snippet(raw), p.apiKey)).
-			Msg("Inference provider returned a non-success status")
+		// of a secret-bearing call's body. The log gets the provider's error type and code
+		// (logProviderError); the caller learns only the status code.
+		logProviderError(resp.StatusCode, raw, p.apiKey)
 		return Output{}, fmt.Errorf("inference provider returned %d", resp.StatusCode)
 	}
 
@@ -183,13 +181,27 @@ func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 	}, nil
 }
 
-// snippet returns a whitespace-trimmed, length-bounded view of a provider error body
-// for diagnostics (server-side logs only).
-func snippet(raw []byte) string {
-	if len(raw) > errSnippetBytes {
-		raw = raw[:errSnippetBytes]
+// errorIdentifier is what a provider's error type or code looks like. Anything else is prose.
+var errorIdentifier = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// logProviderError records a non-success answer for the operator: the status and the provider's own
+// error type and code. Never the body: providers quote the prompt in their messages, and the prompt
+// holds a person's words.
+func logProviderError(status int, raw []byte, apiKey string) {
+	var parsed struct {
+		Error struct {
+			Type any `json:"type"`
+			Code any `json:"code"`
+		} `json:"error"`
 	}
-	return strings.TrimSpace(string(raw))
+	_ = json.Unmarshal(raw, &parsed) // Another shape leaves both empty.
+	event := log.Warn().Int("status", status)
+	for field, value := range map[string]any{"errorType": parsed.Error.Type, "errorCode": parsed.Error.Code} {
+		if s := fmt.Sprint(value); value != nil && errorIdentifier.MatchString(s) {
+			event = event.Str(field, redact(s, apiKey))
+		}
+	}
+	event.Msg("Inference provider returned a non-success status")
 }
 
 // redact replaces any occurrence of secret in s with a placeholder, so a provider

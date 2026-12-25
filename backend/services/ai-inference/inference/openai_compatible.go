@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/httpsink"
-	"github.com/rs/zerolog/log"
 )
 
 // openAIChatCompletionsPath is the chat-completions path appended to the configured base
@@ -165,10 +164,10 @@ func (p *openAICompatibleProvider) Infer(ctx context.Context, in Input) (Output,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// 🔴 NEVER SURFACE THE RESPONSE BODY. A key is on the wire, the body is the
 		// ENDPOINT's rather than ours, and a reflecting proxy or gateway error page can
-		// echo the request headers straight into a tenant-facing error. A redacted
-		// snippet is logged for the operator; the caller learns only the status.
-		log.Warn().Int("status", resp.StatusCode).Str("body", redact(snippet(raw), p.apiKey)).
-			Msg("Inference provider returned a non-success status")
+		// echo the request headers straight into a tenant-facing error. The
+		// provider's error type and code are logged for the operator; the caller learns
+		// only the status.
+		logProviderError(resp.StatusCode, raw, p.apiKey)
 		return Output{}, fmt.Errorf("inference provider returned %d", resp.StatusCode)
 	}
 
