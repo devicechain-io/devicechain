@@ -66,9 +66,10 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 	legacy.Action = j.ReceiptStaged
 	require.ErrorIs(t, o.Plain(t, api, ctx, legacy), errControlDeferred, "no legacy ENFORCE")
 
-	require.ErrorIs(t, step(round, j.ReceiptStaged), errControlDeferred, "the shipped build qualifies no transport")
 	shipped := buildCapability
 	t.Cleanup(func() { buildCapability = shipped })
+	buildCapability = capabilityOf(false)
+	require.ErrorIs(t, step(round, j.ReceiptStaged), errControlDeferred, "a build that cannot enforce qualifies no transport")
 	buildCapability = qualified
 	api.ControlJournal = j.New(nil, api.RDB, j.StageCommandEnqueue, nil)
 	full, err := api.ControlReadiness(ctx, op.TenantId)

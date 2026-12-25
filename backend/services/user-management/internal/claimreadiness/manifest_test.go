@@ -163,23 +163,6 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running("ghost", runtimeID(c, "event-management", 0)))
 		},
 		"missing status": func(p *pod) { p.Status.ContainerStatuses = nil },
-		"waiting":        func(p *pod) { p.Status.ContainerStatuses[0].State.Running = nil },
-		"terminating": func(p *pod) {
-			deleted := "2026-12-16T12:00:00Z"
-			p.Metadata.DeletionTimestamp = &deleted
-		},
-		"pending":   func(p *pod) { p.Status.Phase = "Pending" },
-		"no pod IP": func(p *pod) { p.Status.PodIP = "" },
-		"not ready (unreachable)": func(p *pod) {
-			p.Status.Conditions = []podCondition{{Type: "Ready", Status: "Unknown"}}
-		},
-		"no ready condition": func(p *pod) { p.Status.Conditions = nil },
-		"failed init container": func(p *pod) {
-			p.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "event-management")}}
-			s := containerState{Name: "init", ImageID: runtimeID(c, "event-management", 0)}
-			s.State.Terminated = &terminatedState{ExitCode: 1}
-			p.Status.InitContainerStatuses = []containerState{s}
-		},
 		"unknown init container": func(p *pod) {
 			p.Spec.InitContainers = []container{{Name: "init", Image: "docker.io/library/busybox:1"}}
 			s := containerState{Name: "init", ImageID: "docker.io/library/busybox@" + testDigest("busybox")}
@@ -202,6 +185,40 @@ func TestCatalogueClearsOnlyFullyAttestedNonOwnerPods(t *testing.T) {
 				require.Contains(t, writerNames(writers[area]), "em", "%s: cleared from %s", name, area)
 			}
 		})
+	}
+
+	// Its images are what clear it. Whether it is ready, starting or crash looping adds nothing.
+	for name, settle := range map[string]func(p *pod){
+		"crash looping": func(p *pod) {
+			p.Status.Conditions = nil
+			s := &p.Status.ContainerStatuses[0]
+			s.RestartCount, s.State.Running, s.State.Waiting = 9, nil, &struct{}{}
+			s.LastState.Terminated = &terminatedState{ExitCode: 1}
+		},
+		"waiting": func(p *pod) { p.Status.ContainerStatuses[0].State.Running = nil },
+		"terminating": func(p *pod) {
+			deleted := "2026-12-16T12:00:00Z"
+			p.Metadata.DeletionTimestamp = &deleted
+		},
+		"pending":   func(p *pod) { p.Status.Phase = "Pending" },
+		"no pod IP": func(p *pod) { p.Status.PodIP = "" },
+		"not ready (unreachable)": func(p *pod) {
+			p.Status.Conditions = []podCondition{{Type: "Ready", Status: "Unknown"}}
+		},
+		"no ready condition": func(p *pod) { p.Status.Conditions = nil },
+		"failed init container": func(p *pod) {
+			p.Spec.InitContainers = []container{{Name: "init", Image: pinned(c, "event-management")}}
+			s := containerState{Name: "init", ImageID: runtimeID(c, "event-management", 0)}
+			s.State.Terminated = &terminatedState{ExitCode: 1}
+			p.Status.InitContainerStatuses = []containerState{s}
+		},
+	} {
+		planted := releasePod(c, "em", "event-management")
+		settle(&planted)
+		writers := classifyPods("acme", "", selfUID, c, release(c, planted))
+		for _, area := range []string{controljournal.UserManagement, controljournal.DeviceManagement, controljournal.CommandDelivery} {
+			require.NotContains(t, writerNames(writers[area]), "em", "%s: %s", name, area)
+		}
 	}
 
 	// Attested init and ephemeral containers of the release do not stop clearance.
@@ -625,7 +642,8 @@ func TestIssuerInventoryBeforeOwnersReady(t *testing.T) {
 
 // A restart shows a pod starting, unready or leaving, whichever pod it is and also while it
 // takes the census itself. That is silence, which has to last. A pod that is not accounted
-// for is not. Neither is evidence, and neither lets a key be signed for.
+// for is not. Neither is evidence, and neither lets a key be signed for. Only an owner's pod
+// counts while it restarts.
 func TestRestartingPodIsSilentAndNeverTrusted(t *testing.T) {
 	c := testCatalogue("v2.0.0")
 	never := containerState{}
@@ -690,6 +708,12 @@ func TestRestartingPodIsSilentAndNeverTrusted(t *testing.T) {
 					return classifyPods("acme", "", selfUID, c, pods), nil
 				}, config.ServiceEndpoint{Port: 8080}, config.ServiceEndpoint{Port: 8080})(t.Context(), "acme", controljournal.DeviceManagement, controljournal.CommandDelivery)
 				silent, other := census.Silence()
+				if silence && area == "event-management" {
+					require.Empty(t, silent)
+					require.False(t, other)
+					require.NotNil(t, census.Hash())
+					return
+				}
 				require.Equal(t, !silence, other, "%+v", census.Writers)
 				require.Nil(t, census.Hash(), "it signs nothing")
 				require.NotEmpty(t, census.RecoveryBlockers(), "it activates nothing")

@@ -298,11 +298,11 @@ func TestSilenceNamesTheWritersThatDidNotAnswer(t *testing.T) {
 	require.False(t, other)
 }
 
-// A restart of any pod of the release is a wait of five minutes, then a loss. The writers are as
-// the census lists such a pod: untrusted, and under each area whose credentials it holds. The
-// store's own answer still shows every route closed. A pod nobody qualified does not wait.
+// A restart of an owner's pod is a wait of five minutes, then a loss. The census lists such a
+// pod untrusted. The store's own answer still shows every route closed. A pod nobody qualified
+// does not wait.
 func TestBackgroundLossWaitsForARestartingPod(t *testing.T) {
-	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery, "event-management"} {
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
 		t.Run(area, func(t *testing.T) {
 			c, _ := coordinatorFixture(t)
 			now := time.Unix(1_800_000_000, 0)
@@ -310,12 +310,10 @@ func TestBackgroundLossWaitsForARestartingPod(t *testing.T) {
 			review := func(settling bool) (string, error) {
 				scan := pinnedScan(t, c)
 				scan.Writers, scan.Blockers = maps.Clone(scan.Writers), slices.Clone(scan.Blockers)
-				for _, listed := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
-					w := cr.Writer{Name: "restarting", UID: "restarting", ExpectedArea: listed == area, Settling: settling}
-					scan.Writers[listed] = append(slices.Clone(scan.Writers[listed]), w)
-					if listed != cj.UserManagement {
-						scan.Blockers = append(scan.Blockers, cj.ReadinessBlocker{Area: listed, Code: "WRITER_UNVERIFIED", Subject: w.Name})
-					}
+				w := cr.Writer{Name: "restarting", UID: "restarting", ExpectedArea: true, Settling: settling}
+				scan.Writers[area] = append(slices.Clone(scan.Writers[area]), w)
+				if area != cj.UserManagement {
+					scan.Blockers = append(scan.Blockers, cj.ReadinessBlocker{Area: area, Code: "WRITER_UNVERIFIED", Subject: w.Name})
 				}
 				c.capable = func(context.Context, string, ...string) cr.Census { return scan }
 				return c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})

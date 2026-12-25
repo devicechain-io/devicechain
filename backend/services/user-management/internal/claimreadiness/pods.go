@@ -240,8 +240,9 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 // independently of the credential test, so an owner cannot leave the census by being relabelled
 // or by mounting its login under a name the census has not seen. Any other pod that holds the
 // shared credentials, or a Secret an owner pod reads its database user from, is a possible
-// writer, unless the catalogue attests it (attestPod): then it is a workload of the candidate
-// release that is not this area, and it is left out, so it is never probed and never issued
+// writer, unless the catalogue attests it (attestPod), or would but for its being settling
+// (accountPod): then it is a workload of the candidate release that is
+// not this area, and it is left out, so it is never probed and never issued
 // this area's evidence token.
 //
 // Only an owner the catalogue attests running the area's own image may supply the store
@@ -322,7 +323,7 @@ func classifyWriters(instance, configSecret, self string, catalogue *releasecata
 			if !isOwner && !sharesCredentials(p, func(name string) bool { return shared(name) || secrets[name] }) {
 				continue
 			}
-			if assessments[i].attested && !isOwner {
+			if (assessments[i].attested || assessments[i].settling) && !isOwner {
 				continue
 			}
 			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner, Settling: assessments[i].settling,

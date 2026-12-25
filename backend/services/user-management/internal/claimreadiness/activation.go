@@ -337,7 +337,6 @@ func (c Census) Silence() (silent []SilentWriter, other bool) {
 			}
 		}
 		for _, w := range c.Writers[area] {
-			// Such a pod is listed for every area whose credentials it holds.
 			if w.Settling && w.UID != "" {
 				add(SilentWriter{area, w.Name, w.UID})
 				continue
