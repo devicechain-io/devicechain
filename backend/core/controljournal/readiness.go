@@ -305,6 +305,7 @@ func (j *Journal) ReadReadiness(ctx context.Context, tenant string, guard GuardC
 	if db == nil || db.Dialector.Name() != "postgres" {
 		return out, ErrStoreUnavailable
 	}
+	j.refreshIdlePolicy(ctx, db, tenant)
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL statement_timeout = 450").Error; err != nil {
 			return err
@@ -342,12 +343,22 @@ func readinessPolicyRevision(policy Policy, now time.Time) string {
 }
 
 // ObservedPath checks for a recent committed SHADOW decision. A missing or
-// unavailable observation cannot certify a path.
+// unavailable observation cannot certify a path. It says that the effect passed
+// the journalled boundary, not what a hold would have decided. A command is often
+// sent before its verdict is computed, so a dispatch deferred only for a late
+// verdict or floor counts too, when the floor it read existed (generation is set).
+// An enforcing dispatch decides again and never reads this row.
 func ObservedPath(tx *gorm.DB, tenant string, now time.Time, stage Stage, kind control.Kind, baseline string) (bool, error) {
 	query := tx.Model(&Row{}).Select("1").Where(
-		"tenant_id = ? AND stage = ? AND inserted_at > ? AND inserted_at <= ? AND mode = ? AND action = ? AND baseline = ? AND result IN ?",
-		tenant, stage, now.Add(-retention), now.Add(ReadinessClockSkew), control.ModeShadow, control.ActionContinue, baseline,
-		[]control.Outcome{control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse})
+		"tenant_id = ? AND stage = ? AND inserted_at > ? AND inserted_at <= ? AND mode = ? AND action = ? AND baseline = ?",
+		tenant, stage, now.Add(-retention), now.Add(ReadinessClockSkew), control.ModeShadow, control.ActionContinue, baseline)
+	decided := []control.Outcome{control.OutcomeAdmitted, control.OutcomeManualOverHold, control.OutcomeWouldRefuse}
+	if stage == StageCommandDispatch {
+		query = query.Where("(result IN ? OR (result = ? AND reason IN ? AND generation IS NOT NULL))", decided,
+			control.OutcomeWouldDefer, []control.Reason{control.ReasonVerdictExpired, control.ReasonFloorStale})
+	} else {
+		query = query.Where("result IN ?", decided)
+	}
 	if kind != "" {
 		query = query.Where("kind = ?", kind)
 	}

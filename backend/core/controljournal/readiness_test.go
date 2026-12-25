@@ -202,6 +202,37 @@ func TestReadinessPathRequiresCommittedTenantShadowObservation(t *testing.T) {
 	check(true)
 }
 
+// A lone command is sent before its verdict exists. The dispatch still passed the
+// journalled boundary; one that read no floor proves nothing.
+func TestReadinessPathCountsADispatchAheadOfItsVerdict(t *testing.T) {
+	now, generation := time.Now().UTC(), int64(1)
+	for _, tc := range []struct {
+		name       string
+		stage      Stage
+		result     control.Outcome
+		reason     control.Reason
+		generation *int64
+		want       bool
+	}{
+		{"verdict not computed yet", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonVerdictExpired, &generation, true},
+		{"floor late", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonFloorStale, &generation, true},
+		{"floor never read", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonFloorStale, nil, false},
+		{"floor uninitialized", StageCommandDispatch, control.OutcomeWouldDefer, control.ReasonFloorUninitialized, &generation, false},
+		{"unknown", StageCommandDispatch, control.OutcomeUnknown, control.ReasonVerdictExpired, &generation, false},
+		{"another stage", StageCommandEnqueue, control.OutcomeWouldDefer, control.ReasonVerdictExpired, &generation, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := putest.NewSQLiteDB(t, &Row{}).WithContext(core.WithTenant(t.Context(), "acme"))
+			require.NoError(t, tx.Create(&Row{TenantId: "acme", Stage: tc.stage, EffectID: "effect", Point: "reboot",
+				Kind: control.KindDirect, Mode: control.ModeShadow, Action: control.ActionContinue, Baseline: BaselineCommitted,
+				Decision: control.Decision{Result: tc.result, Reason: tc.reason, Generation: tc.generation}, InsertedAt: &now}).Error)
+			found, err := ObservedPath(tx, "acme", now, tc.stage, "", BaselineCommitted)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, found)
+		})
+	}
+}
+
 func TestReadinessReadsRunOneAtATimeAndSpaced(t *testing.T) {
 	var j Journal
 	clock := time.Unix(1000, 0)
