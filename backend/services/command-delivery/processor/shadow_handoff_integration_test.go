@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -75,7 +76,15 @@ func TestClaimsV20CDStageDuringDispatch(t *testing.T) {
 			claimed <- tx.RowsAffected
 		}
 	}))
+	// An enforcing build's claim takes the owner fence before it reaches the row, so a
+	// PREPARE waits for it and no stage can commit under it. What the trigger still has
+	// to stop there is a claim of the previous release, which takes no fence first.
 	dispatch := func(a *model.Api, c *model.Command) error {
+		if control.Enforced {
+			return mgr.Database.WithContext(core.WithSystemContext(ctx)).Model(&model.Command{}).
+				Where("id = ? AND status = 'QUEUED'", c.ID).
+				Updates(map[string]any{"status": "SENT", "dispatch_nonce": "previous-release"}).Error
+		}
 		return procWith(a, writer).deliverCommand(ctx, c, pathSweep, routingOf(true, "mqtt1"))
 	}
 	done := make(chan error, 1)
@@ -123,5 +132,7 @@ func TestClaimsV20CDStageDuringDispatch(t *testing.T) {
 	defer func() { mgr.Database = db }()
 	require.NoError(t, dispatch(later, late))
 	require.EqualValues(t, 1, <-claimed)
-	require.Equal(t, 1, writer.count(), "the dropped trigger must break the fence")
+	if !control.Enforced {
+		require.Equal(t, 1, writer.count(), "the dropped trigger must break the fence")
+	}
 }
