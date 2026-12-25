@@ -34,7 +34,7 @@ func (d *pausingLookup) DeviceUnitOf(ctx context.Context, tenant, token string) 
 	return d.rolloutUnitLookup.DeviceUnitOf(ctx, tenant, token)
 }
 
-// A pod paused between its ticket and the wire holds back the close receipt, and the gate it asks
+// A pod paused between its ticket and the wire is listed at the close, and the gate it asks
 // next keeps the old unit's work from the incoming one.
 func TestPausedPublicationCannotReachTheIncomingUnitPostgres(t *testing.T) {
 	e, a, _ := assignmentIssuerPG(t)
@@ -52,16 +52,14 @@ func TestPausedPublicationCannotReachTheIncomingUnitPostgres(t *testing.T) {
 
 	b := unitswap.Binding{Tenant: e.tenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: id, Next: 7, Operation: uuid.NewString()}
 	devices.pause = func() {
-		_, err := a.CloseReplacedUnit(ctx, b)
-		require.ErrorContains(t, err, "not settled", "a ticket is open")
+		require.Len(t, openAtClose(t, a, ctx, b), 1, "a ticket is open")
 	}
 	devices.armed.Store(true)
 	require.ErrorIs(t, a.PublishSyncAnswer(ctx, "dev-0", views), unitswap.ErrBlocked)
 	require.False(t, devices.armed.Load(), "the publication reached its unit check")
 	require.Len(t, e.desired.sent, sent, "nothing published after the close")
 
-	_, err = a.CloseReplacedUnit(ctx, b)
-	require.NoError(t, err, "the refused publication settled its ticket")
+	require.Empty(t, openAtClose(t, a, ctx, b), "the refused publication settled its ticket")
 }
 
 // device-management's peer token names no tenant. Its handoff still passes the unit gate, both when

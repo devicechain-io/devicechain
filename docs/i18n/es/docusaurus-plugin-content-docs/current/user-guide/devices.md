@@ -555,7 +555,8 @@ de firmware destinados a la unidad anterior y termina su conexión. Esto puede t
   todos los tickets de la lista. Un ticket no se acepta mientras su pod siga existiendo.
 - **Si una sustitución se detiene a medias**, el dispositivo no recibe comandos ni actualizaciones
   hasta que se termine. Abre la pestaña y vuelve a seleccionar **Sustituir unidad**. Puede hacerlo
-  cualquiera que tenga permiso para modificar dispositivos.
+  cualquiera que tenga permiso para modificar dispositivos. Durante unos dos minutos después de reiniciar
+  device-management, la plataforma puede rechazarlo; pasado ese tiempo, inténtalo de nuevo.
 - **Quita primero la unidad anterior de su adaptador LwM2M o Sparkplug**, si usa uno. De lo contrario,
   sus lecturas seguirán llegando como las de este dispositivo.
 - **Un dispositivo sustituido antes de v2.0 no se puede sustituir de nuevo.** Registra el hardware

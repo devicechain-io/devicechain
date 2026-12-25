@@ -518,6 +518,7 @@ This can take a few minutes.
   every listed ticket through the API. A ticket is not accepted while its pod still exists.
 - **If a replacement stops part way**, the device receives no commands or updates until it is
   finished. Open the tab and select **Replace unit** again. Anyone who may change devices can do this.
+  For about two minutes after device-management restarts, the platform can refuse; then try again.
 - **Remove the old unit from its LwM2M or Sparkplug adapter first**, if it uses one. Otherwise its
   readings keep arriving as this device.
 - **A device that was replaced before v2.0 cannot be replaced again.** Register the new hardware as a
