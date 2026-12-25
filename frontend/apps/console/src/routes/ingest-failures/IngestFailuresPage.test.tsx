@@ -243,6 +243,8 @@ describe('replay', () => {
     await waitFor(() => expect(button('Replay').disabled).toBe(false));
     fireEvent.click(screen.getAllByRole('checkbox')[0]);
     await waitFor(() => expect(button('Replay').disabled).toBe(true));
+    // the old preview answered for other events, so its results are gone
+    expect(screen.queryByText('Can be replayed.')).toBeNull();
     fireEvent.click(button('Preview'));
     // a code without wording is shown as it is
     expect(await screen.findByText('SOME_NEW_CODE')).toBeTruthy();
