@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 // One read looks at no more than this many of the newest pending rows, and builds the live draft of
@@ -133,15 +134,9 @@ func (api *Api) waitingProfiles(ctx context.Context, changes []AutomationReviewP
 	for _, r := range reviews {
 		ids = append(ids, r.DeviceProfileId)
 	}
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	out := make(map[uint]*waitingProfile, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
-	var rows []DeviceProfile
-	// At most 2*waitingRowLimit ids, far below the parameter limit.
-	if err := api.RDB.DB(ctx).Select("id", "token").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	out := make(map[uint]*waitingProfile)
+	rows, err := rdb.FindByIds[DeviceProfile](api.RDB.DB(ctx).Select("id", "token"), ids)
+	if err != nil {
 		return nil, err
 	}
 	now := reviewNow().UTC()
