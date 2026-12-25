@@ -41,7 +41,7 @@ func (a *Agent) status() (*ota.EdgeStatusReport, error) {
 // statusLoop reports to the platform on every connect and then at the configured interval. A
 // report that is not sent is not kept: the next one replaces it.
 func (a *Agent) statusLoop(ctx context.Context) {
-	every := time.Duration(a.cfg.Status.IntervalSeconds) * time.Second
+	every := time.Duration(min(a.cfg.Status.IntervalSeconds, ota.MaxEdgeStatusSeconds)) * time.Second
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {

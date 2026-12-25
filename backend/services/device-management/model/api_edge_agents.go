@@ -37,7 +37,7 @@ func (EdgeAgent) AuditExempt() bool { return true }
 
 // Overdue reports whether the agent missed its last reports: three intervals without one.
 func (a EdgeAgent) Overdue(now time.Time) bool {
-	return now.Sub(a.ReportedAt) > 3*time.Duration(a.EverySeconds)*time.Second
+	return now.Sub(a.ReportedAt) > 3*time.Duration(min(a.EverySeconds, ota.MaxEdgeStatusSeconds))*time.Second
 }
 
 // ApplyEdgeAgentStatus records what an edge agent said about itself at reportedAt. An older report

@@ -53,6 +53,12 @@ type Configuration struct {
 	Update UpdateConfiguration `json:"update"`
 }
 
+// MinConfirmSeconds and MaxConfirmSeconds bound update.confirmSeconds.
+const (
+	MinConfirmSeconds = 60
+	MaxConfirmSeconds = 86400
+)
+
 // UpdateConfiguration is the opt-in remote upgrade of the agent.
 type UpdateConfiguration struct {
 	Enabled bool `json:"enabled"`
@@ -66,8 +72,8 @@ type UpdateConfiguration struct {
 }
 
 func (u *UpdateConfiguration) validate() error {
-	if u.ConfirmSeconds < 60 || u.ConfirmSeconds > 86400 {
-		return fmt.Errorf("update.confirmSeconds %d out of range 60..86400", u.ConfirmSeconds)
+	if u.ConfirmSeconds < MinConfirmSeconds || u.ConfirmSeconds > MaxConfirmSeconds {
+		return fmt.Errorf("update.confirmSeconds %d out of range %d..%d", u.ConfirmSeconds, MinConfirmSeconds, MaxConfirmSeconds)
 	}
 	if !u.Enabled {
 		return nil

@@ -6,9 +6,11 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 )
@@ -198,13 +200,15 @@ func (api *Api) CommandGateways(ctx context.Context, deviceTokens []string) ([]C
 		for i := range children {
 			ids = append(ids, *children[i].GatewayId)
 		}
-		var gateways []Device
-		if err := api.RDB.DB(ctx).Where("id IN ?", ids).Find(&gateways).Error; err != nil {
-			return nil, err
-		}
-		byID := make(map[uint]*Device, len(gateways))
-		for i := range gateways {
-			byID[gateways[i].ID] = &gateways[i]
+		byID := make(map[uint]*Device, len(ids))
+		for chunk := range slices.Chunk(ids, rdb.MaxLookupKeys) {
+			var gateways []Device
+			if err := api.RDB.DB(ctx).Where("id IN ?", chunk).Find(&gateways).Error; err != nil {
+				return nil, err
+			}
+			for i := range gateways {
+				byID[gateways[i].ID] = &gateways[i]
+			}
 		}
 		for i := range children {
 			if g := byID[*children[i].GatewayId]; g != nil {

@@ -80,7 +80,7 @@ func Supervise(ctx context.Context, cfg config.Configuration, args []string, log
 	}
 	sup := &slotupdate.Supervisor{
 		Root:       root,
-		Run:        slotupdate.ProcessRunner(root, args, time.Duration(cfg.Update.ConfirmSeconds)*time.Second, []string{"TMPDIR=" + tmp}),
+		Run:        slotupdate.ProcessRunner(root, args, time.Duration(min(cfg.Update.ConfirmSeconds, config.MaxConfirmSeconds))*time.Second, []string{"TMPDIR=" + tmp}),
 		MinBackoff: time.Second, MaxBackoff: time.Minute,
 		Log: func(f string, v ...any) { log.Info("launcher: " + fmt.Sprintf(f, v...)) },
 	}
