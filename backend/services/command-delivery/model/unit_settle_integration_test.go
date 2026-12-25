@@ -20,6 +20,18 @@ func TestReplacementSettlePostgres(t *testing.T) {
 	f.settlesOnlyOnceSendsEnd(t)
 }
 
+func TestUnenforcedClaimsObeyTheReplacementGatePostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcunitclaims", "send")
+	f.request = requests[0]
+	f.unenforcedClaimsObeyTheGate(t)
+}
+
+func TestUnenforcedSettleReadsTheTokenPostgres(t *testing.T) {
+	f, _, requests := pgDispatchFixture(t, "dcunitsettletoken", "send")
+	f.request = requests[0]
+	f.unenforcedSettleReadsTheToken(t)
+}
+
 // A reservation still committing when the drain asks must be counted. The drain waits for the
 // dispatch gate that the reservation holds.
 func TestReplacementSettleWaitsForAReservationPostgres(t *testing.T) {

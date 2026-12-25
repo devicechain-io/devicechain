@@ -125,6 +125,16 @@ func (p *OwnerProcess) AnswerRoute(ctx context.Context, raw []byte, mirror Place
 	})
 }
 
+// StoredPlacement is where this store keeps a tenant's closures for the placement
+// its activation pinned. The table's generation moves with every tenant that moves,
+// so the live one says nothing about this tenant. A single database records 0.
+func StoredPlacement(physical rdb.EvidencePlacement, pin uint64) rdb.EvidencePlacement {
+	if physical.Generation != 0 {
+		physical.Generation = pin
+	}
+	return physical
+}
+
 // CheckRound compares a route-bound step with the round this owner stored and
 // with the closures it holds now. Call it under the owner lock, after the
 // deadline and placement checks. unstaged says this owner does not hold the

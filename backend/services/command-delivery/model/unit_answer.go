@@ -30,7 +30,8 @@ func (api *Api) AnswerUnit(ctx context.Context, step, self string, payload []byt
 		return nil, controljournal.ErrUnitRequest
 	}
 	if _, err := d.Token(); !errors.Is(err, io.EOF) || (step == "release") != (in.Generation != 0) ||
-		(step == "settle") != (in.Epoch > 0 && in.Revision > 0) || step != "settle" && (in.Epoch != 0 || in.Revision != 0) {
+		(step == "settle") != (in.DeviceToken != "") || step != "settle" && (in.Epoch != 0 || in.Revision != 0) ||
+		in.Epoch < 0 || in.Revision < 0 || (in.Epoch == 0) != (in.Revision == 0) {
 		return nil, controljournal.ErrUnitRequest
 	}
 	now := time.Now()

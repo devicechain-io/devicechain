@@ -462,9 +462,17 @@ func TestAFullOverflowBlocksAndCounts(t *testing.T) {
 	})
 	h.look.set("pump-1", ReachOffline)
 	var acks []*fakeAck
-	for i := 0; i < total; i++ {
-		acks = append(acks, h.send(fmt.Sprintf("p%d", i), "pump-1"))
+	send := func(n int) {
+		for len(acks) < n {
+			acks = append(acks, h.send(fmt.Sprintf("p%d", len(acks)), "pump-1"))
+		}
 	}
+	// Every worker holds a park before the queue is filled. A reader that got ahead of them would
+	// find the queue full early, count that wait, and count the real one as a second.
+	send(overflowWorkers)
+	require.Eventually(t, func() bool { return len(h.store.parked()) == overflowWorkers }, 2*time.Second, time.Millisecond,
+		"every park worker is busy")
+	send(total)
 
 	absorbed := overflowWorkers + overflowDepth
 	require.Eventually(t, func() bool { return testutil.ToFloat64(h.m.OverflowBlocked) == 1 }, 2*time.Second, time.Millisecond,

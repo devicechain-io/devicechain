@@ -483,7 +483,7 @@ func TestReleaseCheckReadsTheCommandClosuresPostgres(t *testing.T) {
 	}, 5*time.Second, 100*time.Millisecond)
 }
 
-// The store reports each part it can prove, and never the HTTP responses it cannot.
+// The store reports each part it can prove, and one closure proves both HTTP pull parts.
 func TestClaimsV20CDRouteComponentsPostgres(t *testing.T) {
 	api, ctx, sys := historyPostgres(t, "dcclaimscomponents")
 	key := historyKey(t, api, ctx)
@@ -514,7 +514,7 @@ func TestClaimsV20CDRouteComponentsPostgres(t *testing.T) {
 			Digest: closed[route].EvidenceDigest, AdmissionGeneration: admission}
 	}
 	claims := []controljournal.RouteComponentEvidence{part(RouteMarkCommandSent, "CLOSED"),
-		part(RouteConfirmCommandDispatch, "CLOSED"), part(RouteHTTPPull, "CLAIMS_CLOSED")}
+		part(RouteConfirmCommandDispatch, "CLOSED"), part(RouteHTTPPull, "CLAIMS_CLOSED"), part(RouteHTTPPull, "RESPONSES_CLEAR")}
 	clean := func(generation int64) (out []controljournal.RouteComponentEvidence) {
 		row := key.historyRow(externalClean)
 		row.Generation = generation

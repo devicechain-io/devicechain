@@ -283,19 +283,41 @@ export type BulkChangeLinesWithoutErrorTimeQueryVariables = Exact<{
 
 export type BulkChangeLinesWithoutErrorTimeQuery = { bulkChangeLines: { results: Array<{ ordinal: number, targetToken: string | null, redacted: boolean, posting: BulkChangeLinePosting, settlement: BulkChangeLineSettlement | null, code: string | null, detail: string | null, lastErrorCode: string | null }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
 
+export type BulkChangeOtaLinesQueryVariables = Exact<{
+  token: string;
+  criteria: BulkChangeLineSearchCriteria;
+}>;
+
+
+export type BulkChangeOtaLinesQuery = { bulkChangeLines: { results: Array<{ lastErrorAt: string | null, otaAssignmentToken: string | null, otaAttemptToken: string | null, ordinal: number, targetToken: string | null, redacted: boolean, posting: BulkChangeLinePosting, settlement: BulkChangeLineSettlement | null, code: string | null, detail: string | null, lastErrorCode: string | null }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
+
+export type BulkChangeOtaReadinessQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type BulkChangeOtaReadinessQuery = { bulkChangeReadiness: { kindAvailability: Array<{ kind: string, requiredDriverProtocol: number, available: boolean }> } };
+
+export type BulkChangePlanFieldsFragment = { admittedCount: number, refusedCount: number, planDigest: string, contractDigest: string, refusals: Array<{ ordinal: number, token: string, code: string }> };
+
 export type PlanBulkChangeQueryVariables = Exact<{
   request: BulkChangeCreateRequest;
 }>;
 
 
-export type PlanBulkChangeQuery = { planBulkChange: { admittedCount: number, refusedCount: number, planDigest: string, refusals: Array<{ ordinal: number, token: string, code: string }> } };
+export type PlanBulkChangeQuery = { planBulkChange: { admittedCount: number, refusedCount: number, planDigest: string, contractDigest: string, refusals: Array<{ ordinal: number, token: string, code: string }> } };
+
+export type PlanOtaBulkChangeQueryVariables = Exact<{
+  request: BulkChangeCreateRequest;
+}>;
+
+
+export type PlanOtaBulkChangeQuery = { planBulkChange: { otaContract: string | null, admittedCount: number, refusedCount: number, planDigest: string, contractDigest: string, refusals: Array<{ ordinal: number, token: string, code: string }> } };
 
 export type CreateBulkChangeMutationVariables = Exact<{
   request: BulkChangeCreateRequest;
 }>;
 
 
-export type CreateBulkChangeMutation = { createBulkChange: { token: string, planDigest: string } };
+export type CreateBulkChangeMutation = { createBulkChange: { token: string, planDigest: string, contractDigest: string } };
 
 export type StartBulkChangeMutationVariables = Exact<{
   token: string;
@@ -423,6 +445,19 @@ export const BulkChangeLineFieldsFragmentDoc = new TypedDocumentString(`
   lastErrorCode
 }
     `, {"fragmentName":"BulkChangeLineFields"}) as unknown as TypedDocumentString<BulkChangeLineFieldsFragment, unknown>;
+export const BulkChangePlanFieldsFragmentDoc = new TypedDocumentString(`
+    fragment BulkChangePlanFields on BulkChangePlan {
+  admittedCount
+  refusedCount
+  refusals {
+    ordinal
+    token
+    code
+  }
+  planDigest
+  contractDigest
+}
+    `, {"fragmentName":"BulkChangePlanFields"}) as unknown as TypedDocumentString<BulkChangePlanFieldsFragment, unknown>;
 export const BulkChangesDocument = new TypedDocumentString(`
     query BulkChanges($criteria: BulkChangeSearchCriteria!) {
   bulkChanges(criteria: $criteria) {
@@ -594,25 +629,83 @@ export const BulkChangeLinesWithoutErrorTimeDocument = new TypedDocumentString(`
   detail
   lastErrorCode
 }`) as unknown as TypedDocumentString<BulkChangeLinesWithoutErrorTimeQuery, BulkChangeLinesWithoutErrorTimeQueryVariables>;
+export const BulkChangeOtaLinesDocument = new TypedDocumentString(`
+    query BulkChangeOTALines($token: String!, $criteria: BulkChangeLineSearchCriteria!) {
+  bulkChangeLines(token: $token, criteria: $criteria) {
+    results {
+      ...BulkChangeLineFields
+      lastErrorAt
+      otaAssignmentToken
+      otaAttemptToken
+    }
+    pagination {
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    fragment BulkChangeLineFields on BulkChangeLine {
+  ordinal
+  targetToken
+  redacted
+  posting
+  settlement
+  code
+  detail
+  lastErrorCode
+}`) as unknown as TypedDocumentString<BulkChangeOtaLinesQuery, BulkChangeOtaLinesQueryVariables>;
+export const BulkChangeOtaReadinessDocument = new TypedDocumentString(`
+    query BulkChangeOTAReadiness {
+  bulkChangeReadiness {
+    kindAvailability {
+      kind
+      requiredDriverProtocol
+      available
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeOtaReadinessQuery, BulkChangeOtaReadinessQueryVariables>;
 export const PlanBulkChangeDocument = new TypedDocumentString(`
     query PlanBulkChange($request: BulkChangeCreateRequest!) {
   planBulkChange(request: $request) {
-    admittedCount
-    refusedCount
-    refusals {
-      ordinal
-      token
-      code
-    }
-    planDigest
+    ...BulkChangePlanFields
   }
 }
-    `) as unknown as TypedDocumentString<PlanBulkChangeQuery, PlanBulkChangeQueryVariables>;
+    fragment BulkChangePlanFields on BulkChangePlan {
+  admittedCount
+  refusedCount
+  refusals {
+    ordinal
+    token
+    code
+  }
+  planDigest
+  contractDigest
+}`) as unknown as TypedDocumentString<PlanBulkChangeQuery, PlanBulkChangeQueryVariables>;
+export const PlanOtaBulkChangeDocument = new TypedDocumentString(`
+    query PlanOTABulkChange($request: BulkChangeCreateRequest!) {
+  planBulkChange(request: $request) {
+    ...BulkChangePlanFields
+    otaContract
+  }
+}
+    fragment BulkChangePlanFields on BulkChangePlan {
+  admittedCount
+  refusedCount
+  refusals {
+    ordinal
+    token
+    code
+  }
+  planDigest
+  contractDigest
+}`) as unknown as TypedDocumentString<PlanOtaBulkChangeQuery, PlanOtaBulkChangeQueryVariables>;
 export const CreateBulkChangeDocument = new TypedDocumentString(`
     mutation CreateBulkChange($request: BulkChangeCreateRequest!) {
   createBulkChange(request: $request) {
     token
     planDigest
+    contractDigest
   }
 }
     `) as unknown as TypedDocumentString<CreateBulkChangeMutation, CreateBulkChangeMutationVariables>;

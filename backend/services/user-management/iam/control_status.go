@@ -269,7 +269,7 @@ func (c *Coordinator) storedStatus(ctx context.Context, key journalKey, release 
 			return nil
 		}
 		*release = row
-		status.Active, status.Fenced, status.Effective = true, false, control.ModeEnforce
+		status.Active, status.Fenced, status.Effective, status.governing = true, false, control.ModeEnforce, row.Epoch
 		return nil
 	})
 	if err != nil {

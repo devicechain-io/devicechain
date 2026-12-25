@@ -297,3 +297,19 @@ func TestSilenceNamesTheWritersThatDidNotAnswer(t *testing.T) {
 	require.Equal(t, []cr.SilentWriter{{Area: cj.DeviceManagement}, {Area: cj.CommandDelivery, Name: "two", UID: "cd2"}}, silent)
 	require.False(t, other)
 }
+
+// A second pod that is starting has no container yet. The store's own answer still shows
+// every route closed.
+func TestBackgroundLossWaitsForAStartingPod(t *testing.T) {
+	c, _ := coordinatorFixture(t)
+	scan := pinnedScan(t, c)
+	scan.Writers = maps.Clone(scan.Writers)
+	starting := cr.Writer{Name: "starting", UID: "starting", Trusted: true, ExpectedArea: true}
+	scan.Writers[cj.CommandDelivery] = append(slices.Clone(scan.Writers[cj.CommandDelivery]), starting)
+	scan.Blockers = append(slices.Clone(scan.Blockers), cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "starting"})
+	probe := scan
+	c.capable = func(context.Context, string, ...string) cr.Census { return probe }
+	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
+	require.ErrorIs(t, err, errActivationFenced)
+	require.Empty(t, reason)
+}

@@ -89,6 +89,7 @@ func TestDeviceAffinityProvisioning(t *testing.T) {
 		t.Fatalf("minting the runtime and owner Secrets returned %d logins: %v", len(logins), err)
 	}
 	settleStringDataLikeAnAPIServer(t, client)
+	mintPurgeSecret(t, client, st)
 	gens, err := areaDatabaseLoginGenerations(t.Context(), client, st)
 	if err != nil {
 		t.Fatal(err)

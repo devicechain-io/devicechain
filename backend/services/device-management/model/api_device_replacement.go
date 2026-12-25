@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/google/uuid"
@@ -96,7 +98,8 @@ func (api *Api) ReplaceDevice(ctx context.Context, request *DeviceReplaceRequest
 	return api.replaceUnit(ctx, request, actor, now, nil)
 }
 
-// ResumeReplacement requires the original actor and operation. A prepared swap
+// ResumeReplacement requires a named operator and the exact operation; it need
+// not be the one who prepared it (callers check device:write). A prepared swap
 // needs fresh credential input. A committed swap returns its journal entry.
 func (api *Api) ResumeReplacement(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, binding unitswap.Binding) (*DeviceReplaceResult, error) {
 	return api.replaceUnit(ctx, request, actor, now, &binding)
@@ -111,6 +114,12 @@ func (api *Api) ResumeReplacementByOperation(ctx context.Context, request *Devic
 	if api.Replacement == nil {
 		return nil, unitswap.ErrUnavailable
 	}
+	// The lookup below is database work, so the slot is taken first.
+	release, err := api.takeReplacementSlot()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	op, err := api.DeviceReplacementOperation(ctx, request.DeviceToken, operation)
 	if err != nil {
 		return nil, err
@@ -118,10 +127,49 @@ func (api *Api) ResumeReplacementByOperation(ctx context.Context, request *Devic
 	if op == nil {
 		return nil, errors.New("replacement operation was not found for this device")
 	}
-	return api.ResumeReplacement(ctx, request, actor, now, op.binding())
+	binding := op.binding()
+	return api.replaceInSlot(ctx, request, actor, now, &binding)
+}
+
+// ErrReplacementBusy refuses a new attempt or resume before any database work.
+var ErrReplacementBusy = errors.New("another device replacement is running on this instance; try again when it finishes")
+
+// TryAdvisoryLockSession pins a connection across broker waits. Separate API
+// handles can share the same underlying pool.
+var replacementSlots sync.Map // *sql.DB -> struct{}, only while an attempt is running
+
+// takeReplacementSlot admits one replacement per pool, and none on a pool that
+// could not serve anything else while it runs. Without owners there is nothing
+// to wait on, and prepare refuses.
+func (api *Api) takeReplacementSlot() (func(), error) {
+	if api.Replacement == nil {
+		return func() {}, nil
+	}
+	pool, err := api.RDB.Database.DB()
+	if err != nil {
+		return nil, err
+	}
+	// database/sql reports zero for an unlimited pool.
+	if pool.Stats().MaxOpenConnections == 1 {
+		return nil, errors.New("raise maxOpenConnections to at least 2 so device replacement leaves a connection for other requests")
+	}
+	if _, busy := replacementSlots.LoadOrStore(pool, struct{}{}); busy {
+		return nil, ErrReplacementBusy
+	}
+	return func() { replacementSlots.Delete(pool) }, nil
 }
 
 func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, resume *unitswap.Binding) (*DeviceReplaceResult, error) {
+	release, err := api.takeReplacementSlot()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return api.replaceInSlot(ctx, request, actor, now, resume)
+}
+
+// replaceInSlot runs with the pool's replacement slot already held.
+func (api *Api) replaceInSlot(ctx context.Context, request *DeviceReplaceRequest, actor string, now time.Time, resume *unitswap.Binding) (*DeviceReplaceResult, error) {
 	var devices []*Device
 	var err error
 	pinned := resume != nil && api.Replacement != nil
@@ -144,7 +192,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 
 	var op UnitReplacement
 	if pinned {
-		op, err = api.prepareUnit(ctx, device, actor, resume)
+		op, err = api.prepareUnit(ctx, device, actor, resume, request.Confirmation)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +235,7 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	}
 
 	if !pinned {
-		op, err = api.prepareUnit(ctx, device, actor, nil)
+		op, err = api.prepareUnit(ctx, device, actor, nil, request.Confirmation)
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +247,11 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 	if err := api.checkPreparedUnit(ctx, op.binding()); err != nil {
 		return nil, err
 	}
-	if err := api.Replacement.Drain(ctx, op.binding(), op.activation); err != nil {
+	open, err := api.Replacement.Drain(ctx, op.binding(), device.Token, op.activation)
+	if err != nil {
+		return nil, err
+	}
+	if err := request.Confirmation.record(replacement, op, open); err != nil {
 		return nil, err
 	}
 
@@ -297,6 +349,15 @@ func (api *Api) replaceUnit(ctx context.Context, request *DeviceReplaceRequest, 
 		*credential, *replacement = initialCredential, initialReplacement
 		if err := api.qualifyUnit(tx, op.binding(), op.activation); err != nil {
 			return err
+		}
+		if op.activation == (control.PolicyStamp{}) {
+			routes, err := api.unitRoutesInUse(tx, device.ID)
+			if err != nil {
+				return err
+			}
+			if replacement.CoveredRoutes, err = json.Marshal(routes); err != nil {
+				return err
+			}
 		}
 		if err := boundedUnitWrite(tx, func() error { return writeReplacement(tx) }); err != nil {
 			return err

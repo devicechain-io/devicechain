@@ -3036,7 +3036,11 @@ CREATE TABLE "device-management".device_replacements (
  new_credential_token character varying(128) NOT NULL,
  new_credential_type character varying(32) NOT NULL,
  prior_unit_enabled boolean DEFAULT false NOT NULL,
- prior_unit_released_at timestamp with time zone
+ prior_unit_released_at timestamp with time zone,
+ guarantee character varying(32),
+ confirmation_reason character varying(1024),
+ open_updates jsonb,
+ covered_routes jsonb
 );
 CREATE TABLE "device-management".device_revocation_issuers (
  id bigint NOT NULL,

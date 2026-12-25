@@ -4108,6 +4108,24 @@ type DeviceCertificateRenewal {
     supersededAt: String
 }
 
+"""What the server knew, at a replacement, about work meant for the old device."""
+enum DeviceReplacementGuarantee {
+    """Nothing meant for the old device can reach the new one."""
+    FULL
+    """
+    The actor accepted what the server could not exclude, see DeviceReplaceConfirmation.
+    """
+    OPERATOR_CONFIRMED
+}
+
+"""A firmware message to the old device whose end was not proven."""
+type DeviceReplacementOpenUpdate {
+    """The ticket of the message."""
+    ticket: String!
+    """The UID of the update-management pod that held it."""
+    podUid: String!
+}
+
 """
 One append-only record of a physical unit swap: the failed hardware was retired and a new unit bound
 to the same logical device identity, so the device's events, alarms, relationships, group membership
@@ -4115,6 +4133,23 @@ and command vocabulary carry forward unbroken. Written only by replaceDevice; it
 updated nor deleted and carries no token.
 """
 type DeviceReplacement {
+    """
+    What the server knew about work meant for the old device. Null when it was not recorded, as for
+    every replacement made before this was kept: do not read null as FULL.
+    """
+    guarantee: DeviceReplacementGuarantee
+    """Why the actor confirmed the replacement. Null unless guarantee is OPERATOR_CONFIRMED."""
+    confirmationReason: String
+    """
+    The firmware messages to the old device that had not ended and that the actor accepted. Null
+    unless guarantee is OPERATOR_CONFIRMED.
+    """
+    openUpdates: [DeviceReplacementOpenUpdate!]
+    """
+    The routes outside the device's own MQTT session that the confirmation covered, as they were at
+    the replacement. Null when the tenant enforced claims or nothing was recorded.
+    """
+    coveredRoutes: [String!]
     """Server-assigned numeric identifier, as a string."""
     id: ID!
     """When the record was written, as an RFC 3339 timestamp."""
@@ -4286,6 +4321,27 @@ type DeviceConfigurationRevisionSearchResults {
 }
 
 """
+An operator's confirmation of a replacement. An open command send or a device session that is not
+proven ended still refuses the replacement. In a tenant that does not enforce claims it covers two
+things: a command that was fetched over HTTP or taken by an adapter before the replacement, which may
+still run on the old or the new device and may be shown as failed, and what reaches the device outside
+its own MQTT session, for example through a gateway. A refusal without a confirmation names those
+routes, and warns when the instance does not require device authentication. A tenant that enforces
+claims gets no such warning when there is nothing to confirm.
+"""
+input DeviceReplaceConfirmation {
+    """Why the replacement goes ahead. Not blank, at most 1024 characters."""
+    reason: String!
+    """
+    The tickets of the firmware messages accepted as still open, exactly as a refusal lists them.
+    Every one that is still open must be named. Firmware meant for the old device may still be
+    offered to the new one, without a time limit while the process of the listed pod could be
+    running, so stop its node first.
+    """
+    openUpdates: [String!]
+}
+
+"""
 What a caller sends to swap the physical unit behind a device identity. It carries no device
 identity fields on purpose: there is no token, external id, device type or name, so a replacement
 cannot move the identity, the business key or the profile binding. Rotate credentials, not identity.
@@ -4324,6 +4380,11 @@ input DeviceReplaceRequest {
     the replacement, not on the device.
     """
     unitIdentifier: String
+    """
+    Accepts what the server cannot exclude about the old device. Needed when the tenant does not
+    enforce claims, or when a refusal lists firmware messages that have not ended. Leave it out otherwise.
+    """
+    confirmation: DeviceReplaceConfirmation
 }
 
 """The durable progress of a device swap."""
@@ -10049,10 +10110,11 @@ type Mutation {
         request: DeviceReplaceRequest!
     ): DeviceReplaceResult!
     """
-    Continues a prepared swap. Requires device:write, the original operator, and qualified replacement services.
-    Supply the incoming credential details again if the swap is still prepared. A swap that has already
-    committed returns its record without a credential; if the credential was never shown, issue a new one
-    for the device with createDeviceCredential.
+    Continues a prepared swap. Requires device:write and qualified replacement services; the operator need not
+    be the one who prepared the swap, and the audit journal records who resumed it. Supply the incoming
+    credential details, and any confirmation, again if the swap is still prepared. A swap that has already committed returns its
+    record without a credential; if the credential was never shown, issue a new one for the device with
+    createDeviceCredential.
     """
     resumeDeviceReplacement(
         """The durable operation ID."""

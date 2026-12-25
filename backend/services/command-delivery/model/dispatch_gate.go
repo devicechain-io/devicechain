@@ -183,11 +183,14 @@ func unresolvedStates(tx *gorm.DB) *gorm.DB {
 	return tx.Where("state IN ?", []h.AttemptState{h.Reserved, h.InFlight, h.Unknown})
 }
 
+// Receipt phases that say an attempt ended with its delivery unknown.
+var endedPhases = []string{string(h.HolderStopped), string(h.OperatorAssumed)}
+
 // outstandingCommand matches a command that its current attempt still governs:
 // unresolved sends, refusals awaiting an answer and spent, uncertain sends
 // must all be excluded from requeue and nonce rotation.
 func outstandingCommand(tx *gorm.DB) *gorm.DB {
-	stopped := tx.Model(&handoffReceipt{}).Select("1").Where("phase = ?", string(h.HolderStopped)).
+	stopped := tx.Model(&handoffReceipt{}).Select("1").Where("phase IN ?", endedPhases).
 		Where("tenant_id = command_dispatch_reservations.tenant_id AND incarnation = command_dispatch_reservations.incarnation").
 		Where("request_id = command_dispatch_reservations.request_id")
 	return tx.Model(&dispatchReservation{}).Select("1").

@@ -66,6 +66,8 @@ type ControlStatus struct {
 	RevisionProvisional                   bool
 	Fenced, DeviceAck, CommandAck, Active bool
 	Blockers                              []cj.ReadinessBlocker
+
+	governing int64 // the release in force when Active. A cancelled return has a later Epoch.
 }
 
 // The admin request has no fields for an epoch, census, proofs or capability.
@@ -86,7 +88,6 @@ type Coordinator struct {
 	// Each is touched by one task only.
 	renewalSlow bool   // RenewReleased's last pass was too slow, and said so
 	renewalFrom string // the tenant that RenewReleased starts with
-	reviewed    string // ReviewReleased's last tenant
 	losses      *lossWatch
 }
 

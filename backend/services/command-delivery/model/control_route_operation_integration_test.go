@@ -12,14 +12,16 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	j "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/ownerqual"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 // The owner serves an ENFORCE activation only with its routes, and stages it only while it
-// holds the closures and the CLEAN history the manifest names. This build proves no HTTP
-// response cleared, so the test supplies that part and shows the refusal without it.
+// holds the closures and the CLEAN history the manifest names. This build qualifies no
+// transport, so the test does, and shows the refusal without it.
 func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 	api, ctx, sys := historyPostgres(t, "dcclaimsrouteop")
 	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, control_activation_rounds, control_activation_aborts, control_activation_undo`).Error)
@@ -32,25 +34,15 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 		_, err = api.SettleCommandRoute(ctx, route)
 		require.NoError(t, err)
 	}
-	shipped := ownRouteParts
-	t.Cleanup(func() { ownRouteParts = shipped })
-	responses := true
-	qualified := func(tx *gorm.DB, b j.ActivationBinding) ([]j.RouteComponentEvidence, error) {
-		out := adapterEvidence(key, true)
-		err := commandRouteEvidence(tx, &out, key)
-		parts := out.RouteComponents
-		if i := slices.IndexFunc(parts, func(c j.RouteComponentEvidence) bool { return c.Part == "CLAIMS_CLOSED" }); responses && i >= 0 {
-			clear := parts[i]
-			clear.Part = "RESPONSES_CLEAR"
-			parts = append(parts, clear)
-		}
-		return parts, err
-	}
 	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+	// A single database records its closures at generation 0, whatever the placement table says.
+	op.PlacementEpoch = 1
 	o := ownerqual.New(t, op.Boot)
+	o.Table.Generation = 1
 	api.PlacementMirror = o.Mirror
-	own, err := qualified(sys, op.ActivationBinding)
-	require.NoError(t, err)
+	qualified := adapterEvidence(key, true)
+	require.NoError(t, commandRouteEvidence(sys, &qualified, key))
+	own := qualified.RouteComponents
 	require.Len(t, own, 7)
 	round := o.NewRound(t, j.CommandDelivery, op.ActivationProof, own, 1)
 	step := func(r ownerqual.Round, kind j.ReceiptKind) error {
@@ -74,11 +66,18 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 	legacy.Action = j.ReceiptStaged
 	require.ErrorIs(t, o.Plain(t, api, ctx, legacy), errControlDeferred, "no legacy ENFORCE")
 
-	require.ErrorIs(t, step(round, j.ReceiptStaged), errControlDeferred, "the shipped build proves no response cleared")
-	ownRouteParts = qualified
-	responses = false
-	require.ErrorIs(t, step(round, j.ReceiptStaged), errControlDeferred, "RESPONSES_CLEAR has no evidence")
-	responses = true
+	require.ErrorIs(t, step(round, j.ReceiptStaged), errControlDeferred, "the shipped build qualifies no transport")
+	shipped := buildCapability
+	t.Cleanup(func() { buildCapability = shipped })
+	buildCapability = qualified
+	api.ControlJournal = j.New(nil, api.RDB, j.StageCommandEnqueue, nil)
+	full, err := api.ControlReadiness(ctx, op.TenantId)
+	bound := op
+	require.NoError(t, api.CheckRelease(o.Bind(t, ctx, &bound)), "a release is renewed on the same capability")
+	api.ControlJournal = nil
+	require.NoError(t, err)
+	require.Equal(t, ReadinessProbe(op.TenantId).Transports, full.Transports)
+	require.Equal(t, own, full.RouteComponents, "the full read and the locked reread judge one capability")
 	for i := range own {
 		wrong := slices.Clone(own)
 		wrong[i].Digest = slices.Repeat([]byte{9}, 32)
@@ -109,6 +108,20 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 	require.Error(t, step(round, j.ReceiptStaged), "a delayed request of the round before")
 	require.NoError(t, step(second, j.ReceiptWritersIdle))
 
+	// The stage relies on this record, so a close may not replace it, even a damaged one.
+	closing := `UPDATE control_route_exclusions SET closing_at = closing_at + ? * interval '1 second' WHERE route = ?`
+	require.NoError(t, sys.Exec(closing, -1, RouteMarkCommandSent).Error)
+	_, err = api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "again")
+	require.ErrorIs(t, err, ErrCommandRouteFenced)
+	owner := sys.Begin()
+	defer owner.Rollback()
+	require.NoError(t, owner.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 20270405000106))", op.TenantId).Error)
+	_, err = api.CloseCommandRoute(ctx, RouteMarkCommandSent, "ops", "again")
+	require.True(t, rdb.IsLockNotAvailable(err), "a close waits for the activation's own transaction: %v", err)
+	require.NoError(t, owner.Rollback().Error)
+	require.NoError(t, sys.Exec(closing, 1, RouteMarkCommandSent).Error)
+	require.NoError(t, step(second, j.ReceiptWritersIdle))
+
 	// One old adapter grant exposes the history. Only ABORT still answers.
 	require.NoError(t, sys.Exec(`UPDATE control_external_route_history SET state = 'EXPOSED', generation = generation + 1`).Error)
 	require.ErrorIs(t, step(second, j.ReceiptWritersIdle), errControlDeferred)
@@ -132,19 +145,24 @@ func TestClaimsV20CDRouteOperationPostgres(t *testing.T) {
 func TestClaimsV20CDHeldRouteRecoveryPostgres(t *testing.T) {
 	api, ctx, sys := historyPostgres(t, "dcclaimsrouterec")
 	require.NoError(t, sys.Exec(`TRUNCATE command_dispatch_gates, control_activation_rounds, control_activation_aborts, control_activation_undo, control_delivery_holds`).Error)
+	ownerqual.RaiseWriterFloor(t, sys, j.CommandDelivery)
+	key := historyKey(t, api, ctx)
+	require.NoError(t, initializeCleanHistory(api.RDB.DB(ctx), key))
+	for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull} {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+		_, err = api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	qualified := adapterEvidence(key, true)
+	require.NoError(t, commandRouteEvidence(sys, &qualified, key))
+	shipped := buildCapability
+	t.Cleanup(func() { buildCapability = shipped })
+	buildCapability = qualified
 	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
 	o := ownerqual.New(t, op.Boot)
 	api.PlacementMirror = o.Mirror
-	shipped := ownRouteParts
-	t.Cleanup(func() { ownRouteParts = shipped })
-	var own []j.RouteComponentEvidence
-	for _, need := range j.RouteRequirements() {
-		if need.Owner == j.CommandDelivery {
-			own = append(own, j.RouteComponentEvidence{Route: need.Route, Part: need.Part, Generation: 1, Digest: slices.Repeat([]byte{4}, 32), AdmissionGeneration: 1})
-		}
-	}
-	ownRouteParts = func(*gorm.DB, j.ActivationBinding) ([]j.RouteComponentEvidence, error) { return own, nil }
-	round := o.NewRound(t, j.CommandDelivery, op.ActivationProof, own, 1)
+	round := o.NewRound(t, j.CommandDelivery, op.ActivationProof, qualified.RouteComponents, 1)
 	recovery := round
 	recovery.Recovery = true
 	step := func(r ownerqual.Round, kind j.ReceiptKind) error {
@@ -159,7 +177,7 @@ func TestClaimsV20CDHeldRouteRecoveryPostgres(t *testing.T) {
 		return o.Route(t, api, ctx, r, op)
 	}
 	require.NoError(t, step(round, j.ReceiptStaged))
-	own = nil
+	require.NoError(t, sys.Exec(`UPDATE control_external_route_history SET state = 'EXPOSED', generation = generation + 1`).Error)
 	require.ErrorIs(t, step(round, j.ReceiptAck), errControlDeferred, "the parts are gone")
 	require.ErrorIs(t, step(recovery, j.ReceiptAck), errControlDeferred, "no hold, no recovery")
 	deliver := func(msg j.DeliveryOperation, proof j.ActivationProof) error {
@@ -196,4 +214,42 @@ func TestClaimsV20CDHeldRouteRecoveryPostgres(t *testing.T) {
 	active, err := api.commandActivation(api.RDB.DB(ctx))
 	require.NoError(t, err)
 	require.False(t, active.Verified)
+}
+
+type movingShard struct{ generation uint64 }
+
+func (s *movingShard) ShardGroup(string) (int, error)             { return 0, nil }
+func (s *movingShard) ShardPlacement(string) (int, uint64, error) { return 0, s.generation, nil }
+
+// Another tenant's move advances the placement table. This tenant's closures and history
+// stay where its activation pinned them, so its release is still renewed.
+func TestClaimsV20CDReleaseOutlivesAnotherTenantsMovePostgres(t *testing.T) {
+	api, ctx, sys := historyPostgres(t, "dcclaimsmove")
+	ownerqual.RaiseWriterFloor(t, sys, j.CommandDelivery)
+	shard := &movingShard{1}
+	unused, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.EnableSharding(shard, map[int]*gorm.DB{1: unused}))
+	key := historyKey(t, api, ctx)
+	require.NoError(t, initializeCleanHistory(api.RDB.DB(ctx), key))
+	for _, route := range []string{RouteMarkCommandSent, RouteConfirmCommandDispatch, RouteHTTPPull} {
+		_, err := api.CloseCommandRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+		_, err = api.SettleCommandRoute(ctx, route)
+		require.NoError(t, err)
+	}
+	shipped := buildCapability
+	t.Cleanup(func() { buildCapability = shipped })
+	buildCapability = adapterEvidence(key, true)
+	api.ControlJournal = j.New(nil, api.RDB, j.StageCommandEnqueue, nil)
+	op := commandOwnerFixture(control.ModeEnforce, time.Now().UTC().Truncate(time.Microsecond))
+	op.PlacementEpoch = 1
+	o := ownerqual.New(t, op.Boot)
+	shard.generation, o.Table.Generation = 2, 2
+	api.PlacementMirror = o.Mirror
+	bound := o.Bind(t, ctx, &op)
+	require.NoError(t, api.CheckRelease(bound))
+	full, err := api.ControlReadiness(bound, op.TenantId)
+	require.NoError(t, err)
+	require.Len(t, full.RouteComponents, 7)
 }

@@ -30,10 +30,12 @@ import (
 const (
 	ownerConns                            = 256
 	ownerRequests, ownerRequestsPerSource = 300, 10
-	ownerRequestWindow                    = 10 * time.Second
-	ownerConcurrent                       = 8
-	ownerConcurrentPerSource              = 2
-	ownerRequestTimeout                   = 5 * time.Second
+	// One request brings all credentials of one tenant. 500 tenants need about 60 in a window.
+	tenantRequests, tenantRequestsPerSource = 300, 100
+	ownerRequestWindow                      = 10 * time.Second
+	ownerConcurrent                         = 8
+	ownerConcurrentPerSource                = 2
+	ownerRequestTimeout                     = 5 * time.Second
 )
 
 // servingPair parses the mounted key pair only when its bytes change, so a rotation needs

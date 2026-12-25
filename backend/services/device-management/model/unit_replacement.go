@@ -54,10 +54,12 @@ type ReplacementOwners interface {
 	RouteProof(*gorm.DB, *Device) (ReplacementProof, error)
 	Exchange(context.Context, string, unitswap.Binding, uint) (unitswap.Receipt, error)
 	// Admit runs before anything is prepared or closed. It returns the claims
-	// activation that Drain and Qualify must find unchanged.
+	// activation that Drain and Qualify must find unchanged, zero for a tenant that
+	// does not enforce claims.
 	Admit(*gorm.DB) (control.PolicyStamp, error)
-	// Drain refuses while an earlier send to the outgoing unit has not ended.
-	Drain(context.Context, unitswap.Binding, control.PolicyStamp) error
+	// Drain refuses while an earlier command send to the outgoing unit, named by its
+	// device token, has not ended. It returns the firmware publications that have not.
+	Drain(context.Context, unitswap.Binding, string, control.PolicyStamp) ([]unitswap.OpenUpdate, error)
 	// Qualify reads the activation again inside the swap and pins it through commit.
 	Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error
 }
@@ -80,6 +82,13 @@ type UnitReplacement struct {
 	CommandsReleased, UpdatesReleased *time.Time
 	// activation is what Admit returned for this attempt. A resume reads its own.
 	activation control.PolicyStamp
+	// notice is what an operator must read before confirming, for a tenant that does not enforce claims.
+	notice string
+}
+
+// AuditLabel names the device and operation in the audit journal.
+func (op UnitReplacement) AuditLabel() string {
+	return fmt.Sprintf("device #%d replacement %s", op.DeviceID, op.Operation)
 }
 
 func (op UnitReplacement) binding() unitswap.Binding {
@@ -653,7 +662,7 @@ func (api *Api) DeviceReplacementOperation(ctx context.Context, deviceToken, ope
 	return &op, err
 }
 
-func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume *unitswap.Binding) (UnitReplacement, error) {
+func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume *unitswap.Binding, confirm *ReplacementConfirmation) (UnitReplacement, error) {
 	var op UnitReplacement
 	if api.Replacement == nil {
 		return op, unitswap.ErrUnavailable
@@ -663,6 +672,7 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		return op, gorm.ErrInvalidTransaction
 	}
 	var stamp control.PolicyStamp
+	var notice string
 	err := db.Transaction(func(tx *gorm.DB) error {
 		incarnation, err := unitswap.ReadIncarnation(tx, d.TenantId)
 		if err != nil {
@@ -678,18 +688,35 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		if err != nil {
 			return err
 		}
-		if err := api.requireUnitMQTT(tx, d.ID); err != nil {
+		if stamp != (control.PolicyStamp{}) {
+			err = api.requireUnitMQTT(tx, d.ID)
+		} else {
+			notice, err = api.unenforcedNotice(tx, d.ID)
+		}
+		if err != nil {
 			return err
 		}
+		if resume == nil {
+			if err := confirm.check(stamp, notice); err != nil {
+				return err
+			}
+		}
 		if resume != nil {
+			if actor == "" {
+				return errors.New("a replacement can only be resumed by a named operator")
+			}
 			if resume.Validate(ctx) != nil || resume.DeviceID != d.ID || !resume.Incarnation.Epoch.Equal(incarnation.Epoch) {
 				return unitswap.ErrBlocked
 			}
 			if err := operationRow(tx, *resume).Take(&op).Error; err != nil {
 				return err
 			}
-			if actor == "" || op.Actor != actor {
-				return errors.New("only the operator who prepared this replacement can resume it")
+			// Any operator with the device permission may resume, so a device is
+			// never left blocked by the absence of the one who prepared it. The
+			// row keeps the preparer. This unchanged write gives the audit journal
+			// the resumer, in this transaction, before any owner or broker is called.
+			if err := tx.WithContext(rdb.WithAuditActor(ctx, actor)).Model(&op).UpdateColumn("actor", op.Actor).Error; err != nil {
+				return err
 			}
 			if op.Generation != nil {
 				return nil
@@ -740,7 +767,7 @@ func (api *Api) prepareUnit(ctx context.Context, d *Device, actor string, resume
 		}
 		return tx.Create(&op).Error
 	}, readCommittedTx(db)...)
-	op.activation = stamp
+	op.activation, op.notice = stamp, notice
 	return op, err
 }
 
@@ -896,8 +923,11 @@ func (api *Api) qualifyUnit(tx *gorm.DB, b unitswap.Binding, active control.Poli
 	if op.CommandsClosed == nil || op.UpdatesClosed == nil {
 		return unitswap.ErrBlocked
 	}
-	if err := api.requireUnitMQTT(tx, b.DeviceID); err != nil {
-		return err
+	// Without enforcement the operator's confirmation covers the routes.
+	if active != (control.PolicyStamp{}) {
+		if err := api.requireUnitMQTT(tx, b.DeviceID); err != nil {
+			return err
+		}
 	}
 	if err := api.Replacement.Qualify(tx, b, active); err != nil {
 		return err

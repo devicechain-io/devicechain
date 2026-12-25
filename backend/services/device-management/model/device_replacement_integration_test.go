@@ -19,14 +19,120 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
+func TestReplacementSlotPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	api, ctx := f.api, f.ctx
+	pool, err := f.mgr.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(2)
+	a := seedReplacementDevice(t, api, ctx, "first")
+	b := seedReplacementDevice(t, api, ctx, "second")
+	c := seedReplacementDevice(t, api, ctx, "pending")
+	bearer := "outgoing-credential-" + f.tenant
+	seedCredential(t, api, ctx, b.Token, "old", bearer, true, nil)
+	op, err := api.prepareUnit(ctx, c, "tech", nil, nil)
+	require.NoError(t, err)
+	var prepared UnitReplacement
+	require.NoError(t, operationRow(f.mgr.DB(ctx), op.binding()).Take(&prepared).Error)
+	peer := NewApi(&rdb.RdbManager{Database: f.mgr.Database.WithContext(ctx)})
+	peer.DeviceSecretKey, peer.Replacement = api.DeviceSecretKey, testBoundary{}
+	resume := func() error {
+		_, err := peer.ResumeReplacement(ctx, &DeviceReplaceRequest{DeviceToken: c.Token}, "tech", time.Now(), op.binding())
+		return err
+	}
+	independent := newPgFixture(t)
+	replacementFixture(t, independent)
+	seedReplacementDevice(t, independent.api, independent.ctx, "independent")
+
+	broker := handoffqual.ArmCheckpoint(handoffqual.AtWire)
+	attempt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	api.Replacement = testBoundary{clear: func(unitswap.Binding) error {
+		return broker.Hit(attempt, handoffqual.Mark{Point: handoffqual.AtWire})
+	}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := api.ReplaceDevice(attempt, &DeviceReplaceRequest{DeviceToken: a.Token}, "tech", time.Now())
+		done <- err
+	}()
+	require.NoError(t, broker.Wait(ctx))
+	require.Equal(t, 1, pool.Stats().InUse)
+	_, err = independent.api.ReplaceDevice(independent.ctx, &DeviceReplaceRequest{DeviceToken: "independent"}, "tech", time.Now())
+	require.NoError(t, err)
+
+	// An ordinary request can use the last connection. Keep it checked out
+	// afterwards to prove even the first lookup cannot queue behind it.
+	read, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	devices, err := api.DevicesByToken(read, []string{b.Token})
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	conn, err := pool.Conn(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	before := pool.Stats().WaitCount
+	_, err = peer.ReplaceDevice(read, &DeviceReplaceRequest{DeviceToken: b.Token}, "tech", time.Now())
+	require.ErrorIs(t, err, ErrReplacementBusy)
+	require.Equal(t, before, pool.Stats().WaitCount)
+	require.NoError(t, conn.Close())
+	require.ErrorIs(t, resume(), ErrReplacementBusy)
+	_, err = peer.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: b.Token}, "tech", time.Now())
+	require.ErrorIs(t, err, ErrReplacementBusy)
+
+	require.EqualValues(t, 2, f.count(&UnitReplacement{}))
+	live, err := api.AuthenticateDeviceConnect(ctx, accessToken(bearer), time.Now())
+	require.NoError(t, err)
+	require.True(t, live.ConnectUnit.Checked)
+	require.False(t, live.ConnectUnit.Pending)
+	var unchanged UnitReplacement
+	require.NoError(t, operationRow(f.mgr.DB(ctx), op.binding()).Take(&unchanged).Error)
+	require.Equal(t, prepared, unchanged)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	require.NoError(t, resume())
+}
+
+func TestReplacementSlotReleasePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	replacementFixture(t, f)
+	d := seedReplacementDevice(t, f.api, f.ctx, "panic")
+	swap := func() error {
+		_, err := f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "tech", time.Now())
+		return err
+	}
+	var pending unitswap.Binding
+	f.api.Replacement = testBoundary{clear: func(b unitswap.Binding) error {
+		pending = b
+		panic("broker")
+	}}
+	require.PanicsWithValue(t, "broker", func() { _ = swap() })
+	f.api.Replacement = testBoundary{drain: unitswap.ErrUnavailable}
+	resume := func() error {
+		_, err := f.api.ResumeReplacement(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "tech", time.Now(), pending)
+		return err
+	}
+	require.ErrorIs(t, resume(), unitswap.ErrUnavailable)
+	f.api.Replacement = testBoundary{reply: func(r unitswap.Receipt) (unitswap.Receipt, error) {
+		// A resume owns the slot through post-commit release as well.
+		_, err := f.api.ReplaceDevice(f.ctx, &DeviceReplaceRequest{DeviceToken: "absent"}, "tech", time.Now())
+		require.ErrorIs(t, err, ErrReplacementBusy)
+		return r, nil
+	}}
+	require.NoError(t, resume())
+	f.api.Replacement = testBoundary{}
+	require.NoError(t, swap())
+}
+
 // Concurrent attempts now compete for the same outgoing generation.
-// Force twenty retries of one prepared operation. Only one can commit.
+// Race retries from two pools so the database fence still has to arbitrate.
 func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 	f := newPgFixture(t)
 	f.api.SessionKicker = nil
@@ -35,12 +141,11 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 	defer cancel()
 	d := seedReplacementDevice(t, f.api, ctx, "replacement-race")
 	seedCredential(t, f.api, ctx, d.Token, "original", "original-bearer-0123456789abcdefghij", true, nil)
-	op, err := f.api.prepareUnit(ctx, d, "operator", nil)
+	op, err := f.api.prepareUnit(ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, f.api.exchangeUnit(ctx, op))
-	pool, err := f.mgr.Database.DB()
-	require.NoError(t, err)
-	pool.SetMaxOpenConns(25)
+	peer := NewApi(newPostgresRdbManager(t))
+	peer.DeviceSecretKey, peer.Replacement = f.api.DeviceSecretKey, testBoundary{}
 	tx, waiting := holdDeviceRow(t, f.api, ctx, d.ID)
 	const writers = 20
 	type attempt struct {
@@ -48,9 +153,11 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 		err    error
 	}
 	attempts := make(chan attempt, writers)
-	for range writers {
+	for i := range writers {
+		writer := []*Api{f.api, peer}[i%2]
 		go func() {
-			result, err := f.api.ResumeReplacement(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
+			// Not the operator who prepared it.
+			result, err := writer.ResumeReplacement(ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "second", time.Now(), op.binding())
 			attempts <- attempt{result, err}
 		}()
 	}
@@ -59,6 +166,9 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 	wins := 0
 	for range writers {
 		got := <-attempts
+		if errors.Is(got.err, ErrReplacementBusy) {
+			continue
+		}
 		if got.err != nil {
 			require.ErrorIs(t, got.err, unitswap.ErrBlocked)
 		} else if got.result.NewCredential != nil {
@@ -70,6 +180,17 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 	db := f.api.RDB.DB(ctx)
 	require.NoError(t, db.Where("device_id = ?", d.ID).Find(&journal).Error)
 	require.Len(t, journal, 1)
+	require.Equal(t, "second", journal[0].Actor)
+	var kept UnitReplacement
+	require.NoError(t, operationRow(db, op.binding()).Take(&kept).Error)
+	require.Equal(t, "operator", kept.Actor)
+	var audited int64
+	require.NoError(t, db.Model(&rdb.AuditEvent{}).Where("table_name LIKE ? AND operation = ? AND actor = ? AND entity_label LIKE ?",
+		"%unit_replacements", "update", "second", "%"+op.Operation).Count(&audited).Error)
+	require.Positive(t, audited)
+	other := core.WithTenant(ctx, f.tenant+"-other")
+	_, err = f.api.ResumeReplacement(other, &DeviceReplaceRequest{DeviceToken: d.Token}, "second", time.Now(), op.binding())
+	require.ErrorIs(t, err, unitswap.ErrBlocked)
 	require.Equal(t, []string{"original"}, journal[0].RetiredCredentialTokenList())
 	var live []DeviceCredential
 	require.NoError(t, db.Where("device_id = ? AND enabled", d.ID).Find(&live).Error)
@@ -86,7 +207,7 @@ func TestReplacementOldWriterVetoPostgres(t *testing.T) {
 	d := seedReplacementDevice(t, api, ctx, "old")
 	seedCredential(t, api, ctx, d.Token, "original", "original-bearer-0123456789abcdefghij", true, nil)
 	db := mgr.DB(ctx)
-	op, err := api.prepareUnit(ctx, d, "operator", nil)
+	op, err := api.prepareUnit(ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	sys := mgr.Database.WithContext(core.WithSystemContext(ctx))
 	for range 2 {
@@ -215,7 +336,7 @@ func TestReplacementClaimAcrossClosurePostgres(t *testing.T) {
 					done <- err
 				}()
 				deleteRacePID(t, f.ctx, reached)
-				op, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+				op, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 				require.NoError(t, err)
 				if release {
 					_, err = f.api.ResumeReplacement(f.ctx, &DeviceReplaceRequest{DeviceToken: d.Token}, "operator", time.Now(), op.binding())
@@ -347,7 +468,7 @@ func TestReplacementResetAcrossPreparePostgres(t *testing.T) {
 		done <- err
 	}()
 	deleteRacePID(t, f.ctx, reached)
-	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	resume()
 	err = <-done
@@ -377,7 +498,7 @@ func TestReplacementCertificateSettlementPostgres(t *testing.T) {
 	claim, err := f.api.InitiateDeviceClaim(f.ctx, &DeviceClaimInitiateRequest{DeviceToken: result.DeviceToken, ClaimSecret: "original"})
 	require.NoError(t, err)
 	require.NoError(t, db.Model(claim).UpdateColumn("claim_secret", "old-pod").Error)
-	op, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	op, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	check := func(committed bool) {
 		t.Helper()
@@ -641,7 +762,7 @@ func TestReplacementCancelObservedVersionPostgres(t *testing.T) {
 	stale := <-done
 	require.NoError(t, stale.err)
 	require.False(t, stale.changed, "cancel spent a later proof")
-	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil)
+	_, err := f.api.prepareUnit(f.ctx, d, "operator", nil, nil)
 	require.NoError(t, err)
 	changed, err := f.api.CancelDeviceClaim(f.ctx, d.Token)
 	require.NoError(t, err)

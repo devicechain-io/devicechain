@@ -96,6 +96,7 @@ Subject is the process key ID for HANDOFFS_CLEAR, the pod UID for ISSUER_IDLE an
 | `abort-authorization` | user-management | its ABORT receipt, the bytes an owner stores with its tombstone |
 | `release-authorization` | user-management | its RELEASE receipt, the bytes an owner stores with its release |
 | `publisher-start` | command-delivery process key | one-time startup challenge, live container and original node |
+| `publisher-decision-v1` | user-management | an operator's decision about the open sends of one command-delivery process that no review can clear |
 | `key-endorsement` | user-management | an owner's per-boot key, at enrolment |
 | `activation-binding` | user-management | a request to one owner process for one receipt (`OwnerOperation`) |
 | `owner-operation` | an owner's per-boot key | the answer to that request (`OwnerReceipt`) |
@@ -191,13 +192,14 @@ qualified itself and the listener observation. A digest covers:
 | --- | --- |
 | CLOSED, TYPES_CLOSED, CLAIMS_CLOSED, LEASE_CLOSED | the owner's CLOSED record and its `closureDigest` |
 | PUBLISHERS_CLEAR | the same record, reported only while no publish is unfinished |
+| RESPONSES_CLEAR | the CLAIMS_CLOSED record: from CLOSED on, command-delivery refuses every acknowledgement |
 | CLEAN | the tenant's one CLEAN history row |
 | LISTENERS_CLEAR, POLICY_PROBED | the MQTT 5 closure the listeners answered for, equal to LEASE_CLOSED. The roster digest covers the listeners |
 
 A missing part is the route's `_EXCLUSION_UNPROVEN` blocker for that tenant and
 names the part. No activation opens with one, so none opens without a manifest
-to pin. Nothing supplies HTTP_PULL RESPONSES_CLEAR, the OTA part with the issuer
-floor, or a listener inventory yet, so every tenant is blocked today.
+to pin. Nothing supplies the OTA part with the issuer floor, a listener
+inventory, or a qualified adapter transport yet, so every tenant is blocked today.
 
 PREPARE asks both owners for their floors, then signs pin and manifest together
 in the CENSUS. Later steps and a takeover read them from that receipt. Every
@@ -616,20 +618,28 @@ Count from before the UPDATE through wire exit. An expired SENT row does not pro
 
 ### Observed clearance (internal only)
 
-In a build that enforces, the `claims_publisher_recovery` task of every user-management replica drives these operations over the owner listener. No purge or ordinary readiness query may initiate clearance. Each step is a signed identify challenge, bound to one container and one deadline, and its answer is bound to that request. Never accept an operator-supplied verdict here. The task sends nothing for a pod that is gone: it logs that the boot keeps blocking.
+In a build that enforces, the `claims_publisher_recovery` task of every user-management replica drives these operations over the owner listener. No purge or ordinary readiness query may initiate clearance. Each step is a signed identify challenge, bound to one container and one deadline, and its answer is bound to that request. Never accept an operator-supplied verdict here. The task sends nothing for a pod that is gone: it logs that the boot keeps blocking until an operator decides (see below).
 
 1. The command owner starts a look against the exact registration in the primary database. It returns a unique look ID. No lock spans remote calls. Each attempt has 30 seconds on the database clock. A missing result, including a crash during the attempt, invalidates the pair.
 2. The census must read the registered node and confirm it is reachable and Ready, even when the pod UID is absent. Require a complete pod inventory, unambiguous pod termination, or a restart with a verified different live process key in the current container. Another registration alone cannot identify the live key. Derive the expected ordinals and pod UIDs from the stable dc-nats StatefulSet and its pods. Refuse missing permissions, uncertain membership or unhealthy nodes.
 3. Device-management uses the census observer's own system connection. Match every expected ordinal to a distinct server and read its whole CONNZ list for the exact name `command-delivery/<boot ID>`. Pages overlap by connection ID, because a connection that leaves moves the later ones down and an offset alone can step over one. A missing or partial answer blocks clearance. Submit failures too, so a reconnect or an incomplete look resets the pair.
 4. Wait at least one minute from the end of the first clean observation before starting the second. Repeat both checks. A change of node UID, broker pod UID or server ID resets the pair, and so does a node lease that was not renewed between the looks. The owner deletes only the locked registration and records both observations and database timestamps together as OBSERVED. A retry after a lost commit response leaves that audit intact.
 
-Every step reads the committed registration under a row lock. A process that lost the answer to its insert adds the same key again and deletes it in one transaction: a review never sees that row, and each side waits for the other. A registration that reads differently from the one on record, for example after a release that describes it differently, restarts the pair. Records of processes that removed their own registration go when the next look starts. A node deleted for good cannot be read, so its boots stay blocked until a ruling says what evidence replaces it.
+Every step reads the committed registration under a row lock. A process that lost the answer to its insert adds the same key again and deletes it in one transaction: a review never sees that row, and each side waits for the other. A registration that reads differently from the one on record, for example after a release that describes it differently, restarts the pair. Records of processes that removed their own registration go when the next look starts. A node deleted for good cannot be read, so its boots stay blocked until an operator decides.
 
 The internal observation sources are separate from ordinary readiness.
 
 * UM keeps terminal and deleting pods in the raw inventory. It checks the registered node UID, Ready heartbeat and taints. The heartbeat can stay the same for five minutes, so the look also carries the renewal time of the node's lease in kube-node-lease, which must be fresh and must advance from one look to the next. It requires the exact container termination or a fresh identify answer from an endorsed same-pod successor. A termination counts only if it is later than the start of the registered process, and a successor only if its container started later than that. The times come from one node clock, and Kubernetes drops the fraction of a second, so equal times are refused. ContainerStatusUnknown, and a pod phase other than Running, Succeeded or Failed, never count as termination. If the node clock is set back between two containers, a blocked row can stay blocked. If it is set back by more than the time between that container's end and the new process start, the end can look later than the start and count for the new process, so node clocks must be corrected gradually, not in steps. CD matches that successor to its own registered container and start. Without authenticated runtime confirmation an absent UID stays blocked, even on a Ready node.
 * UM brackets the broker scan with a stable StatefulSet, its owned, ready revision, and the ID and start of each server container. A server that restarts inside its pod after its last answer changes those. DM brackets CONNZ with per-server topology reports. Each system response must identify the expected pod UID from the downward API. Leaf connections, gateways, incomplete meshes and external routes block the look. Qualified publishers use the instance Service even on reconnect.
 * DM answers an enrolment look with topology only. A clearance look asks for absence as well, and an old or unmarked response cannot establish it.
+
+#### Operator decision
+
+A decision is never automatic, and it is not evidence of clearance. A platform operator with a live sign-in states that the pod or its node was stopped or isolated. User-management accepts the decision only if the pod is gone, its node is gone, or the broker servers changed and the review can therefore never finish. It refuses if the process still answers, or if any server of a stable broker set still has its connection. It checks all of this directly before it signs the decision and calls command-delivery.
+
+The signed decision names the instance, the exact boot and a digest of every tenant incarnation and workload that still has open sends. Command-delivery compares that digest under the registry lock and refuses any difference. It keeps the first signed decision for good, with the operator, reason, incident, checked evidence and database time. The same decision again changes nothing. Another decision for that boot is refused.
+
+An open send can only end as assumed delivered (`OPERATOR_ASSUMED`). It is never sent again, and never recorded as confirmed or as not sent.
 
 These are point-in-time observations. A command issued before switch-on may still arrive just after it. No observation authorizes enforcement or tenant-token reuse.
 
@@ -719,9 +729,10 @@ same readiness snapshot. The writer census still checks every replica.
 The broker's per-boot drain is independent.
 
 With enforcement compiled off there is no history read or write. With the
-fence enabled, a winning mark by token, confirmation or direct pull
-(including reclaim) records EXPOSED and advances the generation in the
-claim transaction. A terminal response, cancellation or expiry cannot
+fence enabled, a winning mark by token or confirmation records EXPOSED and advances the
+generation in the claim transaction. A direct pull or its reclaim does not:
+no adapter receives that command, and HTTP_PULL's own closure and drain
+account for it. A terminal response, cancellation or expiry cannot
 recall the grant. If the local capture is unknown, any CLEAN evidence for
 that token in the store becomes UNKNOWN. Missing history is also UNKNOWN.
 
@@ -1000,11 +1011,20 @@ closure generation, placement or completed purge epoch. The lock is never
 held over the response. The companion table `control_http_pull_exclusions`
 has the same close, settle and reopen protocol as the two routes above.
 
-Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT
-pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
-Even CLOSED is diagnostic only. Terminal status cannot recall an earlier
-response. Response receipts, composite evidence in user-management, and
-stage pins through release are still required. A v1.18 writer can still
+Command-delivery reports OPEN, CLOSING with the sum of attempts on SENT and
+PARKED pull commands, or CLOSED. A stale binding or bad digest gives UNKNOWN.
+The state alone is diagnostic: device-management's exclusion is the other half.
+
+Terminal status cannot recall an earlier response, so CLOSED does not try to.
+A device may act on a command only after its acknowledgement is accepted, and
+`withPullAck` refuses every one from CLOSED on, under the route's shared lock. A
+copy that arrives late, from a stopped replica or a proxy, is therefore never
+acted on. No clock takes part. A device whose acknowledgement was accepted before
+CLOSED may still act later, as an MQTT device that holds its command may. A
+ONEWAY command recorded as done by such an acknowledgement becomes FAILED with
+outcome UNKNOWN if the device asks again. Firmware that acts without reading the
+answer is outside this proof, and so is a v1.18 command-delivery pod, which
+answers without the lock. A v1.18 writer can still
 claim and reclaim during closure without recording exposure. Writer
 admission and a continuous qualified census must exclude such writers,
 and a period of unqualified grants cannot establish clean history.
@@ -1016,15 +1036,9 @@ still discards a partial answer on error and the committed attempts stand.
 A stale binding or a digest that does not match gives UNKNOWN. An attempt
 count that is not positive on a SENT pull command is an error, never zero:
 settlement refuses it, the readiness scan fails, and the route cannot reach
-CLOSED. Three things this closure does not cover, all owed before the route
+CLOSED. Two things this closure does not cover, all owed before the route
 can be reported excluded:
 
-* **A parked attempt is still answerable.** CLOSED counts attempts on SENT
-  commands only. A dual-stack device whose latest presence is LwM2M can have
-  its unacknowledged pull command parked by the stranded-command pass. A
-  PARKED command keeps its dispatch nonce and a response can still be
-  recorded against it, yet it drops out of the count. Count every
-  nonterminal pull attempt that can still be answered.
 * **No writer-admission coverage.** `control_http_pull_exclusions` is not in
   the writer-admission guard's table list, so a writer that is not admitted
   could change it without being refused. Cover it before the interlock floor
@@ -1074,7 +1088,7 @@ only busy still answers the capability probe, so that is a retry too.
 A writer that stays silent while others answer may be a pod that is starting. Its
 silence is a loss only when the same pod was silent in two reviews of that tenant
 at least five minutes apart, with no answer and no other pod in its place between
-them. An area that lists no pod counts in the same way. The times are in memory,
+them. A renewed release is such an answer. An area that lists no pod counts in the same way. The times are in memory,
 so a restart of user-management only delays the record. A writer that answers with
 its guard off, an old release and an unqualified pod are recorded at once.
 
@@ -1164,7 +1178,6 @@ new reservation sites in `TestCommandHandoffSiteInventory`.
 Also before enforcement is switched on:
 
 * Design and build clearing evidence for every command route above. Nothing in this build can clear one, so every activation stops at readiness. Each route needs proof that earlier sends have drained and that it cannot reopen.
-* Prove the HTTP_PULL response drain (see Command routes). User-management already requires both owners’ parts.
 * Prove DESIRED_CONFIGURATION's handoff. A publish that timed out may still sit in the broker connection's reconnect buffer (see Command routes); settlement must wait for an acknowledged handoff, or the buffered message must be dropped on timeout, before a settled closure is relied on.
 * Implement and qualify both owner transactions above, including recovery from an earlier PREPARE and rejection of delayed writes. Require the coordinator checks in the [owner transport table](#owner-transport-enablement-blockers) before allowing an abort.
 * Guarantee that every device-management and command-delivery writer takes the stage interlock on policy refresh, through a rolling upgrade and for as long as stages or tombstones remain. A pod from the previous release refreshes without it, so arming needs writer admission gated on the protocol, not a point-in-time probe. The interlock for that is installed in both stores (`dc_admit_control_writer`) with its floor at 0. Before anyone raises a floor, give old and new pods DISTINCT serving logins: they share the schema owner's login today, so registering it would admit both, and a restricted login cannot read the floor under the current grants. Register only the qualified logins. Raise it in one transaction that first takes ACCESS EXCLUSIVE on `control_writer_admission` with a short `lock_timeout`, and retry: a backup or tenant purge that has used the table holds the lock back, and above floor 0 every writer queues behind the raise meanwhile. The first raise also locks every guarded table without waiting, and fails while one is being written: retry it, or lock the tables beforehand in the same transaction with a short `lock_timeout`. The database refuses a raise without the floor lock, and a raise before every table has its guard. It only counts the enabled guards, so the raise tool must also run the full catalog check in the same transaction: a guard whose condition is always false is counted. A snapshot taken before the raise, imported or older than the interlock included, is refused afterwards. It must hold before an owner accepts PREPARE, because an ABORT cannot restore a projection that a writer ignoring the stage moved. Until then, an owner commits a SHADOW return that such a pod already copied into the projection at exactly the staged revision, so the return does not stall. Any other projection ahead of the stage still refuses COMMIT.

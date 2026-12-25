@@ -15,6 +15,8 @@ import (
 
 func seedTenantUpdateManagement(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "update-management".control_firmware_closures
+		VALUES (?, 'CLOSED', FALSE, 1, 0, 0, 0, now(), NULL, 'drill', 'drill')`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".control_issuer_fences
 		VALUES (?, 'FENCED', 1, 1, 1, sha256('binding'), sha256('census'), now(), NULL, NULL, NULL)`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".control_issuer_receipts

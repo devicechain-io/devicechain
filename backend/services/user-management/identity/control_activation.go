@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -132,14 +133,20 @@ var errDispatchIssuance = errors.New("could not issue dispatch credential")
 
 // IssueReviewedDispatch consumes the enrolment listener's live TokenReview and
 // running container registration. The endorsement pins the process within it.
-func (m *Manager) IssueReviewedDispatch(ctx context.Context, q controljournal.DispatchRequest, boot controljournal.OwnerBoot, until time.Time) (handoff.Certification, error) {
-	scope := q.DispatchScope
-	if !dispatchidentity.OwnerScope(scope.Expected(q.Producer)) {
-		return handoff.Certification{}, dispatchidentity.ErrWorkload
+// Every operation is certified under one lock on the tenant, or none is.
+func (m *Manager) IssueReviewedDispatch(ctx context.Context, q controljournal.DispatchRequest, boot controljournal.OwnerBoot, until time.Time) ([]handoff.Certification, error) {
+	if len(q.Operations) == 0 {
+		return nil, dispatchidentity.ErrWorkload
 	}
+	for i, op := range q.Operations {
+		if slices.Contains(q.Operations[:i], op) || !dispatchidentity.OwnerScope(q.Scope(op).Expected(q.Producer)) {
+			return nil, dispatchidentity.ErrWorkload
+		}
+	}
+	scope := q.Scope(q.Operations[0])
 	req := DispatchCredentialRequest{DispatchScope: scope, Producer: q.Producer, ProcessStartedAt: boot.StartedAt}
 	grant := DispatchGrant{DispatchScope: scope, Boot: boot, ProcessStartedAt: boot.StartedAt, Endorsement: q.Endorsement, ValidUntil: until}
-	return m.issueDispatchCredential(core.WithTenant(ctx, scope.Tenant), req, grant, func(i dispatchidentity.Certifier, g dispatchidentity.Grant, now time.Time) (handoff.Certification, error) {
+	return m.issueDispatchCredentials(core.WithTenant(ctx, q.Tenant), req, grant, q.Operations, func(i dispatchidentity.Certifier, g dispatchidentity.Grant, now time.Time) (handoff.Certification, error) {
 		return i.CertifyReviewed(g, now, until)
 	})
 }
@@ -148,30 +155,34 @@ func (m *Manager) IssueReviewedDispatch(ctx context.Context, q controljournal.Di
 // existing activation key, and only returns public certificate material. The
 // local certifier uses the instance signing key and the trusted cluster key.
 func (m *Manager) IssueDispatchCredential(ctx context.Context, clusterIssuer string, clusterKey *rsa.PublicKey, projection string, req DispatchCredentialRequest, grant DispatchGrant) (handoff.Certification, error) {
-	return m.issueDispatchCredential(ctx, req, grant, func(i dispatchidentity.Certifier, g dispatchidentity.Grant, now time.Time) (handoff.Certification, error) {
+	issued, err := m.issueDispatchCredentials(ctx, req, grant, []handoff.Operation{grant.Operation}, func(i dispatchidentity.Certifier, g dispatchidentity.Grant, now time.Time) (handoff.Certification, error) {
 		i.ClusterIssuer, i.ClusterKey = clusterIssuer, clusterKey
 		return i.Certify(projection, g, now)
 	})
+	if err != nil {
+		return handoff.Certification{}, err
+	}
+	return issued[0], nil
 }
 
-func (m *Manager) issueDispatchCredential(ctx context.Context, req DispatchCredentialRequest, grant DispatchGrant,
-	certify func(dispatchidentity.Certifier, dispatchidentity.Grant, time.Time) (handoff.Certification, error)) (handoff.Certification, error) {
+func (m *Manager) issueDispatchCredentials(ctx context.Context, req DispatchCredentialRequest, grant DispatchGrant, ops []handoff.Operation,
+	certify func(dispatchidentity.Certifier, dispatchidentity.Grant, time.Time) (handoff.Certification, error)) ([]handoff.Certification, error) {
 	if m.providerOnly {
-		return handoff.Certification{}, errInstanceOnly
+		return nil, errInstanceOnly
 	}
 	tenantToken, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) || tenantToken != grant.Tenant ||
 		req.Tenant != grant.Tenant || req.Incarnation != grant.Incarnation ||
 		req.Operation != grant.Operation || req.Audience != grant.Audience ||
 		grant.ProcessStartedAt.IsZero() || !req.ProcessStartedAt.Equal(grant.ProcessStartedAt) {
-		return handoff.Certification{}, dispatchidentity.ErrWorkload
+		return nil, dispatchidentity.ErrWorkload
 	}
 	m.mu.RLock()
 	certifier := dispatchidentity.Certifier{Issuer: m.issuerName, Key: m.activeKey}
 	m.mu.RUnlock()
 	signer := NewActivationSigner(m.db, m.secrets)
 	db := m.db.DB(ctx)
-	var credential handoff.Certification
+	var issued []handoff.Certification
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := actiongate.SetExecutionTimeouts(tx, activationKeyLockWait, activationKeyStatement); err != nil {
 			return err
@@ -212,20 +223,26 @@ func (m *Manager) issueDispatchCredential(ctx context.Context, req DispatchCrede
 		if grant.ValidUntil.Before(expires) {
 			expires = grant.ValidUntil
 		}
-		credential, err = certify(certifier, dispatchidentity.Grant{
-			Namespace: boot.Namespace, ServiceAccount: boot.ServiceAccount, AccountUID: boot.AccountUID, PodName: boot.PodName,
-			Producer: producer, PublicKey: owner.PublicKey, Tenant: tenant.Token, Incarnation: tenant.ID,
-			Lifecycle: lifecycle, Operation: grant.Operation, Audience: grant.Audience, ValidUntil: expires,
-		}, now)
-		return err
+		issued = make([]handoff.Certification, len(ops))
+		for i, op := range ops {
+			issued[i], err = certify(certifier, dispatchidentity.Grant{
+				Namespace: boot.Namespace, ServiceAccount: boot.ServiceAccount, AccountUID: boot.AccountUID, PodName: boot.PodName,
+				Producer: producer, PublicKey: owner.PublicKey, Tenant: tenant.Token, Incarnation: tenant.ID,
+				Lifecycle: lifecycle, Operation: op, Audience: grant.Audience, ValidUntil: expires,
+			}, now)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if errors.Is(err, dispatchidentity.ErrWorkload) || errors.Is(err, gorm.ErrRecordNotFound) {
-		return handoff.Certification{}, dispatchidentity.ErrWorkload
+		return nil, dispatchidentity.ErrWorkload
 	}
 	if err != nil {
-		return handoff.Certification{}, errDispatchIssuance
+		return nil, errDispatchIssuance
 	}
-	return credential, nil
+	return issued, nil
 }
 
 // WithContinuitySigner closes the key snapshot before issue takes any

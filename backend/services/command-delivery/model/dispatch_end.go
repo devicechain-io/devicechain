@@ -19,6 +19,16 @@ type stoppedBoot struct {
 	holder   h.Producer
 	digest   h.Digest
 	attempts [][]any
+	decision string // an operator's decision, which the digest then covers
+}
+
+// An operator's decision proves nothing about delivery, so every send it ends
+// counts as possibly delivered. None returns to the queue.
+func (s stoppedBoot) ending() h.Disposition {
+	if s.decision == "" {
+		return h.Disposition{Kind: h.HolderStopped, DecisionHash: s.digest}
+	}
+	return h.Disposition{Kind: h.OperatorAssumed, DecisionID: s.decision, Quiescence: h.NodeOffOrIsolated, DecisionHash: s.digest}
 }
 
 // Release may change during renewal. Even SHADOW stores an explicit empty KeyID.
@@ -49,6 +59,7 @@ func (s *DispatchStore) endDispatches(ctx context.Context, b h.Binding, stopped 
 		!shadow && (p.Workload != siteWorkload(h.SiteMQTT) || p.KeyID == "") {
 		return false, errControlDeferred
 	}
+	ending := stopped.ending()
 	end := func(tx *gorm.DB) error {
 		var rows []dispatchReservation
 		q := heldBy(unresolved(tx, tenant), p).Where("incarnation = ?", b.Incarnation)
@@ -74,11 +85,11 @@ func (s *DispatchStore) endDispatches(ctx context.Context, b h.Binding, stopped 
 					return errControlDeferred
 				}
 				// Only MQTT commits UNKNOWN before entering the wire call.
-				if r.State != h.Unknown {
+				if r.State != h.Unknown && stopped.decision == "" {
 					next = h.NotSent
 				}
 			}
-			if err := saveReceipt(tx, key, string(h.HolderStopped), a.Holder, next, stopped.digest); err != nil {
+			if err := saveReceipt(tx, key, string(ending.Kind), a.Holder, ending, stopped.digest); err != nil {
 				return err
 			}
 			if err := s.discharge(tx, r, next, false); err != nil {

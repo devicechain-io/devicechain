@@ -5,13 +5,17 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/devicealias"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 	"github.com/devicechain-io/dc-microservice/unitswap/unitclient"
@@ -20,13 +24,35 @@ import (
 )
 
 // claimsSwap is ClaimsReplacement with a command-delivery pod answering in memory. The update
-// owner, the route evidence and the broker proof are stand-ins.
+// owner (swapOwners), the route evidence and the broker proof are stand-ins.
 type claimsSwap struct {
 	ClaimsReplacement
 	steps []string
 	asked []unitswap.Request
 	open  []int // answers to settle, the last one repeated
 	clear func()
+	mqtt5 bool
+
+	updates []unitswap.OpenUpdate
+}
+
+type swapOwners struct {
+	*unitclient.Client
+	swap *claimsSwap
+}
+
+func (o swapOwners) Exchange(ctx context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
+	if owner == unitswap.Updates {
+		return unitswap.NewReceipt(b, owner, g), nil
+	}
+	return o.Client.Exchange(ctx, owner, b, g)
+}
+
+func (o swapOwners) Settle(ctx context.Context, owner string, b unitswap.Binding, device string, active control.PolicyStamp) (unitswap.Settled, error) {
+	if owner == unitswap.Updates {
+		return unitswap.Settled{Binding: b, Open: len(o.swap.updates), Updates: o.swap.updates}, nil
+	}
+	return o.Client.Settle(ctx, owner, b, device, active)
 }
 
 func (s *claimsSwap) call(_ context.Context, _, step string, payload func(string) ([]byte, error)) ([]byte, int, error) {
@@ -56,13 +82,6 @@ func (s *claimsSwap) call(_ context.Context, _, step string, payload func(string
 	return raw, 200, err
 }
 
-func (s *claimsSwap) Exchange(ctx context.Context, owner string, b unitswap.Binding, g uint) (unitswap.Receipt, error) {
-	if owner == unitswap.Updates {
-		return unitswap.NewReceipt(b, owner, g), nil
-	}
-	return s.ClaimsReplacement.Exchange(ctx, owner, b, g)
-}
-
 func (s *claimsSwap) ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error {
 	if s.clear != nil {
 		s.clear()
@@ -70,7 +89,11 @@ func (s *claimsSwap) ClearMQTT(context.Context, unitswap.Binding, string, func(c
 	return nil
 }
 
-func (s *claimsSwap) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) { return directMQTT, nil }
+func (s *claimsSwap) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) {
+	proof := directMQTT
+	proof.MQTT5ListenerAbsent = !s.mqtt5
+	return proof, nil
+}
 
 func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 	t.Helper()
@@ -78,21 +101,25 @@ func newClaimsSwap(t *testing.T, api *Api) *claimsSwap {
 	t.Cleanup(func() { attributeClaimsEnabled = enabled })
 	attributeClaimsEnabled = true
 	s := &claimsSwap{}
-	s.ClaimsReplacement = ClaimsReplacement{Api: api, wait: time.Millisecond, Client: &unitclient.Client{
-		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call}}
+	s.ClaimsReplacement = ClaimsReplacement{Api: api, wait: time.Millisecond, unitOwners: swapOwners{swap: s, Client: &unitclient.Client{
+		Resolve: func(context.Context) ([]string, error) { return []string{"127.0.0.1"}, nil }, Call: s.call}}}
 	api.Replacement = s
 	return s
 }
 
-func claimsSwapFixture(t *testing.T) (*Api, context.Context, *claimsSwap, func(*unitswap.Binding) error) {
+func claimsSwapFixture(t *testing.T) (*Api, context.Context, *claimsSwap, func(*unitswap.Binding, ...*ReplacementConfirmation) error) {
 	t.Helper()
 	api, ctx := replacementTestApi(t)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&DeviceProfile{}, &DeviceProfileVersion{}, &Integration{}, &IntegrationDeviceType{},
+		&holdIntent{}, &controlProjection{}, &controlOwner{}, &controlRelease{},
 		&controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &controljournal.ActivationStage{}, &ControlClaimHead{}))
 	d := seedReplacementDevice(t, api, ctx, "dozer")
 	seedCredential(t, api, ctx, d.Token, "old", "old-unit-0123456789abcdefghij", true, nil)
-	return api, ctx, newClaimsSwap(t, api), func(resume *unitswap.Binding) error {
+	return api, ctx, newClaimsSwap(t, api), func(resume *unitswap.Binding, confirm ...*ReplacementConfirmation) error {
 		req := &DeviceReplaceRequest{DeviceToken: d.Token}
+		if len(confirm) != 0 {
+			req.Confirmation = confirm[0]
+		}
 		var err error
 		if resume == nil {
 			_, err = api.ReplaceDevice(ctx, req, "tech", time.Now())
@@ -141,6 +168,190 @@ func TestClaimsReplacementRefusesATenantThatDoesNotEnforce(t *testing.T) {
 	require.Equal(t, []string{"close", "settle", "release"}, owner.steps)
 	require.EqualValues(t, 18, owner.asked[1].Epoch)
 	require.EqualValues(t, 4, owner.asked[1].Revision)
+	require.Equal(t, "dozer", owner.asked[1].DeviceToken)
+	require.Equal(t, "FULL", lastSwap(t, api, ctx).Guarantee.String)
+}
+
+func lastSwap(t *testing.T, api *Api, ctx context.Context) DeviceReplacement {
+	t.Helper()
+	var r DeviceReplacement
+	require.NoError(t, api.RDB.DB(ctx).Order("id DESC").First(&r).Error)
+	return r
+}
+
+// The confirmation of a tenant that does not enforce claims skips no step and is recorded.
+func TestReplacementConfirmedWithoutEnforcement(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeShadow)
+	for _, blank := range []string{"", " \t", strings.Repeat("x", maxConfirmationReason+1)} {
+		require.ErrorContains(t, swap(nil, &ReplacementConfirmation{Reason: blank}), "needs a reason")
+	}
+	require.Zero(t, rowsOf(t, api, ctx, &UnitReplacement{}))
+	confirm := &ReplacementConfirmation{Reason: "burnt out"}
+	owner.open = []int{1}
+	require.ErrorContains(t, swap(nil, confirm), "1 command sends")
+	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}), "a confirmation covered an open command send")
+	b := owner.asked[0].Binding
+	owner.open, owner.steps = nil, nil
+	require.ErrorContains(t, swap(&b), "does not enforce claims", "a resume without the confirmation")
+	require.NoError(t, swap(&b, confirm))
+	require.Equal(t, []string{"settle", "settle", "release"}, owner.steps)
+	require.Zero(t, owner.asked[len(owner.asked)-2].Epoch)
+	got := lastSwap(t, api, ctx)
+	require.Equal(t, "OPERATOR_CONFIRMED", got.Guarantee.String)
+	require.Equal(t, "burnt out", got.ConfirmationReason.String)
+	require.JSONEq(t, "[]", string(got.OpenUpdates))
+	require.Equal(t, "tech", got.Actor)
+}
+
+// v1.18 replaced each of these, so a tenant that does not enforce claims still can, once the operator
+// has read which of them this device uses. An enforcing tenant is refused.
+func TestReplacementConfirmationCoversTheRoutesOfTheDevice(t *testing.T) {
+	names := []string{"gateway child", RouteHTTPPull, RouteSparkplug, RouteLwM2M, RouteLoRaWAN, "HTTP webhook integration", RouteDesiredConfiguration, RouteMQTT5}
+	confirm := &ReplacementConfirmation{Reason: "burnt out"}
+	open := func(t *testing.T, api *Api, ctx context.Context, owner *claimsSwap, route string) {
+		t.Helper()
+		db := api.RDB.DB(ctx)
+		var d Device
+		require.NoError(t, db.Where("token = ?", "dozer").Take(&d).Error)
+		create := func(row any) { require.NoError(t, db.Create(row).Error) }
+		dt := func(column string, value any) {
+			require.NoError(t, db.Model(&DeviceType{}).Where("id = ?", d.DeviceTypeId).Update(column, value).Error)
+		}
+		switch route {
+		case "gateway child":
+			gw := seedReplacementDevice(t, api, ctx, "relay")
+			require.NoError(t, db.Model(&d).Update("gateway_id", gw.ID).Error)
+		case RouteHTTPPull:
+			dt("command_channel", CommandChannelHTTPPull)
+		case RouteSparkplug, RouteLwM2M:
+			profile := DeviceProfile{ActiveVersion: sql.NullInt32{Valid: true, Int32: 1}}
+			profile.Token = "protocol"
+			create(&profile)
+			snapshot, err := json.Marshal(ProfileSnapshot{Commands: []*CommandDefinition{{CommandKey: strings.ToLower(route) + ".write"}}})
+			require.NoError(t, err)
+			create(&DeviceProfileVersion{DeviceProfileId: profile.ID, Version: 1, Snapshot: snapshot})
+			dt("profile_id", profile.ID)
+		case RouteLoRaWAN:
+			create(&DeviceAlias{DeviceId: d.ID, Scheme: devicealias.SchemeDevEUI, Value: "70B3D57ED0000001"})
+		case "HTTP webhook integration":
+			create(&DeviceAlias{DeviceId: d.ID, Scheme: "custom.sensor", Value: "meter"})
+			hook := Integration{Type: string(IntegrationGenericJSON), Enabled: true, Identity: "ALIAS:custom.sensor"}
+			hook.Token = "hook"
+			create(&hook)
+			create(&IntegrationDeviceType{IntegrationId: hook.ID, DeviceTypeId: d.DeviceTypeId})
+		case RouteDesiredConfiguration:
+			create(&DeviceConfigurationRevision{DeviceId: d.ID, Revision: 1, Digest: "x", Document: "{}"})
+		case RouteMQTT5:
+			owner.mqtt5 = true
+		}
+	}
+	for _, route := range names {
+		t.Run(route, func(t *testing.T) {
+			api, ctx, owner, swap := claimsSwapFixture(t)
+			require.NotContains(t, swap(nil).Error(), "also covers", "a plain device")
+			open(t, api, ctx, owner, route)
+			err := swap(nil)
+			require.ErrorIs(t, err, unitswap.ErrBlocked)
+			require.ErrorContains(t, err, "outside its own MQTT session: "+route+". ")
+			require.Empty(t, owner.steps)
+			activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+			require.ErrorContains(t, swap(nil), route)
+			require.Empty(t, owner.steps)
+			activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
+			owner.open = []int{1}
+			require.ErrorContains(t, swap(nil, confirm), "1 command sends")
+			b := owner.asked[0].Binding
+			owner.open = nil
+			require.NoError(t, swap(&b, confirm))
+			got := lastSwap(t, api, ctx)
+			require.Equal(t, "OPERATOR_CONFIRMED", got.Guarantee.String)
+			require.JSONEq(t, `["`+route+`"]`, string(got.CoveredRoutes))
+		})
+	}
+	t.Run("several", func(t *testing.T) {
+		api, ctx, owner, swap := claimsSwapFixture(t)
+		open(t, api, ctx, owner, RouteHTTPPull)
+		open(t, api, ctx, owner, RouteLoRaWAN)
+		open(t, api, ctx, owner, RouteDesiredConfiguration)
+		require.ErrorContains(t, swap(nil), RouteHTTPPull+", "+RouteLoRaWAN+", "+RouteDesiredConfiguration+". ")
+		// Recorded as found inside the swap, not as read before.
+		owner.clear = func() { open(t, api, ctx, owner, RouteMQTT5) }
+		require.NoError(t, swap(nil, confirm))
+		require.JSONEq(t, `["HTTP_PULL","LORAWAN","DESIRED_CONFIGURATION","MQTT5"]`, string(lastSwap(t, api, ctx).CoveredRoutes))
+	})
+}
+
+func TestClaimsReplacementChecksTheRoutesAgainAtTheSwap(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	owner.clear = func() {
+		require.NoError(t, api.RDB.DB(ctx).Model(&DeviceType{}).Where("token = ?", "dozer-type").Update("command_channel", CommandChannelHTTPPull).Error)
+	}
+	require.ErrorContains(t, swap(nil), RouteHTTPPull)
+	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+}
+
+func TestReplacementConfirmationWarnsAboutDeviceAuthentication(t *testing.T) {
+	api, _, _, swap := claimsSwapFixture(t)
+	for mode, warns := range map[string]bool{"": false, "required": false, "optional": true, "disabled": true} {
+		api.DeviceAuthMode = mode
+		require.Equal(t, warns, strings.Contains(swap(nil).Error(), fmt.Sprintf("device authentication is %q", mode)), mode)
+	}
+	require.NoError(t, swap(nil, &ReplacementConfirmation{Reason: "burnt out"}), "a warning refuses nothing")
+}
+
+func TestReplacementConfirmedStopsWhenEnforcementBegins(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	owner.clear = func() { activateFixture(t, api, ctx, 18, 4, control.ModeEnforce) }
+	require.ErrorIs(t, swap(nil, &ReplacementConfirmation{Reason: "burnt out"}), unitswap.ErrBlocked)
+	require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+}
+
+func TestReplacementConfirmsOnlyNamedOpenUpdates(t *testing.T) {
+	named := func(tickets ...string) *ReplacementConfirmation {
+		return &ReplacementConfirmation{Reason: "node is off", OpenUpdates: &tickets}
+	}
+	for _, enforces := range []bool{true, false} {
+		api, ctx, owner, swap := claimsSwapFixture(t)
+		if enforces {
+			activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+			require.ErrorContains(t, swap(nil, named()), "Leave the confirmation out")
+			require.Empty(t, owner.steps)
+		}
+		owner.updates = []unitswap.OpenUpdate{{Ticket: "t-1", PodUID: "pod-1"}, {Ticket: "t-2", PodUID: "pod-2"}}
+		err := swap(nil, named("t-1"))
+		require.ErrorIs(t, err, unitswap.ErrBlocked)
+		require.ErrorContains(t, err, "ticket t-2 in pod pod-2")
+		require.NotContains(t, err.Error(), "ticket t-1")
+		require.ErrorContains(t, err, "without a time limit")
+		require.ErrorContains(t, err, "stop the node")
+		require.Zero(t, rowsOf(t, api, ctx, &DeviceReplacement{}))
+		b := owner.asked[0].Binding
+		owner.open = []int{1}
+		require.ErrorContains(t, swap(&b, named("t-1", "t-2")), "1 command sends")
+		owner.open = nil
+		require.NoError(t, swap(&b, named("t-1", "t-2")))
+		got := lastSwap(t, api, ctx)
+		require.Equal(t, "OPERATOR_CONFIRMED", got.Guarantee.String)
+		require.JSONEq(t, `[{"Ticket":"t-1","PodUID":"pod-1"},{"Ticket":"t-2","PodUID":"pod-2"}]`, string(got.OpenUpdates))
+	}
+}
+
+// A ticket that ended after the operator named it leaves nothing to accept.
+func TestReplacementConfirmationReadsTheUpdatesAgain(t *testing.T) {
+	api, ctx, owner, swap := claimsSwapFixture(t)
+	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
+	owner.updates = []unitswap.OpenUpdate{{Ticket: "t-1", PodUID: "pod-1"}}
+	require.ErrorIs(t, swap(nil), unitswap.ErrBlocked)
+	b := owner.asked[0].Binding
+	owner.updates = nil
+	require.NoError(t, swap(&b, &ReplacementConfirmation{Reason: "node is off", OpenUpdates: &[]string{"t-1"}}))
+	got := lastSwap(t, api, ctx)
+	require.Equal(t, "FULL", got.Guarantee.String)
+	require.False(t, got.ConfirmationReason.Valid)
+	require.Nil(t, got.OpenUpdates)
+	require.Nil(t, got.CoveredRoutes)
 }
 
 func TestClaimsReplacementWaitsForEarlierSends(t *testing.T) {
@@ -219,11 +430,15 @@ func TestClaimsReplacementChecksWhoAnswered(t *testing.T) {
 	owner := newClaimsSwap(t, api)
 	b := unitswap.Binding{Tenant: partialUpdateTenant, Incarnation: rdb.TenantIncarnation{Known: true}, DeviceID: 4, Next: 7,
 		Operation: "00000000-0000-4000-8000-000000000001"}
-	require.NoError(t, owner.Drain(ctx, b, control.PolicyStamp{Tenant: b.Tenant, Epoch: 17, Revision: 3}))
-	owner.Client.Call = func(context.Context, string, string, func(string) ([]byte, error)) ([]byte, int, error) {
+	drain := func() error {
+		_, err := owner.Drain(ctx, b, "dozer", control.PolicyStamp{Tenant: b.Tenant, Epoch: 17, Revision: 3})
+		return err
+	}
+	require.NoError(t, drain())
+	owner.unitOwners.(swapOwners).Client.Call = func(context.Context, string, string, func(string) ([]byte, error)) ([]byte, int, error) {
 		raw, err := json.Marshal(unitswap.Settled{Binding: b, Epoch: 16, Revision: 3})
 		return raw, 200, err
 	}
-	require.ErrorIs(t, owner.Drain(ctx, b, control.PolicyStamp{Tenant: b.Tenant, Epoch: 17, Revision: 3}), unitswap.ErrBlocked)
+	require.ErrorIs(t, drain(), unitswap.ErrBlocked)
 	require.Error(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error { return owner.Qualify(tx, b, control.PolicyStamp{}) }))
 }

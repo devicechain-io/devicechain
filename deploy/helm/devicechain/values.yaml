@@ -151,6 +151,9 @@ instance:
   # not listed is REFUSED at render: the release cannot create the login, so it must be told where
   # it is. `dcctl` writes `dci-<id>-rdb-<area>` and sets this; without dcctl, create the login and
   # its Secret before the install or upgrade and name the Secret here.
+  # The `tenant-purge` entry is not an area: it is the login `<id>_tenant-purge`, which
+  # user-management erases deleted tenants with. It is projected into user-management ALONE, as
+  # DC_RDB_PURGE_USER and DC_RDB_PURGE_PASSWORD.
   areaDatabaseSecrets: {}
   # Per-area generation of that login: a map of area name to a non-secret stamp that changes
   # whenever the login's password does. It is written onto the area's pod template, so a new

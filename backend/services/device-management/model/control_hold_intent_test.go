@@ -249,28 +249,6 @@ func TestHoldShadowNeverWaits(t *testing.T) {
 	require.False(t, enforced)
 }
 
-func TestHoldPurgeNeedsOnlyCDDrain(t *testing.T) {
-	e := claimsPost(t)
-	f := installHoldFake(e.api)
-	f.onSeal = blockSeal
-	_, err := e.api.PlaceControlHold(e.ctx, deviceHold(e.dev.Token))
-	require.Error(t, err)
-	ctx := controlFactContext(e.ctx)
-	require.ErrorContains(t, e.api.DrainControlHoldsForPurge(ctx), handoff.PurgeHeldReason)
-	require.Len(t, f.answers, 1)
-	require.Equal(t, handoff.Cancelled, f.answers[0].Body.Kind)
-	f.onSeal = nil
-	require.NoError(t, e.api.DrainControlHoldsForPurge(ctx))
-	require.NoError(t, e.api.DrainControlHoldsForPurge(ctx))
-	require.Len(t, f.answers, 1)
-	require.Len(t, f.seals, 3)
-	require.Equal(t, f.seals[1], f.seals[2])
-	row, err := outstandingHold(e.api.RDB.DB(ctx))
-	require.NoError(t, err)
-	require.NotEmpty(t, row.Drain)
-	require.Empty(t, row.Decision)
-}
-
 func TestHoldMembershipJoinNeedsDrain(t *testing.T) {
 	api, ctx, _ := controlFixture(t)
 	claimsWriter(t, &postEnv{api: api, ctx: ctx})

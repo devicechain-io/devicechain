@@ -91,7 +91,7 @@ const WorkloadReconciler = "dispatch-reconciler"
 // audience-restricted workload credentials, pod, release and tenant lifecycle.
 // Neither a shared-secret subject nor a caller-supplied UID proves identity.
 //
-// A tenant being purged still needs its drain (see Gate). Until its fence is
+// A tenant being purged still has sends to close (see Gate). Until its fence is
 // planted UM certifies the operations that close and settle: SEAL, DRAINED,
 // DECISION (to finish a pending intent), SETTLE, both lookups, RECONCILE and
 // STATUS. It certifies no RESERVE, BEGIN or AUTHORIZE for that tenant. Under a
@@ -227,12 +227,10 @@ const PurgeHeldReason = "DISPATCH_ATTEMPT_UNRESOLVED"
 // next seal. Atomically record the decision hash, invalidate old evidence,
 // advance the sequence once and reopen. Require a fresh primary observation.
 //
-// A tenant purge drains first. DM seals with an ordinary Intent, and only
-// after CD is DRAINED may any owner plant its fence. The purge sends no
-// Decision: CD removes the DRAINED gate with the tenant. While an attempt is
-// IN_FLIGHT or UNKNOWN the purge waits and reports PurgeHeldReason with that
-// attempt. It is never skipped. Nothing settles under a standing fence. A
-// tenant that never had a gate has nothing to drain.
+// A tenant purge does not use the gate. Before it plants its fence in CD it
+// commits a delivery hold for the tenant and waits until no attempt is open,
+// reporting PurgeHeldReason. It never skips one. Nothing settles under a
+// standing fence.
 type Gate interface {
 	Seal(context.Context, Envelope[Intent]) (Envelope[Drained], error)
 	Reopen(context.Context, Envelope[Decision]) error
