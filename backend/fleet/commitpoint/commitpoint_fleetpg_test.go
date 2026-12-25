@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1154,4 +1155,31 @@ func TestFleetPGApprovalGuardWaitsForAStateChange(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not REQUESTED")
 	require.Zero(t, f.count(t, `SELECT count(*) FROM provider_instance_operation_approvals`))
+}
+
+// oneQuestionEach refuses, as the provider's standing client does, more sessions than it can ask
+// about in time.
+type oneQuestionEach struct{ *fake }
+
+func (s oneQuestionEach) SessionStanding(ctx context.Context, sessions []Session) ([]SessionStanding, error) {
+	if len(sessions) > 16 {
+		return nil, errors.New("invalid standing request")
+	}
+	return s.fake.SessionStanding(ctx, sessions)
+}
+
+// One approver who approved from many sign-ins cannot keep another's approval from counting.
+func TestFleetPGCommitManySignInsOfOneApprover(t *testing.T) {
+	f := setup(t, "Upgrade")
+	grant(t, f.db, cy, stepapproval.AuthorityApprove)
+	for i := range 17 {
+		f.clock = t0.Add(time.Duration(i+1) * time.Second)
+		again := bob
+		again.Sid = "again-" + strconv.Itoa(i)
+		f.approve(t, again) // signed out since: only cy still stands
+	}
+	f.approve(t, cy)
+	f.clock = t0.Add(time.Minute)
+	f.c.standing = oneQuestionEach{f.standing}
+	expectDecision(t, f.commit(t), approval.Admit, "")
 }

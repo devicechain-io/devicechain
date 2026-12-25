@@ -221,12 +221,8 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 	asked := c.now()
 	approverStanding, requesterStanding, lease := map[Session]bool{}, map[Session]bool{}, asked
 	if !overdue(op, asked) {
-		var approvers []Session
-		for _, a := range approvals {
-			approvers = append(approvers, a.session())
-		}
 		var detail string
-		approverStanding, detail = c.ask(ctx, approvers)
+		approverStanding, detail = c.ask(ctx, latestSessions(approvals))
 		if detail != "" {
 			return refused(approval.CodeAuthorityUnavailable, "%s", detail), nil
 		}
@@ -282,8 +278,8 @@ func (c *Committer) Commit(ctx context.Context, project, operation string, terms
 			s := a.session()
 			stands, asked := approverStanding[s]
 			if !asked {
-				// Given after user-management was asked: it neither counts nor holds this commit,
-				// and the next one asks about it.
+				// An earlier sign-in of an approver who approved again, or given after
+				// user-management was asked: it neither counts nor holds this commit.
 				continue
 			}
 			key := approval.ApproverKey{Principal: s.Subject, Sid: s.Sid}
@@ -552,6 +548,27 @@ func readApprovals(tx *gorm.DB, operation, digest, issuer string, lock bool) ([]
 	var rows []approvalRow
 	err := tx.Raw(query, operation, digest, issuer).Scan(&rows).Error
 	return rows, err
+}
+
+// latestSessions returns each approver's latest sign-in among approvals, which are in approver
+// order. A person approves once, however many times they sign in: asking about every sign-in would
+// let one of them make the standing question too large to answer, and so block everyone's approval.
+func latestSessions(approvals []approvalRow) []Session {
+	var latest []approvalRow
+	for _, a := range approvals {
+		n := len(latest)
+		if n == 0 || latest[n-1].ApproverIssuer != a.ApproverIssuer || latest[n-1].ApproverSubject != a.ApproverSubject ||
+			latest[n-1].ApproverIncarnation != a.ApproverIncarnation {
+			latest = append(latest, a)
+		} else if a.At.After(latest[n-1].At) {
+			latest[n-1] = a
+		}
+	}
+	sessions := make([]Session, len(latest))
+	for i, a := range latest {
+		sessions[i] = a.session()
+	}
+	return sessions
 }
 
 type identity struct{ Issuer, Subject, Incarnation string }
