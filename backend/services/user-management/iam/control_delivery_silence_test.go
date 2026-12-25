@@ -298,18 +298,40 @@ func TestSilenceNamesTheWritersThatDidNotAnswer(t *testing.T) {
 	require.False(t, other)
 }
 
-// A second pod that is starting has no container yet. The store's own answer still shows
-// every route closed.
-func TestBackgroundLossWaitsForAStartingPod(t *testing.T) {
-	c, _ := coordinatorFixture(t)
-	scan := pinnedScan(t, c)
-	scan.Writers = maps.Clone(scan.Writers)
-	starting := cr.Writer{Name: "starting", UID: "starting", Trusted: true, ExpectedArea: true}
-	scan.Writers[cj.CommandDelivery] = append(slices.Clone(scan.Writers[cj.CommandDelivery]), starting)
-	scan.Blockers = append(slices.Clone(scan.Blockers), cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "starting"})
-	probe := scan
-	c.capable = func(context.Context, string, ...string) cr.Census { return probe }
-	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
-	require.ErrorIs(t, err, errActivationFenced)
-	require.Empty(t, reason)
+// A restart of any pod of the release is a wait of five minutes, then a loss. The writers are as
+// the census lists such a pod: untrusted, and under each area whose credentials it holds. The
+// store's own answer still shows every route closed. A pod nobody qualified does not wait.
+func TestBackgroundLossWaitsForARestartingPod(t *testing.T) {
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery, "event-management"} {
+		t.Run(area, func(t *testing.T) {
+			c, _ := coordinatorFixture(t)
+			now := time.Unix(1_800_000_000, 0)
+			c.losses.clock = func() time.Time { return now }
+			review := func(settling bool) (string, error) {
+				scan := pinnedScan(t, c)
+				scan.Writers, scan.Blockers = maps.Clone(scan.Writers), slices.Clone(scan.Blockers)
+				for _, listed := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+					w := cr.Writer{Name: "restarting", UID: "restarting", ExpectedArea: listed == area, Settling: settling}
+					scan.Writers[listed] = append(slices.Clone(scan.Writers[listed]), w)
+					if listed != cj.UserManagement {
+						scan.Blockers = append(scan.Blockers, cj.ReadinessBlocker{Area: listed, Code: "WRITER_UNVERIFIED", Subject: w.Name})
+					}
+				}
+				c.capable = func(context.Context, string, ...string) cr.Census { return scan }
+				return c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
+			}
+			reason, err := review(false)
+			require.NoError(t, err)
+			require.Equal(t, "PARTICIPATION_LOST", reason)
+			for _, wait := range []time.Duration{silenceLasts - time.Second, time.Second} {
+				reason, err = review(true)
+				require.ErrorIs(t, err, errActivationFenced)
+				require.Empty(t, reason)
+				now = now.Add(wait)
+			}
+			reason, err = review(true)
+			require.NoError(t, err)
+			require.Equal(t, "PARTICIPATION_LOST", reason)
+		})
+	}
 }

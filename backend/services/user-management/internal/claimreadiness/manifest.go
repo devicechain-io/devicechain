@@ -104,15 +104,24 @@ func attestPod(c *releasecatalogue.Catalogue, p pod) (origins map[string]bool, a
 
 // The publisher challenge and signer bootstrap can attest a running pod before readiness.
 func attestContainers(c *releasecatalogue.Catalogue, p pod, requireReady bool) (origins map[string]bool, attested bool) {
-	origins = make(map[string]bool)
-	if c == nil {
-		return origins, false
-	}
+	origins, accounted, live := accountPod(c, p)
 	ready := slices.ContainsFunc(p.Status.Conditions, func(condition podCondition) bool {
 		return condition.Type == "Ready" && condition.Status == "True"
 	})
-	attested = (!requireReady || ready) && p.Status.Phase == "Running" && p.Metadata.DeletionTimestamp == nil && p.Status.PodIP != "" &&
-		len(p.Spec.Containers) > 0
+	return origins, accounted && live && (!requireReady || ready) && p.Status.Phase == "Running" &&
+		p.Metadata.DeletionTimestamp == nil && p.Status.PodIP != ""
+}
+
+// accountPod is what attestContainers says about a pod's images alone. Accounted means that
+// every container can only be this release's: declared, pinned, and reported by one status that
+// names that image, or that has started nothing yet. Live means that each of them is running or
+// has finished as it should. An accounted pod that is not attested is starting, unready or leaving.
+func accountPod(c *releasecatalogue.Catalogue, p pod) (origins map[string]bool, accounted, live bool) {
+	origins = make(map[string]bool)
+	if c == nil {
+		return origins, false, false
+	}
+	accounted, live = len(p.Spec.Containers) > 0, true
 	for _, kind := range containerKinds(p) {
 		for _, status := range kind.statuses {
 			if image, ok := imageOfRepository(c, status.ImageID); ok {
@@ -121,7 +130,7 @@ func attestContainers(c *releasecatalogue.Catalogue, p pod, requireReady bool) (
 			// A status for a container the spec does not declare is evidence the census
 			// cannot account for.
 			if !slices.ContainsFunc(kind.declared, func(d container) bool { return d.Name == status.Name }) {
-				attested = false
+				accounted = false
 			}
 		}
 		for _, declared := range kind.declared {
@@ -135,17 +144,29 @@ func attestContainers(c *releasecatalogue.Catalogue, p pod, requireReady bool) (
 					matches = append(matches, status)
 				}
 			}
-			if len(matches) != 1 || !declaredOK || len(declared.Command) != 0 {
-				attested = false
+			if len(matches) > 1 || !declaredOK || len(declared.Command) != 0 {
+				accounted = false
+				continue
+			}
+			// The kubelet reports no status before it admits the pod, and no image before it
+			// has created the container.
+			if len(matches) == 0 && p.Status.Phase == "Pending" ||
+				len(matches) == 1 && matches[0].ImageID == "" && matches[0].ContainerID == "" && matches[0].State.Waiting != nil {
+				live = false
+				continue
+			}
+			if len(matches) == 0 {
+				accounted = false
 				continue
 			}
 			got, runningOK := runningImage(c, matches[0].ImageID)
-			if !runningOK || got != want || !kind.live(matches[0]) {
-				attested = false
+			if !runningOK || got != want {
+				accounted = false
 			}
+			live = live && kind.live(matches[0])
 		}
 	}
-	return origins, attested
+	return origins, accounted, live
 }
 
 type containerKind struct {

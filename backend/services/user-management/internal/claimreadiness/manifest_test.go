@@ -622,3 +622,100 @@ func TestIssuerInventoryBeforeOwnersReady(t *testing.T) {
 	pods = append(pods, releasePod(testCatalogue("v1.18.0"), "um-old", selfImage))
 	require.Equal(t, []controljournal.ReadinessBlocker{{Area: selfImage, Code: "USER_MANAGEMENT_RELEASE_UNPROVEN", Subject: "um-old"}}, issuers())
 }
+
+// A restart shows a pod starting, unready or leaving, whichever pod it is and also while it
+// takes the census itself. That is silence, which has to last. A pod that is not accounted
+// for is not. Neither is evidence, and neither lets a key be signed for.
+func TestRestartingPodIsSilentAndNeverTrusted(t *testing.T) {
+	c := testCatalogue("v2.0.0")
+	never := containerState{}
+	never.State.Waiting = &struct{}{}
+	deleted := "2026-12-24T00:00:00Z"
+	settling := map[string]func(*pod){
+		"unready":     func(p *pod) { p.Status.Conditions[0].Status = "False" },
+		"terminating": func(p *pod) { p.Metadata.DeletionTimestamp = &deleted },
+		"stopped": func(p *pod) {
+			p.Metadata.DeletionTimestamp = &deleted
+			p.Status.ContainerStatuses[0].State.Running = nil
+			p.Status.ContainerStatuses[0].State.Terminated = &terminatedState{ExitCode: 143}
+		},
+		"restarting in place": func(p *pod) {
+			p.Status.Conditions = nil
+			p.Status.ContainerStatuses[0].State = never.State
+		},
+		"scheduled": func(p *pod) {
+			p.Status.Phase, p.Status.PodIP, p.Status.Conditions, p.Status.ContainerStatuses = "Pending", "", nil, nil
+		},
+		"creating": func(p *pod) {
+			p.Status.Phase, p.Status.PodIP, p.Status.Conditions = "Pending", "", nil
+			p.Status.ContainerStatuses[0].ImageID, p.Status.ContainerStatuses[0].State = "", never.State
+		},
+	}
+	unaccounted := map[string]func(*pod){
+		"another image running":       func(p *pod) { p.Status.ContainerStatuses[0].ImageID = testDigest("unknown") },
+		"another image declared":      func(p *pod) { p.Spec.Containers[0].Image = "docker.io/library/envoy:1" },
+		"another command":             func(p *pod) { p.Spec.Containers[0].Command = []string{"sh"} },
+		"an undeclared container":     func(p *pod) { p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, running("x", "")) },
+		"no status while running":     func(p *pod) { p.Status.ContainerStatuses = nil },
+		"running without an image ID": func(p *pod) { p.Status.ContainerStatuses[0].ImageID = "" },
+	}
+	for _, area := range []string{controljournal.UserManagement, controljournal.DeviceManagement, controljournal.CommandDelivery, "event-management"} {
+		for _, name := range []string{"um", "extra"} {
+			if name == "um" && area != controljournal.UserManagement {
+				continue // the census's own pod
+			}
+			check := func(t *testing.T, change func(*pod), silence bool) {
+				pods := release(c, releasePod(c, "um-b", "user-management"), releasePod(c, "dm-b", "device-management"),
+					releasePod(c, "cd-b", "command-delivery"), releasePod(c, "extra", area))
+				uids := map[string]string{}
+				for i := range pods {
+					pods[i].Status.PodIP = fmt.Sprintf("10.0.0.%d", i+1)
+					uids[pods[i].Status.PodIP] = pods[i].Metadata.UID
+					if pods[i].Metadata.Name == name {
+						// Unready also denies its evidence.
+						if name == "extra" {
+							pods[i].Status.Conditions = []podCondition{{Type: "Ready", Status: "False"}}
+						}
+						change(&pods[i])
+					}
+				}
+				peer := queryFunc(func(_ context.Context, url, tenant, _ string, _ map[string]any, out any) error {
+					ip, _, _ := strings.Cut(strings.TrimPrefix(url, "http://"), ":")
+					data, err := json.Marshal(map[string]any{"controlAdmissionReadinessEvidence": controljournal.ReadinessEvidence{Tenant: tenant, WriterUID: uids[ip],
+						WriterProtocol: controljournal.WriterProtocol, CanEnforce: true, Transports: []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"}}})
+					require.NoError(t, err)
+					return json.Unmarshal(data, out)
+				})
+				census := NewCapabilities(peer, issueTestToken, func(context.Context) (map[string][]Writer, error) {
+					return classifyPods("acme", "", selfUID, c, pods), nil
+				}, config.ServiceEndpoint{Port: 8080}, config.ServiceEndpoint{Port: 8080})(t.Context(), "acme", controljournal.DeviceManagement, controljournal.CommandDelivery)
+				silent, other := census.Silence()
+				require.Equal(t, !silence, other, "%+v", census.Writers)
+				require.Nil(t, census.Hash(), "it signs nothing")
+				require.NotEmpty(t, census.RecoveryBlockers(), "it activates nothing")
+				for _, writers := range census.Writers {
+					for _, w := range writers {
+						if w.Name == name {
+							require.False(t, w.Trusted)
+							require.Equal(t, silence, w.Settling)
+						}
+					}
+				}
+				if silence {
+					require.NotEmpty(t, silent)
+					for _, w := range silent {
+						require.Equal(t, name, w.Name)
+					}
+				}
+			}
+			for state, change := range settling {
+				t.Run(area+"/"+name+"/"+state, func(t *testing.T) { check(t, change, true) })
+			}
+			if name == "extra" {
+				for state, change := range unaccounted {
+					t.Run(area+"/"+name+"/"+state, func(t *testing.T) { check(t, change, false) })
+				}
+			}
+		}
+	}
+}

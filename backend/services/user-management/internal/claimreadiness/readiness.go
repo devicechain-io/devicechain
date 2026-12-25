@@ -28,6 +28,9 @@ type Writer struct {
 	ExpectedArea bool
 	// Trusted marks an owner that may supply the area's store evidence (see classifyPods).
 	Trusted bool
+	// Settling marks a pod of this release that is only starting, unready or leaving
+	// (see accountPod). It is never Trusted. It explains why a writer does not answer.
+	Settling bool
 }
 
 type Inventory func(context.Context) (map[string][]Writer, error)

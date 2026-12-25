@@ -300,7 +300,7 @@ func (c Census) Renewable() bool {
 // nobody qualified is knowledge too.
 func (c Census) Unanswered() bool {
 	for _, writers := range c.Writers {
-		if slices.ContainsFunc(writers, func(w Writer) bool { return !w.Trusted }) {
+		if slices.ContainsFunc(writers, func(w Writer) bool { return !w.Trusted && !w.Settling }) {
 			return false
 		}
 	}
@@ -319,7 +319,7 @@ type SilentWriter struct{ Area, Name, UID string }
 
 // Silence names the writers that gave no usable answer, and reports whether the census shows
 // anything else against participation: an answer that disqualifies a writer, or a pod that
-// nobody qualified. Silence alone can be a pod that is starting, so the caller waits for it to
+// nobody qualified. Silence alone can be a pod that is starting or leaving (Settling), so the caller waits for it to
 // last. A census without an inventory names nobody.
 func (c Census) Silence() (silent []SilentWriter, other bool) {
 	add := func(w SilentWriter) {
@@ -337,6 +337,11 @@ func (c Census) Silence() (silent []SilentWriter, other bool) {
 			}
 		}
 		for _, w := range c.Writers[area] {
+			// Such a pod is listed for every area whose credentials it holds.
+			if w.Settling && w.UID != "" {
+				add(SilentWriter{area, w.Name, w.UID})
+				continue
+			}
 			if !w.Trusted || !w.ExpectedArea || w.UID == "" || uids[w.UID] {
 				other = true
 			} else if net.ParseIP(w.IP) == nil {

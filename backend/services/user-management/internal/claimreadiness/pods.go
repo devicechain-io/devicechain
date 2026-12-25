@@ -247,7 +247,8 @@ func listPods(ctx context.Context, client *http.Client, endpoint, token string) 
 // Only an owner the catalogue attests running the area's own image may supply the store
 // evidence (Trusted). Without a catalogue, the census cannot attest anything: owners are
 // trusted as they always were, and nothing is cleared. A catalogue that does not attest this
-// pod (self) as user-management is not this release's, and is treated as absent.
+// pod (self) as user-management is not this release's, and is treated as absent. A self that is
+// only settling keeps it, untrusted: its own restart says nothing about the other pods.
 //
 // user-management is listed too, for Census.IssuerBlockers. It is never probed. Its Trusted
 // means attested by the catalogue, so without one no user-management pod is trusted.
@@ -257,16 +258,18 @@ func classifyPods(instance, configSecret, self string, catalogue *releasecatalog
 
 func classifyWriters(instance, configSecret, self string, catalogue *releasecatalogue.Catalogue, pods []pod, requireReady bool) map[string][]Writer {
 	type assessed struct {
-		origins  map[string]bool
-		attested bool
+		origins            map[string]bool
+		attested, settling bool
 	}
 	assessments := make([]assessed, len(pods))
 	for i, p := range pods {
 		assessments[i].origins, assessments[i].attested = attestContainers(catalogue, p, requireReady)
+		_, accounted, _ := accountPod(catalogue, p)
+		assessments[i].settling = accounted && !assessments[i].attested
 	}
 	if catalogue != nil {
 		i := slices.IndexFunc(pods, func(p pod) bool { return self != "" && p.Metadata.UID == self })
-		if i < 0 || !assessments[i].attested || !assessments[i].origins[selfImage] {
+		if i < 0 || !assessments[i].attested && !assessments[i].settling || !assessments[i].origins[selfImage] {
 			catalogue = nil
 			for i := range assessments {
 				assessments[i] = assessed{origins: map[string]bool{}}
@@ -322,7 +325,7 @@ func classifyWriters(instance, configSecret, self string, catalogue *releasecata
 			if assessments[i].attested && !isOwner {
 				continue
 			}
-			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner,
+			writer := Writer{Name: p.Metadata.Name, UID: p.Metadata.UID, ExpectedArea: isOwner, Settling: assessments[i].settling,
 				Trusted: isOwner && ((catalogue == nil && area != controljournal.UserManagement) ||
 					(assessments[i].attested && assessments[i].origins[area]))}
 			for _, status := range p.Status.ContainerStatuses {
