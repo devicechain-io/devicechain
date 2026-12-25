@@ -134,7 +134,7 @@ func ReadinessProbe(tenant string) ReadinessEvidence {
 
 // WriterBlocker checks one process, including replicas that supply no store
 // evidence. Transport support covers final handoff, retries and outstanding
-// grants, including reconnect, HTTP re-pull and nonce rotation.
+// grants, including reconnect and nonce rotation.
 func (e ReadinessEvidence) WriterBlocker(area string) string {
 	// The bridge and early v2 writers predate recovery, regardless of
 	// any capability fields in its reply.
@@ -150,10 +150,11 @@ func (e ReadinessEvidence) WriterBlocker(area string) string {
 	switch area {
 	case DeviceManagement:
 	case CommandDelivery:
-		for _, transport := range []string{"mqtt", "lwm2m", "http_pull", "sparkplug", "lpwan"} {
-			if !slices.Contains(e.Transports, transport) {
-				return "WRITER_TRANSPORT_UNSUPPORTED"
-			}
+		// Only MQTT sends under a hold. The route manifest requires every other
+		// transport excluded for the tenant, so none of them has to be capable.
+		// Whoever opens another route for enforcing tenants must add its transport here.
+		if !slices.Contains(e.Transports, "mqtt") {
+			return "WRITER_TRANSPORT_UNSUPPORTED"
 		}
 	default:
 		return "WRITER_UNVERIFIED"

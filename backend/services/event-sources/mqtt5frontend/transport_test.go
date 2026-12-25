@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/mqtt5frontend"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/eclipse/paho.golang/packets"
@@ -142,4 +143,8 @@ func TestManagedTransportUsesDedicatedAPPGrant(t *testing.T) {
 	got, err := uplinks.NextMsg(time.Second)
 	require.NoError(t, err)
 	require.Equal(t, publish.Payload, got.Data)
+}
+
+func (managedTransportAuth) DownlinkMode(context.Context, string) (control.Mode, error) {
+	return control.ModeShadow, nil
 }

@@ -10,15 +10,25 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
 // buildCapability is what this build puts under a hold. A transport belongs in it once its
-// every send, retry and outstanding grant is. None is yet, so no adapter's history counts
-// as CLEAN. Tests qualify them.
-var buildCapability = controljournal.ReadinessEvidence{CanEnforce: control.Enforced, Transports: []string{}}
+// every send, retry and outstanding grant is. An enforcing build sends over MQTT only, through
+// a reservation. The adapters and HTTP pull are excluded per tenant instead. A build that does
+// not enforce holds nothing, so no adapter's history counts as CLEAN there.
+var buildCapability = capabilityOf(control.Enforced)
+
+func capabilityOf(enforced bool) controljournal.ReadinessEvidence {
+	out := controljournal.ReadinessEvidence{CanEnforce: enforced, Transports: []string{}}
+	if enforced {
+		out.Transports = append(out.Transports, string(handoff.MQTT))
+	}
+	return out
+}
 
 // ReadinessProbe says what this build can do. The probe, the full read, the release
 // check and the owner's reread under its lock all use buildCapability, so they cannot disagree.

@@ -198,8 +198,11 @@ qualified itself and the listener observation. A digest covers:
 
 A missing part is the route's `_EXCLUSION_UNPROVEN` blocker for that tenant and
 names the part. No activation opens with one, so none opens without a manifest
-to pin. Nothing supplies the OTA part with the issuer floor, a listener
-inventory, or a qualified adapter transport yet, so every tenant is blocked today.
+to pin. Nothing supplies the OTA part with the issuer floor yet, so every tenant
+is blocked today. The adapters need no transport of their own: LORAWAN, LWM2M
+and SPARKPLUG are proven by the CLEAN history row with both claim routes closed,
+which a tenant born after the switch has from birth. Command-delivery must hold
+MQTT only, and says so only in a build that enforces.
 
 PREPARE asks both owners for their floors, then signs pin and manifest together
 in the CENSUS. Later steps and a takeover read them from that receipt. Every
@@ -1150,9 +1153,9 @@ challenges every boot, then resolves both again and requires them identical. It 
 report verifies under its inventoried key and says `Drained` and `PolicyAnswered`, before the earliest expiry
 (ten seconds overall, three per listener). `ReadinessBlockers` keeps the `MQTT5_EXCLUSION_UNPROVEN` blocker
 for any tenant without a current observation for its own row ID (`ForIncarnation`). `RouteBlockers` does not
-apply it, so a committed round never reads an old preflight as a lost exclusion. No inventory provider or
-transport is wired, so no tenant is observed in this build; a v1.18 listener, an empty roster, an incomplete
-roster, a stale lease and a failed policy probe each leave the blocker.
+apply it, so a committed round never reads an old preflight as a lost exclusion. No transport to a listener
+is wired, so an instance that runs one stays blocked; a v1.18 listener, an empty roster without the proof
+below, an incomplete roster, a stale lease and a failed policy probe each leave the blocker.
 
 An empty roster is accepted only with the inventory's positive no-listener proof (`MQTT5Absence`), which must
 hold on both reads and expires with the drain lifetime. It is derived anew from the namespace's pods and the
@@ -1160,7 +1163,13 @@ qualified manifest: a manifest and a device-management pod must be present, no n
 listener-named or carry a listener variable or Secret, and device-management's policy door (without which no
 listener can open a session) must not be switched on or sourced from anything unreadable. The broker's own
 login configuration is the better fact but user-management cannot read it; a hand-provisioned login with
-the door enabled outside the pod spec stays uncovered. Nothing supplies the inventory yet.
+the door enabled outside the pod spec stays uncovered.
+
+`WithMQTT5Absence` supplies that inventory to every scan of an enforcing build. The closure is the
+LEASE_CLOSED part of the same scan, with its admission generation, for the tenant row that holds the token.
+The absence and the row are read twice; device-management rereads the closure under its lock before it signs.
+When the proof fails, the `MQTT5_EXCLUSION_UNPROVEN` blocker carries the reason, for example that a listener
+may be deployed. The census must be enabled with the release catalogue, or the absence cannot be proven.
 
 The listener answers through `AnswerMQTT5Drain`; no transport carries a challenge to it yet, so nothing
 asks. The seal outlives the observation: a sealed tenant stays refused by that boot until it restarts.

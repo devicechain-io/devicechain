@@ -178,11 +178,11 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 		{"early v2", "LIVE_OLD_WRITER", false},
 		{"unknown protocol", "WRITER_PROTOCOL_UNSUPPORTED", false},
 		{"shadow only", "WRITER_ENFORCEMENT_UNAVAILABLE", false},
-		{"missing pull", "WRITER_TRANSPORT_UNSUPPORTED", false},
+		{"missing mqtt", "WRITER_TRANSPORT_UNSUPPORTED", false},
 		{"wrong tenant", "WRITER_UNVERIFIED", false},
 		{"unknown protocol", "WRITER_UNVERIFIED", true},
 		{"shadow only", "WRITER_UNVERIFIED", true},
-		{"missing pull", "WRITER_UNVERIFIED", true},
+		{"missing mqtt", "WRITER_UNVERIFIED", true},
 	} {
 		name := tc.plant
 		if tc.fullOnly {
@@ -209,8 +209,8 @@ func TestEveryWriterMustProveCapabilities(t *testing.T) {
 						e.WriterProtocol++
 					case "shadow only":
 						e.CanEnforce = false
-					case "missing pull":
-						e.Transports = e.Transports[:4]
+					case "missing mqtt":
+						e.Transports = e.Transports[1:]
 					case "wrong tenant":
 						e.Tenant = "other"
 					}

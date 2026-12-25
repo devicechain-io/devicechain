@@ -37,8 +37,8 @@ type MQTT5Listener struct {
 }
 
 // MQTT5Collector is a preflight transport apart from session control, which accepts one lease
-// holder's answer for its silent peers. No inventory provider or transport is wired in this build,
-// so nothing sets one and no tenant is observed.
+// holder's answer for its silent peers. WithMQTT5Absence is the only provider: it reads a roster
+// with no listener. No transport to a listener is wired, so an instance that runs one is not observed.
 type MQTT5Collector struct {
 	Resolve func(context.Context, string) (MQTT5Inventory, error)
 	Sign    func(context.Context, cj.ActivationPurpose, []byte) ([]byte, error)

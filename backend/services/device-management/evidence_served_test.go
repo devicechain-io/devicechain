@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -145,6 +146,7 @@ func newServedInstance(t *testing.T) *servedInstance {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	pool, _ := db.DB()
 	pool.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = pool.Close() })

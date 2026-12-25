@@ -180,7 +180,7 @@ func TestAuthenticateCommandChannelIsTenantScoped(t *testing.T) {
 func TestCommandRoutesCannotReopenAfterActivation(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "plain"})
 	require.NoError(t, err)
 	forceClaimsWriter(t, "acme")
@@ -228,7 +228,7 @@ func TestCommandRoutesCannotReopenAfterActivation(t *testing.T) {
 func TestMQTT5DownlinksStopUnderADeliveryHold(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	forceClaimsWriter(t, "acme")
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
 	got, err := api.DownlinkMode(ctx)
@@ -253,7 +253,7 @@ func TestMQTT5DownlinksStopUnderADeliveryHold(t *testing.T) {
 func TestMQTT5DownlinksStayHeldAfterAShadowReturn(t *testing.T) {
 	api, ctx := configTestApi(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{}, &controljournal.ActivationStage{}, &controljournal.ActivationUndo{}, &controljournal.ActivationAbort{}, &controljournal.DeliveryHold{}, &ControlClaimHead{}, &rdb.PurgedTenant{}, &holdIntent{}))
 	forceClaimsWriter(t, "acme")
 	activateFixture(t, api, ctx, 17, 3, control.ModeEnforce)
 	activateFixture(t, api, ctx, 18, 4, control.ModeShadow)
