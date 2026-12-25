@@ -25,5 +25,10 @@ func RuntimeGrants() []rdb.Grant {
 		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},
 		{Table: "provider_adoption_plans", Privs: []rdb.Priv{s, d}, Columns: map[rdb.Priv][]string{i: {"digest", "project_id", "cluster_id", "instance_id", "actor_incarnation", "expires_at"}, u: {"consumed_at"}}},
 		{Table: "provider_adoptions", Columns: map[rdb.Priv][]string{i: {"plan_digest", "project_id", "cluster_id", "enrollment_uid", "instance_id", "instance_name", "instance_uid", "generation", "actor_issuer", "actor_subject", "actor_incarnation", "actor_sid", "accepted_at"}}},
+		// The observer collects usage; the API only reads it.
+		{Table: "provider_usage_sources", Privs: []rdb.Priv{s}},
+		{Table: "provider_usage_reports", Privs: []rdb.Priv{s}},
+		{Table: "provider_usage_days", Privs: []rdb.Priv{s}},
+		{Table: "provider_usage_corrections", Privs: []rdb.Priv{s}},
 	}
 }

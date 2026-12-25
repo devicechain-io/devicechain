@@ -1,0 +1,201 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package usage keeps the sealed daily usage a provider collects from its enrolled instances,
+// and adds it up by instance, tenant and month.
+package usage
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/usagereport"
+)
+
+// Problem says why the last collection from an instance brought nothing new. Stored figures
+// stay as they are.
+type Problem string
+
+const (
+	ProblemNone Problem = ""
+	// ProblemOff: the instance has no usage reports. They are off, or its release has none.
+	ProblemOff Problem = "off"
+	// ProblemDenied: the enrollment's credential may not read the reports.
+	ProblemDenied Problem = "denied"
+	// ProblemUnreachable: the cluster did not answer.
+	ProblemUnreachable Problem = "unreachable"
+	// ProblemDamaged: at least one report could not be read. The others were stored.
+	ProblemDamaged Problem = "damaged"
+)
+
+// Store holds collected usage in the fleet database.
+type Store struct {
+	db  *gorm.DB
+	now func() time.Time
+}
+
+func NewStore(db *gorm.DB) *Store { return &Store{db: db, now: time.Now} }
+
+// Source is one instance usage is collected from. Its cluster and name identify it. A new
+// enrollment and a re-created Instance object get new UIDs and would count the same days again.
+type Source struct {
+	ProjectID    string `gorm:"primaryKey"`
+	ClusterID    string `gorm:"primaryKey"`
+	InstanceName string `gorm:"primaryKey"`
+	CheckedAt    time.Time
+	CollectedAt  *time.Time
+	Problem      Problem
+}
+
+func (Source) TableName() string { return "provider_usage_sources" }
+
+type reportRow struct {
+	ProjectID    string `gorm:"primaryKey"`
+	ClusterID    string `gorm:"primaryKey"`
+	InstanceName string `gorm:"primaryKey"`
+	Day          string `gorm:"primaryKey"`
+	PublishedAt  time.Time
+	CollectedAt  time.Time
+}
+
+func (reportRow) TableName() string { return "provider_usage_reports" }
+
+type dayRow struct {
+	ProjectID         string `gorm:"primaryKey"`
+	ClusterID         string `gorm:"primaryKey"`
+	InstanceName      string `gorm:"primaryKey"`
+	Tenant            string `gorm:"primaryKey"`
+	Epoch             string `gorm:"primaryKey"`
+	Day               string `gorm:"primaryKey"`
+	EventsIngested    *int64
+	RegisteredDevices *int64
+	CommandsAccepted  *int64
+}
+
+func (dayRow) TableName() string { return "provider_usage_days" }
+
+type correctionRow struct {
+	ID                                 int64 `gorm:"primaryKey"`
+	ProjectID, ClusterID, InstanceName string
+	Tenant, Epoch, Day, Figure         string
+	OldValue, NewValue                 int64
+	PublishedAt, RecordedAt            time.Time
+}
+
+func (correctionRow) TableName() string { return "provider_usage_corrections" }
+
+var sourceKey = []clause.Column{{Name: "project_id"}, {Name: "cluster_id"}, {Name: "instance_name"}}
+
+const (
+	figureEvents   = "eventsIngested"
+	figureDevices  = "registeredDevices"
+	figureCommands = "commandsAccepted"
+)
+
+// Sources lists the instances to collect from on one cluster: those present under its verified,
+// current enrollment.
+func (s *Store) Sources(ctx context.Context, project, cluster string) ([]Source, error) {
+	var out []Source
+	err := s.db.WithContext(ctx).Table("provider_instances AS i").
+		Select("i.project_id, i.cluster_id, i.instance_name").
+		Joins("JOIN provider_clusters AS c ON c.project_id = i.project_id AND c.id = i.cluster_id").
+		Where("i.project_id = ? AND i.cluster_id = ? AND i.instance_uid IS NOT NULL AND NOT i.deleting", project, cluster).
+		Where("c.enrollment_verified AND c.registered_enrollment_uid = c.current_enrollment_uid AND i.enrollment_uid = c.current_enrollment_uid").
+		Order("i.instance_name").Scan(&out).Error
+	return out, err
+}
+
+// Register makes the source known before its first report. It leaves a known one as it is.
+func (s *Store) Register(ctx context.Context, source Source) error {
+	source.Problem = ProblemUnreachable // until the first collection says otherwise
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&source).Error
+}
+
+// Checked records the outcome of one collection. Only a complete one moves CollectedAt.
+func (s *Store) Checked(ctx context.Context, source Source, problem Problem) error {
+	now, err := rdb.WallNow(s.db.WithContext(ctx), s.now)
+	if err != nil {
+		return err
+	}
+	source.CheckedAt, source.CollectedAt, source.Problem = now, nil, problem
+	update := []string{"checked_at", "problem"}
+	if problem == ProblemNone {
+		source.CollectedAt = &now
+		update = append(update, "collected_at")
+	}
+	return s.db.WithContext(ctx).Model(&source).Select(update).Updates(&source).Error
+}
+
+// Apply stores one day's report unless the store already holds this publication or a later one.
+// A sealed figure is only ever replaced by another sealed figure, and the change is recorded.
+// The source must be registered.
+func (s *Store) Apply(ctx context.Context, source Source, report usagereport.Report) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now, err := rdb.WallNow(tx, s.now)
+		if err != nil {
+			return err
+		}
+		// Taking the report's row also makes a second collector of the same day wait here.
+		claimed := tx.Clauses(clause.OnConflict{
+			Columns:   append(slices.Clone(sourceKey), clause.Column{Name: "day"}),
+			DoUpdates: clause.AssignmentColumns([]string{"published_at", "collected_at"}),
+			Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "provider_usage_reports.published_at < excluded.published_at"}}},
+		}).Create(&reportRow{ProjectID: source.ProjectID, ClusterID: source.ClusterID, InstanceName: source.InstanceName, Day: report.Day,
+			PublishedAt: report.PublishedAt, CollectedAt: now})
+		if claimed.Error != nil || claimed.RowsAffected == 0 {
+			return claimed.Error
+		}
+		var stored []dayRow
+		if err := tx.Where("project_id = ? AND cluster_id = ? AND instance_name = ? AND day = ?", source.ProjectID, source.ClusterID, source.InstanceName, report.Day).
+			Find(&stored).Error; err != nil {
+			return err
+		}
+		type key struct{ tenant, epoch string }
+		held := make(map[key]dayRow, len(stored))
+		for _, row := range stored {
+			held[key{row.Tenant, row.Epoch}] = row
+		}
+		var rows []dayRow
+		var corrections []correctionRow
+		for _, t := range report.Tenants {
+			old := held[key{t.Token, t.Epoch}]
+			row := dayRow{ProjectID: source.ProjectID, ClusterID: source.ClusterID, InstanceName: source.InstanceName, Tenant: t.Token, Epoch: t.Epoch, Day: report.Day}
+			for _, f := range []struct {
+				name     string
+				old, new *int64
+				out      **int64
+			}{
+				{figureEvents, old.EventsIngested, t.EventsIngested, &row.EventsIngested},
+				{figureDevices, old.RegisteredDevices, t.RegisteredDevices, &row.RegisteredDevices},
+				{figureCommands, old.CommandsAccepted, t.CommandsAccepted, &row.CommandsAccepted},
+			} {
+				*f.out = f.new
+				if f.new == nil {
+					*f.out = f.old
+				} else if f.old != nil && *f.old != *f.new {
+					corrections = append(corrections, correctionRow{ProjectID: source.ProjectID, ClusterID: source.ClusterID, InstanceName: source.InstanceName,
+						Tenant: t.Token, Epoch: t.Epoch, Day: report.Day, Figure: f.name, OldValue: *f.old, NewValue: *f.new,
+						PublishedAt: report.PublishedAt, RecordedAt: now})
+				}
+			}
+			rows = append(rows, row)
+		}
+		if len(rows) > 0 {
+			if err := rdb.CreateChunked(tx.Clauses(clause.OnConflict{
+				Columns:   append(slices.Clone(sourceKey), clause.Column{Name: "tenant"}, clause.Column{Name: "epoch"}, clause.Column{Name: "day"}),
+				DoUpdates: clause.AssignmentColumns([]string{"events_ingested", "registered_devices", "commands_accepted"}),
+			}), &rows).Error; err != nil {
+				return err
+			}
+		}
+		if len(corrections) == 0 {
+			return nil
+		}
+		return rdb.CreateChunked(tx, &corrections).Error
+	})
+}
