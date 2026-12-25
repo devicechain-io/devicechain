@@ -1,0 +1,210 @@
+{
+ "version": 1,
+ "note": "Fixed cameras for judging the art (LookRenderer): stills, and the frame time at each. Keep them still, so two builds can be compared.",
+ "shots": [
+  {
+   "id": "1-campus",
+   "startS": 0,
+   "durationS": 8,
+   "ease": "smooth",
+   "modelFromHour": 13.95,
+   "modelToHour": 13.95,
+   "from": {
+    "pos": [
+     54,
+     28,
+     -54
+    ],
+    "look": [
+     6,
+     8,
+     -4
+    ],
+    "fov": 34
+   },
+   "to": {
+    "pos": [
+     54,
+     28,
+     -54
+    ],
+    "look": [
+     6,
+     8,
+     -4
+    ],
+    "fov": 34
+   }
+  },
+  {
+   "id": "2-hot-room",
+   "startS": 8,
+   "durationS": 8,
+   "ease": "smooth",
+   "modelFromHour": 14.2,
+   "modelToHour": 14.2,
+   "from": {
+    "pos": [
+     40.252,
+     18.264,
+     -19.103
+    ],
+    "look": [
+     30.902,
+     12.46,
+     9.357
+    ],
+    "fov": 33.402
+   },
+   "to": {
+    "pos": [
+     40.252,
+     18.264,
+     -19.103
+    ],
+    "look": [
+     30.902,
+     12.46,
+     9.357
+    ],
+    "fov": 33.402
+   }
+  },
+  {
+   "id": "3-meeting-table",
+   "startS": 16,
+   "durationS": 8,
+   "ease": "smooth",
+   "modelFromHour": 14.2,
+   "modelToHour": 14.2,
+   "from": {
+    "pos": [
+     33.5,
+     14.0,
+     -6.5
+    ],
+    "look": [
+     23.5,
+     12.2,
+     5.5
+    ],
+    "fov": 32
+   },
+   "to": {
+    "pos": [
+     33.5,
+     14.0,
+     -6.5
+    ],
+    "look": [
+     23.5,
+     12.2,
+     5.5
+    ],
+    "fov": 32
+   }
+  },
+  {
+   "id": "4-annex-chiller",
+   "startS": 24,
+   "durationS": 8,
+   "ease": "smooth",
+   "modelFromHour": 16.51,
+   "modelToHour": 16.51,
+   "from": {
+    "pos": [
+     -7.444,
+     5.296,
+     -23.333
+    ],
+    "look": [
+     -17,
+     1.704,
+     -10
+    ],
+    "fov": 35.556
+   },
+   "to": {
+    "pos": [
+     -7.444,
+     5.296,
+     -23.333
+    ],
+    "look": [
+     -17,
+     1.704,
+     -10
+    ],
+    "fov": 35.556
+   }
+  },
+  {
+   "id": "5-chiller-close",
+   "startS": 32,
+   "durationS": 8,
+   "ease": "smooth",
+   "modelFromHour": 16.4,
+   "modelToHour": 16.4,
+   "from": {
+    "pos": [
+     -11.5,
+     1.9,
+     -15
+    ],
+    "look": [
+     -16.6,
+     1.45,
+     -10.4
+    ],
+    "fov": 42
+   },
+   "to": {
+    "pos": [
+     -11.5,
+     1.9,
+     -15
+    ],
+    "look": [
+     -16.6,
+     1.45,
+     -10.4
+    ],
+    "fov": 42
+   }
+  },
+  {
+   "id": "6-plaza",
+   "startS": 40,
+   "durationS": 8,
+   "ease": "smooth",
+   "modelFromHour": 13.95,
+   "modelToHour": 13.95,
+   "from": {
+    "pos": [
+     -1.5,
+     1.7,
+     -26
+    ],
+    "look": [
+     7,
+     6,
+     2
+    ],
+    "fov": 50
+   },
+   "to": {
+    "pos": [
+     -1.5,
+     1.7,
+     -26
+    ],
+    "look": [
+     7,
+     6,
+     2
+    ],
+    "fov": 50
+   }
+  }
+ ]
+}
