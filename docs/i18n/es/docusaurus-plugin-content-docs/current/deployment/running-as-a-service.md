@@ -268,6 +268,43 @@ eliminación completada más reciente del token e imprime su época (*epoch*). P
 vincularlo a una eliminación concreta. Consulta [Eliminación de inquilinos](./tenant-deletion.md)
 para ver la cronología completa y qué puede dejar una eliminación abierta.
 
+## Permitir que un proveedor recopile el uso (vista previa) {#publishing-usage}
+
+Una instancia puede publicar su uso diario cerrado para un proveedor que se ocupa de varias
+instancias. El proveedor no necesita iniciar sesión en DeviceChain en tu instancia. Lee las cifras en
+Kubernetes con el acceso de solo lectura que ya tiene para el inventario.
+
+1. Añade esto a tu archivo de valores y aplícalo con `dcctl upgrade --values`. El archivo sustituye al
+   archivo de valores anterior de la instancia, así que conserva en él tus demás ajustes.
+
+   ```yaml
+   usageReports:
+     enabled: true
+   ```
+
+2. Permite que la identidad de Kubernetes del proveedor lea los informes. Sustituye el ID de instancia
+   `acme` y el nombre de usuario por los tuyos.
+
+   ```bash
+   kubectl create rolebinding provider-usage --namespace dci-acme \
+     --role dc-acme-usage-reader --user provider@example.com
+   ```
+
+Una vez por hora, event-management escribe cada día UTC terminado en uno de los 62 ConfigMaps
+llamados `dc-<ID de instancia>-usage-00` a `-61`, de modo que los últimos 62 días siguen siendo
+legibles. Un informe contiene el ID de cada inquilino con sus eventos ingeridos, dispositivos
+registrados y comandos aceptados. Una cifra que no es definitiva se deja vacía, nunca se escribe como
+cero. Las llamadas de IA y los envíos de conectores son cotas inferiores, por lo que no figuran en el
+informe.
+
+Cualquiera que pueda leer ConfigMaps en el espacio de nombres de la instancia puede leer los informes.
+Un inquilino eliminado desaparece de ellos aproximadamente una hora después de que empiece su
+eliminación. Para dejar de publicar, pon `enabled: false` y actualiza de nuevo; esto borra los
+ConfigMaps.
+
+Un día con demasiados inquilinos para un ConfigMap (decenas de miles) no se publica. El registro de
+event-management indica el día.
+
 ## Ver varias instancias (vista previa) {#looking-across-instances-preview}
 
 Si te ocupas de varias instancias de DeviceChain, la vista previa del proveedor de flota ofrece un

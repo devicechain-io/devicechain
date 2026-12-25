@@ -723,6 +723,8 @@ generated from the schema; do not edit it by hand.
 | `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
+| `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |
+| `usageReports.enabled` | boolean | `false` | Run event-management under a dedicated ServiceAccount that may get and patch the 62 usage ConfigMaps, and create the reader Role for the provider. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |
 | `serviceAccount.create` | boolean | `true` | Render a dedicated ServiceAccount for the release. The data-plane services never call the Kubernetes API. |
 | `serviceAccount.name` | string | `""` | ServiceAccount name. Empty uses dc-&lt;instance.id&gt;. |

@@ -162,6 +162,8 @@ func TestPodLocalTuningSurvivesUpgrade(t *testing.T) {
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tuning.yaml", `
 fleetSnapshotScalePreview:
   enabled: true
+usageReports:
+  enabled: true
 functionalAreas:
   device-management:
     evidenceSpoolMiB: 1024

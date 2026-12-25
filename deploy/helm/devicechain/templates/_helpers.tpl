@@ -453,6 +453,10 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 8445
 {{- end -}}
 
+{{- define "devicechain.usageReportsName" -}}
+{{- printf "dc-%s-usage" .Values.instance.id -}}
+{{- end -}}
+
 {{- define "devicechain.snapshotScaleCensusName" -}}
 {{- printf "dc-%s-snapshot-scale" .Values.instance.id -}}
 {{- end -}}

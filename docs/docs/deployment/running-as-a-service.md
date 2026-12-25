@@ -251,6 +251,41 @@ Legacy histories can contain multiple deletions. Once the tenant is gone, the co
 of the token and prints its epoch. Pass `--epoch` to bind to one particular deletion. See
 [Tenant deletion](./tenant-deletion.md) for the full timeline and what can hold a deletion open.
 
+## Letting a provider collect usage (Preview) {#publishing-usage}
+
+An instance can publish its sealed daily usage for a provider that looks after several instances.
+The provider needs no DeviceChain sign-in on your instance. It reads the figures from Kubernetes with
+the read-only access it already has for the inventory.
+
+1. Add this to your values file and apply it with `dcctl upgrade --values`. The file replaces the
+   instance's earlier values file, so keep your other settings in it.
+
+   ```yaml
+   usageReports:
+     enabled: true
+   ```
+
+2. Let the provider's Kubernetes identity read the reports. Replace the instance ID `acme` and the
+   user name with your own.
+
+   ```bash
+   kubectl create rolebinding provider-usage --namespace dci-acme \
+     --role dc-acme-usage-reader --user provider@example.com
+   ```
+
+Once an hour, event-management writes each finished UTC day to one of 62 ConfigMaps named
+`dc-<instance ID>-usage-00` to `-61`, so the last 62 days stay readable. A report holds each tenant's
+ID with its ingested events, registered devices and accepted commands. A figure that is not final is
+left empty, never written as zero. AI calls and connector dispatches are lower bounds, so they are
+not in the report.
+
+Anyone who can read ConfigMaps in the instance's namespace can read the reports. A deleted tenant is
+removed from them within about an hour of the start of its deletion. To stop publishing, set
+`enabled: false` and upgrade again; this deletes the ConfigMaps.
+
+A day with too many tenants for one ConfigMap (tens of thousands) is not published. The
+event-management log names the day.
+
 ## Looking across instances (Preview)
 
 If you look after several DeviceChain instances, the fleet provider Preview serves a read-only

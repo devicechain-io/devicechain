@@ -37,6 +37,7 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
+{{- $usageReports := and (eq $area "event-management") (($root.Values.usageReports | default dict).enabled) }}
 {{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
 {{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
 {{- $issuer := and $enrol $claimReadinessCensus }}
@@ -336,6 +337,9 @@ spec:
       {{- else if $snapshotScale }}
       serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
       automountServiceAccountToken: false
+      {{- else if $usageReports }}
+      serviceAccountName: {{ include "devicechain.usageReportsName" $root }}
+      automountServiceAccountToken: false
       {{- else }}
       {{- if $root.Values.serviceAccount.create }}
       serviceAccountName: {{ include "devicechain.serviceAccountName" $root }}
@@ -371,6 +375,10 @@ spec:
             {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if $usageReports }}
+            - name: DC_USAGE_REPORTS
               value: "true"
             {{- end }}
             {{- if $claimReadinessCensus }}
@@ -758,6 +766,11 @@ spec:
               mountPath: /var/run/devicechain/snapshot-scale
               readOnly: true
             {{- end }}
+            {{- if $usageReports }}
+            - name: usage-reports
+              mountPath: /var/run/devicechain/usage-reports
+              readOnly: true
+            {{- end }}
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
@@ -849,8 +862,8 @@ spec:
                       path: release.json
               {{- end }}
         {{- end }}
-        {{- if $snapshotScale }}
-        - name: snapshot-scale-census
+        {{- if or $snapshotScale $usageReports }}
+        - name: {{ ternary "usage-reports" "snapshot-scale-census" (not $snapshotScale) }}
           projected:
             sources:
               - serviceAccountToken:
