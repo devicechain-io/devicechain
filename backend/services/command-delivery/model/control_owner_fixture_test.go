@@ -61,10 +61,12 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			} {
 				require.ErrorIs(t, apply(controljournal.ReceiptStaged, change), errControlDeferred, name)
 			}
-			boundary := api.commandBoundary
-			api.commandBoundary = nil
-			require.ErrorIs(t, apply(controljournal.ReceiptStaged, nil), errControlDeferred, "enforcement is off")
-			api.commandBoundary = boundary
+			if !control.Enforced { // An enforcing build checks control with no boundary too.
+				boundary := api.commandBoundary
+				api.commandBoundary = nil
+				require.ErrorIs(t, apply(controljournal.ReceiptStaged, nil), errControlDeferred, "enforcement is off")
+				api.commandBoundary = boundary
+			}
 			require.ErrorIs(t, api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(inner context.Context, _ *gorm.DB) error {
 				r := op
 				r.Action = controljournal.ReceiptStaged
@@ -105,6 +107,7 @@ func TestClaimsV20CDApplyControlOperation(t *testing.T) {
 			for range 2 {
 				require.NoError(t, apply(controljournal.ReceiptReleased, nil))
 			}
+			releaseOpForTest(t, api, op)
 			active, err := api.commandActivation(db)
 			require.NoError(t, err)
 			require.Equal(t, target == control.ModeEnforce, active.Verified)

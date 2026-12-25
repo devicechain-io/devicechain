@@ -37,7 +37,9 @@ var dormantReplacementDelete string
 
 func TestClaimsV20DMReplacementDeleteDormantPostgres(t *testing.T) {
 	f := newPgFixture(t)
-	require.False(t, control.Enforced)
+	// The subject is the switched-off build's statements, so its gates are switched off.
+	enableAttributeClaims(t, false)
+	enableRouteExclusion(t, false)
 	require.Nil(t, f.api.Replacement)
 	f.api.SessionKicker = nil
 	d := seedReplacementDevice(t, f.api, f.ctx, "off")

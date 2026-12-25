@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 )
@@ -70,7 +71,7 @@ func TestExecutionPreviewReadsOnlyCurrentPostgresHeads(t *testing.T) {
 	require.Equal(t, 1, first.DigestVersion)
 	require.Equal(t, 6, first.MemberCount)
 	require.Equal(t, 2, first.MaxDevicesPerWave)
-	require.False(t, first.ClaimsEnforced)
+	require.Equal(t, control.Enforced, first.ClaimsEnforced)
 	require.Equal(t, "UNAVAILABLE", first.Interlock)
 	require.Equal(t, "IN_SYNC", first.Members[0].Code)
 	require.Equal(t, "KEY_UNDECLARED", first.Members[5].Code)

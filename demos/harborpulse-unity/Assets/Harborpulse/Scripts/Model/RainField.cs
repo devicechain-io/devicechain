@@ -40,10 +40,10 @@ namespace DeviceChain.Harborpulse.Model
 
         /// <summary>
         /// How much of a streak is there, and how wide it is drawn per metre from the eye. Rain is weather, not the subject: it is
-        /// translucent and about two thirds of a pixel wide, so it never overpowers a device, a pin or the story; how hard it
+        /// translucent and about half a pixel wide, so it never overpowers a device, a pin or the story; how hard it
         /// rains is said by how many streaks there are.
         /// </summary>
-        public const double Opacity = 0.3, WidthPerMetre = 0.00042, MinWidthM = 0.002;
+        public const double Opacity = 0.17, WidthPerMetre = 0.0003, MinWidthM = 0.0015;
         /// <summary>Drops at full strength. A lighter rain draws the first share of them.</summary>
         public const int Capacity = 2600;
         /// <summary>Closer to the lens than this a streak would cross the whole frame; it is not drawn.</summary>

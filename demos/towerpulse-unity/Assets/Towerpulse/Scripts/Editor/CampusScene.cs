@@ -27,14 +27,15 @@ namespace DeviceChain.Towerpulse.EditorTools
         public const string LayoutPath = "Assets/Towerpulse/Data/campus_layout.json";
         public const string ShotsPath = "Assets/Towerpulse/Data/shots.json";
         public const string SkyPath = "Assets/Towerpulse/Scenes/Sky_Afternoon.mat";
-        public const string SkyTexturePath = "Assets/Towerpulse/Scenes/Sky_Gradient.png";
+        public const string SkyTexturePath = CampusMaterials.TextureDir + "sky_afternoon.png";
         public const string HorizonPath = "Assets/Towerpulse/Scenes/Horizon.mat";
         public const string VolumePath = "Assets/Towerpulse/Scenes/Afternoon_Volume.asset";
 
+        static readonly Dictionary<string, GameObject> prefabs = new Dictionary<string, GameObject>();
+
         static GameObject Model(string name)
         {
-            var go = AssetDatabase.LoadAssetAtPath<GameObject>(ModelDir + name + ".glb");
-            if (go == null) throw new FileNotFoundException("the model " + name + ".glb is not imported under " + ModelDir);
+            if (!prefabs.TryGetValue(name, out var go) || go == null) prefabs[name] = go = CampusPrefabs.Build(name);
             return go;
         }
 
@@ -50,6 +51,8 @@ namespace DeviceChain.Towerpulse.EditorTools
         [MenuItem("Towerpulse/Create campus scene")]
         public static string Build()
         {
+            prefabs.Clear();
+            CampusMaterials.Begin();
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var layout = AssetDatabase.LoadAssetAtPath<TextAsset>(LayoutPath);
             var shots = AssetDatabase.LoadAssetAtPath<TextAsset>(ShotsPath);
@@ -63,8 +66,24 @@ namespace DeviceChain.Towerpulse.EditorTools
             foreach (var u in plan.RooftopUnits) Place(u.Model, u.Id, root, new Vector3((float)u.X, (float)u.Y, (float)u.Z), (float)u.Yaw);
             foreach (var u in plan.Chillers) Place(u.Model, u.Id, root, new Vector3((float)u.X, (float)u.Y, (float)u.Z), (float)u.Yaw);
 
+            var scenery = new GameObject("Scenery").transform;
+            scenery.SetParent(root, false);
+            int placed = 0;
+            foreach (var s in plan.Scenery)
+            {
+                var go = Place(s.Model, s.Model + "_" + placed, scenery, new Vector3((float)s.X, (float)s.Y, (float)s.Z), (float)s.Yaw);
+                go.transform.localScale = new Vector3((float)s.ScaleX, (float)s.ScaleY, (float)s.ScaleZ);
+                if (s.Model == "car") CampusMaterials.Repaint(go, placed);
+                // the belt of trees and the town are there for the skyline: their shadows fall where no camera looks
+                if (s.Model.StartsWith("block_") || (s.Model.StartsWith("tree_") && (s.Z > 44 || s.X < -56 || s.X > 64)))
+                    foreach (var r in go.GetComponentsInChildren<Renderer>(true)) r.shadowCastingMode = ShadowCastingMode.Off;
+                if (s.Model.StartsWith("person_")) CampusMaterials.Dress(go, placed);
+                placed++;
+            }
+
             var furniture = new GameObject("Furniture").transform;
             furniture.SetParent(root, false);
+            int dressed = 3;
             foreach (var z in plan.Zones)
             {
                 var b = plan.Building(z.Building);
@@ -78,7 +97,8 @@ namespace DeviceChain.Towerpulse.EditorTools
                 int n = 0;
                 foreach (var s in z.Seats)
                 {
-                    var p = Place("person_seated_" + (n % 2 == 0 ? "a" : "b"), "Slot_" + n.ToString("00"), people, origin + new Vector3((float)s.X, 0, (float)s.Z), (float)s.Yaw);
+                    var p = Place("person_seated_" + "abacab"[(n + z.Floor) % 6], "Slot_" + n.ToString("00"), people, origin + new Vector3((float)s.X, 0, (float)s.Z), (float)s.Yaw);
+                    CampusMaterials.Dress(p, dressed++);
                     p.SetActive(false);
                     n++;
                 }
@@ -88,7 +108,8 @@ namespace DeviceChain.Towerpulse.EditorTools
                     int k = 0;
                     foreach (var s in stand)
                     {
-                        var p = Place("person_standing_" + (k % 2 == 0 ? "a" : "b"), "Slot_" + n.ToString("00"), people, origin + new Vector3((float)s.X, 0, (float)s.Z), (float)s.Yaw);
+                        var p = Place("person_standing_" + "dbacbdca"[k % 8], "Slot_" + n.ToString("00"), people, origin + new Vector3((float)s.X, 0, (float)s.Z), (float)s.Yaw);
+                        CampusMaterials.Dress(p, dressed++);
                         p.SetActive(false);
                         n++; k++;
                     }
@@ -132,25 +153,16 @@ namespace DeviceChain.Towerpulse.EditorTools
             return cam;
         }
 
-        static readonly Color Haze = new Color(0.66f, 0.75f, 0.87f), Zenith = new Color(0.28f, 0.46f, 0.84f);
+        // the sky's own horizon colour (textures.py), so the fog and the far ground end in it
+        static readonly Color Haze = new Color(0.74f, 0.80f, 0.87f);
 
         static Material Sky()
         {
-            // 8 x 512, zenith at the top, haze at and below the horizon (the skybox's lower half is what a camera looking down at the horizon plane's far edge sees)
-            var tex = new Texture2D(8, 512, TextureFormat.RGB24, false);
-            for (int y = 0; y < 512; y++)
-            {
-                float v = y / 511f;                       // 0 = nadir, 1 = zenith
-                float up = Mathf.Clamp01((v - 0.5f) * 2f);  // 0 at the horizon, 1 at the zenith
-                var c = Color.Lerp(Haze, Zenith, Mathf.Pow(up, 0.55f));
-                for (int x = 0; x < 8; x++) tex.SetPixel(x, y, c);
-            }
-            tex.Apply();
-            System.IO.File.WriteAllBytes(SkyTexturePath, tex.EncodeToPNG());
-            Object.DestroyImmediate(tex);
-            AssetDatabase.ImportAsset(SkyTexturePath, ImportAssetOptions.ForceUpdate);
+            // drawn by ArtSource/textures.py: fair-weather cloud, the sun where the light comes from, haze at and below the horizon
             var imp = (TextureImporter)AssetImporter.GetAtPath(SkyTexturePath);
-            imp.sRGBTexture = true; imp.mipmapEnabled = false; imp.wrapMode = TextureWrapMode.Clamp; imp.textureCompression = TextureImporterCompression.Uncompressed;
+            if (imp == null) throw new FileNotFoundException("the sky " + SkyTexturePath + " is missing: run ArtSource/textures.py");
+            imp.sRGBTexture = true; imp.mipmapEnabled = false; imp.wrapModeU = TextureWrapMode.Repeat; imp.wrapModeV = TextureWrapMode.Clamp;
+            imp.textureCompression = TextureImporterCompression.CompressedHQ;
             imp.SaveAndReimport();
             var sky = AssetDatabase.LoadAssetAtPath<Material>(SkyPath);
             if (sky == null)
@@ -190,26 +202,38 @@ namespace DeviceChain.Towerpulse.EditorTools
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
             RenderSettings.fogColor = Haze;
-            RenderSettings.fogStartDistance = 140f;
-            RenderSettings.fogEndDistance = 1100f;
+            RenderSettings.fogStartDistance = 70f;
+            RenderSettings.fogEndDistance = 380f;
             Horizon(root);
 
-            // warm interior light, so the rooms read as lived in
+            // warm interior light, a lamp a room, so the rooms read as lived in
             var lights = new GameObject("Interior lights").transform;
             lights.SetParent(root, false);
-            foreach (var b in plan.Buildings)
-                for (int f = 0; f < b.Floors; f++)
-                {
-                    var go = new GameObject(b.Id + "-f" + (f + 1) + "-light");
-                    go.transform.SetParent(lights, false);
-                    go.transform.position = new Vector3((float)b.X, (float)(b.Y + f * plan.FloorHeight + 3.0), (float)b.Z);
-                    var l = go.AddComponent<Light>();
-                    l.type = LightType.Point;
-                    l.color = new Color(1.0f, 0.93f, 0.82f);
-                    l.range = 14f;
-                    l.intensity = 6f;
-                    l.shadows = LightShadows.None;
-                }
+            foreach (var z in plan.Zones)
+            {
+                var b = plan.Building(z.Building);
+                var go = new GameObject(z.Id + "-light");
+                go.transform.SetParent(lights, false);
+                go.transform.position = new Vector3((float)(b.X + z.CentreX), (float)(b.Y + z.FloorY + 1.9), (float)(b.Z + z.CentreZ));
+                var l = go.AddComponent<Light>();
+                l.type = LightType.Point;
+                l.color = new Color(1.0f, 0.90f, 0.76f);
+                l.range = 6f;
+                l.intensity = 4f;
+                l.shadows = LightShadows.None;
+            }
+
+            // one reflection of the campus and its sky, taken once as the player starts: what the glass and the metal show
+            var probeGo = new GameObject("Campus reflection");
+            probeGo.transform.SetParent(root, false);
+            probeGo.transform.position = new Vector3(-1f, 9f, -20f);
+            var probe = probeGo.AddComponent<ReflectionProbe>();
+            probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Realtime;
+            probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.OnAwake;
+            probe.timeSlicingMode = UnityEngine.Rendering.ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+            probe.resolution = 256;
+            probe.size = new Vector3(400f, 200f, 400f);
+            probe.farClipPlane = 900f;
 
             var volumeGo = new GameObject("Afternoon volume");
             var volume = volumeGo.AddComponent<Volume>();
@@ -225,10 +249,10 @@ namespace DeviceChain.Towerpulse.EditorTools
             tone.mode.Override(TonemappingMode.ACES);
             if (!profile.TryGet(out Bloom bloom)) bloom = profile.Add<Bloom>();
             bloom.threshold.Override(1.0f);
-            bloom.intensity.Override(0.9f);
+            bloom.intensity.Override(0.25f);
             bloom.scatter.Override(0.6f);
             if (!profile.TryGet(out Vignette vig)) vig = profile.Add<Vignette>();
-            vig.intensity.Override(0.2f);
+            vig.intensity.Override(0.1f);
             if (!profile.TryGet(out ColorAdjustments color)) color = profile.Add<ColorAdjustments>();
             color.postExposure.Override(0.25f);
             color.saturation.Override(6f);
@@ -246,13 +270,14 @@ namespace DeviceChain.Towerpulse.EditorTools
                 mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
                 AssetDatabase.CreateAsset(mat, HorizonPath);
             }
-            mat.SetColor("_BaseColor", new Color(0.40f, 0.48f, 0.36f));
+            mat.SetColor("_BaseColor", new Color(0.36f, 0.42f, 0.30f));
             mat.SetFloat("_Smoothness", 0f);
+            mat.renderQueue = (int)RenderQueue.GeometryLast;        // last of the solid things: nearly all of it is behind something
             EditorUtility.SetDirty(mat);
             var plane = GameObject.CreatePrimitive(PrimitiveType.Plane);
             plane.name = "Horizon";
             plane.transform.SetParent(root, false);
-            plane.transform.position = new Vector3(0, -0.12f, 0);
+            plane.transform.position = new Vector3(0, -0.3f, 0);   // under the lawn (-0.15) and the roads: above them it hides both
             plane.transform.localScale = new Vector3(900f, 1f, 900f);
             plane.GetComponent<Renderer>().sharedMaterial = mat;
             Object.DestroyImmediate(plane.GetComponent<Collider>());

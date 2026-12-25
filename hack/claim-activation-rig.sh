@@ -123,8 +123,8 @@ judge_readiness() {
       (.blockers | sort_by(.area,.code,.subject)) == ($expected | sort_by(.area,.code,.subject)))' >/dev/null
 }
 
-# Every command route outside the send count blocks each tenant, and nothing in
-# this build clears one. Require all nine, once each and from the right area, then
+# Every command route outside the send count blocks each tenant, and nothing this
+# rig does clears one (it installs no release catalogue). Require all nine, once each and from the right area, then
 # remove them so the cases judge the rest of the list. A subject names a setting
 # and a count. The seeded tokens all start with "apiprobe-", so one that names a
 # seeded object leaks a customer's identifier to a platform operator.
@@ -325,12 +325,14 @@ selftest() {
 PODS
 )"
   jq -e '[.[]|[.area,.subject,.code]]|sort == ([
-    ["device-management","new","WRITER_ENFORCEMENT_UNAVAILABLE"],
+    ["device-management","new","OWNER"],
     ["device-management","copy","WRITER_UNVERIFIED"],
     ["device-management","shared","WRITER_UNVERIFIED"],
     ["command-delivery","shared","WRITER_UNVERIFIED"],
     ["device-management","direct","WRITER_UNVERIFIED"],
     ["command-delivery","direct","WRITER_UNVERIFIED"]]|sort)' <<<"$actual" >/dev/null || die "writer census"
+  jq -e --argjson all "$actual" '. == [$all[]|select(.subject!="new")] and length==5' \
+    <<<"$(blocking <<<"$actual")" >/dev/null || die "an owner's own pod counts as a blocker"
   clean='{"data":{"tenantControlAdmissionReadiness":{"tenant":"east","prepared":true,"ready":true,"active":false,"effectiveMode":"SHADOW","blockers":[]}}}'
   judge_readiness '[]' <<<"$clean" || die "clean readiness"
   extra='[{"area":"device-management","code":"LIVE_OLD_WRITER","subject":"old-dm"}]'
@@ -755,8 +757,8 @@ selftest_undo() (
     defect() { if [[ "$2" != *_STALE ]]; then printf '%s\0' "$@"; fi; }
     store_controls
   )
-  [[ "${#args[@]}" == 25 ]] || die "missing non-stale control"
-  for ((i=0;i<25;i+=5)); do
+  [[ "${#args[@]}" == 30 ]] || die "missing non-stale control"
+  for ((i=0;i<30;i+=5)); do
     area="${args[i]}"; code="${args[i+1]}"; db="dm"
     if [[ "$area" == "$cd_area" ]]; then db="cd"; fi
     case "$code" in
@@ -1397,6 +1399,9 @@ refused_batch() {
 
 # The apiprobe campaign is intentionally disabled. Derive absent paths
 # independently from committed observations, not from the readiness answer.
+# The conditions restate controljournal.ObservedPath. A lone command is sent before
+# its verdict is computed, so its dispatch is journalled as WOULD_DEFER for a late
+# verdict or floor. That committed send counts, provided it had read a floor.
 missing_paths() {
   local area="$1" db="$2" paths="$3"
   sql "$db" "SELECT coalesce(jsonb_agg(jsonb_build_object('area','$area','code','PATH_OBSERVATION_MISSING','subject',path)),'[]')
@@ -1404,12 +1409,18 @@ missing_paths() {
     WHERE NOT EXISTS (SELECT 1 FROM \"$area\".control_admission_journal j
       WHERE tenant_id='$tenant' AND j.stage=required.stage AND (required.kind='' OR j.kind=required.kind)
       AND j.inserted_at > now()-interval '7 days' AND j.baseline=required.baseline AND mode='SHADOW' AND action='CONTINUE'
-      AND result IN ('ADMITTED','MANUAL_OVER_HOLD','WOULD_REFUSE'))"
+      AND (result IN ('ADMITTED','MANUAL_OVER_HOLD','WOULD_REFUSE')
+        OR (j.stage='command_dispatch' AND result='WOULD_DEFER' AND reason IN ('VERDICT_EXPIRED','FLOOR_STALE')
+          AND generation IS NOT NULL)))"
 }
 
 # Each shared instance document is a possible login to BOTH stores. A
 # different service cannot answer the UID/area-bound question for that store.
 inventory() { k get pods -o json | expected_writers "$config"; }
+
+# blocking drops the owners' own pods: this build can enforce, so they block nothing.
+# inventory still lists them as OWNER, because an old or damaged copy counts there.
+blocking() { jq -c 'map(select(.code!="OWNER"))'; }
 
 expected_writers() {
   jq -ce --arg dm "$dm" --arg cd "$cd_area" --arg config "$1" '
@@ -1425,7 +1436,7 @@ expected_writers() {
       select(owner==$area or any(credentials | strings; . as $s |
         $s==$config or startswith($config+"-mount-") or ($logins|index($s))!=null)) |
       {area:$area,subject:.metadata.name,code:(if owner==$area
-        then "WRITER_ENFORCEMENT_UNAVAILABLE" else "WRITER_UNVERIFIED" end)}] |
+        then "OWNER" else "WRITER_UNVERIFIED" end)}] |
     select(length>0)'
 }
 
@@ -1616,11 +1627,10 @@ defect() {
 
 store_controls() {
   local area table trigger definition path filter backup
-  for area in "$dm" "$cd_area"; do
+  for path in shared_attribute command_enqueue command_dispatch; do
+    area="$cd_area"; filter="stage='$path'"
+    if [[ "$path" == shared_attribute ]]; then area="$dm"; filter="stage='attribute_observation' AND kind='DIRECT'"; fi
     table="\"$area\".control_admission_journal"
-    path=shared_attribute
-    filter="stage='attribute_observation' AND kind='DIRECT'"
-    if [[ "$area" == "$cd_area" ]]; then path=command_enqueue; filter="stage='command_enqueue'"; fi
     backup="\"$area\".\"$run-backup\""
     defect "$area" PATH_OBSERVATION_MISSING "$path" \
       "BEGIN; CREATE TABLE $backup AS WITH removed AS (DELETE FROM $table WHERE tenant_id='$tenant' AND $filter RETURNING *) SELECT * FROM removed; COMMIT;" \
@@ -1776,7 +1786,7 @@ shadow() {
   write_effect "$dm" "$dm_url"
   write_effect "$cd_area" "$cd_url"
   local writers
-  writers="$(inventory)"
+  writers="$(inventory | blocking)"
   base="$(with_paths "$writers" "$(current_paths)")"
   probe "$base"
   shadow_phases

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-sparkplug-ingest/config"
 	"github.com/devicechain-io/dc-sparkplug-ingest/host"
@@ -96,8 +97,10 @@ type fakeSource struct {
 	// afterHook, when set, runs after the before-wire hook succeeded and before the publish: where
 	// a term ends or a session drops while the record is being written.
 	afterHook func()
-	pubs      []pubRec
-	hooks     host.CommandHooks
+	// duringPublish runs as a command goes onto the wire.
+	duringPublish func()
+	pubs          []pubRec
+	hooks         host.CommandHooks
 
 	// now is the clock the publish is stamped with (time.Now when nil). atValue/lastAt say the node
 	// already held a written value when the command was published.
@@ -221,7 +224,7 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 	wire := host.CommandWire{Topic: target.Topic(), Alias: &alias, Datatype: ref.Datatype, Value: value, SHA256: "abc", Size: 3,
 		Epoch: 1, Gen: 1, BdSeq: bd, HasBdSeq: true, PublishedAt: at}
 	if len(begin) > 0 {
-		wire.SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+		wire.SHA256 = permittedDigest
 	}
 	if kind == KindWrite {
 		wire.AtRequestedValue, wire.LastReportedAt = f.atValue, f.lastAt
@@ -263,6 +266,16 @@ func (f *fakeSource) put(ctx context.Context, kind string, target host.CommandTa
 		return wire, perr
 	}
 	publish := func(time.Time) error {
+		f.mu.Lock()
+		during := f.duringPublish
+		f.mu.Unlock()
+		// A breaker that is open refuses before anything reaches the wire.
+		if errors.Is(perr, host.ErrBreakerOpen) {
+			return perr
+		}
+		if during != nil {
+			during()
+		}
 		f.mu.Lock()
 		f.pubs = append(f.pubs, pubRec{kind: kind, target: target, ref: ref, value: value, wire: wire})
 		f.mu.Unlock()
@@ -312,6 +325,7 @@ type fakeClaimer struct {
 	liveNonce string
 	liveWon   bool
 	liveErr   error
+	handed    bool
 	// drain claims
 	drainNonce string
 	drainWon   bool
@@ -333,6 +347,12 @@ func (c *fakeClaimer) ClaimDispatch(_ context.Context, _, token, nonce string) (
 	if !c.liveWon {
 		return "", false, c.liveErr // a lost claim hands out no nonce
 	}
+	// A second claim of a row carrying the nonce this fake handed out gets a new
+	// one, as from the server. A test that sets an echoing server still gets an echo.
+	if c.handed && nonce == c.liveNonce {
+		return c.liveNonce + "-again", true, c.liveErr
+	}
+	c.handed = true
 	return c.liveNonce, true, c.liveErr
 }
 
@@ -712,4 +732,16 @@ func reasonOf(res response) string {
 	}
 	_ = json.Unmarshal([]byte(*res.env.Payload), &doc)
 	return doc.Reason
+}
+
+// permittedDigest is the digest the fake records for a publish that asks for a permit.
+const permittedDigest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+// byBuild picks what a build that fences claims does in place of the switched-off one:
+// it confirms a claim with a new nonce before it sends, and publishes under a permit.
+func byBuild(off, on string) string {
+	if control.Enforced {
+		return on
+	}
+	return off
 }

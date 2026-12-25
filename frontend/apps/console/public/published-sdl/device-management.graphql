@@ -7283,8 +7283,8 @@ input ControlPointInput {
 }
 
 """
-A control hold to place. The holder is the caller. The hold records and refuses nothing
-in this release: no write, command or bulk change is stopped, delayed or cancelled because of it.
+A control hold to place. The holder is the caller. While the tenant enforces claims, the hold
+refuses the writes and commands it covers. Otherwise it records, and refuses nothing.
 """
 input ControlHoldPlaceRequest {
     """Preview. Optional request UUID for resuming the same placement during enforcement."""
@@ -7347,14 +7347,15 @@ type ControlPoint {
 A control claim: this holder owns these points on this scope until this time. The only
 claim this release places is a control hold, held by a person.
 
-It records and refuses nothing in this release. No write, command or bulk change is stopped,
-delayed, cancelled or re-routed because a claim exists, and `enforced: false` says so on every
-claim. Do not rely on a hold to protect a device: it is a supervisory record, not an interlock.
+`enforced` says whether the tenant enforces claims. While it is true, shared configuration writes
+and commands that a live claim covers are refused, except a person's direct action. While it is
+false, which is the default, a claim records and refuses nothing. Do not rely on a hold to protect
+equipment or people: it is never a physical interlock.
 """
 type ControlClaim {
     """The server-generated token of the claim."""
     token: String!
-    """Always false in this release: the claim is recorded and nothing is refused because of it. No setting turns enforcement on."""
+    """Whether the tenant enforces its claims now. False means that the claim is recorded and nothing is refused because of it."""
     enforced: Boolean!
     """What the claim is for. HOLD in this release."""
     purpose: String!
@@ -7438,9 +7439,9 @@ input ControlAdmissionInput {
 What control admission WOULD say about one effect on each of a list of devices, as
 evidence.
 
-Nothing is refused in this release. No answer here stops, delays, cancels or re-routes a write, a
-command or a bulk change, and `enforced: false` says so on every answer. Never treat an entry as a
-refusal: `WOULD_REFUSE` describes what a later release may do, not what this one did.
+No answer here stops, delays, cancels or re-routes a write, a command or a bulk change. The effect
+itself is judged again when it is made, and is refused only while the tenant enforces claims
+(`enforced`). Never treat an entry as a refusal.
 
 Every entry was judged against the same observation of the tenant's claims, the one
 `claimGeneration` and `observedAt` describe.
@@ -7454,22 +7455,22 @@ type ControlAdmission {
     claimGeneration: String
     """The database clock at the observation, as an RFC 3339 timestamp. Claim expiries were judged against it."""
     observedAt: String!
-    """Always false in this release: the answers are evidence and nothing is refused because of them. No setting turns enforcement on."""
+    """Whether the tenant enforces its claims now. False means that an effect answered WOULD_REFUSE still goes ahead."""
     enforced: Boolean!
     """One entry per requested device token, in request order."""
     entries: [ControlAdmissionEntry!]!
 }
 
 """
-What control admission would say about the effect on one device. Evidence only: nothing
-is refused in this release.
+What control admission would say about the effect on one device. Evidence only: the
+answer itself refuses nothing.
 """
 type ControlAdmissionEntry {
     """The device token as requested."""
     deviceToken: String!
     """What kind of answer this is. EVALUATED: the effect was judged and `outcome` says how. DEVICE_NOT_FOUND: no device the caller can see has that token. UNRESOLVED_SCOPE: a live claim naming the point could not be resolved to devices, so whether it covers this device is not known. UNAVAILABLE: a stored claim covering this device could not be read. Only EVALUATED carries an outcome; the other three are no evidence either way, never an admission. A later release may add values: treat one you do not know as no evidence."""
     state: String!
-    """The raw answer, set only when state is EVALUATED. ADMITTED: no live claim would refuse the effect (also the answer for a device nothing covers). MANUAL_OVER_HOLD: a person acting directly over another person's hold; not a refusal. WOULD_REFUSE: a live claim would refuse the effect once claims are enforced; in this release the effect still goes ahead. A later release may add values."""
+    """The raw answer, set only when state is EVALUATED. ADMITTED: no live claim would refuse the effect (also the answer for a device nothing covers). MANUAL_OVER_HOLD: a person acting directly over another person's hold; not a refusal. WOULD_REFUSE: a live claim covers the effect. It is refused while the tenant enforces claims, and still goes ahead otherwise. A later release may add values."""
     outcome: String
     """Which refusal it would be: CONTROL_HOLD or CONTROL_CLAIM. Set only when outcome is WOULD_REFUSE."""
     wouldRefuseCode: String
@@ -7645,17 +7646,17 @@ type Query {
         """The device token whose deletion record to look up."""
         token: String!
     ): DeviceTokenQuarantine
-    """One control claim by token, live or not. Null when no claim the caller can see has that token. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
+    """One control claim by token, live or not. Null when no claim the caller can see has that token. A claim refuses effects only while the tenant enforces claims (enforced). Requires control:hold; a member with limited access reads the claims in its scope."""
     controlClaim(
         """The token of the claim."""
         token: String!
     ): ControlClaim
-    """Control claims, newest acquisition first. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
+    """Control claims, newest acquisition first. A claim refuses effects only while the tenant enforces claims (enforced). Requires control:hold; a member with limited access reads the claims in its scope."""
     controlClaims(
         """Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
-    """Preview. The tenant's outstanding control hold, with details limited to your scope. Returns null in this build, which creates no pending holds."""
+    """Preview. The tenant's outstanding control hold, with details limited to your scope. Null when no hold is waiting. Only a tenant that enforces claims has pending holds."""
     pendingControlHold: PendingControlHold
     """Service-only command admission evidence with freshness and bounded read failure codes."""
     commandControlEvidence(
@@ -7666,7 +7667,7 @@ type Query {
     ): CommandControlEvidence!
     """The tenant's current claim floor, for command delivery's dispatch evidence. Served to command delivery's service token only."""
     commandControlFloor: CommandControlFloor!
-    """What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
+    """What control admission WOULD say about one effect on each named device, as evidence. No answer stops, delays or re-routes anything, and a caller must never treat one as a refusal: the effect itself is judged when it is made. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
     controlAdmission(
         """The devices, the point and the effect to ask about."""
         input: ControlAdmissionInput!
@@ -9342,9 +9343,10 @@ type Mutation {
     ): DeviceProfile
     """
     Place a control hold on a device or a published group version, held by the caller
-    until it expires, is renewed or is released. The hold records and refuses nothing in this
-    release (enforced: false): no write, command or bulk change is stopped, delayed or cancelled
-    because of it, so it must not be relied on to protect a device. Requires control:hold and a
+    until it expires, is renewed or is released. While the tenant enforces claims
+    (enforced), the hold refuses the shared configuration writes and commands it covers, except a
+    person's direct action, and it can wait for commands that are already on their way. Otherwise it
+    records and refuses nothing. It is never a physical interlock. Requires control:hold and a
     person signed in directly; an agent, a service account or a service is refused INVALID_VALUE. A
     member with limited access may hold only what is inside its scope. A scope that names nothing
     is refused REFERENCE_VIOLATION; a tenant may have at most one thousand live claims.
@@ -9353,15 +9355,14 @@ type Mutation {
         """The hold to place."""
         request: ControlHoldPlaceRequest!
     ): ControlClaim!
-    """Preview. Cancel a pending hold in your scope. Requires a direct sign-in and control:hold. Cancellation is unavailable in this build."""
+    """Preview. Cancel a pending hold in your scope. Requires a direct sign-in and control:hold."""
     cancelPendingControlHold(
         """Preview. The pending request UUID."""
         reference: String!
     ): Boolean!
     """
     Move the expiry of a live control hold, earlier or later, never past seven days from
-    its placement. A hold that was released or has lapsed is refused INVALID_VALUE: place a new one. The
-    hold records and refuses nothing in this release (enforced: false). Requires control:hold and
+    its placement. A hold that was released or has lapsed is refused INVALID_VALUE: place a new one. Requires control:hold and
     a person signed in directly; anyone who can see the hold may renew it, whoever placed it.
     """
     renewControlHold(
@@ -9372,8 +9373,7 @@ type Mutation {
     ): ControlClaim!
     """
     End a control hold now. Releasing a hold that is already released changes nothing
-    and returns it. The hold recorded and refused nothing while it was live (enforced: false).
-    Requires control:hold and a person signed in directly; anyone who can see the hold may release
+    and returns it. Requires control:hold and a person signed in directly; anyone who can see the hold may release
     it, whoever placed it.
     """
     releaseControlHold(

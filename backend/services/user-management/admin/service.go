@@ -25,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-user-management/deadletters"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/devicechain-io/dc-user-management/purge"
 )
 
@@ -61,8 +62,10 @@ type Service struct {
 	agentActuation   bool
 	tenantActuation  TenantActuation
 	initializeTenant iam.TenantCreationInitializer
-	// restrictCreation is control.Enforced, held so tests can create as an
-	// enforcing build does.
+	// restrictCreation gives a new tenant the creation proof enforcement needs. It is
+	// decided once, from the build and the static configuration: without owner enrolment
+	// no proof is possible, so the tenant is created without one and can never enforce.
+	// An enrolment that is configured but not ready refuses the creation instead.
 	restrictCreation bool
 
 	delegatedAlarmAck bool
@@ -120,7 +123,7 @@ func (s *Service) SetViewerBaseline(authorities []string) {
 func NewService(store *iam.Store, settle, tokenHold time.Duration,
 	dead *deadletters.Store) *Service {
 	return &Service{iam: store, settle: settle, tokenHold: tokenHold, dead: dead,
-		restrictCreation: control.Enforced}
+		restrictCreation: control.Enforced && claimreadiness.EnrolmentConfigured()}
 }
 
 // DeadLetters returns a page of work the platform gave up on (ADR-024).

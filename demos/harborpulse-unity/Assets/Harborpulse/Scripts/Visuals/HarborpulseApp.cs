@@ -59,6 +59,12 @@ namespace DeviceChain.Harborpulse.Visuals
         /// </summary>
         public const string HudInSceneControlFlag = "-hp-control-hud-in-scene";
         public bool HudInSceneControl { get; private set; }
+        /// <summary>
+        /// A look check over a replay: <c>-hp-look FILE</c> holds each view of a <see cref="LookSheet"/> without the HUD, and writes one PNG
+        /// a view and <c>look.json</c> (their frame times) into <c>-hp-render-dir</c>. No cut is played.
+        /// </summary>
+        public const string LookFlag = "-hp-look";
+        LookSheet lookSheet;
         readonly HudPanelCheck panelCheck = new HudPanelCheck();
         RecordedDay replayDay;
         ReplaySource replaySource;
@@ -117,7 +123,7 @@ namespace DeviceChain.Harborpulse.Visuals
         // shows in these whatever the cap.
         Unity.Profiling.ProfilerRecorder loopRecorder, gcRecorder;
         double loopMs, gcBytes, modelMs; long statsFrames;
-        readonly System.Diagnostics.Stopwatch tickWatch = new System.Diagnostics.Stopwatch();
+        readonly System.Diagnostics.Stopwatch tickWatch = new System.Diagnostics.Stopwatch(), frameWatch = System.Diagnostics.Stopwatch.StartNew();
         // the tick's parts, in order: the platform link, the observed model, the views, the director, the HUD, the water
         static readonly string[] PartNames = { "link", "model", "views", "director", "hud", "water" };
         readonly double[] partMs = new double[6];
@@ -341,6 +347,17 @@ namespace DeviceChain.Harborpulse.Visuals
                 else using (var observed = new StreamReader(Path.Combine(path, "observed.ndjson"))) using (var worldSamples = new StreamReader(Path.Combine(path, "world.ndjson")))
                     replayDay = RecordedDay.Load(observed, worldSamples);
                 replaySource = new ReplaySource(replayDay, layout);
+                var lookPath = CommandLineArgs.Get(args, LookFlag, out _);
+                if (lookPath != null)
+                {
+                    renderDir = CommandLineArgs.Get(args, RenderDirFlag, out _) ?? throw new FormatException(LookFlag + " needs " + RenderDirFlag);
+                    lookSheet = LookSheet.Parse(File.ReadAllText(lookPath), replayDay, map.Pose);
+                    Directory.CreateDirectory(renderDir); recordingEpoch = replayDay.Epoch;
+                    QualitySettings.vSyncCount = 0; Application.targetFrameRate = -1; Time.captureFramerate = 30;
+                    if (Hud != null) Hud.Visible = false;
+                    StartCoroutine(CaptureLook());
+                    return;
+                }
                 cut = new CutPlayer(storyboard, CommandLineArgs.Get(args, CutFlag, out _) ?? "c90", replayDay, map);
                 // The voice-over's frame check, before a frame is drawn: the takes an assembly plays (or, with none named, the cut's
                 // own) are decided again from the recording, and a take that plays while its claim is unmet stops the render.
@@ -376,6 +393,7 @@ namespace DeviceChain.Harborpulse.Visuals
         bool ReplayStep(float dt, out IHarborSource source, out DateTimeOffset now)
         {
             source = replaySource; now = default;
+            if (lookSheet != null) return LookStep(out now);
             if (renderDone || (renderDir != null && !renderCaptured)) return false;
             var showS = renderFrame / (double)renderFps;
             if (showS >= cut.DurationS) { FinishRender(); return false; }
@@ -387,13 +405,9 @@ namespace DeviceChain.Harborpulse.Visuals
                     if (seamTexture == null) seamTexture = new Texture2D(renderTexture.width, renderTexture.height, TextureFormat.RGB24, false);
                     Graphics.CopyTexture(renderTexture, seamTexture);
                 }
-                cutSegment = cutFrame.Segment; model = new HarborObservedModel(layout); fixes.Clear(); lastFix = default;
+                cutSegment = cutFrame.Segment;
                 Hud?.Cut();
-                for (var t = Math.Max(0, cutFrame.RecordedWallS - 30); t < cutFrame.RecordedWallS; t += 0.5)
-                {
-                    // the truck's fixes too: its drawn place is interpolated between the fix before and the fix after
-                    replaySource.Seek(t); model.Update(replaySource, new ClockReading(replayDay.SimAt(t) * 3600, ClockMode.Live, ""), replayDay.At(t)); CollectFix(replaySource);
-                }
+                LeadIn(cutFrame.RecordedWallS);
             }
             replaySource.Seek(cutFrame.RecordedWallS);
             directorSeconds = cutFrame.RecordedWallS; now = replayDay.At(cutFrame.RecordedWallS);
@@ -412,6 +426,48 @@ namespace DeviceChain.Harborpulse.Visuals
             sceneCamera.transform.SetPositionAndRotation(at, Quaternion.LookRotation(look - at));
             sceneCamera.fieldOfView = Mathf.Lerp((float)from.VerticalFov, (float)to.VerticalFov, move);
             return true;
+        }
+
+        bool LookStep(out DateTimeOffset now)
+        {
+            now = default;
+            if (renderDone) return false;
+            if (!lookSheet.Advance())
+            {
+                renderDone = true; File.WriteAllText(Path.Combine(renderDir, "look.json"), lookSheet.Json()); Application.Quit();
+                return false;
+            }
+            if (lookSheet.Opens) LeadIn(lookSheet.WallS);
+            replaySource.Seek(lookSheet.WallS); directorSeconds = lookSheet.WallS; now = replayDay.At(lookSheet.WallS);
+            clock = new ClockReading(replayDay.SimAt(lookSheet.WallS) * 3600, ClockMode.Live, "");
+            var pose = lookSheet.Current.Pose; var at = DirectorCamera.V(pose.Camera);
+            sceneCamera.transform.SetPositionAndRotation(at, Quaternion.LookRotation(DirectorCamera.V(pose.Look) - at));
+            sceneCamera.fieldOfView = (float)pose.VerticalFov;
+            return true;
+        }
+
+        /// <summary>The observed model, made new for an instant and led in over the half minute before it.</summary>
+        void LeadIn(double wallS)
+        {
+            model = new HarborObservedModel(layout); fixes.Clear(); lastFix = default;
+            for (var t = Math.Max(0, wallS - 30); t < wallS; t += 0.5)
+            {
+                // the truck's fixes too: its drawn place is interpolated between the fix before and the fix after
+                replaySource.Seek(t); model.Update(replaySource, new ClockReading(replayDay.SimAt(t) * 3600, ClockMode.Live, ""), replayDay.At(t)); CollectFix(replaySource);
+            }
+        }
+
+        System.Collections.IEnumerator CaptureLook()
+        {
+            var end = new WaitForEndOfFrame();
+            while (!renderDone)
+            {
+                yield return end;
+                if (renderDone || lookSheet.Current == null || !lookSheet.Captures) continue;
+                var shot = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
+                shot.ReadPixels(new Rect(0, 0, Screen.width, Screen.height), 0, 0, false); shot.Apply(false);
+                File.WriteAllBytes(Path.Combine(renderDir, lookSheet.Current.Name + ".png"), shot.EncodeToPNG()); MeshKit.Release(shot);
+            }
         }
 
         void ApplyCut()
@@ -539,7 +595,11 @@ namespace DeviceChain.Harborpulse.Visuals
             tickWatch.Restart(); lapAt = 0;
             Tick(Time.deltaTime);
             modelMs += tickWatch.Elapsed.TotalMilliseconds;
-            if (frameStats) FrameStats(Time.unscaledDeltaTime);
+            if (frameStats)
+            {
+                // the real time between frames: a replay runs on a fixed step, and Unity's own delta is then that step
+                FrameStats((float)frameWatch.Elapsed.TotalSeconds); frameWatch.Restart();
+            }
         }
 
         void FrameStats(float dt)
@@ -618,7 +678,7 @@ namespace DeviceChain.Harborpulse.Visuals
             // stood off the truck and swung about as it drove.
             ApplyMappedTruck(source, now);
             Lap(2);
-            if (Replay) ApplyCut(); else TickDirector(source, now, dt);
+            if (lookSheet != null) { } else if (Replay) ApplyCut(); else TickDirector(source, now, dt);
             Lap(4);
             world.Detail.Refresh(sceneCamera.transform.position);
 

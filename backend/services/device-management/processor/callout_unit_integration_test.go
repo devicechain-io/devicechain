@@ -33,6 +33,9 @@ func historyConnectAPI(t *testing.T, _ *natsserver.Server) *model.Api {
 			break
 		}
 	}
+	// An enforcing build asks for a closed route on every write, so the seeding below needs the
+	// route table too. The later full run skips both by their IDs.
+	chain = append(slices.Clone(chain), schema.NewControlRouteExclusionSchema(), schema.NewControlRouteEligibilitySchema())
 	api := newJitDatabase(t, fmt.Sprintf("dchistory%d", time.Now().UnixNano()), chain)
 	ctx := core.WithTenant(t.Context(), x509Tenant)
 	channel := model.CommandChannelHTTPPull

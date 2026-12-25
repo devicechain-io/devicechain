@@ -47,6 +47,7 @@ func TestShadowAdmissionRequiresCommittedBoot(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.Migrator().DropTable(&shadowBoot{}))
+	t.Setenv("DC_POD_UID", "cd-uid") // an enforcing stop ends this pod's attempts
 	ms := &core.Microservice{StartTime: time.Now()}
 	process := controljournal.NewOwner(ms, controljournal.CommandDelivery)
 	register := func() error { return api.RegisterShadowBoot(ctx, ms, process) }

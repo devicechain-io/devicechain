@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build integration
+//go:build integration && claimsfixture
 
 package model
 
@@ -86,6 +86,7 @@ func holdPods(t *testing.T) (one, two *Api, gate *sharedGate, ctx context.Contex
 	forceClaimsWriter(t, tenant)
 	gate = &sharedGate{fake: &holdFake{seq: 1}}
 	two = NewApi(one.RDB)
+	sharePlacement(one, two)
 	for _, pod := range []*Api{one, two} {
 		pod.holds = holdCoordinator{gate: gate, authority: gate}
 	}
@@ -118,27 +119,39 @@ func TestClaimsV20DMDeliveryAndClaimUnderStrictDefault(t *testing.T) {
 	require.NoError(t, sys.Raw("SHOW transaction_isolation").Scan(&isolation).Error)
 	require.Equal(t, "repeatable read", isolation)
 
-	t.Run("downlink", func(t *testing.T) {
+	// An enforcing tenant of a build that fences routes has MQTT 5 closed, and a
+	// downlink read of it says so.
+	downlink := func(t *testing.T) {
 		mode, err := api.DownlinkMode(ctx)
+		if control.Enforced {
+			require.ErrorIs(t, err, ErrDeviceRouteExcluded)
+			return
+		}
 		require.NoError(t, err)
 		require.Equal(t, control.ModeEnforce, mode)
-	})
+	}
+	t.Run("downlink", downlink)
 	t.Run("dormant downlink", func(t *testing.T) {
 		// A dormant build still reads the policy for a listener that can enforce,
 		// so its transaction must open READ COMMITTED too, or the read defers.
 		attributeClaimsEnabled = false
 		defer func() { attributeClaimsEnabled = true }()
-		mode, err := api.DownlinkMode(ctx)
-		require.NoError(t, err)
-		require.Equal(t, control.ModeEnforce, mode)
+		downlink(t)
 	})
 	t.Run("configuration delivery", func(t *testing.T) {
 		// The legacy desired channel is allowed for a tenant in SHADOW.
 		shadow := attributeTestTenant(tenant + "-shadow")
 		publisher := &recordingDesired{}
 		api.DeviceDesiredPublisher = publisher
-		require.NoError(t, api.sendDesiredConfiguration(shadow, "d-shadow", &DeviceConfigurationRevision{Revision: 1}))
-		require.Equal(t, []sentRevision{{token: "d-shadow", revision: 1}}, publisher.snapshot())
+		revision := &DeviceConfigurationRevision{Revision: 1}
+		if control.Enforced { // The publish is recorded against the stored revision first.
+			_, err := api.CreateDeviceType(shadow, &DeviceTypeCreateRequest{Token: "sensor"})
+			require.NoError(t, err)
+			revision.DeviceId, revision.Digest = seedDevice(t, api, shadow, "d-shadow"), "sha256:"+strings.Repeat("a", 64)
+			require.NoError(t, api.RDB.DB(shadow).Create(revision).Error)
+		}
+		require.NoError(t, api.sendDesiredConfiguration(shadow, "d-shadow", revision))
+		require.Equal(t, []sentRevision{{token: "d-shadow", revision: 1, digest: revision.Digest}}, publisher.snapshot())
 	})
 	t.Run("attribute write", func(t *testing.T) {
 		require.NoError(t, setClimate(api, ctx, "d-humid", "temperate"))

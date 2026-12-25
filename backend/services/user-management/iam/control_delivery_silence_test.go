@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"github.com/stretchr/testify/require"
@@ -298,18 +299,116 @@ func TestSilenceNamesTheWritersThatDidNotAnswer(t *testing.T) {
 	require.False(t, other)
 }
 
-// A second pod that is starting has no container yet. The store's own answer still shows
-// every route closed.
-func TestBackgroundLossWaitsForAStartingPod(t *testing.T) {
-	c, _ := coordinatorFixture(t)
-	scan := pinnedScan(t, c)
-	scan.Writers = maps.Clone(scan.Writers)
-	starting := cr.Writer{Name: "starting", UID: "starting", Trusted: true, ExpectedArea: true}
-	scan.Writers[cj.CommandDelivery] = append(slices.Clone(scan.Writers[cj.CommandDelivery]), starting)
-	scan.Blockers = append(slices.Clone(scan.Blockers), cj.ReadinessBlocker{Area: cj.CommandDelivery, Code: "WRITER_UNVERIFIED", Subject: "starting"})
-	probe := scan
-	c.capable = func(context.Context, string, ...string) cr.Census { return probe }
-	reason, err := c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
-	require.ErrorIs(t, err, errActivationFenced)
-	require.Empty(t, reason)
+// A restart of an owner's pod is a wait of five minutes, then a loss. The census lists such a
+// pod untrusted. The store's own answer still shows every route closed. A pod nobody qualified
+// does not wait.
+func TestBackgroundLossWaitsForARestartingPod(t *testing.T) {
+	for _, area := range []string{cj.UserManagement, cj.DeviceManagement, cj.CommandDelivery} {
+		t.Run(area, func(t *testing.T) {
+			c, _ := coordinatorFixture(t)
+			now := time.Unix(1_800_000_000, 0)
+			c.losses.clock = func() time.Time { return now }
+			review := func(settling bool) (string, error) {
+				scan := pinnedScan(t, c)
+				scan.Writers, scan.Blockers = maps.Clone(scan.Writers), slices.Clone(scan.Blockers)
+				w := cr.Writer{Name: "restarting", UID: "restarting", ExpectedArea: true, Settling: settling}
+				scan.Writers[area] = append(slices.Clone(scan.Writers[area]), w)
+				if area != cj.UserManagement {
+					scan.Blockers = append(scan.Blockers, cj.ReadinessBlocker{Area: area, Code: "WRITER_UNVERIFIED", Subject: w.Name})
+				}
+				c.capable = func(context.Context, string, ...string) cr.Census { return scan }
+				return c.backgroundDeliveryLoss(t.Context(), scan, journalRequest{TenantId: "acme"})
+			}
+			reason, err := review(false)
+			require.NoError(t, err)
+			require.Equal(t, "PARTICIPATION_LOST", reason)
+			for _, wait := range []time.Duration{silenceLasts - time.Second, time.Second} {
+				reason, err = review(true)
+				require.ErrorIs(t, err, errActivationFenced)
+				require.Empty(t, reason)
+				now = now.Add(wait)
+			}
+			reason, err = review(true)
+			require.NoError(t, err)
+			require.Equal(t, "PARTICIPATION_LOST", reason)
+		})
+	}
+}
+
+// A status read reports a loss only where the review would record one now. An owner that is busy
+// with another read, or a pod that is restarting, leaves the stored state standing.
+func TestStatusReportsOnlyALossTheReviewWouldRecord(t *testing.T) {
+	const cd = cj.CommandDelivery
+	busy := []cj.ReadinessBlocker{{Area: cd, Code: "WRITER_UNVERIFIED", Subject: "one"}, {Area: cd, Code: "STORE_EVIDENCE_UNAVAILABLE"}}
+	for name, tc := range map[string]struct {
+		scan, probe func(*cr.Census)
+		lost        string
+	}{
+		"a busy owner": {scan: func(v *cr.Census) {
+			delete(v.Evidence, cd)
+			v.Blockers = busy
+		}},
+		"a restarting pod": {
+			scan: func(v *cr.Census) {
+				delete(v.Evidence, cd)
+				v.Blockers = busy
+				v.Writers[cd][0].Trusted, v.Writers[cd][0].Settling = false, true
+			},
+			probe: func(v *cr.Census) {
+				v.Blockers = busy[:1]
+				v.Writers[cd][0].Trusted, v.Writers[cd][0].Settling = false, true
+			}},
+		"a pod nobody qualified": {
+			scan:  func(v *cr.Census) { v.Writers[cd][0].Trusted = false },
+			probe: func(v *cr.Census) { v.Writers[cd][0].Trusted = false },
+			lost:  "PARTICIPATION_LOST"},
+		"a guard that is off": {scan: func(v *cr.Census) {
+			e := v.Evidence[cd]
+			e.Guard = cj.GuardDormant
+			v.Evidence[cd] = e
+		}, lost: "PARTICIPATION_LOST"},
+		"an open route": {scan: func(v *cr.Census) {
+			v.Evidence[cd].Routes[0].Excluded = false
+		}, lost: "EXCLUSION_LOST"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, in := placedCoordinatorFixture(t)
+			_, err := c.Request(t.Context(), in)
+			require.NoError(t, err)
+			for range 8 {
+				require.NoError(t, c.Resume(t.Context()))
+			}
+			released, err := c.Status(t.Context(), in.Tenant)
+			require.NoError(t, err)
+			require.True(t, released.Active)
+			c.scan = func(context.Context, string, string) cr.Census {
+				v := cleanCensus()
+				tc.scan(&v)
+				return v
+			}
+			c.capable = func(context.Context, string, ...string) cr.Census {
+				v := cleanCensus()
+				if tc.probe != nil {
+					tc.probe(&v)
+				}
+				return v
+			}
+			for range 2 {
+				got, err := c.Status(t.Context(), in.Tenant)
+				require.NoError(t, err)
+				if tc.lost == "" {
+					require.Equal(t, released, got)
+				} else {
+					require.False(t, got.Active)
+					require.True(t, got.Fenced)
+					require.Equal(t, control.ModeShadow, got.Effective)
+					require.Contains(t, got.Blockers, cj.ReadinessBlocker{Area: cj.UserManagement, Code: tc.lost})
+				}
+			}
+			require.Empty(t, c.losses.silence, "a read must not start a writer's five minutes")
+			var n int64
+			require.NoError(t, c.store.sys(t.Context()).Model(&deliveryRecovery{}).Count(&n).Error)
+			require.Zero(t, n, "a read records nothing")
+		})
+	}
 }

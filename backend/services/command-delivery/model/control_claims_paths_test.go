@@ -143,7 +143,7 @@ var claimsPaths = []claimsPath{
 	{claimsSP + "downlink/handoff.go", "sparkplugPermit.Consume", "SendOnce.Consume", "", nil},
 	// Only MQTT qualifies. Adapter sites are refused at reserve AND begin,
 	// including reservations surviving from a more permissive build.
-	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "validSite", "", nil},
+	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.reserveDispatch", "validSite", "", nil},
 	{claimsCD + "model/dispatch_send.go", "DispatchStore.BeginSend", "validSite", "", nil},
 	{claimsCD + "model/api_pull_handoff.go", "PullHandoffClient.sendPull", "BeginSend", "", nil},
 	{claimsLW + "downlink/reservations.go", "Dispatcher.dispatchReserved", "ReserveDispatch", "", nil},
@@ -196,7 +196,7 @@ var claimsPaths = []claimsPath{
 	{claimsCD + "model/control_dispatch.go", "Api.CheckDispatchHandoff", "dispatchAdmission", "", nil},
 	// The reservation wins the nonce through applyDispatch, which runs the claim's lock and observation
 	// and the dispatch admission in one transaction with the update; an unverified activation defers it.
-	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.ReserveDispatch", "applyDispatch", "", nil},
+	{claimsCD + "model/dispatch_reserve.go", "DispatchStore.reserveDispatch", "applyDispatch", "", nil},
 	// Begin re-runs the dispatch admission in the transaction that moves the attempt to in-flight, and
 	// refuses unless it matches the admission the reservation recorded.
 	{claimsCD + "model/dispatch_send.go", "DispatchStore.checkBegin", "dispatchAdmission", "", nil},

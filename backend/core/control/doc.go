@@ -8,9 +8,10 @@
 // lenient reader of a stored class (Parse), and the derivation of a class and a writer reference
 // from a verified token (FromClaims, WriterFor). It also evaluates resolved claims
 // with Admit. Raw verdicts record arbitration. ResolveActionAt (ResolveAction without an
-// effect instant) is the sole enforcement boundary and always admits in this build.
+// effect instant) is the sole enforcement boundary: it refuses only for a tenant whose
+// activation is verified in ENFORCE.
 //
-// 🔴 THE CLASS IS RECORDED, NEVER ENFORCED, AND NO CALLER CAN SET IT. It is derived from the token
+// 🔴 NO CALLER CAN SET THE CLASS. It is derived from the token
 // the platform verified, never read from a request. Every arm that cannot show a person acting
 // under their own first-party access token answers OPTIMIZATION, the lowest class, and every
 // unreadable stored value reads as OPTIMIZATION and "not recorded". Nothing in this package can

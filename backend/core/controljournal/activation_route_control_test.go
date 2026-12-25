@@ -63,6 +63,22 @@ func TestRouteControlTLS(t *testing.T) {
 	require.Error(t, err, "unsigned")
 	require.Equal(t, 2, applied)
 
+	// An owner whose query finds no user hands over an empty list, not nil.
+	empty := NewOwnerTransport(f.p, nil)
+	names := []string{"HTTP_PULL", "DESIRED_CONFIGURATION", "MQTT5", "MARK_COMMAND_SENT", "CONFIRM_COMMAND_DISPATCH"}
+	for _, name := range names {
+		empty.Routes = func(_ context.Context, p *OwnerProcess, raw []byte) ([]byte, error) {
+			return p.AnswerRoutes(raw, func(RouteControl) ([]RouteState, error) {
+				return []RouteState{{Route: name, State: "OPEN", Users: []string{}}}, nil
+			})
+		}
+		answer, _, err := callOwner(t.Context(), serveWire(t, empty, nil), f.op.Boot, f.keys(), "routes", request)
+		require.NoError(t, err, name)
+		routes, err := OpenRouteControlAnswer(request, answer)
+		require.NoError(t, err, name)
+		require.Equal(t, []RouteState{{Route: name, State: "OPEN"}}, routes)
+	}
+
 	closed := serveWire(t, NewOwnerTransport(f.p, nil), nil)
 	_, _, err = callOwner(t.Context(), closed, f.op.Boot, f.keys(), "routes", request)
 	require.Error(t, err, "a build with no handler")

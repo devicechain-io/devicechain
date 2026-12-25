@@ -70,6 +70,7 @@ namespace DeviceChain.Towerpulse.Visuals
         int generation = -1;
         float nextRefresh;
         Transform root;
+        SupplyAir air;
 
         /// <summary>Why the view could not bind (a missing node), or null. Shown by the story UI; never swallowed.</summary>
         public string Problem { get; private set; }
@@ -160,6 +161,12 @@ namespace DeviceChain.Towerpulse.Visuals
                 else rig.Slots = new Transform[0];
                 zones.Add(rig);
             }
+            // the meeting room's supply air is drawn, so an opening damper can be seen; its strength is the damper position the room's controller reports
+            var hot = Need(root, plan.Zone(BuildingLayout.HotZone).Building, "the supply air");
+            var mouths = new Transform[SupplyAir.Diffusers];
+            for (int i = 0; i < mouths.Length; i++) mouths[i] = Need(hot, "Supply_" + (i + 1), "the supply air");
+            if (air == null) air = gameObject.AddComponent<SupplyAir>();
+            air.Bind(mouths);
             foreach (var u in plan.RooftopUnits) ahus.Add(Unit(u, false));
             foreach (var u in plan.Chillers) chillers.Add(Unit(u, true));
         }
@@ -182,7 +189,7 @@ namespace DeviceChain.Towerpulse.Visuals
                 glow.transform.localPosition = new Vector3(0, 0.25f, 0);
                 rig.LampLight = glow.AddComponent<Light>();
                 rig.LampLight.type = LightType.Point;
-                rig.LampLight.range = 7f;
+                rig.LampLight.range = 4f;
                 rig.LampLight.shadows = LightShadows.None;
             }
             return rig;
@@ -232,6 +239,7 @@ namespace DeviceChain.Towerpulse.Visuals
             if (app == null || app.Plane == null || Problem != null) return;
             if (generation != app.Generation) Resolve();
             Refresh();
+            air.Settle();
             Lamps(0f); // a still shows the lamps lit, not mid-blink
         }
 
@@ -258,6 +266,7 @@ namespace DeviceChain.Towerpulse.Visuals
                 block.SetColor(BaseColorProperty, col);
                 block.SetColor(EmissiveProperty, new Color(c.R, c.G, c.B, 1f).linear * (float)(GlowIntensity * TintRamp.Glow(temp, set)));
                 foreach (var rend in z.Tint) rend.SetPropertyBlock(block);
+                if (z.Plan.Id == BuildingLayout.HotZone) air.Show(r != null && r.TryGetValue(Wire.Damper, out var damper) ? damper : 0);
 
                 int show = PeopleView.Visible(occ, z.Slots.Length);
                 if (show != z.ShownPeople)
@@ -309,7 +318,7 @@ namespace DeviceChain.Towerpulse.Visuals
                 block.SetColor(EmissiveProperty, lin.linear * (b * 6f));
                 foreach (var r in u.Lamp) r.SetPropertyBlock(block);
                 u.LampLight.color = lin;
-                u.LampLight.intensity = 6f * b;
+                u.LampLight.intensity = 1.6f * b;
             }
         }
 

@@ -28,8 +28,8 @@ import (
 // 🔴 IT IS EVIDENCE, NEVER A GATE. An effect path hands a committed effect to
 // observeControlEffect, which returns nothing, cannot fail and does not wait: it puts the effect
 // on a bounded queue and returns. Nothing the observer later reads, fails to read or concludes
-// can reach the effect's result, because the effect has already returned it. control.Enforced is
-// a constant false and nothing here consults a verdict to decide anything.
+// can reach the effect's result, because the effect has already returned it, and nothing here
+// consults a verdict to decide anything. Enforcement is the writer's own check.
 //
 // 🔴 ONLY COMMITTED WORK IS OBSERVED, ONCE. The call sits after the effect's transaction has
 // returned success, at the effect's outermost caller: a rolled-back attempt, a retried attempt

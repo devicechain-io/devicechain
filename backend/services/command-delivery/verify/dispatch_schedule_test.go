@@ -4,9 +4,9 @@
 package verify
 
 import (
-	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 
+	"github.com/devicechain-io/dc-command-delivery/internal/cdtest"
 	"github.com/devicechain-io/dc-command-delivery/model"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
@@ -30,7 +30,7 @@ func TestDispatchScheduleMustBeCompleteBeforeEnqueue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			require.NoError(t, err)
-			controltest.Tables(t, db)
+			cdtest.Tables(t, db)
 			pool, err := db.DB()
 			require.NoError(t, err)
 			defer pool.Close()

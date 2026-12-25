@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/stretchr/testify/require"
 )
 
 func stampReadinessDecision(v *commandControlVerdict) {
@@ -218,7 +219,11 @@ func TestCommandRouteEvidenceReadsDurableState(t *testing.T) {
 	check := func(want, subject string) {
 		out := controljournal.ReadinessEvidence{Tenant: "acme"}
 		require.NoError(t, commandRouteEvidence(db, &out, dispatchTenantEpoch{tenant: "acme"}))
-		require.Len(t, out.Routes, 4)
+		routes := 4
+		if control.Enforced {
+			routes++ // HTTP_PULL, which only a build that closes routes reports
+		}
+		require.Len(t, out.Routes, routes)
 		require.Equal(t, want, out.Routes[0].Route)
 		// An exact subject: the device token a customer chose must not be in it.
 		require.Equal(t, subject, out.Routes[0].Subject)
@@ -231,5 +236,9 @@ func TestCommandRouteEvidenceReadsDurableState(t *testing.T) {
 	check("CONFIRM_COMMAND_DISPATCH", "command:claim (confirmCommandDispatch), commands it can take: 1")
 	other := controljournal.ReadinessEvidence{Tenant: "peer"}
 	require.NoError(t, commandRouteEvidence(api.RDB.DB(core.WithTenant(ctx, "peer")), &other, dispatchTenantEpoch{tenant: "peer"}))
-	require.Equal(t, []controljournal.RouteEvidence{{Route: "LORAWAN"}, {Route: "LWM2M"}, {Route: "SPARKPLUG"}}, other.Routes)
+	peer := []controljournal.RouteEvidence{{Route: "LORAWAN"}, {Route: "LWM2M"}, {Route: "SPARKPLUG"}}
+	if control.Enforced {
+		peer = append([]controljournal.RouteEvidence{{Route: "HTTP_PULL", Subject: "UNKNOWN"}}, peer...)
+	}
+	require.Equal(t, peer, other.Routes)
 }

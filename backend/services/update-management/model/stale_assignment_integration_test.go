@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
+	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -20,6 +22,9 @@ import (
 func TestAssignArtifactRefusesPausedOlderIncarnationOnPostgres(t *testing.T) {
 	e := newPGRollouts(t, 1)
 	api := e.replica()
+	api.SetControlPolicySource(func(_ context.Context, tenant string) (cj.Policy, error) {
+		return cj.Policy{TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow}, nil
+	})
 	err := exerciseStaleAssignment(t, api, e.ctx(), "dev-0", "fw-2", func(ctx context.Context) error {
 		_, err := api.AssignArtifact(ctx, "dev-0", "fw-2")
 		return err

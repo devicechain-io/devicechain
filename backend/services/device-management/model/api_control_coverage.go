@@ -257,7 +257,8 @@ func (api *Api) commandControlCoverageWith(ctx context.Context, tokens []string,
 	ids := make(map[string]uint, len(tokens))
 	readTx := api.commandControlReadTx
 	if core.EvidenceWaitFromContext(ctx) {
-		// Only command-delivery's enqueue-time read asks to wait; a dispatch refresh refuses at once.
+		// Command-delivery asks to wait for a command it is enqueuing or sending. Its cached dispatch
+		// refresh does not, and is refused at once.
 		readTx = api.commandControlWaitTx
 	}
 	err := readTx(ctx, func(tx *gorm.DB) error {

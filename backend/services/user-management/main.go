@@ -58,9 +58,10 @@ var (
 	// ControlActivationSigner signs and checks the claims activation journal, and endorses
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
-	OwnerSignerBootstrap    *core.PeriodicTask
-	// These four are set together, only in a build that enforces.
-	ClaimsResume, ClaimsRenewal, ClaimsReview, ClaimsPublisherRecovery *core.PeriodicTask
+	// These three are set together, only in a build that enforces.
+	ClaimsResume, ClaimsRenewal, ClaimsReview *core.PeriodicTask
+	// These two also need the writer census, and are set together only where it is configured.
+	OwnerSignerBootstrap, ClaimsPublisherRecovery *core.PeriodicTask
 	// OwnerServer is the owner enrolment listener, nil unless the chart turned it on.
 	OwnerServer     *claimreadiness.OwnerServer
 	SettingsService *settings.Service
@@ -409,21 +410,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := SigningKeyFollow.Initialize(ctx); err != nil {
 		return err
 	}
-	if control.Enforced {
-		inventory := claimreadiness.InClusterIssuerInventory(Microservice.InstanceId)
-		bootstrapped := false
-		OwnerSignerBootstrap = claimsTask("claims_signer_bootstrap", 5*time.Second, func(ctx context.Context) error {
-			if bootstrapped {
-				return nil
-			}
-			err := claimreadiness.BootstrapSigner(ctx, inventory, ControlActivationSigner.Mint)
-			bootstrapped = err == nil
-			return err
-		})
-		if err := OwnerSignerBootstrap.Initialize(ctx); err != nil {
-			return err
-		}
-	}
 
 	// Serve the platform signing keys so other services can validate tokens.
 	registerKeyHandlers()
@@ -487,8 +473,13 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// system authority. Registered here, before the GraphQL server starts in
 	// afterMicroserviceStarted.
 	registerAdminHandler()
+	if OwnerSignerBootstrap != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Initialize(ctx), ClaimsPublisherRecovery.Initialize(ctx)); err != nil {
+			return err
+		}
+	}
 	if ClaimsResume != nil {
-		if err := errors.Join(ClaimsResume.Initialize(ctx), ClaimsRenewal.Initialize(ctx), ClaimsReview.Initialize(ctx), ClaimsPublisherRecovery.Initialize(ctx)); err != nil {
+		if err := errors.Join(ClaimsResume.Initialize(ctx), ClaimsRenewal.Initialize(ctx), ClaimsReview.Initialize(ctx)); err != nil {
 			return err
 		}
 	}
@@ -741,7 +732,18 @@ func registerAdminHandler() {
 				})
 			})
 			ClaimsReview = claimsTask("claims_review", 2*time.Second, coordinator.ReviewReleased)
-			ClaimsPublisherRecovery = claimsTask("claims_publisher_recovery", 5*time.Second, claimreadiness.NewPublisherRecovery(owner).Run)
+			if claimreadiness.CensusConfigured() {
+				issuers, bootstrapped := claimreadiness.InClusterIssuerInventory(Microservice.InstanceId), false
+				OwnerSignerBootstrap = claimsTask("claims_signer_bootstrap", 5*time.Second, func(ctx context.Context) error {
+					if bootstrapped {
+						return nil
+					}
+					err := claimreadiness.BootstrapSigner(ctx, issuers, ControlActivationSigner.Mint)
+					bootstrapped = err == nil
+					return err
+				})
+				ClaimsPublisherRecovery = claimsTask("claims_publisher_recovery", 5*time.Second, claimreadiness.NewPublisherRecovery(owner).Run)
+			}
 		}
 	}
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
@@ -1041,12 +1043,12 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 	if OwnerSignerBootstrap != nil {
-		if err := OwnerSignerBootstrap.Start(ctx); err != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Start(ctx), ClaimsPublisherRecovery.Start(ctx)); err != nil {
 			return err
 		}
 	}
 	if ClaimsResume != nil {
-		if err := errors.Join(ClaimsResume.Start(ctx), ClaimsRenewal.Start(ctx), ClaimsReview.Start(ctx), ClaimsPublisherRecovery.Start(ctx)); err != nil {
+		if err := errors.Join(ClaimsResume.Start(ctx), ClaimsRenewal.Start(ctx), ClaimsReview.Start(ctx)); err != nil {
 			return err
 		}
 	}
@@ -1056,12 +1058,12 @@ func afterMicroserviceStarted(ctx context.Context) error {
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
 	if OwnerSignerBootstrap != nil {
-		if err := OwnerSignerBootstrap.Stop(ctx); err != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Stop(ctx), ClaimsPublisherRecovery.Stop(ctx)); err != nil {
 			return err
 		}
 	}
 	if ClaimsResume != nil {
-		if err := errors.Join(ClaimsResume.Stop(ctx), ClaimsRenewal.Stop(ctx), ClaimsReview.Stop(ctx), ClaimsPublisherRecovery.Stop(ctx)); err != nil {
+		if err := errors.Join(ClaimsResume.Stop(ctx), ClaimsRenewal.Stop(ctx), ClaimsReview.Stop(ctx)); err != nil {
 			return err
 		}
 	}
@@ -1125,12 +1127,12 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 // Called before microservice has been terminated.
 func beforeMicroserviceTerminated(ctx context.Context) error {
 	if OwnerSignerBootstrap != nil {
-		if err := OwnerSignerBootstrap.Terminate(ctx); err != nil {
+		if err := errors.Join(OwnerSignerBootstrap.Terminate(ctx), ClaimsPublisherRecovery.Terminate(ctx)); err != nil {
 			return err
 		}
 	}
 	if ClaimsResume != nil {
-		if err := errors.Join(ClaimsResume.Terminate(ctx), ClaimsRenewal.Terminate(ctx), ClaimsReview.Terminate(ctx), ClaimsPublisherRecovery.Terminate(ctx)); err != nil {
+		if err := errors.Join(ClaimsResume.Terminate(ctx), ClaimsRenewal.Terminate(ctx), ClaimsReview.Terminate(ctx)); err != nil {
 			return err
 		}
 	}

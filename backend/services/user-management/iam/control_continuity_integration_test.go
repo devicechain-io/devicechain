@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	cr "github.com/devicechain-io/dc-user-management/internal/claimreadiness"
@@ -122,7 +121,7 @@ func TestClaimsV20ContinuityFence(t *testing.T) {
 func TestClaimsV20ContinuityDormant(t *testing.T) {
 	s, db, row, _ := intervalFixture(t)
 	c := policyEpochCoordinator(s, db)
-	c.canEnforce = control.Enforced
+	c.canEnforce = false // The subject is a coordinator that cannot enforce.
 	k := &pausedContinuityKeys{fixtureKeys: c.keys.(fixtureKeys)}
 	k.prepare = func() { t.Fatal("opened the key") }
 	c.keys = k

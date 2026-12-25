@@ -360,7 +360,7 @@ func (c *Coordinator) resume(ctx context.Context, row journalRequest) error {
 		return c.advance(ctx, row, generation, census, true)
 	}
 	if pre && row.Target == control.ModeEnforce {
-		if blockers := census.ActivationBlockers(row.TenantId); len(blockers) != 0 {
+		if blockers := census.RoundBlockers(row.TenantId); len(blockers) != 0 {
 			return fmt.Errorf("%w: %s: %s", errActivationFenced, blockers[0].Code, blockers[0].Subject)
 		}
 	}
@@ -582,7 +582,7 @@ func (c *Coordinator) advance(ctx context.Context, row journalRequest, generatio
 					return err
 				}
 			case quiesceActivation:
-				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.ActivationBlockers(row.TenantId)) != 0) {
+				if !set.complete(drainActivation, census) || (row.Target == control.ModeEnforce && len(census.RoundBlockers(row.TenantId)) != 0) {
 					return errActivationFenced
 				}
 				// The policy trigger requires this transaction's matching COMMIT.

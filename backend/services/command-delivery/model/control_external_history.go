@@ -249,6 +249,8 @@ func lorawanHistoryConsistent(tx *gorm.DB, tenant string) (bool, error) {
 	// Only the broker site is qualified. A different or unidentifiable
 	// attempt contradicts the sender proof, even HANDED_OFF (queued).
 	// Use the stored request, never the current command or connector.
+	// A SHADOW broker publish is qualified too: an adapter that receives it must
+	// win confirmCommandDispatch before it sends, and that ends CLEAN above.
 	attempt := "attempt::jsonb"
 	if tx.Dialector.Name() == "sqlite" {
 		attempt = "attempt"
@@ -256,6 +258,8 @@ func lorawanHistoryConsistent(tx *gorm.DB, tenant string) (bool, error) {
 	var suspect dispatchReservation
 	read = tx.Select("tenant_id").Where("tenant_id = ?", tenant).
 		Where("COALESCE("+attempt+"->'Request'->>'Site', '') <> ? OR COALESCE("+attempt+"->'Request'->>'Transport', '') <> ?",
-			handoff.SiteMQTT, handoff.MQTT).Limit(1).Find(&suspect)
+			handoff.SiteMQTT, handoff.MQTT).
+		Where("NOT (COALESCE("+attempt+"->'Request'->>'Site', '') = '' AND COALESCE("+attempt+"->'Request'->>'Transport', '') = ? AND COALESCE("+attempt+"->'Holder'->>'Workload', '') = ?)",
+			shadowBrokerTransport, shadowBrokerWorkload).Limit(1).Find(&suspect)
 	return read.RowsAffected == 0 && read.Error == nil, read.Error
 }

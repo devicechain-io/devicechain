@@ -884,6 +884,10 @@ func (d *Dispatcher) dispatch(ctx context.Context, w work) {
 		// Keep the live confirmation as the first operation's only grant.
 		if d.sendFenced(ctx, conn, w.tenant, w.env.DeviceToken, w.env.Token, w.env.Name, payload, func() *cmddownlink.ConfirmedDispatch {
 			_, confirmed, _ := d.claimLive(ctx, w)
+			if confirmed != nil && ctx.Err() != nil {
+				d.parkConfirmed(w, confirmed.Nonce()) // evicted before any send, as below
+				return nil
+			}
 			return confirmed
 		}) {
 			ackDrop(w.msg)

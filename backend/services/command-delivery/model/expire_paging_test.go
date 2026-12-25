@@ -31,7 +31,7 @@ func TestExpiryWalksPastTheFirstPage(t *testing.T) {
 
 	const total = expirePageSize + 17
 	for i := range total {
-		if _, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+		if _, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 			Token: fmt.Sprintf("cmd-%04d", i), DeviceToken: "d", Name: "x", ExpiresAt: &past,
 		}); err != nil {
 			t.Fatalf("create %d failed: %v", i, err)
@@ -83,7 +83,7 @@ func TestTheCursorAdvancesPastARowThatREFUSEDToMove(t *testing.T) {
 
 	const total = expirePageSize + 5
 	for i := range total {
-		if _, err := api.CreateCommand(sysctx, &CommandCreateRequest{
+		if _, err := api.CreateCommand(core.WithTenant(context.Background(), "A"), &CommandCreateRequest{
 			Token: fmt.Sprintf("stuck-%04d", i), DeviceToken: "d", Name: "x", ExpiresAt: &past,
 		}); err != nil {
 			t.Fatalf("create %d failed: %v", i, err)

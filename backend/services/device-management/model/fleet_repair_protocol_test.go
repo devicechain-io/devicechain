@@ -19,7 +19,7 @@ func TestFleetRepairFiltersEachOperationProtocol(t *testing.T) {
 		require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperationLine{}).Where("operation_id = ?", op.ID).
 			Updates(map[string]any{"target_id": 999, "target_key": "gone"}).Error)
 		if token == "future" {
-			require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", 2).Error)
+			require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 		}
 		if token == "unknown-kind" {
 			require.NoError(t, api.RDB.DB(ctx).Model(op).Update("kind", FleetKindFacetsSet).Error)

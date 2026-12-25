@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	cj "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-user-management/internal/claimreadiness"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -33,6 +35,9 @@ const (
 	routesClosed         = "ROUTES_CLOSED"
 	routeCallTimeout     = 5 * time.Second
 )
+
+// censusRetry outlasts the least time an owner leaves between two evidence reads.
+var censusRetry = cj.ReadinessSpacing + 100*time.Millisecond
 
 // Device-management first: it holds the one hard refusal.
 var routeOwners = []string{cj.DeviceManagement, cj.CommandDelivery, cj.UpdateManagement}
@@ -64,8 +69,25 @@ func closableBlockers(blockers []cj.ReadinessBlocker) bool {
 	return closable && (!adapters || commandRoutes)
 }
 
-func (c *Coordinator) askRoutes(ctx context.Context, tenant, verb, actor, requestID, reason string, revision int64) ([]ownedRoute, error) {
+// settledCensus reads the census for a request for enforcement. An owner allows
+// one evidence read a second, so a read that came too soon after another is
+// taken once more instead of refusing the request.
+func (c *Coordinator) settledCensus(ctx context.Context, tenant string, revision int64) claimreadiness.Census {
 	census := c.census(ctx, tenant, revision)
+	if !slices.ContainsFunc(census.Blockers, func(b cj.ReadinessBlocker) bool { return b.Code == "STORE_EVIDENCE_UNAVAILABLE" }) {
+		return census
+	}
+	select {
+	case <-ctx.Done():
+		return census
+	case <-time.After(censusRetry):
+		return c.census(ctx, tenant, revision)
+	}
+}
+
+// askRoutes asks every owner in the census. It reads only who the owners are,
+// so the caller passes a census it already has.
+func (c *Coordinator) askRoutes(ctx context.Context, census claimreadiness.Census, tenant, verb, actor, requestID, reason string) ([]ownedRoute, error) {
 	// The marker is how reopening tells a request's closures from any other.
 	note := cj.RouteRequestReason + requestID + ": " + reason
 	note = strings.ToValidUTF8(note[:min(len(note), 1024)], "")
@@ -97,7 +119,7 @@ func (c *Coordinator) reopenRoutes(ctx context.Context, tenant, actor, requestID
 	if c.routes == nil || !c.armed() {
 		return nil
 	}
-	_, err := c.askRoutes(ctx, tenant, cj.RouteOpen, actor, requestID, reason, revision)
+	_, err := c.askRoutes(ctx, c.census(ctx, tenant, revision), tenant, cj.RouteOpen, actor, requestID, reason)
 	return err
 }
 
@@ -127,7 +149,7 @@ func (c *Coordinator) requestable(ctx context.Context, in ControlRequest, key jo
 // closeRoutes closes what stands between the tenant and enforcement, once the
 // operator has seen what that costs. A nil status with no error says every
 // route is closed and the request can go on.
-func (c *Coordinator) closeRoutes(ctx context.Context, in ControlRequest, key journalKey, blockers []cj.ReadinessBlocker) (*ControlStatus, error) {
+func (c *Coordinator) closeRoutes(ctx context.Context, in ControlRequest, key journalKey, census claimreadiness.Census, blockers []cj.ReadinessBlocker) (*ControlStatus, error) {
 	if err := c.requestable(ctx, in, key); err != nil {
 		return nil, err
 	}
@@ -136,7 +158,7 @@ func (c *Coordinator) closeRoutes(ctx context.Context, in ControlRequest, key jo
 			Effective: control.ModeShadow, Revision: in.ExpectedEffectiveRevision, Blockers: found}
 	}
 	ask := func(verb string) ([]ownedRoute, error) {
-		return c.askRoutes(ctx, in.Tenant, verb, in.Actor, in.RequestID, in.Reason, in.ExpectedEffectiveRevision)
+		return c.askRoutes(ctx, census, in.Tenant, verb, in.Actor, in.RequestID, in.Reason)
 	}
 	routes, err := ask(cj.RouteCheck)
 	if err != nil {
@@ -214,7 +236,7 @@ func (c *Coordinator) ClosedRoutes(ctx context.Context, tenant string) ([]Closed
 	if row != nil {
 		revision = row.Revision
 	}
-	routes, err := c.askRoutes(ctx, tenant, cj.RouteCheck, "status", "status", "read", revision)
+	routes, err := c.askRoutes(ctx, c.census(ctx, tenant, revision), tenant, cj.RouteCheck, "status", "status", "read")
 	var out []ClosedRoute
 	for _, r := range routes {
 		if r.State != "OPEN" {
@@ -235,7 +257,7 @@ func (c *Coordinator) StatusWithRoutes(ctx context.Context, tenant string) (*Con
 	if out != nil {
 		revision = out.Revision
 	}
-	routes, failed := c.askRoutes(ctx, tenant, cj.RouteCheck, "status", "status", "read", revision)
+	routes, failed := c.askRoutes(ctx, c.census(ctx, tenant, revision), tenant, cj.RouteCheck, "status", "status", "read")
 	var left []cj.ReadinessBlocker
 	for _, r := range routes {
 		if r.State != "OPEN" {

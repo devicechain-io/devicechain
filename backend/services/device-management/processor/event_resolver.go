@@ -538,7 +538,7 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 		return nil, fmt.Errorf("can not resolve measurements payload. invalid unresolved payload type")
 	}
 	rmpayload := &resolvedevent.ResolvedMeasurementsPayload{}
-	rmsentries := make([]resolvedevent.ResolvedMeasurementsEntry, 0)
+	rmsentries := make([]resolvedevent.ResolvedMeasurementsEntry, 0, len(mpayload.Entries))
 	// Calculated metrics (ADR-082). A version with none — every profile without formulas —
 	// pays this one compare per event and nothing else: no sample is taken, no value parsed.
 	calculated := profile.CalculatedCount() > 0
@@ -573,6 +573,10 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 		if calculated {
 			grp = findCalcGroup(&groups, occurred, len(rmsentries), profile, constants)
 		}
+		// What the sample's declared readings are stamped with, held in one allocation the
+		// entries point into rather than up to three per reading. Sized once, so no pointer
+		// into it is ever left behind by a growth.
+		var stamps []readingStamp
 		for mxkey, mxvalue := range umsentry.Measurements {
 			rmentry := resolvedevent.ResolvedMeasurementEntry{Name: mxkey, Value: mxvalue}
 			if def, declared := profile.Metric(mxkey); declared {
@@ -608,14 +612,17 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 				// type are denormalized from that same snapshot definition here, so
 				// the persisted measurement is self-describing without ever resolving
 				// the classifier back to a (possibly edited/deleted) live definition.
-				id := uint64(def.ID())
-				rmentry.Classifier = &id
-				dataType := def.DataType()
-				rmentry.DataType = &dataType
-				if unit, ok := def.Unit(); ok {
-					rmentry.Unit = &unit
+				if stamps == nil {
+					stamps = make([]readingStamp, 0, len(umsentry.Measurements))
 				}
-				if model.MetricDataType(dataType) == model.MetricBoolean {
+				stamps = append(stamps, readingStamp{classifier: uint64(def.ID()), dataType: def.DataType()})
+				stamp := &stamps[len(stamps)-1]
+				rmentry.Classifier, rmentry.DataType = &stamp.classifier, &stamp.dataType
+				if unit, ok := def.Unit(); ok {
+					stamp.unit = unit
+					rmentry.Unit = &stamp.unit
+				}
+				if model.MetricDataType(stamp.dataType) == model.MetricBoolean {
 					rmentry.Value = normalizeBool(mxvalue)
 				}
 				if calculated {
@@ -700,6 +707,13 @@ func (rez *EventResolver) ResolveMeasurementsEventPayload(ctx context.Context, d
 	}
 	rmpayload.Entries = rmsentries
 	return rmpayload, nil
+}
+
+// readingStamp is what resolution stamps onto one declared reading from the published metric
+// definition.
+type readingStamp struct {
+	classifier     uint64
+	dataType, unit string
 }
 
 // instantKey is a sample's instant as a comparable map key.

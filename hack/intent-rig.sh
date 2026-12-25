@@ -385,7 +385,7 @@ j_execution() {
     ($rows|length)>0 and .rejected==false and .code==null and
     (.snapshot | .digestVersion==1 and .memberCount==($rows|length) and .nextOffset==null and .members==$rows and
       .maxDevicesPerWave==($rows|length) and .maxWavesPerHour==4 and .maxOpenWaves==1 and
-      .claimsEnforced==false and .interlock=="UNAVAILABLE" and
+      .claimsEnforced==true and .interlock=="UNAVAILABLE" and
       [.wave[].token]==[$rows[]|select(.code=="ELIGIBLE")|.token] and
       (.digest|test("^sha256:[a-f0-9]{64}$")))' <<<"$2" >/dev/null; then
     echo "the execution preview matches the planted ledger"
@@ -725,7 +725,7 @@ selftest_judges() {
   all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N25 N13 N21 N26 N27)"
   local rows='[{"deviceId":"17","token":"lamp","generation":"7","revision":"3","code":"ELIGIBLE"}]' preview
   preview='{"rejected":false,"code":null,"snapshot":{"digestVersion":1,"memberCount":1,"nextOffset":null,
-    "maxDevicesPerWave":1,"maxWavesPerHour":4,"maxOpenWaves":1,"claimsEnforced":false,"interlock":"UNAVAILABLE",
+    "maxDevicesPerWave":1,"maxWavesPerHour":4,"maxOpenWaves":1,"claimsEnforced":true,"interlock":"UNAVAILABLE",
     "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","members":'"$rows"',"wave":[{"token":"lamp"}]}}'
   st_pass "reviewed wave" j_execution "$rows" "$preview"
   local prior_rows current_rows

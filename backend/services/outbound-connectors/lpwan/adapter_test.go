@@ -80,7 +80,10 @@ func (c *fakeClaimer) ClaimDispatch(_ context.Context, tenant, _ string, nonce s
 		c.onClaim()
 	}
 	c.gotNonce, c.gotTenant = nonce, tenant
-	return c.nonce, c.won, c.err
+	if !c.won {
+		return "", false, c.err // a lost claim carries no nonce
+	}
+	return c.nonce, true, c.err
 }
 
 type fakeLinks struct {
@@ -339,6 +342,8 @@ func TestRefusalsBeforeTheClaim(t *testing.T) {
 // again after the claim.
 func TestExpiryReachesTheNetworkServerAndIsRecheckedAfterTheClaim(t *testing.T) {
 	r := newRig(t, nil)
+	// The send is also bounded by the expiry on the wall clock, so this clock starts there.
+	r.now = time.Now().UTC().Truncate(time.Second)
 	h := routed()
 	exp := r.now.Add(time.Hour)
 	h[cmddownlink.HeaderCommandExpires] = exp.Format(time.RFC3339)

@@ -57,11 +57,11 @@ namespace DeviceChain.Harborpulse.Visuals
         static Vector3 V(NearVec v) => new Vector3(v.X, v.Y, v.Z);
 
         /// <summary>
-        /// Builds the set under <paramref name="parent"/> at the given place, inactive. All of it is small trim over the far level's body, so it
-        /// casts no shadow; the renderers are the one vertex-coloured scenery draw and, only where the plan has near-only windows, up to three more.
+        /// Builds the set under <paramref name="parent"/> at the given place, inactive. Most sets are small trim over the far level's body and
+        /// cast no shadow; one that stands in for a hidden body (a vehicle) casts that body's, by <paramref name="castShadow"/>; the renderers are the one vertex-coloured scenery draw and, only where the plan has near-only windows, up to three more.
         /// </summary>
         public static GameObject Spawn(NearPlan plan, Transform parent, Vector3 localPosition, Quaternion localRotation, NearPalette palette, Material scenery,
-            Func<Vector3, int, Material> windowMaterial)
+            Func<Vector3, int, Material> windowMaterial, bool castShadow = false)
         {
             var root = new GameObject("Near detail " + plan.Name);
             root.AddComponent<NearDetailRoot>();
@@ -90,7 +90,7 @@ namespace DeviceChain.Harborpulse.Visuals
                     default: mesh.Facing(V(p.A), V(p.B), V(p.C), V(p.D), V(p.N), c); break;
                 }
             }
-            if (mesh.VertexCount > 0) mesh.Spawn("Detail", root.transform, scenery);
+            if (mesh.VertexCount > 0) mesh.Spawn("Detail", root.transform, scenery, 0, castShadow);
             if (windows != null)
                 foreach (var pair in windows) pair.Value.Spawn("Windows " + pair.Key.name.Replace("Harbor/", ""), root.transform, pair.Key, false);
             root.SetActive(false);

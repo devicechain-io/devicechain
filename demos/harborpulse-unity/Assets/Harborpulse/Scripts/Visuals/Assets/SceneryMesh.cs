@@ -7,7 +7,7 @@ using UnityEngine.Rendering;
 
 namespace DeviceChain.Harborpulse.Visuals
 {
-    /// <summary>A single vertex-colour surface for rocks, land and foliage; flat normals, no texture or shadow pass.</summary>
+    /// <summary>A single vertex-colour surface for rocks, land and foliage; flat normals and no texture. It takes shadows, and casts one only where asked.</summary>
     internal sealed class SceneryMesh
     {
         readonly List<Vector3> vertices = new List<Vector3>();
@@ -164,7 +164,7 @@ namespace DeviceChain.Harborpulse.Visuals
             }
         }
 
-        public GameObject Spawn(string name, Transform parent, Material material, int layer = 0)
+        public GameObject Spawn(string name, Transform parent, Material material, int layer = 0, bool castShadow = false)
         {
             var mesh = new Mesh { name = name, indexFormat = vertices.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
             mesh.SetVertices(vertices); mesh.SetNormals(normals); mesh.SetColors(colours); mesh.SetTriangles(triangles, 0); mesh.RecalculateBounds();
@@ -172,7 +172,7 @@ namespace DeviceChain.Harborpulse.Visuals
             go.transform.SetParent(parent, false);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
-            renderer.sharedMaterial = material; renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.sharedMaterial = material; renderer.shadowCastingMode = castShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
             return go;
         }
     }

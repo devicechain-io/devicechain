@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -135,6 +136,26 @@ func (j *Journal) schedulePolicy(ctx context.Context, row Row) {
 	}()
 }
 
+// refreshIdlePolicy renews the copy for a readiness read. Journal traffic renews it
+// otherwise, and a tenant being activated can have none left. A failure leaves the
+// old stamp, which readiness reports as stale. Only an owner replaces an ENFORCE copy.
+func (j *Journal) refreshIdlePolicy(ctx context.Context, db *gorm.DB, tenant string) {
+	if j.source == nil {
+		return
+	}
+	// Leave the evidence read most of its budget.
+	ctx, cancel := context.WithTimeout(ctx, readinessBudget/2)
+	defer cancel()
+	var enforcing int64
+	if err := db.WithContext(ctx).Model(&Policy{}).Where("tenant_id = ? AND effective = ?", tenant, control.ModeEnforce).
+		Count(&enforcing).Error; err != nil || enforcing != 0 {
+		return
+	}
+	if err := j.refreshPolicyFor(ctx, Row{TenantId: tenant, CapturedAt: time.Now()}); err != nil {
+		log.Debug().Err(err).Str("tenant", tenant).Msg("Could not refresh the control policy copy for a readiness read.")
+	}
+}
+
 func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
 	if j.source == nil {
 		return nil
@@ -191,7 +212,7 @@ func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
 			}
 		}
 		var staged int64
-		if err := tx.Model(&ActivationStage{}).Where("tenant_id = ?", tenant).Count(&staged).Error; err != nil || staged != 0 {
+		if err := tx.Model(&ActivationStage{}).Where("tenant_id = ?", tenant).Count(&staged).Error; err != nil {
 			return err
 		}
 		if !row.CapturedAt.IsZero() {
@@ -202,6 +223,12 @@ func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
 			if err != nil || !captureSurvives(latest, row.CapturedAt, row.Incarnation) {
 				return err
 			}
+		}
+		if staged != 0 {
+			// The stage fences the copy's content. Confirming the same revision changes
+			// none of it, and activation needs it recent until COMMIT.
+			return tx.Model(&Policy{}).Where("tenant_id = ? AND requested = ? AND effective = ? AND revision = ?",
+				tenant, next.Requested, next.Effective, next.Revision).Update("synced_at", next.SyncedAt).Error
 		}
 		return tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tenant_id"}},

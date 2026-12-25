@@ -77,16 +77,7 @@ func startDeliveryFixture(t *testing.T) *deliveryFixture {
 	Svc = service.New(Microservice, service.Spec{Nats: &service.NatsSpec{OnCreate: createNatsComponents}})
 	buildMetrics()
 
-	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
-		&model.EntityAttribute{}, &model.AttributeGeneration{}, &model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{}, &model.EntityGroupMembership{},
-		&model.EntityGroupFacetRef{}, &model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.Alarm{},
-		&model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
-		&model.DetectionRule{}, &model.DetectionRuleScopeRef{},
-		&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{}, &model.DeviceConfigurationState{}))
-	require.NoError(t, rdb.CreatePartialUniqueIndex(db, &model.EntityAttribute{}, "uix_entity_attributes_key", "tenant_id", "entity_type", "entity_id", "scope", "attr_key"))
-	RdbManager = &rdb.RdbManager{Database: db}
+	RdbManager = deliveryStore(t)
 	Api = model.NewApi(RdbManager)
 	CachedApi = model.NewCachedApi(Api, &model.Caches{DeviceByToken: msgtest.NewMemoryKV().NewCache()})
 	// createNatsComponents refuses to build the inbound processor without the decode accountant.
@@ -116,6 +107,24 @@ func startDeliveryFixture(t *testing.T) *deliveryFixture {
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	return &deliveryFixture{instance: instance, nc: nc, reg: reg}
+}
+
+// deliveryStore opens the fixture's store. A build that enforces publishes desired
+// configuration only on PostgreSQL, so TestShippedConfigDeliveryOnPostgres replaces it.
+var deliveryStore = sqliteDeliveryStore
+
+func sqliteDeliveryStore(t *testing.T) *rdb.RdbManager {
+	t.Helper()
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+		&model.EntityAttribute{}, &model.AttributeGeneration{}, &model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{}, &model.EntityGroupMembership{},
+		&model.EntityGroupFacetRef{}, &model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.Alarm{},
+		&model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
+		&model.DetectionRule{}, &model.DetectionRuleScopeRef{},
+		&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{}, &model.DeviceConfigurationState{}))
+	require.NoError(t, rdb.CreatePartialUniqueIndex(db, &model.EntityAttribute{}, "uix_entity_attributes_key", "tenant_id", "entity_type", "entity_id", "scope", "attr_key"))
+	return &rdb.RdbManager{Database: db}
 }
 
 // seedConfiguredDevice creates profile/type/device for tenant, the profile declaring "mode".

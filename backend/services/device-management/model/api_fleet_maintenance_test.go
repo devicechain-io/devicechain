@@ -175,7 +175,7 @@ func TestFleetRetentionWindowsAndTombstone(t *testing.T) {
 func TestFleetMaintenanceProtocolAndTenantIsolation(t *testing.T) {
 	api, ctx := fleetFixture(t, 0)
 	op := seedExpiryOperation(t, api, ctx, "newer", "ABORTED", time.Now())
-	require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", 2).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(op).Update("driver_protocol", newerConfigProtocol()).Error)
 	other := core.WithTenant(context.Background(), "globex")
 	seedExpiryOperation(t, api, other, "other", "ABORTED", time.Now())
 	require.NoError(t, api.RetainFleetOperations(ctx, time.Now()))

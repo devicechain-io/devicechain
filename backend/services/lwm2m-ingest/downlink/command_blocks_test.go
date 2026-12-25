@@ -72,7 +72,7 @@ func TestShadowCommandBlocks(t *testing.T) {
 	d.opTimeout = 3 * time.Second
 	d.dispatch(t.Context(), cd.live("broker"))
 	require.Equal(t, []string{"confirm broker"}, cd.calls)
-	require.Equal(t, []responseEnvelope{{CommandToken: "cmd", Success: true, Payload: &value, DispatchNonce: "n1"}}, d.responses.(*fakePublisher).responses())
+	require.Equal(t, []responseEnvelope{{CommandToken: "cmd", Success: true, Payload: &value, DispatchNonce: confirmation("n1")}}, d.responses.(*fakePublisher).responses())
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, [][]byte{[]byte("\x48\x01\xb13\x010\x010"), []byte("\x48\x01\xb13\x010\x010\xc1\x1e")}, packets)

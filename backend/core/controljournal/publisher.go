@@ -112,11 +112,13 @@ func (p *OwnerProcess) lookBrokers(ctx context.Context, client *http.Client, bas
 	return a.Brokers, nil
 }
 
-// The chart's startup probe allows 150 seconds. A reviewer source may send ten
-// requests in ten seconds, and one attempt sends two.
+// The chart's startup probe allows 150 seconds. The database comes before this
+// wait and the consumers after it. An enforcing build's answer needs
+// device-management and the broker, so that broker is already up by then. A
+// reviewer source may send ten requests in ten seconds, and one attempt sends two.
 const (
 	publisherRetry  = 3 * time.Second
-	publisherBudget = 45 * time.Second
+	publisherBudget = 110 * time.Second
 )
 
 // retryPublisher repeats a refused exchange within one startup. The kubelet
