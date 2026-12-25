@@ -73,8 +73,9 @@ describe('proposal review view', () => {
   it('opens the console link through the host, or shows it as text', async () => {
     const view = await open(answer(proposal()), {});
     await view.click('Open in console');
-    expect(view.sent.at(-1)).toMatchObject({ method: 'ui/open-link', params: { url: LINK } });
-    await view.deliver({ id: view.sent.at(-1)!.id, error: { code: -32000, message: 'no' } });
+    const asked = view.sent[view.sent.length - 1];
+    expect(asked).toMatchObject({ method: 'ui/open-link', params: { url: LINK } });
+    await view.deliver({ id: asked.id, error: { code: -32000, message: 'no' } });
     expect(view.text()).toContain(LINK);
     expect((await open(answer(proposal()), {}, { capabilities: { serverTools: {} } })).text()).toContain(LINK);
   });
