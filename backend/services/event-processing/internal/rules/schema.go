@@ -73,6 +73,18 @@ const (
 	// complements TypeAbsence — DEATH is instant and authoritative, absence is the
 	// data-silence timeout fallback — and operators pair the two for full coverage.
 	TypeConnectivity RuleType = "connectivity"
+	// TypeCrossing fires each time a device goes through a gate: a geofence that is a box. The
+	// passage is found between two consecutive positions at most Gap apart.
+	TypeCrossing RuleType = "crossing"
+)
+
+// Direction is which way through its gate a crossing rule counts. Forward is along the box's heading.
+type Direction string
+
+const (
+	DirectionAny     Direction = "any"
+	DirectionForward Direction = "forward"
+	DirectionReverse Direction = "reverse"
 )
 
 // WindowMode selects the windowed-aggregate shape for TypeAggregate.
@@ -488,7 +500,7 @@ type Rule struct {
 	Window Duration   `json:"window,omitempty"`     // repeating · aggregate(time modes) · correlation
 	Hold   Duration   `json:"hold,omitempty"`       // duration
 	Ttl    Duration   `json:"timeout,omitempty"`    // absence
-	Gap    Duration   `json:"gap,omitempty"`        // aggregate(session)
+	Gap    Duration   `json:"gap,omitempty"`        // aggregate(session) · crossing
 	Count  int        `json:"count,omitempty"`      // repeating(N) · aggregate(count mode N) · correlation(distinct N)
 	Rate   bool       `json:"rate,omitempty"`       // deltaRate
 	Mode   WindowMode `json:"windowMode,omitempty"` // aggregate
@@ -500,6 +512,10 @@ type Rule struct {
 	Agg       AggFunc   `json:"agg,omitempty"`
 	Op        CompareOp `json:"op,omitempty"`
 	Threshold *float64  `json:"threshold,omitempty"`
+
+	// Crossing. Gate is the token of a box geofence; Direction limits which way counts (default any).
+	Gate      string    `json:"gate,omitempty"`
+	Direction Direction `json:"direction,omitempty"`
 
 	// Correlation.
 	AnchorType string `json:"anchorType,omitempty"` // the anchor (area) distinct members roll up to

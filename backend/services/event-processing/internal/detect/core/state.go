@@ -13,6 +13,7 @@ import (
 type deltaState struct {
 	value float64
 	time  time.Time
+	gate  *GatePoint // Crossing: the last position, in place of value
 }
 
 // applyDeltaRate admits one sample of a DeltaRate rule into its series' pending run (reorder.go):
@@ -441,6 +442,8 @@ type snapDelta struct {
 	Series string    `json:"series"`
 	Value  float64   `json:"value"`
 	Time   time.Time `json:"time"`
+	// Gate is additive and set for a Crossing series only.
+	Gate *GatePoint `json:"gate,omitempty"`
 }
 
 type snapSlide struct {
@@ -468,7 +471,7 @@ func sortByRuleSeries[T any](s []T, key func(i int) (string, string)) {
 func (e *Engine) snapshotDeltas() []snapDelta {
 	out := make([]snapDelta, 0, len(e.lastVal))
 	for k, d := range e.lastVal {
-		out = append(out, snapDelta{Rule: k.Rule, Series: k.Series, Value: d.value, Time: d.time})
+		out = append(out, snapDelta{Rule: k.Rule, Series: k.Series, Value: d.value, Time: d.time, Gate: d.gate})
 	}
 	sortByRuleSeries(out, func(i int) (string, string) { return out[i].Rule, out[i].Series })
 	return out
@@ -476,7 +479,7 @@ func (e *Engine) snapshotDeltas() []snapDelta {
 
 func (e *Engine) restoreDeltas(in []snapDelta) {
 	for _, d := range in {
-		e.lastVal[SeriesKey{Rule: d.Rule, Series: d.Series}] = deltaState{value: d.Value, time: d.Time}
+		e.lastVal[SeriesKey{Rule: d.Rule, Series: d.Series}] = deltaState{value: d.Value, time: d.Time, gate: d.Gate}
 	}
 }
 

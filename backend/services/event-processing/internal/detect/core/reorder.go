@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The sample-pairing kinds — DeltaRate (each sample against the one before it) and CountWindow
+// The sample-pairing kinds — DeltaRate and Crossing (each sample against the one before it) and CountWindow
 // (every N samples as one group) — are defined over a series' samples in EVENT-TIME order. They
 // used to evaluate on arrival, which made the pair and the group a function of the order the
 // samples reached the engine: a reordered message, a redelivery, N inbound readers, a batched
@@ -54,6 +54,7 @@ type pendingSample struct {
 	v     float64
 	match bool
 	unit  *SourceUnit
+	gate  *GatePoint // Crossing only
 }
 
 // before is the total order a run is kept in: time, then non-match before match, then value and source unit.
@@ -69,6 +70,9 @@ func (a pendingSample) before(b pendingSample) bool {
 	}
 	if a.v != b.v {
 		return a.v < b.v
+	}
+	if a.gate != nil && b.gate != nil && *a.gate != *b.gate {
+		return a.gate.before(*b.gate)
 	}
 	if a.unit == nil || b.unit == nil {
 		return a.unit == nil && b.unit != nil
@@ -179,7 +183,7 @@ func (e *Engine) hold(ev Event, r Rule) bool {
 		}
 		return false
 	}
-	x := pendingSample{t: ev.Time, v: ev.Value, match: ev.Match, unit: ev.Unit}
+	x := pendingSample{t: ev.Time, v: ev.Value, match: ev.Match, unit: ev.Unit, gate: ev.Gate}
 	run := e.pending[ev.Key]
 	if run == nil {
 		run = &pendingRun{key: ev.Key, samples: []pendingSample{x}, index: -1}
@@ -206,7 +210,7 @@ func (e *Engine) hold(ev Event, r Rule) bool {
 // base, CountWindow's last folded sample. Everything at or before it is decided.
 func (e *Engine) finalThrough(key SeriesKey, r Rule) (time.Time, bool) {
 	switch r.Kind {
-	case DeltaRate:
+	case DeltaRate, Crossing:
 		if d, ok := e.lastVal[key]; ok {
 			return d.time, true
 		}
@@ -256,6 +260,8 @@ func (e *Engine) finalize(key SeriesKey, r Rule, s pendingSample) {
 		e.finalizeDeltaRate(key, r, s)
 	case CountWindow:
 		e.finalizeCountWindow(key, r, s)
+	case Crossing:
+		e.finalizeCrossing(key, r, s)
 	}
 }
 
@@ -282,6 +288,8 @@ type snapPending struct {
 	Matches []bool      `json:"matches"`
 
 	Units []*SourceUnit `json:"units,omitempty"`
+	// Gates is a Crossing series' positions, parallel to Times; absent for every other kind.
+	Gates []*GatePoint `json:"gates,omitempty"`
 }
 
 func (e *Engine) snapshotPending() []snapPending {
@@ -296,6 +304,12 @@ func (e *Engine) snapshotPending() []snapPending {
 					s.Units = make([]*SourceUnit, n)
 				}
 				s.Units[i] = x.unit
+			}
+			if x.gate != nil {
+				if s.Gates == nil {
+					s.Gates = make([]*GatePoint, n)
+				}
+				s.Gates[i] = x.gate
 			}
 		}
 		out = append(out, s)
@@ -320,6 +334,9 @@ func (e *Engine) restorePending(in []snapPending) {
 			sample := pendingSample{t: s.Times[i], v: s.Values[i], match: s.Matches[i]}
 			if len(s.Units) == len(s.Times) {
 				sample.unit = s.Units[i]
+			}
+			if len(s.Gates) == len(s.Times) {
+				sample.gate = s.Gates[i]
 			}
 			run.samples = append(run.samples, sample)
 		}

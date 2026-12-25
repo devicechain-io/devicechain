@@ -209,6 +209,11 @@ type CompiledRule struct {
 	// are not part of the runtime form: only the authoring doors read them.
 	Warnings []Warning
 
+	// Gate is the token of the box geofence a crossing rule watches; empty for every other kind. The
+	// runtime turns each position into the gate's view of it (Event.Gate), so the engine never
+	// reads a geofence.
+	Gate string
+
 	// AnchorType is the anchor a correlation rule keys its series on; the runtime resolves
 	// the event's anchor of this type to the series token and uses the device as the
 	// distinct member. Empty for every non-correlation rule (series = the device token).
@@ -240,6 +245,15 @@ func Compile(r Rule, limits Limits) (*CompiledRule, error) {
 		return nil, err
 	}
 
+	if r.Type != TypeCrossing {
+		if r.Gate != "" {
+			return nil, invalid(r.ID, "gate", "%s does not use this field", r.Type)
+		}
+		if r.Direction != "" {
+			return nil, invalid(r.ID, "direction", "%s does not use this field", r.Type)
+		}
+	}
+
 	cr := &CompiledRule{ID: r.ID, Type: r.Type}
 	cr.Core.ID = r.ID
 
@@ -262,6 +276,8 @@ func Compile(r Rule, limits Limits) (*CompiledRule, error) {
 		leafSrc, err = compileCorrelation(r, cr)
 	case TypeConnectivity:
 		leafSrc, err = compileConnectivity(r, cr)
+	case TypeCrossing:
+		leafSrc, err = compileCrossing(r, cr)
 	default:
 		return nil, invalid(r.ID, "type", "unknown rule type %q", r.Type)
 	}
@@ -310,7 +326,7 @@ func Compile(r Rule, limits Limits) (*CompiledRule, error) {
 	// Position-scope a geofence leaf (ADR-078). Unconditional on rule type, unlike the metric
 	// scope above: the argument for it is not "this kind flips a latch on one non-match" but "this
 	// leaf cannot answer at all without a position", which is true for every kind.
-	cr.RequiresPosition = pred.ReferencesFences()
+	cr.RequiresPosition = pred.ReferencesFences() || cr.Gate != ""
 
 	// ...and now that BOTH scopes are known, refuse the one combination that scopes the rule down
 	// to nothing at all.
@@ -834,6 +850,36 @@ func compileConnectivity(r Rule, cr *CompiledRule) (string, error) {
 	}
 	cr.Core.Kind = core.Connectivity
 	return matchAll, nil
+}
+
+// maxCrossingGap bounds how far apart the two positions of a passage may be. A longer straight line
+// says little about where a device went, or when.
+const maxCrossingGap = 10 * time.Second
+
+func compileCrossing(r Rule, cr *CompiledRule) (string, error) {
+	if err := forbid(r, "crossing", forbidden{leaf: true, value: true, window: true, hold: true, timeout: true, count: true, rate: true, mode: true, agg: true, op: true, threshold: true, anchor: true, memberCap: true}); err != nil {
+		return "", err
+	}
+	if err := validateMetric(r.Gate); err != nil {
+		return "", invalid(r.ID, "gate", "a crossing needs the token of a box geofence: %v", err)
+	}
+	if gap := r.Gap.D(); gap <= 0 || gap > maxCrossingGap {
+		return "", invalid(r.ID, "gap", "a crossing needs the longest time between two positions, above 0 and at most %s", maxCrossingGap)
+	}
+	switch r.Direction {
+	case "", DirectionAny:
+		cr.Core.Direction = core.DirectionAny
+	case DirectionForward:
+		cr.Core.Direction = core.DirectionForward
+	case DirectionReverse:
+		cr.Core.Direction = core.DirectionReverse
+	default:
+		return "", invalid(r.ID, "direction", "unknown direction %q: use any, forward or reverse", r.Direction)
+	}
+	cr.Core.Kind = core.Crossing
+	cr.Core.Gap = r.Gap.D()
+	cr.Gate = r.Gate
+	return matchAll, nil // BuildEvent asks the gate, not a leaf
 }
 
 func compileAggregate(r Rule, cr *CompiledRule) (string, error) {
