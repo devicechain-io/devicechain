@@ -35,7 +35,8 @@ func allocEvent(readings int) *resolvedevent.ResolvedEvent {
 }
 
 // Building an event's rows allocates, per reading, its payload id and nothing else, and every
-// row still carries its own reading, in the event's order.
+// row still carries its own reading, in the event's order. The race detector allocates too, so
+// only the rows are checked under it.
 func TestBuildingRowsAllocatesOnlyThePayloadIdPerReading(t *testing.T) {
 	ep := &EventPersistenceWorker{}
 	ctx := core.WithTenant(context.Background(), "acme")
@@ -56,7 +57,7 @@ func TestBuildingRowsAllocatesOnlyThePayloadIdPerReading(t *testing.T) {
 	}
 	few, _ := build(5)
 	many, rows := build(40)
-	if got := many - few; got != 35 {
+	if got := many - few; !raceEnabled && got != 35 {
 		t.Errorf("35 more readings cost %v more allocations (%v against %v), want 35", got, many, few)
 	}
 	if len(rows.Measurements) != 40 || len(rows.Parents) != 40 {
