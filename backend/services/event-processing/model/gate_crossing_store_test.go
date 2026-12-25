@@ -25,7 +25,13 @@ func TestGateCrossings(t *testing.T) {
 	if err := db.AutoMigrate(&GateCrossing{}); err != nil {
 		t.Fatal(err)
 	}
-	s, ctx := NewGateCrossingStore(&rdb.RdbManager{Database: db}), context.Background()
+	checkGateCrossings(t, NewGateCrossingStore(&rdb.RdbManager{Database: db}), "acme")
+}
+
+// checkGateCrossings runs against an empty tenant.
+func checkGateCrossings(t *testing.T, s *GateCrossingStore, tenant string) {
+	t.Helper()
+	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	record := func(tenant, gate, device string, ago time.Duration) {
 		t.Helper()
@@ -34,15 +40,15 @@ func TestGateCrossings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	record("acme", "start", "drone-1", 3*time.Second)
-	record("acme", "start", "drone-1", 3*time.Second) // told of twice, stored once
-	record("acme", "start", "drone-2", 2*time.Second)
-	record("acme", "start", "drone-1", time.Second)
-	record("acme", "other", "drone-1", time.Second)
-	record("globex", "start", "drone-1", time.Second)
-	record("acme", "start", "drone-1", GateCrossingRetention+time.Hour)
+	record(tenant, "start", "drone-1", 3*time.Second)
+	record(tenant, "start", "drone-1", 3*time.Second) // told of twice, stored once
+	record(tenant, "start", "drone-2", 2*time.Second)
+	record(tenant, "start", "drone-1", time.Second)
+	record(tenant, "other", "drone-1", time.Second)
+	record(tenant+"-other", "start", "drone-1", time.Second)
+	record(tenant, "start", "drone-1", GateCrossingRetention+time.Hour)
 
-	acme := dccore.WithTenant(ctx, "acme")
+	scoped := dccore.WithTenant(ctx, tenant)
 	find := func(q GateCrossingQuery) ([]GateCrossing, bool, *string) {
 		t.Helper()
 		q.GateToken = "start"
@@ -50,7 +56,7 @@ func TestGateCrossings(t *testing.T) {
 			q.Start = now.Add(-time.Hour)
 		}
 		q.End = now
-		rows, more, next, err := s.Find(acme, q)
+		rows, more, next, err := s.Find(scoped, q)
 		if err != nil {
 			t.Fatal(err)
 		}
