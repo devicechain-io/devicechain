@@ -56,6 +56,10 @@ const MaxCalculatedSpan = 7 * 24 * time.Hour
 // sample cap alone does not bound the response, which carries each sample's inputs.
 const MaxCalculatedInputValues = 250_000
 
+// calculatedLeadInFactor bounds the values read before the range to fill a formula's windows, as a
+// multiple of the cap on those returned: they are read and dropped, so they may be more.
+const calculatedLeadInFactor = 4
+
 // calculatedInputValueCap is the cap CalculatedEvents applies: MaxCalculatedInputValues,
 // lowered only by this package's tests.
 var calculatedInputValueCap = MaxCalculatedInputValues
@@ -306,6 +310,9 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 		if ev.values > calculatedInputValueCap {
 			return nil, limit.Exceeded("inputValues", ev.values, calculatedInputValueCap)
 		}
+		if most := calculatedLeadInFactor * calculatedInputValueCap; ev.lead > most {
+			return nil, limit.Exceeded("windowInputValues", ev.lead, most)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -327,6 +334,7 @@ type sampleEvaluator struct {
 	result  CalculatedEventsResult
 	open    *CalculatedSample
 	values  int // input values recorded across every sample
+	lead    int // input values read before the range, to fill the windows
 	windows *calcfield.Windows
 	state   []calcfield.WindowState
 }
@@ -385,6 +393,7 @@ func (e *sampleEvaluator) finish(from time.Time) {
 	e.windows.Add(e.state, at, e.open.input)
 	if at.Before(from) {
 		e.values -= len(e.open.Inputs)
+		e.lead += len(e.open.Inputs)
 		e.open = nil
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -425,4 +426,14 @@ func TestCalculatedEventsEvaluatesATimeFunction(t *testing.T) {
 	require.NotNil(t, res.Samples[1].SkippedReason)
 	assert.Equal(t, "missing_input", *res.Samples[1].SkippedReason)
 	assert.Equal(t, 1, res.Computed)
+
+	old := calculatedInputValueCap
+	calculatedInputValueCap = 3
+	t.Cleanup(func() { calculatedInputValueCap = old })
+	for i := range calculatedLeadInFactor*3 + 1 {
+		seedReading(t, api, "acme", "meter-1", fmt.Sprintf("lead%d", i), from.Add(-time.Duration(i+1)*time.Second), "voltage", 220)
+	}
+	_, err = api.CalculatedEvents(acme(), req)
+	require.Error(t, err, "a window over too many readings is refused, not read without end")
+	assert.Contains(t, err.Error(), "windowInputValues")
 }
