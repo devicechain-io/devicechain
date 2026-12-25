@@ -108,6 +108,19 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 	if req.IssuerChainPem != nil {
 		chain = strings.TrimSpace(*req.IssuerChainPem)
 	}
+	// Everything that does not depend on the list, before it is downloaded and stored.
+	if req.RevocationMode != nil {
+		if _, ok := identity.RevocationModeFromEnum(*req.RevocationMode); !ok {
+			return nil, identity.InvalidAnchor("revocationMode must be ENTRIES or REQUIRE_CURRENT")
+		}
+	}
+	if len(chain) > maxIssuerChainBytes {
+		return nil, identity.InvalidAnchor("issuerChainPem is larger than %d bytes", maxIssuerChainBytes)
+	}
+	// Counted again below under the anchor's lock, which is what holds the limit.
+	if _, _, _, err := api.crlSourceSlot(api.RDB.DB(ctx), tenant, named, req.Url); err != nil {
+		return nil, err
+	}
 	stored, err := api.fetchRevocationList(ctx, tenant, token, req.Url, chain)
 	if err != nil {
 		return nil, err
@@ -123,22 +136,13 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 			return identity.InvalidAnchor("trust anchor %q was replaced while its list was being fetched; repeat it", token)
 		}
 		// The anchor's lock serialises the count with the insert.
-		var all []DeviceRevocationListSource
-		if err := tx.Where("tenant_id = ? AND trust_anchor_id = ?", tenant, locked.ID).Find(&all).Error; err != nil {
+		var found, first bool
+		source, found, first, err = api.crlSourceSlot(tx, tenant, locked, req.Url)
+		if err != nil {
 			return err
 		}
-		source = DeviceRevocationListSource{TrustAnchorId: locked.ID, Url: req.Url}
-		found := false
-		for _, s := range all {
-			if s.Url == req.Url {
-				source, found = s, true
-			}
-		}
-		if limit := api.RevocationLimits().MaxListsPerAnchor; !found && len(all) >= limit {
-			return identity.InvalidAnchor("trust anchor %q already has %d revocation list sources, the most it may have", token, limit)
-		}
 		mode := req.RevocationMode
-		if mode == nil && len(all) == 0 {
+		if mode == nil && first {
 			safe := string(x509trust.ModeRequireCurrent)
 			mode = &safe
 		}
@@ -148,7 +152,7 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 				if req.RevocationMode == nil {
 					return identity.InvalidAnchor("an anchor's first revocation list source makes it refuse certificates with "+
 						"no current list, and that is not possible yet. Send revocationMode ENTRIES to add this source "+
-						"without it: %v", err)
+						"without it. The list itself was fetched and is stored: %v", err)
 				}
 				return err
 			}
@@ -169,6 +173,24 @@ func (api *Api) SetDeviceRevocationListSource(ctx context.Context, req *DeviceRe
 		return nil, err
 	}
 	return &source, nil
+}
+
+// crlSourceSlot is the anchor's source at url, whether it exists, and whether the anchor has none
+// yet. It refuses a new one over the limit.
+func (api *Api) crlSourceSlot(db *gorm.DB, tenant string, anchor *DeviceTrustAnchor, url string) (source DeviceRevocationListSource, found, first bool, err error) {
+	var all []DeviceRevocationListSource
+	if err := db.Where("tenant_id = ? AND trust_anchor_id = ?", tenant, anchor.ID).Find(&all).Error; err != nil {
+		return source, false, false, err
+	}
+	for _, s := range all {
+		if s.Url == url {
+			return s, true, false, nil
+		}
+	}
+	if limit := api.RevocationLimits().MaxListsPerAnchor; len(all) >= limit {
+		return source, false, false, identity.InvalidAnchor("trust anchor %q already has %d revocation list sources, the most it may have", anchor.Token, limit)
+	}
+	return DeviceRevocationListSource{TrustAnchorId: anchor.ID, Url: url}, false, len(all) == 0, nil
 }
 
 // DeleteDeviceRevocationListSource stops the fetches from one address and reports whether there was

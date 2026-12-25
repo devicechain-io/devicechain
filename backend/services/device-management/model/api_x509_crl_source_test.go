@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"math/big"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +29,8 @@ type fakeCrls struct {
 	// asker is the tenant of the last fetch, empty for the background refresh; busy refuses requests.
 	asker string
 	busy  bool
+	// during runs once, while a request's list is being fetched.
+	during func()
 }
 
 func (f *fakeCrls) FetchCRL(_ context.Context, url string, _ int) ([]byte, ocspclient.Reason) {
@@ -44,6 +47,10 @@ func (f *fakeCrls) FetchCRL(_ context.Context, url string, _ int) ([]byte, ocspc
 func (f *fakeCrls) FetchCRLFor(ctx context.Context, tenant, url string, maxBytes int) ([]byte, ocspclient.Reason) {
 	if f.busy {
 		return nil, ocspclient.ReasonSaturated
+	}
+	if run := f.during; run != nil {
+		f.during = nil
+		run()
 	}
 	raw, reason := f.FetchCRL(ctx, url, maxBytes)
 	f.asker = tenant
@@ -293,4 +300,47 @@ func TestCrlSourceFetchesAreCountedAgainstWhoAskedForThem(t *testing.T) {
 	require.NoError(t, f.api.FetchDueRevocationLists(context.Background()))
 	assert.Empty(t, fake.asker)
 	assert.Nil(t, f.source().LastError, "the refresh does not need a request's slot")
+}
+
+// A request that cannot succeed whatever the list says is refused before anything is downloaded,
+// so a refused request has not put a list in force.
+func TestCrlSourceRefusedForItsOwnSettingsFetchesNothing(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{number: big.NewInt(1)})
+	bad, long := "SOMETIMES", strings.Repeat("x", maxIssuerChainBytes+1)
+	refused := func(name string, stored int, mutate func(*DeviceRevocationListSourceSetRequest)) {
+		calls := fake.calls
+		_, err := f.setSource(mutate)
+		requireInvalid(t, err, name)
+		assert.Equal(t, calls, fake.calls, "%s: nothing is downloaded", name)
+		lists, err := f.api.DeviceRevocationListsOf(f.ctx, f.anchor.ID)
+		require.NoError(t, err)
+		assert.Len(t, lists, stored, name)
+	}
+	refused("an unknown mode", 0, func(r *DeviceRevocationListSourceSetRequest) { r.RevocationMode = &bad })
+	refused("a chain that is too long", 0, func(r *DeviceRevocationListSourceSetRequest) { r.IssuerChainPem = &long })
+
+	lim := DefaultRevocationLimits()
+	lim.MaxListsPerAnchor = 1
+	require.NoError(t, f.api.SetRevocationLimits(lim))
+	_, err := f.setSource(nil)
+	require.NoError(t, err)
+	refused("one source more than the limit", 1, func(r *DeviceRevocationListSourceSetRequest) { r.Url += "2" })
+}
+
+// Two requests for the last free place both find it free before their downloads.
+func TestCrlSourceLimitHoldsForRequestsAtOnce(t *testing.T) {
+	f, fake := newCrlSourceFixture(t)
+	lim := DefaultRevocationLimits()
+	lim.MaxListsPerAnchor = 1
+	require.NoError(t, f.api.SetRevocationLimits(lim))
+	fake.lists[crlUrl] = f.ca.crl(t, crlSpec{number: big.NewInt(1)})
+	fake.lists[crlUrl+"2"] = f.ca.crl(t, crlSpec{number: big.NewInt(2)})
+	fake.during = func() {
+		_, err := f.setSource(nil)
+		require.NoError(t, err)
+	}
+	_, err := f.setSource(func(r *DeviceRevocationListSourceSetRequest) { r.Url += "2" })
+	requireInvalid(t, err, "the other request took it")
+	assert.Equal(t, crlUrl, f.source().Url)
 }
