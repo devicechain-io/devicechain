@@ -146,13 +146,6 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommands(ctx context.Context
 func (cproc *CommandDeliveryProcessor) repeatTenantGatewayCommands(ctx context.Context, store gatewayStore,
 	due []model.CommandGatewayDispatch, now time.Time) error {
 	later := now.Add(model.GatewayRepeatAfter)
-	enforced, err := store.BrokerDispatchEnforced(ctx)
-	if err != nil {
-		return err
-	}
-	if enforced {
-		return store.RescheduleGatewayRepeats(ctx, due, &later)
-	}
 	ready, err := store.ReadyGatewayRepeats(ctx, due, now)
 	if err != nil {
 		return err
@@ -182,7 +175,8 @@ func (cproc *CommandDeliveryProcessor) repeatTenantGatewayCommands(ctx context.C
 }
 
 // repeatGatewayCommand sends one dispatch again. It answers false when the gateway did not take
-// it, which speaks for everything else due at that gateway.
+// it, or when the tenant enforces claims and may not use a gateway: that speaks for everything
+// else due at that gateway.
 func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context, store gatewayStore,
 	repeat model.GatewayRepeat, now, later time.Time) (bool, error) {
 	d := repeat.Dispatch
@@ -193,6 +187,13 @@ func (cproc *CommandDeliveryProcessor) repeatGatewayCommand(ctx context.Context,
 	body, err := withGatewayFields(msg.Value, repeat.Command.ExpiresAt, repeat.FirstSentAt)
 	if err != nil {
 		return true, err
+	}
+	enforced, err := store.BrokerDispatchEnforced(ctx)
+	if err != nil {
+		return true, err
+	}
+	if enforced {
+		return false, store.RescheduleGatewayRepeats(ctx, []model.CommandGatewayDispatch{d}, &later)
 	}
 	if claimed, err := store.ClaimGatewayRepeat(ctx, d, now); err != nil || !claimed {
 		return true, err
