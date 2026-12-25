@@ -1978,7 +1978,8 @@ means it never became ready. Nothing was upgraded, so nothing below has run."
     fi
     bulkroll_retire
   fi
-  if [[ "$release_target_cli" == 0 ]] && shared_login_baseline "$baseline_tag"; then
+  if [[ "$release_target_cli" == 0 && ( "$upgrade_images" == build || "$upgrade_tag" == v2.* ) ]] &&
+    shared_login_baseline "$baseline_tag"; then
     stop_shared_login_areas upgrade local "$instance" ${accept_pause[@]+"${accept_pause[@]}"} \
       ${instance_target[@]+"${instance_target[@]}"} ${skip_minor[@]+"${skip_minor[@]}"} \
       --registry "$target_registry" --version "$target_tag"
