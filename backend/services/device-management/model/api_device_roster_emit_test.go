@@ -257,7 +257,8 @@ func TestUpdateDevice_DisableTakesTheDeviceOutOfAbsenceAndEnableGivesAFreshGrace
 	api.DeviceRosterPublisher = cap
 
 	seedType(t, api, ctx, "sensor", "sensor-profile")
-	if _, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "d1", DeviceTypeToken: "sensor"}); err != nil {
+	created, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "d1", DeviceTypeToken: "sensor"})
+	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	past := time.Now().Add(-24 * time.Hour)
@@ -289,6 +290,12 @@ func TestUpdateDevice_DisableTakesTheDeviceOutOfAbsenceAndEnableGivesAFreshGrace
 	assert.False(t, disabled.Enabled, "a disable is not an enable transition")
 	assert.Equal(t, "", rosterOf().ProfileToken, "the reconcile page agrees with the fact")
 	assert.True(t, rosterOf().Disabled, "the reconcile page carries the flag too")
+	assert.EqualValues(t, created.ID, disabled.DeviceIncarnation)
+	assert.Equal(t, new(int64(2)), disabled.StateGeneration)
+
+	// An emit can run after a later write. Read through the original, enabled create result.
+	api.emitDeviceRosterForDevice(ctx, created, true)
+	assert.Equal(t, disabled, cap.events[1])
 
 	cap.events = nil
 	if _, err := api.UpdateDevice(ctx, "d1", &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)}); err != nil {
@@ -304,6 +311,8 @@ func TestUpdateDevice_DisableTakesTheDeviceOutOfAbsenceAndEnableGivesAFreshGrace
 		assert.Equal(t, "sensor-profile", enabled.ProfileToken, "an enabled device is rostered under its profile again")
 		assert.False(t, enabled.Disabled, "the enable fact clears the flag")
 		assert.True(t, enabled.Enabled, "the enable toggle is marked as one")
+		assert.EqualValues(t, created.ID, enabled.DeviceIncarnation)
+		assert.Equal(t, new(int64(4)), enabled.StateGeneration) // the repeated disable also advances the stored generation
 		assert.True(t, enabled.ExpectedSince.After(disabled.ExpectedSince),
 			"the enable fact must be strictly newer than the disable fact: got %s, disable was %s",
 			enabled.ExpectedSince, disabled.ExpectedSince)

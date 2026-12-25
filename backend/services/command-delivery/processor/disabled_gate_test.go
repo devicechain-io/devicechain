@@ -132,6 +132,94 @@ func TestEnablingADeviceDispatchesItsHeldCommandsInOrder(t *testing.T) {
 	assert.Equal(t, []string{"c-1", "c-2"}, order, "the backlog goes out oldest first")
 }
 
+func TestRosterConsumerOrdersFactsWithoutResumingStaleEnables(t *testing.T) {
+	api := realApi(t)
+	writer := &recordingWriter{}
+	lookups := 0
+	source := &resumeIdentitySource{lookup: func() (map[string]verify.DeviceIdentity, error) {
+		lookups++
+		return map[string]verify.DeviceIdentity{"dev-off": {ID: 17}}, nil
+	}}
+	proc := &CommandDeliveryProcessor{Api: api, DeviceCommandsWriter: writer, DisabledSource: source}
+	ctx := gateTenantCtx()
+	require.NoError(t, api.MarkTenantGateSynced(ctx))
+	queueFor(t, api, "c-1", "dev-off")
+	rc := newTestRosterConsumer(api, proc)
+	deliver := func(incarnation uint64, generation *int64, disabled, enabled bool) {
+		t.Helper()
+		msg := orderedRosterMsg(t, incarnation, generation, disabled, enabled)
+		ack := &gateAck{}
+		rc.handle(t.Context(), messaging.NewConsumedMessage(msg.Subject, msg.Value, 1, nil, ack))
+		require.Equal(t, 1, ack.n)
+	}
+	deliver(17, new(int64), false, false)
+	deliver(17, new(int64(2)), true, false)
+	sweepOnce(t, proc)
+	before := lookups
+	deliver(17, new(int64(1)), false, true)
+	deliver(17, new(int64(1)), false, false)
+	deliver(17, new(int64(2)), false, true)
+	require.Equal(t, before, lookups, "stale facts must not resume or look up the device")
+	require.Empty(t, writer.devices)
+	require.Equal(t, model.CommandHeld.String(), gateStatusOf(t, api, "c-1"))
+
+	deliver(17, new(int64(3)), false, false) // implicit enable
+	require.Equal(t, []string{"dev-off"}, writer.devices)
+	deliver(17, new(int64(2)), true, false) // late disable
+	disabled, err := api.DisabledAmong(ctx, []string{"dev-off"})
+	require.NoError(t, err)
+	require.Empty(t, disabled)
+
+	deliver(17, nil, true, false)               // absent generation retains main's behavior
+	legacy := []byte("\x0a\x07dev-off\x28\x01") // fields 1 and 5 from the old wire format
+	ack := &gateAck{}
+	rc.handle(t.Context(), messaging.NewConsumedMessage("inst.acme.device-roster", legacy, 1, nil, ack))
+	require.Equal(t, 1, ack.n)
+	disabled, err = api.DisabledAmong(ctx, []string{"dev-off"})
+	require.NoError(t, err)
+	require.Empty(t, disabled)
+
+	deliver(0, new(int64(4)), true, false) // absent incarnation also uses the legacy path
+	disabled, err = api.DisabledAmong(ctx, []string{"dev-off"})
+	require.NoError(t, err)
+	require.True(t, disabled["dev-off"])
+}
+
+func TestRosterConsumerReappliesOrderedFactAfterUnorderedFact(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		disabled bool
+	}{{"disable", true}, {"enable", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := realApi(t)
+			rc := &RosterConsumer{Api: api}
+			ordered := orderedRosterMsg(t, 17, new(int64(9)), tc.disabled, !tc.disabled)
+			assertGate := func(wantDisabled bool) {
+				t.Helper()
+				disabled, err := api.DisabledAmong(gateTenantCtx(), []string{"dev-off"})
+				require.NoError(t, err)
+				require.Equal(t, wantDisabled, disabled["dev-off"])
+			}
+			rc.handle(t.Context(), ordered)
+			assertGate(tc.disabled)
+			rc.handle(t.Context(), rosterMsg(t, "dev-off", !tc.disabled, tc.disabled))
+			assertGate(!tc.disabled)
+			rc.handle(t.Context(), ordered)
+			assertGate(tc.disabled)
+		})
+	}
+}
+
+func orderedRosterMsg(t *testing.T, incarnation uint64, generation *int64, disabled, enabled bool) messaging.Message {
+	t.Helper()
+	b, err := dmproto.MarshalDeviceRosterEvent(&dmcontract.DeviceRosterEvent{
+		DeviceToken: "dev-off", Disabled: disabled, Enabled: enabled,
+		DeviceIncarnation: incarnation, StateGeneration: generation,
+	})
+	require.NoError(t, err)
+	return messaging.NewConsumedMessage("inst.acme.device-roster", b, 1, nil, &gateAck{})
+}
+
 // The hold reconciler's question is "is the device still absent?", and a disabled device that
 // is present answers no -- but it must NOT be released. Only an enable releases it.
 func TestTheHoldReconcilerDoesNotReleaseADisabledDevicesHold(t *testing.T) {
@@ -333,7 +421,7 @@ func TestTheRosterConsumerDropsWhatItCannotUseAndRetriesWhatFailed(t *testing.T)
 
 type failingRosterApi struct{}
 
-func (failingRosterApi) SetDeviceDisabled(context.Context, string, bool) (bool, error) {
+func (failingRosterApi) ApplyRosterFact(context.Context, *dmcontract.DeviceRosterEvent) (bool, error) {
 	return false, errors.New("database is down")
 }
 

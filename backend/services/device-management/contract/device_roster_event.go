@@ -35,4 +35,8 @@ type DeviceRosterEvent struct {
 	// a re-type or a type re-point leave it false. A consumer that must catch a device up on enable
 	// (update-management) acts on it alone; a producer that predates it sends false.
 	Enabled bool
+	// The owner reads the row ID, state generation and disabled state together.
+	// Zero incarnation or nil generation identifies an unordered fact from an old producer.
+	DeviceIncarnation uint64
+	StateGeneration   *int64
 }

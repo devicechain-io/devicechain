@@ -131,6 +131,8 @@ github.com/devicechain-io/dcctl/product TestExportNeverDeletesThroughASymlinkedM
 github.com/devicechain-io/dcctl/product TestExportRefusesASymlinkedEntryAndKeepsTheBundle # Windows symlink creation may require privileges.
 github.com/devicechain-io/dcctl/product TestConfinedRejectsAPathThatResolvesOutside # Windows symlink creation may require privileges.
 github.com/devicechain-io/dcctl/product TestExportRefusesAManagedDirectoryLinkedToAnotherInsideTheBundle # Windows symlink creation may require privileges.
+github.com/devicechain-io/dc-command-delivery/model TestPostgresRosterFactOrdering # Requires the tagged PostgreSQL integration fixture.
+github.com/devicechain-io/dc-command-delivery/model TestPostgresRosterGateMigrationReplayWithOldConnection # Requires the tagged PostgreSQL integration fixture.
 github.com/devicechain-io/dc-command-delivery/model TestRigFiftyThousandFixturesDimAtTheirOwnDusk # Opt-in DC_SCHEDULE_RIG 50k-fixture campaign measurement.
 github.com/devicechain-io/dc-command-delivery/model TestRigCondemnsAPlantedWrongLocationSource # Opt-in DC_SCHEDULE_RIG 50k-fixture campaign measurement.
 github.com/devicechain-io/dc-event-processing/processor TestLoopPhaseOverhead # Opt-in DC_LOOP_PHASE_BENCH stopwatch overhead measurement.
