@@ -10,6 +10,7 @@ import (
 	api "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -71,6 +72,7 @@ func TestADecisionAlreadyWrittenIsNotDecidedAgainFromAStaleCache(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = api.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = coordinationv1.AddToScheme(scheme)
 	decided := in.Operation.DeepCopy()
 	decided.Status = api.InstanceOperationStatus{Phase: api.OperationRefused, Reason: "NotExecutableInThisBuild"}
 	// The cache still holds the request as first created; the API server holds the decision.
@@ -134,6 +136,7 @@ func TestTheTargetInstanceIsReadFromTheAPIServer(t *testing.T) {
 			scheme := runtime.NewScheme()
 			_ = api.AddToScheme(scheme)
 			_ = corev1.AddToScheme(scheme)
+			_ = coordinationv1.AddToScheme(scheme)
 			cachedObjs := []client.Object{in.Operation, in.Enrollment.DeepCopy(), pod.DeepCopy()}
 			if tc.cached != nil {
 				cachedObjs = append(cachedObjs, tc.cached)
@@ -171,6 +174,7 @@ func TestATargetInstanceReadErrorIsNotAnAbsenceVerdict(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = api.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = coordinationv1.AddToScheme(scheme)
 	instance := &api.Instance{ObjectMeta: metav1.ObjectMeta{Name: "prod", UID: "target"}}
 	cache := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).WithObjects(in.Operation, in.Enrollment.DeepCopy(), pod.DeepCopy()).Build()
 	server := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.InstanceOperation{}).
@@ -204,6 +208,7 @@ func TestADecisionIsCountedOnlyWhenWritten(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = api.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
+	_ = coordinationv1.AddToScheme(scheme)
 	total := func() float64 {
 		ch := make(chan prometheus.Metric, 64)
 		decisions.Collect(ch)
