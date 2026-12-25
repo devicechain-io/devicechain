@@ -48,6 +48,38 @@ type Configuration struct {
 	// Status configures the agent's report about itself: its version, its backlog and that it is
 	// there. The platform must be on v2.1 or later to read it.
 	Status StatusConfiguration `json:"status"`
+
+	// Update lets the platform replace this agent with a newer signed version.
+	Update UpdateConfiguration `json:"update"`
+}
+
+// UpdateConfiguration is the opt-in remote upgrade of the agent.
+type UpdateConfiguration struct {
+	Enabled bool `json:"enabled"`
+	// TrustedKeysFile holds the PEM public keys whose signatures the agent accepts.
+	TrustedKeysFile string `json:"trustedKeysFile"`
+	// DownloadOrigin is the only https origin the agent downloads a new version from.
+	DownloadOrigin string `json:"downloadOrigin"`
+	// ConfirmSeconds is how long a new version has to reach the platform before the previous one
+	// is started again. Defaults to 600.
+	ConfirmSeconds int `json:"confirmSeconds"`
+}
+
+func (u *UpdateConfiguration) validate() error {
+	if u.ConfirmSeconds < 60 || u.ConfirmSeconds > 86400 {
+		return fmt.Errorf("update.confirmSeconds %d out of range 60..86400", u.ConfirmSeconds)
+	}
+	if !u.Enabled {
+		return nil
+	}
+	if u.TrustedKeysFile == "" {
+		return fmt.Errorf("update.trustedKeysFile is required when update.enabled is on (the agent installs only versions signed by a key it holds)")
+	}
+	origin, err := url.Parse(u.DownloadOrigin)
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil || strings.Trim(origin.Path, "/") != "" {
+		return fmt.Errorf("update.downloadOrigin must be the platform's https origin, for example https://devicechain.example.com")
+	}
+	return nil
 }
 
 // StatusConfiguration is the agent's status report.
@@ -277,6 +309,9 @@ func (c *Configuration) ApplyDefaults() {
 	if c.Status.IntervalSeconds == 0 {
 		c.Status.IntervalSeconds = 60
 	}
+	if c.Update.ConfirmSeconds == 0 {
+		c.Update.ConfirmSeconds = 600
+	}
 	if c.Commands.MaxAgeSeconds == 0 {
 		c.Commands.MaxAgeSeconds = DefaultCommandMaxAgeSeconds
 	}
@@ -363,6 +398,9 @@ func (c *Configuration) Validate() error {
 	}
 	if s := c.Status.IntervalSeconds; s < ota.MinEdgeStatusSeconds || s > ota.MaxEdgeStatusSeconds {
 		return fmt.Errorf("status.intervalSeconds %d out of range %d..%d", s, ota.MinEdgeStatusSeconds, ota.MaxEdgeStatusSeconds)
+	}
+	if err := c.Update.validate(); err != nil {
+		return err
 	}
 	if err := c.Commands.validate(); err != nil {
 		return err

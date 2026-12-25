@@ -523,6 +523,38 @@ topic write spBv1.0/plant-a/DCMD/+/+
 早于 v2.1 的平台不认识此报告，会把每一条记录为失败消息。请先升级平台再升级代理，或在此之前设置 `status.disabled`。
 :::
 
+### 从平台升级代理 {#agent-upgrade}
+
+:::note 预览
+边缘代理的远程升级在此版本中为[预览](./versioning-policy.md)功能。
+:::
+
+代理把新版本作为其网关设备的一次普通签名[空中升级](../concepts/over-the-air-updates.md)来接收。它只安装由自己持有的密钥签名、且比当前运行版本更新的版本。如果新版本没有按时连接到平台，代理会重新启动之前的版本。
+
+**每个现场准备一次**，使用包含此功能的代理版本：
+
+1. 把[签名者](../concepts/over-the-air-updates.md#signers)的公钥以 PEM 文件形式复制到主机。
+2. 在代理配置中设置 `update.enabled`、`update.trustedKeysFile` 和 `update.downloadOrigin`，然后重启代理。存储目录必须位于允许运行程序的文件系统上，并有空间再容纳两份代理程序。
+
+**升级一个代理：**
+
+1. 下载适合该主机的发布归档，核对后解压出 `dc-edge-agent`。升级内容是这个文件，不是归档。
+2. 把它添加为固件制品。组件为 `edge-agent/linux-arm64` 或 `edge-agent/linux-amd64`，版本为发布版本去掉开头的 `v`（例如 `2.1.1`），兼容配置文件为网关设备所用的配置文件。标记为需要重启。上传文件并[签名](../guides/signing-updates.md)。
+3. 从**连接 → 边缘代理**打开网关，在其**更新**选项卡分配该制品。现场较多时，对一组网关使用[发布](../concepts/over-the-air-updates.md#rollouts)。
+
+代理重启期间，现场的设备会断开几秒钟。之前发布的内容保留在存储中。
+
+| 情况 | 你会看到 |
+| --- | --- |
+| 新版本连接到平台 | 升级以 `RUNNING` 结束，代理列表显示新版本。 |
+| 新版本停止，或在 `update.confirmSeconds` 内没有连接 | 之前的版本重新启动，升级以 `FAILED` 和 `ROLLED_BACK` 结束。如果新版本连接之前主机或代理重启，结果相同。 |
+| 文件损坏，或由代理没有的密钥签名 | 不会运行。升级以 `FAILED` 结束，代码为 `VERIFICATION_FAILED`、`SIGNATURE_INVALID` 或 `UNKNOWN_SIGNER`。 |
+| 版本相同或更旧 | 升级以 `FAILED` 和 `DOWNGRADE_REFUSED` 结束。 |
+| 下载期间链路中断 | 下载从中断处继续。 |
+| `update.enabled` 关闭 | 分配保持等待。取消它，或开启该设置。 |
+
+你自己安装的程序保持不变，由它启动正在使用的版本。要手动回退，或不经过平台换到其他版本，请安装那个程序并重启代理：它会取代平台发送的任何版本。在容器中，这就是一个新镜像。
+
 ### 缓冲存储 {#the-spool}
 
 **缓冲采用丢弃最旧内容的环形存储。** 本地存储是持久磁盘缓冲，默认 `1 GiB`。满时丢弃**最旧**的尚未转发事件，以接收新事件，不丢弃最新事件。
@@ -603,6 +635,10 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `commands.retryDelaySeconds` | `5` | 本地交付失败后再次尝试前的等待时间。 |
 | `status.disabled` | `false` | 关闭代理[关于自身的报告](#agent-status)。 |
 | `status.intervalSeconds` | `60` | 代理的报告间隔，10 到 3600。 |
+| `update.enabled` | `false` | 允许平台[升级此代理](#agent-upgrade)。 |
+| `update.trustedKeysFile` | 无 | 代理接受其签名的公钥的 PEM 文件。开启 `update.enabled` 时必填。 |
+| `update.downloadOrigin` | 无 | 平台的 `https` 源，代理只从这里下载。开启 `update.enabled` 时必填。 |
+| `update.confirmSeconds` | `600` | 新版本必须在多长时间内连接，否则重新启动之前的版本，60 到 86400。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
 

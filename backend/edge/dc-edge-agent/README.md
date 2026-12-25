@@ -366,6 +366,12 @@ Typed and fail-closed: unknown/invalid keys are rejected at startup. JSON:
   never cleartext); a configured username with an empty resolved password **fails the agent
   closed**. See [RUNBOOK.md](RUNBOOK.md#4-secure) before enabling on a live site.
 
+- `status.disabled` / `status.intervalSeconds` (default 60, 10 to 3600) control the agent's report
+  about itself. A platform older than v2.1 records each report as a failed message.
+- `update.enabled` (default `false`) lets the platform replace the agent with a newer signed
+  version. It needs `update.trustedKeysFile` (PEM public keys) and `update.downloadOrigin` (the
+  platform's `https` origin). `update.confirmSeconds` (default 600) is how long a new version has
+  to connect before the previous one is started again.
 - `commands.enabled` turns the [command downlink](#command-downlink) on (default `false`).
   `commands.maxAgeSeconds` (default 3600, max 604800) bounds how long a command may wait for
   local delivery; `commands.inboxMaxBytes` / `commands.responsesMaxBytes` (default 64 MiB each,
