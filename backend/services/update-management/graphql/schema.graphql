@@ -1141,6 +1141,8 @@ type ControlAdmissionReadinessEvidence {
     floorCurrent: Boolean!
     """Whether live dispatch effects have current verdicts. Applies to command-delivery."""
     verdictsCurrent: Boolean!
+    """Whether the database refuses older writers. Applies to device-management and command-delivery; false here."""
+    writerFloorRaised: Boolean!
 }
 
 """The state of the tenant's firmware route."""
