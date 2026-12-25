@@ -162,6 +162,9 @@ func decode(text string) (Recipe, bool) {
 	if err := dec.Decode(&r); err != nil {
 		return r, false
 	}
+	if r.Alarms == nil {
+		r.Alarms = []Alarm{} // Left out or null: readers of the document get a list.
+	}
 	_, err := dec.Token()
 	return r, errors.Is(err, io.EOF) && r.Version == RecipeVersion
 }

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -193,25 +192,47 @@ func compileAnswer(answer string) (Recipe, []Diagnostic) {
 	return recipe, diags
 }
 
-var numberPattern = regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*`)
+var (
+	numberPattern = regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*`)
+	// A number followed by one of these is how long, not how much.
+	durationUnit = regexp.MustCompile(`^[\s\x{a0}-]*(?:(?:(?i:sec|secs|seconds?|min|mins|minutes?|hrs?|hours?|days?|` +
+		`segundos?|minutos?|horas?|d[ií]as?|sek|sekunden?|minuten?|std|stunden?|tage?n?)|[shd])(?:$|[^\p{L}])|秒|分钟|小时|天)`)
+	signBefore  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])[-−–]$|(?i:minus|menos|negative|negativ[oa]|零下|负)[\s\x{a0}]*$`)
+	unclearDash = regexp.MustCompile(`(?:^|[^0-9\s\x{a0}])[\s\x{a0}]*[-−–][\s\x{a0}]+$`)
+)
 
-// unstatedLimits returns the alarms whose limit is not a number in the description. A limit decides
-// when people are woken up, so it is asked for rather than guessed.
+// unstatedLimits returns the alarms whose limit, sign included, is not a number in the description. A
+// limit decides when people are woken up, so what is unclear is asked for rather than guessed.
 func unstatedLimits(r Recipe, text string) []Diagnostic {
-	stated := map[float64]bool{}
-	for _, n := range numberPattern.FindAllString(text, -1) {
+	limits, durations := map[float64]bool{}, map[float64]bool{}
+	for _, at := range numberPattern.FindAllStringIndex(text, -1) {
+		n, before := text[at[0]:at[1]], text[:at[0]]
+		if unclearDash.MatchString(before) {
+			continue // "Limit - 18": a dash or a sign.
+		}
+		stated, sign := limits, 1.0
+		if durationUnit.MatchString(text[at[1]:]) {
+			stated = durations
+		}
+		if signBefore.MatchString(before) {
+			sign = -1
+		}
 		// 1,000.5 and 1.000,5 and 7,5: every way the separators can be meant.
 		for _, reading := range []string{
 			strings.ReplaceAll(n, ",", ""), strings.ReplaceAll(strings.ReplaceAll(n, ".", ""), ",", "."),
 		} {
 			if v, err := strconv.ParseFloat(reading, 64); err == nil {
-				stated[v] = true
+				stated[sign*v] = true
 			}
 		}
 	}
+	timed := map[string]bool{} // The readings that are durations themselves.
+	for _, m := range r.Metrics {
+		timed[m.Key] = durationUnit.MatchString(m.Unit)
+	}
 	var diags []Diagnostic
 	for i, a := range r.Alarms {
-		if a.Op != "eq" && !stated[math.Abs(*a.Threshold)] {
+		if a.Op != "eq" && !limits[*a.Threshold] && !(timed[a.Metric] && durations[*a.Threshold]) {
 			diags = append(diags, Diagnostic{Path: fmt.Sprintf("alarms[%d].threshold", i), Code: CodeUnstatedLimit})
 		}
 	}

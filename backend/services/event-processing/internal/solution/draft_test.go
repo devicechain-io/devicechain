@@ -62,6 +62,16 @@ func TestDraft(t *testing.T) {
 		{name: "invents a limit", text: "Warn me when the cold room is warm", model: scripted{answers: []string{good}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
 		{name: "limit differs from the text", text: "Cold room 3, warn when warm", model: scripted{answers: []string{good}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
 		{name: "negative limit", text: "Freezer, warn above -18 degrees", model: scripted{answers: []string{answer(-18, "gt")}}, status: DraftReady, calls: 1},
+		{name: "loses the sign", text: "Freezer, alarm above −18 °C", model: scripted{answers: []string{answer(18, "gt")}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "keeps the sign", text: "Freezer, alarm above −18 °C", model: scripted{answers: []string{answer(-18, "gt")}}, status: DraftReady, calls: 1},
+		{name: "sign in words", text: "Congelador, más de menos 18 °C", model: scripted{answers: []string{answer(18, "gt")}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "invents a sign", text: "Freezer, alarm above 18 °C", model: scripted{answers: []string{answer(-18, "gt")}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "a range is not a sign", text: "Fridge 2-8 °C", model: scripted{answers: []string{answer(8, "gt")}}, status: DraftReady, calls: 1},
+		{name: "a duration is not a limit", text: "Warn when warm for 10 minutes", model: scripted{answers: []string{answer(10, "gt")}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "a German duration", text: "Alarm, wenn es 10 Minuten lang warm ist", model: scripted{answers: []string{answer(10, "gt")}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "a Chinese duration", text: "过热持续10分钟时告警", model: scripted{answers: []string{answer(10, "gt")}}, status: DraftNeedsDetail, calls: 1, code: CodeUnstatedLimit},
+		{name: "limit and duration alike", text: "Above 10 °C for 10 min", model: scripted{answers: []string{answer(10, "gt")}}, status: DraftReady, calls: 1},
+		{name: "a reading that is a duration", text: "Warn when the response takes over 5 s", model: scripted{answers: []string{strings.Replace(answer(5, "gt"), "°C", "s", 1)}}, status: DraftReady, calls: 1},
 		{name: "decimal comma", text: "Más de 7,5 °C", model: scripted{answers: []string{answer(7.5, "gt")}}, status: DraftReady, calls: 1},
 		{name: "thousands", text: "over 1,200 rpm", model: scripted{answers: []string{answer(1200, "gt")}}, status: DraftReady, calls: 1},
 		{name: "rate limited", text: text, model: scripted{errs: []error{fmt.Errorf("x: %w", nldraft.ErrRateLimited)}}, status: DraftRateLimited, calls: 1},
@@ -87,6 +97,16 @@ func TestDraft(t *testing.T) {
 				require.Contains(t, got.RecipeJSON, `"token":""`, "the person chooses the ID")
 			}
 		})
+	}
+}
+
+// The form reads the list: a model that leaves it out must not turn it into null.
+func TestDraftWithoutAlarmsHasAnEmptyList(t *testing.T) {
+	for _, alarms := range []string{"", `"alarms":null,`} {
+		m := scripted{answers: []string{`{"version":1,"name":"Meter",` + alarms + `"metrics":[` + metricJSON("power", "DOUBLE", "W") + `],"dashboard":"overview"}`}}
+		got := NewDrafter(&m).Draft(context.Background(), "acme", "Power meters")
+		require.Equal(t, DraftReady, got.Status, "%+v", got)
+		require.Contains(t, got.RecipeJSON, `"alarms":[]`)
 	}
 }
 
