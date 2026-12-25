@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-goi7kJS+q/C6FFLU5Q1OwBYfeVRscB7YpKCQGOeHEdg='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<title>DeviceChain: Proposal review</title>
+<style>/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The console's own colours (frontend/apps/console/src/index.css), light and dark. */
+:root {
+  color-scheme: light;
+  --card: hsl(0 0% 100%);
+  --ink: hsl(240 10% 3.9%);
+  --muted: hsl(240 3.8% 41%);
+  --soft: hsl(240 4.8% 95.9%);
+  --border: hsl(240 5.9% 90%);
+  --control: hsl(240 5.9% 59%);
+  --brand: hsl(197 71% 34%);
+  --good: hsl(142 71% 29%);
+  --warn: hsl(38 92% 31%);
+  --bad: hsl(0 72.2% 43%);
+  --series: hsl(220 70% 50%);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --card: hsl(210 24% 11%);
+  --ink: hsl(210 16% 96%);
+  --muted: hsl(210 12% 66%);
+  --soft: hsl(210 20% 16%);
+  --border: hsl(210 20% 22%);
+  --control: hsl(210 22% 42%);
+  --good: hsl(142 71% 45%);
+  --warn: hsl(38 92% 55%);
+  --bad: hsl(0 72.2% 65%);
+  --series: hsl(220 80% 65%);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--card);
+  color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+main { padding: 16px; min-width: 288px; }
+h1 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+h2 { margin: 16px 0 4px; font-size: 13px; font-weight: 600; }
+p { margin: 4px 0; overflow-wrap: anywhere; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.tag { flex: none; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); font-size: 13px; }
+.error { color: var(--bad); white-space: pre-wrap; }
+/* Text a device, a person or an assistant wrote. */
+.said { text-decoration: underline dotted var(--control); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 14px;
+  border: 1px solid var(--control);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+button:hover { background: var(--soft); }
+button:focus-visible, svg:focus-visible, pre:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: default; }
+button[aria-pressed='true'] { border-color: var(--series); box-shadow: inset 0 0 0 1px var(--series); font-weight: 600; }
+button.primary { border-color: var(--brand); background: hsl(197 71% 34%); color: hsl(0 0% 100%); font-weight: 600; }
+button.primary:hover { background: hsl(197 71% 29%); }
+table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+th { color: var(--muted); font-weight: 500; }
+th:first-child, td:first-child { padding-left: 0; text-align: left; }
+/* Chart */
+svg { display: block; width: 100%; margin-top: 4px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--border); stroke-width: 1; }
+.cross { stroke: var(--control); stroke-width: 1; }
+.line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.band { fill: var(--series); fill-opacity: 0.18; }
+.dot { fill: var(--series); stroke: var(--card); stroke-width: 2; }
+.readout { min-height: 21px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 16px; margin-right: 6px; vertical-align: middle; background: var(--series); }
+.key.avg { height: 2px; }
+.key.range { height: 10px; opacity: 0.3; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+/* Cards */
+.badge { display: inline-block; padding: 2px 10px; border: 1px solid; border-radius: 999px; font-weight: 600; }
+.badge.inferred { border-style: dashed; }
+.badge.unknown { color: var(--muted); }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.when { color: var(--muted); white-space: nowrap; }
+ul { margin: 4px 0; padding: 0; list-style: none; }
+li { padding: 4px 0; overflow-wrap: anywhere; }
+[aria-disabled='true'] { opacity: 0.6; cursor: default; }
+dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
+dt { color: var(--muted); font-size: 13px; }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+@media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
+</style>
+</head>
+<body>
+<main id="view"></main>
+<script>// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+'use strict';
+
+// The host connection every view shares: JSON-RPC over postMessage, MCP Apps 2026-01-26. It
+// speaks only to the window that embeds it, and has no other way out.
+const root = document.getElementById('view');
+const host = { capabilities: {}, context: {} };
+const pending = new Map();
+let lastId = 0;
+
+const post = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+const request = (method, params) => new Promise((resolve, reject) => {
+  const id = ++lastId;
+  pending.set(id, { resolve, reject });
+  post({ id, method, params });
+});
+
+const callTool = async (name, args) => {
+  const result = await request('tools/call', { name, arguments: args });
+  if (result.isError) throw new Error(resultText(result) || 'The request was refused.');
+  return result;
+};
+
+const resultText = (result) => (Array.isArray(result.content) ? result.content : [])
+  .filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n');
+
+// A host may pass on only the text, which holds the same JSON.
+const resultData = (result) => {
+  if (result.structuredContent) return result.structuredContent;
+  try { return JSON.parse(resultText(result)); } catch { return null; }
+};
+
+const setContext = (context) => {
+  Object.assign(host.context, context);
+  const dark = host.context.theme ? host.context.theme === 'dark'
+    : !!window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+};
+
+// start connects a view. draw(data, args) gets a successful result; every other end is words.
+const start = (draw) => {
+  let args = {};
+  const handlers = {
+    'ui/notifications/tool-input': (p) => { args = p.arguments || {}; },
+    'ui/notifications/tool-cancelled': () => say('The request was cancelled.'),
+    'ui/notifications/tool-result': (p) => {
+      const data = p.isError ? null : resultData(p);
+      if (!data) return say(resultText(p) || 'The answer cannot be shown here.', 'error');
+      return draw(data, args);
+    },
+    'ui/notifications/host-context-changed': setContext,
+  };
+  window.addEventListener('message', (event) => {
+    const m = event.data;
+    if (event.source !== window.parent || !m || m.jsonrpc !== '2.0') return;
+    if (m.method) {
+      if (Object.hasOwn(handlers, m.method)) handlers[m.method](m.params || {});
+      if (m.id !== undefined) post({ id: m.id, result: {} });
+      return;
+    }
+    const waiting = pending.get(m.id);
+    if (!waiting) return;
+    pending.delete(m.id);
+    if (m.error) waiting.reject(new Error(String(m.error.message || 'The assistant refused the request.')));
+    else waiting.resolve(m.result || {});
+  });
+  setContext({});
+  say('Waiting for the answer…');
+  let height = 0;
+  new ResizeObserver(() => {
+    const now = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (now === height) return;
+    height = now;
+    post({ method: 'ui/notifications/size-changed', params: { height } });
+  }).observe(document.documentElement);
+  request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    appInfo: { name: 'devicechain', version: '1' },
+    clientInfo: { name: 'devicechain', version: '1' },
+    appCapabilities: { availableDisplayModes: ['inline'] },
+  }).then((result) => {
+    host.capabilities = result.hostCapabilities || {};
+    setContext(result.hostContext || {});
+    post({ method: 'ui/notifications/initialized', params: {} });
+  }, (error) => say(error.message, 'error'));
+};
+
+// Nodes. Children are nodes or strings, and a string is only ever a text node.
+const SVG = 'http://www.w3.org/2000/svg';
+const fill = (node, attrs, children) => {
+  for (const [name, value] of Object.entries(attrs || {})) node.setAttribute(name, value);
+  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false && c !== ''));
+  return node;
+};
+const el = (tag, attrs, ...children) => fill(document.createElement(tag), attrs, children);
+const svg = (tag, attrs, ...children) => fill(document.createElementNS(SVG, tag), attrs, children);
+const button = (label, onClick, attrs) => {
+  const node = el('button', { type: 'button', ...attrs }, label);
+  node.addEventListener('click', onClick);
+  return node;
+};
+const say = (text, kind) => root.replaceChildren(el('p', { class: kind || 'muted', role: 'status' }, clean(text, 2000)));
+
+// Control and direction-override characters are shown as a mark, so text cannot hide or reorder.
+const clean = (value, limit = 200) => {
+  const text = String(value).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
+  return text.length > limit ? text.slice(0, limit) + '…' : text;
+};
+// said draws a value from an `untrusted` member, in the style the note below explains.
+const said = (marked, limit) => (marked && marked.value ? el('bdi', { class: 'said' }, clean(marked.value, limit)) : '');
+const saidNote = () => el('p', { class: 'muted' }, 'Dotted text was written by a device, a person or an assistant.');
+const heading = (...title) => el('div', { class: 'head' }, el('h1', null, ...title), el('span', { class: 'tag' }, 'Preview'));
+
+// Numbers and times. English in this Preview; the time zone is the host's.
+const number = (value) => {
+  if (typeof value !== 'number') return '–';
+  const size = Math.abs(value);
+  return size !== 0 && (size < 0.001 || size >= 1e9) ? value.toExponential(2)
+    : value.toLocaleString('en-US', size < 1 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: size < 1000 ? 2 : 1 });
+};
+const timeZone = () => {
+  try { return new Intl.DateTimeFormat('en-GB', { timeZone: host.context.timeZone }).resolvedOptions().timeZone; } catch { return 'UTC'; }
+};
+const time = (value, options) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'unknown time' : new Intl.DateTimeFormat('en-GB', {
+    ...(options || { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }), timeZone: timeZone(),
+  }).format(date);
+};
+const duration = (seconds) => {
+  for (const [size, name] of [[86400, 'day'], [3600, 'hour'], [60, 'minute']]) {
+    if (seconds >= size && seconds % size === 0) return seconds === size ? name : `${seconds / size} ${name}s`;
+  }
+  return `${seconds} seconds`;
+};
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The card of one proposal: a dry run, a stored proposal, or get_proposal's answer. It can
+// submit a dry run for approval and read the state again. It cannot approve or reject; the
+// server has no such tool, and people decide in the console.
+const SUBMITS = ['propose_alarm_action', 'propose_command', 'propose_bulk_change', 'propose_intent'];
+const KINDS = {
+  ALARM_ACK: 'Acknowledge alarms', ALARM_CLEAR: 'Clear alarms', COMMAND_SEND: 'Send a command',
+  BULK_CHANGE: 'Change devices', INTENT_PUBLISH: 'Publish an intent that only observes',
+};
+const STATES = {
+  PROPOSED: ['warn', 'Waiting for approval', 'Nothing happens until people approve it in the console.'],
+  EXECUTED: ['good', 'Approved', 'People approved it and the platform acted on it.'],
+  REJECTED: ['bad', 'Rejected', 'People rejected it. Nothing was changed.'],
+  EXPIRED: ['unknown', 'Expired', 'Nobody decided in time. Nothing was changed.'],
+  REFUSED: ['bad', 'Refused', 'The platform did not accept it. Nothing was changed.'],
+  CANCELLED: ['unknown', 'Cancelled', 'Nothing was changed.'],
+  KILLED: ['bad', 'Stopped', 'Agent actions were switched off. Nothing was changed.'],
+};
+const SHOWN_TARGETS = 5;
+
+const kindOf = (proposal, args) => (proposal && proposal.kind)
+  || (args.alarmTokens ? (args.action === 'clear' ? 'ALARM_CLEAR' : 'ALARM_ACK')
+    : args.deviceTokens ? 'BULK_CHANGE' : args.spec ? 'INTENT_PUBLISH' : args.name ? 'COMMAND_SEND' : '');
+
+// Before it is stored, the text is what the assistant sent; after that, what the platform kept.
+const agentText = (value) => (value === undefined || value === null || value === '' ? null
+  : { value: typeof value === 'string' ? value : JSON.stringify(value, null, 2), source: 'agent' });
+
+// Only the server writes reviewUrl. The check is for a host that opens whatever it is given.
+const safeLink = (value) => {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+      && url.pathname.startsWith('/approvals/') ? url.href : '';
+  } catch { return ''; }
+};
+
+start((first, args) => {
+  let answer = first.token && first.state ? { proposal: first } : first;
+  let busy = '';
+  let failed = '';
+  let showLink = false;
+  if (!answer.status && !answer.proposal) return say('This view does not know this answer. Read the text instead.', 'error');
+
+  const act = async (label, focus, work) => {
+    if (busy) return;
+    [busy, failed] = [label, ''];
+    render(focus);
+    try { await work(); } catch (error) { failed = error.message; }
+    busy = '';
+    render(focus);
+  };
+  const submit = () => act('Submitting…', '#next', async () => {
+    const sent = resultData(await callTool(answer.submit.tool, { ...args, requestId: answer.submit.requestId, dryRun: false }));
+    if (!sent || !sent.status) throw new Error('The answer cannot be shown here. Ask the assistant for the proposal.');
+    answer = sent;
+  });
+  const check = () => act('Checking…', '#check', async () => {
+    const { token, owner } = answer.proposal;
+    const fresh = resultData(await callTool('get_proposal', { token, ...(owner ? { area: owner.area } : {}) }));
+    if (!fresh || fresh.token !== token) throw new Error('The answer cannot be shown here.');
+    answer = { proposal: fresh };
+  });
+  const open = (url) => act('Opening…', '#next', async () => {
+    try { if ((await request('ui/open-link', { url })).isError) showLink = true; } catch { showLink = true; }
+  });
+
+  const render = (focus) => {
+    const p = answer.proposal;
+    const text = (p && p.untrusted) || {};
+    const kind = kindOf(p, args);
+    const passed = !p && answer.submit && SUBMITS.includes(answer.submit.tool);
+    // Without the arguments there is nothing to send, and a host need not pass them on.
+    const canSubmit = passed && host.capabilities.serverTools && Object.keys(args).length > 0;
+    const [look, word, why] = p ? STATES[p.state] || ['unknown', clean(p.state), '']
+      : passed ? ['unknown inferred', 'Not sent', 'Checked only. Nobody can see it until you submit it.']
+        : ['bad', 'Not allowed', 'The platform would not accept this proposal. Nothing was stored.'];
+    const targets = (p ? p.targets : args.alarmTokens || args.deviceTokens || (args.deviceToken ? [args.deviceToken] : [])) || [];
+    const count = answer.targetCount || (p && p.targetCount) || targets.length;
+    const reasons = (p ? p.reasons : answer.reasons) || [];
+    const preview = answer.preview || {};
+    const hiding = Array.isArray(preview) ? preview.filter((a) => a.hidesLiveCondition).length : 0;
+    const plan = answer.plan;
+    const bulk = args.configSet || args.facetsSet || args.devicesSetEnabled || args.groupsMembership;
+    const approvals = p ? `${p.approvals.length} of ${p.requiredApprovals}` : answer.requiredApprovals ? String(answer.requiredApprovals) : '';
+    const expires = p ? p.expiresAt : answer.expiresAt;
+    const link = p && p.reviewUrl ? safeLink(p.reviewUrl) : '';
+    const linkText = link && (showLink || !host.capabilities.openLinks);
+    const row = (name, ...value) => (value.flat(Infinity).some((v) => v || v === 0) ? [el('dt', null, name), el('dd', null, ...value)] : null);
+    const block = (marked) => marked && el('pre', { tabindex: '0' }, said(marked, 4000));
+    root.replaceChildren();
+    fill(root, null, [
+      heading(KINDS[kind] || `Proposal ${clean(kind)}`),
+      el('p', null, el('span', { class: `badge ${look}` }, word)), why && el('p', { class: 'muted' }, why),
+      hiding > 0 && el('p', { class: 'warn' }, `The condition is still active on ${hiding} of these alarms. Clearing hides it.`),
+      el('dl', null,
+        row('Name', said(text.name || (kind === 'BULK_CHANGE' || kind === 'INTENT_PUBLISH' ? agentText(args.name) : null))),
+        row('Command', said(text.command || (kind === 'COMMAND_SEND' ? agentText(args.name) : null))),
+        row('Values', block(text.payload || agentText(args.payload))),
+        row('Change', block(text.change || agentText(bulk))),
+        row('Intent', block(text.spec || agentText(args.spec))),
+        row(count === 1 ? 'Target' : `Targets (${count})`, targets.slice(0, SHOWN_TARGETS).map((t) => clean(t, 128)).join(', '),
+          targets.length > SHOWN_TARGETS && ` and ${targets.length - SHOWN_TARGETS} more`),
+        plan && row('Plan', `${plan.admittedCount} can be changed, ${plan.refusedCount} cannot`,
+          plan.refusals.length > 0 && `: ${plan.refusals.slice(0, SHOWN_TARGETS).map((r) => `${clean(r.token, 128)} ${clean(r.code)}`).join(', ')}`),
+        typeof preview.memberCount === 'number' && row('Devices in the group', String(preview.memberCount)),
+        row('Impact', clean((p && p.impact) || preview.impact || '').toLowerCase()),
+        row(p ? 'Approvals' : 'Approvals needed', approvals),
+        row(p ? 'Decide before' : '', p && p.state === 'PROPOSED' && expires && `${time(expires)} (${timeZone()})`),
+        row('Reasons', reasons.map((r) => clean(r)).join(', ')),
+        row('Why, says the assistant', said(text.rationale || agentText(args.rationale), 2048)),
+        row('Note from the approver', said(text.note, 2048)),
+        row('Digest', el('code', null, clean((p && p.digest) || answer.digest || '')))),
+      saidNote(),
+      failed && el('p', { class: 'error', role: 'alert' }, clean(failed, 500)),
+      passed && !canSubmit && el('p', null, 'Ask the assistant to submit it for approval.'),
+      p && !link && el('p', null, 'Open Approvals in the console to see it there.'),
+      linkText && el('p', null, 'In the console: ', el('code', null, link)),
+      el('p', { class: 'muted', role: 'status' }, busy),
+      el('div', { class: 'row' },
+        canSubmit && button('Submit for approval', submit, { class: 'primary', id: 'next', 'aria-disabled': String(!!busy) }),
+        link && !linkText && button('Open in console', () => open(link), { class: 'primary', id: 'next', 'aria-disabled': String(!!busy) }),
+        p && host.capabilities.serverTools && button('Check status', check, { id: 'check', 'aria-disabled': String(!!busy) }))]);
+    if (focus && root.querySelector(focus)) root.querySelector(focus).focus();
+  };
+  return render();
+});
+</script>
+</body>
+</html>

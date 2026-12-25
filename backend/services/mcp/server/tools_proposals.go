@@ -75,6 +75,7 @@ type Proposal struct {
 	ExpiresAt         string             `json:"expiresAt" prov:"platform"`
 	DecidedAt         *string            `json:"decidedAt,omitempty" prov:"platform"`
 	DecidedBy         *string            `json:"decidedBy,omitempty" prov:"id"`
+	ReviewURL         string             `json:"reviewUrl,omitempty" prov:"platform" jsonschema:"the console page where people decide this proposal"`
 	Untrusted         *ProposalUntrusted `json:"untrusted,omitempty"`
 }
 type proposalResponse struct {
@@ -117,6 +118,7 @@ type ProposalOutcome struct {
 	TargetCount       int                    `json:"targetCount"`
 	Preview           []AlarmProposalPreview `json:"preview"`
 	Proposal          *Proposal              `json:"proposal,omitempty"`
+	Submit            *ProposalSubmit        `json:"submit,omitempty"`
 }
 
 const proposalFields = `token kind state targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note`

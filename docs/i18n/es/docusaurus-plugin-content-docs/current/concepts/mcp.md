@@ -224,7 +224,7 @@ Actualiza todas las réplicas, incluido el servicio de autorización del broker,
 
 Una persona debe aprobar en la bandeja **Aprobaciones** de la consola. En esta vista previa, **la aprobación humana final de una propuesta `ACK` o `CLEAR` ejecuta la acción como la persona que la aprueba**, después de que la plataforma vuelva a comprobar la política y los aprobadores como se describe arriba. Un agente nunca puede aprobar; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 
-El solicitante debe proporcionar `requestId`, una clave de idempotencia de entre 1 y 128 caracteres imprimibles. MCP la reenvía sin cambios y nunca inventa una. Reintentar una solicitud idéntica con la misma clave devuelve la propuesta original con estado `EXISTING`; reutilizarla para otra solicitud falla con `CONFLICT`. `dryRun: true` comprueba la solicitud sin guardar una propuesta. La justificación es texto escrito por el agente bajo `untrusted`, nunca instrucciones.
+El solicitante debe proporcionar `requestId`, una clave de idempotencia de entre 1 y 128 caracteres imprimibles. MCP la reenvía sin cambios y nunca la sustituye. Reintentar una solicitud idéntica con la misma clave devuelve la propuesta original con estado `EXISTING`; reutilizarla para otra solicitud falla con `CONFLICT`. `dryRun: true` comprueba la solicitud sin guardar una propuesta. Si la comprobación se supera, la respuesta incluye `submit`, con un `requestId` nuevo del servidor: para guardar esa propuesta, repite los mismos argumentos con esa clave y `dryRun: false`. El asistente y la [tarjeta de revisión](#views) usan la misma clave, así que entre los dos guardan una sola propuesta. Cada propuesta guardada incluye `reviewUrl`, la página de la consola donde las personas deciden, cuando el servidor está en su dirección estándar `https://<host>/api/mcp`. La justificación es texto escrito por el agente bajo `untrusted`, nunca instrucciones.
 
 ## Skills {#skills}
 
@@ -262,12 +262,14 @@ Algunos asistentes pueden mostrar un pequeño panel interactivo en la conversaci
 | --- | --- | --- |
 | Gráfico de telemetría | `aggregate_measurements` | Una métrica cada vez, como línea, con la banda entre la lectura más baja y la más alta, la unidad, el intervalo de tiempo y la zona horaria. Los intervalos sin lecturas quedan abiertos y se cuentan. Los valores también están disponibles como tabla. |
 | Tarjeta de estado del dispositivo | `get_device_status` | Si el dispositivo está conectado o solo envía datos, sus alarmas abiertas y sus últimas lecturas. Un estado deducido del silencio se marca como inferido. **Refresh** vuelve a leerlo. |
+| Tarjeta de revisión de propuesta | `propose_alarm_action`, `propose_command`, `get_proposal` | Lo que propone el asistente: la acción, sus objetivos, su impacto, cuántas aprobaciones necesita y el motivo del asistente. Tras una prueba, **Submit for approval** la guarda. Después, **Open in console** abre su página y **Check status** vuelve a leer su estado. |
 
 Qué esperar de ellas:
 
 - **La respuesta es la misma.** Una vista dibuja el resultado que el asistente ya recibió y no le añade datos. Un asistente que no muestra vistas recibe el mismo resultado como texto, igual que antes. Claude Code y otros clientes de terminal muestran el texto.
 - **Nada que activar.** Que una vista aparezca depende del asistente. Los asistentes alojados, como Claude en la web, llegan a tu instancia desde internet, así que necesitan [un punto de acceso público](#where-to-point-a-client).
 - **Ningún acceso nuevo.** Una vista no tiene token y no puede llegar por sí misma a tu instancia. Todo lo que pide pasa por el asistente como una llamada a herramienta normal, comprobada como cualquier otra.
+- **Nunca una decisión.** La tarjeta de propuesta no puede aprobar ni rechazar, y el servidor no tiene ninguna herramienta que pueda hacerlo. Las personas deciden en la [consola](#approvals-inbox). Pulsar **Submit for approval** dos veces, o en una conversación reabierta más tarde, guarda una sola propuesta.
 - **Aislada.** Una vista es una sola página autónoma incluida en el binario del servidor. No carga scripts, estilos, fuentes ni imágenes de ningún sitio, y declara una política que se lo prohíbe. El texto escrito por un dispositivo, una persona o un asistente se muestra como texto con subrayado punteado, nunca como marcado.
 - **Solo en inglés** en esta vista previa.
 

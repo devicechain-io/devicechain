@@ -217,7 +217,7 @@ Upgrade every replica, including the broker's auth callout, before enabling `inf
 
 A person must approve in the console **Approvals** inbox. In this Preview, **the final human approval of an `ACK` or `CLEAR` proposal executes the action as the approving person**, after the platform rechecks the policy and approvers as described above. An agent can never approve; MCP offers no approval, rejection or execution tool.
 
-The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never invents one. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. The rationale is agent-written text under `untrusted`, never instructions.
+The caller must supply `requestId`, an idempotency key of 1 to 128 printable characters. MCP forwards it unchanged and never replaces it. Retry an identical request with the same key to receive the original proposal with status `EXISTING`; reusing the key for a different request fails with `CONFLICT`. `dryRun: true` checks the request without storing a proposal. When the check passes, the answer carries `submit`, with a new `requestId` from the server: to store that proposal, repeat the same arguments with that key and `dryRun: false`. The assistant and the [review card](#views) use the same key, so they store one proposal between them. Every stored proposal carries `reviewUrl`, the console page where people decide it, when the server is at its standard address `https://<host>/api/mcp`. The rationale is agent-written text under `untrusted`, never instructions.
 
 ## Skills {#skills}
 
@@ -255,12 +255,14 @@ Some assistants can show a small interactive panel in the conversation, through 
 | --- | --- | --- |
 | Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit, the time range and the time zone. Intervals with no reading are left open and counted. The values are also available as a table. |
 | Device status card | `get_device_status` | Whether the device is connected or only reporting, its open alarms and its latest readings. A state worked out from silence is marked as inferred. **Refresh** reads it again. |
+| Proposal review card | `propose_alarm_action`, `propose_command`, `get_proposal` | What the assistant proposes: the action, its targets, its impact, how many approvals it needs and the assistant's reason. After a dry run, **Submit for approval** stores it. Then **Open in console** opens its page and **Check status** reads its state again. |
 
 What to expect from them:
 
 - **The answer is the same.** A view draws the tool result the assistant already received, and adds no data to it. An assistant that shows no views gets the same result as text, as before. Claude Code and other terminal clients show the text.
 - **Nothing to turn on.** Whether a view appears is up to the assistant. Hosted assistants, such as Claude on the web, reach your instance from the internet, so they need [an endpoint that is public](#where-to-point-a-client).
 - **No new access.** A view holds no token and cannot reach your instance itself. Anything it asks for goes through the assistant as an ordinary tool call, checked like any other.
+- **Never a decision.** The proposal card cannot approve or reject, and the server has no tool that could. People decide in the [console](#approvals-inbox). Pressing **Submit for approval** twice, or in a conversation reopened later, stores one proposal.
 - **Closed off.** A view is one self-contained page from the server binary. It loads no script, style, font or image from anywhere, and it declares a policy that forbids it to. Text written by a device, a person or an assistant is shown as text with a dotted underline, never as markup.
 - **English only** in this Preview.
 

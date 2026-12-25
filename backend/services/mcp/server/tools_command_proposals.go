@@ -88,6 +88,7 @@ type CommandProposalOutcome struct {
 	Preview           *CommandProposalPreview `json:"preview,omitempty"`
 	Proposal          *Proposal               `json:"proposal,omitempty"`
 	Owner             *ProposalOwner          `json:"owner,omitempty"`
+	Submit            *ProposalSubmit         `json:"submit,omitempty"`
 }
 
 const commandProposalFields = proposalFields + ` payload deviceToken command commandCutoff resultRef`

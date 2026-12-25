@@ -93,9 +93,11 @@ var (
 )
 
 // viewProblems is what a view's source may not hold. Two origin-like strings are allowed: the
-// SVG namespace, which names an element type and is never fetched, and a base64 hash.
+// SVG namespace, which names an element type and is never fetched, and a base64 hash. So is
+// parsing an address, which opens nothing.
 func viewProblems(source string, served []string) []string {
 	var problems []string
+	source = strings.ReplaceAll(source, "new URL(value)", "")
 	source = viewHash.ReplaceAllString(strings.ReplaceAll(source, "'http://www.w3.org/2000/svg'", ""), "")
 	for what, pattern := range map[string]*regexp.Regexp{"an external origin": viewOrigin, "a banned sink": viewSink, "a deciding tool": viewAction} {
 		if m := pattern.FindString(source); m != "" {
@@ -121,7 +123,7 @@ func TestViewSourcesHoldNoOriginSinkOrDecidingTool(t *testing.T) {
 	}
 	// Negative controls: each planted line must be reported.
 	for _, planted := range []string{`<script src="https://cdn.example.com/x.js">`, `el.innerHTML = name`, `<b onclick="x()">`,
-		`callTool('approve_proposal', {})`, `callTool('get_secret', {})`, `request('ui/message', {})`, `@import "x.css"`, `fetch(u)`} {
+		`url(//x.example/a.png)`, `callTool('approve_proposal', {})`, `callTool('get_secret', {})`, `request('ui/message', {})`, `@import "x.css"`, `fetch(u)`} {
 		require.NotEmpty(t, viewProblems(planted, served), planted)
 	}
 }

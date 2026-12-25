@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hytp8X1SpJZZB3Zrxh17gvK3rjw4zQzc+08KkbP2/T8='; style-src 'sha256-uH2WCCY/a+i9+e4WAY3oBNFX8+BRVPItnnSA/m0S1tM='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hytp8X1SpJZZB3Zrxh17gvK3rjw4zQzc+08KkbP2/T8='; style-src 'sha256-/bFe07peF62ESmXYTYmupE2dj0hdCfnn27g1G6XDJkU='; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
 <title>DeviceChain: Telemetry chart</title>
 <style>/* Copyright The DeviceChain Authors */
 /* SPDX-License-Identifier: Apache-2.0 */
@@ -67,7 +67,7 @@ button {
   cursor: pointer;
 }
 button:hover { background: var(--soft); }
-button:focus-visible, svg:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+button:focus-visible, svg:focus-visible, pre:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 button:disabled { opacity: 0.6; cursor: default; }
 button[aria-pressed='true'] { border-color: var(--series); box-shadow: inset 0 0 0 1px var(--series); font-weight: 600; }
 button.primary { border-color: var(--brand); background: hsl(197 71% 34%); color: hsl(0 0% 100%); font-weight: 600; }
@@ -100,6 +100,12 @@ svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nu
 ul { margin: 4px 0; padding: 0; list-style: none; }
 li { padding: 4px 0; overflow-wrap: anywhere; }
 [aria-disabled='true'] { opacity: 0.6; cursor: default; }
+dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: 6px 16px; margin: 12px 0; }
+dt { color: var(--muted); font-size: 13px; }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+pre { margin: 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+code { font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+@media (max-width: 480px) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: 8px; } }
 </style>
 </head>
 <body>

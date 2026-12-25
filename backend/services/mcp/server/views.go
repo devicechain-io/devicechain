@@ -40,6 +40,8 @@ var (
 	telemetryChartScript string
 	//go:embed views/device-status.js
 	deviceStatusScript string
+	//go:embed views/proposal-review.js
+	proposalReviewScript string
 )
 
 // View is one served view.
@@ -65,6 +67,12 @@ var platformViews = []View{
 		Description: "Preview. Draws the result of get_device_status as a card.",
 		Tools:       []string{"get_device_status"},
 		HTML:        viewDocument("Device status", deviceStatusScript),
+	},
+	{
+		Name: "proposal-review", Title: "Proposal review",
+		Description: "Preview. Draws a proposal as a card that can submit it for approval. People approve or reject in the console only.",
+		Tools:       []string{"propose_alarm_action", "propose_command", "propose_bulk_change", "propose_intent", "get_proposal"},
+		HTML:        viewDocument("Proposal review", proposalReviewScript),
 	},
 }
 
