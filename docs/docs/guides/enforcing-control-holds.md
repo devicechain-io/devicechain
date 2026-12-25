@@ -65,7 +65,7 @@ query Inspect($tenant: String!) {
     prepared active blockers { area code subject }
   }
   tenantControlActivation(tenant: $tenant) {
-    requestId phase effectiveMode active fenced blockers { area code subject }
+    requestId incarnation epoch phase effectiveMode active fenced blockers { area code subject }
   }
 }
 ```
@@ -127,6 +127,8 @@ mutation Enforce($request: ControlActivationRequest!) {
 | `COMPLETE` | The tenant enforces when `active` is true and `fenced` is false. |
 
 Repeat the same request with the same values if an answer is lost. Do not request enforcement and a return to `SHADOW` for one tenant at the same time: the request can end blocked with its routes closed. A return to `SHADOW` repairs that.
+
+If a request makes no progress, the user-management log gives the reason. To give it up, call `abortTenantControlActivation` with its `tenant`, `requestId`, `incarnation` as `expectedIncarnation`, `epoch` as `expectedEpoch`, and a `reason`; the call can take up to a minute. A return to `SHADOW` only waits in line behind a request that has not taken effect, and the closed routes stay closed until that request is aborted or complete.
 
 Then place a hold on a test device and send it a batch command. The batch reports that device as refused with `CONTROL_HOLD`, and `controlClaims` answers `enforced: true`.
 

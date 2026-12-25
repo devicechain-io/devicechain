@@ -65,7 +65,7 @@ query Inspect($tenant: String!) {
     prepared active blockers { area code subject }
   }
   tenantControlActivation(tenant: $tenant) {
-    requestId phase effectiveMode active fenced blockers { area code subject }
+    requestId incarnation epoch phase effectiveMode active fenced blockers { area code subject }
   }
 }
 ```
@@ -127,6 +127,8 @@ mutation Enforce($request: ControlActivationRequest!) {
 | `COMPLETE` | El inquilino aplica las retenciones cuando `active` es true y `fenced` es false. |
 
 Si se pierde una respuesta, repite la misma solicitud con los mismos valores. No solicites a la vez la aplicación y el regreso a `SHADOW` para un mismo inquilino: la solicitud puede quedar bloqueada con sus rutas cerradas. Un regreso a `SHADOW` lo repara.
+
+Si una solicitud no avanza, el registro de user-management indica el motivo. Para abandonarla, llama a `abortTenantControlActivation` con su `tenant`, su `requestId`, `incarnation` como `expectedIncarnation`, `epoch` como `expectedEpoch` y un `reason`; la llamada puede tardar hasta un minuto. Un regreso a `SHADOW` solo espera en cola detrás de una solicitud que aún no ha surtido efecto, y las rutas cerradas siguen cerradas hasta que esa solicitud se cancele o se complete.
 
 Después coloca una retención sobre un dispositivo de prueba y envíale un comando en lote. El lote indica que ese dispositivo se rechazó con `CONTROL_HOLD`, y `controlClaims` responde `enforced: true`.
 

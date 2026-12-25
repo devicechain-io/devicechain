@@ -65,7 +65,7 @@ query Inspect($tenant: String!) {
     prepared active blockers { area code subject }
   }
   tenantControlActivation(tenant: $tenant) {
-    requestId phase effectiveMode active fenced blockers { area code subject }
+    requestId incarnation epoch phase effectiveMode active fenced blockers { area code subject }
   }
 }
 ```
@@ -127,6 +127,8 @@ mutation Enforce($request: ControlActivationRequest!) {
 | `COMPLETE` | 当 `active` 为 true 且 `fenced` 为 false 时，租户已强制执行。 |
 
 如果没有收到回答，请使用相同的值重复同一请求。不要同时为一个租户请求强制执行和返回 `SHADOW`：该请求可能以受阻告终，并且其路径保持关闭。返回 `SHADOW` 可以修复这种情况。
+
+如果某个请求没有进展，user-management 的日志会给出原因。要放弃该请求，请调用 `abortTenantControlActivation`，并提供该请求的 `tenant`、`requestId`、作为 `expectedIncarnation` 的 `incarnation`、作为 `expectedEpoch` 的 `epoch`，以及 `reason`；该调用最长可能需要一分钟。返回 `SHADOW` 的请求只会排在尚未生效的请求之后，已关闭的路径会一直关闭，直到那个请求被中止或完成。
 
 随后，在一台测试设备上放置保持，并向它发送一个批次命令。该批次会报告这台设备以 `CONTROL_HOLD` 被拒绝，`controlClaims` 会返回 `enforced: true`。
 
