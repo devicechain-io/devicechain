@@ -37,6 +37,7 @@ import {
 import { AnchorBadges } from './AnchorBadges';
 import { deleteBlockers } from './anchorRules';
 import { x509ErrorText } from './anchorErrors';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 export default function TrustAnchorDetailPage() {
   // The router hands the param over already decoded. Decoding it again turned a token
@@ -82,7 +83,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     setBusy(true);
     try {
       await setTrustAnchorEnabled(anchor.token, enabling);
-      toast(enabling ? t('enabledToast', { token: anchor.token }) : t('disabledToast', { token: anchor.token }));
+      toast(enabling ? t('enabledToast', { token: recordName(anchor) }) : t('disabledToast', { token: recordName(anchor) }));
     } catch (err) {
       // A disable whose live sessions could not be confirmed ended is SAVED and the server says
       // so (repeating it asks again), so the page reloads to show the stored state either way.
@@ -104,7 +105,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     if (
       !(await confirm({
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: anchor.token }),
+        description: t('deleteConfirm', { token: recordLabel(anchor) }),
         confirmLabel: t('delete'),
       }))
     ) {
@@ -112,7 +113,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     }
     try {
       await deleteTrustAnchor(anchor.token);
-      toast(t('deletedToast', { token: anchor.token }));
+      toast(t('deletedToast', { token: recordName(anchor) }));
       navigate('/trust-anchors');
     } catch (err) {
       // The counts on screen may be stale (something bound to the anchor since it loaded): the

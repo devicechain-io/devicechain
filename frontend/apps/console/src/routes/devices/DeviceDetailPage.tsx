@@ -27,7 +27,7 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority, isScoped } from '@devicechain/client';
@@ -37,7 +37,7 @@ import { listPresenceTransitions } from '@/lib/api/event-management';
 import { EventHistory } from '@/components/EventHistory';
 import { formatTime } from '@/lib/utils';
 import { presenceKind, presenceSourceLabelKey } from '@/lib/presence';
-import { errMessage, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { DeviceForm } from '@/routes/devices/DeviceForm';
 import { DeviceEnabledAction } from '@/routes/devices/DeviceEnabledAction';
 import { DeviceGatewayPanel } from '@/routes/devices/DeviceGatewayPanel';
@@ -58,6 +58,7 @@ import { useUpdateAccess } from '@/lib/updateAuthority';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import { DeviceOverviewHeader, getOverviewAssignments } from './DeviceOverviewHeader';
 import { OVERVIEW_REFRESH_MS, useOverviewQuery } from './device-overview-data';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 const DeviceOverview = lazy(() => import('./DeviceOverview'));
 
@@ -73,7 +74,7 @@ export default function DeviceDetailPage() {
   const token = useParams<{ token: string }>().token ?? '';
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const { claims } = useAuth();
   // Credentials are device:write, list included: for ACCESS_TOKEN the
   // readable credential id IS the bearer secret, so reading
@@ -147,23 +148,17 @@ export default function DeviceDetailPage() {
 
   if (!device) return <PendingPage id={token} query={query} banner="devices" />;
 
-  const remove = async () => {
-    if (
-      !(await confirm({
+  const remove = () =>
+    confirmed(
+      {
         title: t('deleteDeviceTitle'),
-        description: t('deleteDeviceConfirm', { token: device.token }),
+        description: t('deleteDeviceConfirm', { token: recordLabel(device) }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteDevice(device.token);
-      toast(t('deviceDeleted', { token: device.token }));
-      navigate('/devices');
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteDevice(device.token),
+      t('deviceDeleted', { token: recordName(device) }),
+      () => navigate('/devices'),
+    );
 
   return (
     <PageShell
@@ -177,7 +172,7 @@ export default function DeviceDetailPage() {
         areas={assignments.data?.value.areas ?? []}
         customers={assignments.data?.value.customers ?? []}
         actions={<>
-          <StartMaintenanceAction target={{ type: 'DEVICE', token: device.token }} />
+          <StartMaintenanceAction target={{ type: 'DEVICE', token: recordLabel(device) }} />
           {canWriteDevice && (
             <>
               <DeviceEnabledAction device={device} onChanged={reload} />
@@ -189,7 +184,7 @@ export default function DeviceDetailPage() {
         </>}
       />}
     >
-      <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
+      <MaintenanceBanner target={{ type: 'DEVICE', token: recordLabel(device) }} />
       <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
       {/* Connectivity + events sit in their own tabs, so they load only when
           opened and the page stays digestible. */}

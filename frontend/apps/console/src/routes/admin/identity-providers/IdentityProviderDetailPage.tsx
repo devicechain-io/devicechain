@@ -41,6 +41,7 @@ import { SettingsPanel } from './SettingsPanel';
 import { needsReapproval } from './idpForm';
 import { IDENTITY_PROVIDERS_BASE } from './paths';
 import '@/i18n/lazy/identityProviders';
+import { recordName } from '@/lib/record-name';
 
 export default function IdentityProviderDetailPage() {
   // The router hands the param over already decoded. Decoding it again turned a token
@@ -110,7 +111,7 @@ function Editor({
     setBusy(true);
     try {
       await deleteIdpConnection(c.token);
-      toast(t('deletedToast', { token: c.token }));
+      toast(t('deletedToast', { token: recordName(c) }));
       navigate(IDENTITY_PROVIDERS_BASE);
     } catch (err) {
       setError(idpErrorMessage(err, t));

@@ -333,7 +333,6 @@
   "typeProfileDetachTitle": "Profil trennen",
   "typeProfileDetached": "Profil getrennt",
   "typeProfileIntro": "Ein Profil ist der wiederverwendbare Fähigkeitsvertrag – Metriken, Befehle, Erkennungsregeln sowie Konfigurations- und Positionsdeklarationen –, den dieser Gerätetyp übernimmt. Das Verfassen findet im Profil statt; hier wählen Sie, welches dieser Typ verwendet.",
-  "typeProfileLoadError": "Die auswählbaren Profile konnten nicht geladen werden. Sie können unten trotzdem eines anlegen.",
   "typeProfileLoadingProfiles": "Profile werden geladen…",
   "typeProfileNoOtherProfiles": "Keine weiteren Profile.",
   "typeProfileNoPermission": "Sie haben keine Berechtigung, das Profil dieses Typs zu ändern.",

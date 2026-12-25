@@ -238,7 +238,7 @@ describe('editing an integration', () => {
     fireEvent.click(screen.getByLabelText('Accepting data'));
     await waitFor(() => expect(submitButton('Save changes').disabled).toBe(false));
     fireEvent.click(submitButton('Save changes'));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Integration “eu868-gw” updated'));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Integration “EU868 gateway fleet” updated'));
     expect(writes).toEqual([
       {
         op: 'UpdateIntegration',

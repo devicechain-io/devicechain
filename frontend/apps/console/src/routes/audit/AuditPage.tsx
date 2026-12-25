@@ -113,7 +113,7 @@ export default function AuditPage() {
         <>
           <ListFilters values={[operation]}>
             <Combobox
-              className="h-9 w-44"
+              filter
               placeholder={t('allOperationsPlaceholder')}
               ariaLabel={t('colOperation')}
               value={operation}

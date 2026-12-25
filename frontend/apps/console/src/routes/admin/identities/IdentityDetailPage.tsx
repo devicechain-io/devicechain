@@ -15,7 +15,7 @@ import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import {
@@ -61,7 +61,7 @@ export default function IdentityDetailPage() {
   const email = useParams<{ email: string }>().email ?? '';
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
 
   const { refreshMemberships } = useAuth();
   const [version, reload] = useReload();
@@ -102,23 +102,17 @@ export default function IdentityDetailPage() {
     }
   };
 
-  const remove = async () => {
-    if (
-      !(await confirm({
+  const remove = () =>
+    confirmed(
+      {
         title: t('deleteIdentityTitle'),
         description: t('deleteIdentityConfirm', { email: identity.email }),
         confirmLabel: t('common:delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteIdentity(identity.email);
-      toast(t('identityDeletedToast', { email: identity.email }));
-      navigate('/admin/identities');
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteIdentity(identity.email),
+      t('identityDeletedToast', { email: identity.email }),
+      () => navigate('/admin/identities'),
+    );
 
   const fullName = [identity.firstName, identity.lastName].filter(Boolean).join(' ');
 

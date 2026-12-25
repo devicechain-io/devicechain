@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  tokenColumn,
-  nameColumn,
+  recordColumn,
   createdColumn,
   type RegistryResource,
 } from '@/components/registry';
@@ -29,8 +28,7 @@ export const geofenceResource: RegistryResource<GeoFence> = {
   tokenOf: (f) => f.token,
   nameOf: (f) => f.name,
   columns: [
-    tokenColumn<GeoFence>(),
-    nameColumn<GeoFence>(),
+    recordColumn<GeoFence>(),
     {
       header: 'entities:geofenceColVertices',
       cell: (f) => {

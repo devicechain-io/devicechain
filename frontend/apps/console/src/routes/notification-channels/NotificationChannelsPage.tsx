@@ -58,6 +58,8 @@ import {
   isNative,
   type ChannelDraft,
 } from './channelRequest';
+import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 // Technical identifiers, named so the literal-string lint does not read them as UI text.
@@ -83,23 +85,23 @@ export default function NotificationChannelsPage() {
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
+  const remove = async (record: NamedRecord) => {
     if (
       !(await confirm({
         title: t('entities:notificationChannelDeleteTitle'),
-        description: t('entities:notificationChannelRemoveConfirm', { token }),
+        description: t('entities:notificationChannelRemoveConfirm', { token: recordLabel(record) }),
         confirmLabel: t('common:delete'),
       }))
     )
       return;
     try {
       // false, with no error, means the row was not deleted (it changed under the request).
-      if (!(await deleteNotificationChannel(token))) {
-        toast(t('common:notDeletedToast', { token }), 'error');
+      if (!(await deleteNotificationChannel(record.token))) {
+        toast(t('common:notDeletedToast', { token: recordName(record) }), 'error');
         reload();
         return;
       }
-      toast(t('entities:notificationChannelDeletedToast', { token }));
+      toast(t('entities:notificationChannelDeletedToast', { token: recordName(record) }));
       if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
       else reload();
     } catch (err) {
@@ -127,7 +129,7 @@ export default function NotificationChannelsPage() {
         title={
           editing === NEW || editing === null
             ? t('entities:notificationChannelNew')
-            : t('entities:notificationChannelEdit', { token: editing.token })
+            : t('entities:notificationChannelEdit', { token: recordName(editing) })
         }
       >
         {editing !== null && (
@@ -155,7 +157,6 @@ export default function NotificationChannelsPage() {
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colType')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('entities:notificationChannelColEnabled')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('entities:notificationChannelColSecret')}</DataTableHeaderCell>
@@ -171,12 +172,9 @@ export default function NotificationChannelsPage() {
                     setEditing(c);
                   }}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <Button variant="link" className="h-auto p-0 font-medium text-foreground" onClick={() => setEditing(c)}>
-                      {c.name || c.token}
-                    </Button>
+                  <DataTableCell>
+                    <RecordCell record={c} onOpen={() => setEditing(c)} />
                   </DataTableCell>
-                  <DataTableCell className="font-mono text-xs text-muted-foreground">{c.token}</DataTableCell>
                   <DataTableCell className="text-muted-foreground">{labelOf(c.channelType)}</DataTableCell>
                   <DataTableCell>{c.enabled ? t('common:enabled') : t('common:disabled')}</DataTableCell>
                   <DataTableCell className="text-muted-foreground">
@@ -189,7 +187,7 @@ export default function NotificationChannelsPage() {
                         size="sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void remove(c.token);
+                          void remove(c);
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                       >
@@ -246,11 +244,11 @@ function ChannelForm({
     try {
       if (entity && request) {
         await updateNotificationChannel(entity.token, request);
-        onDone(t('entities:notificationChannelUpdatedToast', { token: entity.token }));
+        onDone(t('entities:notificationChannelUpdatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         const trimmed = token.trim();
         await createNotificationChannel(createRequest(trimmed, draft));
-        onDone(t('entities:notificationChannelCreatedToast', { token: trimmed }));
+        onDone(t('entities:notificationChannelCreatedToast', { token: recordName({ token: trimmed, name: draft.name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));

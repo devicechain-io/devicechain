@@ -19,12 +19,15 @@ import {
   DataTableHead,
   DataTableHeaderCell,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage, useReload } from '@/routes/common';
 import { assignDeviceGateway, clearDeviceGateway, getDeviceGateway } from '@/lib/api/device-management';
+import { recordLabel } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 // DeviceGatewayPanel manages which gateway a device is behind, and lists the devices behind it
 // when it is itself a gateway.
@@ -41,7 +44,7 @@ import { assignDeviceGateway, clearDeviceGateway, getDeviceGateway } from '@/lib
 export function DeviceGatewayPanel({ deviceToken, canWrite }: { deviceToken: string; canWrite: boolean }) {
   const { t } = useTranslation('devices');
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const [gatewayToken, setGatewayToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [version, reload] = useReload();
@@ -67,25 +70,18 @@ export function DeviceGatewayPanel({ deviceToken, canWrite }: { deviceToken: str
     }
   };
 
-  const clear = async () => {
-    if (
-      !(await confirm({
+  const clear = () =>
+    confirmed(
+      {
         title: t('gatewayClearTitle'),
-        description: t('gatewayClearConfirm', { token: data?.gateway?.token ?? '' }),
+        description: t('gatewayClearConfirm', { token: data?.gateway ? recordLabel(data.gateway) : '' }),
         confirmLabel: t('gatewayClear'),
         destructive: true,
-      }))
-    ) {
-      return;
-    }
-    try {
-      await clearDeviceGateway(deviceToken);
-      toast(t('gatewayCleared'));
-      reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => clearDeviceGateway(deviceToken),
+      t('gatewayCleared'),
+      () => reload(),
+    );
 
   if (loading) return <LoadingState description={t('gatewayLoading')} />;
   if (error) return <ErrorState description={error} onRetry={refetch} />;
@@ -144,21 +140,15 @@ export function DeviceGatewayPanel({ deviceToken, canWrite }: { deviceToken: str
           <>
             <DataTable>
               <DataTableHead>
-                <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
                 <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-                <DataTableHeaderCell>&nbsp;</DataTableHeaderCell>
               </DataTableHead>
               <DataTableBody>
                 {children.map((child) => (
-                  <DataTableRow key={child.token}>
-                    <DataTableCell className="font-mono text-xs">
-                      <Link to={`/devices/${encodeURIComponent(child.token)}`} className="underline">
-                        {child.token}
-                      </Link>
-                    </DataTableCell>
-                    <DataTableCell>{child.name ?? '—'}</DataTableCell>
+                  <DataTableRow key={child.token} {...dataTableLinkedRow}>
                     <DataTableCell>
-                      {!child.enabled && <Badge variant="warning">{t('deviceDisabledBadge')}</Badge>}
+                      <RecordCell record={child} to={`/devices/${encodeURIComponent(child.token)}`}>
+                        {!child.enabled && <Badge variant="warning">{t('deviceDisabledBadge')}</Badge>}
+                      </RecordCell>
                     </DataTableCell>
                   </DataTableRow>
                 ))}

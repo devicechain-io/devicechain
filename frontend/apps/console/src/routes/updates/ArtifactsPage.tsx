@@ -109,7 +109,7 @@ export default function ArtifactsPage() {
           />
           <ListFilters values={[trust, state]}>
             <Combobox
-              className="h-9 w-40"
+              filter
               options={TRUST_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
               value={trust}
               onChange={setTrust}
@@ -117,7 +117,7 @@ export default function ArtifactsPage() {
               ariaLabel={t('filterTrustLabel')}
             />
             <Combobox
-              className="h-9 w-40"
+              filter
               options={STATE_OPTIONS.map((s) => ({ value: s, label: artifactStateLabel(t, s) }))}
               value={state}
               onChange={setState}

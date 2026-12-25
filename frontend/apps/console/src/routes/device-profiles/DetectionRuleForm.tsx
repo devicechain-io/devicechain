@@ -77,6 +77,7 @@ import {
   type RuleType,
 } from './rule-model';
 import '@/i18n/lazy/deviceProfiles';
+import { recordName } from '@/lib/record-name';
 
 
 // Option arrays are FUNCTIONS of `t` (called inside the component that renders them), never
@@ -740,7 +741,7 @@ export function DetectionRuleForm({
         // metadata is not named: this form does not edit it, and the update leaves what
         // it does not name alone.
         await updateDetectionRule(entity.token, edited);
-        onDone(t('ruleUpdatedToast', { token: entity.token }));
+        onDone(t('ruleUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const created: Required<DetectionRuleCreateRequest> = {
           token: token.trim(),
@@ -748,7 +749,7 @@ export function DetectionRuleForm({
           metadata: null,
         };
         await createDetectionRule(created);
-        onDone(t('ruleCreatedToast', { token: created.token }));
+        onDone(t('ruleCreatedToast', { token: recordName(created) }));
       }
     } catch (err) {
       // Mid-upgrade, an older server cannot record that a rule was drafted with Describe, and
@@ -815,7 +816,7 @@ export function DetectionRuleForm({
           description: description.trim() || null,
           enabled,
         });
-        onDone(t('ruleUpdatedToast', { token: entity!.token }));
+        onDone(t('ruleUpdatedToast', { token: recordName({ token: entity!.token, name }) }));
       } catch (err) {
         setFormError(errMessage(err));
       } finally {

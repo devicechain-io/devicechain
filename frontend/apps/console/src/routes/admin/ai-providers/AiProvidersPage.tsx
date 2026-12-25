@@ -38,7 +38,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { errMessage, StatusBadge, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
@@ -47,7 +47,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -60,6 +59,8 @@ import {
 } from './AiProviderForm';
 import { aiProviderPath } from './paths';
 import '@/routes/admin/ai-providers/catalog';
+import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -67,7 +68,7 @@ export default function AiProvidersPage() {
   const { t } = useTranslation('aiProviders');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
@@ -80,26 +81,22 @@ export default function AiProvidersPage() {
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
-    if (
-      !(await confirm({
+  const remove = (record: NamedRecord) =>
+    confirmed(
+      {
         title: t('deleteProviderTitle'),
-        description: t('deleteProviderDescription', { token }),
+        description: t('deleteProviderDescription', { token: recordLabel(record) }),
         confirmLabel: t('common:delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteAiProvider(token);
-      toast(t('providerDeletedToast', { token }));
-      // On the last-row-of-a-later-page case, step back a page; the list keys on both
-      // page and version, so it refetches once.
-      if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
-      reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteAiProvider(record.token),
+      t('providerDeletedToast', { token: recordName(record) }),
+      () => {
+        // On the last-row-of-a-later-page case, step back a page; the list keys on both
+        // page and version, so it refetches once.
+        if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
+        reload();
+      },
+    );
 
   return (
     <PageShell
@@ -152,10 +149,8 @@ export default function AiProvidersPage() {
                   key={p.token}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={aiProviderPath(p.token)}>
-                      {p.name || p.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={p} to={aiProviderPath(p.token)} />
                   </DataTableCell>
                   {/* p.kind is the wire enum with no separate display name — see
                       AiProviderForm's ProviderBasicFields. */}
@@ -180,7 +175,7 @@ export default function AiProvidersPage() {
                         size="sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void remove(p.token);
+                          void remove(p);
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                       >

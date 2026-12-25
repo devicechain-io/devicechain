@@ -68,6 +68,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import { isStaleWrite } from '@devicechain/client';
 import { Textarea } from '@/components/ui/textarea';
+import { recordName } from '@/lib/record-name';
 
 // Capitalize the first letter. Still used by device-profile definition toasts
 // (DefinitionsPanel) pending that area's sweep; the registry forms below now take
@@ -134,11 +135,11 @@ export function RegistryTypeForm<T extends NamedEntity>({
       const fields = { name: name.trim() || null, description: description.trim() || null };
       if (editing) {
         await update(entity.token, { token: entity.token, ...fields });
-        onDone(e('UpdatedToast', { token: entity.token }));
+        onDone(e('UpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await create({ token: trimmed, ...fields });
-        onDone(e('CreatedToast', { token: trimmed }));
+        onDone(e('CreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       // A save the server refused because the item changed since the form opened: say
@@ -256,11 +257,11 @@ export function RegistryInstanceForm<T extends NamedEntity>({
       };
       if (editing) {
         if (await update(entity.token, { token: entity.token, ...fields }) === false) return;
-        onDone(e('UpdatedToast', { token: entity.token }));
+        onDone(e('UpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await create({ token: trimmed, ...fields });
-        onDone(e('CreatedToast', { token: trimmed }));
+        onDone(e('CreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       // A save the server refused because the item changed since the form opened: say

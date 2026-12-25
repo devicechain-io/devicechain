@@ -3,7 +3,7 @@
 
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { listAll } from '@/lib/api/list-all';
-import { RegistryInstanceForm, tokenColumn, nameColumn, createdColumn, type RegistryResource } from '@/components/registry';
+import { RegistryInstanceForm, recordColumn, createdColumn, type RegistryResource } from '@/components/registry';
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import {
@@ -30,8 +30,7 @@ export const areaResource: RegistryResource<Area> = {
   renderHeaderAction: item => <StartMaintenanceAction target={{ type: 'AREA', token: item.token }} />,
   renderDetailNotice: item => <MaintenanceBanner target={{ type: 'AREA', token: item.token }} />,
   columns: [
-    tokenColumn<Area>(),
-    nameColumn<Area>(),
+    recordColumn<Area>(),
     {
       header: 'common:colType',
       cell: (a) =>

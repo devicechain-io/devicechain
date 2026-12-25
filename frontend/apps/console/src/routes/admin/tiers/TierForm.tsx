@@ -29,6 +29,7 @@ import {
 import { errMessage, dimensionLabel, dimensionUnit } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { tierValues, parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin, TIER_FLAGS, TIER_SCALARS } from '@/routes/admin/tiers/tierConfig';
+import { recordName } from '@/lib/record-name';
 
 function tierFields(tier?: AdminTenantTierDetail) {
   return { name: tier?.name ?? '', description: tier?.description ?? '', color: tier?.color ?? '' };
@@ -125,7 +126,7 @@ export function TierForm({
         });
         identity.accept(updated);
         limits.accept(updated);
-        onDone(t('tierUpdatedToast', { token: tier.token }));
+        onDone(t('tierUpdatedToast', { token: recordName({ token: tier.token, name }) }));
       } else {
         await createTenantTier({
           token: token.trim(),
@@ -134,7 +135,7 @@ export function TierForm({
           config,
           color,
         });
-        onDone(t('tierCreatedToast', { token: token.trim() }));
+        onDone(t('tierCreatedToast', { token: recordName({ token: token.trim(), name }) }));
       }
     } catch (err) {
       if (editing && isEditConflict(err)) {

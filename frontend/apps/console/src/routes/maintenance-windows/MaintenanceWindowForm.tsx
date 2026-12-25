@@ -36,6 +36,7 @@ import {
 } from './slots';
 import { SlotEditor } from './SlotEditor';
 import { OpeningPanel } from './OpeningPanel';
+import { recordName } from '@/lib/record-name';
 
 function browserTimeZone(): string {
   try {
@@ -108,7 +109,7 @@ export function MaintenanceWindowForm({
     try {
       if (editing) {
         await updateMaintenanceWindow(entity.token, request ?? {});
-        onDone(t('entities:maintenanceWindowUpdatedToast', { token: entity.token }));
+        onDone(t('entities:maintenanceWindowUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await createMaintenanceWindow({
@@ -119,7 +120,7 @@ export function MaintenanceWindowForm({
           slots: serializeSlots(slots),
           metadata: null,
         });
-        onDone(t('entities:maintenanceWindowCreatedToast', { token: trimmed }));
+        onDone(t('entities:maintenanceWindowCreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));

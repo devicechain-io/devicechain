@@ -25,6 +25,7 @@ import { buildImportPayload, prepareImport } from '../import/importDefinition';
 import { generateBoard, type BoardLabels } from './generate';
 import { loadBoardSource } from './source';
 import '@/i18n/lazy/dashboards';
+import { recordName } from '@/lib/record-name';
 
 export function BoardFromProfileDrawer({
   open,
@@ -129,7 +130,7 @@ function BoardFlow({
         name: name.trim() || undefined,
         definition: buildImportPayload(prepared.definition, name),
       });
-      toast(t('created', { token: created.token }));
+      toast(t('created', { token: recordName(created) }));
       navigate(`/dashboards/${encodeURIComponent(created.token)}`);
     } catch (err) {
       setError(errMessage(err));

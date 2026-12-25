@@ -34,6 +34,7 @@ import { errMessage, useReload } from '@/routes/common';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import '@/i18n/lazy/deviceProfiles';
+import { recordName } from '@/lib/record-name';
 
 export interface DefinitionColumn<TDef> {
   /** i18n key, e.g. "deviceProfiles:defColKey" or "common:colName" — resolved here. */
@@ -100,7 +101,7 @@ export function DefinitionsPanel<TDef extends { id: string; token: string }>({
     setRemoving((s) => new Set(s).add(d.token));
     try {
       await remove(d.token);
-      toast(e('Deleted', { token: d.token }));
+      toast(e('Deleted', { token: recordName(d) }));
       reload();
     } catch (err) {
       toast(errMessage(err), 'error');

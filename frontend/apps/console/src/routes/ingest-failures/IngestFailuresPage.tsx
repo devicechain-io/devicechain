@@ -140,7 +140,7 @@ function IngestFailuresView() {
         <>
           <ListFilters values={[range !== '24', reason]} mobileExtra={reasonControls}>
             <Combobox
-              className="h-9 w-44"
+              filter
               ariaLabel={t('rangeLabel')}
               allowClear={false}
               value={range}

@@ -145,7 +145,7 @@ describe('ResourceDetailPage delete', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
     const buttons = await screen.findAllByRole('button', { name: 'Delete' });
     fireEvent.click(buttons[buttons.length - 1]);
-    expect(await screen.findByText(/“alpha” was not deleted/)).toBeTruthy();
+    expect(await screen.findByText(/“name-alpha” was not deleted/)).toBeTruthy();
     expect(screen.queryByText('list-page')).toBeNull();
     await waitFor(() => expect(resource.load).toHaveBeenCalledTimes(2));
   });

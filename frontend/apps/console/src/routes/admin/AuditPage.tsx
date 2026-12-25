@@ -157,7 +157,7 @@ export default function AdminAuditPage() {
         <>
           <ListFilters values={[tenant, category]}>
             <Combobox
-              className="h-9 w-56"
+              filter
               placeholder={t('allTenantsPlaceholder')}
               ariaLabel={t('colTenant')}
               value={tenant}
@@ -165,7 +165,7 @@ export default function AdminAuditPage() {
               options={tenantOptions}
             />
             <Combobox
-              className="h-9 w-44"
+              filter
               placeholder={t('allCategoriesPlaceholder')}
               ariaLabel={t('colCategory')}
               value={category}

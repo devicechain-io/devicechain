@@ -14,7 +14,6 @@ import {
   DataTable,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableBody,
   DataTableRow,
@@ -22,6 +21,7 @@ import {
 } from '@/components/ui/data-table';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listRoles } from '@/lib/api/admin';
+import { RecordCell } from '@/components/ui/record-cell';
 
 // SCOPE_LABEL_KEY maps the role scope enum to its localized human-readable label.
 // The raw values ('system'/'tenant') are also the wire tokens used in the route
@@ -57,9 +57,8 @@ export default function RolesPage() {
         ) : (
           <DataTable>
             <DataTableHead>
-              <DataTableHeaderCell>{t('colScope')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
+              <DataTableHeaderCell>{t('colScope')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colAuthorities')}</DataTableHeaderCell>
             </DataTableHead>
             <DataTableBody>
@@ -69,14 +68,11 @@ export default function RolesPage() {
                   {...dataTableLinkedRow}
                 >
                   <DataTableCell>
+                    <RecordCell record={r} to={`/admin/roles/${r.scope}/${encodeURIComponent(r.token)}`} />
+                  </DataTableCell>
+                  <DataTableCell>
                     <Badge variant="secondary">{t(SCOPE_LABEL_KEY[r.scope as 'system' | 'tenant'])}</Badge>
                   </DataTableCell>
-                  <DataTableCell className="font-medium">
-                    <DataTableLink to={`/admin/roles/${r.scope}/${encodeURIComponent(r.token)}`}>
-                      {r.token}
-                    </DataTableLink>
-                  </DataTableCell>
-                  <DataTableCell>{r.name ?? '—'}</DataTableCell>
                   <DataTableCell>
                     <div className="flex flex-wrap gap-1">
                       {r.authorities.map((a) => (

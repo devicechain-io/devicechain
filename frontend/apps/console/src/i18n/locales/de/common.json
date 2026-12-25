@@ -29,7 +29,6 @@
   "colorText": "Text",
   "copyAria": "{{value}} in die Zwischenablage kopieren",
   "copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen",
-  "copyTitle": "„{{value}}“ kopieren",
   "dateTimeApply": "Übernehmen",
   "dateTimeCalendarKeys": "Wechseln Sie mit den Pfeiltasten den Tag oder die Woche. Wechseln Sie mit Bild auf und Bild ab den Monat. Halten Sie die Umschalttaste gedrückt, um das Jahr zu wechseln.",
   "dateTimeChangeValue": "{{choose}}. Aktueller Wert: {{value}}",

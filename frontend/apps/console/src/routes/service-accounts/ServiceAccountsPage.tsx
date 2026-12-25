@@ -64,6 +64,7 @@ import {
 import { ScopeBadges, scopeRefs, useScopeNames } from '@/routes/members/ScopeBadges';
 import { MAX_SCOPE_ENTRIES } from '@/routes/members/MemberAccessSheet';
 import { memberErrorMessage } from '@/routes/members/memberErrors';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 const PAGE_SIZE = 50;
 /** The server's bounds on a rotation's overlap (hours) and a secret's lifetime (days). */
@@ -132,13 +133,13 @@ export default function ServiceAccountsPage() {
           shot="service-account-access"
           open
           onOpenChange={(o) => !o && close()}
-          title={t('saEditTitle', { token: sheet.account.token })}
+          title={t('saEditTitle', { token: recordName(sheet.account) })}
           description={t('saEditDescription')}
         >
           <AccountForm
             account={sheet.account}
             onSaved={() => {
-              toast(t('saSavedToast', { token: sheet.account.token }));
+              toast(t('saSavedToast', { token: recordName(sheet.account) }));
               close();
               reload();
             }}
@@ -150,7 +151,7 @@ export default function ServiceAccountsPage() {
           shot="service-account-rotate"
           open
           onOpenChange={(o) => !o && close()}
-          title={t('saRotateTitle', { token: sheet.account.token })}
+          title={t('saRotateTitle', { token: recordName(sheet.account) })}
           description={t('saRotateDescription')}
         >
           <RotateForm account={sheet.account} onIssued={issued} />
@@ -296,7 +297,7 @@ function AccountActions({
       account.enabled &&
       !(await confirm({
         title: t('saDisableTitle'),
-        description: t('saDisableConfirm', { token: account.token }),
+        description: t('saDisableConfirm', { token: recordLabel(account) }),
         confirmLabel: t('disableMember'),
         destructive: true,
       }))
@@ -304,20 +305,20 @@ function AccountActions({
       return;
     await run(
       () => setServiceAccountEnabled(account.token, !account.enabled),
-      t(account.enabled ? 'saDisabledToast' : 'saEnabledToast', { token: account.token }),
+      t(account.enabled ? 'saDisabledToast' : 'saEnabledToast', { token: recordName(account) }),
     );
   };
   const remove = async () => {
     if (
       !(await confirm({
         title: t('saDeleteTitle'),
-        description: t('saDeleteConfirm', { token: account.token }),
+        description: t('saDeleteConfirm', { token: recordLabel(account) }),
         confirmLabel: t('saDeleteButton'),
         destructive: true,
       }))
     )
       return;
-    await run(() => deleteServiceAccount(account.token), t('saDeletedToast', { token: account.token }));
+    await run(() => deleteServiceAccount(account.token), t('saDeletedToast', { token: recordName(account) }));
   };
   return (
     <DropdownMenu>

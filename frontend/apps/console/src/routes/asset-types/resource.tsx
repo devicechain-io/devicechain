@@ -1,8 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { RegistryTypeForm, tokenColumn, descriptionColumn, createdColumn, type RegistryResource } from '@/components/registry';
-import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
+import { RegistryTypeForm, typeColumns, type RegistryResource } from '@/components/registry';
 import { TypeAppearanceForm } from '@/components/TypeAppearanceForm';
 import { AssetTypeSchemaPanel } from '@/routes/asset-types/AssetTypeSchemaPanel';
 import { AssetTypeVersionsPanel } from '@/routes/asset-types/AssetTypeVersionsPanel';
@@ -26,15 +25,7 @@ export const assetTypeResource: RegistryResource<AssetType> = {
   idOf: (at) => at.id,
   tokenOf: (at) => at.token,
   nameOf: (at) => at.name,
-  columns: [
-    {
-      header: 'common:colAppearance',
-      cell: (at) => <TypeCapsule appearance={appearanceOf(at)} />,
-    },
-    tokenColumn<AssetType>(),
-    descriptionColumn<AssetType>(),
-    createdColumn<AssetType>(),
-  ],
+  columns: typeColumns<AssetType>(),
   renderForm: (at, onDone) => (
     <RegistryTypeForm
       entity={at}

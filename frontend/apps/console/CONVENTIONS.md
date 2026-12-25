@@ -82,6 +82,16 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   [`IdField`](src/components/ui/id-field.tsx) (`seed` is the name): it fills itself in, adds
   "-2" when the ID is taken, and stops following once the user types. An edit form shows the
   same field `locked`. Don't write another placeholder or hint for it.
+- **A record is called by its name, and by its ID when it has none.** In a list,
+  [`RecordCell`](src/components/ui/record-cell.tsx) is the first column (after a status dot at
+  most): the name, the ID under it, badges beside it. No separate "ID" column. In a toast use
+  `recordName(record)`; in a question before something that cannot be undone,
+  `recordLabel(record)`, which adds the ID ([`record-name.ts`](src/lib/record-name.ts)). Both go
+  into the text's `{{token}}`.
+- **Ask, act, say so** is [`useConfirmedAction`](src/lib/hooks/use-confirmed-action.ts): the
+  question, the call, the toast, and what happens next. Don't write another try/catch for it.
+- **A `Combobox` in the filter row above a list passes `filter`** and no width: it is as wide as
+  its longest choice in the language shown.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native
   `<select>`.** A native select renders an OS-drawn arrow that doesn't match the theme (a
   visible tell). Set `allowClear={false}` when the field is required. This applies even to

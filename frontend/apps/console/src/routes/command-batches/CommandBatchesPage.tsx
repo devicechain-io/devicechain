@@ -118,7 +118,7 @@ export default function CommandBatchesPage() {
               aria-label={t('filterGroupLabel')}
             />
             <Combobox
-              className="h-9 w-40"
+              filter
               options={TARGET_KIND_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
               value={targetKind}
               onChange={setTargetKind}

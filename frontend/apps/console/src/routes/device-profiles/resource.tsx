@@ -23,7 +23,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage, typeCountLabel, StatusBadge } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  nameWithTokenColumn,
+  recordColumn,
   descriptionColumn,
   createdColumn,
   type RegistryResource,
@@ -57,6 +57,7 @@ import {
   type DetectionRule,
 } from '@/lib/api/device-management';
 import '@/i18n/lazy/deviceProfiles';
+import { recordName } from '@/lib/record-name';
 
 // The change-review panel and its catalog load only when the tab is opened, so the profile page's
 // first download does not carry a Preview feature most visits never open.
@@ -121,7 +122,7 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
           description: description.trim() || null,
           category: category.trim() || null,
         });
-        onDone(t('deviceProfiles:profileUpdatedToast', { token: entity.token }));
+        onDone(t('deviceProfiles:profileUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const request: Required<DeviceProfileCreateRequest> = {
           token: token.trim(),
@@ -132,7 +133,7 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
           location: null,
         };
         await createDeviceProfile(request);
-        onDone(t('deviceProfiles:profileCreatedToast', { token: request.token }));
+        onDone(t('deviceProfiles:profileCreatedToast', { token: recordName(request) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -306,7 +307,7 @@ export const deviceProfileResource: RegistryResource<DeviceProfile> = {
   tokenOf: (p) => p.token,
   nameOf: (p) => p.name ?? null,
   columns: [
-    nameWithTokenColumn<DeviceProfile>(),
+    recordColumn<DeviceProfile>(),
     { header: 'entities:deviceProfileColCategory', cell: (p) => p.category || <Dash /> },
     {
       header: 'entities:deviceProfileColUsedBy',

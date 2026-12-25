@@ -43,6 +43,7 @@ import {
   type IntegrationDraft,
 } from './integrationDraft';
 import '@/i18n/lazy/integrations';
+import { recordName } from '@/lib/record-name';
 
 const POINTER_EXAMPLE = { items: '/uplinks', time: '/time', frame: '/frame' };
 
@@ -98,7 +99,7 @@ export function IntegrationForm({
     try {
       if (editing) {
         await updateIntegration(entity.token, request ?? {});
-        onSaved?.(t('integrations:updatedToast', { token: entity.token }));
+        onSaved?.(t('integrations:updatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         onCreated?.(await createIntegration(integrationCreateRequest(token, draft)));
       }

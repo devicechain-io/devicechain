@@ -25,6 +25,7 @@ import { errMessage } from '@/routes/common';
 import { createDeviceType, updateDeviceType, type DeviceType } from '@/lib/api/device-management';
 import { listMaintenanceWindows } from '@/lib/api/maintenance-windows';
 import { maintenanceWindowArg } from './windowArg';
+import { recordName } from '@/lib/record-name';
 
 export function DeviceTypeForm({
   entity,
@@ -70,7 +71,7 @@ export function DeviceTypeForm({
           ...fields,
           ...(windowArg !== undefined && { maintenanceWindowToken: windowArg }),
         });
-        onDone(t('entities:deviceTypeUpdatedToast', { token: entity.token }));
+        onDone(t('entities:deviceTypeUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await createDeviceType({
@@ -78,7 +79,7 @@ export function DeviceTypeForm({
           ...fields,
           ...(windowArg !== undefined && { maintenanceWindowToken: windowArg }),
         });
-        onDone(t('entities:deviceTypeCreatedToast', { token: trimmed }));
+        onDone(t('entities:deviceTypeCreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));

@@ -40,6 +40,7 @@ import {
   type GeometryProblem,
   type Vertex,
 } from './geometry';
+import { recordName } from '@/lib/record-name';
 
 // The basemap now cascades (ADR-079): the tenant owns one, and these two keys are a
 // PERSONAL override on top of it — how someone tries a provider in their own browser
@@ -151,7 +152,7 @@ export function GeoFenceForm({
       };
       if (editing) {
         await updateGeoFence(entity.token, edited);
-        onDone(t('entities:geofenceUpdatedToast', { token: entity.token }));
+        onDone(t('entities:geofenceUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const created: Required<GeoFenceCreateRequest> = {
           token: token.trim(),
@@ -159,7 +160,7 @@ export function GeoFenceForm({
           ...edited,
         };
         await createGeoFence(created);
-        onDone(t('entities:geofenceCreatedToast', { token: created.token }));
+        onDone(t('entities:geofenceCreatedToast', { token: recordName(created) }));
       }
     } catch (err) {
       setFormError(errMessage(err));

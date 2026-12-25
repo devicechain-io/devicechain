@@ -4,10 +4,9 @@
 import { useTranslation } from 'react-i18next';
 import { Ban, CircleCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { setDeviceEnabled } from '@/lib/api/device-management';
-import { errMessage } from '@/routes/common';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 // DeviceEnabledAction disables an enabled device, or enables a disabled one, after the
 // operator confirms. Disabling is reversible but immediate: the device's events stop
@@ -20,28 +19,21 @@ export function DeviceEnabledAction({
   onChanged: () => void;
 }) {
   const { t } = useTranslation('devices');
-  const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const enable = !device.enabled;
 
-  const run = async () => {
-    if (
-      !(await confirm({
+  const run = () =>
+    confirmed(
+      {
         title: t(enable ? 'enableDeviceTitle' : 'disableDeviceTitle'),
-        description: t(enable ? 'enableDeviceConfirm' : 'disableDeviceConfirm', { token: device.token }),
+        description: t(enable ? 'enableDeviceConfirm' : 'disableDeviceConfirm', { token: recordLabel(device) }),
         confirmLabel: t(enable ? 'enableDevice' : 'disableDevice'),
         destructive: !enable,
-      }))
-    )
-      return;
-    try {
-      await setDeviceEnabled(device.token, enable);
-      toast(t(enable ? 'deviceEnabledToast' : 'deviceDisabledToast', { token: device.token }));
-      onChanged();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => setDeviceEnabled(device.token, enable),
+      t(enable ? 'deviceEnabledToast' : 'deviceDisabledToast', { token: recordName(device) }),
+      () => onChanged(),
+    );
 
   return (
     <Button variant="outline" size="sm" onClick={run}>

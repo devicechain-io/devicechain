@@ -29,12 +29,12 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { TrustAnchorForm } from './TrustAnchorForm';
 import { AnchorBadges } from './AnchorBadges';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -82,7 +82,6 @@ export default function TrustAnchorsPage() {
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colSubject')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colExpires')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colInUse')}</DataTableHeaderCell>
@@ -94,13 +93,8 @@ export default function TrustAnchorsPage() {
                   key={a.id}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/trust-anchors/${encodeURIComponent(a.token)}`}>
-                      {a.name || a.token}
-                    </DataTableLink>
-                  </DataTableCell>
                   <DataTableCell>
-                    <span className="font-mono text-xs text-foreground">{a.token}</span>
+                    <RecordCell record={a} to={`/trust-anchors/${encodeURIComponent(a.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="max-w-64 text-muted-foreground">
                     <TruncatedText>{a.subject}</TruncatedText>

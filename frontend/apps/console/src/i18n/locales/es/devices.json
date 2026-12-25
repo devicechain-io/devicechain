@@ -333,7 +333,6 @@
   "typeProfileDetachTitle": "Desvincular perfil",
   "typeProfileDetached": "Perfil desvinculado",
   "typeProfileIntro": "Un perfil es el contrato de capacidades reutilizable — métricas, comandos, reglas de detección y declaraciones de configuración y posición — que este tipo de dispositivo adopta. La autoría vive en el perfil; aquí eliges cuál usa este tipo.",
-  "typeProfileLoadError": "No se pudieron cargar los perfiles para elegir. Aún puedes crear uno abajo.",
   "typeProfileLoadingProfiles": "Cargando perfiles…",
   "typeProfileNoOtherProfiles": "No hay otros perfiles.",
   "typeProfileNoPermission": "No tienes permiso para cambiar el perfil de este tipo.",

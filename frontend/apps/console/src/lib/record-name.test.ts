@@ -1,0 +1,18 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { describe, expect, it } from 'vitest';
+import { recordLabel, recordName } from './record-name';
+
+describe('what a record is called', () => {
+  it('uses the name, and the ID for a record without one', () => {
+    expect(recordName({ token: 'pump-4', name: ' Pump 4 ' })).toBe('Pump 4');
+    expect(recordName({ token: 'pump-4', name: '  ' })).toBe('pump-4');
+    expect(recordName({ token: 'pump-4', name: null })).toBe('pump-4');
+  });
+
+  it('adds the ID where telling two records apart matters', () => {
+    expect(recordLabel({ token: 'pump-4', name: 'Pump 4' })).toBe('Pump 4 (pump-4)');
+    expect(recordLabel({ token: 'pump-4' })).toBe('pump-4');
+  });
+});

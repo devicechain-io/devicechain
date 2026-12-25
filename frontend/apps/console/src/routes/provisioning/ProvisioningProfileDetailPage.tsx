@@ -35,6 +35,7 @@ import { CertificateRenewalForm } from './CertificateRenewalForm';
 import { ProfileBadges } from './ProfileBadges';
 import { SecretReveal, type RevealedSecret } from './SecretReveal';
 import { DERIVED_TOKEN_PREFIX } from '@/routes/trust-anchors/anchorRules';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 export default function ProvisioningProfileDetailPage() {
   // The router hands the param over already decoded. Decoding it again turned a token
@@ -66,7 +67,7 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
     if (
       !(await confirm({
         title: t('rotateTitle'),
-        description: t('rotateConfirm', { token: profile.token, count: profile.provisionedDeviceCount }),
+        description: t('rotateConfirm', { token: recordLabel(profile), count: profile.provisionedDeviceCount }),
         confirmLabel: t('rotateAction'),
       }))
     )
@@ -106,7 +107,7 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
     if (
       !(await confirm({
         title: t('revokeTitle'),
-        description: t('revokeConfirm', { token: profile.token, count }),
+        description: t('revokeConfirm', { token: recordLabel(profile), count }),
         confirmLabel: t('revokeAction'),
       }))
     )
@@ -129,14 +130,14 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
     if (
       !(await confirm({
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: profile.token }),
+        description: t('deleteConfirm', { token: recordLabel(profile) }),
         confirmLabel: t('delete'),
       }))
     )
       return;
     try {
       await deleteProvisioningProfile(profile.token);
-      toast(t('deletedToast', { token: profile.token }));
+      toast(t('deletedToast', { token: recordName(profile) }));
       navigate('/provisioning-profiles');
     } catch (err) {
       // The server's refusal says what to do first ("revoke the profile's devices first").

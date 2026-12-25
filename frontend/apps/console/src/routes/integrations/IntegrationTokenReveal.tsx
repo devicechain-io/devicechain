@@ -22,6 +22,7 @@ import { CopyField } from '@/routes/provisioning/SecretReveal';
 import type { Integration } from '@/lib/api/integrations';
 import { ConnectSnippet } from './ConnectSnippet';
 import '@/i18n/lazy/integrations';
+import { recordName } from '@/lib/record-name';
 
 const ID_PREFIX = 'ig-reveal';
 const TOKEN_INPUT_ID = 'ig-reveal-token';
@@ -49,7 +50,7 @@ export function IntegrationTokenReveal({
     <RevealOnceDialog
       shot="integration-token"
       title={revealed.rotated ? t('revealRotatedTitle') : t('revealCreatedTitle')}
-      description={revealed.rotated ? t('revealRotatedBody', { token: revealed.integration.token }) : t('revealCreatedBody', { token: revealed.integration.token })}
+      description={revealed.rotated ? t('revealRotatedBody', { token: recordName(revealed.integration) }) : t('revealCreatedBody', { token: recordName(revealed.integration) })}
       onDone={onClose}
       doneLabel={t('revealClose')}
       className="max-w-2xl"

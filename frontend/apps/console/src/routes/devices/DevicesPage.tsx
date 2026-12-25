@@ -46,10 +46,10 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   DataTableRow,
   dataTableLinkedRow,
 } from '@/components/ui/data-table';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 // The URL parameters (and criteria fields) the provisioning filters ride on.
@@ -455,7 +455,6 @@ export default function DevicesPage() {
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colStatus')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colType')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colDescription')}</DataTableHeaderCell>
@@ -469,15 +468,9 @@ export default function DevicesPage() {
                     <StatusDot state={stateByToken.get(device.token)} />
                   </DataTableCell>
                   <DataTableCell>
-                    <DataTableLink to={`/devices/${encodeURIComponent(device.token)}`} className="font-mono text-xs text-foreground">
-                      {device.token}
-                    </DataTableLink>
-                  </DataTableCell>
-                  <DataTableCell className="font-medium text-foreground">
-                    <span className="inline-flex items-center gap-2">
-                      {device.name || '—'}
+                    <RecordCell record={device} to={`/devices/${encodeURIComponent(device.token)}`}>
                       {!device.enabled && <Badge variant="warning">{t('deviceDisabledBadge')}</Badge>}
-                    </span>
+                    </RecordCell>
                   </DataTableCell>
                   <DataTableCell>
                     <TypeCapsule appearance={appearanceOf(device.deviceType)} />

@@ -360,7 +360,7 @@ export default function AlarmsPage() {
       filters={
           <ListFilters values={[state, severity, ack, history]}>
             <Combobox
-              className="h-9 w-36"
+              filter
               placeholder={t('allStates')}
               ariaLabel={t('common:colStatus')}
               value={state}
@@ -368,7 +368,7 @@ export default function AlarmsPage() {
               options={stateOptions}
             />
             <Combobox
-              className="h-9 w-40"
+              filter
               placeholder={t('allSeverities')}
               ariaLabel={t('colSeverity')}
               value={severity}
@@ -376,7 +376,7 @@ export default function AlarmsPage() {
               options={severityOptions}
             />
             <Combobox
-              className="h-9 w-44"
+              filter
               placeholder={t('anyAck')}
               ariaLabel={t('colAcknowledged')}
               value={ack}
@@ -384,6 +384,7 @@ export default function AlarmsPage() {
               options={ackOptions}
             />
             {capability.data && !capability.error && <Combobox
+              filter
               ariaLabel={t('alarmMaintenance:historyFilter')} placeholder={t('alarmMaintenance:historyAny')}
               value={history} onChange={setFilter(HISTORY_PARAM)}
               options={historyOptions}

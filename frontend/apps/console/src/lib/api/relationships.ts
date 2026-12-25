@@ -159,50 +159,17 @@ export async function unassignDevice(edgeToken: string): Promise<boolean> {
   return data.removeEntityRelationships;
 }
 
-// List the devices attached to an asset — the REVERSE of listDeviceAssignments,
-// over exactly the same edges read from the other end.
-//
-// It exists because standing on an asset and asking "what is measuring this?" had
-// no answer in the console at all: assignment could only ever be seen from the
-// device side, so an operator holding an asset had to enumerate devices to find
-// the ones pointing at it. Nothing new is stored for this — the criteria simply
-// name the target instead of the source.
-//
-// The page is bounded like every other relationship read. An asset with more
-// attached devices than one page shows the first page; paging it is a later slice,
-// and the total is reported so the count is never misread as complete.
-export async function listAssetDevices(
-  assetToken: string,
+// The devices assigned to an asset, a customer or an area: the reverse of
+// listDeviceAssignments, over the same edges read from the other end. Refused to a member
+// limited to part of the tenant (the relationship graph is not served to them); the pages that
+// show it are never offered to one.
+export async function listAssignedDevices(
+  targetType: AssignmentTargetType,
+  target: string,
   opts: { pageNumber: number; pageSize: number },
 ): Promise<EntityRelationshipSearchResults> {
   const data = await gql('device-management', ENTITY_RELATIONSHIPS, {
-    criteria: {
-      sourceType: 'device',
-      targetType: 'asset',
-      target: assetToken,
-      relationshipType: ASSIGNED,
-      ...opts,
-    },
-  });
-  return data.entityRelationships;
-}
-
-// List the devices assigned to a customer — the devices whose data the customer's users
-// see. The same tracked "assigned" edges as listAssetDevices, read from the customer's
-// end. Requires device:read and is refused to a member limited to part of the tenant (the
-// relationship graph is not served to them); the customer page is never offered to one.
-export async function listCustomerDevices(
-  customerToken: string,
-  opts: { pageNumber: number; pageSize: number },
-): Promise<EntityRelationshipSearchResults> {
-  const data = await gql('device-management', ENTITY_RELATIONSHIPS, {
-    criteria: {
-      sourceType: 'device',
-      targetType: 'customer',
-      target: customerToken,
-      relationshipType: ASSIGNED,
-      ...opts,
-    },
+    criteria: { sourceType: 'device', targetType, target, relationshipType: ASSIGNED, ...opts },
   });
   return data.entityRelationships;
 }

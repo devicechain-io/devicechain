@@ -13,6 +13,7 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listAuthorities, createRole, updateRole, type AdminRole } from '@/lib/api/admin';
 import { errMessage } from '@/routes/common';
+import { recordName } from '@/lib/record-name';
 
 type Scope = 'system' | 'tenant';
 
@@ -79,7 +80,7 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
           description: description.trim() || null,
           authorities,
         });
-        onDone(t('roleUpdatedToast', { token: role.token }));
+        onDone(t('roleUpdatedToast', { token: recordName({ token: role.token, name }) }));
       } else {
         await createRole({
           scope,
@@ -88,7 +89,7 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
           description: description.trim() || undefined,
           authorities,
         });
-        onDone(t('roleCreatedToast', { token: token.trim() }));
+        onDone(t('roleCreatedToast', { token: recordName({ token: token.trim(), name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));

@@ -40,6 +40,7 @@ import {
   type ProfileDraft,
 } from './profileForm';
 import { DERIVED_TOKEN_PREFIX } from '@/routes/trust-anchors/anchorRules';
+import { recordName } from '@/lib/record-name';
 
 export function ProvisioningProfileForm({
   entity,
@@ -89,7 +90,7 @@ export function ProvisioningProfileForm({
     try {
       if (editing) {
         await updateProvisioningProfile(entity.token, request ?? {});
-        onSaved?.(t('provisioning:updatedToast', { token: entity.token }));
+        onSaved?.(t('provisioning:updatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         const issued = await createProvisioningProfile(profileCreateRequest(token, draft));
         onCreated?.(issued);

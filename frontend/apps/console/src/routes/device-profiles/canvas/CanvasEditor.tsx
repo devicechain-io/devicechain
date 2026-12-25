@@ -63,6 +63,7 @@ import { CanvasNodeView, type CanvasNodeData } from './nodes';
 import { NodeInspector } from './inspector';
 import { PreviewPanel } from './PreviewPanel';
 import '@/i18n/lazy/deviceProfiles';
+import { recordName } from '@/lib/record-name';
 
 const nodeTypes = { dc: CanvasNodeView };
 
@@ -384,7 +385,7 @@ function CanvasEditorInner({
         // the same, and the echo is the version with a stale-read race in it. metadata is
         // left alone for the same reason.
         await updateDetectionRule(entity.token, update);
-        onDone(t('canvasRuleUpdated', { token: entity.token }));
+        onDone(t('canvasRuleUpdated', { token: recordName(entity) }));
       } else {
         // A create names everything, because there is nothing yet to leave alone. A rule
         // authored on the canvas starts unscoped; the Form tab is where a scope is added.
@@ -396,7 +397,7 @@ function CanvasEditorInner({
           entityGroupVersion: null,
         };
         await createDetectionRule(created);
-        onDone(t('canvasRuleCreated', { token: created.token }));
+        onDone(t('canvasRuleCreated', { token: recordName(created) }));
       }
     } catch (err) {
       setFormError(errMessage(err));

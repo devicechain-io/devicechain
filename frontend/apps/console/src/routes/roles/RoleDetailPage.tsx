@@ -28,6 +28,7 @@ import {
   type TenantRole,
 } from '@/lib/api/members';
 import { memberErrorMessage } from '@/routes/members/memberErrors';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 // RoleDetailPage defines a new tenant role (/roles/new) or shows one (/roles/:token). A
 // role this tenant defined is edited here; an operator's role is shown read-only, because
@@ -80,7 +81,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
           description: description.trim() || null,
           authorities,
         });
-        toast(t('roleSavedToast', { token: role.token }));
+        toast(t('roleSavedToast', { token: recordName({ token: role.token, name }) }));
       } else {
         const created = token.trim();
         await createTenantRole({
@@ -89,7 +90,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
           description: description.trim() || undefined,
           authorities,
         });
-        toast(t('roleCreatedToast', { token: created }));
+        toast(t('roleCreatedToast', { token: recordName({ token: created, name }) }));
         navigate(`/roles/${encodeURIComponent(created)}`, { replace: true });
       }
     } catch (err) {
@@ -104,7 +105,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
     if (
       !(await confirm({
         title: t('deleteRoleTitle'),
-        description: t('deleteRoleConfirm', { token: role.token }),
+        description: t('deleteRoleConfirm', { token: recordLabel(role) }),
         confirmLabel: t('deleteRole'),
         destructive: true,
       }))
@@ -112,7 +113,7 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
       return;
     try {
       await deleteTenantRole(role.token);
-      toast(t('roleDeletedToast', { token: role.token }));
+      toast(t('roleDeletedToast', { token: recordName(role) }));
       navigate('/roles');
     } catch (err) {
       fail(err);

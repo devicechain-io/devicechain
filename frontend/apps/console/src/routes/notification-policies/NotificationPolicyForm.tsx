@@ -51,6 +51,7 @@ import {
   policyEditRequest,
   type PolicyDraft,
 } from './policyRequest';
+import { recordName } from '@/lib/record-name';
 
 function browserTimeZone(): string {
   try {
@@ -154,11 +155,11 @@ export function NotificationPolicyForm({
     try {
       if (editing) {
         await updateNotificationPolicy(entity.token, request ?? {}, entity.updatedAt);
-        onDone(t('entities:notificationPolicyUpdatedToast', { token: entity.token }));
+        onDone(t('entities:notificationPolicyUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await createNotificationPolicy(policyCreateRequest(trimmed, draft));
-        onDone(t('entities:notificationPolicyCreatedToast', { token: trimmed }));
+        onDone(t('entities:notificationPolicyCreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       const message = errMessage(err);

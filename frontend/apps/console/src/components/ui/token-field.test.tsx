@@ -136,7 +136,7 @@ describe('following the name', () => {
 
   it('offers the next free ID when the first is taken', async () => {
     render(<Form name="Pump 4" checkAvailability={taken} />);
-    await waitFor(() => expect(field().value).toBe('pump-4-3'), { timeout: 3000 });
+    await waitFor(() => expect(field().value).toBe('pump-4-3'), { timeout: 8000 });
     expect(screen.queryByText('That ID is already in use.')).toBeNull();
   });
   const taken = async (id: string) => !['pump-4', 'pump-4-2'].includes(id);

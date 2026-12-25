@@ -28,7 +28,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { errMessage, useReload } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
@@ -42,11 +42,12 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   DataTableRow,
   dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import '@/i18n/lazy/dashboards';
+import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -54,7 +55,7 @@ export default function DashboardsPage() {
   const { t } = useTranslation('dashboards');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   // Clone reads the source's DRAFT and creates a dashboard, both of which need
   // dashboard:write -- the check the editor's own Clone item uses. A read-only member is
   // not offered a button that can only fail.
@@ -90,26 +91,22 @@ export default function DashboardsPage() {
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
-    if (
-      !(await confirm({
+  const remove = (record: NamedRecord) =>
+    confirmed(
+      {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token }),
+        description: t('deleteConfirm', { token: recordLabel(record) }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteDashboard(token);
-      toast(t('deleted', { token }));
-      // Removing the last row of a page > 1 would strand the user on an empty
-      // page (rendered as the misleading "no dashboards" state); step back.
-      if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
-      else reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteDashboard(record.token),
+      t('deleted', { token: recordName(record) }),
+      () => {
+        // Removing the last row of a page > 1 would strand the user on an empty
+        // page (rendered as the misleading "no dashboards" state); step back.
+        if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
+        else reload();
+      },
+    );
 
   // Clone reads the stored draft and hands it to the import flow, so a clone is checked,
   // given a new token and created as a draft exactly like any other import.
@@ -207,10 +204,8 @@ export default function DashboardsPage() {
             <DataTableBody>
               {results.map((dashboard) => (
                 <DataTableRow key={dashboard.token} {...dataTableLinkedRow}>
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/dashboards/${encodeURIComponent(dashboard.token)}`}>
-                      {dashboard.name || dashboard.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={dashboard} to={`/dashboards/${encodeURIComponent(dashboard.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">
                     {dashboard.description || '—'}
@@ -248,7 +243,7 @@ export default function DashboardsPage() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => void remove(dashboard.token)}
+                        onClick={() => void remove(dashboard)}
                       >
                         <Trash2 size={14} /> {t('delete')}
                       </Button>

@@ -14,6 +14,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { listRoles, deleteRole } from '@/lib/api/admin';
 import { errMessage, useReload } from '@/routes/common';
 import { RoleForm } from '@/routes/admin/roles/RoleForm';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 // SCOPE_LABEL_KEY maps the role scope enum to its localized human-readable label.
 // The raw value is also the wire token used in the route and API calls, so only
@@ -56,14 +57,14 @@ function RoleDetail() {
     if (
       !(await confirm({
         title: t('deleteRoleTitle'),
-        description: t('deleteRoleConfirm', { scope: t(SCOPE_LABEL_KEY[role.scope as 'system' | 'tenant']), token: role.token }),
+        description: t('deleteRoleConfirm', { scope: t(SCOPE_LABEL_KEY[role.scope as 'system' | 'tenant']), token: recordLabel(role) }),
         confirmLabel: t('common:delete'),
       }))
     )
       return;
     try {
       const ok = await deleteRole(role.scope, role.token);
-      toast(ok ? t('roleDeletedToast', { token: role.token }) : t('roleNotFoundToast', { token: role.token }));
+      toast(ok ? t('roleDeletedToast', { token: recordName(role) }) : t('roleNotFoundToast', { token: recordName(role) }));
       navigate('/admin/roles');
     } catch (err) {
       toast(errMessage(err), 'error');

@@ -333,7 +333,6 @@
   "typeProfileDetachTitle": "解除关联配置文件",
   "typeProfileDetached": "已解除关联配置文件",
   "typeProfileIntro": "配置文件是可复用的能力契约，包括指标、命令、检测规则以及配置和位置声明，由此设备类型采用。编写工作在配置文件上进行；在这里，您选择此类型使用哪个配置文件。",
-  "typeProfileLoadError": "无法加载可供选择的配置文件。您仍可在下方新建一个。",
   "typeProfileLoadingProfiles": "正在加载配置文件…",
   "typeProfileNoOtherProfiles": "没有其他配置文件。",
   "typeProfileNoPermission": "您无权更改此类型的配置文件。",

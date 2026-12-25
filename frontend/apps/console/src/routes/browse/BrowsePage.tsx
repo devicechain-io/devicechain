@@ -51,6 +51,8 @@ import {
   DataTableHeaderCell,
   DataTableRow,
 } from '@/components/ui/data-table';
+import { recordName } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const PREVIEW_PAGE_SIZE = 25;
 
@@ -460,7 +462,6 @@ function SavedGroups({ family, version }: { family: string; version: number }) {
       ) : (
         <DataTable>
           <DataTableHead>
-            <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
             <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
             <DataTableHeaderCell>{t('selectorLabel')}</DataTableHeaderCell>
             <DataTableHeaderCell> </DataTableHeaderCell>
@@ -468,13 +469,11 @@ function SavedGroups({ family, version }: { family: string; version: number }) {
           <DataTableBody>
             {groups.map((g) => (
               <DataTableRow key={g.id}>
-                <DataTableCell className="font-medium text-foreground">
-                  <span className="flex items-center gap-2">
-                    {g.token}
+                <DataTableCell>
+                  <RecordCell record={g}>
                     <Badge variant="secondary">{t('dynamicBadge')}</Badge>
-                  </span>
+                  </RecordCell>
                 </DataTableCell>
-                <DataTableCell className="text-muted-foreground">{g.name || '—'}</DataTableCell>
                 <DataTableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
                   {g.selector ?? '—'}
                 </DataTableCell>
@@ -493,7 +492,7 @@ function SavedGroups({ family, version }: { family: string; version: number }) {
         shot="group-members"
         open={viewing !== null}
         onOpenChange={(open) => !open && setViewing(null)}
-        title={viewing ? t('membersOfTitle', { token: viewing.token }) : ''}
+        title={viewing ? t('membersOfTitle', { token: recordName(viewing) }) : ''}
       >
         {viewing && <GroupMembersView token={viewing.token} />}
       </FormDrawer>
@@ -560,7 +559,7 @@ function SaveGroupForm({
         token: token.trim(),
         name: name.trim() || undefined,
       });
-      toast(t('groupSaved', { token: token.trim() }));
+      toast(t('groupSaved', { token: recordName({ token: token.trim(), name }) }));
       onDone();
     } catch (err) {
       setFormError(errMessage(err));

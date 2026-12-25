@@ -34,6 +34,7 @@ import { IntegrationTokenReveal, type RevealedToken } from './IntegrationTokenRe
 import { ConnectSnippet } from './ConnectSnippet';
 import { UnregisteredDevicesPanel } from './UnregisteredDevicesPanel';
 import '@/i18n/lazy/integrations';
+import { recordName, recordLabel } from '@/lib/record-name';
 
 const ID_PREFIX = 'ig-detail';
 
@@ -78,7 +79,7 @@ function IntegrationDetail({
     if (
       !(await confirm({
         title: t('rotateTitle'),
-        description: t('rotateConfirm', { token: integration.token }),
+        description: t('rotateConfirm', { token: recordLabel(integration) }),
         confirmLabel: t('rotateAction'),
       }))
     )
@@ -101,14 +102,14 @@ function IntegrationDetail({
     if (
       !(await confirm({
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: integration.token }),
+        description: t('deleteConfirm', { token: recordLabel(integration) }),
         confirmLabel: t('delete'),
       }))
     )
       return;
     try {
       await deleteIntegration(integration.token);
-      toast(t('deletedToast', { token: integration.token }));
+      toast(t('deletedToast', { token: recordName(integration) }));
       navigate('/integrations');
     } catch (err) {
       setActionError(errMessage(err));

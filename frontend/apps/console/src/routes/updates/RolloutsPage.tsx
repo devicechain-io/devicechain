@@ -67,7 +67,7 @@ export default function RolloutsPage() {
       filters={
           <ListFilters values={[state]}>
             <Combobox
-              className="h-9 w-40"
+              filter
               options={STATES.map((s) => ({ value: s, label: rolloutStateLabel(t, s) }))}
               value={state}
               onChange={setState}

@@ -162,7 +162,7 @@ describe('creating a certificate profile', () => {
     expect(await screen.findByText('Certificate fleet')).toBeTruthy();
     expect(screen.queryByText('Rotate required')).toBeNull();
     expect(document.querySelector('[data-shot="provisioning-secret"]')).toBeNull();
-    expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('cert-fleet'));
+    expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('Certificate fleet'));
   });
 
   it('keeps Create off until an anchor is chosen', async () => {

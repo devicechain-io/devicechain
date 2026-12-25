@@ -80,6 +80,8 @@ interface ComboboxProps {
   // is currently selected. Referencing the value's span keeps both, even when a
   // native label also names the trigger.
   ariaLabel?: string;
+  /** A filter in the row above a list: as wide as its longest choice, and the row's height. */
+  filter?: boolean;
   className?: string;
 }
 
@@ -96,6 +98,7 @@ export function Combobox({
   disabled,
   allowClear = true,
   ariaLabel,
+  filter,
   className,
 }: ComboboxProps) {
   const { t } = useTranslation('common');
@@ -115,6 +118,9 @@ export function Combobox({
 
   const filtered = useMemo(() => filterOptions(options, query), [options, query]);
   const selected = options.find((o) => o.value === value) ?? null;
+  const longest = filter
+    ? options.map(optionLabel).reduce((a, b) => (b.length > a.length ? b : a), placeholderText)
+    : undefined;
   const showClear = allowClear && !!selected && !disabled;
 
   // Reset the search and highlight each time the popover opens.
@@ -167,12 +173,14 @@ export function Combobox({
             aria-labelledby={ariaLabel ? `${labelId} ${valueId}` : fieldLabelId ? `${fieldLabelId} ${valueId}` : undefined}
             disabled={disabled}
             data-state={open ? 'open' : 'closed'}
-            className={cn(triggerClasses, 'max-sm:min-h-10 max-sm:max-w-full [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', selected?.wrap && 'h-auto min-h-10', showClear && 'pe-8 max-sm:pe-11', className)}
+            className={cn(triggerClasses, 'max-sm:min-h-10 max-sm:max-w-full [@media(hover:none)]:h-auto [@media(hover:none)]:min-h-10', selected?.wrap && 'h-auto min-h-10', filter && 'h-9 sm:w-auto sm:max-w-72', showClear && 'pe-8 max-sm:pe-11', className)}
           >
             <span
               id={valueId}
               ref={valueRef}
-              className={cn(selected?.wrap ? 'min-w-0 break-all text-left' : 'truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere', !selected && 'text-muted-foreground')}
+              // The longest choice sits in the box unseen, so picking another one does not move the row.
+              data-longest={longest}
+              className={cn(filter && 'text-left after:invisible after:block after:h-0 after:overflow-hidden after:content-[attr(data-longest)]', selected?.wrap ? 'min-w-0 break-all text-left' : 'truncate [@media(hover:none)]:whitespace-normal [@media(hover:none)]:wrap-anywhere', !selected && 'text-muted-foreground')}
             >
               {selected ? optionLabel(selected) : placeholderText}
             </span>

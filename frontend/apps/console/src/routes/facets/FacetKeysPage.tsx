@@ -34,7 +34,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { errMessage, useReload } from '@/routes/common';
@@ -72,7 +72,7 @@ const FAMILY_LABEL_KEY: Record<string, string> = {
 export default function FacetKeysPage() {
   const { t } = useTranslation('facets');
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'device:write');
   const [filter, setFilter] = useState<string | undefined>(undefined);
@@ -89,23 +89,17 @@ export default function FacetKeysPage() {
   // plain string by codegen, so the map lookup isn't compile-total.
   const familyLabel = (mt: string) => (FAMILY_LABEL_KEY[mt] ? t(FAMILY_LABEL_KEY[mt]) : mt);
 
-  const remove = async (fk: FacetKey) => {
-    if (
-      !(await confirm({
+  const remove = (fk: FacetKey) =>
+    confirmed(
+      {
         title: t('deleteTitle'),
         description: t('deleteConfirm', { memberType: familyLabel(fk.memberType), key: fk.key }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteFacetKey(fk.memberType, fk.key);
-      toast(t('deleted', { key: fk.key }));
-      reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteFacetKey(fk.memberType, fk.key),
+      t('deleted', { key: fk.key }),
+      () => reload(),
+    );
 
   return (
     <PageShell

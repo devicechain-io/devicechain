@@ -119,6 +119,7 @@ import {
 import { useIsMobile } from '@/lib/hooks/use-mobile';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useAuth } from '@/auth/AuthProvider';
 import { updateDashboard, deleteDashboard } from '@/lib/api/dashboards';
 import type { DashboardSetting } from '@/gql/dashboard-management/graphql';
@@ -138,6 +139,7 @@ import { useEditHistory, type EditAction, type EditHistoryControls, type EditLab
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
+import { recordLabel } from '@/lib/record-name';
 
 const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
 const StateEditor = lazy(() => import('./StateEditor'));
@@ -546,6 +548,7 @@ export function DashboardWorkspace({
   const { t } = useTranslation(['dashboards', 'common']);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const confirmed = useConfirmedAction();
   const confirm = useConfirm();
   const compact = useIsMobile(640);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -1021,24 +1024,18 @@ export function DashboardWorkspace({
     }
   };
 
-  const remove = async () => {
-    if (
-      !(await confirm({
+  const remove = () =>
+    confirmed(
+      {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token }),
+        description: t('deleteConfirm', { token: recordLabel({ token, name: heading }) }),
         confirmLabel: t('delete'),
         returnFocusTo: actionsTrigger.current,
-      }))
-    )
-      return;
-    try {
-      await deleteDashboard(token);
-      toast(t('deleted', { token }));
-      navigate('/dashboards');
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteDashboard(token),
+      t('deleted', { token: heading }),
+      () => navigate('/dashboards'),
+    );
 
   // Shown in BOTH modes so an unsaved edit is never disguised: after Done, view
   // mode still renders `working` (the dirty copy), so without this the user sees

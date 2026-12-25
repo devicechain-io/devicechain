@@ -29,7 +29,6 @@
   "colorText": "Texto",
   "copyAria": "Copiar {{value}} al portapapeles",
   "copyFailed": "No se pudo copiar al portapapeles",
-  "copyTitle": "Copiar “{{value}}”",
   "dateTimeApply": "Aplicar",
   "dateTimeCalendarKeys": "Usa las flechas para moverte por días o semanas. Usa Re Pág o Av Pág para cambiar de mes. Mantén pulsada Mayús para cambiar de año.",
   "dateTimeChangeValue": "{{choose}}. Valor actual: {{value}}",

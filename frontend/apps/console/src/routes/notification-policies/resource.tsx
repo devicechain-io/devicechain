@@ -3,8 +3,7 @@
 
 import { useTranslation } from 'react-i18next';
 import {
-  tokenColumn,
-  nameColumn,
+  recordColumn,
   type RegistryResource,
 } from '@/components/registry';
 import {
@@ -35,8 +34,7 @@ export const notificationPolicyResource: RegistryResource<NotificationPolicyReco
   tokenOf: (p) => p.token,
   nameOf: (p) => p.name,
   columns: [
-    tokenColumn<NotificationPolicyRecord>(),
-    nameColumn<NotificationPolicyRecord>(),
+    recordColumn<NotificationPolicyRecord>(),
     {
       header: 'entities:notificationPolicyColEnabled',
       cell: (p) => <EnabledCell enabled={p.enabled} />,

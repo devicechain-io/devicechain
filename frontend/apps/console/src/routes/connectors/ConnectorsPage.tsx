@@ -28,7 +28,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { errMessage, useReload } from '@/routes/common';
@@ -40,7 +40,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -53,6 +52,8 @@ import {
   editorSecretArg,
   type ConnectorEditorState,
 } from './ConnectorConfigForm';
+import { recordName, recordLabel, type NamedRecord } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -64,7 +65,7 @@ export default function ConnectorsPage() {
   const { t } = useTranslation('connectors');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'connector:write');
   const [pageNumber, setPageNumber] = useState(1);
@@ -77,24 +78,20 @@ export default function ConnectorsPage() {
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
-    if (
-      !(await confirm({
+  const remove = (record: NamedRecord) =>
+    confirmed(
+      {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token }),
+        description: t('deleteConfirm', { token: recordLabel(record) }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteConnector(token);
-      toast(t('deleted', { token }));
-      if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
-      else reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteConnector(record.token),
+      t('deleted', { token: recordName(record) }),
+      () => {
+        if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
+        else reload();
+      },
+    );
 
   return (
     <PageShell
@@ -140,10 +137,8 @@ export default function ConnectorsPage() {
                   key={c.token}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/connectors/${encodeURIComponent(c.token)}`}>
-                      {c.name || c.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={c} to={`/connectors/${encodeURIComponent(c.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{typeLabel(c.type)}</DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">
@@ -156,7 +151,7 @@ export default function ConnectorsPage() {
                         size="sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void remove(c.token);
+                          void remove(c);
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                       >

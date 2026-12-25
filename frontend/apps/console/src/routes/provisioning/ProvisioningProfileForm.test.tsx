@@ -236,7 +236,7 @@ describe('editing a provisioning profile', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Allow new devices' }));
     await waitFor(() => expect(submit('Save changes').disabled).toBe(false));
     fireEvent.click(submit('Save changes'));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Provisioning profile “acme-fleet” updated'));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Provisioning profile “Acme fleet” updated'));
     expect(writes).toEqual([
       {
         op: 'UpdateProvisioningProfile',
