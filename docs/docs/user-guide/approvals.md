@@ -18,7 +18,7 @@ An item appears only when you may decide it now. Something you proposed that ano
 | Item | What waits | You need |
 | --- | --- | --- |
 | **Alarm action** | An agent asks to acknowledge or clear alarms. | `alarm:read`, `alarm:write` and approver standing in the agent policy |
-| **Device command** | An agent asks to send a command. | `command:read` and `command:write` |
+| **Device command** | An agent asks to send a command. | `command:read`, `command:write` and approver standing in the agent policy |
 | **Automation change** | A [change review](../concepts/automation-change-review.md) of a profile's rules needs a person's approval. | `device:read`, `device:write` and `event:read` |
 | **Publish protection change** | Someone proposed to loosen a profile's protection. | `device:read` and `device:write` |
 | **Bulk change** | A [bulk change](../guides/bulk-changes.md) is planned and waits to be started. | `device:read`, `device:write` and `fleet:operate`; for firmware also `artifact:read` and `artifact:write` |

@@ -18,7 +18,7 @@ sidebar_position: 3
 | 事项 | 等待什么 | 您需要 |
 | --- | --- | --- |
 | **告警操作** | 代理请求确认或清除告警。 | `alarm:read`、`alarm:write`，以及代理策略中的批准者资格 |
-| **设备命令** | 代理请求发送命令。 | `command:read` 和 `command:write` |
+| **设备命令** | 代理请求发送命令。 | `command:read`、`command:write`，以及代理策略中的批准者资格 |
 | **自动化变更** | 配置文件规则的[变更审阅](../concepts/automation-change-review.md)需要有人批准。 | `device:read`、`device:write` 和 `event:read` |
 | **发布保护变更** | 有人提议放宽某个配置文件的保护。 | `device:read` 和 `device:write` |
 | **批量变更** | [批量变更](../guides/bulk-changes.md)已完成规划，等待启动。 | `device:read`、`device:write` 和 `fleet:operate`；固件还需要 `artifact:read` 和 `artifact:write` |
