@@ -385,9 +385,14 @@ func TestDispatchClientServesAFullInstance(t *testing.T) {
 					}
 					without, longest = append(without, missing), max(longest, time.Since(began))
 				}
+				mu.Lock()
+				inSweeps := len(asked)
+				mu.Unlock()
 				t.Logf("tenants without credentials in each sweep: %v; longest sweep waited %s; %.1f requests in 10 s", without, longest,
-					float64(len(asked))/float64(sweeps*3))
+					float64(inSweeps)/float64(sweeps*3))
 				time.Sleep(time.Hour) // the queue ends
+				mu.Lock()
+				defer mu.Unlock()
 				require.LessOrEqual(t, longest, dispatchWait, "every other tenant in the sweep waits this long")
 				require.LessOrEqual(t, most, 2, "the pod's other connections stay free")
 				if dead {
