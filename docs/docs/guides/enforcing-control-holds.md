@@ -178,6 +178,8 @@ If a tenant still enforces when pods of another release start, its enforcement s
 
 Applying changed values with `dcctl upgrade` on the same release does not need this, as long as every restarted pod of user-management, device-management and command-delivery is ready again within five minutes.
 
+Command-delivery starts only once user-management and device-management answer it. When all of them restart together, commands of every tenant resume a little after device-management is back.
+
 ## When a tenant cannot be switched {#blockers}
 
 | Blocker | Meaning |
