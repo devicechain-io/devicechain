@@ -224,6 +224,8 @@ func (api *Api) AdvanceWindows(ctx context.Context) (AdvanceResult, error) {
 	var out AdvanceResult
 	now := api.now()
 	// 🔴 A TENANT-ISOLATION BYPASS, and it is one SELECT of ids and tenants, as in AdvanceRollouts.
+	// Which windows are due is a question across every tenant; advanceWindow claims and sends each one
+	// under core.WithTenant(that assignment's own tenant).
 	var due []assignmentWindowDue
 	if err := api.RDB.DB(core.WithSystemContext(ctx)).Select("id", "tenant_id").Where("window_due_at <= ?", now).
 		Order("window_due_at ASC, id ASC").Limit(windowsPerPass).Find(&due).Error; err != nil {
