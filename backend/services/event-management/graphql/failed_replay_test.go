@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	gql "github.com/graph-gophers/graphql-go"
@@ -121,7 +122,7 @@ func TestFailedReplayMutationReportsReleaseLock(t *testing.T) {
 	for _, dryRun := range []bool{true, false} {
 		result := schema.Exec(ctx, query, "", map[string]any{"dryRun": dryRun})
 		require.Len(t, result.Errors, 1)
-		require.Equal(t, "Failed-event replay is not available in this release; it is planned for a later release.", result.Errors[0].Message)
+		require.Equal(t, config.FailedEventReplayUnavailableMessage, result.Errors[0].Message)
 	}
 }
 

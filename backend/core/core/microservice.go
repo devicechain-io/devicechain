@@ -1027,17 +1027,20 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 			return fmt.Errorf("instance configuration invalid: %w", err)
 		}
 	}
-	if cfg.Infrastructure.Messaging.FailedEventReplay {
-		// Lock the effective switch off before any service can use it, including
-		// ingest areas that would otherwise request shared reading admission.
-		cfg.Infrastructure.Messaging.FailedEventReplay = false
+	activation, err := config.FailedReplayActivation(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("instance configuration invalid: %w", err)
+	}
+	inDocument := cfg.Infrastructure.Messaging.FailedEventReplay
+	cfg.Infrastructure.Messaging.FailedEventReplay = activation != 0
+	if inDocument && activation == 0 {
 		if purpose == config.PurposeRuntime {
 			ms.failedReplayUnavailableOnce.Do(func() {
-				logger.Warn().Msg(config.FailedEventReplayUnavailableMessage)
+				logger.Warn().Msg(config.FailedEventReplaySettingMessage)
 				switch ms.FunctionalArea {
 				case "device-management", "event-management":
 					ms.NewGaugeVec("failed_event_replay_unavailable", "Whether configured failed-event replay is unavailable.",
-						[]string{"reason"}).WithLabelValues("not_available_in_this_release").Set(1)
+						[]string{"reason"}).WithLabelValues("not_switched_on").Set(1)
 				}
 			})
 		}

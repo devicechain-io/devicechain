@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +31,9 @@ func ProbeReplayResolver(ctx context.Context, conn *nats.Conn, instance string) 
 			}
 		}
 	})
-	_, err := replayDeviceIDWatermark(ctx, conn, instance)
+	msg := nats.NewMsg(messaging.ReplayResolveSubject(instance))
+	msg.Header.Set(messaging.HeaderReplayProbe, "1")
+	_, err := conn.RequestMsgWithContext(ctx, msg)
 	select {
 	case <-denied:
 		return ErrReplayResolverPermission
@@ -69,20 +70,4 @@ func ReplayResolver(manager *messaging.NatsManager, instance, key string) func(c
 		result.Resolved = response.Data
 		return result, err
 	}
-}
-
-// ReplayDeviceIDWatermark is read through the dedicated replay connection
-// before event-management starts consuming resolved events.
-func ReplayDeviceIDWatermark(ctx context.Context, manager *messaging.NatsManager, instance string) (uint64, error) {
-	return replayDeviceIDWatermark(ctx, manager.Conn(), instance)
-}
-
-func replayDeviceIDWatermark(ctx context.Context, conn *nats.Conn, instance string) (uint64, error) {
-	msg := nats.NewMsg(messaging.ReplayResolveSubject(instance))
-	msg.Header.Set(messaging.HeaderReplayWatermark, "request")
-	reply, err := conn.RequestMsgWithContext(ctx, msg)
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseUint(reply.Header.Get(messaging.HeaderReplayWatermark), 10, 63)
 }

@@ -937,13 +937,18 @@ type MessagingConfiguration struct {
 	// absorb it, DETECT applies it.
 	Envelopes EnvelopesConfiguration
 
-	// FailedEventReplay is recognized in mounted documents so this release can
-	// report a stale setting while keeping replay off.
+	// FailedEventReplay says whether this pod runs with failed-event replay on. The loader sets
+	// it from EnvFailedReplayActivation; a value in the mounted document is ignored, because an
+	// earlier release's pods read the same document.
 	FailedEventReplay bool
 }
 
-// FailedEventReplayUnavailableMessage is the refusal shown for replay in this release.
-const FailedEventReplayUnavailableMessage = "Failed-event replay is not available in this release; it is planned for a later release."
+// FailedEventReplayUnavailableMessage is what a caller is told while replay is off.
+const FailedEventReplayUnavailableMessage = "Failed-event replay is off on this instance. An operator switches it on with dcctl upgrade --failed-event-replay."
+
+// FailedEventReplaySettingMessage refuses a setting that would switch replay on without the
+// restart dcctl makes first.
+const FailedEventReplaySettingMessage = "Failed-event replay cannot be set in the configuration document, Helm values or a values overlay. Switch it on with dcctl upgrade --failed-event-replay."
 
 // EnvelopesConfiguration is MessagingConfiguration.Envelopes.
 type EnvelopesConfiguration struct {

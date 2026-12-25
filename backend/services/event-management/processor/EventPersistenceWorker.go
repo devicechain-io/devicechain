@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -30,8 +29,7 @@ type EventPersistenceWorker struct {
 	Unpersisted <-chan messaging.Message
 	Invalid     func(error, messaging.Message, func(error))
 
-	replayEnabled    bool
-	incarnationFloor uint64
+	replayEnabled bool
 	// Failed reports a terminal persistence failure. Both report callbacks call complete
 	// once with the publication outcome, leaving source settlement to the worker.
 	Failed func(tenant string, reason uint, event resolvedevent.ResolvedEvent, err error, correlationID, dedupID string, complete func(error))
@@ -438,15 +436,6 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 		AltId:         rdb.NullStrOf(event.AltId),
 		ProcessedTime: event.ProcessedTime,
 		EventType:     event.EventType,
-	}
-	// Identity follows the authenticated sender's allocation at activation.
-	// Source coverage can advance independently as broker streams are recreated.
-	if ep.replayEnabled && event.DeviceIncarnation > ep.incarnationFloor && event.SenderPrincipalKind != nil &&
-		*event.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
-		if event.DeviceIncarnation > math.MaxInt64 {
-			return model.Event{}, fmt.Errorf("%w: device incarnation exceeds bigint", ErrDeterministic)
-		}
-		pevent.DeviceIncarnation = event.DeviceIncarnation
 	}
 	// Give the event an identity of its own, derived from its content, BEFORE anything is
 	// written — the base event, its payload rows and its anchors all key off it, so it has

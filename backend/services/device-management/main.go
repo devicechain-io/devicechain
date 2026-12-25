@@ -1047,7 +1047,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		if err != nil {
 			return err
 		}
-		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key, Api.ReplayDeviceIDWatermark); err != nil {
+		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key); err != nil {
 			broker.Close()
 			return err
 		}

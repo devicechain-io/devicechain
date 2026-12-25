@@ -36,7 +36,7 @@ func checkFailedReplayDocumentMap(doc map[string]any, strip bool) (bool, error) 
 		for key, value := range messaging {
 			if strings.EqualFold(key, "failedEventReplay") {
 				if value == true {
-					return false, errors.New(config.FailedEventReplayUnavailableMessage)
+					return false, errors.New(config.FailedEventReplaySettingMessage)
 				}
 				if strip {
 					delete(messaging, key)
@@ -51,7 +51,7 @@ func checkFailedReplayDocumentMap(doc map[string]any, strip bool) (bool, error) 
 func refuseFailedReplayValues(values map[string]any) error {
 	for key, value := range values {
 		if strings.EqualFold(key, "failedEventReplayEnabled") && value == true {
-			return errors.New(config.FailedEventReplayUnavailableMessage)
+			return errors.New(config.FailedEventReplaySettingMessage)
 		}
 	}
 	for _, doc := range foldedConfigMaps(values, "instance", "config") {
@@ -273,7 +273,7 @@ func refuseFailedReplayDocument(raw []byte) (failedReplayScan, error) {
 	}
 	switch {
 	case scan.enabled:
-		return scan, errors.New(config.FailedEventReplayUnavailableMessage)
+		return scan, errors.New(config.FailedEventReplaySettingMessage)
 	case scan.duplicate != "":
 		return scan, fmt.Errorf("the instance configuration document has the key %s. A JSON reader keeps only one of "+
 			"the two, and which one differs between readers, so the document means different things to dcctl and to "+

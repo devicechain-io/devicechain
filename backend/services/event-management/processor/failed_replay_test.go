@@ -24,7 +24,7 @@ import (
 
 func TestReplayPersistenceArchiveRequiresTrackedSource(t *testing.T) {
 	api := newFailedStore(t).Api
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}, &model.Event{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.ReplayBudget{}, &model.Event{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PERSISTENCE}
@@ -86,9 +86,9 @@ func TestReplayPersistenceArchiveRequiresTrackedSource(t *testing.T) {
 	require.Nil(t, prepared)
 	require.Equal(t, model.ReplayNotReplayable, item.Status)
 	require.Equal(t, "SOURCE_COVERAGE_UNVERIFIED", item.DetailCode)
-	cutoffs, err := api.ReplayCutoffs(ctx)
-	require.NoError(t, err)
-	require.Empty(t, cutoffs)
+	var cutoffs int64
+	require.NoError(t, api.RDB.Database.Model(&model.ReplayCutoff{}).Count(&cutoffs).Error)
+	require.Zero(t, cutoffs)
 }
 
 func TestLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T) {
@@ -111,14 +111,13 @@ func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) 
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 7, &direct, "inbound-events:1:2:0"
 	worker.replayEnabled = true
-	worker.incarnationFloor = 7
 	_, err = worker.PersistEvent(ctx, event)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "a mixed-version redelivery must keep its event key")
 
-	require.NoError(t, api.RecordReplayCutoff(ctx, model.ReplayCutoff{
+	require.NoError(t, api.ActivateReplay(ctx, 1, []model.ReplayCutoff{{
 		Route: "inbound-events", Generation: 1, LastSequence: 2,
-	}))
+	}}))
 	resend := batchEvent(1, useAltID, batchT0)
 	if useAltID {
 		resend = batchEvent(2, true, batchT0)
@@ -128,39 +127,22 @@ func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) 
 	_, err = worker.PersistEvent(ctx, resend)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "a same-device resend keeps its deduplication across activation")
-
-	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:4:0"
-	_, err = worker.PersistEvent(ctx, event)
-	require.NoError(t, err)
-	if useAltID {
-		require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "alternate IDs share the live device key")
-	} else {
-		require.EqualValues(t, 2, tenantEvents(t, db, "acme"), "a certified successor uses its own content-derived key")
-	}
 }
 
-func TestReplayEventIdentityIncludesDeviceIncarnation(t *testing.T) {
-	worker, db, _ := newFencedPersistenceWorker(t)
-	worker.replayEnabled = true
-	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+// Switching replay on changes no event ID, so an event stored before it and one replayed after
+// it meet on the same row.
+func TestReplayTrackingKeepsEventIDs(t *testing.T) {
+	worker, _, _ := newFencedPersistenceWorker(t)
 	ctx := core.WithTenant(context.Background(), "acme")
 	event := batchEvent(1, false, batchT0)
+	before, err := worker.baseEvent(ctx, event)
+	require.NoError(t, err)
+	worker.replayEnabled = true
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 4, &direct, "inbound-events:1:2:0"
-	predecessor, err := worker.baseEvent(ctx, event)
+	after, err := worker.baseEvent(ctx, event)
 	require.NoError(t, err)
-	_, err = worker.PersistEvent(ctx, event)
-	require.NoError(t, err)
-	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:3:0"
-	successor, err := worker.baseEvent(ctx, event)
-	require.NoError(t, err)
-	require.NotEqual(t, predecessor.EventId, successor.EventId)
-	_, err = worker.PersistEvent(ctx, event)
-	require.NoError(t, err)
-	require.EqualValues(t, 2, tenantEvents(t, db, "acme"))
-	var stored []uint64
-	require.NoError(t, db.WithContext(ctx).Model(&model.Event{}).Order("device_incarnation").Pluck("device_incarnation", &stored).Error)
-	require.Equal(t, []uint64{4, 8}, stored)
+	require.Equal(t, before, after)
 }
 
 func TestReplayRejectsIneligibleBeforeDispatch(t *testing.T) {
@@ -208,7 +190,7 @@ func TestReplayArchiveRequiresExactTenantSubjectAndPosition(t *testing.T) {
 
 func TestReplayPreviewDoesNotWriteAndReportsExactArchiveExpiry(t *testing.T) {
 	api := newFailedStore(t).Api
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}, &model.Event{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.ReplayBudget{}, &model.Event{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PERSISTENCE}
@@ -321,7 +303,7 @@ func TestReplayWriterUsesOriginalSourceAndCanonicalEventKeys(t *testing.T) {
 func TestReplayFilterCountsEveryRefusalAgainstCandidateLimit(t *testing.T) {
 	api := newFailedStore(t).Api
 	ctx := core.WithTenant(context.Background(), "acme")
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
 	now := time.Now()
 	for i := range model.MaxReplayItems + 1 {
 		_, err := api.InsertFailedEventRecord(ctx, &model.FailedEventRecord{
@@ -344,7 +326,7 @@ func TestReplayFilterCountsEveryRefusalAgainstCandidateLimit(t *testing.T) {
 func TestReplayClaimIsAuditedAsWorkerForTheJob(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	id, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "submitter"}, []model.ReplayItem{
 		{FailureID: "failure", Status: model.ReplayPending},
@@ -364,7 +346,7 @@ func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	worker.replayEnabled = true
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}, &model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayReceipt{}, &model.ReplayCutoff{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	id, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "submitter"}, []model.ReplayItem{
 		{FailureID: "failure", Status: model.ReplayPending},
@@ -379,7 +361,7 @@ func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 	archivedAt := time.Now().UTC()
 	failure := model.FailedEventRecord{TenantScoped: rdb.TenantScoped{TenantId: "acme"}, RecordSeq: 42, OccurredTime: archivedAt}
 	engine := FailedReplay{
-		API: api, Instance: "inst", Ceiling: fixedReplayCeiling(1, 10, 10),
+		API: api, Instance: "inst", Activation: 1,
 		DeviceLock: func(ctx context.Context, key string, run func(context.Context) error) error {
 			require.Equal(t, messaging.ReplayDeviceLock("acme", event.SourceDeviceToken), key)
 			return run(ctx)
@@ -393,6 +375,7 @@ func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 			}}, nil
 		},
 	}
+	require.NoError(t, api.ActivateReplay(ctx, 1, []model.ReplayCutoff{{Route: "inbound-events", Generation: 1, LastSequence: 1}}))
 	require.NoError(t, engine.commitItem(ctx, "acme", *item, &event, &failure))
 	base, err := worker.baseEvent(ctx, event)
 	require.NoError(t, err)
@@ -439,7 +422,7 @@ func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {
 	}{{"preview", true}, {"live", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newFailedStore(t).Api
-			require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
+			require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
 			replay := FailedReplay{API: api}
 			ctx := core.WithTenant(context.Background(), "acme")
 			source := "device-management"

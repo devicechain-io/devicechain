@@ -28,7 +28,6 @@ func TestInitializerServesWithReplayDormantAndLeftoverQuotaMount(t *testing.T) {
 	const instance = "replay-dormant"
 	broker := permtest.Start(t, instance)
 	store := stubEventStore(t)
-	t.Setenv("DC_REPLAY_WRITER_ROLLOUT", "Recreate")
 	t.Setenv("DC_READING_QUOTA_LISTEN", "127.0.0.1:0")
 	t.Setenv("DC_READING_QUOTA_AUTHORITY_DIR", t.TempDir())
 	require.ErrorContains(t, readingquota.RequireReplayActivation(), "live publisher rollout fence")
@@ -68,7 +67,6 @@ func TestInitializerServesWithReplayDormantAndLeftoverQuotaMount(t *testing.T) {
 	Microservice.UseMetricsRegistry(prometheus.NewRegistry())
 	Microservice.InstanceConfiguration.Persistence.Tsdb = store
 	Microservice.InstanceConfiguration.Infrastructure.Nats = broker.NatsConfiguration("event-management")
-	Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = true
 	Microservice.MicroserviceConfigurationRaw = []byte(`{"anchorSweepIntervalSeconds":0,"calculatedBackfill":{"enabled":false}}`)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

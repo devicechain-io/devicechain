@@ -61,9 +61,8 @@ type EventPersistenceProcessor struct {
 	FailedEventsWriter   messaging.MessageWriter
 	Api                  emmodel.EventManagementApi
 
-	replayEnabled    bool
-	incarnationFloor uint64
-	tenantLookup     tenantLifecycleLookup
+	replayEnabled bool
+	tenantLookup  tenantLifecycleLookup
 
 	// invalidFence reads the erasure fence for an unreadable message's tenant before its
 	// report is published (see OnInvalidEvent and WithInvalidEventFence). Nil reads as a
@@ -294,11 +293,11 @@ func WithInvalidEventFence(fence func(ctx context.Context, tenant string) error)
 // unreadable message, and no longer.
 const invalidFenceTimeout = 2 * time.Second
 
-// WithReplayTracking claims live receipts and preserves legacy keys for previously allocated device IDs.
-func WithReplayTracking(floor uint64) ProcessorOption {
+// WithReplayTracking makes every stored event claim its source's receipt, so a later replay of
+// the same source is a duplicate.
+func WithReplayTracking() ProcessorOption {
 	return func(eproc *EventPersistenceProcessor) {
 		eproc.replayEnabled = true
-		eproc.incarnationFloor = floor
 	}
 }
 
@@ -480,7 +479,6 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
 		resolver.replayEnabled = eproc.replayEnabled
-		resolver.incarnationFloor = eproc.incarnationFloor
 		resolver.MaxBatch = eproc.persistence.MaxBatch
 		resolver.Linger = eproc.persistence.Linger()
 		resolver.Halt = eproc.procCtx.Done()

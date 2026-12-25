@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -182,32 +180,46 @@ func newFailedEventsIndexer(reader messaging.MessageReader) *processor.FailedEve
 	return ix
 }
 
-// Kubernetes starts a Recreate Deployment's new replicas only after the
-// previous pods have terminated. The chart supplies this attestation as part
-// of that rollout strategy. A flag change alone cannot establish coverage.
-func requireReplayWriterDrain(ctx context.Context) error {
-	if os.Getenv("DC_REPLAY_WRITER_ROLLOUT") != "Recreate" {
-		return errors.New("failed-event replay requires a Recreate rollout to drain previous event writers")
+// openReplay connects failed-event replay and records its activation, before this pod stores
+// anything. With replay off it leaves the mark that ends any earlier activation instead: from
+// here on this pod stores events without receipts.
+func openReplay(ctx context.Context, nmgr *messaging.NatsManager) ([]processor.ProcessorOption, error) {
+	if failedReplay == nil {
+		return nil, Api.CloseReplayActivations(ctx)
 	}
-	_, err := replayCeilingAfterPublisherRolloutFence(ctx)
-	return err
-}
-
-// The shared rollout fence will supply activation evidence for every enabled live
-// publisher and both writer areas. Replay also needs an authority-versioned ceiling
-// source. The cached governance resolver has no such version.
-func replayCeilingAfterPublisherRolloutFence(ctx context.Context) (processor.ReplayCeilingSource, error) {
-	if err := ctx.Err(); err != nil {
+	lifecycleLock, err := nmgr.NewReplayDeviceFence()
+	if err != nil && !errors.Is(err, messaging.ErrReplayDeviceFenceTTL) {
 		return nil, err
 	}
-	if err := readingquota.RequireReplayActivation(); err != nil {
+	failedReplay.Unavailable = err
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed-event replay unavailable")
+	}
+	key := os.Getenv(mscfg.EnvReplayCapabilityKey)
+	if key == "" {
+		return nil, errors.New("failed-event replay is missing its capability key")
+	}
+	broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayRequester)
+	if err != nil {
 		return nil, err
 	}
-	dir := os.Getenv("DC_READING_QUOTA_AUTHORITY_DIR")
-	if dir == "" {
-		return nil, errors.New("failed-event replay requires a mounted versioned ceiling source")
+	failedReplay.Read = broker.ReadFailedArchive
+	failedReplay.Resolve = processor.ReplayResolver(broker, Microservice.InstanceId, key)
+	failedReplay.SourceHeads = broker.ReplaySourceHeads
+	if lifecycleLock != nil {
+		failedReplay.DeviceLock = lifecycleLock.WithLock
 	}
-	return mountedReplayCeiling(filepath.Join(dir, "ceilings")), nil
+	if err := failedReplay.RecordSourceCoverage(ctx); err != nil {
+		if !errors.Is(err, model.ErrReplayActivationClosed) {
+			broker.Close()
+			return nil, err
+		}
+		// Live events still claim receipts; only replay itself is refused, with the remedy.
+		failedReplay.Unavailable = err
+		log.Warn().Err(err).Msg("Failed-event replay unavailable")
+	}
+	replayBroker = broker
+	return []processor.ProcessorOption{processor.WithReplayTracking()}, nil
 }
 
 // Create messaging components used by this microservice.
@@ -217,65 +229,11 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	stopStreamSharding = stop
-	var lifecycleLock *messaging.DistributedLock
-	if failedReplay != nil {
-		failedReplay.WritersDrained = requireReplayWriterDrain
-		if err := failedReplay.WritersDrained(context.Background()); err != nil {
-			return err
-		}
-		lifecycleLock, err = nmgr.NewReplayDeviceFence()
-		if err != nil && !errors.Is(err, messaging.ErrReplayDeviceFenceTTL) {
-			return err
-		}
-		failedReplay.Unavailable = err
-		if err != nil {
-			log.Warn().Err(err).Msg("Failed-event replay unavailable")
-		}
-	}
-
-	var replayTracking []processor.ProcessorOption
-	if lifecycleLock != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		floor, hasFloor, err := Api.ReplayIdentityWatermark(ctx)
-		if err != nil {
-			return err
-		}
-		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
-		if key == "" {
-			return errors.New("failed-event replay is missing its capability key")
-		}
-		broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayRequester)
-		if err != nil {
-			return err
-		}
-		failedReplay.Read = broker.ReadFailedArchive
-		failedReplay.Resolve = processor.ReplayResolver(broker, Microservice.InstanceId, key)
-		failedReplay.SourceHeads = broker.ReplaySourceHeads
-		failedReplay.DeviceLock = lifecycleLock.WithLock
-		if !hasFloor {
-			floor, err = processor.ReplayDeviceIDWatermark(ctx, broker, Microservice.InstanceId)
-			if err == nil {
-				err = Api.RecordReplayIdentityWatermark(ctx, floor)
-			}
-			if err == nil {
-				floor, hasFloor, err = Api.ReplayIdentityWatermark(ctx)
-			}
-			if err != nil || !hasFloor {
-				broker.Close()
-				if err != nil {
-					return err
-				}
-				return errors.New("failed-event replay identity watermark is unavailable")
-			}
-		}
-		failedReplay.IncarnationFloor = floor
-		if err := failedReplay.RecordSourceCoverage(ctx); err != nil {
-			broker.Close()
-			return err
-		}
-		replayBroker = broker
-		replayTracking = append(replayTracking, processor.WithReplayTracking(floor))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	replayTracking, err := openReplay(ctx, nmgr)
+	if err != nil {
+		return err
 	}
 
 	// Create reader for resolved events (wildcard across tenants).
@@ -659,26 +617,21 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			if infra.Messaging.FailedEventReplay {
-				// Coordinator ruling on Blocker 3. #3540 never shipped in a tag,
-				// and v1.12 strips the replay key and refuses enablement. This
-				// branch has no Preview-on installations to bridge.
-				ceiling, err := replayCeilingAfterPublisherRolloutFence(ctx)
+				activation, err := mscfg.FailedReplayActivation(os.Getenv)
 				if err != nil {
-					log.Warn().Err(err).Msg("Failed-event replay unavailable")
-				} else {
-					seam, err := peers.UserManagement(auth.TenantRead)
-					if err != nil {
-						return err
-					}
-					directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
-					failedReplay = &processor.FailedReplay{
-						API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
-						Ceiling: ceiling,
-					}
-					// Built here, once per process: the probe runs per start, and a collector
-					// registered twice panics.
-					replayResolverProbeState = newReplayResolverProbeState()
+					return err
 				}
+				seam, err := peers.UserManagement(auth.TenantRead)
+				if err != nil {
+					return err
+				}
+				directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
+				failedReplay = &processor.FailedReplay{
+					API: Api, Instance: Microservice.InstanceId, Activation: activation, Inactive: directory.GoneOrUnverified,
+				}
+				// Built here, once per process: the probe runs per start, and a collector
+				// registered twice panics.
+				replayResolverProbeState = newReplayResolverProbeState()
 			}
 			return nil
 		}),

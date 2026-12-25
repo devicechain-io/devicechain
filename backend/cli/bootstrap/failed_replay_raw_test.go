@@ -41,10 +41,10 @@ func TestInstanceRuntimeDocumentRefusesTrailingData(t *testing.T) {
 // first. Refused before decoding, in both orders and when the duplicate is a parent.
 func TestReplayDocumentRefusesDuplicateKeys(t *testing.T) {
 	for _, tc := range []struct{ name, doc, want string }{
-		{"leaf false then true", `{"infrastructure":{"messaging":{"failedEventReplay":false,"failedEventReplay":true}}}`, config.FailedEventReplayUnavailableMessage},
-		{"leaf true then false", `{"infrastructure":{"messaging":{"failedEventReplay":true,"failedEventReplay":false}}}`, config.FailedEventReplayUnavailableMessage},
-		{"duplicate parent hides true", `{"infrastructure":{"messaging":{"failedEventReplay":true}},"infrastructure":{"secrets":{}}}`, config.FailedEventReplayUnavailableMessage},
-		{"duplicate messaging hides true", `{"infrastructure":{"messaging":{"failedEventReplay":true},"messaging":{}}}`, config.FailedEventReplayUnavailableMessage},
+		{"leaf false then true", `{"infrastructure":{"messaging":{"failedEventReplay":false,"failedEventReplay":true}}}`, config.FailedEventReplaySettingMessage},
+		{"leaf true then false", `{"infrastructure":{"messaging":{"failedEventReplay":true,"failedEventReplay":false}}}`, config.FailedEventReplaySettingMessage},
+		{"duplicate parent hides true", `{"infrastructure":{"messaging":{"failedEventReplay":true}},"infrastructure":{"secrets":{}}}`, config.FailedEventReplaySettingMessage},
+		{"duplicate messaging hides true", `{"infrastructure":{"messaging":{"failedEventReplay":true},"messaging":{}}}`, config.FailedEventReplaySettingMessage},
 		{"leaf false twice", `{"infrastructure":{"messaging":{"failedEventReplay":false,"failedEventReplay":false}}}`, `"failedEventReplay" twice`},
 		{"unrelated duplicate", `{"persistence":{"rdb":{}},"persistence":{"rdb":{}}}`, `"persistence" twice`},
 		{"duplicate inside an array element", `{"infrastructure":{"egress":{"allowedDestinations":[{"cidr":"a","cidr":"b"}]}}}`, `"cidr" twice`},
@@ -79,7 +79,7 @@ func TestReplayDocumentRefusesAmbiguousSpellings(t *testing.T) {
 	// Mixed-case parents and leaf: a check that walks only the canonical spelling misses it.
 	for reader, read := range replayDocumentReaders {
 		err := read([]byte(`{"INFRASTRUCTURE":{"Messaging":{"FAILEDEVENTREPLAY":true}}}`))
-		require.EqualError(t, err, config.FailedEventReplayUnavailableMessage, reader)
+		require.EqualError(t, err, config.FailedEventReplaySettingMessage, reader)
 	}
 	// The counterweight: one explicit false, however spelled, is accepted and stripped.
 	single := []byte(`{"INFRASTRUCTURE":{"Messaging":{"FAILEDEVENTREPLAY":false}},"infrastructure":{"secrets":{}}}`)
@@ -158,10 +158,10 @@ func TestDeployedInstanceSecretValidatesBothEntriesBeforeWriting(t *testing.T) {
 	}{
 		{"explicit false in instance only", `{"infrastructure":{"messaging":{"failedEventReplay":false}}}`, good, ""},
 		{"explicit false in runtime only", good, `{"infrastructure":{"messaging":{"failedEventReplay":false}}}`, ""},
-		{"true in instance only", `{"infrastructure":{"messaging":{"failedEventReplay":true}}}`, good, config.FailedEventReplayUnavailableMessage},
-		{"true in runtime only", good, `{"Infrastructure":{"MESSAGING":{"failedeventreplay":true}}}`, config.FailedEventReplayUnavailableMessage},
-		{"duplicate in instance only", `{"infrastructure":{"messaging":{"failedEventReplay":true,"failedEventReplay":false}}}`, good, config.FailedEventReplayUnavailableMessage},
-		{"duplicate in runtime only", good, `{"infrastructure":{"messaging":{"failedEventReplay":true,"failedEventReplay":false}}}`, config.FailedEventReplayUnavailableMessage},
+		{"true in instance only", `{"infrastructure":{"messaging":{"failedEventReplay":true}}}`, good, config.FailedEventReplaySettingMessage},
+		{"true in runtime only", good, `{"Infrastructure":{"MESSAGING":{"failedeventreplay":true}}}`, config.FailedEventReplaySettingMessage},
+		{"duplicate in instance only", `{"infrastructure":{"messaging":{"failedEventReplay":true,"failedEventReplay":false}}}`, good, config.FailedEventReplaySettingMessage},
+		{"duplicate in runtime only", good, `{"infrastructure":{"messaging":{"failedEventReplay":true,"failedEventReplay":false}}}`, config.FailedEventReplaySettingMessage},
 		{"alias in runtime only", good, `{"infrastructure":{"messaging":{"failedEventReplay":false,"FailedEventReplay":false}}}`, "spellings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

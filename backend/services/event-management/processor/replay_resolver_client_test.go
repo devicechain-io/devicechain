@@ -46,7 +46,7 @@ func TestReplayResolverProbeDistinguishesPermissionAndDependency(t *testing.T) {
 	resolver := connect("allowed")
 	_, err = resolver.Subscribe(subject, func(m *nats.Msg) {
 		reply := nats.NewMsg(m.Reply)
-		reply.Header.Set(messaging.HeaderReplayWatermark, "1")
+		reply.Header.Set(messaging.HeaderReplayProbe, "1")
 		_ = resolver.PublishMsg(reply)
 	})
 	require.NoError(t, err)

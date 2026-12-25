@@ -26,9 +26,10 @@ import (
 const ReplaySourceMaxResidence = streams.ReplaySourceMaxResidence
 
 const (
-	HeaderReplaySource    = "Dc-Recovery-Source"
-	HeaderReplayMeta      = "Dc-Recovery-Meta"
-	HeaderReplayWatermark = "Dc-Recovery-Device-Watermark"
+	HeaderReplaySource = "Dc-Recovery-Source"
+	HeaderReplayMeta   = "Dc-Recovery-Meta"
+	// HeaderReplayProbe marks a request that only asks whether a resolver answers.
+	HeaderReplayProbe = "Dc-Recovery-Probe"
 )
 
 func ReplayResolveSubject(instance string) string { return instance + ".internal.event-replay.resolve" }
