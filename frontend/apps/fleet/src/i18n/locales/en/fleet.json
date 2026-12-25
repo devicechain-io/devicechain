@@ -145,7 +145,7 @@
     "keep": "Keep tracking",
     "signInAgain": "Sign in again",
     "refused": {
-      "StepUpRequired": "An approval needs a sign-in from the last few minutes.",
+      "StepUpRequired": "An approval needs a sign-in with a one-time code from the last few minutes.",
       "BuiltinSignInRequired": "Changes need a DeviceChain provider account.",
       "CoolingOff": "It is too early to approve your own request.",
       "PhraseMismatch": "The confirmation does not match.",

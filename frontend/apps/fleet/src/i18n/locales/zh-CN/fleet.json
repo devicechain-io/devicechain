@@ -145,7 +145,7 @@
     "keep": "继续跟踪",
     "signInAgain": "重新登录",
     "refused": {
-      "StepUpRequired": "批准前需要在最近几分钟内登录过。",
+      "StepUpRequired": "批准前需要在最近几分钟内使用一次性代码登录过。",
       "BuiltinSignInRequired": "更改需要使用 DeviceChain 提供商账户。",
       "CoolingOff": "现在批准您自己的请求为时过早。",
       "PhraseMismatch": "确认内容不匹配。",

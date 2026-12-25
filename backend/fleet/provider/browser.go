@@ -154,8 +154,8 @@ type browserSession struct {
 	Subject, Incarnation, Sid string
 	Binding, FlowID           string
 	Expires                   int64
-	// StepUp is the second factor's time from the built-in issuer, in Unix seconds. A session an
-	// older replica sealed has none.
+	// StepUp is when the built-in issuer took a one-time code, in Unix seconds. A sign-in with a
+	// recovery code has none, and nor has a session an older replica sealed.
 	StepUp int64 `json:",omitempty"`
 }
 
@@ -337,7 +337,10 @@ func (b *BrowserLogin) redeem(r *http.Request, flow *loginFlow) (browserSession,
 			return browserSession{}, errSession
 		}
 		s.Subject, s.Incarnation, s.Sid = first.Principal, auth.IdentityIncarnation(first.SessionEpoch), string(first.SessionID)
-		s.StepUp = first.MfaTime.Unix()
+		// A recovery code signs in, but only a one-time code is evidence for an approval.
+		if slices.Equal(first.Amr, auth.AmrPasswordOTP()) {
+			s.StepUp = first.MfaTime.Unix()
+		}
 		s.Expires = min(id.Expiry.Unix(), now.Add(5*time.Minute).Unix())
 		if err := b.stands(ctx, s); err != nil {
 			return browserSession{}, err

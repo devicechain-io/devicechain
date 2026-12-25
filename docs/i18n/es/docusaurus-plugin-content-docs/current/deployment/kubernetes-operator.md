@@ -522,8 +522,8 @@ Para cada cambio:
 1. Elige el cambio y compruébalo. La consola indica qué lo impide, por ejemplo una instancia que no está
    lista, una versión que el propietario no ha permitido o un runner que no está conectado.
 2. Solicítalo. Requiere el permiso `operations:request`.
-3. Otra persona lo aprueba, con el permiso `operations:approve` y un inicio de sesión de los últimos
-   cinco minutos. Si nadie más puede aprobarlo, puede hacerlo quien lo solicitó, tras una espera y
+3. Otra persona lo aprueba, con el permiso `operations:approve` y un inicio de sesión con un código
+   de un solo uso de los últimos cinco minutos. Un código de recuperación no basta. Si nadie más puede aprobarlo, puede hacerlo quien lo solicitó, tras una espera y
    escribiendo una frase.
 4. Síguelo. La consola muestra el paso actual y cómo terminó el cambio.
 

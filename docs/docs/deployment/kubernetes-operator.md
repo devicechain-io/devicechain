@@ -498,8 +498,8 @@ For each change:
 1. Choose the change and check it. The console names what stands in the way, such as an instance
    that is not ready, a release the owner has not allowed or a runner that is not connected.
 2. Request it. This needs the `operations:request` permission.
-3. Another person approves it, with the `operations:approve` permission and a sign-in from the last
-   five minutes. When nobody else can approve, the requester can, after a wait and by typing a phrase.
+3. Another person approves it, with the `operations:approve` permission and a sign-in
+   with a one-time code from the last five minutes. A recovery code is not enough. When nobody else can approve, the requester can, after a wait and by typing a phrase.
 4. Follow it. The console shows the current step and how the change ended.
 
 Nobody has these permissions by default. Grant them with `dcctl fleet-manager provider grant`.

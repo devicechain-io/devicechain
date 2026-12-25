@@ -374,7 +374,16 @@ func TestBrowserClaims(t *testing.T) {
 	x = c.start("builtin")
 	x.claims["amr"] = auth.AmrPasswordRecovery()
 	x.claims["exp"] = time.Now().Unix() + 50
-	x.complete("")
+	recovery, _ := x.complete("")
+	// A recovery code signs in, and is no evidence for an approval.
+	code, _ := c.start("builtin").complete("")
+	for cookie, proves := range map[*http.Cookie]bool{recovery: false, code: true} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(cookie)
+		var s browserSession
+		require.NoError(t, c.browser.open(r, sessionCookie, &s))
+		require.Equal(t, proves, s.StepUp != 0)
+	}
 }
 
 func TestBrowserGrants(t *testing.T) {

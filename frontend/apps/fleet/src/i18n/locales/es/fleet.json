@@ -145,7 +145,7 @@
     "keep": "Seguir",
     "signInAgain": "Iniciar sesión de nuevo",
     "refused": {
-      "StepUpRequired": "Una aprobación requiere haber iniciado sesión en los últimos minutos.",
+      "StepUpRequired": "Una aprobación requiere haber iniciado sesión con un código de un solo uso en los últimos minutos.",
       "BuiltinSignInRequired": "Los cambios requieren una cuenta de proveedor de DeviceChain.",
       "CoolingOff": "Es demasiado pronto para aprobar su propia solicitud.",
       "PhraseMismatch": "La confirmación no coincide.",

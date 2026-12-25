@@ -145,7 +145,7 @@
     "keep": "Weiter verfolgen",
     "signInAgain": "Erneut anmelden",
     "refused": {
-      "StepUpRequired": "Eine Genehmigung erfordert eine Anmeldung aus den letzten Minuten.",
+      "StepUpRequired": "Eine Genehmigung erfordert eine Anmeldung mit Einmalcode aus den letzten Minuten.",
       "BuiltinSignInRequired": "Änderungen erfordern ein DeviceChain-Anbieterkonto.",
       "CoolingOff": "Es ist zu früh, die eigene Anforderung zu genehmigen.",
       "PhraseMismatch": "Die Bestätigung stimmt nicht überein.",
