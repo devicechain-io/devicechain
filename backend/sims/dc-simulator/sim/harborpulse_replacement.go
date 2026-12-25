@@ -7,28 +7,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
-// HarborpulseReplacementWithheld is whether the build under test refuses replaceDevice by design.
-// Physical replacement lands in slices and is refused until the services can close and drain the
-// outgoing unit's work; while it is, the scheduled replacement must meet exactly
-// HarborpulseReplacementWithheldRefusal and change nothing, and the verifier judges that instead of
-// a handover. The change that makes replacement available again sets this false, and from then on
-// the same refusal is a failure: the beat retries and the verifier reports the replacement missing.
+// HarborpulseReplacementWithheld is whether the scheduled replacement is refused by design. The
+// demo's tenant does not enforce claims and the scenario sends no confirmation, so replaceDevice
+// must refuse it with HarborpulseReplacementWithheldRefusal and change nothing, and the verifier
+// judges that instead of a handover. A scenario that confirms its replacement sets this false, and
+// from then on the same refusal is a failure: the beat retries and the verifier reports the
+// replacement missing.
 const HarborpulseReplacementWithheld = true
 
-// HarborpulseReplacementWithheldRefusal is device-management's message for the withheld mutation.
-const HarborpulseReplacementWithheldRefusal = "physical replacement requires compatible services, owner closure and verified drainage"
+// HarborpulseReplacementWithheldRefusal is the stable part of device-management's refusal of a
+// replacement that needs a confirmation. The rest of the message names the device's own routes.
+const HarborpulseReplacementWithheldRefusal = "this tenant does not enforce claims"
 
-// isWithheldRefusal reports whether err is device-management refusing the mutation with exactly the
-// withheld message, and nothing else beside it. The client keeps server text out of Error(), so
-// the message is read from the typed refusal.
+// isWithheldRefusal reports whether err is that refusal, and nothing else beside it. The client
+// keeps server text out of Error(), so the message is read from the typed refusal.
 func isWithheldRefusal(err error) bool {
 	var refused *userclient.GraphQLError
-	return errors.As(err, &refused) && len(refused.Messages) == 1 && refused.Messages[0] == HarborpulseReplacementWithheldRefusal
+	return errors.As(err, &refused) && len(refused.Messages) == 1 && strings.Contains(refused.Messages[0], HarborpulseReplacementWithheldRefusal)
 }
 
 const (
@@ -38,7 +39,7 @@ const (
 	HarborpulseReplacementHour                        = 12.5
 	HarborpulseDefectReplacementNewDevice             = "replacement-new-device"
 	HarborpulseDefectReplacementOldCredentialLeftLive = "replacement-old-credential-left-live"
-	// HarborpulseDefectReplacementRequestedCredentialCreated plants, under a withheld build, the
+	// HarborpulseDefectReplacementRequestedCredentialCreated plants, under a withheld replacement, the
 	// side effect a refused swap must not have: the incoming credential it asked for exists.
 	HarborpulseDefectReplacementRequestedCredentialCreated = "replacement-requested-credential-created"
 )
@@ -212,7 +213,7 @@ func (s *harborpulse) replacementBeat(ctx context.Context, rt *Runtime, now time
 				// credential and stop retrying. The verifier holds that nothing changed.
 				s.s5.ledger.ReplacementWithheld = &ScenarioReplacementWithheld{Device: old.Token, At: now.UTC().Format(time.RFC3339Nano), Refusal: HarborpulseReplacementWithheldRefusal}
 				if s.defects.replacementOldCredentialLeftLive {
-					// Under a withheld build this control plants the fault the refusal must not
+					// Under a withheld replacement this control plants the fault the refusal must not
 					// have: the outgoing unit's credential retired anyway.
 					if err := setHarborCredentialEnabled(ctx, rt, old.CredentialToken, false); err != nil {
 						return err
