@@ -29,7 +29,7 @@ func checkEdgeGateways(t *testing.T, api *Api, ctx context.Context) {
 		_, err := api.AssignDeviceGateway(ctx, child, gateway)
 		require.NoError(t, err)
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond) // what PostgreSQL keeps
 	status := ota.EdgeAgentStatus{Version: "2.1.0", OS: "linux", Arch: "arm64", StartedAt: now, EverySeconds: 60, BacklogEvents: 7}
 	require.NoError(t, api.ApplyEdgeAgentStatus(ctx, "gw", status, now))
 	older := status
