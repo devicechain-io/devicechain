@@ -70,8 +70,8 @@ describe('setting up a solution', () => {
 
     press('Approve and create');
     await screen.findByText('Cold room is ready as a draft');
-    expect(h.stage).toHaveBeenCalledWith(expect.any(String), bundle);
-    expect(h.create).toHaveBeenCalledWith(expect.objectContaining({ token: 'cold-1', name: 'Cold room' }));
+    expect(h.stage).toHaveBeenCalledWith(expect.any(String), bundle, { ownsSession: expect.any(Function) });
+    expect(h.create).toHaveBeenCalledWith(expect.objectContaining({ token: 'cold-1', name: 'Cold room' }), { ownsSession: expect.any(Function) });
     expect(screen.getByRole('link', { name: /Publish the device profile/ }).getAttribute('href')).toBe('/device-profiles/cold-1');
   });
 
@@ -86,7 +86,7 @@ describe('setting up a solution', () => {
     press('Finish creating');
     await screen.findByText('Cold room is ready as a draft');
     expect(h.stage).toHaveBeenCalledTimes(1);
-    expect(h.create.mock.calls[0]).toEqual(h.create.mock.calls[1]);
+    expect(h.create.mock.calls[0][0]).toEqual(h.create.mock.calls[1][0]);
   });
 
   it('goes back to the form when the ID was taken after the review', async () => {

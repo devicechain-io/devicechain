@@ -7,7 +7,8 @@
 // first write. Whatever happens next (a closed tab, a lost answer), creating again sends the same
 // documents under the same id: device management replays its receipt, and an identical dashboard
 // already there counts as created. Nothing is created twice and nothing is overwritten.
-import type { DecodedClaims } from '@devicechain/client';
+import type { DecodedClaims, RequestOptions } from '@devicechain/client';
+import { tenantSession } from '@/auth/tenantSession';
 import { createDashboard, getDashboard } from '@/lib/api/dashboards';
 import { getDeviceProfile, getDeviceType } from '@/lib/api/device-management';
 import { stageSolutionDevices } from '@/lib/api/solution-devices';
@@ -60,8 +61,8 @@ export function approve(token: string, name: string, description: string, device
 }
 
 /** What already uses the ID, so the plan is not approved only to be refused. */
-export async function idInUse(token: string): Promise<boolean> {
-  const found = await Promise.all([getDeviceProfile(token), getDeviceType(token), getDashboard(token)]);
+export async function idInUse(token: string, options?: RequestOptions): Promise<boolean> {
+  const found = await Promise.all([getDeviceProfile(token, options), getDeviceType(token, options), getDashboard(token, options)]);
   return found.some((entity) => entity !== null);
 }
 
@@ -71,15 +72,20 @@ export class DashboardDiffersError extends Error {}
 /** The ID was taken between the review and the approval, so this plan created nothing. */
 export class IdTakenError extends Error {}
 
-/** Creates what is not created yet. `save` is given the plan after each step that finished. */
+/**
+ * Creates what is not created yet. `save` is given the plan after each step that finished. Every
+ * call belongs to the session it was approved in: after a tenant switch or a new sign-in nothing more is sent.
+ */
 export async function createSolution(plan: ApprovedPlan, save: (plan: ApprovedPlan) => void): Promise<ApprovedPlan> {
+  const owner = tenantSession;
+  const options = { ownsSession: () => owner === tenantSession };
   let current = plan;
   if (!current.devicesDone) {
     try {
-      await stageSolutionDevices(current.requestId, current.deviceBundleJson);
+      await stageSolutionDevices(current.requestId, current.deviceBundleJson, options);
     } catch (err) {
       // All or nothing, and a repeat of this request would have been answered from its receipt.
-      if (isEditConflict(err) && await idInUse(current.dashboard.token).catch(() => false)) throw new IdTakenError(current.dashboard.token);
+      if (isEditConflict(err) && await idInUse(current.dashboard.token, options).catch(() => false)) throw new IdTakenError(current.dashboard.token);
       throw err;
     }
     current = { ...current, devicesDone: true };
@@ -87,8 +93,8 @@ export async function createSolution(plan: ApprovedPlan, save: (plan: ApprovedPl
   }
   if (!current.dashboardDone) {
     const { token, name, description, definition } = current.dashboard;
-    const found = await getDashboard(token);
-    if (!found) await createDashboard({ token, name, description, definition });
+    const found = await getDashboard(token, options);
+    if (!found) await createDashboard({ token, name, description, definition }, options);
     else if (found.name !== name || !sameJson(found.definition, definition)) throw new DashboardDiffersError(token);
     current = { ...current, dashboardDone: true };
     save(current);

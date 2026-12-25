@@ -3,7 +3,7 @@
 
 // The device-management side of "Set up a solution". Its own module and generated documents, so the
 // first download does not carry them.
-import { gql } from '@devicechain/client';
+import { gql, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/solution-devices';
 
 const STAGE_SOLUTION_DEVICES = graphql(`
@@ -17,6 +17,6 @@ const STAGE_SOLUTION_DEVICES = graphql(`
 `);
 
 /** Safe to repeat with the same arguments: a repeat answers with what the first call created. */
-export async function stageSolutionDevices(requestId: string, deviceBundleJson: string): Promise<void> {
-  await gql('device-management', STAGE_SOLUTION_DEVICES, { requestId, deviceBundleJson });
+export async function stageSolutionDevices(requestId: string, deviceBundleJson: string, options?: RequestOptions): Promise<void> {
+  await gql('device-management', STAGE_SOLUTION_DEVICES, { requestId, deviceBundleJson }, options);
 }

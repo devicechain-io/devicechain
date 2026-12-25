@@ -674,8 +674,8 @@ const DEVICE_TYPE_BY_TOKEN = graphql(`
   }
 `);
 
-export async function getDeviceType(token: string): Promise<DeviceType | null> {
-  const data = await gql('device-management', DEVICE_TYPE_BY_TOKEN, { tokens: [token] });
+export async function getDeviceType(token: string, options?: RequestOptions): Promise<DeviceType | null> {
+  const data = await gql('device-management', DEVICE_TYPE_BY_TOKEN, { tokens: [token] }, options);
   return data.deviceTypesByToken[0] ?? null;
 }
 
@@ -1186,8 +1186,8 @@ const DEVICE_PROFILE_BY_TOKEN = graphql(`
   }
 `);
 
-export async function getDeviceProfile(token: string): Promise<DeviceProfileDetail | null> {
-  const data = await gql('device-management', DEVICE_PROFILE_BY_TOKEN, { tokens: [token] });
+export async function getDeviceProfile(token: string, options?: RequestOptions): Promise<DeviceProfileDetail | null> {
+  const data = await gql('device-management', DEVICE_PROFILE_BY_TOKEN, { tokens: [token] }, options);
   return data.deviceProfilesByToken[0] ?? null;
 }
 

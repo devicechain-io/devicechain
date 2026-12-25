@@ -12,6 +12,7 @@ import { approve, createSolution, DashboardDiffersError, loadSetup, saveSetup, s
 import type { Recipe } from './recipe';
 
 const plan = approve('cold', 'Cold', '', '{"version":1}', '{"title":"Cold","widgets":[{"id":"a","type":"x"}]}');
+const owned = { ownsSession: expect.any(Function) };
 const stored = { name: 'Cold', definition: '{ "widgets": [{"type":"x","id":"a"}], "title": "Cold" }' };
 
 beforeEach(() => {
@@ -24,8 +25,8 @@ describe('creating an approved plan', () => {
     h.get.mockResolvedValue(null);
     const saved: ApprovedPlan[] = [];
     await createSolution(plan, (p) => saved.push(p));
-    expect(h.stage).toHaveBeenCalledWith(plan.requestId, '{"version":1}');
-    expect(h.create).toHaveBeenCalledWith(plan.dashboard);
+    expect(h.stage).toHaveBeenCalledWith(plan.requestId, '{"version":1}', owned);
+    expect(h.create).toHaveBeenCalledWith(plan.dashboard, owned);
     expect(saved.map((p) => [p.devicesDone, p.dashboardDone])).toEqual([[true, undefined], [true, true]]);
   });
 
@@ -35,7 +36,7 @@ describe('creating an approved plan', () => {
     await expect(createSolution(plan, () => {})).rejects.toThrow('network');
     expect(h.create).not.toHaveBeenCalled();
     await createSolution(plan, () => {});
-    expect(h.stage.mock.calls[0]).toEqual(h.stage.mock.calls[1]);
+    expect(h.stage.mock.calls[0].slice(0, 2)).toEqual(h.stage.mock.calls[1].slice(0, 2));
   });
 
   it('takes an identical dashboard as created and does not repeat the devices', async () => {
