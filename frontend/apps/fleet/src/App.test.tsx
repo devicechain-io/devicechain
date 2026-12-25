@@ -131,7 +131,7 @@ it('shows capabilities, then the exact observe-only digest and expiry without ex
   fireEvent.change(screen.getByLabelText(en.projectId), { target: { value: 'alpha' } });
   await finishNavigation(() => fireEvent.click(screen.getByText(en.open)));
   await finishNavigation(() => fireEvent.click(screen.getByText('Factory')));
-  expect(screen.getByText(en.error.disabled)).toBeTruthy();
+  expect(screen.getByText(en.changes.adoptFirst)).toBeTruthy();
   await finishNavigation(() => fireEvent.click(screen.getByText(en.review)));
   expect(screen.getByText(plan.digest)).toBeTruthy();
   expect(screen.getByText(en.modes.observeOnly)).toBeTruthy();
@@ -168,7 +168,7 @@ it('binds the session in memory, accepts the reviewed digest and reloads observe
     { mode: 'observeOnly', executableActions: [], reason: 'NotExecutableInThisBuild' },
   ], identity);
   await finishNavigation(() => fireEvent.click(screen.getByRole('button', { name: en.accept })));
-  expect(screen.getByText(en.error.disabled)).toBeTruthy();
+  expect(screen.getByText(en.changes.open)).toBeTruthy();
   expect(screen.getByText('operator')).toBeTruthy();
   expect(screen.getByText(en.modes.observeOnly)).toBeTruthy();
   expect(screen.queryByText(en.review)).toBeNull();

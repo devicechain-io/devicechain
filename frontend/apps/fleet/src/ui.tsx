@@ -1,10 +1,12 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react';
+import { RefreshCw } from 'lucide-react';
+import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useRouteError } from 'react-router-dom';
+import { useRevalidator, useRouteError } from 'react-router-dom';
 import { ProviderError, readiness } from './provider';
+import { Button } from './components/ui/button';
 import type { Instance } from './contract.generated';
 
 export function Feedback() {
@@ -12,6 +14,32 @@ export function Feedback() {
   const error = useRouteError();
   const key = error instanceof ProviderError ? error.key : 'unavailable';
   return <p role="alert" className="panel p-6 text-destructive">{t('error.' + key)}</p>;
+}
+
+// A snapshot says when it was read and reads again, every 30 seconds unless the page needs it sooner.
+export function Snapshot({ asOf, every = 30_000 }: { asOf: number; every?: number }) {
+  const { t, i18n } = useTranslation();
+  const { revalidate, state } = useRevalidator();
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && state === 'idle') void revalidate();
+    };
+    const timer = window.setInterval(refresh, every);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [revalidate, state, every]);
+  return (
+    <div className="flex items-center gap-3 text-sm text-muted-foreground">
+      {t('asOf', { time: new Date(asOf).toLocaleTimeString(i18n.language) })}
+      <Button variant="icon" aria-label={t('refresh')}
+        disabled={state !== 'idle'} onClick={() => void revalidate()}>
+        <RefreshCw size={16} className={state === 'loading' ? 'animate-spin' : ''} />
+      </Button>
+    </div>
+  );
 }
 
 export function Fields({ rows }: { rows: [string, ReactNode][] }) {
