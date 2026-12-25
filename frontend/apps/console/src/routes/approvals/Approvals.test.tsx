@@ -13,6 +13,7 @@ import type { AgentPolicy } from '@/lib/api/agent-policy';
 
 const h = vi.hoisted(() => ({
   list: vi.fn(), get: vi.fn(), approve: vi.fn(), reject: vi.fn(), policy: vi.fn(), access: vi.fn(), setActuation: vi.fn(),
+  plan: vi.fn(), kinds: vi.fn(),
   stepUp: vi.fn(), logout: vi.fn(), toast: vi.fn(), authorities: ['agent:admin'] as string[],
   tenant: 'tenant-a', username: 'ann', identityToken: 'session-a',
 }));
@@ -20,7 +21,8 @@ vi.mock('@/lib/api/agent-proposals', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/api/agent-proposals')>(),
   listAgentProposals: h.list, getAgentProposal: h.get, approveAgentProposal: h.approve, rejectAgentProposal: h.reject,
 }));
-vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: h.access, getAgentPolicy: h.policy, setAgentActuation: h.setActuation }));
+vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: h.access, getAgentPolicy: h.policy, getApprovableKinds: h.kinds, setAgentActuation: h.setActuation }));
+vi.mock('@/lib/api/change-proposals', () => ({ getBulkChangeProposal: h.plan }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({
   claims: { tenant: h.tenant, username: h.username, authorities: h.authorities, scopeAnchors: [] },
   identityToken: h.identityToken, logout: h.logout, stepUp: h.stepUp,
@@ -75,6 +77,52 @@ const commandPayload = { v: 1, intent: { deviceToken: 'pump-1', command: 'reset'
 const commandProposal = { ...proposal, proposerPrincipal: 'agent-person', kind: 'COMMAND_SEND' as never, payload: JSON.stringify(commandPayload),
   targets: ['pump-1'], targetCount: 1, impact: 'DESTRUCTIVE', deviceToken: 'pump-1', command: 'reset',
   commandCutoff: commandPayload.effective.cutoff, resultRef: null };
+
+describe('bulk-change proposals', () => {
+  const bulk = { ...proposal, kind: 'BULK_CHANGE' as never, proposerPrincipal: 'cho', impact: 'DISRUPTIVE', approvals: [], requiredApprovals: 1, targets: ['pump-1', 'pump-2'] };
+  const plan = { resultRef: null as string | null, bulkChange: { name: 'Move site\u202e', kind: 'config.set', change: '{"key":"site","unset":false,"value":"north","valueType":"STRING"}',
+    contractDigest: 'sha256:plan', maxPostsPerSecond: 5, failureThreshold: null, ambiguityThreshold: null, settleDeadlineSeconds: 600,
+    currentValues: [{ value: 'south', valueType: 'STRING', deviceCount: 1 }, { value: null, valueType: null, deviceCount: 1 }] } };
+  beforeEach(() => {
+    // Everything a bulk change needs, and no approver standing for alarms.
+    h.authorities = ['device:read', 'device:write', 'fleet:operate'];
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
+    h.kinds.mockResolvedValue(['BULK_CHANGE']); h.plan.mockResolvedValue(plan); h.get.mockResolvedValue(bulk);
+  });
+  it("shows the platform's plan and approves the digest it is bound to", async () => {
+    h.approve.mockResolvedValue({ token: bulk.token, state: 'EXECUTED', reasons: [] });
+    show();
+    expect(await screen.findByText('north')).toBeTruthy();
+    for (const text of ['Set configuration', 'south', 'pump-2', 'sha256:plan', '600 s', 'Move site\\u202E']) expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getAllByText('No limit')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('starts this bulk change on 2 devices with impact DISRUPTIVE');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(h.approve).toHaveBeenCalledWith(bulk.token, bulk.digest));
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith('The bulk change was started.'));
+  });
+  it.each([
+    ['the plan cannot be read', () => h.plan.mockRejectedValue(new GraphQLRequestError('plan down', 503)), 'plan down'],
+    ['the plan is missing', () => h.plan.mockResolvedValue({ resultRef: null, bulkChange: null }), "The platform's plan for this proposal is unavailable. Decisions are disabled."],
+    ['the person may not approve this kind', () => h.kinds.mockResolvedValue(['ALARM_ACK']), 'north'],
+  ])('offers no decision when %s', async (_name, arrange, seen) => {
+    arrange(); show();
+    expect(await screen.findByText(seen)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('links an executed proposal to the bulk change, and says a refused one changed nothing', async () => {
+    h.get.mockResolvedValue({ ...bulk, state: 'EXECUTED' }); h.plan.mockResolvedValue({ ...plan, resultRef: 'agent-1' });
+    show();
+    expect((await screen.findByRole('link', { name: 'agent-1' })).getAttribute('href')).toBe('/bulk-changes/agent-1');
+    cleanup();
+    h.get.mockResolvedValue({ ...bulk, state: 'REFUSED', reasons: ['DEPENDENCY_CHANGED'] });
+    show();
+    expect(await screen.findByText('The proposal was refused. Nothing was changed.')).toBeTruthy();
+    expect(screen.getByText(/no longer what was reviewed/)).toBeTruthy();
+  });
+});
 
 describe('command proposals in the same approvals inbox', () => {
   beforeEach(() => { h.authorities = ['agent:admin', 'alarm:read', 'command:read', 'command:write']; });
@@ -135,7 +183,7 @@ describe('command proposals in the same approvals inbox', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Commands' }));
     await screen.findByText('Command proposals unavailable');
     expect(screen.queryByText('No proposals match this state.')).toBeNull();
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Alarms and bulk changes' }));
     expect((await screen.findByRole('link', { name: 'agent-7' })).getAttribute('href')).toBe('/approvals/proposal-17');
   });
   it('shows the full command payload, snapshot, cutoff and delivery warning before rationale', async () => {

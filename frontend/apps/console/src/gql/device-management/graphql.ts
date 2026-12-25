@@ -9,7 +9,9 @@ export type AgentProposalKind =
   /** (Preview: may change in a minor release.) Acknowledge alarms. */
   | 'ALARM_ACK'
   /** (Preview: may change in a minor release.) Clear alarms. */
-  | 'ALARM_CLEAR';
+  | 'ALARM_CLEAR'
+  /** (Preview: may change in a minor release.) Create and start one bulk change. */
+  | 'BULK_CHANGE';
 
 /** (Preview: may change in a minor release.) Filters for listing agent proposals. */
 export type AgentProposalSearchCriteria = {
@@ -2727,6 +2729,13 @@ export type GroupMembersQueryVariables = Exact<{
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
 
+export type BulkChangeProposalQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BulkChangeProposalQuery = { agentProposal: { resultRef: string | null, bulkChange: { name: string, kind: string, change: string, contractDigest: string, maxPostsPerSecond: number | null, failureThreshold: number | null, ambiguityThreshold: number | null, settleDeadlineSeconds: number, currentValues: Array<{ value: string | null, valueType: string | null, deviceCount: number }> } | null } };
+
 export type DeviceCredentialsQueryVariables = Exact<{
   criteria: DeviceCredentialSearchCriteria;
 }>;
@@ -4934,6 +4943,28 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BulkChangeProposalDocument = new TypedDocumentString(`
+    query BulkChangeProposal($token: String!) {
+  agentProposal(token: $token) {
+    resultRef
+    bulkChange {
+      name
+      kind
+      change
+      contractDigest
+      maxPostsPerSecond
+      failureThreshold
+      ambiguityThreshold
+      settleDeadlineSeconds
+      currentValues {
+        value
+        valueType
+        deviceCount
+      }
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BulkChangeProposalQuery, BulkChangeProposalQueryVariables>;
 export const DeviceCredentialsDocument = new TypedDocumentString(`
     query DeviceCredentials($criteria: DeviceCredentialSearchCriteria!) {
   deviceCredentials(criteria: $criteria) {

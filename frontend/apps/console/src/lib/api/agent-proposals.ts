@@ -59,7 +59,7 @@ export async function listAgentProposals(first: AgentProposalSearchCriteria | Pr
     if (kind && kind !== 'COMMAND_SEND') throw new Error('Invalid command proposal kind');
     return listCommandProposals({ ...criteria, kind: kind || undefined });
   }
-  if (kind && kind !== 'ALARM_ACK' && kind !== 'ALARM_CLEAR') throw new Error('Invalid alarm proposal kind');
+  if (kind && kind !== 'ALARM_ACK' && kind !== 'ALARM_CLEAR' && kind !== 'BULK_CHANGE') throw new Error('Invalid proposal kind');
   return (await gql('device-management', LIST, { criteria: { ...criteria, kind: kind || undefined } })).agentProposals;
 }
 export async function getAgentProposal(token: string): Promise<AgentProposal>;

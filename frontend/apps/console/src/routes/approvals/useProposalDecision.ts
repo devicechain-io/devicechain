@@ -9,7 +9,7 @@ import { serverErrorCode } from '@/i18n/signInError';
 import { errMessage } from '@/routes/common';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
-import { refusalReasonKey } from './shared';
+import { isChangeKind, refusalReasonKey, refusedKey } from './shared';
 
 export function useProposalDecision(area: ProposalArea, token: string, current: AgentProposal | undefined, reload: () => void) {
   const { t } = useTranslation('approvals');
@@ -50,9 +50,9 @@ export function useProposalDecision(area: ProposalArea, token: string, current: 
       if (approve) {
         const outcome = command ? await approveAgentProposal(area, token, displayed.digest) : await approveAgentProposal(token, displayed.digest);
         if (outcome.state === 'REFUSED') {
-          const message = [t(command ? 'commandRefused' : 'refused'), ...outcome.reasons.map(reason => t(refusalReasonKey(reason, command), { reason }))].join(' ');
+          const message = [t(refusedKey(displayed.kind)), ...outcome.reasons.map(reason => t(refusalReasonKey(reason, displayed.kind), { reason }))].join(' ');
           setInfo(message); toast(message, 'info');
-        } else toast(t(outcome.state === 'EXECUTED' ? command ? 'commandQueued' : 'executed' : 'approved'));
+        } else toast(t(outcome.state === 'EXECUTED' ? command ? 'commandQueued' : isChangeKind(displayed.kind) ? `changeExecuted_${displayed.kind}` : 'executed' : 'approved'));
       } else {
         if (command) await rejectAgentProposal(area, token, note || undefined);
         else await rejectAgentProposal(token, note || undefined);
@@ -63,10 +63,10 @@ export function useProposalDecision(area: ProposalArea, token: string, current: 
       const code = serverErrorCode(err);
       if (code === 'STEP_UP_REQUIRED') setStepUp(true);
       else if (code === 'EXECUTION_NOT_AVAILABLE' || code === 'CONCURRENT_APPROVAL') {
-        const message = t(code === 'CONCURRENT_APPROVAL' ? 'concurrentApproval' : command ? 'commandExecutionUnavailable' : 'executionUnavailable');
+        const message = t(code === 'CONCURRENT_APPROVAL' ? 'concurrentApproval' : command ? 'commandExecutionUnavailable' : isChangeKind(current.kind) ? 'changeExecutionUnavailable' : 'executionUnavailable');
         setInfo(message); toast(message, 'info'); reload();
-      } else if (code && refusalReasonKey(code, command) !== 'refusalReason') {
-        setMutationError(t(refusalReasonKey(code, command), { reason: code }));
+      } else if (code && refusalReasonKey(code, displayed.kind) !== 'refusalReason') {
+        setMutationError(t(refusalReasonKey(code, displayed.kind), { reason: code }));
       } else setMutationError(errMessage(err));
     } finally { inFlight.current = false; setBusy(false); }
   };

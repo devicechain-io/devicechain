@@ -14,6 +14,15 @@ export async function getAgentApprovalAccess() {
   return (await gql('user-management', APPROVAL_ACCESS)).agentApprovalAccess;
 }
 
+// Its own read, asked only when a proposal of a newer kind is open: during an upgrade an older server does not know the field.
+const APPROVAL_KINDS = graphql(`
+  query AgentApprovalKinds { agentApprovalAccess { canApproveKinds } }
+`);
+/** Every kind of proposal the signed-in person may approve now. */
+export async function getApprovableKinds(): Promise<string[]> {
+  return (await gql('user-management', APPROVAL_KINDS)).agentApprovalAccess.canApproveKinds;
+}
+
 export type AgentPolicy = AgentPolicyQuery['agentPolicy'];
 const POLICY = graphql(`
   query AgentPolicy {

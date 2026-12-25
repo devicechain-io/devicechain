@@ -16,10 +16,16 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import type { AgentProposal } from '@/lib/api/agent-proposals';
+import { readsWithoutStanding } from '@/lib/proposal-areas';
 
-export function refusalReasonKey(reason: string, command = false) {
+/** The kinds of proposal that change devices or the platform's configuration, as opposed to alarms and commands. */
+const CHANGE_KINDS: Record<string, string> = { BULK_CHANGE: '/bulk-changes/' };
+export const isChangeKind = (kind: string) => kind in CHANGE_KINDS;
+export const refusedKey = (kind: string) => kind === 'COMMAND_SEND' ? 'commandRefused' : isChangeKind(kind) ? 'changeRefused' : 'refused';
+
+export function refusalReasonKey(reason: string, kind = '') {
   switch (reason) {
-    case 'DEPENDENCY_CHANGED': return command ? 'commandDependencyChanged' : 'dependencyChanged';
+    case 'DEPENDENCY_CHANGED': return kind === 'COMMAND_SEND' ? 'commandDependencyChanged' : isChangeKind(kind) ? 'changeDependencyChanged' : 'dependencyChanged';
     case 'COMMAND_PROPOSALS_DISABLED': return 'commandProposalsDisabled';
     case 'COMMAND_CUTOFF_PASSED': return 'commandCutoffPassed';
     case 'EXECUTION_RATE_EXCEEDED': return 'executionRateExceeded';
@@ -42,10 +48,12 @@ export function ProposalResult({ proposal }: { proposal: Pick<AgentProposal, 'st
   const command = proposal.kind === 'COMMAND_SEND';
   if (proposal.state === 'EXECUTED') return command ? <div><p>{t('commandQueuedResult')}</p>
     {proposal.resultRef && proposal.deviceToken && <Link className="text-primary underline" to={`/devices/${encodeURIComponent(proposal.deviceToken)}?tab=commands#command-${encodeURIComponent(proposal.resultRef)}`}>{t('commandHistory', { token: proposal.resultRef })}</Link>}
-  </div> : <p>{t('executedResult', { action: t(proposal.kind), count: proposal.targetCount })}</p>;
+  </div> : isChangeKind(proposal.kind) ? <p>{t(`changeExecuted_${proposal.kind}`)}{' '}
+    {proposal.resultRef && <Link className="text-primary underline" to={CHANGE_KINDS[proposal.kind] + encodeURIComponent(proposal.resultRef)}>{proposal.resultRef}</Link>}
+  </p> : <p>{t('executedResult', { action: t(proposal.kind), count: proposal.targetCount })}</p>;
   if (proposal.state !== 'REFUSED') return null;
-  return <div><p>{t(command ? 'commandRefused' : 'refused')}</p><ul>{proposal.reasons.map(reason => <li key={reason}>
-    {t(refusalReasonKey(reason, command), { reason })}
+  return <div><p>{t(refusedKey(proposal.kind))}</p><ul>{proposal.reasons.map(reason => <li key={reason}>
+    {t(refusalReasonKey(reason, proposal.kind), { reason })}
   </li>)}</ul></div>;
 }
 
@@ -100,8 +108,8 @@ function ApproverGate({ children }: { children: ReactNode }) {
   const { claims } = useAuth();
   const { current, loading } = useQuery(getAgentApprovalAccess);
   if (loading) return <PageShell title={t('title')}><LoadingState description={t('loading')} /></PageShell>;
-  if (!current?.instanceEnabled || !current.canApprove && !hasAuthority(claims, 'command:read')) return <PageShell title={t('title')}><EmptyState description={t('notAuthorized')} /></PageShell>;
-  // A command reader who is not an approver is let in to READ; whether they may decide is
+  if (!current?.instanceEnabled || !current.canApprove && !readsWithoutStanding(claims)) return <PageShell title={t('title')}><EmptyState description={t('notAuthorized')} /></PageShell>;
+  // A reader of commands or changes who is not an alarm approver is let in to READ; whether they may decide is
   // passed down, so an alarm proposal never offers them Approve/Reject the server would refuse.
   return <ApprovalAccess.Provider value={{ canApprove: current.canApprove }}>{children}</ApprovalAccess.Provider>;
 }

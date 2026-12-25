@@ -63,6 +63,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { getAgentApprovalAccess } from '@/lib/api/agent-policy';
+import { readsWithoutStanding } from '@/lib/proposal-areas';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
@@ -356,11 +357,11 @@ const groupId = (g: NavGroupNode) => `group:${g.labelKey}`;
 
 export function useVisibleNav() {
   const { claims, identityToken } = useAuth();
-  const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || hasAuthority(claims, 'command:read'));
+  const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || readsWithoutStanding(claims));
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
-  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || hasAuthority(claims, 'command:read')));
+  return visibleNav(claims, updates.canRead, !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {
