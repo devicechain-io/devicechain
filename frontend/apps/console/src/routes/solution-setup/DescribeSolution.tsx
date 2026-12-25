@@ -73,7 +73,8 @@ export function DescribeSolution({ onDraft }: { onDraft: (recipe: Recipe) => voi
               {/* The model's own words, set apart from the console's. */}
               {draft.question && <p className="mt-1">{t('describeQuestion', { question: draft.question })}</p>}
             </div>
-            <Diagnostics diagnostics={draft.diagnostics} />
+            {/* Otherwise they are about an answer the person never saw and cannot fix. */}
+            {draft.status === 'NEEDS_DETAIL' && <Diagnostics diagnostics={draft.diagnostics} />}
           </>
         )}
       </div>

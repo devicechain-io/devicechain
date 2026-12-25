@@ -172,9 +172,10 @@ describe('describing a solution', () => {
     ['REJECTED', /No usable draft/], ['RATE_LIMITED', /used its AI requests/],
     ['TIMED_OUT', /did not answer in time/], ['UNAVAILABLE', /not available for this tenant/],
   ])('explains %s and still offers the templates', async (status, message) => {
-    h.draft.mockResolvedValue(answer({ status }));
+    h.draft.mockResolvedValue(answer({ status, diagnostics: [{ path: 'metrics[0].key', code: 'INVALID_KEY' }] }));
     describeIt('freezers');
     await screen.findByText(message);
+    expect(screen.queryByText('Fix these first')).toBeNull();
     expect(screen.getByRole('button', { name: 'Cold room' })).toBeTruthy();
   });
 
