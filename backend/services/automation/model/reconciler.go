@@ -45,6 +45,8 @@ type Reconciler struct {
 	// Report, when set, receives every evaluation a pass started, as it ends: for logs and
 	// metrics. It is called from the worker's goroutine.
 	Report func(TickCandidate, Evaluation, error)
+	// Wave, when set, receives each answer to a request for an acting intent's next bulk change.
+	Wave func(TickCandidate, string, error)
 	// Backlog receives a bounded aggregate, including when both workers are occupied.
 	Backlog func(DueBacklog)
 
@@ -125,6 +127,11 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			ev, err := r.Evaluator.Evaluate(ctx, claim)
 			if r.Report != nil {
 				r.Report(cand, ev, err)
+			}
+			if waveDue(ev, err) && r.held() {
+				if code, err := r.API.requestWave(ctx, cand); r.Wave != nil {
+					r.Wave(cand, code, err)
+				}
 			}
 		}()
 	}

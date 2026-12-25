@@ -62,6 +62,8 @@ type Api struct {
 	Seam Seam
 	// PromotionStanding checks current human review standing through user-management.
 	PromotionStanding PromotionStanding
+	// Execution is device-management's side of an acting intent; nil sends it nothing.
+	Execution Executor
 	// PromotionInstallation identifies this deployment of the automation area.
 	PromotionInstallation func() (string, error)
 	// Rulings are the publish core's answers to the open questions (DefaultRulings).

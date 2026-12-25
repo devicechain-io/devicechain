@@ -205,6 +205,12 @@ func buildIntentReconciler(ms *core.Microservice, store *model.Api, device *svcc
 	}
 	metrics := newEvaluationMetrics(ms)
 	reconciler.Report = metrics.observe
+	reconciler.Wave = func(cand model.TickCandidate, code string, err error) {
+		if err != nil {
+			log.Warn().Err(err).Str("tenant", cand.TenantID).Int64("intent", cand.IntentID).Str("code", code).
+				Msg("An acting intent's next bulk change could not be requested; its next evaluation asks again.")
+		}
+	}
 	backlog := ms.NewGauge("intent_due_backlog", "Number of due intents in the bounded pending-work sample.")
 	oldest := ms.NewGauge("intent_oldest_due_seconds", "Seconds since the oldest pending intent became due.")
 	reconciler.Backlog = func(stats model.DueBacklog) {

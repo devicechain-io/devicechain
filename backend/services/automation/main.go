@@ -329,6 +329,9 @@ var deviceManagementQuery = svcclient.WithQueryTimeout(deviceManagementQueryTime
 func intentStore(r *rdb.RdbManager, w *wiring) *model.Api {
 	api := model.NewApi(r, seamOf(w.device))
 	api.PromotionStanding = w.promotion
+	if w.device != nil && w.device.Client != nil {
+		api.Execution = seamclient.New(*w.device)
+	}
 	return api
 }
 

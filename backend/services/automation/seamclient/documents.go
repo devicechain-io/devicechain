@@ -9,7 +9,7 @@ package seamclient
 type Document struct {
 	// Op is the metric label for calls that send it (one of Ops).
 	Op string
-	// Field is the one top-level Query field it selects; its answer is data[Field].
+	// Field is the one top-level field it selects; its answer is data[Field].
 	Field string
 	// Text is the document, exactly as sent.
 	Text string
@@ -101,6 +101,30 @@ const (
     ready
   }
 }`
+
+	executionQuery = `query IntentExecution($intentToken: String!) {
+  intentExecution(intentToken: $intentToken) {
+    state
+    termsDigest
+    approvalDigest
+    approvalRound
+  }
+}`
+
+	offerMutation = `mutation OfferIntentExecution($input: IntentExecutionOfferInput!) {
+  offerIntentExecution(input: $input) {
+    state
+    termsDigest
+    approvalDigest
+    approvalRound
+  }
+}`
+
+	waveMutation = `mutation RunIntentWave($input: IntentWaveInput!) {
+  runIntentWave(input: $input) {
+    code
+  }
+}`
 )
 
 var (
@@ -112,12 +136,19 @@ var (
 	previewDocument         = Document{Op: OpPreview, Field: "previewIntentBulkChange", Text: previewQuery}
 	standingDocument        = Document{Op: OpStanding, Field: "bulkChangeGranteeStanding", Text: standingQuery}
 	readinessDocument       = Document{Op: OpReadiness, Field: "intentBulkChangeReadiness", Text: readinessQuery}
+	executionDocument       = Document{Op: OpExecution, Field: "intentExecution", Text: executionQuery}
+	offerDocument           = Document{Op: OpOffer, Field: "offerIntentExecution", Text: offerMutation}
+	waveDocument            = Document{Op: OpWave, Field: "runIntentWave", Text: waveMutation}
 )
 
 // Documents is the registry: every document the client sends, one per seam query device-management
 // serves, plus the bounded form of the digest query and the legacy intersection document (the same
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
+//
+// Exactly two are mutations. Neither confers authority: device-management keeps the first until a
+// person starts it, and judges the second on what that person started.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument, countsDocument}
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument, countsDocument,
+		executionDocument, offerDocument, waveDocument}
 }
