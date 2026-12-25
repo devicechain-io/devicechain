@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/config"
 	"github.com/devicechain-io/dc-event-processing/graphql"
+	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 )
 
 // The shard count a deployment configures is the one the processor is built with. A processor
@@ -87,5 +88,20 @@ func TestParseConfigurationInstallsThePreviewCap(t *testing.T) {
 	}
 	if got := graphql.PreviewInstanceCap(); got != 3 {
 		t.Fatalf("preview cap after loading the configuration = %d, want 3", got)
+	}
+}
+
+func TestTheWindowLimitReachesTheProcessor(t *testing.T) {
+	c := config.NewEventProcessingConfiguration()
+	c.MaxWindowBytesPerTenant = config.MaxWindowBytesPerTenantLimit
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectProcessorConfig(c).MaxWindowBytesPerTenant; got != runtime.WindowBytesPerPartition {
+		t.Fatalf("got %d: the setting may be raised to what a partition holds, %d", got, runtime.WindowBytesPerPartition)
+	}
+	c.MaxWindowBytesPerTenant++
+	if c.Validate() == nil {
+		t.Fatal("more than a partition holds was accepted")
 	}
 }

@@ -297,6 +297,7 @@ func (rp *ResolvedEventsProcessor) resetForTerm() {
 	rp.pendingAcks = rp.pendingAcks[:0]
 	rp.pendingEvents = 0
 	rp.pendingDets = rp.pendingDets[:0]
+	rp.computed = nil
 	rp.dirty = false
 	rp.idleUncommitted = false
 	// A message held for an unread gap belongs to the term that fetched it; it was never

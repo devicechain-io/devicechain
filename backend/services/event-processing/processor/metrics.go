@@ -90,6 +90,8 @@ type DetectMetrics struct {
 	// label would be unbounded). A refusal by the erasure fence is not counted here.
 	ruleStatWriteFailures prometheus.Counter
 	lateSamplesTotal      prometheus.Counter
+	windowedMetrics       *prometheus.CounterVec
+	computedDropped       *prometheus.CounterVec
 	// duplicateSkippedTotal counts events (a legacy message or an envelope member) skipped because
 	// an event with the same identity was already applied inside the guard's window.
 	duplicateSkippedTotal prometheus.Counter
@@ -262,7 +264,9 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		guardPrimeSeconds:      ms.NewGauge("detect_guard_prime_seconds", "Wall-clock seconds the last term build spent reading the stream to prime the duplicate-event guard. Zero until a build primed one. It is the part of a leader change that grows with the event rate."),
 		guardPrimeEventsTotal:  ms.NewCounter("detect_guard_prime_events_total", "Events read from the stream to prime the duplicate-event guard, summed over term builds."),
 		guardPrimePartialTotal: ms.NewCounter("detect_guard_prime_partial_total", "Term builds whose priming found the stream no longer reaching back the guard's whole retention (the oldest message is newer than the retention before the restored position and is not the first ever written). A duplicate of an event older than that is applied twice. Non-zero means stream retention is shorter than the redelivery span."),
-		lateSamplesTotal:       ms.NewCounter("detect_late_samples_total", "Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent."),
+		lateSamplesTotal:       ms.NewCounter("detect_late_samples_total", "Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A reading a whole window too old for a calculated metric with a time function is counted once. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent."),
+		windowedMetrics:        ms.NewCounterVec("detect_windowed_metrics_total", "Calculated metrics with a time function, once per metric and reading, by outcome: computed, over_limit (no room for the device's windows), or why there is no value (missing_input when a window is empty).", []string{"outcome"}),
+		computedDropped:        ms.NewCounterVec("detect_windowed_unstored_total", "Readings whose calculated values with a time function were computed and used by rules but not stored: refused (resolved-events did not take them) or denied (this service has no right to publish there).", []string{"reason"}),
 		derivedPublished:       ms.NewCounter("detect_derived_events_published_total", "Derived signal events published (ADR-037)."),
 		derivedRejected:        ms.NewCounterVec("detect_derived_events_rejected_total", "Detections dropped before publish, by reason (bounded enum).", []string{"reason"}),
 
@@ -782,6 +786,22 @@ func (m *DetectMetrics) recordLateSamples(n uint64) {
 		return
 	}
 	m.lateSamplesTotal.Add(float64(n))
+}
+
+// recordWindowedMetric counts one windowed calculated metric's outcome for one reading.
+func (m *DetectMetrics) recordWindowedMetric(outcome string) {
+	if m == nil {
+		return
+	}
+	m.windowedMetrics.WithLabelValues(outcome).Inc()
+}
+
+// recordComputedDropped counts readings whose computed values are not stored.
+func (m *DetectMetrics) recordComputedDropped(reason string, n int) {
+	if m == nil || n == 0 {
+		return
+	}
+	m.computedDropped.WithLabelValues(reason).Add(float64(n))
 }
 
 // RecordDerivedPublished records one published derived event (runtime.Metrics).

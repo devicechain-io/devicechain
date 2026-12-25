@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -291,7 +292,7 @@ func (rp *ResolvedEventsProcessor) applyTenantPurge(tenant string) tenantPurgeRe
 	// commit, would report "a restart would restore what was removed" about state a restart
 	// provably clears.
 	n := int64(len(removed))
-	if evicted := rp.engine.RemoveMatching(victim); evicted > 0 {
+	if evicted := rp.engine.RemoveMatching(victim) + rp.windows.RemoveMatching(victim); evicted > 0 {
 		rp.dirty = true
 		n += int64(evicted)
 	}
@@ -397,6 +398,13 @@ func (rp *ResolvedEventsProcessor) dropTenantBuffers(victim func(ruleID string) 
 		}
 		rp.pendingDets = kept
 	}
+	rp.computed = slices.DeleteFunc(rp.computed, func(c runtime.ComputedOutput) bool {
+		if victim(c.Rule) {
+			n++
+			return true
+		}
+		return false
+	})
 	for k := range rp.armRetries {
 		if k.tenant == tenant {
 			delete(rp.armRetries, k)

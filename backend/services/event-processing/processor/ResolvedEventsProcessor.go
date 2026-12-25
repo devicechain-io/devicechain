@@ -130,6 +130,13 @@ type Config struct {
 	// Non-positive means unmeasured (the tests' default); the service always supplies the
 	// fail-safe platform ceiling from config.
 	MaxRetainedSamplesPerTenant int
+	// MaxWindowBytesPerTenant is what the windows of a tenant's calculated metrics may add to the
+	// snapshot (runtime.WindowStore). 0 is runtime.DefaultWindowBytesPerTenant.
+	MaxWindowBytesPerTenant int
+	// ResolvedWriter writes the values of those metrics to resolved-events, and ResolvedDenied asks
+	// the broker whether this service lacks the right to (messaging.NatsManager.PublishDenied).
+	ResolvedWriter messaging.MessageWriter
+	ResolvedDenied func(ctx context.Context) (bool, error)
 	// Shards is K, the number of ways the live engine is split by key (the engine's own series key).
 	// 0 and 1 are the plain single engine. The snapshot format is the same for every K, so it may be
 	// changed at any restart. See newDetector.
@@ -493,7 +500,13 @@ type ResolvedEventsProcessor struct {
 	// engine and the checkpoint bookkeeping below are owned exclusively by the
 	// startup goroutine (restore/replay) and then the live loop goroutine; nothing
 	// else reads or writes them.
-	engine      detectcore.Detector
+	engine detectcore.Detector
+	// windows computes the calculated metrics with a time function before the engine is given a
+	// reading. It is replaced with the engine (newWindows) and saved in its snapshot.
+	windows *runtime.WindowStore
+	// computed is what it computed and publishComputed has still to write.
+	computed    []runtime.ComputedOutput
+	computedTo  computedRight
 	pendingAcks []messaging.Message
 	// pendingEvents is how many EVENTS the messages in pendingAcks carry (an event envelope
 	// carries many), and appliedEvents how many the last applyResolved took. The checkpoint
@@ -1372,11 +1385,11 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 		// state before re-installing so a hold/accumulator is never grafted onto a rule that changed
 		// meaning (the same comparison applyRuleUpdate makes on the live path).
 		if old, ok := rp.registry.Lookup(sr.Compiled.ID); ok && sr.DiffersFrom(old) {
-			rp.engine.RemoveRule(sr.Compiled.ID)
+			rp.removeRuleState(sr.Compiled.ID)
 			changed++
 		}
 		if rp.registry.Upsert(sr) {
-			rp.engine.UpsertRule(sr.Compiled.Core)
+			rp.installRule(sr)
 			upserted++
 		}
 	}
@@ -1387,7 +1400,7 @@ func (rp *ResolvedEventsProcessor) reconcileRegistry(ctx context.Context) error 
 			continue
 		}
 		if rp.registry.Remove(id) {
-			rp.engine.RemoveRule(id)
+			rp.removeRuleState(id)
 			removed++
 		}
 	}
@@ -1578,6 +1591,7 @@ func (rp *ResolvedEventsProcessor) applyFenceSet(fu fenceUpdate) {
 func (rp *ResolvedEventsProcessor) newDetector() detectcore.Detector {
 	rp.metrics.recordShards(max(rp.cfg.Shards, 1))
 	rp.applied = rp.newAppliedGuard()
+	rp.newWindows()
 	if rp.cfg.Shards <= 1 {
 		return detectcore.NewEngine(rp.registry.Cores(), rp.cfg.Lateness)
 	}
@@ -1635,6 +1649,13 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 		return fmt.Errorf("restore engine from snapshot for partition %q: %w", rp.partitionID(), err)
 	}
 	rp.engine = engine
+	rp.newWindows()
+	if err := rp.windows.Restore(payload); err != nil {
+		// Detection goes on: the windows fill again from the readings to come.
+		log.Error().Err(err).Str("partition", rp.partitionID()).
+			Msg("The windows of calculated metrics in the snapshot could not be read; they start again empty.")
+		rp.newWindows()
+	}
 	// Take both axes from the ROW rather than the restored engine: the compare-and-swap
 	// must use what was actually read from the table, including database timestamp precision.
 	rp.restoredSeq = snap.StreamSeq
@@ -2223,6 +2244,18 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 		}
 		return false
 	}
+	// An event this service wrote itself is skipped like a disabled device's below: the rules were
+	// given its values with the reading they were computed from, and it is no reading of its own.
+	if event.Computed {
+		if member {
+			return false
+		}
+		if rp.engine.Skip(msg.StreamSeq) {
+			rp.dirty = true
+			return true
+		}
+		return false
+	}
 	// 🔴 A DISABLED DEVICE'S EVENT IS SKIPPED WHOLE, NOT FED AS AN EMPTY PLAN. Plan already
 	// gives it no rule, but ProcessResolved with an empty batch still ADVANCES the shared
 	// watermark to its time — firing other devices' due timers and closing panes at this
@@ -2268,6 +2301,10 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 	var fences *geofence.FenceSet
 	if rp.fenceView != nil {
 		fences = rp.fenceView.ForEvent(tenant, event)
+	}
+	// Before the fan-out, so that every rule is given the reading with these values.
+	if out := rp.windows.Apply(tenant, event, msg.AppendTime); out != nil {
+		rp.computed = append(rp.computed, *out)
 	}
 	// Fan out: select the rules this event feeds (by tenant + profile version) and build one
 	// core event per applicable rule per sample it carries. The batch shares the message
@@ -2681,16 +2718,16 @@ func (rp *ResolvedEventsProcessor) applyRuleUpdate(upd ruleUpdate) {
 		// window accumulator is never grafted onto a rule that now means something else. An
 		// unchanged redelivery leaves state intact (the whole point of preserve-on-reupsert).
 		if old, ok := rp.registry.Lookup(sr.Compiled.ID); ok && sr.DiffersFrom(old) {
-			rp.engine.RemoveRule(sr.Compiled.ID)
+			rp.removeRuleState(sr.Compiled.ID)
 			gcd = true
 		}
 		if rp.registry.Upsert(sr) {
-			rp.engine.UpsertRule(sr.Compiled.Core)
+			rp.installRule(sr)
 		}
 	}
 	for _, id := range upd.removals {
 		if rp.registry.Remove(id) {
-			rp.engine.RemoveRule(id)
+			rp.removeRuleState(id)
 			gcd = true
 		}
 	}
@@ -2744,7 +2781,7 @@ func (rp *ResolvedEventsProcessor) applySeriesDrop(sd seriesDrop) {
 		// Load reports found=false as a zero row; an absent row selects nothing (see staleForRow).
 		stale = staleForRow(sd.tenant, row, !row.LastEventAt.IsZero())
 	}
-	if rp.engine.DropSeries(sd.deviceToken, stale) > 0 {
+	if rp.engine.DropSeries(sd.deviceToken, stale)+rp.windows.DropSeries(sd.deviceToken, stale) > 0 {
 		rp.dirty = true
 	}
 }
@@ -2793,6 +2830,7 @@ func (rp *ResolvedEventsProcessor) reconcileDetectionState(ctx context.Context) 
 			byTenant[tenant] = append(byTenant[tenant], k.Series)
 		}
 	}
+	rp.windows.Devices(func(tenant, device string) { byTenant[tenant] = append(byTenant[tenant], device) })
 	dropped := 0
 	for tenant, tokens := range byTenant {
 		owner, err := rp.ruleWorker(tenant)
@@ -2803,7 +2841,8 @@ func (rp *ResolvedEventsProcessor) reconcileDetectionState(ctx context.Context) 
 			continue
 		}
 		err = rp.RosterStore.WalkLifecycle(ctx, tenant, tokens, func(row model.DeviceRoster) {
-			dropped += rp.engine.DropSeries(row.DeviceToken, staleForRow(tenant, row, true))
+			stale := staleForRow(tenant, row, true)
+			dropped += rp.engine.DropSeries(row.DeviceToken, stale) + rp.windows.DropSeries(row.DeviceToken, stale)
 		})
 		if err != nil {
 			return fmt.Errorf("load roster lifecycle for detection-state reconcile: %w", err)
@@ -3187,6 +3226,9 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 	defer rp.phases.enter(rp.phases.enter(phasePublish)) // hands the stopwatch back on every return below
 	pubCtx, pubCancel := context.WithTimeout(ctx, rp.checkpointTimeout())
 	publishErr := rp.publishPendingErr(pubCtx)
+	if publishErr == nil {
+		publishErr = rp.publishComputed(pubCtx)
+	}
 	pubCancel()
 	if publishErr != nil {
 		return false, fmt.Errorf("publish: %w", publishErr)
@@ -3361,7 +3403,7 @@ func (rp *ResolvedEventsProcessor) flushDetections(ctx context.Context) {
 		rp.refuseRulePlacement(err)
 		return
 	}
-	if rp.stale || len(rp.pendingDets) == 0 || (!rp.flushFailedAt.IsZero() && !rp.flushFailedAt.Before(rp.lastCheckpoint)) {
+	if rp.stale || (len(rp.pendingDets) == 0 && len(rp.computed) == 0) || (!rp.flushFailedAt.IsZero() && !rp.flushFailedAt.Before(rp.lastCheckpoint)) {
 		return
 	}
 	if rp.leadershipEnabled() && !rp.heldNow() {
@@ -3380,7 +3422,7 @@ func (rp *ResolvedEventsProcessor) flushDetections(ctx context.Context) {
 		held[k] = true
 		keep = append(keep, d)
 	}
-	if len(flush) == 0 {
+	if len(flush) == 0 && len(rp.computed) == 0 {
 		return
 	}
 	defer rp.phases.enter(rp.phases.enter(phasePublish))
@@ -3390,7 +3432,7 @@ func (rp *ResolvedEventsProcessor) flushDetections(ctx context.Context) {
 	ok := rp.publishPending(pubCtx)
 	// What the pass did not retire (all of it on a failure) goes back among the rest, in arrival order.
 	rp.pendingDets = mergeByOrd(rp.pendingDets, keep)
-	if !ok {
+	if !ok || rp.publishComputed(pubCtx) != nil {
 		rp.flushFailedAt = rp.clock.Now()
 	}
 }
@@ -3817,7 +3859,11 @@ func (rp *ResolvedEventsProcessor) snapshotEngine() ([]byte, error) {
 	if rp.snapshotFn != nil {
 		return rp.snapshotFn()
 	}
-	return rp.engine.Snapshot()
+	payload, err := rp.engine.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return rp.windows.AppendSnapshot(payload)
 }
 
 // saveTimeout is the deadline for one snapshot Save. See checkpointSlowFactor.

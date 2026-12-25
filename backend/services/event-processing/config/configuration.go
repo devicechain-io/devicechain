@@ -96,6 +96,10 @@ const (
 	// unlimited; a negative value is rejected at Validate.
 	DefaultMaxRetainedSamplesPerTenant = 5_000_000
 
+	// MaxWindowBytesPerTenantLimit is the highest maxWindowBytesPerTenant: what one partition may
+	// hold for all its tenants (runtime.WindowBytesPerPartition).
+	MaxWindowBytesPerTenantLimit = 48 << 20
+
 	// DefaultOutboundCallsPerSecond and DefaultOutboundBurst are the platform-default
 	// per-tenant OUTBOUND egress ceiling REACT charges at the SOURCE (ADR-060 SD-3): before
 	// publishing a connector-dispatch (httpCall/publish), the dispatcher charges the tenant's
@@ -208,6 +212,13 @@ type EventProcessingConfiguration struct {
 	// hold nothing to measure. Unset (0) defaults to the platform ceiling
 	// (DefaultMaxRetainedSamplesPerTenant) — fail-safe: never unlimited; negative is rejected.
 	MaxRetainedSamplesPerTenant int
+
+	// MaxWindowBytesPerTenant is what the windows of one tenant's calculated metrics may take up in
+	// the detection snapshot, in bytes. A device for which there is no room gets no value for
+	// metrics that use a time function; one already held keeps its windows. Unset (0) is 8 MiB. All
+	// tenants of a partition share 48 MiB, which is also the most this may be: raise it for an
+	// installation with one large tenant.
+	MaxWindowBytesPerTenant int
 
 	// OutboundCallsPerSecond and OutboundBurst are the platform-default per-tenant OUTBOUND
 	// egress ceiling REACT charges at the SOURCE (ADR-060 SD-3): the sustained rate and burst of
@@ -681,6 +692,9 @@ func (c *EventProcessingConfiguration) Validate() error {
 	}
 	if c.MaxRetainedSamplesPerTenant < 0 {
 		return fmt.Errorf("maxRetainedSamplesPerTenant must not be negative, got %d", c.MaxRetainedSamplesPerTenant)
+	}
+	if c.MaxWindowBytesPerTenant < 0 || c.MaxWindowBytesPerTenant > MaxWindowBytesPerTenantLimit {
+		return fmt.Errorf("maxWindowBytesPerTenant must be between 0 (the default) and %d, got %d", MaxWindowBytesPerTenantLimit, c.MaxWindowBytesPerTenant)
 	}
 	// The outbound egress ceiling fails closed on a NEGATIVE rate/burst (an operator error, not an
 	// unlimited escape hatch), matching the per-tenant-budget precedent above: an unset (0) value is

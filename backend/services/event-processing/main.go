@@ -254,6 +254,11 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 		return err
 	}
 
+	resolvedWriter, err := nmgr.NewWriter(streams.ResolvedEvents)
+	if err != nil {
+		return err
+	}
+
 	// Published-rule fact propagation (ADR-051 slice 4b-3): DETECT rules are profile-homed
 	// (ADR-045) and reach the engine as facts device-management emits at profile publish,
 	// keyed on the profile-version token. The live durable reader feeds ongoing publishes onto
@@ -318,6 +323,10 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 	// The duplicate-event guard exists for event envelopes and for nothing else: with them off,
 	// DETECT builds, primes and consults none.
 	cfg.AppliedGuard = appliedGuardEnabled()
+	cfg.ResolvedWriter = resolvedWriter
+	cfg.ResolvedDenied = func(ctx context.Context) (bool, error) {
+		return nmgr.PublishDenied(ctx, streams.ResolvedEvents)
+	}
 	// Its instruments were built once in afterMicroserviceInitialized and are handed in,
 	// because a collector belongs to the process while everything this callback builds
 	// belongs to the connection, and a second registration of the same collector panics.
@@ -1008,6 +1017,7 @@ func detectProcessorConfig(c *config.EventProcessingConfiguration) processor.Con
 		MaxRulesPerTenant:           c.MaxRulesPerTenant,
 		MaxLiveKeysPerTenant:        c.MaxLiveKeysPerTenant,
 		MaxRetainedSamplesPerTenant: c.MaxRetainedSamplesPerTenant,
+		MaxWindowBytesPerTenant:     c.MaxWindowBytesPerTenant,
 		RuleHealth:                  c.RuleHealth.Config(),
 		Output:                      c.DerivedPublishing.Config(),
 	}
