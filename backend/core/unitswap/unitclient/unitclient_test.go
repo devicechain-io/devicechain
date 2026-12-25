@@ -6,6 +6,7 @@ package unitclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -150,4 +151,20 @@ func TestExchangeReadsOnlyAnOlderPeersUnknownFieldAsUnavailable(t *testing.T) {
 		require.Error(t, err)
 		require.NotErrorIs(t, err, unitswap.ErrUnavailable, messages)
 	}
+}
+
+func TestStillLiveAsksForEachPodOnceAndTrustsNoFailedAnswer(t *testing.T) {
+	var failure error
+	c := &Client{Gone: func(_ context.Context, uids []string) ([]string, error) {
+		require.Equal(t, []string{"p", "q"}, uids)
+		return []string{"p"}, failure
+	}}
+	open := func() []unitswap.OpenUpdate {
+		return []unitswap.OpenUpdate{{Ticket: "1", PodUID: "p", Live: true}, {Ticket: "2", PodUID: "p", Live: true}, {Ticket: "3", PodUID: "q", Live: true}}
+	}
+	want := open()
+	want[0].Live, want[1].Live = false, false
+	require.Equal(t, want, c.StillLive(t.Context(), open()))
+	failure = errors.New("not canonical")
+	require.Equal(t, open(), c.StillLive(t.Context(), open()))
 }

@@ -840,9 +840,8 @@ once-returned new credential is installed before telemetry and its command subsc
 Reset keeps that credential in this process. A fresh process cannot recover it and fails that
 gauge loudly. `/status` records credential tokens only, never access tokens or private keys.
 
-**While `replaceDevice` is withheld** (`sim.HarborpulseReplacementWithheld`, true until physical
-replacement can close and drain the outgoing unit's work), the build refuses that replacement
-with a fixed message. The scenario records the refusal once in its ledger (`replacementWithheld`)
+**The replacement is refused today** (`sim.HarborpulseReplacementWithheld`). The demo's tenant does
+not enforce claims, so `replaceDevice` needs a confirmation, and the scenario sends none. The scenario records the refusal once in its ledger (`replacementWithheld`)
 and stops retrying, and the gauge keeps reporting on its original credential. The two
 replacement invariants then hold that the refusal changed nothing:
 - `replacement-identity`: the same logical gauge, no replacement record, refused within its beat,
@@ -852,7 +851,7 @@ replacement invariants then hold that the refusal changed nothing:
   incoming unit, and readings are stored after the refusal.
 
 Each control still turns its invariant red:
-- `replacement-new-device` declares a replacement while it is withheld.
+- `replacement-new-device` declares a replacement although it was refused.
 - `replacement-old-credential-left-live` retires the original credential after the refusal.
 - `replacement-requested-credential-created` creates the incoming credential the refused request
   named, leaving the original enabled.

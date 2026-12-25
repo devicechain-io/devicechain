@@ -90,6 +90,7 @@ type Api struct {
 	PlacementMirror controljournal.PlacementMirror
 	holds           holdCoordinator
 	Replacement     ReplacementBoundary
+	unwiredReported atomic.Bool // the one report of a qualified replacement with no boundary
 	// ProfileCapabilitiesEnabled allows new capability binding drafts after all
 	// older profile publishers have drained.
 	ProfileCapabilitiesEnabled bool

@@ -40,6 +40,11 @@ const (
 	servicePoolSize = 20
 	// receiptPoolSize mirrors PoolConnections in backend/core/usagereceipt.
 	receiptPoolSize = 1
+	// journalPoolSize is the control journal's two pools of one connection each
+	// (backend/core/controljournal), in every service that opens the journal's stores.
+	journalPoolSize = 2
+	// evidencePoolSize mirrors commandEvidenceSlots in device-management's model package.
+	evidencePoolSize = 2
 	// rolloutSurge sizes the limit for a rollout rather than the steady state: with
 	// maxSurge 1 a new pod holds a full pool before the old one lets go of its own.
 	rolloutSurge = 2
@@ -207,6 +212,11 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 		case functionalarea.OutboundConn, functionalarea.AiInference:
 			// Each receipt pool uses the same login as the pod's live pool.
 			pool += receiptPoolSize
+		case functionalarea.DeviceManagement:
+			// Pools beside the live one, never shared with it, on the same login.
+			pool += journalPoolSize + evidencePoolSize
+		case functionalarea.CommandDelivery:
+			pool += journalPoolSize
 		}
 		n := replicas * pool * rolloutSurge
 		need.shares = append(need.shares, areaLimit{Area: string(a), Limit: n})
