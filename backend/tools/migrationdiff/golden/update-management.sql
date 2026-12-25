@@ -82,6 +82,7 @@ CREATE INDEX idx_audit_tenant_time ON "update-management".audit_events USING btr
 CREATE INDEX idx_installed_component_version ON "update-management".device_installed_components USING btree (tenant_id, component, version);
 CREATE INDEX idx_update_assignments_scope_anchors ON "update-management".update_assignments USING gin (scope_anchors);
 CREATE INDEX ix_device_deletion_works_attempt ON "update-management".device_deletion_works USING btree (tenant_id, attempted_at, deleted_at, device_token, device_incarnation);
+CREATE INDEX ix_update_assignments_window_due ON "update-management".update_assignments USING btree (window_due_at) WHERE (window_due_at IS NOT NULL);
 CREATE INDEX ix_update_attempts_state_report ON "update-management".update_attempts USING btree (state, last_report_at);
 CREATE INDEX ix_update_rollout_targets_rollout_status ON "update-management".update_rollout_targets USING btree (rollout_id, status, id);
 CREATE INDEX ix_update_rollouts_state ON "update-management".update_rollouts USING btree (state);
@@ -375,7 +376,9 @@ CREATE TABLE "update-management".update_assignments (
  signature_id bigint,
  scope_anchors text[],
  device_incarnation bigint,
- unit_generation bigint
+ unit_generation bigint,
+ install_window text,
+ window_due_at timestamp with time zone
 );
 CREATE TABLE "update-management".update_attempts (
  id bigint NOT NULL,
@@ -405,7 +408,8 @@ CREATE TABLE "update-management".update_attempts (
  failure_code character varying(64) NOT NULL,
  failure_detail character varying(512) NOT NULL,
  failure_platform boolean NOT NULL,
- updated_observed_at timestamp with time zone
+ updated_observed_at timestamp with time zone,
+ window_hold_until timestamp with time zone
 );
 CREATE TABLE "update-management".update_management_migrations (
  id character varying(255) NOT NULL
@@ -424,7 +428,8 @@ CREATE TABLE "update-management".update_rollout_targets (
  skip_detail character varying(512) NOT NULL,
  device_incarnation bigint,
  cohort bigint DEFAULT 0 NOT NULL,
- unit_generation bigint
+ unit_generation bigint,
+ not_before timestamp with time zone
 );
 CREATE TABLE "update-management".update_rollouts (
  id bigint NOT NULL,
@@ -453,7 +458,9 @@ CREATE TABLE "update-management".update_rollouts (
  halt_failures bigint DEFAULT 0 NOT NULL,
  halt_samples bigint DEFAULT 0 NOT NULL,
  rate_override_at timestamp with time zone,
- halt_failure_evidence text
+ halt_failure_evidence text,
+ start_at timestamp with time zone,
+ window_plan text
 );
 CREATE UNIQUE INDEX uix_artifact_signatures_artifact_signer ON "update-management".artifact_signatures USING btree (artifact_id, signer_id);
 CREATE UNIQUE INDEX uix_artifact_signers_tenant_key ON "update-management".artifact_signers USING btree (tenant_id, key_id);
