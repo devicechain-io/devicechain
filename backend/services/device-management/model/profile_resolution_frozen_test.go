@@ -124,6 +124,10 @@ func TestAResolutionHandsOutNothingWritable(t *testing.T) {
 				// stamped derived ones (TestRecalculatedEntriesAreTheCallers).
 				continue
 			}
+			if m.Name == "WindowedKeys" {
+				// A new slice of names each call (TestWindowedKeysHandsOutACopy).
+				continue
+			}
 			if m.Name == "ConstantKeys" || m.Name == "DeviceConstants" {
 				// A clone of the plan's names, and constants freshly read from the caller's
 				// metadata: neither is the resolution's memory

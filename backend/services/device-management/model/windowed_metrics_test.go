@@ -59,6 +59,17 @@ func TestAWindowedMetricIsPublishedWithTheRulesAndNotComputedByTheResolver(t *te
 	}
 }
 
+// TestWindowedKeysHandsOutACopy backs the exemption of WindowedKeys in
+// TestAResolutionHandsOutNothingWritable: what it returns is the caller's to change.
+func TestWindowedKeysHandsOutACopy(t *testing.T) {
+	r := NewProfileResolution(ProfileScope{}, constDefs(`voltage - window.avg(voltage, "10m")`))
+	keys := r.WindowedKeys()
+	require.Len(t, keys, 1)
+	want := keys[0]
+	keys[0] = "mutated"
+	assert.Equal(t, []string{want}, r.WindowedKeys())
+}
+
 func TestThePublishGateRefusesWhatAWindowCannotDo(t *testing.T) {
 	f := newCalcFixture(t)
 	f.metric("temp", "DOUBLE", "")
