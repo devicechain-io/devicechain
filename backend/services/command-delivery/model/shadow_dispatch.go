@@ -14,7 +14,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const shadowBrokerWorkload = "shadow-command-publisher"
+// The holder and transport of a SHADOW broker publish, which names no site.
+const (
+	shadowBrokerWorkload              = "shadow-command-publisher"
+	shadowBrokerTransport h.Transport = "nats"
+)
 
 type shadowDispatchKey struct{}
 
@@ -51,7 +55,7 @@ func (s shadowDispatch) record(tx *gorm.DB, cmd *Command, nonce string) error {
 		RequestID: nonce, ReservationID: uuid.NewString(), WinningNonce: nonce,
 		CommandID: cmd.ID, Device: cmd.DeviceToken, StartBefore: now, State: h.InFlight,
 		Attempt: h.Attempt{
-			Request:   h.ReserveRequest{CommandToken: cmd.Token, Transport: h.Transport("nats")},
+			Request:   h.ReserveRequest{CommandToken: cmd.Token, Transport: shadowBrokerTransport},
 			Holder:    h.Producer{Workload: shadowBrokerWorkload, BootID: s.boot.BootID, PodUID: s.boot.PodUID},
 			CommandID: cmd.ID, CreatedAt: cmd.CreatedAt, DeviceToken: cmd.DeviceToken, Point: cmd.Name,
 			WinningNonce: nonce,
