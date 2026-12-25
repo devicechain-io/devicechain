@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
@@ -41,7 +42,7 @@ func TestAgentProposalsCountAndPageShareSnapshot(t *testing.T) {
 	}))
 	ctx, cancel := context.WithTimeout(tenantCtx(rigTenant), 5*time.Second)
 	defer cancel()
-	criteria := AgentProposalSearchCriteria{Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}
+	criteria := AgentProposalSearchCriteria{Kinds: []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear)}, Pagination: rdb.Pagination{PageNumber: 1, PageSize: 10}}
 	page, err := api.AgentProposals(ctx, criteria, &rigAgent)
 	require.NoError(t, err)
 	require.NotNil(t, second)

@@ -34,7 +34,7 @@ func NewAgentMetrics(proposals, approvals, executions *prometheus.CounterVec, du
 		duration:   duration,
 		expired:    expired,
 	}
-	for _, kind := range []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear), "unknown"} {
+	for _, kind := range []string{string(actiongate.KindAlarmAck), string(actiongate.KindAlarmClear), string(actiongate.KindBulkChange), "unknown"} {
 		for _, outcome := range []string{"created", "existing", "refused"} {
 			m.proposals.WithLabelValues(kind, outcome)
 		}
@@ -50,7 +50,7 @@ func NewAgentMetrics(proposals, approvals, executions *prometheus.CounterVec, du
 
 func agentMetricKind(kind actiongate.Kind) string {
 	switch kind {
-	case actiongate.KindAlarmAck, actiongate.KindAlarmClear:
+	case actiongate.KindAlarmAck, actiongate.KindAlarmClear, actiongate.KindBulkChange:
 		return string(kind)
 	default:
 		return "unknown"

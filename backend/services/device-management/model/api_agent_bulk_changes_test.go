@@ -1,0 +1,274 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+const boss = "boss@example.invalid"
+
+type bulkRig struct {
+	*proposalRig
+	ctx context.Context
+}
+
+func newBulkRig(t *testing.T) *bulkRig {
+	t.Helper()
+	armed(t)
+	api, ctx := fleetFixture(t, 3)
+	db := api.RDB.Database
+	require.NoError(t, db.AutoMigrate(&AgentProposal{}, &AgentActuationFence{}, &rdb.AuditEvent{}))
+	require.NoError(t, rdb.RegisterAuditJournal(db))
+	d := &fakeDecider{act: approveOne(), exec: execApprove(1, boss)}
+	api.AgentDecider, api.KillFeed = d, NewKillFeed(0, nil)
+	api.KillFeed.Beat(api.KillFeed.Now())
+	return &bulkRig{proposalRig: &proposalRig{api: api, db: db, decider: d}, ctx: ctx}
+}
+
+func bulkReq(id string, devices ...string) BulkChangeProposalRequest {
+	return BulkChangeProposalRequest{RequestId: id, Change: *setReq("ignored", devices...)}
+}
+
+func (r *bulkRig) ask(t *testing.T, req BulkChangeProposalRequest) *BulkChangeProposalOutcome {
+	t.Helper()
+	out, err := r.api.ProposeBulkChange(r.ctx, rigAgent, req)
+	require.NoError(t, err)
+	return out
+}
+
+func (r *bulkRig) approve(p *AgentProposal) (*AgentProposal, error) {
+	return r.api.ApproveAgentProposal(r.ctx, approver(boss, time.Now()), p.Token, p.Digest)
+}
+
+func (r *bulkRig) changes(t *testing.T) []FleetOperation {
+	t.Helper()
+	var ops []FleetOperation
+	require.NoError(t, r.api.RDB.DB(r.ctx).Order("id").Find(&ops).Error)
+	return ops
+}
+
+// Proposing plans and stores; it creates no bulk change. Approving creates and starts exactly the
+// stored plan, as the approving person, with the agent named in the journal.
+func TestApprovedBulkProposalStartsTheStoredPlan(t *testing.T) {
+	r := newBulkRig(t)
+	out := r.ask(t, bulkReq("r1", "d2", "d1", "d2"))
+	require.Equal(t, ProposalStatusPending, out.Status)
+	require.Equal(t, 2, out.Plan.Admitted)
+	require.Equal(t, 2, out.TargetCount)
+	require.JSONEq(t, `["d1","d2"]`, string(out.Proposal.TargetSet))
+	require.Empty(t, r.changes(t), "a proposal creates nothing")
+
+	done, err := r.approve(out.Proposal)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateExecuted), done.State)
+	ops := r.changes(t)
+	require.Len(t, ops, 1)
+	require.Equal(t, FleetDispatchRunning, ops[0].Dispatch)
+	require.Equal(t, out.Plan.ContractDigest, ops[0].ContractDigest)
+	require.Equal(t, boss, ops[0].Grantee, "it runs under the approver's standing, never the agent's")
+	require.Equal(t, boss, ops[0].Initiator)
+	require.Equal(t, ops[0].Token, *done.ResultRef)
+	require.Len(t, r.decider.execReqs, 2, "the policy is asked again just before the start")
+	var journal rdb.AuditEvent
+	require.NoError(t, r.api.RDB.DB(r.ctx).Where("proposal = ?", done.Token).First(&journal).Error)
+
+	_, err = r.approve(out.Proposal)
+	require.ErrorIs(t, err, actiongate.ErrNotPending)
+	require.Len(t, r.changes(t), 1)
+}
+
+// 🔴 THE HEADLINE: an approval is for one plan. When the devices no longer resolve to it, the
+// proposal ends and nothing starts.
+func TestBulkProposalIsVoidWhenItsTargetsChange(t *testing.T) {
+	r := newBulkRig(t)
+	p := r.ask(t, bulkReq("r1", "d1", "d2")).Proposal
+	require.NoError(t, r.api.RDB.DB(r.ctx).Where("token = ?", "d2").Delete(&Device{}).Error)
+	done, err := r.approve(p)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateRefused), done.State)
+	require.Equal(t, []string{actiongate.ReasonDependencyChanged}, done.ReasonCodes())
+	require.Empty(t, r.changes(t))
+}
+
+// The digest binds the plan, the name and the limits: a stored row edited after review no longer
+// passes, because the contract it names is not the one the platform plans.
+func TestBulkProposalRefusesAnEditedPayload(t *testing.T) {
+	r := newBulkRig(t)
+	p := r.ask(t, bulkReq("r1", "d1")).Proposal
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(&AgentProposal{}).Where("token = ?", p.Token).
+		Update("target_set", []byte(`["d1","d2","d3"]`)).Error)
+	done, err := r.approve(p)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateRefused), done.State)
+	require.Empty(t, r.changes(t))
+}
+
+// A device the plan refuses refuses the whole proposal, with the plan's own code.
+func TestBulkProposalWithAnUnknownDeviceIsRefused(t *testing.T) {
+	r := newBulkRig(t)
+	out := r.ask(t, bulkReq("r1", "d1", "nope"))
+	require.Equal(t, ProposalStatusRefused, out.Status)
+	require.Equal(t, []string{FleetLineTargetNotFound}, out.Reasons)
+	_, err := r.approve(out.Proposal)
+	require.ErrorIs(t, err, actiongate.ErrNotPending)
+}
+
+// The same request returns the original even after its plan would differ; another request under
+// the key is a conflict.
+func TestBulkProposalReplay(t *testing.T) {
+	r := newBulkRig(t)
+	first := r.ask(t, bulkReq("r1", "d1", "d2"))
+	require.NoError(t, r.api.RDB.DB(r.ctx).Where("token = ?", "d2").Delete(&Device{}).Error)
+	again := r.ask(t, bulkReq("r1", "d2", "d1"))
+	require.Equal(t, ProposalStatusExisting, again.Status)
+	require.Equal(t, first.Proposal.Token, again.Proposal.Token)
+	_, err := r.api.ProposeBulkChange(r.ctx, rigAgent, bulkReq("r1", "d1"))
+	require.True(t, conflict.Is(err), "got %v", err)
+	require.Equal(t, ProposalStatusDryRun, func() string { q := bulkReq("r9", "d1"); q.DryRun = true; return r.ask(t, q).Status }())
+}
+
+// Every refusal just before the start leaves nothing running, and what can clear leaves the
+// proposal waiting so the same approval can be tried again.
+func TestBulkProposalStopsAtTheLastDecision(t *testing.T) {
+	refuse := func() (actiongate.ExecutionDecision, error) {
+		return actiongate.ExecutionDecision{Verdict: actiongate.VerdictRefuse, Reasons: []string{"ACTUATION_DISABLED"}}, nil
+	}
+	for name, tc := range map[string]struct {
+		arrange func(r *bulkRig)
+		state   actiongate.State
+		code    string
+	}{
+		"policy now refuses": {func(r *bulkRig) { r.decider.second = refuse }, actiongate.StateRefused, ""},
+		"policy unreachable": {func(r *bulkRig) {
+			r.decider.second = func() (actiongate.ExecutionDecision, error) {
+				return actiongate.ExecutionDecision{}, errors.New("down")
+			}
+		}, actiongate.StateProposed, actiongate.CodePolicyUnavailable},
+		"more approvers": {func(r *bulkRig) {
+			r.decider.second = func() (actiongate.ExecutionDecision, error) { return execApprove(2, boss), nil }
+		}, actiongate.StateProposed, actiongate.CodeConcurrentApproval},
+		"kill feed is behind": {func(r *bulkRig) { r.api.KillFeed.LatchStale() }, actiongate.StateProposed, actiongate.CodeFenceUnavailable},
+		"kill has landed": {func(r *bulkRig) {
+			if err := applyKillEventDB(r.api.RDB.DB(r.ctx), rigTenant, actiongate.KillEvent{Tenant: rigTenant, ActuationGeneration: 3}); err != nil {
+				panic(err)
+			}
+		}, actiongate.StateProposed, actiongate.CodeFenceClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newBulkRig(t)
+			p := r.ask(t, bulkReq("r1", "d1")).Proposal
+			tc.arrange(r)
+			_, err := r.approve(p)
+			if tc.code == "" {
+				require.NoError(t, err)
+			} else {
+				require.True(t, actiongate.IsCode(err, tc.code), "got %v", err)
+			}
+			now, err := r.api.AgentProposalByToken(r.ctx, p.Token, nil)
+			require.NoError(t, err)
+			require.Equal(t, string(tc.state), now.State)
+			ops := r.changes(t)
+			require.Len(t, ops, 1)
+			if tc.state == actiongate.StateRefused {
+				require.NotEqual(t, FleetDispatchReady, ops[0].Dispatch, "the unstarted change is not left startable")
+			} else {
+				require.Equal(t, FleetDispatchReady, ops[0].Dispatch)
+			}
+			require.False(t, ops[0].StartedAt.Valid)
+		})
+	}
+}
+
+// An approval interrupted after the change was created is finished by the next one, on the same
+// change; a rejection ends it instead.
+func TestBulkProposalResumesOrAbandonsItsChange(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		r := newBulkRig(t)
+		p := r.ask(t, bulkReq("r1", "d1")).Proposal
+		r.decider.second = func() (actiongate.ExecutionDecision, error) {
+			return actiongate.ExecutionDecision{}, errors.New("down")
+		}
+		_, err := r.approve(p)
+		require.Error(t, err)
+		require.Equal(t, FleetDispatchReady, r.changes(t)[0].Dispatch)
+		if reject {
+			_, err = r.api.RejectAgentProposal(r.ctx, approver(boss, time.Now()), p.Token, nil)
+			require.NoError(t, err)
+			require.NotEqual(t, FleetDispatchReady, r.changes(t)[0].Dispatch)
+			require.False(t, r.changes(t)[0].StartedAt.Valid)
+			continue
+		}
+		done, err := r.approve(p)
+		require.NoError(t, err)
+		require.Equal(t, string(actiongate.StateExecuted), done.State)
+		require.Len(t, r.changes(t), 1)
+		require.Equal(t, FleetDispatchRunning, r.changes(t)[0].Dispatch)
+	}
+}
+
+// Every kind an agent may ask for survives storage: planning it again from the stored action gives
+// the contract that was reviewed. Anything else is refused at the door.
+func TestStoredBulkChangePlansTheSameContract(t *testing.T) {
+	r := newBulkRig(t)
+	number := "007"
+	for name, edit := range map[string]func(*FleetOperationCreateRequest){
+		"string": func(*FleetOperationCreateRequest) {},
+		"double with limits": func(q *FleetOperationCreateRequest) {
+			q.ConfigSet = &FleetConfigSetIntent{Key: "site", ValueType: "DOUBLE", Value: &number}
+			q.Safety = FleetSafetyRequest{MaxPostsPerSecond: ptr32(5), FailureThreshold: ptr32(2)}
+		},
+		"unset": func(q *FleetOperationCreateRequest) { q.ConfigSet = &FleetConfigSetIntent{Key: "site", Unset: true} },
+		"disable": func(q *FleetOperationCreateRequest) {
+			q.Kind, q.ConfigSet, q.DevicesSetEnabled = FleetKindDevicesSetEnabled, nil, &FleetDevicesSetEnabledIntent{}
+		},
+	} {
+		req := bulkReq(name, "d3", "d1")
+		edit(&req.Change)
+		out := r.ask(t, req)
+		stored, err := ProposedBulkChangeOf(out.Proposal)
+		require.NoError(t, err)
+		again, err := stored.request("other", []string{"d1", "d3"})
+		require.NoError(t, err)
+		plan, err := r.api.PlanFleetOperation(r.ctx, again)
+		require.NoError(t, err, name)
+		require.Equal(t, stored.ContractDigest, plan.ContractDigest, name)
+		want := ProposalImpactNormal
+		if name == "disable" {
+			want = ProposalImpactDisruptive
+		}
+		require.Equal(t, want, out.Proposal.Impact)
+	}
+	req := bulkReq("ota", "d1")
+	req.Change.Kind = FleetKindOTAAssign
+	_, err := r.api.ProposeBulkChange(r.ctx, rigAgent, req)
+	requireFleetCode(t, err, FleetCodeInvalidRequest)
+}
+
+func TestBulkProposalShowsWhatDevicesHoldNow(t *testing.T) {
+	r := newBulkRig(t)
+	var d []Device
+	require.NoError(t, r.api.RDB.DB(r.ctx).Order("token").Find(&d).Error)
+	for i, v := range []string{"south", "south"} {
+		require.NoError(t, r.db.WithContext(r.ctx).Session(&gorm.Session{}).Exec(
+			"INSERT INTO entity_attributes (tenant_id, entity_type, entity_id, scope, attr_key, value_type, value) VALUES (?, 'device', ?, 'SHARED', 'site', 'STRING', ?)",
+			rigTenant, d[i].ID, v).Error)
+	}
+	got, err := r.api.ProposalCurrentValues(r.ctx, r.ask(t, bulkReq("r1", "d1", "d2", "d3")).Proposal)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, "south", *got[0].Value)
+	require.Equal(t, 2, got[0].Devices)
+	require.Nil(t, got[1].Value)
+	require.Equal(t, 1, got[1].Devices)
+}

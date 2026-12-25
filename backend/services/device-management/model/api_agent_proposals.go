@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -216,18 +215,6 @@ func (o *ProposalOutcome) status() string {
 	return o.Status
 }
 
-// kindWrite is the raw write an approver of each kind must hold.
-var kindWrite = map[actiongate.Kind]auth.Authority{
-	actiongate.KindAlarmAck:   auth.AlarmWrite,
-	actiongate.KindAlarmClear: auth.AlarmWrite,
-}
-
-// ProposalWriteAuthority is the raw write an approver of a proposal of kind must hold.
-func ProposalWriteAuthority(kind string) (auth.Authority, bool) {
-	w, ok := kindWrite[actiongate.Kind(kind)]
-	return w, ok
-}
-
 // AgentProposalByToken reads one proposal of the tenant. viewer, when non-nil, restricts it to
 // that agent's own proposals.
 func (api *Api) AgentProposalByToken(ctx context.Context, token string, viewer *actiongate.Proposer) (*AgentProposal, error) {
@@ -239,6 +226,8 @@ type AgentProposalSearchCriteria struct {
 	rdb.Pagination
 	State *string
 	Kind  *string
+	// Kinds are the kinds the reader may see. Empty sees none.
+	Kinds []string
 }
 
 // AgentProposalSearchResults is one page of the ledger.
@@ -253,10 +242,13 @@ func (api *Api) AgentProposals(ctx context.Context, criteria AgentProposalSearch
 	if criteria.State != nil && !actiongate.State(*criteria.State).Valid() {
 		return nil, fmt.Errorf("unknown proposal state %q", *criteria.State)
 	}
-	if criteria.Kind != nil && !alarmProposalKind(*criteria.Kind) {
-		return nil, fmt.Errorf("unknown proposal kind %q", *criteria.Kind)
+	if criteria.Kind != nil {
+		if _, ok := ProposalRights[actiongate.Kind(*criteria.Kind)]; !ok {
+			return nil, fmt.Errorf("unknown proposal kind %q", *criteria.Kind)
+		}
 	}
 	filters := func(q *gorm.DB) *gorm.DB {
+		q = q.Where("agent_proposals.kind IN ?", criteria.Kinds)
 		if viewer != nil {
 			q = q.Where("agent_proposals.proposer_client = ? AND agent_proposals.proposer_sub = ?", viewer.Client, viewer.Principal)
 		}
@@ -290,6 +282,9 @@ func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Ap
 	defer func() { api.AgentMetrics.approval(result, resultErr) }()
 	return api.agentBook().Approve(ctx, approver, token, digest,
 		func(ctx context.Context, p *AgentProposal, next []actiongate.Approval, required int, willRetry bool) (*AgentProposal, error) {
+			if p.Kind == string(actiongate.KindBulkChange) {
+				return api.executeBulkProposal(ctx, approver, p, next, required, willRetry)
+			}
 			return api.executeAlarmProposal(ctx, approver, p, next, required, willRetry)
 		})
 }
@@ -297,7 +292,11 @@ func (api *Api) ApproveAgentProposal(ctx context.Context, approver actiongate.Ap
 // RejectAgentProposal ends the proposal token as REJECTED by person, with an optional note: any
 // person who could approve the kind may stop it.
 func (api *Api) RejectAgentProposal(ctx context.Context, person actiongate.Approver, token string, note *string) (*AgentProposal, error) {
-	return api.agentBook().Reject(ctx, person, token, note)
+	p, err := api.agentBook().Reject(ctx, person, token, note)
+	if err == nil && p.Kind == string(actiongate.KindBulkChange) {
+		api.abandonProposedChange(ctx, p, person.Principal)
+	}
+	return p, err
 }
 
 // ExpireAgentProposals moves due PROPOSED rows to EXPIRED in independently committed tenant pages.
@@ -319,9 +318,4 @@ func (api *Api) ExpireAgentProposals(ctx context.Context) (int64, error) {
 		api.AgentMetrics.expired.Add(float64(n))
 	}
 	return n, err
-}
-
-// alarmProposalKind is this area's vocabulary; command proposals belong to command-delivery.
-func alarmProposalKind(kind string) bool {
-	return kind == string(actiongate.KindAlarmAck) || kind == string(actiongate.KindAlarmClear)
 }
