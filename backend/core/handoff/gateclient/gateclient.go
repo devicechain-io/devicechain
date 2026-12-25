@@ -19,6 +19,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/handoff"
 	"github.com/devicechain-io/dc-microservice/handoff/identity/workload"
 )
@@ -81,6 +82,26 @@ func (c *GateClient) Reopen(ctx context.Context, decision handoff.Envelope[hando
 		}
 		return ErrGateUnknown
 	})
+}
+
+// View reads the gate's current coordinates for the tenant of ctx, whatever state the gate is in.
+func (c *GateClient) View(ctx context.Context) (handoff.Binding, error) {
+	var out handoff.Binding
+	tenant, ok := core.TenantFromContext(ctx)
+	if c == nil || !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return out, ErrGateUnknown
+	}
+	err := c.post(ctx, "view", []byte(tenant), func(answer []byte, _ controljournal.OwnerBoot) error {
+		var b handoff.Binding
+		dec := json.NewDecoder(bytes.NewReader(answer))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&b) != nil || dec.More() || b.Activation.Tenant != tenant || b.RequestID != "" || b.GateSequence <= 0 {
+			return ErrGateUnknown
+		}
+		out = b
+		return nil
+	})
+	return out, err
 }
 
 // post asks every pod in turn (an old one answers 404), then waits with jitter, longer after a 429.

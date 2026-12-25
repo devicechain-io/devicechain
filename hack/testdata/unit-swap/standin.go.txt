@@ -3,7 +3,7 @@
 
 // hack/unit-swap-rig.sh copies this file into its patched device-management while main does not
 // assign Api.Replacement itself. A run that used it is recorded BLOCKED, never passed: Admit, Drain,
-// Qualify, RouteProof and the source of the broker roster are stand-ins. The exchange is the real one.
+// Qualify and the source of the broker roster are stand-ins. The exchange and ClosedRoutes are the real ones.
 package main
 
 import (
@@ -23,7 +23,7 @@ import (
 	"gorm.io/gorm"
 )
 
-type swapRigOwners struct{ *unitclient.Client }
+type swapRigOwners struct{ model.ClaimsReplacement }
 
 // Admit finds no enforcement in the rig's tenant, so every swap carries an operator's confirmation.
 func (swapRigOwners) Admit(*gorm.DB) (control.PolicyStamp, error) { return control.PolicyStamp{}, nil }
@@ -36,14 +36,6 @@ func (swapRigOwners) Drain(ctx context.Context, _ unitswap.Binding, _ string, _ 
 	defer cancel()
 	<-wait.Done()
 	return nil, ctx.Err()
-}
-
-// RouteProof vouches for what no service can prove yet: this rig's device has only its own MQTT session.
-func (swapRigOwners) RouteProof(*gorm.DB, *model.Device) (model.ReplacementProof, error) {
-	return model.ReplacementProof{
-		DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true, HTTPIngestExcluded: true,
-		DelegatedWritersExcluded: true, LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
-	}, nil
 }
 
 func installSwapRigBoundary() {
@@ -71,6 +63,7 @@ func installSwapRigBoundary() {
 		raw, err := json.Marshal(roster)
 		return cj.BrokerPin(raw), err
 	}
-	owners := swapRigOwners{unitclient.New(ownerProcess, svcclient.NewFleetOTASeam(infra.UserManagement, os.Getenv("DC_SWAP_RIG_UPDATES_URL")))}
+	owners := swapRigOwners{model.NewClaimsReplacement(Api,
+		unitclient.New(ownerProcess, svcclient.NewFleetOTASeam(infra.UserManagement, os.Getenv("DC_SWAP_RIG_UPDATES_URL"))))}
 	Api.Replacement = processor.WithUnitMQTTClearance(owners, look, IssuerPin.observer, IssuerPin.conn, Microservice.InstanceId)
 }

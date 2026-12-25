@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-microservice/core"
 )
 
 // The Sparkplug session machine decodes the wire format into the shared adapter's
@@ -19,7 +20,7 @@ import (
 const (
 	// tokenPrefix labels every auto-derived Sparkplug device token (ADR-042 grammar:
 	// alphanumeric-first) so an operator recognizes a Sparkplug-origin device.
-	tokenPrefix = "sp-"
+	tokenPrefix = core.SparkplugTokenPrefix
 	// dedupPrefix namespaces every emitted JetStream dedup id so a Sparkplug id can
 	// never collide with another protocol's in the shared InboundEvents dedup window.
 	dedupPrefix = "sp"

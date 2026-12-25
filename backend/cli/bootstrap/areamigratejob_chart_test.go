@@ -351,6 +351,11 @@ func TestAnInstanceWithoutALoginAreaRendersNoneOfIt(t *testing.T) {
 			vals["instance"].(map[string]interface{})["areaDatabaseLoginGenerations"] = map[string]interface{}{"automation": "g1"}
 			rel := renderReleaseOf(t, shippedChart(t), vals)
 			hooks := areaMigrateHooks(t, rel)
+			// The areas that own their schema: each one it runs has its login, and no migration Job.
+			serving := 1
+			if profile == "default" || profile == "full" {
+				serving = 2
+			}
 			var withLogin []string
 			for _, doc := range splitManifests(rel.Manifest) {
 				d := &appsv1.Deployment{}
@@ -359,14 +364,24 @@ func TestAnInstanceWithoutALoginAreaRendersNoneOfIt(t *testing.T) {
 				}
 				_, stamped := d.Spec.Template.Annotations[areaDatabaseGenerationAnnotation]
 				for _, e := range d.Spec.Template.Spec.Containers[0].Env {
-					if e.Name == config.EnvRdbUser || e.Name == config.EnvRdbPassword {
-						withLogin = append(withLogin, d.Name)
-						break
+					if e.Name != config.EnvRdbUser && e.Name != config.EnvRdbPassword {
+						continue
 					}
+					if key := config.SchemaOwnerLoginKey(d.Name); key == "" {
+						withLogin = append(withLogin, d.Name)
+					} else if got := e.ValueFrom.SecretKeyRef.Name; got != areaDatabaseSecretName(st.Instance, key) {
+						t.Errorf("%s takes its login from %s", d.Name, got)
+					} else {
+						serving--
+					}
+					break
 				}
 				if stamped && d.Name != "automation" {
 					t.Errorf("Deployment %s carries the login generation stamp", d.Name)
 				}
+			}
+			if serving != 0 {
+				t.Errorf("%d areas that own their schema have no login", serving)
 			}
 			if profile == "full" {
 				if len(hooks) == 0 || !slices.Equal(withLogin, []string{"automation"}) {
@@ -467,10 +482,9 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := fake.NewClientset()
-	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
+	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, append(need.Areas, areaLimit{Area: tenantPurgeLogin})); err != nil {
 		t.Fatal(err)
 	}
-	mintPurgeSecret(t, c, st)
 	gens, err := areaDatabaseLoginGenerations(ctx, c, st)
 	if err != nil {
 		t.Fatal(err)
@@ -480,7 +494,7 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := s.Annotations[areaDatabaseGenerationAnnotation]; want == "" || gens["automation"] != want || len(gens) != 2 || gens[tenantPurgeLogin] == "" {
+	if want := s.Annotations[areaDatabaseGenerationAnnotation]; want == "" || gens["automation"] != want || len(gens) != 4 || gens[tenantPurgeLogin] == "" {
 		t.Fatalf("generations %v, the Secret's stamp %q", gens, want)
 	}
 	vals := map[string]interface{}{"instance": map[string]interface{}{"id": st.Instance}}
@@ -511,12 +525,12 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 		t.Error("a missing Secret was released without a generation")
 	}
 
-	// An instance without the area reads the tenant deletion login's alone.
+	// An instance without the area reads the logins that every instance has.
 	def := mintState(t)
 	def.Profile = string(functionalarea.ProfileDefault)
 	quiet := fake.NewClientset()
 	mintPurgeSecret(t, quiet, def)
-	if gens, err := areaDatabaseLoginGenerations(ctx, quiet, def); err != nil || len(gens) != 1 || gens[tenantPurgeLogin] == "" {
+	if gens, err := areaDatabaseLoginGenerations(ctx, quiet, def); err != nil || len(gens) != 3 || gens[tenantPurgeLogin] == "" {
 		t.Fatalf("the default profile read generations %v (%v)", gens, err)
 	}
 }

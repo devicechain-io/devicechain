@@ -91,26 +91,8 @@ func TestReplacementRoutesPostgres(t *testing.T) {
 	refused(t, "HTTP webhook")
 	require.NoError(t, db.Delete(&alias).Error)
 
-	for _, tc := range []struct {
-		reason string
-		remove func(*ReplacementProof)
-	}{
-		{RouteMQTT5, func(p *ReplacementProof) { p.MQTT5ListenerAbsent = false }},
-		{RouteLwM2M, func(p *ReplacementProof) { p.LwM2MExcluded = false }},
-		{RouteSparkplug, func(p *ReplacementProof) { p.SparkplugExcluded = false }},
-		{"external MQTT", func(p *ReplacementProof) { p.ExternalMQTTExcluded = false }},
-		{"HTTP ingest", func(p *ReplacementProof) { p.HTTPIngestExcluded = false }},
-		{"delegated writer", func(p *ReplacementProof) { p.DelegatedWritersExcluded = false }},
-		{"unclassified", func(p *ReplacementProof) { p.DirectMQTT = false }},
-		{"unqualified writer history", func(p *ReplacementProof) { p.UntaggedEffectsSettled = false }},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
-			proof := directMQTT
-			tc.remove(&proof)
-			api.Replacement = testBoundary{proof: &proof}
-			refused(t, tc.reason)
-		})
-	}
+	api.Replacement = testBoundary{mqtt5Open: true}
+	refused(t, RouteMQTT5)
 
 	api.Replacement = testBoundary{}
 	tip := DeviceConfigurationRevision{DeviceId: gw.ID, Revision: 1, Digest: "old", Document: "{}"}

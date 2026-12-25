@@ -13,9 +13,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// writerFloorTables decide which logins may write claims. The tenant purge has no rights on
-// them: their catalog check allows none but the owner's.
-var writerFloorTables = []string{"control_writer_admission", "control_writer_generations"}
+// WriterFloorTables decide which logins may write claims. The tenant purge has no rights on them,
+// since their catalog check allows none but the owner's, and leaves them out of its sweep
+// (tenantpurge.writerFloorExemption).
+var WriterFloorTables = []string{"control_writer_admission", "control_writer_generations"}
 
 // grantTenantPurge lets the tenant deletion login read and write the rows of a schema that the
 // instance's login no longer reaches (config.SchemaOwnerLoginKey). The owner grants it, after the
@@ -42,7 +43,7 @@ func grantTenantPurge(ctx context.Context, db *gorm.DB, ms *core.Microservice) e
 			fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %s TO %s", schema, role),
 			fmt.Sprintf("GRANT USAGE ON ALL SEQUENCES IN SCHEMA %s TO %s", schema, role),
 		}
-		for _, table := range writerFloorTables {
+		for _, table := range WriterFloorTables {
 			if tx.Migrator().HasTable(area + "." + table) {
 				stmts = append(stmts, fmt.Sprintf("REVOKE ALL ON %s.%s FROM %s", schema, table, role))
 			}

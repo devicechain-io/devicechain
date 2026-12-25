@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 )
 
 const gatePrefix = ownerPrefix + "gate/"
@@ -15,12 +16,14 @@ const gatePrefix = ownerPrefix + "gate/"
 var ErrGateRequest = errors.New("claims: not a handoff envelope for this path")
 
 // GateAPI is what the owner's API adds to take device-management's calls on the dispatch gate.
-// It receives the raw body of a signed handoff envelope, never an owner operation: the gate
-// authenticates the envelope itself, the way it does for any caller. The listener's own
-// limits, body bound and deadline apply, and an owner without this API answers 404.
+// A seal and a reopen receive the raw body of a signed handoff envelope, never an owner operation:
+// the gate authenticates the envelope itself, the way it does for any caller. A view carries no
+// envelope, so the listener authenticates its caller and passes only the tenant. The listener's
+// own limits, body bound and deadline apply, and an owner without this API answers 404.
 type GateAPI interface {
 	AnswerSeal(context.Context, []byte) ([]byte, error)
 	AnswerReopen(context.Context, []byte) ([]byte, error)
+	AnswerView(ctx context.Context, tenant string) ([]byte, error)
 }
 
 // handleGate runs after the body is read and before any owner-operation check, because a gate
@@ -36,6 +39,15 @@ func (t *OwnerTransport) handleGate(ctx context.Context, path string, raw []byte
 	case "seal":
 	case "reopen":
 		answer = gate.AnswerReopen
+	case "view":
+		self, issuer, _, err := t.process.endorsed(time.Now())
+		if err != nil || self.Area != CommandDelivery {
+			return nil, 503
+		}
+		if raw, err = openCaller(self, issuer, PurposeGateView, raw, time.Now()); err != nil {
+			return nil, 403
+		}
+		answer = func(ctx context.Context, tenant []byte) ([]byte, error) { return gate.AnswerView(ctx, string(tenant)) }
 	default:
 		return nil, 404
 	}

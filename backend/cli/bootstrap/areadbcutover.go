@@ -5,163 +5,249 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/lib/pq"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
-// cutoverWriterLogin is for the stopped v2 pause. The caller holds the
-// upgrade claim and login-admission lock, has reserved limit connections,
-// and supplies the provisioner session on the verified instance primary.
-func cutoverWriterLogin(ctx context.Context, db *gorm.DB, typed kubernetes.Interface, st *State,
-	area string, limit int, grants []rdb.Grant, probe func(context.Context, string, string) error,
-) error {
-	return cutoverWriterDatabase(ctx, db, st.Instance, area, limit, grants,
-		lockFence(st, "cutting over the database login of "+area), func(ctx context.Context, key string) error {
-			return publishWriterServingSecret(ctx, typed, st, area, key, probe)
-		})
+// ownerRoleKey is the staged role that owns the schema a serving login (key) acts as the owner of.
+func ownerRoleKey(key string) string { return strings.TrimSuffix(key, "-serve") + "-migrate" }
+
+// servingLoginArea is the area whose pods sign in as the login key, or "".
+func servingLoginArea(key string) string {
+	for _, area := range config.SchemaOwnerLoginAreas() {
+		if config.SchemaOwnerLoginKey(area) == key {
+			return area
+		}
+	}
+	return ""
 }
 
-func cutoverWriterDatabase(ctx context.Context, db *gorm.DB, instance, area string, limit int,
-	grants []rdb.Grant, confirm func(context.Context) error, publish func(context.Context, string) error,
-) error {
-	var prefix string
-	switch area {
-	case deviceWriterArea:
-		prefix = "dm"
-	case "command-delivery":
-		prefix = "cd"
-	default:
-		return fmt.Errorf("v2 writer cutover does not support area %q", area)
+// foldStagedServing moves the need of every serving login that is not cut over yet onto the
+// instance's login, which the area's pods still sign in as, and calls none for each. The store's
+// total does not change: the cutover moves the connections the other way in one transaction. Only
+// this run, under the cluster lock, can cut one over.
+func foldStagedServing(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission,
+	want []areaLimit, none func(i int)) (connectionAdmission, error) {
+	have, err := readAreaLogins(ctx, q, instance, want)
+	if err != nil {
+		return admit, err
 	}
-	for _, grant := range grants {
-		switch grant.Table {
-		case rdb.MigrationTableName(area), "control_writer_admission", "control_writer_generations":
-			if !slices.Equal(grant.Privs, []rdb.Priv{rdb.PrivSelect}) || grant.Sequences || len(grant.Columns) != 0 {
-				return fmt.Errorf("serving grant for %s.%s must be read-only", area, grant.Table)
-			}
+	for i, a := range slices.Clone(want) {
+		if servingLoginArea(a.Area) != "" && !have[i].canLogin {
+			admit.Limit += a.Limit
+			none(i)
 		}
 	}
-	serveKey := prefix + "-serve"
-	if err := validateAreaRoleName(instance, serveKey); err != nil {
-		return err
-	}
-	if limit <= 0 {
-		return fmt.Errorf("v2 writer cutover requires a reserved connection limit for %s", area)
-	}
-	serve, migrate := areaRoleName(instance, serveKey), areaRoleName(instance, prefix+"-migrate")
-	old, schema, next, owner := rdb.QuoteIdentifier(instance), rdb.QuoteIdentifier(area),
-		rdb.QuoteIdentifier(serve), rdb.QuoteIdentifier(migrate)
-	transaction := func(effect func(*gorm.DB) error) error {
-		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec(`SET LOCAL search_path = pg_catalog; SET LOCAL lock_timeout = '5s'`).Error; err != nil {
-				return err
-			}
-			if err := effect(tx); err != nil {
-				return err
-			}
-			return confirm(ctx)
-		})
-	}
-	var schemaOwner string
-	if err := transaction(func(tx *gorm.DB) error {
-		if err := tx.Raw(writerCutoverPreflight, serve, migrate, instance, area, rdbProvisionerUsername).Scan(&schemaOwner).Error; err != nil {
-			return err
-		}
-		if schemaOwner == "" {
-			return fmt.Errorf("expected a dcctl-owned database, supported %s schema and staged writer roles", area)
-		}
-		if _, err := writerOwnershipChanges(tx, instance, area); err != nil {
-			return err
-		}
-		if err := tx.Exec("GRANT " + owner + " TO CURRENT_USER WITH SET TRUE, INHERIT FALSE").Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("SET LOCAL ROLE " + rdb.QuoteIdentifier(schemaOwner)).Error; err != nil {
-			return err
-		}
-		if err := rdb.ApplyRuntimeGrants(ctx, tx, area, serve, grants); err != nil {
-			return err
-		}
-		return writerCutoverSQL(tx,
-			"RESET ROLE",
-			"REVOKE SET OPTION FOR "+owner+" FROM CURRENT_USER",
-			"SET LOCAL ROLE "+old,
-			"GRANT CONNECT ON DATABASE "+old+" TO "+next,
-			"RESET ROLE",
-			fmt.Sprintf("ALTER ROLE %s LOGIN CONNECTION LIMIT %d", next, limit))
-	}); err != nil {
-		return fmt.Errorf("preparing the serving login of %s: %w", area, err)
-	}
+	return admit, nil
+}
 
-	if err := publish(ctx, serveKey); err != nil {
+// settleSchemaOwners gives each serving login its schema: a NOLOGIN role becomes the owner, the
+// login acts as that role in every session, and the instance's login loses all access. It runs
+//   - in the v2 upgrade pause, after the proof that every service has stopped;
+//   - on a new install and after a restore, from bootstrap, before the release exists;
+//   - on an upgrade of an instance whose store was restored from before the cutover.
+//
+// 🔴 NEVER WHILE A SERVICE OF THE AREA IS RUNNING ON THE OLD LOGIN. idle proves that, and is asked
+// under the login lock only when there is something to change. All of it is one transaction, so a
+// killed run leaves the old state or the new one, and running it again is safe. A variable for the
+// tests that have no store.
+var settleSchemaOwners = func(ctx context.Context, st *State, store ClusterRdb, idle func(context.Context) error) error {
+	need, err := relationalProvisioningNeed(st)
+	if err != nil {
 		return err
 	}
-	if err := transaction(func(tx *gorm.DB) error {
-		var currentOwner string
-		if err := tx.Raw(writerCutoverPreflight, serve, migrate, instance, area, rdbProvisionerUsername).Scan(&currentOwner).Error; err != nil {
-			return err
+	var serving []areaLimit
+	for _, a := range need.Areas {
+		if servingLoginArea(a.Area) != "" {
+			serving = append(serving, a)
 		}
-		if currentOwner != schemaOwner {
-			return fmt.Errorf("ownership or grants of %s changed during serving credential publication", area)
-		}
-		if err := writerCutoverSQL(tx,
-			"GRANT "+owner+" TO CURRENT_USER WITH SET TRUE, INHERIT FALSE",
-			"GRANT "+owner+" TO "+old+" WITH SET TRUE, INHERIT FALSE",
-			"SET LOCAL ROLE "+old,
-			"GRANT CREATE ON DATABASE "+old+" TO "+owner,
-		); err != nil {
-			return err
-		}
-		if schemaOwner == instance {
-			if err := tx.Exec("GRANT CREATE ON SCHEMA " + schema + " TO " + owner).Error; err != nil {
-				return err
-			}
-		}
-		objects, err := writerOwnershipChanges(tx, instance, area)
+	}
+	confirm := lockFence(st, "moving schemas to their own database logins")
+	return fenceProvisionerSession(ctx, st, store, "postgres", func(q instanceDBQuerier) (err error) {
+		unlock, err := lockLoginChanges(ctx, q, confirm)
 		if err != nil {
 			return err
 		}
-		for _, obj := range objects {
-			if err := tx.Exec("ALTER " + obj.Kind + " " + obj.Name + " OWNER TO " + owner).Error; err != nil {
+		defer unlock()
+		have, err := readAreaLogins(ctx, q, st.Instance, serving)
+		if err != nil {
+			return err
+		}
+		var pending []areaLimit
+		for i, a := range serving {
+			if !have[i].canLogin { // Only the transaction below enables a serving login.
+				pending = append(pending, a)
+			}
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		if err := idle(ctx); err != nil {
+			return err
+		}
+		return inInstanceDatabase(ctx, st, store, q, confirm, func(tx pgx.Tx) error {
+			for _, a := range pending {
+				if err := cutoverSchemaOwner(ctx, tx, st.Instance, a); err != nil {
+					return fmt.Errorf("moving schema %s to its own database login: %w", servingLoginArea(a.Area), err)
+				}
+			}
+			_, err := tx.Exec(ctx, fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d", rdb.QuoteIdentifier(st.Instance), need.Instance))
+			return err
+		})
+	})
+}
+
+func cutoverSchemaOwner(ctx context.Context, tx pgx.Tx, instance string, a areaLimit) error {
+	area := servingLoginArea(a.Area)
+	serveRole, ownerRole := areaRoleName(instance, a.Area), areaRoleName(instance, ownerRoleKey(a.Area))
+	q := rdb.QuoteIdentifier
+	inst, schema, serve, owner := q(instance), q(area), q(serveRole), q(ownerRole)
+	run := func(statements ...string) error {
+		for _, s := range statements {
+			if _, err := tx.Exec(ctx, s); err != nil {
 				return err
 			}
 		}
-		if err := writerCutoverSQL(tx,
-			"SET LOCAL ROLE "+owner,
-			"REVOKE ALL ON SCHEMA "+schema+" FROM "+old+", PUBLIC",
-			"REVOKE ALL ON ALL TABLES IN SCHEMA "+schema+" FROM "+old+", PUBLIC",
-			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA "+schema+" FROM "+old+", PUBLIC",
-			"REVOKE ALL ON ALL ROUTINES IN SCHEMA "+schema+" FROM "+old+", PUBLIC",
-			"SET LOCAL ROLE "+old,
-			"REVOKE CREATE ON DATABASE "+old+" FROM "+owner,
-			"RESET ROLE",
-			"REVOKE "+owner+" FROM "+old,
-			"REVOKE SET OPTION FOR "+owner+" FROM CURRENT_USER"); err != nil {
-			return err
-		}
-		var hasAccess bool
-		if err := tx.Raw(`SELECT has_schema_privilege(?, ?, 'USAGE,CREATE')`, instance, area).Scan(&hasAccess).Error; err != nil {
-			return err
-		}
-		if hasAccess {
-			return fmt.Errorf("the previous login still has access to schema %s through an unsupported grant", area)
-		}
 		return nil
-	}); err != nil {
-		return fmt.Errorf("retiring the previous writer of %s: %w", area, err)
+	}
+	var have string
+	err := tx.QueryRow(ctx, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = $1`, area).Scan(&have)
+	absent := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !absent {
+		return err
+	}
+	if !absent && have != instance && have != ownerRole {
+		return fmt.Errorf("%w: schema %s belongs to %q", errInstanceDatabaseNotOurs, area, have)
+	}
+	if err := run(
+		"GRANT "+owner+" TO CURRENT_USER WITH SET TRUE, INHERIT FALSE",
+		"GRANT "+owner+" TO "+inst+" WITH SET TRUE, INHERIT FALSE",
+		"SET LOCAL ROLE "+inst,
+		"GRANT CREATE, TEMPORARY ON DATABASE "+inst+" TO "+owner,
+		"GRANT CONNECT ON DATABASE "+inst+" TO "+serve); err != nil {
+		return err
+	}
+	if absent {
+		if err := run("CREATE SCHEMA " + schema + " AUTHORIZATION " + owner); err != nil {
+			return err
+		}
+	} else if have == instance {
+		if err := run("GRANT CREATE ON SCHEMA " + schema + " TO " + owner); err != nil {
+			return err
+		}
+		objects, err := writerOwnershipChanges(ctx, tx, instance, area)
+		if err != nil {
+			return err
+		}
+		for _, o := range objects {
+			if err := run("ALTER " + o.Kind + " " + o.Name + " OWNER TO " + owner); err != nil {
+				return err
+			}
+		}
+	}
+	if err := run(
+		"SET LOCAL ROLE "+owner,
+		"REVOKE ALL ON SCHEMA "+schema+" FROM "+inst+", PUBLIC",
+		"REVOKE ALL ON ALL TABLES IN SCHEMA "+schema+" FROM "+inst+", PUBLIC",
+		"REVOKE ALL ON ALL SEQUENCES IN SCHEMA "+schema+" FROM "+inst+", PUBLIC",
+		"REVOKE ALL ON ALL ROUTINES IN SCHEMA "+schema+" FROM "+inst,
+		"SET LOCAL ROLE "+inst,
+		// The service creates nothing outside its schema. It stages imports in temporary tables.
+		"REVOKE CREATE ON DATABASE "+inst+" FROM "+owner,
+		"RESET ROLE",
+		"REVOKE "+owner+" FROM "+inst,
+		"REVOKE SET OPTION FOR "+owner+" FROM CURRENT_USER",
+		"GRANT "+owner+" TO "+serve+" WITH SET TRUE, INHERIT FALSE, ADMIN FALSE",
+		"ALTER ROLE "+serve+" SET role = "+pq.QuoteLiteral(ownerRole),
+		fmt.Sprintf("ALTER ROLE %s LOGIN CONNECTION LIMIT %d", serve, a.Limit)); err != nil {
+		return err
+	}
+	var reaches, acts bool
+	if err := tx.QueryRow(ctx, `SELECT has_schema_privilege($1, $2, 'USAGE') OR has_schema_privilege($1, $2, 'CREATE'),
+		pg_has_role($3::name, $4::name, 'SET')`, instance, area, serveRole, ownerRole).Scan(&reaches, &acts); err != nil {
+		return err
+	}
+	if reaches || !acts {
+		return fmt.Errorf("the instance's login still reaches the schema (%t), or the new login cannot act as its owner (%t)", reaches, !acts)
 	}
 	return nil
 }
 
+// settleRestoredSchemas is settleSchemaOwners for an ordinary upgrade.
+var settleRestoredSchemas = func(ctx context.Context, st *State) error {
+	_, _, typed, err := kubeClients(st.KubeContext)
+	if err != nil {
+		return err
+	}
+	return settleSchemaOwners(ctx, st, st.Install.Outputs.Rdb, func(ctx context.Context) error {
+		return ownLoginPodsOnly(ctx, typed, st.KubeContext, st.Instance)
+	})
+}
+
+// ownLoginPodsOnly proves that no pod of a serving-login area can be using the instance's login:
+// each one takes its login from the environment, and that login cannot sign in before the cutover.
+// A pod of an earlier release has no such variable. With no pods, as on a new install, it holds.
+//
+// The v2 upgrade never gets here with one: its pause has stopped them and moved the schemas. Only a
+// store put back to before the cutover under running pods of an earlier release does.
+func ownLoginPodsOnly(ctx context.Context, typed kubernetes.Interface, kubeContext, instance string) error {
+	ns := InstanceNamespace(instance)
+	pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: areaLabel})
+	if err != nil {
+		return err
+	}
+	deployments, err := typed.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{LabelSelector: areaLabel})
+	if err != nil {
+		return err
+	}
+	old := map[string]bool{}
+	check := func(area string, spec corev1.PodSpec) {
+		own := slices.ContainsFunc(areaContainer(spec.Containers, area).Env, func(e corev1.EnvVar) bool { return e.Name == config.EnvRdbUser })
+		if config.SchemaOwnerLoginKey(area) != "" && !own {
+			old[area] = true
+		}
+	}
+	for _, d := range deployments.Items {
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 {
+			check(d.Labels[areaLabel], d.Spec.Template.Spec)
+		}
+	}
+	for i := range pods.Items {
+		if p := &pods.Items[i]; !fenceTerminalPod(p) {
+			check(p.Labels[areaLabel], p.Spec)
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	areas := slices.Sorted(maps.Keys(old))
+	return fmt.Errorf("%s still signs in to the relational store as the instance, so its schema cannot move to a login "+
+		"of its own. Stop it with `kubectl --context %s -n %s scale --replicas=0 deployment/%s`, wait until its pods are gone, "+
+		"then run the same command again, which also starts it again. Until then devices cannot connect or be changed "+
+		"(device-management) and commands are not sent (command-delivery)",
+		strings.Join(areas, " and "), kubeContext, ns, strings.Join(areas, " deployment/"))
+}
+
 type writerOwnedObject struct{ Kind, Name string }
 
-func writerOwnershipChanges(tx *gorm.DB, instance, area string) ([]writerOwnedObject, error) {
-	var objects []writerOwnedObject
-	if err := tx.Raw(writerCutoverObjects, area, instance).Scan(&objects).Error; err != nil {
+func writerOwnershipChanges(ctx context.Context, tx pgx.Tx, instance, area string) ([]writerOwnedObject, error) {
+	rows, err := tx.Query(ctx, writerCutoverObjects, area, instance)
+	if err != nil {
+		return nil, err
+	}
+	objects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[writerOwnedObject])
+	if err != nil {
 		return nil, err
 	}
 	for _, obj := range objects {
@@ -172,65 +258,12 @@ func writerOwnershipChanges(tx *gorm.DB, instance, area string) ([]writerOwnedOb
 	return objects, nil
 }
 
-func writerCutoverSQL(tx *gorm.DB, statements ...string) error {
-	for _, stmt := range statements {
-		if err := tx.Exec(stmt).Error; err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-const writerCutoverPreflight = `
-SELECT pg_get_userbyid(n.nspowner)
-FROM pg_namespace n
-JOIN pg_database d ON d.datname = current_database()
-JOIN pg_roles legacy ON legacy.oid = d.datdba
-JOIN pg_roles serving ON serving.rolname = ?
-JOIN pg_roles migration ON migration.rolname = ?
-WHERE legacy.rolname = ? AND n.nspname = ?
-  AND n.nspowner IN (legacy.oid, migration.oid)
-  AND current_user = ?
-  AND NOT migration.rolcanlogin
-  AND NOT (legacy.rolsuper OR legacy.rolcreatedb OR legacy.rolcreaterole
-    OR legacy.rolreplication OR legacy.rolbypassrls)
-  AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = legacy.oid)
-  AND NOT EXISTS (
-    SELECT FROM pg_roles r WHERE r.oid IN (serving.oid, migration.oid)
-      AND (r.rolsuper OR r.rolbypassrls OR r.rolreplication OR r.rolcreatedb OR r.rolcreaterole
-        OR has_database_privilege(r.oid, d.oid, 'CREATE,TEMP')
-        OR EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid)
-        OR NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid = r.oid
-          AND m.member = current_user::regrole AND m.admin_option AND NOT m.set_option)))
-  AND NOT EXISTS (
-    SELECT FROM pg_constraint k JOIN pg_class child ON child.oid = k.conrelid
-      JOIN pg_class parent ON parent.oid = k.confrelid
-     WHERE k.contype = 'f' AND child.relnamespace = n.oid AND parent.relnamespace <> n.oid)
-  AND NOT EXISTS (
-    SELECT FROM pg_namespace other
-     WHERE has_schema_privilege(serving.oid, other.oid, 'CREATE')
-        OR (other.oid <> n.oid AND other.nspname !~ '^pg_' AND other.nspname <> 'information_schema'
-            AND has_schema_privilege(serving.oid, other.oid, 'USAGE')
-            AND (EXISTS (SELECT FROM pg_class c WHERE c.relnamespace = other.oid
-              AND c.relkind IN ('r','p','v','m','f')
-              AND (has_any_column_privilege(serving.oid, c.oid, 'INSERT,UPDATE,REFERENCES')
-                   OR has_table_privilege(serving.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER')
-                   -- An extension's own catalog tables are readable by PUBLIC (TimescaleDB's
-                   -- are); reading them is not access to a tenant's rows. Anything the
-                   -- extension did not create, such as a hypertable chunk, counts for any read.
-                   OR (has_any_column_privilege(serving.oid, c.oid, 'SELECT') AND NOT EXISTS (
-                     SELECT FROM pg_depend x WHERE x.classid = 'pg_class'::regclass
-                       AND x.objid = c.oid AND x.deptype = 'e'))))
-              OR EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace = other.oid
-                AND p.prosecdef AND has_function_privilege(serving.oid, p.oid, 'EXECUTE')))))
-`
-
 // The stock schemas contain tables (which take their indexes, row types and
 // owned sequences with them), standalone sequences and functions. Change the
 // schema last so its old owner can still operate on its objects.
 const writerCutoverObjects = `
-WITH target AS (SELECT oid, nspname, nspowner FROM pg_namespace WHERE nspname = ?),
-legacy AS (SELECT oid FROM pg_roles WHERE rolname = ?),
+WITH target AS (SELECT oid, nspname, nspowner FROM pg_namespace WHERE nspname = $1),
+legacy AS (SELECT oid FROM pg_roles WHERE rolname = $2),
 objects AS (
   SELECT c.relowner AS owner, CASE c.relkind WHEN 'r' THEN 'TABLE' WHEN 'S' THEN 'SEQUENCE' ELSE '' END AS kind,
          format('%I.%I', n.nspname, c.relname) AS name, CASE c.relkind WHEN 'S' THEN 2 ELSE 1 END AS ord

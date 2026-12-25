@@ -72,6 +72,9 @@ func TestMain(m *testing.M) {
 	readInstanceCredentialSecret = func(context.Context, string, string) (bool, error) {
 		return false, nil
 	}
+	// No relational store. The tests that have one use realSettleSchemaOwners.
+	settleSchemaOwners = func(context.Context, *State, ClusterRdb, func(context.Context) error) error { return nil }
+	settleRestoredSchemas = func(context.Context, *State) error { return nil }
 	clientSideRender = memoizedClientSideRender // render_memo_test.go
 	instanceConfigDocument = memoizedInstanceConfigDocument
 	prewarmBrokerCredentials := installMemoizedBrokerCredentials()

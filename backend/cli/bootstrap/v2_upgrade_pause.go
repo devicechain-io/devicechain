@@ -485,10 +485,17 @@ func (p v2Pause) migrate(ctx context.Context, r *pauseRecord, save func(string) 
 				return err
 			}
 			// The earlier run may have died before Helm wrote anything, so its stop proof is stale.
-			return p.proveStop(ctx, *r)
 		}
-		if err := p.proveStop(ctx, *r); err != nil {
+		// The proof is taken again under the login lock, right before anything changes.
+		stopped := func(ctx context.Context) error { return p.proveStop(ctx, *r) }
+		if err := stopped(ctx); err != nil {
 			return err
+		}
+		if err := settleSchemaOwners(ctx, st, st.Install.Outputs.Rdb, stopped); err != nil {
+			return err
+		}
+		if r.SubmitStarted {
+			return nil
 		}
 		r.SubmitStarted = true
 		return save("migration-started")

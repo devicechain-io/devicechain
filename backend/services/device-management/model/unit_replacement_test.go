@@ -16,14 +16,8 @@ import (
 	"gorm.io/gorm"
 )
 
-var directMQTT = ReplacementProof{
-	DirectMQTT: true, MQTT5ListenerAbsent: true, ExternalMQTTExcluded: true,
-	HTTPIngestExcluded: true, DelegatedWritersExcluded: true,
-	LwM2MExcluded: true, SparkplugExcluded: true, UntaggedEffectsSettled: true,
-}
-
 type testBoundary struct {
-	proof          *ReplacementProof
+	mqtt5Open      bool
 	reply          func(unitswap.Receipt) (unitswap.Receipt, error)
 	clear          func(unitswap.Binding) error
 	drain, qualify error
@@ -48,11 +42,8 @@ func (f testBoundary) ClearMQTT(_ context.Context, b unitswap.Binding, _ string,
 	}
 	return nil
 }
-func (f testBoundary) RouteProof(*gorm.DB, *Device) (ReplacementProof, error) {
-	if f.proof != nil {
-		return *f.proof, nil
-	}
-	return directMQTT, nil
+func (f testBoundary) ClosedRoutes(*gorm.DB, string, bool) (bool, bool, error) {
+	return false, !f.mqtt5Open, nil
 }
 func (f testBoundary) Qualify(*gorm.DB, unitswap.Binding, control.PolicyStamp) error {
 	return f.qualify

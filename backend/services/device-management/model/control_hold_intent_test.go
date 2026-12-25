@@ -29,6 +29,9 @@ type holdFake struct {
 	onSeal  func(*holdProof) error
 	lost    bool
 	signed  int
+	// unprepared fails Prepare: user-management does not answer.
+	unprepared error
+	prepared   int
 }
 
 func installHoldFake(api *Api) *holdFake {
@@ -39,6 +42,11 @@ func installHoldFake(api *Api) *holdFake {
 
 func (f *holdFake) Coordinates(context.Context) (holdCoordinates, error) {
 	return holdCoordinates{Sequence: f.seq, Erasure: 42}, nil
+}
+
+func (f *holdFake) Prepare(context.Context, handoff.Binding) error {
+	f.prepared++
+	return f.unprepared
 }
 
 func (f *holdFake) Current(_ context.Context, _ holdRequest, c holdCoordinates, _ time.Time) (bool, error) {

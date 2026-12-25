@@ -28,9 +28,9 @@ import (
 
 // The catalog's one area with a database login of its own is automation, which only the full profile
 // runs. The tests that need one on another profile stand an area in for it through the seams that
-// decide membership (isAreaBound, hasAreaLogin): device-management, a relational area every profile
-// runs, or mcp, an area-bound area that opens no pool. Nothing outside a test assigns the seams.
-const standInArea = "device-management"
+// decide membership (isAreaBound, hasAreaLogin): dashboard-management, a relational area of the
+// default profile, or mcp, an area-bound area that opens no pool. Nothing outside a test assigns the seams.
+const standInArea = "dashboard-management"
 
 func standInAreaBound(t *testing.T, area string) {
 	t.Helper()
@@ -38,6 +38,19 @@ func standInAreaBound(t *testing.T, area string) {
 	t.Cleanup(func() { isAreaBound, hasAreaLogin = prev, prevLogin })
 	isAreaBound = func(a string) bool { return a == area }
 	hasAreaLogin = func(_ *State, a string) bool { return a == area }
+}
+
+// takeServing removes the need of the areas that sign in as their schema's owner, which every
+// profile has, and returns what it was in all.
+func takeServing(need *connectionNeed) (n int) {
+	need.Areas = slices.DeleteFunc(slices.Clone(need.Areas), func(a areaLimit) bool {
+		if servingLoginArea(a.Area) == "" {
+			return false
+		}
+		n += a.Limit
+		return true
+	})
+	return n
 }
 
 var everyProfile = []functionalarea.Profile{
@@ -87,7 +100,12 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := legacyInstanceLimit(t, p)
+			total := need.total()
+			serving := takeServing(&need)
+			want := legacyInstanceLimit(t, p) - serving
+			if serving == 0 || total != want+serving {
+				t.Fatalf("profile %s needs %d in all, %d of it for the schema owners' logins; before area logins it needed %d", p, total, serving, want+serving)
+			}
 			if need.Instance != want || need.total() != want || len(need.Areas) != 0 {
 				t.Fatalf("profile %s needs %+v (total %d); before area logins it needed %d for the instance's login and nothing else",
 					p, need, need.total(), want)
@@ -118,7 +136,7 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if need.Instance == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
+	if serving := takeServing(&need); need.Instance+serving == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
 		t.Fatalf("the control did not move: an area-bound relational area left the need at %+v", need)
 	}
 }
@@ -138,13 +156,14 @@ func TestAutomationIsSizedOnItsOwnLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := servicePoolSize * rolloutSurge
+	total, serving := need.total(), takeServing(&need)
 	if !slices.Equal(need.Areas, []areaLimit{{Area: "automation", Limit: pool}}) {
 		t.Errorf("the full profile requires area logins %v, want automation at %d", need.Areas, pool)
 	}
 	allPools := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
-	if need.Instance != allPools-pool+migrateJobConnections || need.total() != allPools+migrateJobConnections {
+	if need.Instance != allPools-serving-pool+migrateJobConnections || total != allPools+migrateJobConnections {
 		t.Errorf("the full profile needs %+v (total %d), want %d on the instance's login and %d in all",
-			need, need.total(), allPools-pool+migrateJobConnections, allPools+migrateJobConnections)
+			need, total, allPools-serving-pool+migrateJobConnections, allPools+migrateJobConnections)
 	}
 	jobs := releaseHookJobs(st)
 	if len(jobs) != 3 || jobs[2].name != areaMigrateJobName(st.Instance, "automation") {
@@ -280,6 +299,8 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 	}
 	legacy := legacyInstanceLimit(t, functionalarea.ProfileDefault)
 	area := servicePoolSize * rolloutSurge
+	total, serving := need.total(), takeServing(&need)
+	legacy -= serving
 	if need.Instance != legacy-area+migrateJobConnections {
 		t.Errorf("the instance's login needs %d, want %d (the area's %d moved out, the Job's %d in)",
 			need.Instance, legacy-area+migrateJobConnections, area, migrateJobConnections)
@@ -287,8 +308,8 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 	if !slices.Equal(need.Areas, []areaLimit{{Area: standInArea, Limit: area}}) {
 		t.Errorf("the area logins need %v, want %s at %d", need.Areas, standInArea, area)
 	}
-	if need.total() != legacy+migrateJobConnections {
-		t.Errorf("the instance holds %d in all, want %d", need.total(), legacy+migrateJobConnections)
+	if total != legacy+serving+migrateJobConnections {
+		t.Errorf("the instance holds %d in all, want %d", total, legacy+serving+migrateJobConnections)
 	}
 
 	// 🔴 A NON-RELATIONAL AREA-BOUND AREA HAS NO DATABASE LOGIN. mcp is area-bound-eligible and opens
@@ -300,7 +321,7 @@ func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := legacyInstanceLimit(t, functionalarea.ProfileFull) + 2*receiptPoolSize*rolloutSurge
-	if len(need.Areas) != 0 || need.Instance != want {
+	if serving := takeServing(&need); len(need.Areas) != 0 || need.Instance+serving != want {
 		t.Errorf("a non-relational area-bound area changed the need: %+v", need)
 	}
 }
@@ -334,8 +355,8 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	}
 	// Admission and destroy include every relational area, the affinity bootstrap owner, the tenant
 	// deletion login, the fence owner and both fence logins.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+5+len(stagedWriterKeys); got != want {
-		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner, tenant deletion, fence and writer roles", got, want)
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+5+len(stagedWriterKeys)+len(config.SchemaOwnerLoginAreas()); got != want {
+		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner, tenant deletion, fence, writer and serving roles", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
 		t.Error("a role that only shares an instance's prefix is named as one of its area logins")

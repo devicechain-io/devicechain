@@ -338,12 +338,20 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 	b := d.Intent.Binding
 	return s.locked(ctx, b, func(tx *gorm.DB, g dispatchGate) error {
 		seal, err := receiptAt(tx, b, string(h.OpSeal))
-		var intent h.Envelope[h.Intent]
-		if err != nil || json.Unmarshal([]byte(seal.Envelope), &intent) != nil {
-			return errors.Join(errControlDeferred, err)
+		// A seal lost on its way left nothing here, yet DM keeps its cancellation outstanding until it
+		// is acknowledged. Its own signed word is then enough: it only moves an open gate one sequence
+		// on, which also refuses that seal should it still arrive.
+		unsealed := errors.Is(err, gorm.ErrRecordNotFound) && d.Kind == h.Cancelled
+		intent, sealHash := h.Envelope[h.Intent]{Body: d.Intent}, d.SealHash
+		if !unsealed {
+			intent = h.Envelope[h.Intent]{}
+			if err != nil || json.Unmarshal([]byte(seal.Envelope), &intent) != nil {
+				return errors.Join(errControlDeferred, err)
+			}
+			sealHash = h.Digest(seal.Digest)
 		}
 		want := DispatchExpected{Workload: workloadDeviceManagement, Binding: intent.Body.Binding,
-			Intent: intent.Body, SealHash: h.Digest(seal.Digest)}
+			Intent: intent.Body, SealHash: sealHash}
 		drain, err := receiptAt(tx, b, string(h.OpDrained))
 		if err == nil {
 			want.DrainedHash = h.Digest(drain.Digest)
@@ -361,7 +369,8 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 		if g.Sequence != b.GateSequence {
 			return errControlDeferred
 		}
-		if g.IntentID != b.RequestID || want.SealHash != d.SealHash || !sameIntent(intent.Body, d.Intent) {
+		if unsealed && g.State != h.GateOpen || !unsealed && g.IntentID != b.RequestID ||
+			want.SealHash != d.SealHash || !sameIntent(intent.Body, d.Intent) {
 			return errControlDeferred
 		}
 		switch d.Kind {
@@ -377,7 +386,7 @@ func (s *DispatchStore) Reopen(ctx context.Context, in h.Envelope[h.Decision]) e
 			}
 			g.Generation, g.CoverageEpoch = d.Generation, d.CoverageEpoch
 		case h.Cancelled:
-			if g.State != h.GateSealed && g.State != h.GateDrained || d.ClaimToken != "" || d.Generation != 0 || d.CoverageEpoch != 0 {
+			if !unsealed && g.State != h.GateSealed && g.State != h.GateDrained || d.ClaimToken != "" || d.Generation != 0 || d.CoverageEpoch != 0 {
 				return errControlDeferred
 			}
 			// A cancellation names no drain or exactly the one CD signed.
