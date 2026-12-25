@@ -20,6 +20,6 @@
   "overdueHint": "The agent has missed three reports in a row.",
   "reporting": "Reporting",
   "notReported": "No report",
-  "notReportedHint": "This gateway has never reported. Its agent is older than v2.1, has reports turned off, or is not an edge agent.",
+  "notReportedHint": "This gateway has never reported, so no commands go through it. Its agent is older than v2.1, has reports turned off, or is not an edge agent.",
   "disabled": "Disabled"
 }

@@ -298,13 +298,19 @@ Metrics (when enabled): `commands_received_total`, `commands_delivered_total`,
 `command_responses_forwarded_total`, `command_responses_refused_total{reason}`,
 `command_responses_dropped_total`, `command_inbox_depth`.
 
-The platform sends a dispatch again, with the same nonce and a `firstSentAt`, when no answer has
-reached it. An answered command then gives its stored answer again. A command the ledger does not
-know, first sent before this ledger was created (a replaced box), is answered `UNANSWERED` and not
-delivered: the old box may have delivered it.
+The platform sends a dispatch again, with the same nonce and `repeated: true`, when no answer has
+reached it and when the agent connects. An answered command then gives its stored answer again.
+
+- **One store.** The ledger has a random ID, reported as `storeId`. A dispatch names the store it is
+  for; an agent with another store drops it, counts it as `another_store` and gives no answer. A
+  copied disk has the same ID: never run the copy beside the original.
+- **After a restart the agent asks first.** A stored command is handed over only once the platform
+  has sent it (again) to this process, which happens when the agent connects. A command of a device
+  whose token has since passed to another device is not handed over.
 
 Enable it only after the platform is on v2.1: an agent that subscribes earlier simply
-receives nothing. Switching it off later leaves the streams and ledger on disk untouched; delete
+receives nothing. It also needs the status report (`status.disabled` off): the platform sends commands only
+to a gateway that has reported them enabled. Switching it off later leaves the streams and ledger on disk untouched; delete
 `edge-command-*` from the store deliberately if you want them gone.
 
 ## Configuration

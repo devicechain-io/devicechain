@@ -20,6 +20,6 @@
   "overdueHint": "El agente ha faltado a tres informes seguidos.",
   "reporting": "Informando",
   "notReported": "Sin informe",
-  "notReportedHint": "Esta pasarela nunca ha informado. Su agente es anterior a v2.1, tiene los informes desactivados o no es un agente de borde.",
+  "notReportedHint": "Esta pasarela nunca ha informado, así que ningún comando pasa por ella. Su agente es anterior a v2.1, tiene los informes desactivados o no es un agente de borde.",
   "disabled": "Deshabilitado"
 }

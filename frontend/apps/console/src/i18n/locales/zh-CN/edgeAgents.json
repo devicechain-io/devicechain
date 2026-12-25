@@ -20,6 +20,6 @@
   "overdueHint": "代理已连续错过三次报告。",
   "reporting": "正常报告",
   "notReported": "无报告",
-  "notReportedHint": "此网关从未报告。其代理早于 v2.1、已关闭报告，或并非边缘代理。",
+  "notReportedHint": "此网关从未报告，因此没有命令经过它。其代理早于 v2.1、已关闭报告，或并非边缘代理。",
   "disabled": "已停用"
 }

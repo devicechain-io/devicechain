@@ -20,6 +20,6 @@
   "overdueHint": "Der Agent hat drei Berichte in Folge ausgelassen.",
   "reporting": "Berichtet",
   "notReported": "Kein Bericht",
-  "notReportedHint": "Dieses Gateway hat noch nie berichtet. Sein Agent ist älter als v2.1, hat Berichte ausgeschaltet oder ist kein Edge-Agent.",
+  "notReportedHint": "Dieses Gateway hat noch nie berichtet, daher laufen keine Befehle darüber. Sein Agent ist älter als v2.1, hat Berichte ausgeschaltet oder ist kein Edge-Agent.",
   "disabled": "Deaktiviert"
 }
