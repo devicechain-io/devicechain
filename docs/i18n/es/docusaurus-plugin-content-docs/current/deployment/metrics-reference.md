@@ -229,7 +229,7 @@ está bloqueado dentro de una llamada.
 | `detect_tenants_over_rule_budget` | Inquilinos que superan actualmente el presupuesto de número de reglas por inquilino. |
 | `detect_watermark_lag_seconds` | Hora del reloj de pared menos la marca de agua del motor en el último punto de control. |
 | `detect_windowed_metrics_total{outcome}` | [Métricas calculadas](../user-guide/calculated-metrics.md#time-functions) cuya fórmula usa una función de tiempo, contadas una vez por métrica y lectura según el resultado: `computed`, o el motivo por el que no hay valor (`missing_input` cuando una ventana está vacía). |
-| `detect_windowed_dropped_total{reason}` | Descartados por alcanzar un límite de estas métricas: `held` cuenta los valores de métricas de las lecturas que esperan a sus ventanas, `output` cuenta los valores calculados que esperan a almacenarse. Debería ser cero. |
+| `detect_windowed_dropped_total{reason}` | Descartados por alcanzar un límite de estas métricas: `held` cuenta las lecturas que no recibieron valor porque demasiadas esperaban a sus ventanas, `output` cuenta los valores calculados que esperan a almacenarse. Debería ser cero. |
 | `detect_windowed_output_pending` | Valores calculados de estas métricas que esperan a almacenarse. Un número que no deja de crecer significa que no se pueden escribir en el broker de mensajes. |
 
 ## Event processing: reacciones {#event-processing-react}
