@@ -316,3 +316,21 @@ func TestSparkplugTenantClaims(t *testing.T) {
 		}
 	}
 }
+
+// An enforcing build proves the adapters of a tenant that is CLEAN from birth with its own
+// capability, and this build reports none.
+func TestAnEnforcingBuildNeedsNoAdapterTransport(t *testing.T) {
+	require.Empty(t, buildCapability.Transports)
+	require.False(t, buildCapability.CanEnforce)
+	_, _, db, key := historyFixture(t, true)
+	require.NoError(t, initializeCleanHistory(db, key))
+	closeForHistory(t, db, RouteMarkCommandSent, RouteConfirmCommandDispatch)
+	for _, enforced := range []bool{false, true} {
+		out := adapterEvidence(key, enforced)
+		out.Transports = capabilityOf(enforced).Transports
+		require.NoError(t, commandRouteEvidence(db, &out, key))
+		for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
+			require.Contains(t, out.Routes, controljournal.RouteEvidence{Route: route, Excluded: enforced})
+		}
+	}
+}
