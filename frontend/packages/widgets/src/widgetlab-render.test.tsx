@@ -601,7 +601,7 @@ describe('the gallery widgets draw their data', () => {
     expect(checked, 'the gallery lost a bar or pie chart').toBeGreaterThanOrEqual(4);
   });
 
-  it('draws the fleet: a row per device and a column per measurement, each cell that device’s own reading', () => {
+  it('draws the fleet: a row per device and a column per measurement, each cell that device\'s own reading', () => {
     // FLEET_DATA gives every machine its OWN temperature, so a row that showed another machine's
     // value, or one value for the whole column, shows a wrong number.
     const EXPECT: Record<string, string> = { 'wl-sensor-01': '21.5', 'wl-sensor-02': '29', 'wl-sensor-03': '33' };

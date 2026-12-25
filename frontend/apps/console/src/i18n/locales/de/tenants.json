@@ -101,7 +101,7 @@
   "newAttemptButton": "Neuen Versuch starten",
   "tabDeletion": "Löschung",
   "deletionLoading": "Löschfortschritt wird geladen…",
-  "deletionNotStartedYet": "Die Rückgewinnung hat noch nicht begonnen. Sie beginnt innerhalb einer Minute nach dem Löschen, und dieses Panel füllt sich von selbst.",
+  "deletionNotStartedYet": "Das Löschen der Daten hat noch nicht begonnen. Es beginnt innerhalb einer Minute nach dem Löschen des Mandanten, und dieses Panel füllt sich von selbst.",
   "deletionDetails": "Vollständige Erklärung",
   "deletionColSystem": "Speichersystem",
   "deletionColState": "Zustand",
