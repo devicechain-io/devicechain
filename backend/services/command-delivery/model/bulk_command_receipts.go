@@ -39,8 +39,10 @@ const (
 	BulkCommandLookup BulkCommandAction = "LOOKUP"
 )
 
-// RejectChangeAborted is the recorded decision of a withdrawn line.
-const RejectChangeAborted RejectionCode = "CHANGE_ABORTED"
+const (
+	// RejectChangeAborted is the recorded decision of a withdrawn line.
+	RejectChangeAborted RejectionCode = "CHANGE_ABORTED"
+)
 
 var (
 	// ErrBulkCommandConflict means the line was already handed over with a different request.
@@ -308,7 +310,7 @@ func (api *Api) BulkCommandOutcomes(ctx context.Context, op BulkCommandOperation
 		}
 		var commands []Command
 		if len(tokens) != 0 {
-			if err := tx.Unscoped().Where("token IN ?", tokens).Find(&commands).Error; err != nil {
+			if err := rdb.FindByKeys(tx.Unscoped(), &commands, "token", tokens); err != nil {
 				return err
 			}
 		}

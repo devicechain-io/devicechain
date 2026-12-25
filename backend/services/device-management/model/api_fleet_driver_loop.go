@@ -98,11 +98,11 @@ func (api *Api) fleetDriverCandidatesQuery(db *gorm.DB, after string) *gorm.DB {
 		arm := func(scope func(*gorm.DB) *gorm.DB) *gorm.DB {
 			return db.Model(&FleetOperation{}).Scopes(scope).Select(pick).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
 		}
-		picked, arms := "?", []any{arm(api.fleetOrdinaryDriverScope)}
+		picked := arm(api.fleetOrdinaryDriverScope)
 		for _, kind := range kinds {
-			picked, arms = picked+" UNION ALL ?", append(arms, arm(api.fleetHandoffOnlyDriverScope(kind)))
+			picked = db.Raw("? UNION ALL ?", picked, arm(api.fleetHandoffOnlyDriverScope(kind)))
 		}
-		running = db.Raw("SELECT tenant_id, token, row_number() OVER (PARTITION BY tenant_id ORDER BY driver_seen_at NULLS FIRST, operation_id) AS tenant_rank FROM ("+picked+") AS picked", arms...)
+		running = db.Raw("SELECT tenant_id, token, row_number() OVER (PARTITION BY tenant_id ORDER BY driver_seen_at NULLS FIRST, operation_id) AS tenant_rank FROM (?) AS picked", picked)
 	}
 	// The outer query is literal SQL over the ranked subquery, which the model builds (and scopes).
 	return db.Raw("SELECT tenant_id, token FROM (?) AS runnable ORDER BY tenant_rank, CASE WHEN tenant_id > ? THEN 0 ELSE 1 END, tenant_id LIMIT ?",

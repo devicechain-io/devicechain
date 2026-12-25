@@ -116,10 +116,10 @@ var preServeDroppedOperations = append(append([]string{}, servedBulkChangeOperat
 const bulkChangeSectionMarker = "\n# Bulk changes\n"
 
 // previewBulkChangeCoordinate names what remains Preview inside the bulk-change surface: the kinds
-// facets.set, devices.setEnabled, groups.membership and ota.assign, and running a config.set change against a
+// facets.set, devices.setEnabled, groups.membership, ota.assign and commands.send, and running a config.set change against a
 // fleet target snapshot.
 func previewBulkChangeCoordinate(coord string) bool {
-	for _, prefix := range []string{"BulkChangeFacetsSetInput", "BulkChangeDevicesSetEnabledInput", "BulkChangeGroupsMembershipInput", "BulkChangeOtaAssignInput", "BulkChangeSnapshotWaveInput"} {
+	for _, prefix := range []string{"BulkChangeFacetsSetInput", "BulkChangeDevicesSetEnabledInput", "BulkChangeGroupsMembershipInput", "BulkChangeOtaAssignInput", "BulkChangeCommandsSendInput", "BulkChangeSnapshotWaveInput"} {
 		if strings.HasPrefix(coord, prefix) {
 			return true
 		}
@@ -127,6 +127,7 @@ func previewBulkChangeCoordinate(coord string) bool {
 	switch coord {
 	case "BulkChangeCreateRequest.facetsSet", "BulkChangeCreateRequest.devicesSetEnabled", "BulkChangeCreateRequest.groupsMembership",
 		"BulkChangeCreateRequest.otaAssign", "BulkChangePlan.otaContract",
+		"BulkChangeCreateRequest.commandsSend", "BulkChangeLine.commandToken",
 		"BulkChangeCreateRequest.snapshotToken", "BulkChangeCreateRequest.snapshotKeys", "BulkChangeCreateRequest.snapshotWaves":
 		return true
 	}
