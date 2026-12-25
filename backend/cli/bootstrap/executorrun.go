@@ -150,7 +150,7 @@ func (r *executorRunner) loop(ctx context.Context) error {
 	}
 }
 
-// pass settles what an earlier runner left behind, then executes what is accepted, oldest first.
+// pass settles what a run left unfinished, then executes what is accepted, oldest first.
 func (r *executorRunner) pass(ctx context.Context) error {
 	objects, err := listExecutorResource(ctx, r.dyn, operationGVR)
 	if err != nil {
@@ -171,7 +171,9 @@ func (r *executorRunner) pass(ctx context.Context) error {
 	})
 	var problems []error
 	for i := range ops {
-		if ops[i].Status.Phase == dcapi.OperationRunning && ops[i].Status.Runner != r.id && ctx.Err() == nil {
+		// Nothing runs between passes, so this includes a request of this runner whose end could not
+		// be written.
+		if ops[i].Status.Phase == dcapi.OperationRunning && ctx.Err() == nil {
 			if err := r.settle(ctx, &ops[i]); err != nil {
 				problems = append(problems, fmt.Errorf("settling %s: %w", ops[i].Name, err))
 			}
@@ -318,7 +320,7 @@ func (r *executorRunner) began(ctx context.Context, op *dcapi.InstanceOperation)
 	return instance != nil && instance.Annotations[dcapi.AnnotationLastOperation] == string(op.UID), nil
 }
 
-// settle decides how a request ended whose runner is gone, from what the instance itself records.
+// settle decides how a request ended whose runner is gone or could not report, from what the instance itself records.
 // It leaves the request alone while the run that took it still holds the cluster lock.
 func (r *executorRunner) settle(ctx context.Context, op *dcapi.InstanceOperation) error {
 	held, err := r.runStillHoldsTheLock(ctx, op)
@@ -330,7 +332,7 @@ func (r *executorRunner) settle(ctx context.Context, op *dcapi.InstanceOperation
 		return err
 	}
 	verdict := judgeInterrupted(op, instance)
-	fmt.Fprintf(r.out, "%s was left by another runner: %s (%s)\n", op.Name, verdict.phase, verdict.reason)
+	fmt.Fprintf(r.out, "%s was left without a result: %s (%s)\n", op.Name, verdict.phase, verdict.reason)
 	return r.finish(ctx, op, verdict)
 }
 

@@ -292,6 +292,20 @@ func TestASuccessorSettlesFromTheInstance(t *testing.T) {
 	}
 }
 
+// A runner whose last write was lost settles its own request on its next pass.
+func TestARunnerSettlesWhatItCouldNotReport(t *testing.T) {
+	op := acceptedOperation()
+	op.Status = dcapi.InstanceOperationStatus{Phase: dcapi.OperationRunning, Reason: "Executing", Runner: "runner-a"}
+	h := newRunnerHarness(t, op, runnerEnrollment(), runnerInstance(map[string]string{
+		dcapi.AnnotationLastOperation: "op-1", dcapi.AnnotationPhase: dcapi.PhaseReady}), nil)
+	if err := h.loop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.status(t); len(h.calls) != 0 || got.Phase != dcapi.OperationSucceeded {
+		t.Fatalf("calls %d status %+v", len(h.calls), got)
+	}
+}
+
 // A run that was stopped still records how it ended.
 func TestAStoppedRunRecordsItsEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
