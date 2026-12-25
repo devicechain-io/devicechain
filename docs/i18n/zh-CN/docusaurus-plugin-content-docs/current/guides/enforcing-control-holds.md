@@ -178,7 +178,7 @@ mutation Confirm($request: ControlClaimsConfirmationRequest!) {
 
 在同一版本上使用 `dcctl upgrade` 应用修改后的配置值不需要这些步骤，前提是 user-management、device-management 和 command-delivery 的每个重启的 Pod 都在五分钟内重新就绪。
 
-只有在 user-management 和 device-management 都作出响应后，command-delivery 才会启动。如果它们同时重启，所有租户的命令会在 device-management 恢复后稍晚一些继续。
+只有在 user-management 和 device-management 都作出响应后，command-delivery 才会启动。如果它们同时重启，所有租户的命令会在 device-management 恢复后稍晚一些继续。新的 command-delivery Pod 启动后约半分钟内（包括多副本滚动重启期间），强制执行的租户的部分命令可能被拒绝，并提示重试。重新发送即可。
 
 ## 租户无法切换时 {#blockers}
 

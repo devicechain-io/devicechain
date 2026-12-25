@@ -178,7 +178,7 @@ Si un inquilino sigue aplicando las retenciones cuando arrancan pods de otra ver
 
 Aplicar valores modificados con `dcctl upgrade` en la misma versión no requiere estos pasos, siempre que cada pod reiniciado de user-management, device-management y command-delivery vuelva a estar listo en cinco minutos.
 
-command-delivery solo arranca cuando user-management y device-management le responden. Si todos se reinician a la vez, los comandos de todos los inquilinos se reanudan poco después de que vuelva device-management.
+command-delivery solo arranca cuando user-management y device-management le responden. Si todos se reinician a la vez, los comandos de todos los inquilinos se reanudan poco después de que vuelva device-management. Durante cerca de medio minuto después de que arranque un pod nuevo de command-delivery, también en un reinicio gradual con varias réplicas, algunos comandos de un inquilino que aplica las retenciones pueden rechazarse con una respuesta que pide reintentar. Vuelve a enviarlos.
 
 ## Cuando un inquilino no se puede cambiar {#blockers}
 
