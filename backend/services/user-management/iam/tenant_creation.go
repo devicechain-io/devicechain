@@ -21,7 +21,6 @@ import (
 
 var (
 	ErrTenantCreationPending = errors.New("tenant creation awaits command delivery history")
-	ErrTenantCreationToken   = errors.New("tenant token was not issued for restricted creation")
 	// ErrTenantCreationUnfinished refuses enabling a tenant whose creation has not finished.
 	ErrTenantCreationUnfinished = fmt.Errorf("%w: let creation finish, or delete the tenant", ErrTenantCreationPending)
 	// errCreationWriters is what a creation meets while a writer is not yet on this release.
@@ -60,16 +59,13 @@ func (s *Store) TenantForTraffic(ctx context.Context, token string) (*Tenant, bo
 	return &birth.Tenant, birth.pending(), nil
 }
 
-// ProvisionTenant commits a restricted birth before the handoff. A non-nil
-// match resumes only an issued birth whose stored settings match the request.
+// ProvisionTenant commits a restricted birth before the handoff. A nil match is
+// a token this server generated. A non-nil match is one the caller chose: with no
+// row and no deletion record it is born the same way, and otherwise the call
+// resumes only a restricted birth whose stored settings match the request.
 func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, match func(*Tenant) bool, initialize TenantCreationInitializer) (err error) {
 	if InSnapshot(ctx) {
 		return ErrOutsideSnapshot
-	}
-	if initialize == nil && match == nil {
-		// Refuse before the first commit: an unwired build must not leave a disabled
-		// row and a retired token behind.
-		return fmt.Errorf("tenant %q: %w", tenant.Token, ErrTenantCreationPending)
 	}
 	db := s.sys(ctx)
 	defer func() {
@@ -77,9 +73,28 @@ func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, match func(
 			err = fmt.Errorf("tenant ID %q: %w", tenant.Token, err)
 		}
 	}()
-	if match == nil {
+	create := match == nil
+	if !create {
+		// The purge ledger survives the row, so it is asked too. The database
+		// guard refuses every other retired token at the insert.
+		var rows, purges int64
+		if err := db.Model(&Tenant{}).Where("token = ?", tenant.Token).Count(&rows).Error; err != nil {
+			return err
+		}
+		if err := db.Model(&TenantPurge{}).Where("token = ?", tenant.Token).Count(&purges).Error; err != nil {
+			return err
+		}
+		create = rows == 0 && purges == 0
+	}
+	born := false
+	if create {
+		if initialize == nil {
+			// Refuse before the first commit: an unwired build must not leave a
+			// disabled row and a retired token behind.
+			return ErrTenantCreationPending
+		}
 		tenant.Enabled = false
-		if err := db.Transaction(func(tx *gorm.DB) error {
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(tenant).Error; err != nil {
 				return err
 			}
@@ -88,7 +103,10 @@ func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, match func(
 				return ErrTenantCreationPending
 			}
 			return result.Error
-		}); err != nil {
+		})
+		// The unique index decides between two creates of one chosen token.
+		// The loser carries on as a retry of the winner's birth.
+		if born = err == nil; !born && (match == nil || !conflict.Is(err)) {
 			return err
 		}
 	}
@@ -97,28 +115,16 @@ func (s *Store) ProvisionTenant(ctx context.Context, tenant *Tenant, match func(
 	// Wait for a purge already cutting this row. The coordinator checks
 	// again under the journal lock before signing, outside this statement.
 	read := db.Clauses(clause.Locking{Strength: "SHARE"}).Where("token = ?", tenant.Token)
-	if match == nil {
+	if born {
 		read = read.Where("id = ?", tenant.ID)
 	}
 	err = read.Take(&birth).Error
-	if match != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-		// The purge ledger survives the row; a token with neither was never issued here.
-		var purge TenantPurge
-		purged := db.Select("id").Where("token = ?", tenant.Token).Limit(1).Find(&purge)
-		if purged.Error != nil {
-			return purged.Error
-		}
-		if purged.RowsAffected == 0 {
-			return ErrTenantCreationToken
-		}
-	}
 	if err := creationRowError(&birth, err); err != nil {
 		return err
 	}
-	if birth.ControlCreationPending == nil {
-		return ErrTenantCreationToken
-	}
-	if match != nil && !match(&birth.Tenant) {
+	// A row with no creation record predates restricted creation: it exists, and
+	// nothing shows it came from this request.
+	if birth.ControlCreationPending == nil || !born && !match(&birth.Tenant) {
 		return conflict.New("tenant ID already exists with different creation settings")
 	}
 	tenant.ID = birth.ID

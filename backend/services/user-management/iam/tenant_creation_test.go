@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/schema"
@@ -123,7 +124,7 @@ func TestHistoricalTenantCannotSupplyCreationProof(t *testing.T) {
 		t.Fatal("a historical row cannot attest its birth")
 		return rdb.EvidencePlacement{Known: true}, nil
 	})
-	require.ErrorIs(t, err, ErrTenantCreationToken)
+	require.True(t, conflict.Is(err), "%v", err)
 }
 
 func TestCreationHandoffCannotReopenPurgingTenant(t *testing.T) {
@@ -187,16 +188,24 @@ func TestActivationBlocksATenantWithoutCreationProof(t *testing.T) {
 	require.NotContains(t, codes(), "TENANT_CREATION_HISTORY_UNAVAILABLE")
 }
 
-func TestTenantCreationRefusesUnissuedRetry(t *testing.T) {
+func TestAChosenTokenIsBornRestricted(t *testing.T) {
 	s := creationStore(t)
-	ctx, token := t.Context(), uuid.NewString()
-	err := s.ProvisionTenant(ctx, &Tenant{Token: token}, acceptCreationSettings, func(context.Context, string, uint) (rdb.EvidencePlacement, error) {
-		t.Fatal("an unissued token must not reach the handoff")
-		return rdb.EvidencePlacement{}, nil
-	})
-	require.ErrorIs(t, err, ErrTenantCreationToken)
-	_, err = s.TenantByToken(ctx, token)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	ctx, token := t.Context(), "acme-"+uuid.NewString()
+	var incarnation uint
+	require.NoError(t, s.ProvisionTenant(ctx, &Tenant{Token: token, Enabled: true}, acceptCreationSettings, func(_ context.Context, _ string, id uint) (rdb.EvidencePlacement, error) {
+		row, err := s.TenantByToken(ctx, token)
+		require.NoError(t, err)
+		require.False(t, row.Enabled)
+		pending, err := tenantCreationPending(s.sys(ctx), id)
+		require.NoError(t, err)
+		require.True(t, pending != nil && *pending)
+		incarnation = id
+		return rdb.EvidencePlacement{Known: true}, nil
+	}))
+	row, err := s.TenantByToken(ctx, token)
+	require.NoError(t, err)
+	require.True(t, row.Enabled)
+	require.Equal(t, incarnation, row.ID)
 }
 
 func TestTenantCreationPreservesDisableAndFence(t *testing.T) {
