@@ -832,8 +832,8 @@ selftest_undo() (
     defect() { if [[ "$2" != *_STALE ]]; then printf '%s\0' "$@"; fi; }
     store_controls
   )
-  [[ "${#args[@]}" == 25 ]] || die "missing non-stale control"
-  for ((i=0;i<25;i+=5)); do
+  [[ "${#args[@]}" == 30 ]] || die "missing non-stale control"
+  for ((i=0;i<30;i+=5)); do
     area="${args[i]}"; code="${args[i+1]}"; db="dm"
     if [[ "$area" == "$cd_area" ]]; then db="cd"; fi
     case "$code" in
