@@ -18,7 +18,7 @@ The optional provider console is a browser sign-in for the people who run a [fle
 - Run the install dry run. Check all four database logins separately and close the test sessions.
 - Agree on a paired backup and restore procedure.
 
-The provider console is in Preview and operates in observe-only mode on managed instances.
+The provider console is in Preview. It observes instances, and changes one only after its owner and the provider both agreed.
 Install it through `dcctl fleet-manager provider install`.
 
 ## Confirm the plan {#plan}

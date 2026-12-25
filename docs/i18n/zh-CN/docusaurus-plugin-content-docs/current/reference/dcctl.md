@@ -2374,7 +2374,7 @@ Preview。仅当运行器已连接（`dcctl executor run`）时，执行器才�
 
 Runs until you stop it. While it runs, the executor accepts requests for the instances
 you approved (dcctl executor manage), and this command performs them one at a time,
-exactly as 'dcctl upgrade' would: the same checks, the same cluster lock, the same
+exactly as 'dcctl upgrade', 'dcctl enable-area' or 'dcctl disable-area' would: the same checks, the same cluster lock, the same
 output here. It rehearses each request first, so one that would be refused changes
 nothing. The provider sees each step and the result.
 
