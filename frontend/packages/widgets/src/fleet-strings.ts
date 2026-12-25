@@ -8,6 +8,7 @@
 
 import { viewerLocale } from '@devicechain/widget-sdk';
 import { ACCESS_STRINGS } from './access-strings';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface FleetStrings {
   device: string;
@@ -53,7 +54,7 @@ export interface FleetStrings {
   drill: (device: string) => string;
 }
 
-export const FLEET_STRINGS: Record<'en' | 'es' | 'zh-CN', FleetStrings> = {
+export const FLEET_STRINGS: ByLanguage<FleetStrings> = {
   en: {
     device: 'Device',
     loading: 'Loading',
@@ -122,6 +123,40 @@ export const FLEET_STRINGS: Record<'en' | 'es' | 'zh-CN', FleetStrings> = {
     sortBy: (column) => `Ordenar por ${column}`,
     drill: (device) => `Mostrar ${device} en los widgets enlazados`,
   },
+  de: {
+    device: 'Gerät',
+    loading: 'Wird geladen',
+    notReported: 'meldet dies nicht',
+    unread: 'nicht geladen',
+    noData: 'keine Daten im Zeitraum',
+    failed: 'konnte nicht gelesen werden',
+    unbound: 'Wählen Sie eine Gerätegruppe für dieses Widget',
+    forbidden: ACCESS_STRINGS.de.forbidden,
+    unsupported: 'Diese Datenquelle kann keine Geräteliste liefern',
+    noMembers: 'Keine Geräte in dieser Gruppe',
+    noMeasurement: 'Wählen Sie die zu vergleichende Messgröße',
+    oneDevice: 'Dieses Widget zeigt ein einzelnes Gerät, ist aber an eine Gerätegruppe gebunden, deren Messwerte es vermischen würde.',
+    useFleetTable: 'Binden Sie es an ein Gerät, oder zeigen Sie die Gruppe in einer Flottentabelle.',
+    usePerDevice: 'Stellen Sie es auf einen Balken je Gerät, um sie zu vergleichen, oder binden Sie es an ein Gerät.',
+    useLinePerDevice: 'Stellen Sie es auf eine Linie je Gerät, um sie zu vergleichen, oder binden Sie es an ein Gerät.',
+    stale: 'veraltet',
+    noMeasurementCount: 'Wählen Sie die zu überwachende Messgröße',
+    noBands: 'Fügen Sie Schwellenwerte hinzu, um festzulegen, was Aufmerksamkeit braucht',
+    countOf: (total) => `von ${total}`,
+    needAttention: 'brauchen Aufmerksamkeit',
+    devices: 'Geräte',
+    notReporting: (n) => `${n} ohne Meldung`,
+    notMeasured: (n) => (n === 1 ? '1 meldet dies nicht' : `${n} melden dies nicht`),
+    noneMeasured: 'Kein Gerät in dieser Gruppe meldet dies',
+    noneMeasuredShown: (shown, total) => `Keines der ${shown} gelesenen von ${total} Geräten meldet dies`,
+    notRead: (n) => `${n} konnten nicht gelesen werden`,
+    truncated: (shown, total) => `${shown} von ${total} Geräten angezeigt`,
+    range: (from, to, of) => `${from}–${to} von ${of}`,
+    previous: 'Vorherige Seite',
+    next: 'Nächste Seite',
+    sortBy: (column) => `Nach ${column} sortieren`,
+    drill: (device) => `${device} in den verknüpften Widgets anzeigen`,
+  },
   'zh-CN': {
     device: '设备', loading: '正在加载', notReported: '不报告此测量项', unread: '尚未加载',
     noData: '此范围内暂无数据', failed: '无法读取', unbound: '请为此组件选择设备组',
@@ -143,6 +178,5 @@ export const FLEET_STRINGS: Record<'en' | 'es' | 'zh-CN', FleetStrings> = {
 };
 
 export function fleetStrings(locale: string | undefined = viewerLocale()): FleetStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? FLEET_STRINGS.es : language === 'zh' ? FLEET_STRINGS['zh-CN'] : FLEET_STRINGS.en;
+  return inLanguage(FLEET_STRINGS, locale);
 }

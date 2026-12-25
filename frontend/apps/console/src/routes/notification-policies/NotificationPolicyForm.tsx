@@ -20,6 +20,7 @@ import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox } from '@/components/ui/combobox';
@@ -212,7 +213,7 @@ export function NotificationPolicyForm({
           checked={notifyOnClear}
           onChange={setNotifyOnClear}
         />
-        <div className="space-y-4">
+        <FormRow cols={3}>
           <FormField
             label={t('entities:notificationPolicyThrottle')}
             htmlFor="np-throttle"
@@ -252,7 +253,7 @@ export function NotificationPolicyForm({
               onValueChange={(raw) => setMaxEsc(raw)}
             />
           </FormField>
-        </div>
+        </FormRow>
 
         <section className="space-y-3" data-testid="quiet-hours">
           <h3 className="text-sm font-semibold">{t('entities:notificationPolicyQuietHours')}</h3>

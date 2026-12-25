@@ -59,6 +59,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { IdField } from '@/components/ui/id-field';
 import type { EntityType } from '@/lib/entity-types';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -278,7 +279,7 @@ export function RegistryInstanceForm<T extends NamedEntity>({
       <FormField label={t('common:colName')} htmlFor="r-name">
         <Input id="r-name" value={name} disabled={readOnly} onChange={(ev) => setName(ev.target.value)} />
       </FormField>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <FormRow>
         <FormField
           label={e('TypeLabel')}
           htmlFor="r-type"
@@ -315,7 +316,7 @@ export function RegistryInstanceForm<T extends NamedEntity>({
           locked={editing}
           checkAvailability={checkAvailability}
         />
-      </div>
+      </FormRow>
       <FormField label={t('common:colDescription')} htmlFor="r-description">
         <Textarea id="r-description" value={description} disabled={readOnly} onChange={(ev) => setDescription(ev.target.value)} />
       </FormField>

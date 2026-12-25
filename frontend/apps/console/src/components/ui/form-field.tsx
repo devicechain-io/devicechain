@@ -34,11 +34,13 @@ export function FormField({ label, htmlFor, description, children }: FormFieldPr
   // Preserve explicit associations; otherwise label the first mounted control.
   const id = htmlFor ?? controlId ?? generatedId;
   return (
-    <div className="min-w-0 space-y-1.5">
+    <div data-form-field="" className="min-w-0 space-y-1.5">
       <label id={field.labelId} htmlFor={id} className="block text-sm font-medium text-foreground">
         {label}
       </label>
-      <FormFieldContext.Provider value={field}>{children}</FormFieldContext.Provider>
+      <FormFieldContext.Provider value={field}>
+        <div className="space-y-1.5">{children}</div>
+      </FormFieldContext.Provider>
       {description && (
         <HintText id={field.descriptionId} size="md" className="wrap-anywhere">
           {description}

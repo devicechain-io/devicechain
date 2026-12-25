@@ -3,6 +3,7 @@
 
 import { viewerLocale } from '@devicechain/widget-sdk';
 import type { UnresolvedWidgetReason } from '@devicechain/dashboards';
+import { inLanguage } from './in-language';
 
 const SHARED_STRINGS = {
   en: {
@@ -61,6 +62,34 @@ const SHARED_STRINGS = {
       'sdk-incompatible': 'La versión del SDK del widget guardado no coincide con la del widget instalado.',
     },
   },
+  de: {
+    renderFailed: 'Dieses Widget konnte nicht angezeigt werden', reset: 'Widget zurücksetzen', dismiss: 'Schließen',
+    newerViewer: 'Dieses Widget benötigt eine neuere Anzeige', cannotShow: 'Dieses Widget kann hier nicht angezeigt werden',
+    widgetType: (type: string) => `Widget-Typ: ${type}`,
+    deviceUnavailable: 'Gerät nicht verfügbar', deviceGone: 'Das gebundene Gerät existiert nicht mehr.',
+    notForCustomers: 'Für Kundenbenutzer nicht verfügbar', customerBinding: 'Dieses Widget ist an etwas gebunden, das Kundenbenutzer nicht sehen dürfen.',
+    dataUnavailable: 'Daten nicht verfügbar',
+    loading: 'Wird geladen…',
+    noImage: 'Keine Bild-URL',
+    imageUnavailable: 'Bild nicht verfügbar',
+    naturalEarth: 'Erstellt mit Natural Earth',
+    locationDenied: 'Standort nicht erlaubt', locationPermission: 'Sie haben keine Berechtigung, Gerätestandorte zu sehen.',
+    noMapRuntime: 'Kartenlaufzeit nicht konfiguriert', mapRuntimeHint: 'Dieser Host muss MapRuntimeProvider mit der MapLibre-Worker-URL seines Bundlers einrichten.',
+    noDevices: 'Keine Geräte ausgewählt', noPositions: 'Keine Positionen gemeldet',
+    bindLocation: 'Binden Sie dieses Widget an ein Gerät oder einen Anker und wählen Sie dessen Standortreihe.',
+    positionsEmpty: 'Keines der ausgewählten Geräte hat bisher eine Position gemeldet.',
+    mapUnavailable: 'Kartendarstellung nicht verfügbar – Positionen werden ohne Hintergrundkarte angezeigt.',
+    now: 'Jetzt', currentState: 'Zeigt den aktuellen Zustand: Der feste Zeitraum gilt nicht für dieses Widget.',
+    undeclared: (capability: string) => `dieses Widget hat die Interaktion ${capability} nicht angemeldet`,
+    versions: (authored: number, installed: number) => `Gespeicherte Version: ${authored}; installierte Version: ${installed}.`,
+    unresolved: {
+      unregistered: 'Dieses Widget ist in dieser Anzeige nicht installiert.',
+      unversioned: 'Dieses Widget wurde ohne Versionsangabe gespeichert.',
+      'invalid-metadata': 'Dieses Widget enthält ungültige Versionsangaben.',
+      'options-version': 'Die Version der gespeicherten Einstellungen passt nicht zum installierten Widget.',
+      'sdk-incompatible': 'Die gespeicherte Widget-SDK-Version passt nicht zum installierten Widget.',
+    },
+  },
   'zh-CN': {
     renderFailed: '无法显示此组件', reset: '重置组件', dismiss: '关闭',
     newerViewer: '此组件需要更新版本的查看器', cannotShow: '此处无法显示此组件',
@@ -92,13 +121,12 @@ const SHARED_STRINGS = {
 };
 
 export function sharedStrings(locale: string | undefined = viewerLocale()) {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? SHARED_STRINGS.es : language === 'zh' ? SHARED_STRINGS['zh-CN'] : SHARED_STRINGS.en;
+  return inLanguage(SHARED_STRINGS, locale);
 }
 
 export function unresolvedWidgetDetail(reason: UnresolvedWidgetReason, locale: string | undefined = viewerLocale()): string {
   const language = locale?.toLowerCase().split('-')[0];
-  if (language !== 'es' && language !== 'zh') return reason.message;
+  if (language !== 'es' && language !== 'zh' && language !== 'de') return reason.message;
   const words = sharedStrings(locale);
   return [words.unresolved[reason.code], reason.versions && words.versions(reason.versions.authored, reason.versions.installed)]
     .filter(Boolean).join(' ');

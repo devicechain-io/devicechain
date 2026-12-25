@@ -10,6 +10,7 @@
 import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import type { SparkplugValueMode, SparkplugWriteErrors } from './sparkplugCommands';
@@ -38,7 +39,7 @@ export function SparkplugWriteForm({
   const { t } = useTranslation('devices');
   return (
     <div className="space-y-3" data-testid="sparkplug-write-form">
-      <div className="grid gap-3 sm:grid-cols-2">
+      <FormRow>
         <FormField label={`${t('sparkplugMetricLabel')} *`} description={t('sparkplugMetricHint')}>
           <Input
             value={values.metric}
@@ -59,7 +60,7 @@ export function SparkplugWriteForm({
           />
           {errors.value && <p className="mt-1 text-xs text-destructive">{t('sparkplugValueRequired')}</p>}
         </FormField>
-      </div>
+      </FormRow>
       <FormField label={t('sparkplugValueModeLabel')}>
         <SegmentedControl
           options={[

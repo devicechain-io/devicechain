@@ -101,6 +101,10 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   never a raw amber.
 - **A value to take away is a [`CopyField`](src/components/CopyField.tsx)**; one that is shown only
   once goes in a `RevealOnceDialog` with its `warning`.
+- **Fields side by side go in a [`FormRow`](src/components/ui/form-row.tsx)**, which keeps their
+  controls on one line when a label wraps. On a phone the fields stack.
+- **The field that decides which other fields there are comes first**, before the name: the type of a
+  channel, connector or integration.
 - **A create page offers Cancel**, a ghost button after the create button that goes to the list.
 - **A `Combobox` in the filter row above a list passes `filter`** and no width: it is as wide as
   its longest choice in the language shown.

@@ -6,6 +6,7 @@
 // fleet-strings.ts); option labels are translated in the console's catalogs, not here.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface PresenceStrings {
   online: string;
@@ -29,7 +30,7 @@ export interface PresenceStrings {
   chartLabel: (online: number, offline: number, unknown: number) => string;
 }
 
-export const PRESENCE_STRINGS: Record<'en' | 'es' | 'zh-CN', PresenceStrings> = {
+export const PRESENCE_STRINGS: ByLanguage<PresenceStrings> = {
   en: {
     online: 'Online',
     offline: 'Offline',
@@ -64,6 +65,23 @@ export const PRESENCE_STRINGS: Record<'en' | 'es' | 'zh-CN', PresenceStrings> = 
     noStatusYet: (n) => `${n} sin estado todavía`,
     chartLabel: (online, offline, unknown) => `${online} en línea, ${offline} sin conexión, ${unknown} sin estado todavía`,
   },
+  de: {
+    online: 'Online',
+    offline: 'Offline',
+    unknown: 'Noch kein Status',
+    neverSeen: 'Nie gesehen',
+    lastSeen: (when) => `Zuletzt gesehen ${when}`,
+    failed: 'Der Status konnte nicht gelesen werden',
+    unsupported: 'Diese Datenquelle kann den Gerätestatus nicht lesen',
+    unbound: 'Wählen Sie ein Gerät für dieses Widget',
+    oneDevice: 'Diese Karte zeigt ein einzelnes Gerät, ist aber an eine Gruppe gebunden.',
+    useDoughnut: 'Binden Sie sie an ein Gerät, oder zeigen Sie die Gruppe in einem Online/Offline-Ringdiagramm.',
+    ofTotal: (total) => `von ${total}`,
+    onlineCaption: 'online',
+    notRead: (n) => `${n} konnten nicht gelesen werden`,
+    noStatusYet: (n) => `${n} noch ohne Status`,
+    chartLabel: (online, offline, unknown) => `${online} online, ${offline} offline, ${unknown} noch ohne Status`,
+  },
   'zh-CN': {
     online: '在线', offline: '离线', unknown: '暂无状态', neverSeen: '从未上报',
     lastSeen: (when) => `最后上报于 ${when}`, failed: '无法读取状态', unsupported: '此数据源无法读取设备状态',
@@ -76,6 +94,5 @@ export const PRESENCE_STRINGS: Record<'en' | 'es' | 'zh-CN', PresenceStrings> = 
 };
 
 export function presenceStrings(locale: string | undefined = viewerLocale()): PresenceStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? PRESENCE_STRINGS.es : language === 'zh' ? PRESENCE_STRINGS['zh-CN'] : PRESENCE_STRINGS.en;
+  return inLanguage(PRESENCE_STRINGS, locale);
 }

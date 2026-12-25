@@ -11,6 +11,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -185,7 +186,7 @@ function IdentityDetail({
       {memberError && <ErrorBanner message={memberError} onDismiss={() => setMemberError(null)} />}
 
       <SectionPanel title={t('accessSectionTitle')}>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <FormRow>
           <FormField label={t('systemRoles')} description={t('systemRolesDescription')}>
             <div className="flex gap-2">
               <MultiSelect
@@ -227,7 +228,7 @@ function IdentityDetail({
               </Button>
             </div>
           </FormField>
-        </div>
+        </FormRow>
       </SectionPanel>
 
       <IdentityMfaPanel email={identity.email} enabled={identity.mfaEnabled} onChanged={onChanged} />

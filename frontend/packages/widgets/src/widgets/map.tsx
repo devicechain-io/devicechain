@@ -34,6 +34,7 @@ import { useDeviceNavigation } from '../board-navigation';
 // 🔴 ABSENT IS NOT ZERO. A marker describes only what its device reported; an
 // unreported heading is not due north. See describePosition.
 
+import { inLanguage } from '../in-language';
 import { sharedStrings } from '../shared-strings';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { renderableBasemap, resolveBasemap } from '@devicechain/client';
@@ -960,27 +961,34 @@ function Marker({
   return <div ref={ref} style={style} />;
 }
 
-function mapWords() {
-  const language = viewerLocale()?.toLowerCase().split('-')[0];
-  if (language === 'es') return {
+const MAP_WORDS = {
+  es: {
     asset: 'Activo instalado', area: 'Límite de área', alarmUnknown: 'Gravedad de alarma no disponible',
     minuteAverage: 'promedio de un minuto',
     empty: 'No hay ubicaciones de activos ni áreas', partial: 'Solo se muestran algunas ubicaciones de activos y áreas',
     forbidden: 'No tiene permiso para ver las ubicaciones instaladas', unavailable: 'Ubicaciones de activos y áreas no disponibles',
-  };
-  if (language === 'zh') return {
+  },
+  de: {
+    asset: 'Installiertes Asset', area: 'Bereichsgrenze', alarmUnknown: 'Alarmschweregrad nicht verfügbar',
+    minuteAverage: 'Mittel über eine Minute',
+    empty: 'Keine Standorte von Assets oder Bereichen', partial: 'Nur einige Standorte von Assets und Bereichen sind verfügbar',
+    forbidden: 'Sie dürfen die Einbauorte nicht ansehen', unavailable: 'Standorte von Assets und Bereichen nicht verfügbar',
+  },
+  'zh-CN': {
     asset: '已安装资产', area: '区域边界', alarmUnknown: '告警严重程度不可用',
     minuteAverage: '一分钟平均值',
     empty: '没有资产或区域位置', partial: '仅显示部分资产和区域位置',
     forbidden: '您无权查看安装位置', unavailable: '资产和区域位置不可用',
-  };
-  return {
+  },
+  en: {
     asset: 'Installed asset', area: 'Area boundary', alarmUnknown: 'Alarm severity unavailable',
     minuteAverage: 'one-minute average',
     empty: 'No asset or area locations', partial: 'Only some asset and area locations are available',
     forbidden: 'You do not have permission to view installed locations', unavailable: 'Asset and area locations unavailable',
-  };
-}
+  },
+};
+
+const mapWords = () => inLanguage(MAP_WORDS);
 
 // MapNotice is the widget's non-map state: permission, loading, empty. One component so
 // the three read as siblings — a viewer should be able to tell them apart by their words,

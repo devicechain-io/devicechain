@@ -9,14 +9,15 @@
 // either pulling in the other's strings.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
-export const ACCESS_STRINGS: Record<'en' | 'es' | 'zh-CN', { forbidden: string }> = {
+export const ACCESS_STRINGS: ByLanguage<{ forbidden: string }> = {
   en: { forbidden: 'You do not have access to this data' },
   es: { forbidden: 'No tiene acceso a estos datos' },
+  de: { forbidden: 'Sie haben keinen Zugriff auf diese Daten' },
   'zh-CN': { forbidden: '您无权访问这些数据' },
 };
 
 export function accessStrings(locale: string | undefined = viewerLocale()): { forbidden: string } {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? ACCESS_STRINGS.es : language === 'zh' ? ACCESS_STRINGS['zh-CN'] : ACCESS_STRINGS.en;
+  return inLanguage(ACCESS_STRINGS, locale);
 }

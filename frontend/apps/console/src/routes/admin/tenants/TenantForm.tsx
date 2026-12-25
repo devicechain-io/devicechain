@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { CopyToken } from '@/components/ui/copy-token';
 import { useAuth } from '@/auth/AuthProvider';
 import { Combobox } from '@/components/ui/combobox';
@@ -274,7 +275,7 @@ export function TenantForm({
   // The governance ceilings + AI consent (Settings tab / lower half of the create form).
   const settingsFields = (
     <NumberValidityScope validity={numbers}>
-      <div className="grid grid-cols-2 gap-2">
+      <FormRow>
         <FormField label={t('ingestRateLabel')} htmlFor="t-ingest-rate" description={t('inheritDefaultHint')}>
           <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ingest-rate"
@@ -317,8 +318,8 @@ export function TenantForm({
             onValueChange={(raw) => edit({ outboundBurst: raw })}
           />
         </FormField>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
+      </FormRow>
+      <FormRow>
         <FormField
           label={t('provisioningRateLabel')}
           htmlFor="t-provisioning-rate"
@@ -346,7 +347,7 @@ export function TenantForm({
             onValueChange={(raw) => edit({ provisioningBurst: raw })}
           />
         </FormField>
-      </div>
+      </FormRow>
       {/* The per-tenant external-model consent gate (ADR-056 §6). */}
       <FormField label={t('aiRoutingLabel')} htmlFor="t-ai-external" description={t('aiRoutingDescription')}>
         <CheckboxField
@@ -355,7 +356,7 @@ export function TenantForm({
           onChange={(c) => edit({ aiExternalEnabled: c })}
         />
       </FormField>
-      <div className="grid grid-cols-2 gap-2">
+      <FormRow>
         <FormField label={t('aiRateLabel')} htmlFor="t-ai-rate" description={t('aiRateDescription')}>
           <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ai-rate"
@@ -375,7 +376,7 @@ export function TenantForm({
             onValueChange={(raw) => edit({ aiInferenceBurst: raw })}
           />
         </FormField>
-      </div>
+      </FormRow>
       <FormField
         label={t('heldCeilingLabel')}
         htmlFor="t-held-ceiling"
@@ -409,7 +410,7 @@ export function TenantForm({
           budget's description alone, which told an operator that only that one had a firm maximum
           — so a refusal on either of the others contradicted the copy that had just described it. */}
       <p className="text-sm text-muted-foreground">{t('fenceCapMaximumHint')}</p>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <FormRow>
         <FormField
           label={t('fencePositionCeilingLabel')}
           htmlFor="t-fence-position-ceiling"
@@ -438,7 +439,7 @@ export function TenantForm({
             onValueChange={(raw) => edit({ geoFenceCeiling: raw })}
           />
         </FormField>
-      </div>
+      </FormRow>
       <FormField
         label={t('fencePositionBudgetLabel')}
         htmlFor="t-fence-position-budget"

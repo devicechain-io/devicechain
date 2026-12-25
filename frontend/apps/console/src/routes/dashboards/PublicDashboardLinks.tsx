@@ -11,6 +11,7 @@ import type { ComboboxOption } from '@/components/ui/combobox';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { Select, SelectItem } from '@/components/ui/select';
 import {
   createDashboardShareLink,
@@ -154,7 +155,7 @@ export function PublicDashboardLinks({
         <p className="text-sm text-muted-foreground">{t('publicLinkNeedsCustomer')}</p>
       ) : (
         <form className="space-y-3 rounded-md border border-border p-4" onSubmit={issue}>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <FormRow>
             <FormField label={t('publicLinkCustomer')} htmlFor="public-link-customer">
               <Select id="public-link-customer" value={customer} onChange={setCustomer} placeholder={t('publicLinkChooseCustomer')} disabled={busy}>
                 {customers.map((value) => <SelectItem key={value} value={value}>{customerName(value)}</SelectItem>)}
@@ -165,7 +166,7 @@ export function PublicDashboardLinks({
                 {lifetimes.map(([value, label]) => <SelectItem key={value} value={value}>{t(label)}</SelectItem>)}
               </Select>
             </FormField>
-          </div>
+          </FormRow>
           <Button ref={createButton} type="submit" disabled={busy || !customer}>{t('publicLinkCreate')}</Button>
         </form>
       )}

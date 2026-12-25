@@ -26,7 +26,6 @@ import {
   useWidgetScale,
   useWidgetTimeRange,
   useWidgetTimeZone,
-  viewerLocale,
   WidgetFrame,
   type MeasurementStreamState,
   type WidgetProps,
@@ -37,6 +36,7 @@ import { builtinWidgetDescriptors } from '../builtin-descriptors';
 import { NoReading, useSettledEmpty } from './no-reading-lazy';
 import type { EventMarkersView } from '../event-markers-types';
 import { aggregateStrings } from '../aggregate-strings';
+import { inLanguage } from '../in-language';
 import { chartHistory, chartInterval, chartPresentation } from '../reading-options';
 import type { ReadingLoad } from '../reading-feeds';
 import { IncidentContext } from '../incident-context';
@@ -193,6 +193,12 @@ const SPAN_STRINGS = {
     cut: (time: string, span: string) =>
       `Se muestra desde ${time}, no todo el intervalo de ${span}: se descartaron las muestras más antiguas para acotar la memoria.`,
   },
+  de: {
+    from: (time: string) => `ab ${time}`,
+    pinned: (span: string) => `Fest auf ${span} eingestellt: Der Zeitraum des Dashboards gilt nicht für dieses Diagramm.`,
+    cut: (time: string, span: string) =>
+      `Gezeigt ab ${time}, nicht der ganze Zeitraum (${span}): Ältere Messwerte wurden verworfen, um Speicher zu sparen.`,
+  },
   'zh-CN': {
     from: (time: string) => `从 ${time} 起`,
     pinned: (span: string) => `固定为 ${span}：仪表板的时间范围不适用于此图。`,
@@ -217,8 +223,7 @@ function SpanBadge({ widget, data }: { widget: WidgetProps['widget']; data: Meas
   const cutAt = data.truncatedBefore;
   if (!showSpan && !cutAt) return null;
 
-  const language = viewerLocale()?.toLowerCase().split('-')[0];
-  const words = language === 'es' ? SPAN_STRINGS.es : language === 'zh' ? SPAN_STRINGS['zh-CN'] : SPAN_STRINGS.en;
+  const words = inLanguage(SPAN_STRINGS);
   const label = span === undefined ? '' : spanLabel(span);
   // A start more than a day back prints its date, or "from 09:14" would name the wrong day.
   const end = range?.paused && range.pausedAt !== undefined ? range.pausedAt : Date.now();

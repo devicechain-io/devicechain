@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
 import { errMessage } from '@/routes/common';
 import { testMetricFormula, type MetricFormulaTest } from '@/lib/api/device-management';
@@ -189,7 +190,7 @@ export function FormulaEditor({
             <div className="space-y-2">
               <p className="text-sm font-medium">{t('formulaSampleTitle')}</p>
               <HintText size="md">{t('formulaSampleHint')}</HintText>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <FormRow cols={3}>
                 {sampleInputs.map((key) => (
                   <FormField key={key} label={key} htmlFor={`m-sample-${key}`}>
                     <Input
@@ -200,12 +201,12 @@ export function FormulaEditor({
                     />
                   </FormField>
                 ))}
-              </div>
+              </FormRow>
               {constantNames.length > 0 && (
                 <div className="space-y-2" data-testid="formula-constants">
                   <p className="text-sm font-medium">{t('formulaConstantsTitle')}</p>
                   <HintText size="md">{t('formulaConstantsHint')}</HintText>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <FormRow cols={3}>
                     {constantNames.map((name) => (
                       <FormField key={name} label={`device.${name}`} htmlFor={`m-constant-${name}`}>
                         <Input
@@ -216,7 +217,7 @@ export function FormulaEditor({
                         />
                       </FormField>
                     ))}
-                  </div>
+                  </FormRow>
                 </div>
               )}
               <p className="text-sm" data-testid="formula-outcome">

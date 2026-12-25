@@ -79,9 +79,23 @@ const ZH_EMPTY_STRINGS: WidgetEmptyStrings = {
   error: { title: '数据不可用', detail: '数据源未响应。' },
 };
 
+const DE_EMPTY_STRINGS: WidgetEmptyStrings = {
+  unbound: { title: 'Kein Gerät gewählt', detail: 'Wählen Sie ein Gerät, damit dieses Widget dessen Daten zeigt.' },
+  notReported: {
+    title: 'Dieses Gerät meldet dies nicht',
+    detail: (m) => `Das Profil dieses Geräts enthält ${m ? `„${m}“` : 'diese Messgröße'} nicht, daher wird sie nicht gemeldet.`,
+  },
+  noData: {
+    title: 'Keine Daten in diesem Zeitraum',
+    detail: (m) => `Im gewählten Zeitraum wurde nichts${m ? ` für „${m}“` : ''} gemeldet.`,
+  },
+  forbidden: { title: 'Kein Zugriff', detail: 'Sie haben keinen Zugriff auf diese Daten.' },
+  error: { title: 'Daten nicht verfügbar', detail: 'Die Datenquelle hat nicht geantwortet.' },
+};
+
 export function widgetEmptyStrings(locale: string | undefined = viewerLocale()): WidgetEmptyStrings {
   const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? WIDGET_EMPTY_STRINGS.es : language === 'zh' ? ZH_EMPTY_STRINGS : WIDGET_EMPTY_STRINGS.en;
+  return language === 'es' ? WIDGET_EMPTY_STRINGS.es : language === 'zh' ? ZH_EMPTY_STRINGS : language === 'de' ? DE_EMPTY_STRINGS : WIDGET_EMPTY_STRINGS.en;
 }
 
 // The glyph per kind. Quiet and non-alarming; the access refusal keeps the circle-slash the board's
@@ -185,7 +199,9 @@ export const LAST_VALUE_STRINGS: Record<'en' | 'es', LastValueStrings> = {
 
 const ZH_LAST_VALUE_STRINGS: LastValueStrings = { lastValue: (value, age) => `上次读数 ${value} · ${age}` };
 
+const DE_LAST_VALUE_STRINGS: LastValueStrings = { lastValue: (value, age) => `Letzter Wert ${value} · ${age}` };
+
 export function lastValueHint(value: string, age: string, locale: string | undefined = viewerLocale()): string {
   const language = locale?.toLowerCase().split('-')[0];
-  return (language === 'es' ? LAST_VALUE_STRINGS.es : language === 'zh' ? ZH_LAST_VALUE_STRINGS : LAST_VALUE_STRINGS.en).lastValue(value, age);
+  return (language === 'es' ? LAST_VALUE_STRINGS.es : language === 'zh' ? ZH_LAST_VALUE_STRINGS : language === 'de' ? DE_LAST_VALUE_STRINGS : LAST_VALUE_STRINGS.en).lastValue(value, age);
 }

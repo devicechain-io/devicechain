@@ -11,6 +11,7 @@ import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-v
 import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
@@ -240,7 +241,7 @@ export function TierForm({
       ) : !settingsEditorReady ? (
         <p className="text-sm text-muted-foreground">{t('loadingSettings')}</p>
       ) : (
-        <div className="grid grid-cols-2 gap-2">
+        <FormRow>
           {(dimensions ?? []).map((d) => (
             <FormFieldPair
               key={d.name}
@@ -282,7 +283,7 @@ export function TierForm({
               onChange={(v) => setFlag(f.key, v)}
             />
           ))}
-        </div>
+        </FormRow>
       )}
     </div>
     </NumberValidityScope>

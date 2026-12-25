@@ -16,6 +16,7 @@ import { errorCode } from '@devicechain/client';
 import { Button } from '@/components/ui/button';
 import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
 import { Input } from '@/components/ui/input';
 import { DateTimePicker } from '@/components/ui/date-time-field';
@@ -202,14 +203,14 @@ export function BackfillDrawer({
         </fieldset>
 
         <div className="space-y-2">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <FormRow>
             <FormField label={t('backfillFrom')} htmlFor="bf-from">
               <DateTimePicker id="bf-from" value={from} onChange={setFrom} onInvalidChange={setFromInvalid} />
             </FormField>
             <FormField label={t('backfillTo')} htmlFor="bf-to">
               <DateTimePicker id="bf-to" value={to} onChange={setTo} onInvalidChange={setToInvalid} />
             </FormField>
-          </div>
+          </FormRow>
           <HintText size="md">{t('backfillRangeHint', { days: BACKFILL_MAX_DAYS })}</HintText>
           {range && (
             <p role="alert" className="text-sm text-destructive">

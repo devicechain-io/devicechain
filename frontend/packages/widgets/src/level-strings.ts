@@ -8,6 +8,7 @@
 // console's catalogs, not here.
 
 import { viewerLocale, type SeverityLevel } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface LevelStrings {
   // No sample for the bound measurement yet.
@@ -26,7 +27,7 @@ export interface LevelStrings {
   cardinals: readonly [string, string, string, string];
 }
 
-export const LEVEL_STRINGS: Record<'en' | 'es' | 'zh-CN', LevelStrings> = {
+export const LEVEL_STRINGS: ByLanguage<LevelStrings> = {
   en: {
     noData: 'No data',
     setRange: 'Set min and max',
@@ -49,6 +50,11 @@ export const LEVEL_STRINGS: Record<'en' | 'es' | 'zh-CN', LevelStrings> = {
     off: 'Apagado',
     cardinals: ['N', 'E', 'S', 'O'],
   },
+  de: {
+    noData: 'Keine Daten', setRange: 'Minimum und Maximum festlegen', badRange: 'Das Maximum muss über dem Minimum liegen',
+    setThresholds: 'Mindestens zwei Schwellenwerte festlegen', aboveScale: 'Über der Skala', belowScale: 'Unter der Skala',
+    on: 'Ein', off: 'Aus', cardinals: ['N', 'O', 'S', 'W'],
+  },
   'zh-CN': {
     noData: '暂无数据', setRange: '请设置最小值和最大值', badRange: '最大值必须大于最小值',
     setThresholds: '请至少设置两个阈值', aboveScale: '超出量程上限', belowScale: '低于量程下限',
@@ -57,13 +63,12 @@ export const LEVEL_STRINGS: Record<'en' | 'es' | 'zh-CN', LevelStrings> = {
 };
 
 export function levelStrings(locale: string | undefined = viewerLocale()): LevelStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? LEVEL_STRINGS.es : language === 'zh' ? LEVEL_STRINGS['zh-CN'] : LEVEL_STRINGS.en;
+  return inLanguage(LEVEL_STRINGS, locale);
 }
 
 const BAND_NAMES: Record<'en' | 'de' | 'es' | 'zh', Record<SeverityLevel, string>> = {
   en: { normal: 'Normal', warning: 'Warning', minor: 'Minor', major: 'Major', critical: 'Critical' },
-  de: { normal: 'Normal', warning: 'Warnung', minor: 'Geringfügig', major: 'Schwerwiegend', critical: 'Kritisch' },
+  de: { normal: 'Normal', warning: 'Warnung', minor: 'Gering', major: 'Schwerwiegend', critical: 'Kritisch' },
   es: { normal: 'Normal', warning: 'Advertencia', minor: 'Menor', major: 'Mayor', critical: 'Crítica' },
   zh: { normal: '正常', warning: '警告', minor: '轻微', major: '严重', critical: '危急' },
 };

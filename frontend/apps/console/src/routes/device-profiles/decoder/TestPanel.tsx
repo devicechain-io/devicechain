@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { Badge } from '@/components/ui/badge';
 import { Combobox } from '@/components/ui/combobox';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -120,7 +121,7 @@ function WebhookInputs(props: {
       <FormField label={t('decTestWebhookBody')} htmlFor="dec-test-body">
         <Textarea code id="dec-test-body" rows={8} value={props.body} onChange={(e) => props.setBody(e.target.value)} spellCheck={false} />
       </FormField>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <FormRow>
         <FormField label={t('decTestHeaders')} htmlFor="dec-test-headers" description={t('decTestHeadersHint')}>
           <Textarea code id="dec-test-headers" rows={3} value={props.headers} onChange={(e) => props.setHeaders(e.target.value)} spellCheck={false} />
         </FormField>
@@ -133,7 +134,7 @@ function WebhookInputs(props: {
         <FormField label={t('decTestContentType')} htmlFor="dec-test-ct">
           <Input id="dec-test-ct" value={props.contentType} onChange={(e) => props.setContentType(e.target.value)} placeholder={EXAMPLE.contentType} />
         </FormField>
-      </div>
+      </FormRow>
     </div>
   );
 }
@@ -244,7 +245,7 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
 
       {mode === 'frame' && (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <FormRow cols={4}>
             <FormField label={t('decTestEncoding')} htmlFor="dec-test-enc">
               <Select id="dec-test-enc" value={enc} onChange={(v) => setEnc(v as 'hex' | 'base64')}>
                 <SelectItem value="hex">{t('decTestHex')}</SelectItem>
@@ -257,7 +258,7 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
             <FormField label={t('decTestFCnt')} htmlFor="dec-test-fcnt">
               <Input id="dec-test-fcnt" inputMode="numeric" value={fCnt} onChange={(e) => setFCnt(e.target.value)} />
             </FormField>
-          </div>
+          </FormRow>
           <FormField label={t('decTestFrame')} htmlFor="dec-test-frame" description={t('decTestFrameHint')}>
             <Textarea code id="dec-test-frame" rows={3} value={frame} onChange={(e) => setFrame(e.target.value)} spellCheck={false} placeholder={EXAMPLE.frameHex} />
           </FormField>

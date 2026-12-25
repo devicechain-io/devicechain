@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { IdField } from '@/components/ui/id-field';
 import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -213,14 +214,14 @@ export function MetricDefinitionForm({
               <FormField label={t('deviceProfiles:defColUnit')} htmlFor="m-unit" description={t('deviceProfiles:defUnitHint')}>
                 <Input id="m-unit" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder={t('deviceProfiles:defUnitPlaceholder')} />
               </FormField>
-              <div className="grid grid-cols-2 gap-2">
+              <FormRow>
                 <FormField label={t('deviceProfiles:defMinLabel')} htmlFor="m-min">
                   <NumberField emptyOnInvalid inputMode="decimal" id="m-min" value={minValue} onValueChange={(raw) => setMinValue(raw)} />
                 </FormField>
                 <FormField label={t('deviceProfiles:defMaxLabel')} htmlFor="m-max">
                   <NumberField emptyOnInvalid inputMode="decimal" id="m-max" value={maxValue} onValueChange={(raw) => setMaxValue(raw)} />
                 </FormField>
-              </div>
+              </FormRow>
             </>
           )}
         </div>

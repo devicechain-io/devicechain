@@ -21,6 +21,7 @@ import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
 import { HintText } from '@/components/ui/hint-text';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { CommandParameterForm } from './CommandParameterForm';
 import { HeldWhileDisabledNotice } from './HeldWhileDisabledNotice';
 import { CommandReissueDetails } from './CommandReissueDetails';
@@ -523,7 +524,7 @@ export function DeviceCommandsPanel({
           </>
         ) : (
           <>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <FormRow>
               <FormField
                 label={t('commandNameLabel')}
                 description={t('commandNameHint')}
@@ -552,7 +553,7 @@ export function DeviceCommandsPanel({
                   onChange={(e) => setPayload(e.target.value)}
                 />
               </FormField>
-            </div>
+            </FormRow>
             {vocabularyKnown ? (
               <HintText>{t('noCommandsDeclaredHint')}</HintText>
             ) : (

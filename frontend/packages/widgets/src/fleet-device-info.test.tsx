@@ -145,7 +145,7 @@ describe('fleet device columns', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Download CSV' }));
     await vi.waitFor(() => expect(saved).toHaveLength(1));
     const csv = new TextDecoder().decode(await saved[0].arrayBuffer()).trimEnd().split('\r\n');
-    expect(csv[0]).toBe('Device,Device token,Presence,Since,Last seen,Device type,Installed location,Areas,address,priority');
+    expect(csv[0]).toBe('Device,Device ID,Presence,Since,Last seen,Device type,Installed location,Areas,address,priority');
     expect(csv[1]).toBe(`A pump,a,Offline,${DISCONNECT},${ACTIVITY},Pump,"0.00000, 12.50000",east,12 East,10`);
     expect(csv[3]).toContain('C pump,c,No status yet');
   });

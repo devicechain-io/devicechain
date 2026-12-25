@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 interface CommandStrings {
   send: (label: string) => string;
@@ -24,7 +25,7 @@ interface CommandStrings {
   status: Record<string, string>;
 }
 
-const COMMAND_STRINGS: Record<'en' | 'es' | 'zh-CN', CommandStrings> = {
+const COMMAND_STRINGS: ByLanguage<CommandStrings> = {
   en: {
     send: (label) => `Send ${label}`,
     sending: 'Sending…',
@@ -73,6 +74,30 @@ const COMMAND_STRINGS: Record<'en' | 'es' | 'zh-CN', CommandStrings> = {
       EXPIRED: 'Caducado', CANCELLED: 'Cancelado',
     },
   },
+  de: {
+    send: (label) => `${label} senden`,
+    sending: 'Wird gesendet…',
+    noCommand: 'Kein Befehl konfiguriert.',
+    noPermission: 'Sie haben keine Berechtigung, Befehle zu senden.',
+    noSeam: 'Befehle sind in dieser Ansicht nicht verfügbar.',
+    noDevice: 'Für diesen Befehl ist kein Gerät ausgewählt.',
+    sendFailed: 'Der Befehl konnte nicht gesendet werden. Versuchen Sie es erneut.',
+    historyFailed: 'Der Befehlsverlauf konnte nicht geladen werden.',
+    loading: 'Wird geladen…',
+    empty: 'Noch keine Befehle gesendet.',
+    structuredHint: (required) => `${required ? 'Erforderlicher strukturierter' : 'Strukturierter'} Parameter – hier nicht unterstützt.`,
+    structured: 'Strukturierter Parameter – hier nicht unterstützt',
+    required: 'Erforderlich',
+    number: 'Muss eine Zahl sein',
+    integer: 'Muss eine ganze Zahl sein',
+    minimum: (value) => `Muss ≥ ${value} sein`,
+    maximum: (value) => `Muss ≤ ${value} sein`,
+    status: {
+      QUEUED: 'In Warteschlange', SENT: 'Gesendet', HELD: 'Zurückgehalten', PARKED: 'Geparkt',
+      SUCCESSFUL: 'Erfolgreich', FAILED: 'Fehlgeschlagen', TIMEOUT: 'Zeitüberschreitung',
+      EXPIRED: 'Abgelaufen', CANCELLED: 'Abgebrochen',
+    },
+  },
   'zh-CN': {
     send: (label) => `发送 ${label}`, sending: '正在发送…', noCommand: '尚未配置命令。',
     noPermission: '您没有下发命令的权限。', noSeam: '此视图中无法使用命令。', noDevice: '尚未为此命令选择设备。',
@@ -85,6 +110,5 @@ const COMMAND_STRINGS: Record<'en' | 'es' | 'zh-CN', CommandStrings> = {
 };
 
 export function commandStrings(locale: string | undefined = viewerLocale()): CommandStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? COMMAND_STRINGS.es : language === 'zh' ? COMMAND_STRINGS['zh-CN'] : COMMAND_STRINGS.en;
+  return inLanguage(COMMAND_STRINGS, locale);
 }

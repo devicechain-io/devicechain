@@ -94,7 +94,7 @@ describe('fleetExport', () => {
       columns: [{ name: 'temperature', heading: 'Temp (°C)', precision: 1 }],
       sort: { by: null, descending: false },
     });
-    expect(t.columns).toEqual(['Device', 'Device token', 'Temp (°C) (latest)', 'Temp (°C) reading time (UTC)']);
+    expect(t.columns).toEqual(['Device', 'Device ID', 'Temp (°C) (latest)', 'Temp (°C) reading time (UTC)']);
     expect(t.rows).toEqual([
       ['A unit', 'd-3', 30, '2026-10-22T14:00:00.000Z'],
       ['Unit 1', 'd-1', 21.5, '2026-10-22T14:00:00.000Z'],
@@ -209,7 +209,7 @@ describe('the fleet table’s frame', () => {
     render(<FleetTable widget={w} data={{ latest: {}, samples: [], error: null, members: { status: 'ready', members, total: 30, truncated: false } }} />);
     expect(document.querySelectorAll('tbody tr')).toHaveLength(10);
     const lines = await exportCsv();
-    expect(lines[0]).toBe('Device,Device token,Temp (°C) (latest),Temp (°C) reading time (UTC)');
+    expect(lines[0]).toBe('Device,Device ID,Temp (°C) (latest),Temp (°C) reading time (UTC)');
     expect(lines).toHaveLength(31);
     expect(lines[1]).toBe('Unit 29,d-29,49,2026-10-22T14:00:00.000Z');
     expect(lines[30]).toBe('Unit 00,d-00,20,2026-10-22T14:00:00.000Z');

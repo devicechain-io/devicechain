@@ -28,6 +28,7 @@ import type { TFunction } from 'i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { IdField } from '@/components/ui/id-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
@@ -882,7 +883,7 @@ export function DetectionRuleForm({
           locked={editing}
         />
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <FormRow>
           <FormField label={t('ruleTypePickerLabel')} htmlFor="dr-type" description={t('ruleTypePickerDescription')}>
             <Combobox
               id="dr-type"
@@ -913,7 +914,7 @@ export function DetectionRuleForm({
               placeholder={t('ruleSeverityPlaceholder')}
             />
           </FormField>
-        </div>
+        </FormRow>
 
         <CheckboxField label={t('ruleEnabledCheckboxLabel')} checked={enabled} onChange={setEnabled} />
 
@@ -1035,7 +1036,7 @@ export function DetectionRuleForm({
 
         {ruleType === 'aggregate' && (
           <div className="space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormRow>
               <FormField label={t('ruleAggFuncLabel')} htmlFor="dr-agg-func">
                 <Combobox id="dr-agg-func" value={aggFunc} onChange={setAggFunc} options={aggFuncOptions(t)} allowClear={false} />
               </FormField>
@@ -1048,7 +1049,7 @@ export function DetectionRuleForm({
                   allowClear={false}
                 />
               </FormField>
-            </div>
+            </FormRow>
             {aggNeedsValueMetric && (
               <FormField label={t('ruleValueMetricLabel')} htmlFor="dr-agg-value-metric" description={t('ruleValueMetricDescriptionAgg')}>
                 <Input

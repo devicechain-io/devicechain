@@ -4,7 +4,7 @@
 import { viewerLocale } from '@devicechain/widget-sdk';
 
 const en = {
-  title: 'Device information', deviceType: 'Device type', token: 'Device token', externalId: 'External ID',
+  title: 'Device information', deviceType: 'Device type', token: 'Device ID', externalId: 'External ID',
   location: 'Installed location', area: 'Areas', customers: 'Customers',
   presence: 'Presence', lastSeen: 'Last seen', since: 'Since', online: 'Online', offline: 'Offline',
   unknown: 'No status yet', loading: 'Loading…', failed: 'Could not read', forbidden: 'Access denied',
@@ -13,7 +13,7 @@ const en = {
 };
 
 const es: typeof en = {
-  title: 'Información del dispositivo', deviceType: 'Tipo de dispositivo', token: 'Token del dispositivo',
+  title: 'Información del dispositivo', deviceType: 'Tipo de dispositivo', token: 'ID del dispositivo',
   externalId: 'ID externo', location: 'Ubicación de instalación', area: 'Áreas',
   customers: 'Clientes', presence: 'Conectividad', lastSeen: 'Última actividad', since: 'Desde',
   online: 'En línea', offline: 'Sin conexión', unknown: 'Sin estado todavía', loading: 'Cargando…',
@@ -22,7 +22,7 @@ const es: typeof en = {
 };
 
 const zh: typeof en = {
-  title: '设备信息', deviceType: '设备类型', token: '设备令牌', externalId: '外部 ID',
+  title: '设备信息', deviceType: '设备类型', token: '设备 ID', externalId: '外部 ID',
   location: '安装位置', area: '区域', customers: '客户', presence: '连接状态', lastSeen: '最后活动时间',
   since: '始于', online: '在线', offline: '离线', unknown: '暂无状态', loading: '正在加载…',
   failed: '无法读取', forbidden: '无访问权限', unsupported: '此数据源不提供此信息', missing: '未记录',
@@ -30,7 +30,7 @@ const zh: typeof en = {
 };
 
 const de: typeof en = {
-  title: 'Geräteinformationen', deviceType: 'Gerätetyp', token: 'Gerätetoken', externalId: 'Externe ID',
+  title: 'Geräteinformationen', deviceType: 'Gerätetyp', token: 'Geräte-ID', externalId: 'Externe ID',
   location: 'Installationsort', area: 'Bereiche', customers: 'Kunden',
   presence: 'Verbindungsstatus', lastSeen: 'Letzte Aktivität', since: 'Seit', online: 'Online', offline: 'Offline',
   unknown: 'Noch kein Status', loading: 'Wird geladen…', failed: 'Lesen fehlgeschlagen', forbidden: 'Zugriff verweigert',

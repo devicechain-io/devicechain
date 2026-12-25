@@ -14,6 +14,7 @@ import { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { Select, SelectItem } from '@/components/ui/select';
 import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Textarea } from '@/components/ui/textarea';
@@ -226,7 +227,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
       return (
         <div className="space-y-4">
           <MetaFields config={config} set={set} />
-          <div className="grid grid-cols-2 gap-2">
+          <FormRow>
             <FormField label={t('inspectorAggregateLabel')} htmlFor="cfg-agg">
               <Select
                 id="cfg-agg"
@@ -269,7 +270,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
                 ))}
               </Select>
             </FormField>
-          </div>
+          </FormRow>
           {config.agg !== 'count' && (
             <FormField label={t('inspectorValueMetricLabel')} htmlFor="cfg-metric">
               <Input id="cfg-metric" value={strVal(config.metric)} onChange={(e) => set({ metric: e.target.value })} placeholder={t('inspectorMetricPlaceholder')} />
@@ -284,7 +285,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
               <NumberField id="cfg-count" min={1} value={numVal(config.count)} onValueChange={(raw) => set({ count: Number(raw) })} />
             </FormField>
           )}
-          <div className="grid grid-cols-2 gap-2">
+          <FormRow>
             <FormField label={t('inspectorOpLabel')} htmlFor="cfg-op">
               <Select id="cfg-op" value={strVal(config.op) || 'gt'} onChange={(v) => set({ op: v })}>
                 {orderedOpOptions}
@@ -293,7 +294,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
             <FormField label={t('inspectorThresholdLabel')} htmlFor="cfg-threshold">
               <NumberField inputMode="decimal" id="cfg-threshold" value={numVal(config.threshold)} onValueChange={(raw) => set({ threshold: Number(raw) })} />
             </FormField>
-          </div>
+          </FormRow>
         </div>
       );
     }
@@ -309,7 +310,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
             checked={!!config.rate}
             onChange={(c) => set({ rate: c || undefined })}
           />
-          <div className="grid grid-cols-2 gap-2">
+          <FormRow>
             <FormField label={t('inspectorOpLabel')} htmlFor="cfg-op">
               <Select id="cfg-op" value={strVal(config.op) || 'gt'} onChange={(v) => set({ op: v })}>
                 {orderedOpOptions}
@@ -318,7 +319,7 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
             <FormField label={t('inspectorThresholdLabel')} htmlFor="cfg-threshold">
               <NumberField inputMode="decimal" id="cfg-threshold" value={numVal(config.threshold)} onValueChange={(raw) => set({ threshold: Number(raw) })} />
             </FormField>
-          </div>
+          </FormRow>
         </div>
       );
     case 'repeating':
@@ -326,12 +327,12 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
         <div className="space-y-4">
           <MetaFields config={config} set={set} />
           <LeafEditor leaf={config.when} allowNone onChange={setLeaf} />
-          <div className="grid grid-cols-2 gap-2">
+          <FormRow>
             <FormField label={t('inspectorCountLabel')} htmlFor="cfg-count">
               <NumberField id="cfg-count" min={1} value={numVal(config.count)} onValueChange={(raw) => set({ count: Number(raw) })} />
             </FormField>
             <DurationField label={t('inspectorWithinLabel')} id="cfg-window" ms={numVal(config.windowMs)} onChange={(ms) => set({ windowMs: ms })} />
-          </div>
+          </FormRow>
         </div>
       );
     case 'correlation':
@@ -341,12 +342,12 @@ export function NodeInspector({ type, config, onChange }: { type: NodeType; conf
           <FormField label={t('inspectorAnchorTypeLabel')} htmlFor="cfg-anchor" description={t('inspectorAnchorTypeDescription')}>
             <Input id="cfg-anchor" value={strVal(config.anchorType)} onChange={(e) => set({ anchorType: e.target.value })} placeholder={t('inspectorAnchorTypePlaceholder')} />
           </FormField>
-          <div className="grid grid-cols-2 gap-2">
+          <FormRow>
             <FormField label={t('inspectorDistinctDevicesLabel')} htmlFor="cfg-count">
               <NumberField id="cfg-count" min={1} value={numVal(config.count)} onValueChange={(raw) => set({ count: Number(raw) })} />
             </FormField>
             <DurationField label={t('inspectorWithinLabel')} id="cfg-window" ms={numVal(config.windowMs)} onChange={(ms) => set({ windowMs: ms })} />
-          </div>
+          </FormRow>
         </div>
       );
     case 'branch':

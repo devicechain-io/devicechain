@@ -6,6 +6,7 @@
 // (modelled on aggregate-strings.ts). Option labels are translated in the console's catalogs.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export type EventKind = 'alarm' | 'command';
 
@@ -34,7 +35,7 @@ export interface EventMarkerStrings {
   failed: Record<EventKind, string>;
 }
 
-export const EVENT_MARKER_STRINGS: Record<'en' | 'es' | 'zh-CN', EventMarkerStrings> = {
+export const EVENT_MARKER_STRINGS: ByLanguage<EventMarkerStrings> = {
   en: {
     events: (n) => `Events in this range (${n})`,
     otherAlarms: (n) => `Other alarms on this device (${n})`,
@@ -89,6 +90,33 @@ export const EVENT_MARKER_STRINGS: Record<'en' | 'es' | 'zh-CN', EventMarkerStri
     notInRecording: { alarm: 'Marcadores de alarmas: no están en esta grabación', command: 'Marcadores de comandos: no están en esta grabación' },
     failed: { alarm: 'No se pudieron cargar los marcadores de alarmas', command: 'No se pudieron cargar los marcadores de comandos' },
   },
+  de: {
+    events: (n) => `Ereignisse in diesem Zeitraum (${n})`,
+    otherAlarms: (n) => `Weitere Alarme auf diesem Gerät (${n})`,
+    noMeasurement: 'keine Messgröße bekannt',
+    aboutMeasurement: (m) => `zu ${m}`,
+    alarm: 'Alarm',
+    command: 'Befehl',
+    severity: { CRITICAL: 'Kritisch', MAJOR: 'Schwerwiegend', MINOR: 'Gering', WARNING: 'Warnung', INDETERMINATE: 'Unbestimmt' },
+    raised: (t) => `ausgelöst ${t}`,
+    cleared: (t) => `zurückgesetzt ${t}`,
+    stillActive: 'noch aktiv',
+    sent: (t) => `gesendet ${t}`,
+    outcome: {
+      SUCCESSFUL: 'erfolgreich',
+      FAILED: 'fehlgeschlagen',
+      TIMEOUT: 'Zeitüberschreitung',
+      EXPIRED: 'abgelaufen',
+      CANCELLED: 'abgebrochen',
+      QUEUED: 'in Warteschlange',
+      SENT: 'gesendet, wartet auf Antwort',
+      HELD: 'zurückgehalten',
+      PARKED: 'geparkt',
+    },
+    more: (n) => `${n} weitere nicht angezeigt`,
+    notInRecording: { alarm: 'Alarmmarkierungen: nicht in dieser Aufzeichnung', command: 'Befehlsmarkierungen: nicht in dieser Aufzeichnung' },
+    failed: { alarm: 'Alarmmarkierungen konnten nicht geladen werden', command: 'Befehlsmarkierungen konnten nicht geladen werden' },
+  },
   'zh-CN': {
     events: (n) => `此范围内的事件（${n}）`, otherAlarms: (n) => `此设备的其他告警（${n}）`,
     noMeasurement: '测量项未知', aboutMeasurement: (m) => `关于 ${m}`, alarm: '告警', command: '命令',
@@ -102,6 +130,5 @@ export const EVENT_MARKER_STRINGS: Record<'en' | 'es' | 'zh-CN', EventMarkerStri
 };
 
 export function eventMarkerStrings(locale: string | undefined = viewerLocale()): EventMarkerStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? EVENT_MARKER_STRINGS.es : language === 'zh' ? EVENT_MARKER_STRINGS['zh-CN'] : EVENT_MARKER_STRINGS.en;
+  return inLanguage(EVENT_MARKER_STRINGS, locale);
 }

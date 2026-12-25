@@ -10,6 +10,7 @@
 // to the device, not what the device is doing, and no string here may read as the latter.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface ControlStrings {
   noCommand: string;
@@ -53,7 +54,7 @@ export interface ControlStrings {
   sendFailed: string;
 }
 
-export const CONTROL_STRINGS: Record<'en' | 'es' | 'zh-CN', ControlStrings> = {
+export const CONTROL_STRINGS: ByLanguage<ControlStrings> = {
   en: {
     noCommand: 'No command configured',
     setParameter: 'Set which parameter this control sends',
@@ -124,6 +125,41 @@ export const CONTROL_STRINGS: Record<'en' | 'es' | 'zh-CN', ControlStrings> = {
     noDevice: 'No hay un dispositivo seleccionado para este comando.',
     sendFailed: 'No se pudo enviar el comando. Inténtelo de nuevo.',
   },
+  de: {
+    noCommand: 'Kein Befehl konfiguriert',
+    setParameter: 'Legen Sie fest, welchen Parameter dieses Bedienelement sendet',
+    parameterMissing: (n) => `Der Befehl hat keinen Parameter „${n}“`,
+    wrongType: (n, e) => `Der Parameter „${n}“ ist nicht ${e}`,
+    fixedChoices: (n) => `Der Parameter „${n}“ hat feste Auswahlwerte, keinen Bereich`,
+    otherRequired: (ns) => `Nicht gesendet: Der Befehl benötigt außerdem ${ns.map((n) => `„${n}“`).join(', ')}, wofür es keinen Standardwert gibt`,
+    badDefault: (ns) => `Nicht gesendet: Der Standardwert von ${ns.map((n) => `„${n}“`).join(', ')} ist für den Befehl ungültig`,
+    setRange: 'Minimum und Maximum festlegen',
+    badRange: 'Das Maximum muss über dem Minimum liegen',
+    numberKind: 'eine Zahl',
+    booleanKind: 'ein Wahrheitswert',
+    lastSent: 'Zuletzt gesendet',
+    nothingSent: 'Noch nichts gesendet',
+    beyondHistory: 'Nicht unter den letzten Befehlen',
+    noValue: 'kein Wert',
+    unsent: 'Noch nicht gesendet. Zum Senden loslassen oder die Eingabetaste drücken',
+    sliderHint: 'Wählen Sie den Wert mit den Pfeiltasten. Die Eingabetaste sendet ihn, Escape verwirft ihn.',
+    stepperHint: 'Ändern Sie den Wert mit den Pfeiltasten oder Bild auf und Bild ab. Die Eingabetaste sendet ihn, Escape verwirft ihn.',
+    stepperUnsent: 'Noch nicht gesendet. Drücken Sie Senden',
+    send: 'Senden',
+    decrease: 'Verringern',
+    increase: 'Erhöhen',
+    pending: 'Ausstehend',
+    delivered: 'Zugestellt',
+    failed: 'Fehlgeschlagen',
+    sending: 'Wird gesendet…',
+    on: 'Ein',
+    off: 'Aus',
+    viewOnly: 'Nur Ansicht',
+    noPermission: 'Sie haben keine Berechtigung, Befehle zu senden.',
+    noSeam: 'Befehle sind in dieser Ansicht nicht verfügbar.',
+    noDevice: 'Für diesen Befehl ist kein Gerät ausgewählt.',
+    sendFailed: 'Der Befehl konnte nicht gesendet werden. Versuchen Sie es erneut.',
+  },
   'zh-CN': {
     noCommand: '尚未配置命令', setParameter: '请设置此控件发送的参数',
     parameterMissing: (n) => `命令没有参数“${n}”`, wrongType: (n, e) => `参数“${n}”不是${e}`,
@@ -142,6 +178,5 @@ export const CONTROL_STRINGS: Record<'en' | 'es' | 'zh-CN', ControlStrings> = {
 };
 
 export function controlStrings(locale: string | undefined = viewerLocale()): ControlStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? CONTROL_STRINGS.es : language === 'zh' ? CONTROL_STRINGS['zh-CN'] : CONTROL_STRINGS.en;
+  return inLanguage(CONTROL_STRINGS, locale);
 }

@@ -9,6 +9,7 @@
 import { viewerLocale } from '@devicechain/widget-sdk';
 
 import type { ScadaState, ScadaSymbol } from './scada-model';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface ScadaStrings {
   // The name of each symbol, for the accessible label.
@@ -26,8 +27,9 @@ const SWITCH = (stopped: string, running: string, fault: string, unknown: string
 
 const ENERGY_EN = SWITCH('Stopped', 'Running', 'Fault', 'No data');
 const ENERGY_ES = SWITCH('Inactivo', 'En funcionamiento', 'Falla', 'Sin datos');
+const ENERGY_DE = SWITCH('Gestoppt', 'In Betrieb', 'Störung', 'Keine Daten');
 const ENERGY_ZH_CN = SWITCH('已停止', '运行中', '故障', '暂无数据');
-export const SCADA_STRINGS: Record<'en' | 'es' | 'zh-CN', ScadaStrings> = {
+export const SCADA_STRINGS: ByLanguage<ScadaStrings> = {
   en: {
     symbols: {
       pump: 'Pump', valve: 'Valve', tank: 'Tank', motor: 'Motor', fan: 'Fan', pipe: 'Pipe', sensor: 'Sensor', breaker: 'Breaker', light: 'Light',
@@ -86,6 +88,35 @@ export const SCADA_STRINGS: Record<'en' | 'es' | 'zh-CN', ScadaStrings> = {
     reverse: 'inverso',
     label: (symbol, state) => `${symbol}: ${state}`,
   },
+  de: {
+    symbols: {
+      pump: 'Pumpe', valve: 'Ventil', tank: 'Tank', motor: 'Motor', fan: 'Lüfter', pipe: 'Rohr', sensor: 'Sensor', breaker: 'Leistungsschalter', light: 'Leuchte',
+      'solar-panel': 'Solarmodul', 'wind-turbine': 'Windkraftanlage', generator: 'Generator', transformer: 'Transformator', inverter: 'Wechselrichter', grid: 'Netz', meter: 'Zähler', 'heat-pump': 'Wärmepumpe', filter: 'Filter',
+    },
+    states: {
+      'solar-panel': ENERGY_DE,
+      'wind-turbine': ENERGY_DE,
+      generator: ENERGY_DE,
+      transformer: ENERGY_DE,
+      inverter: ENERGY_DE,
+      grid: ENERGY_DE,
+      meter: ENERGY_DE,
+      'heat-pump': ENERGY_DE,
+      filter: ENERGY_DE,
+      pump: ENERGY_DE,
+      valve: SWITCH('Geschlossen', 'Offen', 'Störung', 'Keine Daten'),
+      tank: SWITCH('Füllstand', 'Füllstand', 'Alarm', 'Keine Daten'),
+      motor: ENERGY_DE,
+      fan: ENERGY_DE,
+      pipe: SWITCH('Kein Durchfluss', 'Durchfluss', 'Störung', 'Keine Daten'),
+      sensor: SWITCH('Misst', 'Misst', 'Alarm', 'Keine Daten'),
+      breaker: SWITCH('Offen', 'Geschlossen', 'Ausgelöst', 'Keine Daten'),
+      light: SWITCH('Aus', 'Ein', 'Störung', 'Keine Daten'),
+    },
+    forward: 'vorwärts',
+    reverse: 'rückwärts',
+    label: (symbol, state) => `${symbol}: ${state}`,
+  },
   'zh-CN': {
     symbols: {
       pump: '泵', valve: '阀门', tank: '储罐', motor: '电机', fan: '风机', pipe: '管道', sensor: '传感器', breaker: '断路器', light: '指示灯',
@@ -111,6 +142,5 @@ export const SCADA_STRINGS: Record<'en' | 'es' | 'zh-CN', ScadaStrings> = {
 };
 
 export function scadaStrings(locale: string | undefined = viewerLocale()): ScadaStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? SCADA_STRINGS.es : language === 'zh' ? SCADA_STRINGS['zh-CN'] : SCADA_STRINGS.en;
+  return inLanguage(SCADA_STRINGS, locale);
 }
