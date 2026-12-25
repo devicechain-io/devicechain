@@ -433,7 +433,9 @@ func BuildLocationRows(requests []*LocationEventCreateRequest) ([]*Event, []*Loc
 func BuildMeasurementRows(requests []*MeasurementEventCreateRequest) ([]*Event, []*MeasurementEvent, error) {
 	parents := make([]*Event, 0, len(requests))
 	rows := make([]*MeasurementEvent, 0, len(requests))
-	for _, request := range requests {
+	// One allocation for the rows of one call: they are built and written together.
+	stored := make([]MeasurementEvent, len(requests))
+	for i, request := range requests {
 		if request.EntryOccurredTime.IsZero() {
 			return nil, nil, errZeroEntryTime("measurement")
 		}
@@ -442,7 +444,7 @@ func BuildMeasurementRows(requests []*MeasurementEventCreateRequest) ([]*Event, 
 		if err != nil {
 			return nil, nil, err
 		}
-		rows = append(rows, &MeasurementEvent{
+		stored[i] = MeasurementEvent{
 			EventId:      request.EventId,
 			PayloadId:    payloadId,
 			DeviceToken:  request.DeviceToken,
@@ -454,7 +456,8 @@ func BuildMeasurementRows(requests []*MeasurementEventCreateRequest) ([]*Event, 
 			Unit:         request.Unit,
 			DataType:     request.DataType,
 			TextValue:    request.TextValue,
-		})
+		}
+		rows = append(rows, &stored[i])
 	}
 	return parents, rows, nil
 }
