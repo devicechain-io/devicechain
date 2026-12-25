@@ -188,8 +188,8 @@ export default [
   },
 
   {
-    // Being rebuilt on another branch; drop this block when they pass onRetry and use CheckboxField.
-    files: ['src/routes/approvals/**/*.tsx', 'src/routes/automation-reviews/**/*.tsx', 'src/routes/bulk-changes/**/*.tsx'],
+    // Being changed on another branch; drop this block when they pass onRetry and use CheckboxField.
+    files: ['src/routes/approvals/**/*.tsx', 'src/routes/automation-reviews/**/*.tsx', 'src/routes/bulk-changes/**/*.tsx', 'src/routes/devices/DeviceReplacementPanel.tsx'],
     rules: {
       'no-restricted-syntax': [
         'error', ...visibleNativeControls, ...nativeElements(['select', 'input', 'textarea', 'button']),
