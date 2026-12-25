@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
@@ -62,6 +63,9 @@ func TestDirectUnitMigrationPostgres(t *testing.T) {
 		return rows[0].Command.ID
 	}
 	require.Equal(t, original.ID, pull())
+	// v1.18 reloads the claimed row. A claim that checks controls does not, so warm it here.
+	_, err = api.loadCommand(ctx, original.ID)
+	require.NoError(t, err)
 	next, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "next", DeviceToken: "dev", Name: "reset"})
 	require.NoError(t, err)
 	var warmed int
@@ -104,8 +108,13 @@ type unitSQL struct {
 	queries []string
 }
 
-func (l *unitSQL) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
-	fc()
+// GORM runs Raw().Scan under its own recorder, which skips ParamsFilter. Without
+// this such a statement would not be counted.
+func (l *unitSQL) Trace(ctx context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	seen := len(l.queries)
+	if sql, _ := fc(); ctx.Value(unitSQLKey{}) == l && len(l.queries) == seen {
+		l.queries = append(l.queries, sql)
+	}
 }
 
 func (l *unitSQL) ParamsFilter(ctx context.Context, sql string, _ ...any) (string, []any) {
@@ -116,6 +125,9 @@ func (l *unitSQL) ParamsFilter(ctx context.Context, sql string, _ ...any) (strin
 }
 
 func TestDirectUnitOffLockedTablePostgres(t *testing.T) {
+	if control.Enforced {
+		t.Skip("pins the statements of a build with the checks off; TestShadowSendCostPostgres pins the others")
+	}
 	api := newPostgresApi(t)
 	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), "off"), 5*time.Second)
 	defer cancel()
@@ -338,13 +350,17 @@ func TestBatchUnitLocksInDeviceOrderPostgres(t *testing.T) {
 
 func TestBatchUnitRacePostgres(t *testing.T) {
 	for _, size := range []int{1000, MaxBatchDeviceTokens} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) { testBatchUnitRacePostgres(t, size) })
+		t.Run(fmt.Sprint(size), func(t *testing.T) { testBatchUnitRacePostgres(t, size, false) })
+		t.Run(fmt.Sprint(size, " with claims"), func(t *testing.T) { testBatchUnitRacePostgres(t, size, true) })
 	}
 }
 
-func testBatchUnitRacePostgres(t *testing.T, size int) {
+func testBatchUnitRacePostgres(t *testing.T, size int, claims bool) {
 	api := newPostgresApiOn(t, "dcunitrace")
 	tenant := fmt.Sprintf("race%d", time.Now().UnixNano())
+	if claims || control.Enforced {
+		shadowClaims(t, api, tenant)
+	}
 	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 15*time.Second)
 	defer cancel()
 	db := api.RDB.DB(ctx)

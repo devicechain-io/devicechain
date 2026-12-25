@@ -34,9 +34,6 @@ func (api *Api) checksControl() bool {
 // sharedOwnerFence is the writers' side of the lock every activation step takes.
 const sharedOwnerFence = "SELECT pg_advisory_xact_lock_shared(hashtextextended(?, 20270405000106))"
 
-// transactionIsolation names the reading transaction's isolation level.
-const transactionIsolation = "SELECT current_setting('transaction_isolation')"
-
 // activationTx returns the options for a transaction that reads the
 // activation under the owner fence: READ COMMITTED on postgres, whatever the
 // database's default, so each read sees the state the fence admitted. Inside
@@ -97,13 +94,14 @@ func (api *Api) readCommandActivation(db *gorm.DB, delivery bool) (control.Activ
 		if err := db.Exec(sharedOwnerFence, tenant).Error; err != nil {
 			return active, err
 		}
-		var isolation string
-		if err := db.Raw(transactionIsolation).Scan(&isolation).Error; err != nil {
-			return active, err
-		}
-		if isolation != "read committed" {
-			return active, errControlDeferred
-		}
+	}
+	// An ordinary tenant ends here. Any other makes every check below.
+	shadow, isolation, err := controljournal.ShadowTenant(db, tenant, delivery)
+	if err != nil || shadow {
+		return active, err
+	}
+	if isolation != controljournal.ReadCommitted {
+		return active, errControlDeferred
 	}
 	if delivery {
 		if err := controljournal.RequireDeliveryOpen(db, tenant); err != nil {
@@ -156,6 +154,14 @@ func (api *Api) beginEnqueue(ctx context.Context, effect ControlEffect) (*enqueu
 	r := api.controlEnqueueReceipt(ctx, effect)
 	if !api.checksControl() {
 		return r, nil
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
+		return nil, core.ErrNoTenant
+	}
+	// For an ordinary tenant one read is enough: admitEnqueue proves it again under the fence.
+	if shadow, err := controljournal.ShadowTenantHint(api.RDB.DB(tenantWideReadContext(ctx)), tenant); err != nil || shadow {
+		return r, err
 	}
 	active, err := api.commandActivation(api.RDB.DB(ctx))
 	if err != nil {

@@ -28,6 +28,11 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 
 		// --- tenant-read ---
 		{
+			Path: "backend/services/device-management/model/control_route_exclusion.go", Func: "fenceDeviceRoute", Count: 1,
+			Why: "locks and reads the state of one route record by its full key, with the caller's tenant bound, and " +
+				"restores the transaction's lock timeout in the same statement",
+		},
+		{
 			Path: "backend/services/device-management/model/desired_publish_obligations.go", Func: "recordDesiredPublishObligation", Count: 1,
 			Why: "inserts one pending desired-publish attempt for the tenant the caller passes, inside the handoff transaction that already holds the route and capture-fence locks; the statement binds that tenant_id as a parameter and the tenant fence is checked first. The table name is a constant",
 		},

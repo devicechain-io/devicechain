@@ -67,6 +67,12 @@ func recordControlSQL(t *testing.T, e *postEnv) *[]string {
 			tx.Statement.SQL.WriteString("SELECT 1 AS acquired, ? AS isolation")
 			tx.Statement.Vars = []any{stubIsolation}
 		}
+		if sql := tx.Statement.SQL.String(); strings.HasPrefix(sql, "WITH policy AS MATERIALIZED") {
+			calls = append(calls, "read shadow")
+			tx.Statement.SQL.Reset()
+			_, _ = strings.NewReplacer(" FOR SHARE", "", "current_setting('transaction_isolation')", "'"+stubIsolation+"'").
+				WriteString(&tx.Statement.SQL, sql)
+		}
 		if strings.Contains(tx.Statement.SQL.String(), "clock_timestamp()") {
 			tx.Statement.SQL.Reset()
 			tx.Statement.SQL.WriteString("SELECT created_at FROM fleet_operations LIMIT 1")
@@ -91,7 +97,7 @@ func TestClaimsStageFenceBeforeFirstPolicy(t *testing.T) {
 		_, err := e.api.attributeActivation(tx, e.api.RDB.EvidencePlacementOf(e.ctx))
 		return err
 	}))
-	require.Equal(t, []string{"lock stage", "read stage"}, *calls)
+	require.Equal(t, []string{"lock stage", "read shadow"}, *calls)
 }
 
 // The guard refuses a SHARED write outside READ COMMITTED; the Go reader must
@@ -129,7 +135,7 @@ func TestClaimsWriterPostgresBoundary(t *testing.T) {
 	})
 	require.ErrorIs(t, err, stop)
 	require.ErrorIs(t, err, errControlDeferred)
-	require.Equal(t, []string{"lock stage", "read stage", "lock claims", "marker"}, *calls)
+	require.Equal(t, []string{"lock stage", "read shadow", "read stage", "lock claims", "marker"}, *calls)
 }
 
 func TestClaimsDeviceDeleteRespectsPrepare(t *testing.T) {
@@ -173,7 +179,7 @@ func TestClaimsPostgresCleanup(t *testing.T) {
 					return e.api.deleteEntityAttributesOnTx(tx, e.api.RDB.EvidencePlacementOf(e.ctx), entity.TypeDevice, e.dev.ID)
 				}))
 			}
-			require.Equal(t, []string{"lock stage", "read stage", "marker", "delete"}, *calls)
+			require.Equal(t, []string{"lock stage", "read shadow", "read stage", "marker", "delete"}, *calls)
 			_, found := attrOf(t, e)
 			require.False(t, found)
 		})

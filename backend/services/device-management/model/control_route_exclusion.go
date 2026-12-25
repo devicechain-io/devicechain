@@ -302,34 +302,31 @@ func fenceDeviceRoute(tx *gorm.DB, route string) error {
 	}
 	db := tx.WithContext(controlFactContext(ctx))
 	var previous string
-	if err := db.Raw(routeFenceTimeoutRead).Row().Scan(&previous); err != nil {
-		return err
-	}
-	if err := db.Exec(routeFenceTimeoutSet, routeFenceTimeout).Error; err != nil {
+	if err := db.Raw(routeFenceTimeoutSet, routeFenceTimeout).Row().Scan(&previous, new(string)); err != nil {
 		return err
 	}
 	if err := lockRoute(db, tenant, route, false); err != nil {
 		return routeFenceError(err)
 	}
-	var row DeviceRouteExclusion
-	result := deviceRouteForLock(db, tenant, route, "SHARE").Select("state").Find(&row)
-	if result.Error != nil {
-		return routeFenceError(result.Error)
+	var state string
+	if err := db.Raw(routeFenceRead, tenant, route, RouteOpen, previous).Row().Scan(&state, new(string)); err != nil {
+		return routeFenceError(err)
 	}
-	if err := db.Exec(routeFenceTimeoutRestore, previous).Error; err != nil {
-		return err
-	}
-	if result.RowsAffected != 0 && row.State != RouteOpen {
+	if state != RouteOpen {
 		return ErrDeviceRouteExcluded
 	}
 	return nil
 }
 
 // The fence bounds its own waits, then puts the transaction's setting back before the write.
+// Each statement reads its CTE before it changes the setting, so the first returns the old
+// value and the second still waits for the row under the fence's bound.
 const (
-	routeFenceTimeoutRead    = `SELECT current_setting('lock_timeout')`
-	routeFenceTimeoutSet     = `SELECT set_config('lock_timeout', ?, true)`
-	routeFenceTimeoutRestore = routeFenceTimeoutSet
+	routeFenceTimeoutSet = `WITH previous AS MATERIALIZED (SELECT current_setting('lock_timeout') AS bound)
+SELECT bound, set_config('lock_timeout', ?, true) FROM previous`
+	routeFenceRead = `WITH record AS MATERIALIZED (
+ SELECT state FROM control_route_exclusions WHERE tenant_id = ? AND route = ? FOR SHARE)
+SELECT COALESCE(record.state, ?), set_config('lock_timeout', ?, true) FROM (SELECT 1) one LEFT JOIN record ON true`
 )
 
 func routeFenceError(err error) error {

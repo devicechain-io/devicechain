@@ -71,7 +71,9 @@ func TestClaimsV20DMRouteMQTT5ConnectDormantPostgres(t *testing.T) {
 	require.ErrorIs(t, api.CheckMQTT5Session(counted), ErrDeviceRouteExcluded)
 	require.NotZero(t, statements, "the control: an engaged fence is counted")
 
+	// One build constant turns both off.
 	enableRouteExclusion(t, false)
+	enableAttributeClaims(t, false)
 	closure := sys.Begin()
 	defer closure.Rollback()
 	require.NoError(t, lockRoute(closure, tenant, RouteMQTT5, true))

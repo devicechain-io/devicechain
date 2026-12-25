@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -46,10 +47,11 @@ func commandActivationFixture(t *testing.T) (*Api, context.Context) {
 			tx.Statement.SQL.Reset()
 			tx.Statement.SQL.WriteString("SELECT synced_at FROM control_admission_policies LIMIT 1")
 		}
-		// Nor does it have isolation levels: it serializes every transaction.
-		if tx.Statement.SQL.String() == transactionIsolation {
+		// Nor does it have row locks or isolation levels: it serializes every transaction.
+		if sql := tx.Statement.SQL.String(); strings.HasPrefix(sql, "WITH policy AS MATERIALIZED") {
 			tx.Statement.SQL.Reset()
-			tx.Statement.SQL.WriteString("SELECT 'read committed'")
+			_, _ = strings.NewReplacer(" FOR SHARE", "", "current_setting('transaction_isolation')", "'read committed'").
+				WriteString(&tx.Statement.SQL, sql)
 		}
 	}))
 	installReleasedCommandOwner(t, db, 17, 3)
