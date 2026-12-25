@@ -120,7 +120,10 @@ func TestEnabledFleetPostAndReplay(t *testing.T) {
 	line := e.reload(t)
 	require.Equal(t, "SERVER_APPLIED", line.Settlement.String)
 	require.True(t, line.SettledAt.Valid)
-	require.Equal(t, line.PostedAt, line.SettledAt)
+	// One UPDATE stamps both, but PostgreSQL's clock_timestamp() reads the clock for each column,
+	// so settled_at can be the later one, by no more than the post's 3 s statement timeout.
+	require.False(t, line.SettledAt.Time.Before(line.PostedAt.Time))
+	require.WithinDuration(t, line.PostedAt.Time, line.SettledAt.Time, 3*time.Second)
 	require.False(t, line.PostedRevision.Valid || line.SettleBy.Valid || line.EvidenceRevision.Valid)
 	require.JSONEq(t, `{"present":true,"valueType":"BOOLEAN","value":"true","generation":1}`, line.Prior.String)
 	require.JSONEq(t, `{"present":true,"valueType":"BOOLEAN","value":"false","generation":2}`, line.PostedValue.String)
