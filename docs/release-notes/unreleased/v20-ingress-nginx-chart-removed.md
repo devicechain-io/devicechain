@@ -5,7 +5,7 @@ order: 20
 
 ## en
 
-- **Choose the steps for your installation.** For a new instance, use `dcctl install` and `dcctl bootstrap`, or use their [terminal installer](./install-terminal-ui.md). If the instance was originally installed with Helm, follow [Upgrading an existing Helm installation](#chart-only-upgrade) and move traffic to the Gateway while still on v1.18.
+- **Choose the steps for your installation.** For a new instance, use `dcctl install` and `dcctl bootstrap`, or use their [terminal installer](./install-terminal-ui.md). An instance installed directly with Helm has no supported in-place upgrade to v2.0. See [Upgrading an existing Helm installation](#chart-only-upgrade).
 - **Move traffic to the Gateway with v1.18 `dcctl`.** For a `dcctl`-managed instance still using Ingress routes, follow the [Gateway cutover guide](./ingress-cutover.md).
   1. Run `dcctl install <provider>` to prepare the cluster, then `dcctl upgrade <provider> <instance> --ingress-controller auto` for each affected instance. Use this step for Gateway class or hostname changes. Set `ingress.gateway.className` in the values file, edit the Instance's `spec.host` for HTTP, or pass `--mqtt-host` for MQTT.
   2. Wait for the Gateway to report `Programmed` and the GatewayClass and routes to report `Accepted`. Check TLS and traffic through the Gateway, then move DNS where applicable. On a local cluster where the old controller owns ports 80 and 443, use the Traefik `kubectl port-forward` command printed by `dcctl install`.
@@ -22,7 +22,7 @@ order: 20
 
 ## es
 
-- **Sigue el procedimiento que corresponda a tu instalación.** Para una instancia nueva, usa `dcctl install` y `dcctl bootstrap` o el [instalador de terminal](./install-terminal-ui.md) de esos comandos. Si instalaste la instancia originalmente con Helm, sigue el procedimiento para [actualizar una instalación existente de Helm](#chart-only-upgrade) y migra el tráfico al Gateway mientras la instancia siga en v1.18.
+- **Sigue el procedimiento que corresponda a tu instalación.** Para una instancia nueva, usa `dcctl install` y `dcctl bootstrap` o el [instalador de terminal](./install-terminal-ui.md) de esos comandos. Una instancia instalada directamente con Helm no tiene ninguna actualización in situ admitida a v2.0. Consulta [Actualizar una instalación existente de Helm](#chart-only-upgrade).
 - **Migra el tráfico al Gateway con `dcctl` v1.18.** Si gestionas la instancia con `dcctl` y todavía usa rutas de Ingress, sigue la [guía de migración a Gateway](./ingress-cutover.md).
   1. Ejecuta `dcctl install <provider>` para preparar el clúster, seguido de `dcctl upgrade <provider> <instance> --ingress-controller auto` para cada instancia afectada. Cambia la clase de Gateway o los nombres de host en este paso. Configura `ingress.gateway.className` en el archivo de valores, edita `spec.host` de la instancia para HTTP o pasa `--mqtt-host` para MQTT.
   2. Espera a que el Gateway indique `Programmed` y la GatewayClass y las rutas indiquen `Accepted`. Comprueba TLS y el tráfico por el Gateway y luego cambia el DNS donde corresponda. En un clúster local donde el controlador antiguo ocupa los puertos 80 y 443, usa el comando `kubectl port-forward` para Traefik que imprime `dcctl install`.
@@ -39,7 +39,7 @@ order: 20
 
 ## zh-CN
 
-- **按安装方式选择操作步骤。** 创建新实例时，请使用 `dcctl install` 和 `dcctl bootstrap`，也可以使用这两个命令提供的[终端安装界面](./install-terminal-ui.md)。如果实例最初通过 Helm 安装，请按[升级现有 Helm 安装](#chart-only-upgrade)中的步骤操作，并在实例仍运行 v1.18 时将流量切换到 Gateway。
+- **按安装方式选择操作步骤。** 创建新实例时，请使用 `dcctl install` 和 `dcctl bootstrap`，也可以使用这两个命令提供的[终端安装界面](./install-terminal-ui.md)。直接通过 Helm 安装的实例没有受支持的 v2.0 就地升级方式。参见[升级现有的 Helm 安装](#chart-only-upgrade)。
 - **使用 v1.18 的 `dcctl` 将流量切换到 Gateway。** 对于由 `dcctl` 管理且仍使用 Ingress 路由的实例，请按照 [Gateway 切换指南](./ingress-cutover.md)操作。
   1. 运行 `dcctl install <provider>` 准备集群，再对每个受影响的实例运行 `dcctl upgrade <provider> <instance> --ingress-controller auto`。在此步骤更改 Gateway 类或主机名。在 values 文件中设置 `ingress.gateway.className`，修改 Instance 的 `spec.host` 更改 HTTP 主机名，或用 `--mqtt-host` 更改 MQTT 主机名。
   2. 等待 Gateway 报告 `Programmed`，且 GatewayClass 和路由报告 `Accepted`。验证通过 Gateway 的 TLS 和流量，再按需切换 DNS。如果本地集群的旧控制器占用 80 和 443 端口，请使用 `dcctl install` 打印的 Traefik `kubectl port-forward` 命令。

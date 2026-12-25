@@ -97,23 +97,11 @@ dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
 
 ## 升级现有的 Helm 安装 {#chart-only-upgrade}
 
-此流程仅适用于已直接使用 Helm 安装的实例。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
+此流程仅适用于已直接使用 Helm 安装的实例，且仅用于在 v1 版本之间升级。创建新实例请遵循 [dcctl 安装指南](./bootstrap.md)。
 
 `dcctl upgrade` 需要由 `dcctl` 写入的实例声明和配置。对于现有的 Helm 安装，请保留其 Helm release 和取值。
 
-**从 v1.18 升级到 v2.0 是一次计划内停机，并且 v2.0 需要新的数据库登录账号。** 受支持的方式是对由
-`dcctl` 管理的实例运行 `dcctl upgrade`：它会停止服务、创建登录账号并迁移数据库。Chart 不会执行这些操作。
-Chart 所需的登录账号列在 [Chart README](https://github.com/devicechain-io/devicechain/blob/main/deploy/helm/devicechain/README.md) 的 `instance.areaDatabaseSecrets` 下。
-
-**实例仍在 v1.18 时，先把流量完全切换到 Gateway。** v2.0 chart 只接受
-`ingress.controller: gateway`，不再有 `ingress.legacy`、`ingress.className`、
-`ingress.annotations` 和 `ingress.uploadMaxBodySize`。设置了其中任何一项的值文件会被拒绝，
-仍拥有 Ingress 对象的 release 也会被拒绝。在 v1.18 上设置 `ingress.controller: gateway` 和
-`ingress.legacy.enabled: true`（如使用 TLS，请在 `ingress.gateway.tlsSecretName` 中为 Gateway
-指定独立的 TLS Secret），让两种入口同时提供该主机。确认主机能通过 Gateway 应答，再切换 DNS。
-之后才从你沿用的值中移除 `ingress.legacy`、`ingress.className`、`ingress.annotations` 和
-`ingress.uploadMaxBodySize`，并为升级设置 `ingress.removeLegacyRoutes: true`。步骤与检查见
-[迁移到 Traefik](./ingress-cutover.md)。
+**请使用 `dcctl` 从 v1.18 升级到 v2.0。** 直接通过 Helm 安装的实例没有受支持的 v2.0 就地升级方式。请勿对其运行升级到 v2.0 的 `helm upgrade`：它既不会先停止 v1.18 服务，也不会创建新的数据库登录账号。
 
 运行 `helm upgrade` 前，请检查滚动更新所需的 PostgreSQL 连接预算。从 v1.16 开始，
 每个 AI 推理或出站连接器 Pod 都需要为每个 PostgreSQL 分片组的用量回执额外计入一个连接。

@@ -126,28 +126,14 @@ versiones publicadas del chart, los valores predeterminados y las plantillas.
 
 ## Actualizar una instalación existente de Helm {#chart-only-upgrade}
 
-Usa este procedimiento solo para una instancia que ya se instaló directamente con Helm.
+Usa este procedimiento solo para una instancia que ya se instaló directamente con Helm, y solo
+para pasar de una versión v1 a otra.
 Para instancias nuevas, sigue la [guía de instalación con dcctl](./bootstrap.md).
 
 `dcctl upgrade` requiere una declaración de instancia y una configuración escritas por
 `dcctl`. Para una instalación existente de Helm, conserva su release y sus valores.
 
-**El paso de v1.18 a v2.0 es una pausa planificada, y v2.0 necesita inicios de sesión de base de datos
-nuevos.** La forma admitida de hacerlo es `dcctl upgrade` en una instancia gestionada por `dcctl`: detiene
-los servicios, crea los inicios de sesión y migra las bases de datos. El chart no hace nada de esto. Los
-inicios de sesión que espera figuran en `instance.areaDatabaseSecrets`, en el [README del chart](https://github.com/devicechain-io/devicechain/blob/main/deploy/helm/devicechain/README.md).
-
-**Termina de trasladar el tráfico al Gateway mientras la instancia sigue en v1.18.** El chart de
-v2.0 solo acepta `ingress.controller: gateway` y ya no tiene `ingress.legacy`, `ingress.className`,
-`ingress.annotations` ni `ingress.uploadMaxBodySize`. Un archivo de valores que establezca
-cualquiera de ellos se rechaza, igual que un release que aún posee objetos Ingress. En v1.18,
-configura `ingress.controller: gateway` y `ingress.legacy.enabled: true` (y, si usas TLS, un
-Secret TLS distinto para el Gateway en `ingress.gateway.tlsSecretName`), de modo que ambos
-puntos de entrada sirvan el host. Comprueba que el host responde a través del Gateway y luego
-cambia el DNS. Solo entonces elimina `ingress.legacy`, `ingress.className`, `ingress.annotations`
-y `ingress.uploadMaxBodySize` de los valores que conservas y configura
-`ingress.removeLegacyRoutes: true` para la actualización. Los pasos y las comprobaciones están en
-[Pasar a Traefik](./ingress-cutover.md).
+**Actualiza de v1.18 a v2.0 con `dcctl`.** Una instancia instalada directamente con Helm no tiene ninguna actualización in situ admitida a v2.0. No ejecutes `helm upgrade` a v2.0 sobre ella: no detiene antes los servicios de v1.18 ni crea los nuevos inicios de sesión de base de datos.
 
 Antes de ejecutar `helm upgrade`, comprueba el presupuesto de conexiones de PostgreSQL
 para el despliegue. A partir de v1.16, reserva una conexión adicional por pod de inferencia

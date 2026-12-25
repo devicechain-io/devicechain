@@ -120,27 +120,13 @@ published chart versions, default values and templates.
 
 ## Upgrading an existing Helm installation {#chart-only-upgrade}
 
-Use this procedure only for an instance already installed directly with Helm. For new
-instances, follow the [dcctl installation guide](./bootstrap.md).
+Use this procedure only for an instance already installed directly with Helm, and only to move
+between v1 releases. For new instances, follow the [dcctl installation guide](./bootstrap.md).
 
 `dcctl upgrade` requires an instance declaration and configuration written by
 `dcctl`. For an existing Helm installation, keep its Helm release and values.
 
-**The move from v1.18 to v2.0 is a planned pause, and v2.0 needs new database logins.** The supported way
-to make this move is `dcctl upgrade` on an instance that `dcctl` manages: it stops the services, creates
-the logins and migrates the databases. The chart does none of this. The logins it expects are listed
-under `instance.areaDatabaseSecrets` in the [chart README](https://github.com/devicechain-io/devicechain/blob/main/deploy/helm/devicechain/README.md).
-
-**Finish moving traffic to the Gateway while the instance is still on v1.18.** The v2.0 chart
-accepts only `ingress.controller: gateway` and no longer has `ingress.legacy`, `ingress.className`,
-`ingress.annotations` or `ingress.uploadMaxBodySize`. A values file that sets any of them is
-refused, and so is a release that still owns Ingress objects. On v1.18, set
-`ingress.controller: gateway` and `ingress.legacy.enabled: true` (and, if you use TLS, a separate
-TLS Secret for the Gateway in `ingress.gateway.tlsSecretName`), so both front ends serve the host.
-Check that the host answers through the Gateway, then move DNS. Only then remove `ingress.legacy`,
-`ingress.className`, `ingress.annotations` and `ingress.uploadMaxBodySize` from the values you
-carry forward and set `ingress.removeLegacyRoutes: true` for the upgrade. The steps and checks are
-in [Moving to Traefik](./ingress-cutover.md).
+**Upgrade from v1.18 to v2.0 with `dcctl`.** An instance installed directly with Helm has no supported in-place upgrade to v2.0. Do not run `helm upgrade` to v2.0 against it: that neither stops the v1.18 services first nor creates the new database logins.
 
 Before running `helm upgrade`, check the PostgreSQL connection budget for the rollout.
 Starting with v1.16, budget one additional connection per AI inference or outbound connector
