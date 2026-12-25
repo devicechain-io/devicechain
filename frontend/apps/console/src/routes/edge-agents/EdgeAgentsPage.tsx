@@ -74,6 +74,8 @@ export default function EdgeAgentsPage() {
         <LoadingState description={t('loading')} />
       ) : error ? (
         <ErrorState description={error} />
+      ) : data === null ? (
+        <EmptyState description={t('upgrading')} />
       ) : results.length === 0 ? (
         <EmptyState description={t('listEmpty')} />
       ) : (

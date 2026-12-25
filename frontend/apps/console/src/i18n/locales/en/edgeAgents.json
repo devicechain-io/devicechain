@@ -3,6 +3,7 @@
   "listDescription": "The agents that forward for devices at your sites. An agent signs in as a gateway device and reports its version, its last contact and what it still holds. Preview.",
   "loading": "Loading edge agents…",
   "listEmpty": "No edge agents yet. A gateway appears here once an agent reports or a device is assigned to it.",
+  "upgrading": "The platform is still being upgraded. The agents appear here when it is done.",
   "colAgent": "Gateway",
   "colVersion": "Version",
   "colLastContact": "Last contact",

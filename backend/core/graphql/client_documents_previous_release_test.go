@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#EdgeAgents": {
+		Probe:  "frontend/apps/console/src/lib/api/edge-agents.ts",
+		Symbol: "listEdgeAgents",
+		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceReplacementOperation": {
 		Probe:  "frontend/apps/console/src/lib/api/replacements.ts",
 		Symbol: "getDeviceReplacementOperation",

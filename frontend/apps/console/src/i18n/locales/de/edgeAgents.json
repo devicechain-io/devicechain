@@ -3,6 +3,7 @@
   "listDescription": "Die Agenten, die für Geräte an Ihren Standorten weiterleiten. Ein Agent meldet sich als Gateway-Gerät an und berichtet seine Version, den letzten Kontakt und was er noch hält. Vorschau.",
   "loading": "Edge-Agenten werden geladen…",
   "listEmpty": "Noch keine Edge-Agenten. Ein Gateway erscheint hier, sobald ein Agent berichtet oder ihm ein Gerät zugewiesen wird.",
+  "upgrading": "Die Plattform wird noch aktualisiert. Die Agenten erscheinen hier, sobald das abgeschlossen ist.",
   "colAgent": "Gateway",
   "colVersion": "Version",
   "colLastContact": "Letzter Kontakt",

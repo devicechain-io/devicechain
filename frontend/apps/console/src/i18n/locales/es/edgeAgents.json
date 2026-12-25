@@ -3,6 +3,7 @@
   "listDescription": "Los agentes que reenvían por los dispositivos de tus instalaciones. Un agente inicia sesión como dispositivo pasarela e informa de su versión, su último contacto y lo que aún guarda. Vista previa.",
   "loading": "Cargando agentes de borde…",
   "listEmpty": "Aún no hay agentes de borde. Una pasarela aparece aquí cuando un agente informa o cuando se le asigna un dispositivo.",
+  "upgrading": "La plataforma aún se está actualizando. Los agentes aparecerán aquí cuando termine.",
   "colAgent": "Pasarela",
   "colVersion": "Versión",
   "colLastContact": "Último contacto",

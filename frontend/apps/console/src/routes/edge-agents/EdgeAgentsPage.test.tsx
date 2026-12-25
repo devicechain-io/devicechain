@@ -14,6 +14,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
   gql: (...args: unknown[]) => h.gql(...args),
 }));
 
+import { GraphQLRequestError } from '@devicechain/client';
 import EdgeAgentsPage from './EdgeAgentsPage';
 
 const status = {
@@ -53,4 +54,11 @@ it('shows each agent with its version, backlog, waiting commands and state', asy
   (await row('no-commands')).getByText('Off');
   (await row('silent')).getByText('No report');
   (await row('stopped')).getByText('Disabled');
+});
+
+it('says that the platform is being upgraded when an older service answers', async () => {
+  const refusal = 'Cannot query field "edgeAgents" on type "Query".';
+  h.gql.mockRejectedValue(new GraphQLRequestError(refusal, 200, [{ message: refusal }]));
+  render(<MemoryRouter><EdgeAgentsPage /></MemoryRouter>);
+  await screen.findByText(/still being upgraded/);
 });
