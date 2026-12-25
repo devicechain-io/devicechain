@@ -153,7 +153,7 @@ func TestTheRunnerChangesAreas(t *testing.T) {
 }
 
 func TestHowARunEnds(t *testing.T) {
-	refused := errors.New("refusing an upgrade: fetch https://user:hunter2@example.test/x\n  failed")
+	refused := errors.New("held by ada@workstation/4242: reading /home/ada/.devicechain/prod-rootkey.escrow")
 	for _, tc := range []struct {
 		name   string
 		edit   func(*dcapi.InstanceOperation, *dcapi.ExecutorEnrollment)
@@ -183,6 +183,14 @@ func TestHowARunEnds(t *testing.T) {
 				return refused
 			}
 		}, 2, "RunFailed", false},
+		{"withdrawn during the rehearsal", nil, func(t *testing.T) func(*runnerHarness, UpgradeOptions) error {
+			return func(h *runnerHarness, _ UpgradeOptions) error {
+				e := runnerEnrollment()
+				e.Spec.ManagedInstances = nil
+				_, err := h.dyn.Resource(enrollmentGVR).Update(t.Context(), runnerObject(t, e), metav1.UpdateOptions{})
+				return err
+			}
+		}, 1, "NotAllowed", true},
 		{"withdrawn after acceptance", func(_ *dcapi.InstanceOperation, e *dcapi.ExecutorEnrollment) { e.Spec.ManagedInstances = nil }, nil, 0, "NotAllowed", true},
 		{"another release", func(op *dcapi.InstanceOperation, e *dcapi.ExecutorEnrollment) {
 			op.Spec.Release = "v2.2.0"
@@ -208,8 +216,12 @@ func TestHowARunEnds(t *testing.T) {
 			if len(h.calls) != tc.calls || got.Phase != dcapi.OperationFailed || got.Reason != tc.reason || strings.HasPrefix(got.Message, "Nothing was changed.") != tc.nothin {
 				t.Fatalf("calls %d status %+v", len(h.calls), got)
 			}
-			if strings.Contains(got.Message, "hunter2") || strings.Contains(got.Message, "\n") {
+			// The provider reads the message; the cause stays on the owner's terminal.
+			if strings.Contains(got.Message, "ada") {
 				t.Fatalf("message %q", got.Message)
+			}
+			if ran := h.out.(*bytes.Buffer).String(); tc.do != nil && tc.reason != "NotAllowed" && !strings.Contains(ran, refused.Error()) {
+				t.Fatalf("the owner cannot read the cause: %q", ran)
 			}
 			if tc.reason == "RunFailed" && !strings.Contains(got.Message, "waiting for the services to roll over") {
 				t.Fatalf("the failed step is missing: %q", got.Message)

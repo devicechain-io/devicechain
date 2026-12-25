@@ -18,7 +18,6 @@ import (
 
 	dcapi "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/executor"
-	"github.com/devicechain-io/dcctl/internal/installflow"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -37,7 +36,6 @@ const (
 	// runnerStepInterval how soon a new step is reported.
 	runnerReportInterval = 20 * time.Second
 	runnerStepInterval   = 2 * time.Second
-	maxOperationMessage  = 2000
 	maxOperationStep     = 256
 )
 
@@ -293,19 +291,36 @@ func (r *executorRunner) run(ctx context.Context, op *dcapi.InstanceOperation) o
 	rehearsal := opts
 	rehearsal.DryRun = true
 	if err := r.upgrade(ctx, r.opts.Provider, rehearsal); err != nil {
-		return failed("PreflightFailed", "Nothing was changed. "+operationErrorText(err))
+		return r.failedHere(op, err, "PreflightFailed", "Nothing was changed. The rehearsal was refused.")
 	}
 	if ctx.Err() != nil {
 		return failed("RunnerStopped", "Nothing was changed. The runner was stopped before it began.")
 	}
+	// A rehearsal takes a while, and the owner may have withdrawn the instance during it.
+	switch ready, refusal, err := r.recheck(ctx, op); {
+	case err != nil:
+		return r.failedHere(op, err, "RecheckFailed", "Nothing was changed. The approval could not be read again after the rehearsal.")
+	case !ready:
+		return failed("RecheckFailed", "Nothing was changed. The executor was not ready after the rehearsal.")
+	case refusal != "":
+		return failed("NotAllowed", "Nothing was changed. "+refusal)
+	}
 	opts.AssumeYes = true
 	if err := r.upgrade(ctx, r.opts.Provider, opts); err != nil {
 		if began, readErr := r.began(ctx, op); readErr == nil && !began {
-			return failed("RefusedBeforeChange", "Nothing was changed. "+operationErrorText(err))
+			return r.failedHere(op, err, "RefusedBeforeChange", "Nothing was changed. The run was refused before it began.")
 		}
-		return failed("RunFailed", "It failed while "+report.last()+". The instance may be part changed; correct the cause and request it again. "+operationErrorText(err))
+		return r.failedHere(op, err, "RunFailed", "It failed while "+report.last()+". The instance may be part changed; correct the cause and request it again.")
 	}
 	return operationVerdict{phase: dcapi.OperationSucceeded, reason: "Completed", message: done}
+}
+
+// failedHere prints err on this terminal and answers the provider with fixed text. An error of a run
+// can name this machine's user, host and files, and quote a tool's output; none of it is the
+// provider's to read.
+func (r *executorRunner) failedHere(op *dcapi.InstanceOperation, err error, reason, message string) operationVerdict {
+	fmt.Fprintf(r.out, "\n%s: %v\n", op.Name, err)
+	return failed(reason, message+" The owner of the cluster can read the cause where the runner runs.")
 }
 
 // began reports whether the instance's declaration names this request, which the run writes in the
@@ -413,13 +428,6 @@ func (r *executorRunner) writeOperationStatus(ctx context.Context, op *dcapi.Ins
 	}
 	var out dcapi.InstanceOperation
 	return &out, runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, &out)
-}
-
-// operationErrorText is an error as the provider sees it: one paragraph, no credential a URL
-// carried, bounded. The full text stays on this machine's terminal.
-func operationErrorText(err error) string {
-	text := strings.Join(strings.Fields(installflow.RedactURLsInText(err.Error())), " ")
-	return truncateUTF8(text, maxOperationMessage)
 }
 
 func truncateUTF8(s string, limit int) string {
