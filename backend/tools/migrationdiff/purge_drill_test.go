@@ -635,10 +635,17 @@ func (d drillDatabase) DB(ctx context.Context) *gorm.DB { return d.db.WithContex
 // search_path, which the drill's connection does not have.
 func drillTenant(t *testing.T, db *gorm.DB, token string) func(string) tenantpurge.Precondition {
 	t.Helper()
-	// A tenant row is never deleted: the database retains its token, so a rerun finds it.
-	mustExec(t, db, `INSERT INTO "user-management".iam_tenants (token, name, enabled, purge_state, tier_id)
-		SELECT ?, 'drill', false, ?, (SELECT min(id) FROM "user-management".iam_tenant_tiers)
-		WHERE NOT EXISTS (SELECT 1 FROM "user-management".iam_tenants WHERE token = ?)`, token, iam.PurgePurging, token)
+	// A tenant row is never deleted: the database retains its token. So it is created once,
+	// is purging only while the test runs, and is left active, where no later test's purge
+	// coordinator takes it up.
+	mustExec(t, db, `INSERT INTO "user-management".iam_tenants (token, name, enabled, tier_id)
+		SELECT ?, 'drill', false, (SELECT min(id) FROM "user-management".iam_tenant_tiers)
+		WHERE NOT EXISTS (SELECT 1 FROM "user-management".iam_tenants WHERE token = ?)`, token, token)
+	state := func(to iam.PurgeState) {
+		mustExec(t, db, `UPDATE "user-management".iam_tenants SET purge_state = ? WHERE token = ?`, to, token)
+	}
+	state(iam.PurgePurging)
+	t.Cleanup(func() { state(iam.PurgeActive) })
 	return func(tenant string) tenantpurge.Precondition {
 		check := purge.StillPurging(tenant)
 		return func(tx *gorm.DB) error {
