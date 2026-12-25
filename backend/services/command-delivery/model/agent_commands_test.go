@@ -509,7 +509,7 @@ func TestCommandSoftDeletedAdmissionIsAlreadyAdmitted(t *testing.T) {
 // device replaced in between is a different proposal: refused, with nothing stored.
 func TestExpectedDigestBindsTheCommandToTheDryRun(t *testing.T) {
 	r := newCommandRig(t)
-	now := time.Now().UTC().Truncate(time.Second)
+	now := time.Now().UTC().Truncate(time.Second).Add(123456789) // a cutoff is sent in whole seconds
 	r.api.proposalNow = func() time.Time { return now }
 	values := `{"b": 1, "a": "x"}`
 	dry := commandReq("dry")
