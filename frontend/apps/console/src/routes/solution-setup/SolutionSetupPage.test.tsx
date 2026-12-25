@@ -97,6 +97,7 @@ describe('setting up a solution', () => {
     expect(await screen.findByText(/cold-1 is already used by .* Choose another ID/)).toBeTruthy();
     expect(screen.getByLabelText('ID')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Finish creating' })).toBeNull();
+    expect(window.localStorage.getItem('dc.solution.setup:acme:ann')).not.toContain('approved');
     expect(h.create).not.toHaveBeenCalled();
   });
 
@@ -142,6 +143,22 @@ describe('setting up a solution', () => {
     press('Test and review');
     await screen.findByRole('button', { name: 'Approve and create' });
     expect(JSON.parse(h.compile.mock.calls[1][0]).alarms).toHaveLength(1);
+  });
+
+  it('never overwrites the record of a creation in progress in another tab', async () => {
+    page();
+    press('Cold room');
+    const other = JSON.stringify({ recipe: { version: 1, name: 'Other', metrics: [], alarms: [] },
+      approved: { requestId: 'r-1', deviceBundleJson: bundle, devicesDone: true, dashboard: { token: 'other', name: 'Other', description: '', definition: '{}' } } });
+    window.localStorage.setItem('dc.solution.setup:acme:ann', other);
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'cold-2' } });
+    expect(screen.getByDisplayValue('cold-2')).toBeTruthy();
+    press('Start over');
+    expect(window.localStorage.getItem('dc.solution.setup:acme:ann')).toBe(other);
+    cleanup();
+    page();
+    press('Keep what exists and stop'); // The tab that shows the creation may end it.
+    expect(window.localStorage.getItem('dc.solution.setup:acme:ann')).toBeNull();
   });
 
   it('refuses to create when an alarm failed its test', async () => {

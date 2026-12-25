@@ -85,8 +85,8 @@ function Setup({ storageKey }: { storageKey: string }) {
     top.current?.scrollIntoView?.({ block: 'start' });
   }, [view, attention]);
 
-  const keep = (next: SavedSetup | null) => {
-    saveSetup(storageKey, next);
+  const keep = (next: SavedSetup | null, own = setup?.approved?.requestId) => {
+    saveSetup(storageKey, next, own);
     setSetup(next);
   };
   const edit = (recipe: Recipe) => {
@@ -126,7 +126,7 @@ function Setup({ storageKey }: { storageKey: string }) {
     try {
       await createSolution(approved, (progress) => keep({ recipe, approved: progress }));
     } catch (err) {
-      if (err instanceof IdTakenError) keep({ recipe }); // Back to the form: finishing could never succeed.
+      if (err instanceof IdTakenError) keep({ recipe }, approved.requestId); // Back to the form: finishing could never succeed.
       throw err;
     }
   });

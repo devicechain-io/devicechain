@@ -47,7 +47,13 @@ export function loadSetup(key: string): SavedSetup | null {
   }
 }
 
-export function saveSetup(key: string, setup: SavedSetup | null): void {
+/**
+ * `own` is the request this tab is creating or ending, if any. Without an approval of its own, a tab
+ * never replaces another tab's creation in progress: that record is the only way to finish it.
+ */
+export function saveSetup(key: string, setup: SavedSetup | null, own?: string): void {
+  const stored = loadSetup(key)?.approved;
+  if (!setup?.approved && stored && stored.requestId !== own && !(stored.devicesDone && stored.dashboardDone)) return;
   try {
     if (setup) window.localStorage.setItem(key, JSON.stringify(setup));
     else window.localStorage.removeItem(key);
