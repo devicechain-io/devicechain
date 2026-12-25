@@ -218,12 +218,12 @@ backend/services/device-management model TestClaimsPatchPreflightAndHoldConversi
 backend/services/device-management model TestClaimsPostAndSettle enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsPostgresCleanup enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsRefuseAndNeverSettle enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsReplacementRefusesAnotherActivationAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsReplacementWaitsForAPullAfterTheTypeChange enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsReplacementWaitsForEarlierSends enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsReplacementChecksTheRoutesAgainAtTheSwap enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsReplacementNeedsRequiredDeviceAuthentication enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestClaimsReplacementRefusesATenantThatDoesNotEnforce off-build  # checks the switched-off build
+backend/services/device-management model TestClaimsReplacementRefusesAnotherActivationAtTheSwap needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestClaimsReplacementWaitsForAPullAfterTheTypeChange needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestClaimsReplacementWaitsForEarlierSends needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestClaimsReplacementChecksTheRoutesAgainAtTheSwap needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestClaimsReplacementNeedsRequiredDeviceAuthentication needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestClaimsReplacementRefusesATenantThatDoesNotEnforce needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
 backend/services/device-management model TestClaimsStageFenceBeforeFirstPolicy enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsUncertaintyRetriesLegacyLine enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestClaimsWriterPostgresBoundary enforce  # its setup writes an ENFORCE policy or stage
@@ -283,10 +283,11 @@ backend/services/device-management model TestOwnerStageAndReturn enforce  # its 
 backend/services/device-management model TestPendingHoldResumesExactSealAndFencesBulk enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestPlacementMustReturnToken enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestRefusedRepairKeepsMembership enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestReplacementConfirmationCoversTheRoutesOfTheDevice enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestReplacementConfirmationReadsTheUpdatesAgain enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestReplacementConfirmsOnlyNamedOpenUpdates enforce  # its setup writes an ENFORCE policy or stage
-backend/services/device-management model TestReplacementOfADeviceAnAdapterRegistered enforce  # its setup writes an ENFORCE policy or stage
+backend/services/device-management model TestReplacementConfirmationCoversTheRoutesOfTheDevice needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestReplacementConfirmationReadsTheUpdatesAgain needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestReplacementConfirmsOnlyNamedOpenUpdates needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestReplacementOfADeviceAnAdapterRegistered needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
+backend/services/device-management model TestReplacementRefusesATicketOfALivePod needs-pg:TestReplacementOnPostgres  # an enforcing tenant needs a released owner; the wrapper runs it there
 backend/services/device-management model TestRestoreAndCopyAdmission enforce  # its setup writes an ENFORCE policy or stage
 backend/services/device-management model TestRestoringARevisionMintsANewOneWithItsContent needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there
 backend/services/device-management model TestRevisionMintedWhileDisabledIsHeldUntilEnable needs-pg:TestShippedDesiredPublishOnPostgres  # needs PostgreSQL on the shipped build; the wrapper runs it there

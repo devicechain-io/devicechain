@@ -22,8 +22,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ReplacementBoundary is deliberately unwired until closure and rollout
-// qualification ship. ClearMQTT checks the
+// ReplacementBoundary is set in a build that enforces claims. ClearMQTT checks the
 // outgoing unit on the brokers, using the supplied fence check before each
 // kick. Exchanges and both drains run outside DM transactions.
 //
@@ -31,17 +30,9 @@ import (
 // a connect with an existing credential or a service start. (Adopting a device
 // and renewing its certificate read the table either way.)
 //
-// Owed before any build wires it:
-//   - Both owners close admission, and commands are reissued.
-//   - Command writes take the authoritative generation in their transaction,
-//     and replacements recorded before closure existed are reconciled.
-//   - Rollout qualification excludes overlapping pods that have no boundary.
-//   - A build without the boundary refuses to start once any tenant has a
-//     qualified operation (unit_replacements.generation set): its connects and
-//     moves would ignore that unit. The refusal must already be in every
-//     build that could run after the first qualified operation. It is not
-//     checked today, because nothing can qualify one and the read would make
-//     startup depend on this table.
+// A build without the boundary still starts once a tenant has a qualified
+// operation, and logs one error: one replaced device must not stop the service
+// for every tenant. Its replacement operations are refused.
 type ReplacementBoundary interface {
 	ReplacementOwners
 	ClearMQTT(context.Context, unitswap.Binding, string, func(context.Context) error) error
@@ -816,7 +807,7 @@ func checkPreparedUnitOn(db *gorm.DB, b unitswap.Binding) error {
 }
 
 // Record each reply separately. A lost response replays the same owner
-// operation. Concurrent outbox drivers may only fill the same empty slot.
+// operation. Concurrent callers fill the same slot once, and each counts it as done.
 func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 	b := op.binding()
 	if err := b.Validate(ctx); err != nil {
@@ -868,17 +859,22 @@ func (api *Api) exchangeUnit(ctx context.Context, op UnitReplacement) error {
 			if err := unitswap.CheckIncarnation(tx, b); err != nil {
 				return err
 			}
-			db := operationRow(tx, b)
-			if generation == 0 {
-				db = db.Where("generation IS NULL")
-			} else {
-				db = db.Where("generation = ?", generation)
+			row := func() *gorm.DB {
+				if generation == 0 {
+					return operationRow(tx, b).Where("generation IS NULL")
+				}
+				return operationRow(tx, b).Where("generation = ?", generation)
 			}
-			result := db.Where(column+" IS NULL").Update(column, rdb.WallNowExpr(db, time.Now))
-			if result.Error != nil {
+			result := row().Where(column+" IS NULL").Update(column, rdb.WallNowExpr(tx, time.Now))
+			if result.Error != nil || result.RowsAffected == 1 {
 				return result.Error
 			}
-			if result.RowsAffected != 1 {
+			// Another caller may have recorded the same answer first. That counts as done.
+			var filled int64
+			if err := row().Where(column + " IS NOT NULL").Count(&filled).Error; err != nil {
+				return err
+			}
+			if filled != 1 {
 				return unitswap.ErrBlocked
 			}
 			return nil
