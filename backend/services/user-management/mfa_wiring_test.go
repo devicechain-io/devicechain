@@ -32,6 +32,7 @@ import (
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-user-management/graphql"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/internal/iamtest"
 	"github.com/devicechain-io/dc-user-management/identity"
 )
 
@@ -238,6 +239,7 @@ func (p *tenantWiringKillPublisher) PublishKill(_ context.Context, event actiong
 // Main's constructor must install the notifier: a served disable reaches the manager's publisher.
 func TestTheAdminServiceBuiltLikeMainNotifiesTenantActuation(t *testing.T) {
 	w := newMfaWiring(t)
+	iamtest.Tables(t, w.db.Database)
 	require.NoError(t, w.db.Database.AutoMigrate(&iam.TenantTier{}, &iam.Tenant{}, &iam.AgentPolicy{}))
 	ctx := context.Background()
 	tier := &iam.TenantTier{Token: "silver"}
