@@ -12,7 +12,7 @@ the device proves it is running the new version.
 :::note Status
 **Available today:** the artifact catalogue with a verified streaming upload, assignment to one
 device at a time, [rollouts](#rollouts) that assign an artifact to a device group a capped number of
-devices at a time, [in stages](#stages) if you want, with pause, resume, abort and a failure limit, a resumable download through a
+devices at a time, [in stages](#stages) and inside a [maintenance window](#rollout-windows) if you want, with pause, resume, abort and a failure limit, a resumable download through a
 short-lived grant, and tracking of each attempt with deadlines. The console has screens for artifacts,
 signers and rollouts, and an Updates tab on each device for assigning and following an update; see
 [Updates](/user-guide/updates) in the user guide. A small reference device in the repository follows the
@@ -20,7 +20,7 @@ whole device side of the protocol; see [Building an Updatable Device](../guides/
 The update path was validated against that reference device, not against production hardware; see
 [What has been validated](#validated).
 
-**Limits:** rollouts have no schedules or maintenance windows. Managed updates are
+**Limits:** managed updates are
 **MQTT-only**: only a device connected over MQTT can receive one, because assignments travel on its MQTT
 channel. Devices that speak only HTTP cannot. [LwM2M](./lwm2m.md) devices are not updated by the platform at all;
 they are updated with ordinary commands. [Sparkplug](./sparkplug.md) defines no firmware update, so a Sparkplug
@@ -247,8 +247,37 @@ and abort is recorded in the [audit journal](../user-guide/audit.md) under the p
 
 Rollouts keep running across restarts and with several replicas of the service: each replica advances
 the running rollouts every few seconds, and a rollout is advanced by one replica at a time, so the cap
-holds however many replicas there are. Schedules and maintenance windows for rollouts are not
-available yet.
+holds however many replicas there are.
+
+### A start time and a maintenance window {#rollout-windows}
+
+A rollout can carry a time before which it tells no device to update (`startAt`), a weekly maintenance window
+(`window`), or both. Set them when you create the rollout and start it as usual: a started rollout waits by itself, and `waitingUntil` says until when.
+They are fixed once the rollout is created.
+
+A window is a list of weekly openings (a day, a local start time and a length in minutes), an IANA time zone and,
+if you want, `holidays`: dates on which no opening starts. With `useDeviceTimezone` the openings are read in each device's own time zone. That is
+the device's `timezone` attribute (`SERVER` first, then `SHARED`; a value the device reports itself is not used), else the `timezone` attribute
+of an area the device is assigned to (the first by token), else the rollout's own zone. A device whose attribute is
+not an IANA zone name is skipped with `INVALID_TIMEZONE`.
+
+The window covers two moments: when a device is told to update, and when it begins to install.
+
+| When the window closes, the device | What happens |
+| --- | --- |
+| has not been told to update | It is told when the window next opens. |
+| was told but has not answered | It is offered the update again when the window next opens. |
+| is downloading or verifying | It finishes, then **waits: it does not begin to install** until the window next opens. |
+| has begun to install or is rebooting | It finishes. An installation is never interrupted. |
+
+A waiting device keeps its place under the cap on devices updating at once. Time while the window is closed does not count
+towards the [deadlines](#deadlines) that come before the installation. Pausing or aborting the rollout does not change the
+window of a device that is already updating.
+
+**The device keeps the window, so it must know how.** The platform sends the opening and closing time in an
+[`update.window`](../guides/connecting-a-device.md#over-the-air-updates) message ahead of the assignment, and
+again for the next window. A device that does not read that message installs as soon as it has verified the image. For such devices, leave
+enough time between the last device you tell and the end of your real maintenance period. A device also needs a correct clock.
 
 ## How an attempt progresses {#states}
 
@@ -302,6 +331,9 @@ rebooted and is not on the target. Until then a new assignment for that componen
 device will never report, `abandonUnknownUpdate(assignmentToken, reason)` ends the update as
 `CANCELLED`, keeps your reason, journals the change under your name, tells the device, and frees the
 component. It does not find out what the device runs, so check before relying on either version.
+
+An update with a [maintenance window](#rollout-windows) gets the deadline again from the next opening when the
+window closed before the deadline passed.
 
 ## Signers {#signers}
 

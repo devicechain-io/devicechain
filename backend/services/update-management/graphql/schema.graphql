@@ -558,11 +558,11 @@ input UpdateRolloutWindowInput {
     """An IANA time zone name such as Europe/Berlin."""
     timezone: String!
     """Judge each device in its own time zone: its timezone attribute (SERVER, then SHARED), else that of its area, else timezone. A device whose attribute is not an IANA zone name is skipped with INVALID_TIMEZONE."""
-    useDeviceTimezone: Boolean! = false
+    useDeviceTimezone: Boolean
     """The weekly openings, 1 to 56."""
     slots: [UpdateWindowSlotInput!]!
     """Local dates (YYYY-MM-DD) on which no opening starts, at most 400."""
-    holidays: [String!]! = []
+    holidays: [String!]
 }
 
 """Preview. One weekly opening."""

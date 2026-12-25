@@ -578,6 +578,8 @@ Report each stage on `device-reports` with `update.progress`:
 - `RUNNING` must carry `running`: `{"version":"1.4.2"}`, optionally with the `digest` of what runs. Send it once the new version is running. A `RUNNING` report that names any other version is not applied: if the device is not on the target, report `FAILED`.
 - `bootId` is required on every report: an identifier of the current boot, up to 128 printable characters, that changes every time the device boots. When `requiresReboot` is true, the platform accepts `RUNNING` as proof of the update only from a boot other than the one the device installed in.
 
+`update.window` (`{"v":1,"kind":"update.window","attemptId":"att-7f3k","assignmentId":"asg-91xq","opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`) gives the [maintenance window](../concepts/over-the-air-updates.md#rollout-windows) of an update that has one. It arrives before the assignment it names, and again, with later times, when that window has passed. Keep it with the update. Download and verify at any time, report `VERIFIED`, and begin to install only from `opensAt` until `closesAt`; once `closesAt` has passed, wait for the next `update.window`. An update without this message has no window. An installation that has begun is finished, whatever the time.
+
 `update.cancel` (`{"v":1,"kind":"update.cancel","attemptId":"att-7f3k","assignmentId":"asg-91xq"}`) asks the device to stop working on that assignment. If it has not begun installing, it reports `stage` `ABANDONED`; once installation has started an update cannot be recalled.
 
 After it boots, a device reports what each component runs with `update.inventory`, which names no attempt:

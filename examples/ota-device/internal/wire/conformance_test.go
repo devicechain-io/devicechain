@@ -85,6 +85,12 @@ func TestDesiredFixturesDecode(t *testing.T) {
 			assert.Equal(t, want.Grant.URL, got.Grant.URL)
 		case wire.KindCancel:
 			assert.Equal(t, want.Cancel.AssignmentID, got.Cancel.AssignmentID)
+		case wire.KindWindow:
+			opens, closes, err := got.Window.Bounds()
+			require.NoError(t, err)
+			wantOpens, wantCloses, err := want.Window.Bounds()
+			require.NoError(t, err)
+			assert.True(t, opens.Equal(wantOpens) && closes.Equal(wantCloses))
 		}
 	}
 	got, err := wire.DecodeDesired(read(t, files(t, "config/desired/config-revision.json")[0]))

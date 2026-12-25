@@ -100,8 +100,7 @@ This list is here so that you find these things out before you adopt DeviceChain
   It has no native mobile application.
 - **eSIM profiles.** DeviceChain records eSIM inventory, including the reported active profile.
   Provisioning or switching eSIM profiles requires separate tooling.
-- **Over-the-air update limits.** Rollouts have no built-in schedules or maintenance windows.
-  Managed updates require a regular MQTT device connection.
+- **Over-the-air update limits.** Managed updates require a regular MQTT device connection.
   HTTP-only devices cannot use them, and LwM2M firmware updates use ordinary commands. Sparkplug
   defines no firmware update mechanism. Its nodes need a separate ordinary MQTT device connection
   for managed updates. See

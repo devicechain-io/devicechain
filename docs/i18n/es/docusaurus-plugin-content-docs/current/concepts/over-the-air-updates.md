@@ -12,7 +12,7 @@ artefacto a un dispositivo, envía al dispositivo lo que necesita para obtener l
 :::note Estado
 **Disponible hoy:** el catálogo de artefactos con una subida en streaming verificada, la asignación
 a un dispositivo cada vez, [despliegues](#rollouts) que asignan un artefacto a un grupo de dispositivos,
-un número limitado de dispositivos a la vez, [por etapas](#stages) si quieres, con pausa, reanudación, aborto y límite de fallos, una descarga reanudable mediante una concesión de corta duración y el
+un número limitado de dispositivos a la vez, [por etapas](#stages) y dentro de una [ventana de mantenimiento](#rollout-windows) si quieres, con pausa, reanudación, aborto y límite de fallos, una descarga reanudable mediante una concesión de corta duración y el
 seguimiento de cada intento con plazos. La consola tiene pantallas para los artefactos, los
 firmantes y los despliegues, y una pestaña Actualizaciones en cada dispositivo para asignar una actualización y
 seguirla; consulta [Actualizaciones](../user-guide/updates.md) en la guía de usuario. Un pequeño
@@ -21,7 +21,7 @@ dispositivo de referencia del repositorio sigue todo el lado del dispositivo del
 La ruta de actualización se validó contra ese dispositivo de referencia, no contra hardware de producción;
 consulta [Qué se ha validado](#validated).
 
-**Límites:** los despliegues no tienen programaciones ni ventanas de mantenimiento. Las
+**Límites:** las
 actualizaciones gestionadas son **solo por MQTT**: solo un dispositivo conectado por MQTT puede recibir una,
 porque las asignaciones viajan por su canal MQTT. Los dispositivos que solo usan HTTP no pueden. La plataforma
 no actualiza en absoluto los dispositivos [LwM2M](./lwm2m.md); se actualizan con comandos ordinarios.
@@ -257,8 +257,37 @@ del alcance de ese miembro. Cada inicio, pausa, reanudación y aborto queda en e
 
 Los despliegues siguen en marcha tras un reinicio y con varias réplicas del servicio: cada réplica hace
 avanzar los despliegues en curso cada pocos segundos, y un despliegue lo hace avanzar una sola réplica a
-la vez, así que el límite se respeta haya las réplicas que haya. Las programaciones y las
-ventanas de mantenimiento para despliegues todavía no están disponibles.
+la vez, así que el límite se respeta haya las réplicas que haya.
+
+### Una hora de inicio y una ventana de mantenimiento {#rollout-windows}
+
+Un despliegue puede llevar una hora antes de la cual no ordena actualizar a ningún dispositivo (`startAt`), una ventana
+de mantenimiento semanal (`window`), o ambas. Se definen al crear el despliegue, que se inicia como siempre: un despliegue iniciado espera solo, y
+`waitingUntil` dice hasta cuándo. No cambian una vez creado el despliegue.
+
+Una ventana es una lista de aperturas semanales (un día, una hora local de inicio y una duración en minutos), una zona
+horaria IANA y, si quieres, `holidays`: fechas en las que no empieza ninguna apertura. Con `useDeviceTimezone`, las aperturas se leen en la zona
+horaria de cada dispositivo. Es el atributo `timezone` del dispositivo (primero `SERVER`, después `SHARED`; no se usa un valor que el propio dispositivo informe); si no lo tiene, el
+atributo `timezone` de un área a la que el dispositivo está asignado (la primera por token); y si no, la zona del despliegue. Un dispositivo cuyo
+atributo no es un nombre de zona IANA se omite con `INVALID_TIMEZONE`.
+
+La ventana cubre dos momentos: cuándo se ordena a un dispositivo actualizar y cuándo empieza a instalar.
+
+| Cuando la ventana se cierra, el dispositivo | Qué ocurre |
+| --- | --- |
+| no ha recibido la orden de actualizar | La recibe cuando la ventana se vuelve a abrir. |
+| la recibió pero no ha respondido | Se le ofrece de nuevo la actualización cuando la ventana se vuelve a abrir. |
+| está descargando o verificando | Termina y después **espera: no empieza a instalar** hasta que la ventana se vuelve a abrir. |
+| ha empezado a instalar o se está reiniciando | Termina. Una instalación nunca se interrumpe. |
+
+Un dispositivo que espera conserva su plaza dentro del límite de dispositivos que se actualizan a la vez. El tiempo con la ventana cerrada no
+cuenta para los [plazos](#deadlines) anteriores a la instalación. Pausar o abortar el despliegue no cambia la ventana de un
+dispositivo que ya se está actualizando.
+
+**El dispositivo es quien respeta la ventana, así que tiene que saber hacerlo.** La plataforma envía la hora de apertura y la de cierre en un mensaje
+[`update.window`](../guides/connecting-a-device.md#over-the-air-updates) antes de la asignación, y otra vez para la
+ventana siguiente. Un dispositivo que no lee ese mensaje instala en cuanto ha verificado la imagen. Para esos dispositivos, deja tiempo suficiente entre
+el último dispositivo que recibe la orden y el final de tu periodo real de mantenimiento. El dispositivo necesita además un reloj correcto.
 
 ## Cómo avanza un intento {#states}
 
@@ -314,6 +343,9 @@ nunca va a informar, `abandonUnknownUpdate(assignmentToken, reason)` cierra la a
 `CANCELLED`, guarda tu motivo, registra el cambio a tu nombre, avisa al dispositivo y libera el
 componente. No averigua qué ejecuta el dispositivo, así que compruébalo antes de dar por buena
 cualquiera de las dos versiones.
+
+Una actualización con [ventana de mantenimiento](#rollout-windows) recibe de nuevo el plazo a partir de la siguiente apertura si
+la ventana se cerró antes de que venciera.
 
 ## Firmantes {#signers}
 

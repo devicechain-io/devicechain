@@ -29,6 +29,7 @@ const (
 	KindAssignment      = "update.assignment"
 	KindGrant           = "download.grant"
 	KindCancel          = "update.cancel"
+	KindWindow          = "update.window"
 	KindProgress        = "update.progress"
 	KindInventory       = "update.inventory"
 	KindDownloadRequest = "download.request"
@@ -144,6 +145,16 @@ type Cancel struct {
 	AssignmentID string `json:"assignmentId"`
 }
 
+// Window is the platform's update.window: the opening an assignment may begin to install in.
+type Window struct {
+	V            int    `json:"v"`
+	Kind         string `json:"kind"`
+	AttemptID    string `json:"attemptId"`
+	AssignmentID string `json:"assignmentId"`
+	OpensAt      string `json:"opensAt"`
+	ClosesAt     string `json:"closesAt"`
+}
+
 // DownloadRequest is the device's ask for a grant.
 type DownloadRequest struct {
 	V            int    `json:"v"`
@@ -218,6 +229,7 @@ type shape map[string]shape
 var anyShape = shape{
 	"v": nil, "kind": nil, "attemptId": nil, "assignmentId": nil, "component": nil,
 	"artifactDigest": nil, "seq": nil, "stage": nil, "bootId": nil, "url": nil, "expiresAt": nil,
+	"opensAt": nil, "closesAt": nil,
 	"trust": nil, "signature": nil, "keyId": nil, "algorithm": nil,
 	"revision": nil, "digest": nil, "document": nil,
 	"progress": {"bytes": nil, "total": nil},
@@ -325,6 +337,7 @@ type Desired struct {
 	Assignment *Assignment
 	Grant      *Grant
 	Cancel     *Cancel
+	Window     *Window
 }
 
 // DecodeDesired parses and validates a message read from device-desired.
@@ -364,6 +377,15 @@ func DecodeDesired(b []byte) (Desired, error) {
 			return Desired{}, err
 		}
 		return Desired{Kind: kind, Cancel: &m}, nil
+	case KindWindow:
+		var m Window
+		if err := strict(b, &m); err != nil {
+			return Desired{}, err
+		}
+		if err := m.Validate(); err != nil {
+			return Desired{}, err
+		}
+		return Desired{Kind: kind, Window: &m}, nil
 	case KindConfigRevision:
 		return Desired{Kind: kind}, nil
 	default:
@@ -542,6 +564,38 @@ func (c Cancel) Validate() error {
 		}
 	}
 	return checkID("assignmentId", c.AssignmentID)
+}
+
+// Validate checks an update.window.
+func (w Window) Validate() error {
+	if w.V != Version {
+		return fmt.Errorf("unsupported version %d", w.V)
+	}
+	if w.Kind != KindWindow {
+		return fmt.Errorf("unknown kind %q", w.Kind)
+	}
+	if err := checkID("attemptId", w.AttemptID); err != nil {
+		return err
+	}
+	if err := checkID("assignmentId", w.AssignmentID); err != nil {
+		return err
+	}
+	_, _, err := w.Bounds()
+	return err
+}
+
+// Bounds are when the window opens and closes.
+func (w Window) Bounds() (opens, closes time.Time, err error) {
+	if opens, err = time.Parse(time.RFC3339, w.OpensAt); err != nil {
+		return opens, closes, fmt.Errorf("opensAt must be an RFC 3339 timestamp: %w", err)
+	}
+	if closes, err = time.Parse(time.RFC3339, w.ClosesAt); err != nil {
+		return opens, closes, fmt.Errorf("closesAt must be an RFC 3339 timestamp: %w", err)
+	}
+	if !closes.After(opens) {
+		return opens, closes, fmt.Errorf("closesAt must be after opensAt")
+	}
+	return opens.UTC(), closes.UTC(), nil
 }
 
 // Validate checks a report against the wire grammar, in both directions: a field that must be

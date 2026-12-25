@@ -13,20 +13,23 @@ import (
 
 type rolloutWindowInput struct {
 	Timezone          string
-	UseDeviceTimezone bool
+	UseDeviceTimezone *bool
 	Slots             []struct {
 		Day             string
 		Start           string
 		DurationMinutes int32
 	}
-	Holidays []string
+	Holidays *[]string
 }
 
 func (in *rolloutWindowInput) window() *model.RolloutWindow {
 	if in == nil {
 		return nil
 	}
-	w := &model.RolloutWindow{Timezone: in.Timezone, UseDeviceTimezone: in.UseDeviceTimezone, Holidays: in.Holidays}
+	w := &model.RolloutWindow{Timezone: in.Timezone, UseDeviceTimezone: in.UseDeviceTimezone != nil && *in.UseDeviceTimezone}
+	if in.Holidays != nil {
+		w.Holidays = *in.Holidays
+	}
 	for _, s := range in.Slots {
 		w.Slots = append(w.Slots, maintwindow.Slot{Day: s.Day, Start: s.Start, DurationMinutes: int(s.DurationMinutes)})
 	}

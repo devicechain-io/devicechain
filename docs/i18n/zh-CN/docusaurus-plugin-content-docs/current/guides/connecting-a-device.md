@@ -565,6 +565,8 @@ openssl pkeyutl -sign -rawin -inkey k.pem -in digest | base64 | tr -d '\n'
 - `RUNNING` 必须携带 `running`：`{"version":"1.4.2"}`，可选附带正在运行内容的 `digest`。新版本运行后立即发送。报告其他版本的 `RUNNING` 不会被应用：如果设备未处于目标版本，请报告 `FAILED`。
 - 每次报告都必须带 `bootId`：当前启动的标识，最多 128 个可打印字符，每次设备启动时都会改变。当 `requiresReboot` 为 true 时，只有来自与安装时不同的启动的 `RUNNING`，平台才接受为更新成功的证据。
 
+`update.window`（`{"v":1,"kind":"update.window","attemptId":"att-7f3k","assignmentId":"asg-91xq","opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`）给出更新的[维护窗口](../concepts/over-the-air-updates.md#rollout-windows)（如果有）。它在所指的分配之前到达；该窗口过去后，会以更晚的时间再次到达。请将它与更新一起保存。下载和校验可随时进行，随后报告 `VERIFIED`；只在 `opensAt` 到 `closesAt` 之间开始安装；`closesAt` 过后，等待下一个 `update.window`。没有该消息的更新就没有窗口。已经开始的安装无论何时都要完成。
+
 `update.cancel`（`{"v":1,"kind":"update.cancel","attemptId":"att-7f3k","assignmentId":"asg-91xq"}`）要求设备停止处理该分配。如果尚未开始安装，设备报告 `stage` 为 `ABANDONED`；安装一旦开始，更新就无法撤回。
 
 设备启动后，用 `update.inventory` 报告每个部件正在运行的内容，该消息不指向任何尝试：
