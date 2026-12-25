@@ -43,7 +43,8 @@ import (
 // deletion-progress family silently report "nothing outstanding".
 func newPartialUpdateService(t *testing.T, tables ...any) *Service {
 	t.Helper()
-	db := putest.NewSQLiteDB(t, tables...)
+	// A tenant read asks whether a deletion is recorded, whichever fields the family is about.
+	db := putest.NewSQLiteDB(t, append(tables, &iam.TenantPurge{})...)
 	return NewService(iam.NewStore(&rdb.RdbManager{Database: db}), 300*time.Second, 12*time.Hour, nil)
 }
 
