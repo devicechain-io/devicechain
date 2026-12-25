@@ -189,12 +189,9 @@ func TestPublisherDecisionEndsSendsPG(t *testing.T) {
 	require.NoError(t, err)
 	absent := cleanShadowLook(look)
 	absent.PodState = "UID_ABSENT"
-	require.ErrorContains(t, census.finish(t.Context(), look, absent), "pod absence")
-	for _, q := range []cj.PublisherReview{{}, {After: "a"}, {Begin: gone.BootID}, {Finish: &absent}} {
-		out, err := review(q)
-		require.ErrorIs(t, err, errReviewUnsupported)
-		require.Equal(t, cj.PublisherReviewed{}, out)
-	}
+	refusedReview, err := review(cj.PublisherReview{Finish: &absent})
+	require.ErrorContains(t, err, "pod absence")
+	require.Equal(t, cj.PublisherReviewed{}, refusedReview)
 	require.Equal(t, "UNKNOWN", state(first.CommandID))
 
 	// A right lasts under two seconds, so this one is taken just before the decision.

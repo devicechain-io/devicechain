@@ -212,6 +212,10 @@ func lockRoute(tx *gorm.DB, tenant, route string, exclusive bool) error {
 // and the read wait at most routeFenceTimeout; the claim's own UPDATE then waits as it always
 // did.
 func fenceLegacyRoute(tx *gorm.DB, route string, generation *int64) error {
+	return underRouteLock(tx, route, func(tenant string) error { return readOpenRoute(tx, tenant, route, generation) })
+}
+
+func underRouteLock(tx *gorm.DB, route string, read func(tenant string) error) error {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok || tenant == "" || core.IsSystemContext(tx.Statement.Context) || !commandRoute(route) {
 		return errControlDeferred
@@ -227,13 +231,13 @@ func fenceLegacyRoute(tx *gorm.DB, route string, generation *int64) error {
 		if err := lockRoute(tx, tenant, route, false); err != nil {
 			return routeFenceError(err)
 		}
-		if err := readOpenRoute(tx, tenant, route, generation); err != nil {
+		if err := read(tenant); err != nil {
 			return routeFenceError(err)
 		}
 		return tx.Exec(routeFenceTimeoutRestore, previous).Error
 	}
 	// Single-connection SQLite fixtures exercise the read, never lock semantics.
-	return readOpenRoute(tx, tenant, route, generation)
+	return read(tenant)
 }
 
 func readOpenRoute(tx *gorm.DB, tenant, route string, generation *int64) error {
@@ -355,6 +359,9 @@ func (api *Api) commandRouteTransaction(ctx context.Context, routes []string, ow
 // every claim that took the route has committed, and no later one can. A record already
 // closing or closed under the current binding is returned as it is. One left by an earlier
 // placement or incarnation is restarted at a new generation: the refusal never lapses.
+// While an activation relies on the record it cannot be replaced. The owner lock keeps
+// that true between an activation's own read of it and its commit. Only a replacement
+// takes that lock: cancellations and new commands would wait on it.
 func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason string) (CommandRouteExclusion, error) {
 	if !routeExclusionEnabled {
 		return CommandRouteExclusion{}, ErrCommandRouteClosureUnavailable
@@ -362,16 +369,33 @@ func (api *Api) CloseCommandRoute(ctx context.Context, route, actor, reason stri
 	if !validRouteNote(actor, 256) || !validRouteNote(reason, 1024) {
 		return CommandRouteExclusion{}, errControlDeferred
 	}
-	return api.routeChange(ctx, route, false, closeCommandRoute(route, actor, reason))
+	row, err := api.routeChange(ctx, route, false, closeCommandRoute(route, actor, reason, false))
+	if errors.Is(err, errRouteReplaced) {
+		return api.routeChange(ctx, route, true, closeCommandRoute(route, actor, reason, true))
+	}
+	return row, err
 }
 
-func closeCommandRoute(route, actor, reason string) func(*gorm.DB, *CommandRouteExclusion, time.Time, dispatchTenantEpoch) error {
+// errRouteReplaced says a close has to replace a record, which needs the owner lock.
+var errRouteReplaced = errors.New("closing again replaces the route's record")
+
+func closeCommandRoute(route, actor, reason string, owned bool) func(*gorm.DB, *CommandRouteExclusion, time.Time, dispatchTenantEpoch) error {
 	return func(tx *gorm.DB, row *CommandRouteExclusion, now time.Time, key dispatchTenantEpoch) error {
 		// Only a CLOSED record that still matches its digest stands; a corrupted one restarts
 		// at a new generation, CLOSING, so the refusal holds while it is settled again.
 		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(key) &&
 			(row.State != RouteClosed || row.verifyClosed() == nil) {
 			return nil
+		}
+		if row.TenantId != "" && row.State != RouteOpen {
+			if !owned {
+				return errRouteReplaced
+			}
+			if fenced, err := routeReopenFenced(tx, key.tenant); err != nil {
+				return err
+			} else if fenced {
+				return ErrCommandRouteFenced
+			}
 		}
 		next := CommandRouteExclusion{TenantId: key.tenant, Route: route, State: RouteClosing,
 			Generation: row.Generation + 1, PlacementGroup: int64(key.placement.Group),

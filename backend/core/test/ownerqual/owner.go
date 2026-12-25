@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,15 @@ import (
 	"github.com/devicechain-io/dc-microservice/partition"
 	"github.com/stretchr/testify/require"
 )
+
+// ExceptOpen accepts an owner's release refusal only when it names exactly the routes
+// this build has no way to close. A damaged guard or any other open route still refuses.
+func ExceptOpen(err error, routes string) error {
+	if errors.Is(err, j.ErrOwnerProof) && strings.HasSuffix(err.Error(), ": not excluded: "+routes) {
+		return nil
+	}
+	return err
+}
 
 type Owner struct {
 	*j.OwnerProcess

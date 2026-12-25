@@ -515,6 +515,9 @@ reach the new one, and the old unit's eSIM inventory stays on the device. To con
 lost unit, disable its credentials on the **Credentials** tab. That stops it from connecting and
 does nothing else.
 
+After a replacement, a reading that the old device sent with QoS 2, or that your own broker held back,
+can still start a rule for the new device.
+
 <GuideShot id="device-detail-replacement" alt="The Replacement tab for Boiler room thermostat. A notice reads 'Replacing the physical unit is not available in this release.' above a disabled Replace unit button. Below it, the history reads 'This device has never been replaced.'" />
 
 The table lists earlier replacements: when, by whom, why, the new unit and how many credentials

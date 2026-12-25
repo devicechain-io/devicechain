@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/control"
 	j "github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/test/ownerqual"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -120,6 +121,24 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 
 	// The placement table advances. The closures stay bound to the generation the tenant pinned.
 	shard.generation, o.Table.Generation = 2, 2
+	bound := op
+	bound.ActivationProof = second.Proof
+	api.ControlJournal = j.New(nil, api.RDB, j.StageAttributeObservation, nil)
+	moved := o.Bind(t, ctx, &bound)
+	// Only OTA is missing: this fixture proves no update history.
+	require.EqualError(t, api.CheckRelease(moved), j.ErrOwnerProof.Error()+": not excluded: OTA", "a release outlives another tenant's move")
+	full, err := api.ControlReadiness(moved, tenant)
+	require.NoError(t, err)
+	require.Equal(t, own, full.RouteComponents)
+	// STAGED pins the other two routes, which refuses them earlier.
+	_, err = api.CloseDeviceRoute(ctx, RouteDesiredConfiguration, "ops", "again")
+	require.ErrorIs(t, err, ErrDeviceRouteFenced, "a staged activation relies on the record")
+	owner := sys.Begin()
+	defer owner.Rollback()
+	require.NoError(t, owner.Exec("SELECT pg_advisory_xact_lock(hashtextextended('dm:control:' || ?, 0))", tenant).Error)
+	_, err = api.CloseDeviceRoute(ctx, RouteDesiredConfiguration, "ops", "again")
+	require.True(t, rdb.IsLockNotAvailable(err), "a close waits for the activation's own transaction: %v", err)
+	require.NoError(t, owner.Rollback().Error)
 	require.NoError(t, step(second, j.ReceiptWritersIdle))
 
 	// An unfinished publish takes PUBLISHERS_CLEAR away, and with it the next step.
@@ -137,6 +156,28 @@ func TestClaimsV20DMRouteOperationPostgres(t *testing.T) {
 	third := o.NewRound(t, j.DeviceManagement, next, own, 3)
 	require.Error(t, step(third, j.ReceiptStaged), "a committed epoch takes no new round")
 	require.EqualValues(t, 2, rounds()[0].ProofRound)
+}
+
+// A single database records its closures at generation 0, whatever the placement table says.
+func TestClaimsV20DMRouteOperationOnOneDatabasePostgres(t *testing.T) {
+	api, ctx, tenant, sys, _ := routeExclusionPG(t)
+	forceClaimsWriter(t, tenant)
+	ownerqual.RaiseWriterFloor(t, sys, j.DeviceManagement)
+	for _, route := range []string{RouteHTTPPull, RouteDesiredConfiguration, RouteMQTT5} {
+		_, err := api.CloseDeviceRoute(ctx, route, "ops", "retire")
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { _, err := api.SettleDeviceRoute(ctx, route); return err == nil },
+			2*mqtt5RouteDrainWait, 100*time.Millisecond, route)
+	}
+	op := ownerFixture(ctx, 17, 3, control.ModeEnforce)
+	op.PlacementEpoch, op.Action = 1, j.ReceiptStaged
+	o := ownerqual.New(t, op.Boot)
+	o.Table.Generation = 1
+	api.PlacementMirror = o.Mirror
+	own := j.ReadinessEvidence{Tenant: tenant}
+	require.NoError(t, deviceRouteEvidence(sys, &own, routeBinding{tenant: tenant, placement: api.RDB.EvidencePlacementOf(ctx), known: true}))
+	round := o.NewRound(t, j.DeviceManagement, op.ActivationProof, own.RouteComponents, 1)
+	require.NoError(t, o.Route(t, api, ctx, round, op))
 }
 
 // ABORT has no routes. It compares no closure, and reaches an owner that never staged the round it cancels.

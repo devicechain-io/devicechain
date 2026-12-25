@@ -87,7 +87,7 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               external embedder with its own login) + packages/{client,dashboards,widgets}
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
-hack/                         license headers, dev scripts, and the ten VALIDATION RIGS — `ha-rig.sh`
+hack/                         license headers, dev scripts, and the VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
                               `DC_DRRIG_AREAS=automation` adds the area-enabled variant: a DRAFT seeded
                               before the disaster, the area's four Secrets, login, readiness, draft and
@@ -156,6 +156,15 @@ hack/                         license headers, dev scripts, and the ten VALIDATI
                               run's function, and `selftest` with no cluster. Run it on every release
                               candidate and whenever share links, the viewer, nginx.conf or the ingress
                               change).
+                              `unit-swap-rig.sh` (device replacement on its own kind cluster, from a
+                              patched copy of the tree with the feature switched on: a queued and an
+                              unanswered command, a campaign element, an open firmware assignment and an
+                              absence rule's command from before the swap must never reach the new unit,
+                              whose one unbroken subscription must then receive a fresh command and
+                              update; device-management is killed in the middle and both owners close
+                              twice; two planted swaps. A stage whose piece is missing, or a run that used
+                              a rig stand-in, is BLOCKED, never passed; `selftest` with no cluster. Run it
+                              whenever the replacement, its owners or the unit checks change).
                               `claims-release-qualification-rig.sh` (#4363: the release-candidate gate for the
                               claim-bridge writer admission, manual on the Linux/amd64 drill VM, one private
                               kind cluster per approved bridge, about two hours a pair: a real HTTP_PULL device

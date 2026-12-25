@@ -142,21 +142,30 @@ func causeInput(cause *react.CommandCause) map[string]any {
 	if cause.AlarmKey != "" {
 		in["alarmKey"] = cause.AlarmKey
 	}
+	if !cause.TriggeredAt.IsZero() {
+		in["triggeredAt"] = cause.TriggeredAt.UTC().Format(time.RFC3339Nano)
+	}
 	return in
 }
 
 // peerLacksCommandCause reports whether err is command-delivery refusing the request because its
-// schema does not declare CommandCreateRequest.cause: a build from before the field, which a
-// rolling upgrade runs briefly. graphql-go validates variables before it executes anything, so such
-// a refusal created no command. Each line of each message is compared whole against the exact text
-// graphql-go writes (VariablesOfCorrectType), so another error's text, a suggestion or a transport
-// error never reads as version skew.
+// schema does not declare CommandCreateRequest.cause (see peerLacksField).
 func peerLacksCommandCause(err error) bool {
+	return peerLacksField(err, "cause", "CommandCreateRequest")
+}
+
+// peerLacksField reports whether err is command-delivery refusing the request because its schema
+// does not declare an input field: a build from before the field, which a rolling upgrade runs
+// briefly. graphql-go validates variables before it executes anything, so such a refusal created no
+// command. Each line of each message is compared whole against the exact text graphql-go writes
+// (VariablesOfCorrectType), so another error's text, a suggestion or a transport error never reads
+// as version skew.
+func peerLacksField(err error, field, input string) bool {
 	var gqlErr *svcclient.GraphQLError
 	if !errors.As(err, &gqlErr) || gqlErr == nil {
 		return false
 	}
-	const want = `Field "cause" is not defined by type "CommandCreateRequest".`
+	want := `Field "` + field + `" is not defined by type "` + input + `".`
 	for _, message := range gqlErr.Messages {
 		for _, line := range strings.Split(message, "\n") {
 			if line == want {
@@ -206,36 +215,43 @@ func (c *commandClient) Send(ctx context.Context, req react.CommandRequest) erro
 			"generation": strconv.FormatUint(req.Unit.Generation, 10),
 		}
 	}
-	if req.Cause == nil {
-		return c.create(ctx, req, request)
+	var cause map[string]any
+	if req.Cause != nil {
+		cause = causeInput(req.Cause)
+		request["cause"] = cause
 	}
-	request["cause"] = causeInput(req.Cause)
-	err := c.create(ctx, req, request)
-	var reason string
-	switch {
-	case err == nil:
-		return nil
-	case peerLacksCommandCause(err):
-		reason = CauseOmittedPeerLacksCause
-	case errors.Is(err, errCauseInvalid):
-		reason = CauseOmittedCauseInvalid
-	default:
-		return err
+	var omitted string
+	// Every retry removes something from the request, so the loop ends.
+	for {
+		err := c.create(ctx, req, request)
+		_, hasCause := request["cause"]
+		switch {
+		case err == nil:
+			if omitted != "" && c.onCauseOmitted != nil {
+				c.onCauseOmitted(omitted)
+			}
+			return nil
+		// A command-delivery from before these fields does not check units either, so the
+		// command loses nothing by being sent without them.
+		case request["sourceUnit"] != nil && peerLacksField(err, "sourceUnit", "CommandCreateRequest"):
+			delete(request, "sourceUnit")
+		case cause["triggeredAt"] != nil && peerLacksField(err, "triggeredAt", "CommandCauseInput"):
+			delete(cause, "triggeredAt")
+		// The cause could not be recorded. Either command-delivery runs a build from before the
+		// field, or it refused this cause, which it would do again on every redelivery since the
+		// cause is a function of the detection. Neither is a reason to withhold the actuation, so
+		// the request is sent once more WITHOUT the cause, under the same token. The omission is
+		// counted only when that send is accepted.
+		case hasCause && peerLacksCommandCause(err):
+			omitted = CauseOmittedPeerLacksCause
+			delete(request, "cause")
+		case hasCause && errors.Is(err, errCauseInvalid):
+			omitted = CauseOmittedCauseInvalid
+			delete(request, "cause")
+		default:
+			return err
+		}
 	}
-	// The cause could not be recorded. Either command-delivery runs a build from before the field
-	// (a rolling upgrade; its validation refused the whole request, so nothing was created), or it
-	// refused this cause, which it would do again on every redelivery since the cause is a function
-	// of the detection. Neither is a reason to withhold the actuation, so the request is sent once
-	// more WITHOUT the cause, under the same token. The omission is counted only when that send is
-	// accepted: a resend that is itself refused or fails stored nothing without a cause.
-	delete(request, "cause")
-	if err := c.create(ctx, req, request); err != nil {
-		return err
-	}
-	if c.onCauseOmitted != nil {
-		c.onCauseOmitted(reason)
-	}
-	return nil
 }
 
 // create sends one createCommand request and classifies the answer (see Send).

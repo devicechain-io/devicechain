@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 )
 
 type dispatchCredentials interface {
-	Prepare(context.Context, cj.DispatchScope) error
+	Prepare(context.Context, cj.DispatchTenant, ...h.Operation) error
 	Local(cj.DispatchScope, time.Time) (h.Certification, error)
 }
 
@@ -87,8 +88,8 @@ func serviceIssuer(svc serviceTokens, validator func() *auth.Validator) func() s
 	}
 }
 
-func dispatchScope(b h.Binding, op h.Operation) cj.DispatchScope {
-	return cj.DispatchScope{Tenant: b.Activation.Tenant, Incarnation: b.Incarnation, Operation: op, Audience: cj.CommandDelivery}
+func dispatchTenant(b h.Binding) cj.DispatchTenant {
+	return cj.DispatchTenant{Tenant: b.Activation.Tenant, Incarnation: b.Incarnation, Audience: cj.CommandDelivery}
 }
 
 func (p *BrokerProofs) prepare(ctx context.Context, b h.Binding, ops ...h.Operation) error {
@@ -102,12 +103,7 @@ func (p *BrokerProofs) prepare(ctx context.Context, b h.Binding, ops ...h.Operat
 			return err
 		}
 	}
-	for _, op := range ops {
-		if err := p.client.Prepare(ctx, dispatchScope(b, op)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return p.client.Prepare(ctx, dispatchTenant(b), ops...)
 }
 
 // brokerRenewTimeout leaves most of a settlement's five seconds for its commit.
@@ -119,19 +115,15 @@ const brokerRenewTimeout = 2 * time.Second
 func (p *BrokerProofs) renew(ctx context.Context, b h.Binding, ops ...h.Operation) error {
 	ctx, cancel := context.WithTimeout(ctx, brokerRenewTimeout)
 	defer cancel()
-	for _, op := range ops {
-		if _, err := p.local(b, op, time.Now()); err == nil {
-			continue
-		}
-		if err := p.prepare(ctx, b, op); err != nil {
-			return err
-		}
+	missing := slices.DeleteFunc(ops, func(op h.Operation) bool { _, err := p.local(b, op, time.Now()); return err == nil })
+	if len(missing) == 0 {
+		return nil
 	}
-	return nil
+	return p.prepare(ctx, b, missing...)
 }
 
 func (p *BrokerProofs) local(b h.Binding, op h.Operation, now time.Time) (h.Certification, error) {
-	s := dispatchScope(b, op)
+	s := dispatchTenant(b).Scope(op)
 	c, err := p.client.Local(s, now)
 	want := s.Expected(c.Producer)
 	want.Issuer = p.issuer()

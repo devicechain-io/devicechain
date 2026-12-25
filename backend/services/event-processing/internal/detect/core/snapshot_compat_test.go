@@ -258,7 +258,7 @@ func TestSourceUnitSurvivesSnapshot(t *testing.T) {
 				e.Advance(at(120))
 				restore.Advance(at(120))
 				want := units[1]
-				if kind == Absence || (kind == Duration || kind == Aggregate || kind == Session) && units[0] != want {
+				if (kind == Duration || kind == Aggregate || kind == Session) && units[0] != want {
 					want = nil
 				}
 				for _, got := range [][]Detection{e.Drain(), restore.Drain()} {

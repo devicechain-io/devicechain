@@ -515,6 +515,35 @@ func TestS6PullRetriesWorkHiddenAfterAck(t *testing.T) {
 	}
 }
 
+// Only an accepted ACK permits acting, and a refused command must not block the next one.
+func TestS6PullDropsACommandWhoseAckIsRefused(t *testing.T) {
+	s := harborWith(t)
+	d := DeviceInstance{Token: HarborpulsePullLights()[0], CredentialId: "secret"}
+	s.s6.dims = map[string]float64{d.Token: 100}
+	var posts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"commands":[{"token":"late","name":"set-dim","payload":{"level_pct":35}},{"token":"next","name":"no-op"}]}`)
+			return
+		}
+		_, path, _ := strings.Cut(r.URL.Path, "/commands/")
+		posts = append(posts, path)
+		if path == "late/ack" {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	rt := &Runtime{InstanceId: "i", Tenant: "t", HTTPClient: srv.Client(), Endpoints: Endpoints{Ingress: srv.URL}}
+	if err := s.pollS6Lamp(context.Background(), rt, d); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(posts, " "); got != "late/ack next/ack next/response" || s.s6.dims[d.Token] != 100 {
+		t.Fatalf("posts=%q dim=%v", got, s.s6.dims[d.Token])
+	}
+}
+
 func TestS6PostDisableConnectFailureDefersProofToVerifier(t *testing.T) {
 	s := harborWith(t)
 	st, err := x509sim.OpenOrMint(t.TempDir(), x509sim.Options{Prefix: harborX509Prefix, Pinned: 2})

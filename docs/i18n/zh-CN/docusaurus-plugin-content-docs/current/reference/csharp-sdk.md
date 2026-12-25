@@ -143,7 +143,8 @@ await session.StartAsync(async (command, ct) =>
 1. `PullAsync(waitSeconds, cancellationToken)` 返回 `IReadOnlyList<PulledCommand>`；
    等待时间默认为 `DefaultWaitSeconds`（25），范围为 0 到 `MaxWaitSeconds`（30）。
    空列表表示没有命令到达。
-2. 在执行操作之前调用 `AcknowledgeAsync(command.Token, cancellationToken)`。`Attempt`
+2. 在执行操作之前调用 `AcknowledgeAsync(command.Token, cancellationToken)`，
+   并且仅在它成功返回后才执行。除 `204` 之外的任何应答都会引发异常；收到 `409` 时请丢弃该命令。`Attempt`
    标识可能的重复投递，因此设备操作应保持幂等。
 3. 如果 `DeliveryMode` 为 `"ONEWAY"`，确认即完成投递；不要响应。
    否则，在执行操作后调用 `RespondAsync(command.Token, success, payload, error, cancellationToken)`。

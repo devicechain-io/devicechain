@@ -102,9 +102,23 @@ func lockAttributeActivation(tx *gorm.DB, delivery bool) (*gorm.DB, string, erro
 // stands, but they cannot issue a configuration delivery.
 func (api *Api) readAttributeActivation(tx *gorm.DB, route rdb.EvidencePlacement, delivery bool) (control.Activation, error) {
 	var active control.Activation
-	db, tenant, err := lockAttributeActivation(tx, delivery)
+	db, tenant, err := lockAttributeActivation(tx, delivery && !attributeClaimsEnabled)
 	if err != nil {
 		return active, err
+	}
+	// An ordinary tenant ends here. Any other makes every check below. A dormant
+	// build answers DownlinkMode with the statements it always issued.
+	if attributeClaimsEnabled {
+		if shadow, _, err := controljournal.ShadowTenant(db, tenant, delivery); err != nil {
+			return active, fmt.Errorf("%w: %w", errControlDeferred, err)
+		} else if shadow {
+			return active, nil
+		}
+		if delivery {
+			if err := controljournal.RequireDeliveryOpen(db, tenant); err != nil {
+				return active, errors.Join(errControlDeferred, err)
+			}
+		}
 	}
 	var policy controlProjection
 	result := db.Model(&controljournal.Policy{}).Select("tenant_id", "requested", "effective", "revision", "activation_epoch").

@@ -1099,6 +1099,8 @@ type CommandTargetUnit {
     generation: String!
     """Current ownership anchors of the device."""
     anchors: [String!]!
+    """When the current unit went into service, as RFC 3339; null for the original unit."""
+    since: String
 }
 
 """One device verdict. By default the batch check reports only refusals."""

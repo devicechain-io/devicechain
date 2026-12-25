@@ -111,7 +111,7 @@ func (v *BatchValidator) ValidateEnqueueBatch(ctx context.Context, deviceTokens 
 const validateCommandUnits = `query($deviceTokens: [String!]!, $commandKey: String!, $payload: String) {
   validateCommandUnits: validateCommandEnqueueBatch(physicalUnit: true, deviceTokens: $deviceTokens, commandKey: $commandKey, payload: $payload) {
     deviceToken allowed code reason
-    unit { tenant deviceId generation anchors }
+    unit { tenant deviceId generation anchors since }
   }
 }`
 

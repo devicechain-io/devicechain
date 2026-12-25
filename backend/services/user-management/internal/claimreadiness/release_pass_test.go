@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -112,7 +113,13 @@ func TestReleasePassFailures(t *testing.T) {
 				return false, cj.ErrStoreUnavailable
 			}
 			return false, nil
-		}, 8, 1, false},
+		}, 8, 1, true},
+		"one tenant too slow": {func(_ int, s string) (bool, error) {
+			return false, map[bool]error{true: context.DeadlineExceeded}[s == "t3"]
+		}, 9, 1, true},
+		"many tenants too slow": {func(calls int, _ string) (bool, error) {
+			return false, map[bool]error{true: context.DeadlineExceeded}[calls%2 == 0]
+		}, 3, 1, true},
 		"busy for good": {func(int, string) (bool, error) { return false, cj.ErrStoreUnavailable }, 0, 1, true},
 		"gone half way": {func(calls int, _ string) (bool, error) { return false, map[bool]error{true: refuse}[calls > 5] }, 5, 1, true},
 		"no answer":     {func(int, string) (bool, error) { return false, context.DeadlineExceeded }, 0, 1, true},
@@ -140,12 +147,16 @@ func TestReleasePassFailures(t *testing.T) {
 				err := pass.Close()
 				require.Len(t, o.renewed["cd-1"], tc.renewed)
 				require.Equal(t, tc.identify, o.identify["cd-1"])
+				answered := slices.ContainsFunc(pass.Answered()[cj.CommandDelivery], func(w Writer) bool { return w.Name == "cd-1" })
+				require.Equal(t, tc.renewed > 0, answered)
 				for _, w := range []string{"dm-1", "dm-2", "cd-2"} {
 					require.Len(t, o.renewed[w], 10, "another writer paid for this one")
 				}
 				var gone *SilentWriters
 				require.Equal(t, tc.silent, errors.As(err, &gone))
-				if !tc.silent {
+				if tc.silent {
+					require.Equal(t, 10-tc.renewed, gone.Missed, "every missed renewal is reported")
+				} else {
 					require.NoError(t, err)
 				}
 				require.LessOrEqual(t, calls, 11)

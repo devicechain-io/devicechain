@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/handoff"
 	dispatchidentity "github.com/devicechain-io/dc-microservice/handoff/identity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
@@ -297,7 +298,7 @@ func TestDispatchTenantLockPostgres(t *testing.T) {
 	db := activationPostgres(t)().Database
 	f := dispatchOn(t, db)
 	grant, req, _ := f.registered(t, f.boot)
-	q := controljournal.DispatchRequest{DispatchScope: f.scope, Producer: req.Producer, Endorsement: grant.Endorsement}
+	q := controljournal.DispatchRequest{DispatchTenant: controljournal.DispatchTenant{Tenant: f.scope.Tenant, Incarnation: f.scope.Incarnation, Audience: f.scope.Audience}, Operations: []handoff.Operation{f.scope.Operation}, Producer: req.Producer, Endorsement: grant.Endorsement}
 	issue := func() error {
 		_, err := f.manager.IssueReviewedDispatch(t.Context(), q, grant.Boot, grant.ValidUntil)
 		return err

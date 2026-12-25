@@ -229,15 +229,15 @@ func TestOnlyLwM2MConfirmationsAreTaggedPostgres(t *testing.T) {
 func TestClaimsV20CDExternalRollbackPostgres(t *testing.T) {
 	api, ctx, sys := historyPostgres(t, "dcclaimsexternalrollback")
 	db := api.RDB.DB(ctx)
-	routeCommand(t, api, ctx, "pull")
-	for range 2 {
-		cmds, err := api.PullCommands(ctx, "pump-pull", 1)
-		require.NoError(t, err)
-		require.Len(t, cmds, 1)
-		ageSent(t, api, ctx, "pull", 2*PullAckWait)
-	}
+	routeCommand(t, api, ctx, "sent")
+	nonce, won, err := api.MarkSentByToken(ctx, "sent")
+	require.NoError(t, err)
+	require.True(t, won)
+	_, won, err = api.ConfirmDispatch(ctx, "sent", nonce)
+	require.NoError(t, err)
+	require.True(t, won)
 	checkExposure(t, db, 2)
-	before := commandRow(t, api, ctx, "pull")
+	before := commandRow(t, api, ctx, "sent")
 	routeCommand(t, api, ctx, "grant")
 	// A real statement error on the upsert must undo the nonce rotation
 	// and spent attempt, even though the UPDATE already returned its row.
@@ -245,13 +245,10 @@ func TestClaimsV20CDExternalRollbackPostgres(t *testing.T) {
 	defer func() {
 		require.NoError(t, sys.Exec("ALTER TABLE control_external_route_history DROP CONSTRAINT fail_record").Error)
 	}()
-	cmds, err := api.PullCommands(ctx, "pump-pull", 1)
-	require.ErrorContains(t, err, "fail_record")
-	require.Empty(t, cmds)
-	_, won, err := api.ConfirmDispatch(ctx, "pull", before.DispatchNonce.String)
+	_, won, err = api.ConfirmDispatch(ctx, "sent", before.DispatchNonce.String)
 	require.ErrorContains(t, err, "fail_record")
 	require.False(t, won)
-	after := commandRow(t, api, ctx, "pull")
+	after := commandRow(t, api, ctx, "sent")
 	require.Equal(t, before.DispatchNonce, after.DispatchNonce)
 	require.Equal(t, before.DeliveryAttempts, after.DeliveryAttempts)
 	require.Equal(t, before.SentTime, after.SentTime)

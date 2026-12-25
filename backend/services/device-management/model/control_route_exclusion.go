@@ -302,34 +302,31 @@ func fenceDeviceRoute(tx *gorm.DB, route string) error {
 	}
 	db := tx.WithContext(controlFactContext(ctx))
 	var previous string
-	if err := db.Raw(routeFenceTimeoutRead).Row().Scan(&previous); err != nil {
-		return err
-	}
-	if err := db.Exec(routeFenceTimeoutSet, routeFenceTimeout).Error; err != nil {
+	if err := db.Raw(routeFenceTimeoutSet, routeFenceTimeout).Row().Scan(&previous, new(string)); err != nil {
 		return err
 	}
 	if err := lockRoute(db, tenant, route, false); err != nil {
 		return routeFenceError(err)
 	}
-	var row DeviceRouteExclusion
-	result := deviceRouteForLock(db, tenant, route, "SHARE").Select("state").Find(&row)
-	if result.Error != nil {
-		return routeFenceError(result.Error)
+	var state string
+	if err := db.Raw(routeFenceRead, tenant, route, RouteOpen, previous).Row().Scan(&state, new(string)); err != nil {
+		return routeFenceError(err)
 	}
-	if err := db.Exec(routeFenceTimeoutRestore, previous).Error; err != nil {
-		return err
-	}
-	if result.RowsAffected != 0 && row.State != RouteOpen {
+	if state != RouteOpen {
 		return ErrDeviceRouteExcluded
 	}
 	return nil
 }
 
 // The fence bounds its own waits, then puts the transaction's setting back before the write.
+// Each statement reads its CTE before it changes the setting, so the first returns the old
+// value and the second still waits for the row under the fence's bound.
 const (
-	routeFenceTimeoutRead    = `SELECT current_setting('lock_timeout')`
-	routeFenceTimeoutSet     = `SELECT set_config('lock_timeout', ?, true)`
-	routeFenceTimeoutRestore = routeFenceTimeoutSet
+	routeFenceTimeoutSet = `WITH previous AS MATERIALIZED (SELECT current_setting('lock_timeout') AS bound)
+SELECT bound, set_config('lock_timeout', ?, true) FROM previous`
+	routeFenceRead = `WITH record AS MATERIALIZED (
+ SELECT state FROM control_route_exclusions WHERE tenant_id = ? AND route = ? FOR SHARE)
+SELECT COALESCE(record.state, ?), set_config('lock_timeout', ?, true) FROM (SELECT 1) one LEFT JOIN record ON true`
 )
 
 func routeFenceError(err error) error {
@@ -488,6 +485,9 @@ func pinClosedRoutes(tx *gorm.DB, rows []DeviceRouteExclusion, b, expected route
 // may still reach the broker. A record already closing or closed
 // under the current binding is returned as it is. An unpinned record left by an earlier
 // placement or incarnation is restarted at a new generation. The refusal never lapses.
+// While an activation relies on the record it cannot be replaced. The owner lock keeps
+// that true between an activation's own read of it and its commit. Only a replacement
+// takes that lock: every claims write of the tenant would wait on it.
 func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason string) (DeviceRouteExclusion, error) {
 	if !routeExclusionEnabled {
 		return DeviceRouteExclusion{}, ErrDeviceRouteClosureUnavailable
@@ -495,7 +495,18 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 	if !validRouteNote(actor, 256) || !validRouteNote(reason, 1024) {
 		return DeviceRouteExclusion{}, errControlDeferred
 	}
-	return api.routeChange(ctx, route, false, func(tx *gorm.DB, row *DeviceRouteExclusion, now time.Time, b routeBinding) error {
+	row, err := api.routeChange(ctx, route, false, closeDeviceRoute(route, actor, reason, false))
+	if errors.Is(err, errRouteReplaced) {
+		return api.routeChange(ctx, route, true, closeDeviceRoute(route, actor, reason, true))
+	}
+	return row, err
+}
+
+// errRouteReplaced says a close has to replace a record, which needs the owner lock.
+var errRouteReplaced = errors.New("closing again replaces the route's record")
+
+func closeDeviceRoute(route, actor, reason string, owned bool) func(*gorm.DB, *DeviceRouteExclusion, time.Time, routeBinding) error {
+	return func(tx *gorm.DB, row *DeviceRouteExclusion, now time.Time, b routeBinding) error {
 		// Only a CLOSED record that still matches its digest stands; a corrupted one restarts
 		// at a new generation, CLOSING, so the refusal holds while it is settled again.
 		if row.TenantId != "" && row.State != RouteOpen && row.boundTo(b) &&
@@ -504,6 +515,16 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 		}
 		if row.EligibilityRequestID != nil {
 			return ErrDeviceRouteFenced
+		}
+		if row.TenantId != "" && row.State != RouteOpen {
+			if !owned {
+				return errRouteReplaced
+			}
+			if fenced, err := routeReopenFenced(tx, b.tenant); err != nil {
+				return err
+			} else if fenced {
+				return ErrDeviceRouteFenced
+			}
 		}
 		next := DeviceRouteExclusion{TenantId: b.tenant, Route: route, State: RouteClosing,
 			Generation: row.Generation + 1, PlacementGroup: int64(b.placement.Group),
@@ -520,7 +541,7 @@ func (api *Api) CloseDeviceRoute(ctx context.Context, route, actor, reason strin
 		}
 		*row = next
 		return nil
-	})
+	}
 }
 
 // SettleDeviceRoute finishes a closure once no row of the tenant opens the route. The refusal

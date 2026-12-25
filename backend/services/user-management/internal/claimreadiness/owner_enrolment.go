@@ -61,6 +61,7 @@ type enrolment struct {
 	requests  *cj.OwnerLimit
 	slots     chan struct{}
 	working   *cj.OwnerLimit
+	tenants   ownerShare
 	looks     ownerShare
 	mu        sync.Mutex
 	pending   map[string]pendingChallenge
@@ -72,11 +73,15 @@ type ownerShare struct {
 	slots             chan struct{}
 }
 
-// share keeps broker looks apart, so a slow or repeated one never delays or refuses an identity
-// renewal. A replacement looks twice, 35 seconds apart, and each look costs the API server and
-// every broker several reads.
+// share keeps the credentials of tenants and the broker looks apart from everything a pod needs
+// for its own identity. However many tenants a pod serves, its renewal waits for none of them. A
+// slow or repeated look never delays or refuses a renewal either: a replacement looks twice, 35
+// seconds apart, and each look costs the API server and every broker several reads.
 func (e *enrolment) share(path string) ownerShare {
-	if path == cj.BrokersPath {
+	switch path {
+	case cj.DispatchPath:
+		return e.tenants
+	case cj.BrokersPath:
 		return e.looks
 	}
 	return ownerShare{e.requests, e.working, e.slots}
@@ -86,6 +91,8 @@ const brokerLooksPerSource, brokerLooksConcurrent = 4, 2
 
 func newEnrolment(issuer OwnerIssuer, check checkOwner, review reviewOwner) *enrolment {
 	return &enrolment{issuer: issuer, check: check, review: review, pending: make(map[string]pendingChallenge), slots: make(chan struct{}, ownerConcurrent),
+		tenants: ownerShare{cj.NewOwnerLimit(tenantRequests, tenantRequestsPerSource, ownerRequestWindow),
+			cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0), make(chan struct{}, ownerConcurrent)},
 		looks: ownerShare{cj.NewOwnerLimit(ownerRequests, brokerLooksPerSource, ownerRequestWindow),
 			cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0), make(chan struct{}, brokerLooksConcurrent)},
 		working:  cj.NewOwnerLimit(ownerConns, ownerConcurrentPerSource, 0),
@@ -245,7 +252,7 @@ func (e *enrolment) lookBrokers(ctx context.Context, token string, q cj.OwnerHel
 }
 
 type DispatchIssuer interface {
-	IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) (handoff.Certification, error)
+	IssueReviewedDispatch(context.Context, cj.DispatchRequest, cj.OwnerBoot, time.Time) ([]handoff.Certification, error)
 }
 
 func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -285,11 +292,11 @@ func (e *enrolment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return nil, errReview
 			}
-			cert, err := e.dispatch.IssueReviewedDispatch(ctx, q, boot, until)
+			issued, err := e.dispatch.IssueReviewedDispatch(ctx, q, boot, until)
 			if err != nil {
 				return nil, errReview
 			}
-			return cert, nil
+			return cj.DispatchAnswer{Credentials: issued}, nil
 		}
 	} else if err == nil && look {
 		var q cj.OwnerHello

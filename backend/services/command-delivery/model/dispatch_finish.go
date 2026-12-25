@@ -17,7 +17,7 @@ import (
 
 // finishShard visits one page on a tick. After closing admission and draining,
 // shutdown (nil cursor) repeats from the beginning until the inventory is empty.
-// This includes RESERVED, which checkShadowDispatches does not yet count.
+// This includes RESERVED, as in checkShadowDispatches.
 func (api *Api) finishShard(ctx context.Context, group int, db *gorm.DB, after *string) error {
 	discovery := rdb.RdbManager{Database: db}
 	boot := api.shadow.boot

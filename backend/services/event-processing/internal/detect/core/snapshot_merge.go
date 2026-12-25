@@ -35,6 +35,7 @@ func mergeSnapshots(parts []snapshot) snapshot {
 	m.Slides = mergeSection(parts, func(s *snapshot) []snapSlide { return s.Slides }, func(a, b *snapSlide) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.Corr = mergeSection(parts, func(s *snapshot) []snapCorr { return s.Corr }, func(a, b *snapCorr) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.Expected = mergeSection(parts, func(s *snapshot) []snapExpected { return s.Expected }, func(a, b *snapExpected) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
+	m.AbsUnits = mergeSection(parts, func(s *snapshot) []snapAbsUnit { return s.AbsUnits }, func(a, b *snapAbsUnit) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.Raised = mergeSection(parts, func(s *snapshot) []snapRaised { return s.Raised }, func(a, b *snapRaised) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.Fell = mergeSection(parts, func(s *snapshot) []snapFell { return s.Fell }, func(a, b *snapFell) bool { return ruleSeriesLess(a.Rule, a.Series, b.Rule, b.Series) })
 	m.LastFall = mergeSection(parts, func(s *snapshot) []snapLastFall { return s.LastFall }, func(a, b *snapLastFall) bool {

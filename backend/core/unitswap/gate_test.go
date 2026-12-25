@@ -100,17 +100,17 @@ func TestScopedGate(t *testing.T) {
 	plain := core.WithTenant(t.Context(), "one")
 	claims := &auth.Claims{Tenant: "one", Username: "operator", ScopeAnchors: []string{"customer:mine"}}
 	scoped := auth.WithClaims(plain, claims)
-	unit := ResolvedUnit{"one", 7, 0, []string{"customer:mine"}}
+	unit := ResolvedUnit{"one", 7, 0, []string{"customer:mine"}, time.Time{}}
 	for _, tc := range []struct {
 		ctx  context.Context
 		unit ResolvedUnit
 	}{
 		{auth.WithClaims(t.Context(), claims), unit},
-		{scoped, ResolvedUnit{"other", 7, 0, unit.Anchors}},
-		{scoped, ResolvedUnit{"one", 0, 0, unit.Anchors}},
-		{scoped, ResolvedUnit{"one", 8, 0, []string{"customer:theirs"}}},
-		{scoped, ResolvedUnit{"one", 9, 0, nil}},
-		{core.WithTenant(scoped, "other"), ResolvedUnit{"other", 10, 0, unit.Anchors}},
+		{scoped, ResolvedUnit{"other", 7, 0, unit.Anchors, time.Time{}}},
+		{scoped, ResolvedUnit{"one", 0, 0, unit.Anchors, time.Time{}}},
+		{scoped, ResolvedUnit{"one", 8, 0, []string{"customer:theirs"}, time.Time{}}},
+		{scoped, ResolvedUnit{"one", 9, 0, nil, time.Time{}}},
+		{core.WithTenant(scoped, "other"), ResolvedUnit{"other", 10, 0, unit.Anchors, time.Time{}}},
 	} {
 		require.NoError(t, db.WithContext(tc.ctx).Transaction(func(tx *gorm.DB) error {
 			require.ErrorIs(t, AdmitResolved(tx, tc.unit), ErrBlocked)

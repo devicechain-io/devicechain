@@ -15,12 +15,29 @@ import (
 	"gorm.io/gorm"
 )
 
+// buildCapability is what this build puts under a hold. A transport belongs in it once its
+// every send, retry and outstanding grant is. None is yet, so no adapter's history counts
+// as CLEAN. Tests qualify them.
+var buildCapability = controljournal.ReadinessEvidence{CanEnforce: control.Enforced, Transports: []string{}}
+
+// ReadinessProbe says what this build can do. The probe, the full read, the release
+// check and the owner's reread under its lock all use buildCapability, so they cannot disagree.
+func ReadinessProbe(tenant string) controljournal.ReadinessEvidence {
+	return withCapability(controljournal.ReadinessProbe(tenant))
+}
+
+func withCapability(e controljournal.ReadinessEvidence) controljournal.ReadinessEvidence {
+	e.CanEnforce, e.Transports = buildCapability.CanEnforce, buildCapability.Transports
+	return e
+}
+
 func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljournal.ReadinessEvidence, error) {
 	guard := dispatchGuardV118()
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	stage := "journal"
 	out, err := api.ControlJournal.ReadReadiness(ctx, tenant, guard,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
+			*out = withCapability(*out)
 			// The shared reader still inspects the frozen bridge. Only the
 			// complete successor qualifies this owner in the same snapshot.
 			var err error
@@ -82,7 +99,9 @@ func (api *Api) ControlReadiness(ctx context.Context, tenant string) (controljou
 			})
 			out.FloorCurrent = readinessFloorCurrent(floor, now) && (route.Floors == nil || floor.SourceEpoch == route.Floors.Device)
 			stage = "routes"
-			if err := commandRouteEvidence(tx, out, key); err != nil {
+			stored := key
+			stored.placement = controljournal.StoredPlacement(placement, route.Pin)
+			if err := commandRouteEvidence(tx, out, stored); err != nil {
 				return err
 			}
 			stage = "verdicts"
@@ -125,6 +144,7 @@ func (api *Api) CheckRelease(ctx context.Context) error {
 	return api.ControlJournal.CheckRelease(ctx, controljournal.CommandDelivery, commandGuardTriggers, inspectReleaseCatalog,
 		func(tx *gorm.DB, now time.Time, out *controljournal.ReadinessEvidence) error {
 			tx = tx.WithContext(context.WithValue(tx.Statement.Context, checkedCatalogKey{}, true))
+			*out = withCapability(*out)
 			incarnation, err := controljournal.EvidenceIncarnation(tx, out.Tenant, now)
 			if err != nil {
 				return err
@@ -134,7 +154,7 @@ func (api *Api) CheckRelease(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			key.pin = route.Pin
+			key.pin, key.placement = route.Pin, controljournal.StoredPlacement(placement, route.Pin)
 			return commandRouteEvidence(tx, out, key)
 		})
 }
@@ -281,9 +301,8 @@ func commandRouteEvidence(tx *gorm.DB, out *controljournal.ReadinessEvidence, ke
 			return err
 		}
 		out.Routes = append(out.Routes, evidence)
-		// RESPONSES_CLEAR has no evidence here: a response already written leaves none.
 		if closure != nil {
-			proven = append(proven, closure.component("CLAIMS_CLOSED"))
+			proven = append(proven, closure.component("CLAIMS_CLOSED"), closure.component("RESPONSES_CLEAR"))
 		}
 	}
 	clean, err := adapterRouteEvidence(tx, out, key, excluded)

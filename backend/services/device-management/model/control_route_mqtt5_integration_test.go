@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,12 +40,19 @@ func TestClaimsV20DMRouteMQTT5Postgres(t *testing.T) {
 	type pauseKey struct{}
 	entered, release := make(chan struct{}), make(chan struct{})
 	var paused sync.Once
-	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:mqtt5_answer_pause", func(tx *gorm.DB) {
-		if tx.Statement.Context.Value(pauseKey{}) != nil && tx.Statement.Table == "control_admission_policies" {
+	pause := func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(pauseKey{}) != nil &&
+			(tx.Statement.Table == "control_admission_policies" || strings.Contains(tx.Statement.SQL.String(), "control_admission_policies")) {
 			paused.Do(func() { close(entered); <-release })
 		}
-	}))
-	t.Cleanup(func() { _ = api.RDB.Database.Callback().Query().Remove("test:mqtt5_answer_pause") })
+	}
+	// With claims compiled on, the policy read is the raw one of controljournal.ShadowTenant.
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:mqtt5_answer_pause", pause))
+	require.NoError(t, api.RDB.Database.Callback().Row().Before("gorm:row").Register("test:mqtt5_answer_pause", pause))
+	t.Cleanup(func() {
+		_ = api.RDB.Database.Callback().Query().Remove("test:mqtt5_answer_pause")
+		_ = api.RDB.Database.Callback().Row().Remove("test:mqtt5_answer_pause")
+	})
 	type answer struct {
 		mode control.Mode
 		err  error

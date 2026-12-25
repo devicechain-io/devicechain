@@ -298,6 +298,56 @@ func TestBrokerHandoffBuildGateKeepsShadowPath(t *testing.T) {
 	require.Equal(t, "shadow", writer.envelope.DispatchNonce)
 }
 
+// A command whose tenant has no credentials yet stays as it was. Nothing is claimed, released or
+// counted against it, and the next pass sends it.
+func TestBrokerHandoffWaitsForCredentials(t *testing.T) {
+	proc, cmd, gate, writer := brokerFixture(t)
+	api := &claimWatch{brokerTestAPI: brokerTestAPI{&fakeApi{}}}
+	proc.Api = api
+	before := *cmd
+	gate.unsigned = true
+	for range 3 {
+		require.Error(t, dispatchWithReservations(t, proc, cmd))
+	}
+	require.Equal(t, before, *cmd)
+	require.Empty(t, gate.calls)
+	require.Zero(t, api.changes)
+	require.Zero(t, writer.publishes)
+	gate.unsigned = false
+	require.NoError(t, dispatchWithReservations(t, proc, cmd))
+	require.Equal(t, 1, writer.publishes)
+}
+
+type claimWatch struct {
+	brokerTestAPI
+	changes int
+}
+
+func (a *claimWatch) MarkSent(context.Context, uint) (string, bool, error) {
+	a.changes++
+	return "", false, nil
+}
+
+func (a *claimWatch) ReleaseClaim(context.Context, uint, string) (model.CommandStatus, bool, error) {
+	a.changes++
+	return "", false, nil
+}
+
+// A tenant in SHADOW never asks for credentials.
+func TestShadowTenantNeedsNoCredentials(t *testing.T) {
+	proc, cmd, gate, _ := brokerFixture(t)
+	proc.Api = shadowAPI{brokerTestAPI{&fakeApi{}}}
+	gate.unsigned = true
+	handled, err := proc.brokerDispatch(core.WithTenant(t.Context(), cmd.TenantId), cmd, routing{})
+	require.NoError(t, err)
+	require.False(t, handled, "the usual path sends it")
+	require.Zero(t, gate.asked)
+}
+
+type shadowAPI struct{ brokerTestAPI }
+
+func (shadowAPI) BrokerDispatchEnforced(context.Context) (bool, error) { return false, nil }
+
 func dispatchWithReservations(t *testing.T, proc *CommandDeliveryProcessor, cmd *model.Command) error {
 	t.Helper()
 	handled, err := proc.brokerDispatch(core.WithTenant(t.Context(), cmd.TenantId), cmd, routing{})
@@ -371,6 +421,8 @@ type brokerTestGate struct {
 	resolved            handoff.AttemptState
 	authorization       func(*handoff.Envelope[handoff.Authorization])
 	nonce               string
+	unsigned            bool // no credentials yet
+	asked               int
 }
 
 func (g *brokerTestGate) ReserveDispatch(_ context.Context, req handoff.Envelope[handoff.ReserveRequest]) (handoff.Envelope[handoff.Reservation], error) {
@@ -445,6 +497,10 @@ func (g *brokerTestGate) GetDispatchAttempt(_ context.Context, req handoff.Envel
 }
 
 func (g *brokerTestGate) SignReserve(_ context.Context, body handoff.ReserveRequest) (handoff.Envelope[handoff.ReserveRequest], error) {
+	g.asked++
+	if g.unsigned {
+		return handoff.Envelope[handoff.ReserveRequest]{}, errors.New("no credentials yet")
+	}
 	g.signedRequest = handoff.Envelope[handoff.ReserveRequest]{
 		Body: body, Signature: "reserve signature", Certificate: handoff.Certification{Producer: g.attempt.Holder},
 	}
