@@ -144,7 +144,7 @@ func TestPublishMetricRunsTheHookFirstThenPublishesAnAliasOnlyCommand(t *testing
 
 	var seen CommandWire
 	sentAtHook := -1
-	w, err := c.PublishMetric(context.Background(), ref, 5, func(w CommandWire) error {
+	w, err := publishMetric(c, context.Background(), ref, 5, func(w CommandWire) error {
 		seen = w
 		sentAtHook = len(fc.sentTo(wireNodeT.Topic()))
 		return nil
@@ -171,7 +171,7 @@ func TestAHookThatRefusesStopsThePublish(t *testing.T) {
 	c, fc, _ := bornClient(t, enabledCommands())
 	ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
 	boom := errors.New("the record could not be written")
-	_, err := c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error { return boom })
+	_, err := publishMetric(c, context.Background(), ref, 5, func(CommandWire) error { return boom })
 
 	var bw *BeforeWireError
 	require.ErrorAs(t, err, &bw)
@@ -204,7 +204,7 @@ func TestPublishMetricRefusesWithoutWritingARecordOrPublishing(t *testing.T) {
 			ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
 			ctx := tc.prep(t, c)
 			var hookRan atomic.Bool
-			_, err := c.PublishMetric(ctx, ref, 5, func(CommandWire) error { hookRan.Store(true); return nil })
+			_, err := publishMetric(c, ctx, ref, 5, func(CommandWire) error { hookRan.Store(true); return nil })
 			assert.ErrorIs(t, err, tc.want)
 			assert.False(t, hookRan.Load(), "a record was written for a command that could not go out")
 			assert.Empty(t, fc.sentTo(wireNodeT.Topic()))
@@ -228,7 +228,7 @@ func TestAPublishLosingItsSessionOrTermDuringTheRecordDoesNotGoOut(t *testing.T)
 			ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			_, err := c.PublishMetric(ctx, ref, 5, func(CommandWire) error { tc.act(c, cancel); return nil })
+			_, err := publishMetric(c, ctx, ref, 5, func(CommandWire) error { tc.act(c, cancel); return nil })
 			assert.ErrorIs(t, err, tc.want)
 			assert.Empty(t, fc.sentTo(wireNodeT.Topic()), "a command went out after its %s", tc.name)
 		})
@@ -249,7 +249,7 @@ func TestAPublishAfterARemappingRebirthUsesTheNewAlias(t *testing.T) {
 		{Name: proto.String("Setpoint"), Alias: proto.Uint64(77), Datatype: proto.Uint32(datatypeInt8), Value: &sppb.Payload_Metric_IntValue{IntValue: 1}},
 	}})})
 
-	w, err := c.PublishMetric(context.Background(), stale, 5, nil)
+	w, err := publishMetric(c, context.Background(), stale, 5, nil)
 	require.NoError(t, err)
 	require.NotNil(t, w.Alias)
 	assert.Equal(t, uint64(77), *w.Alias, "the command went out under the alias the node no longer holds")
@@ -277,7 +277,7 @@ func TestACommandedRebirthsAnswerRebuildsTheTableAndAnUnrelatedRedeliveryDoesNot
 
 	t.Run("after PublishRebirth it is the answer", func(t *testing.T) {
 		c, fc, _ := bornClient(t, enabledCommands())
-		w, err := c.PublishRebirth(context.Background(), wireDevT, nil) // a device resolves to its node
+		w, err := publishRebirth(c, context.Background(), wireDevT, nil) // a device resolves to its node
 		require.NoError(t, err)
 		assert.Equal(t, wireNodeT.Topic(), w.Topic, "a rebirth must be addressed to the NODE")
 		assert.Equal(t, nodeControlRebirthMetric, w.Name, "a rebirth is addressed by name, never by alias")
@@ -349,7 +349,7 @@ func TestTheBreakerIsAskedAgainRightBeforeThePublish(t *testing.T) {
 	c, fc, _ := bornClient(t, enabledCommands())
 	ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
 
-	_, err := c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error {
+	_, err := publishMetric(c, context.Background(), ref, 5, func(CommandWire) error {
 		c.breaker.Published()
 		require.True(t, c.breaker.Disconnected(), "the test could not open the breaker")
 		return nil
@@ -360,7 +360,7 @@ func TestTheBreakerIsAskedAgainRightBeforeThePublish(t *testing.T) {
 	// Control: the same publish on a breaker that stays closed goes out.
 	c2, fc2, _ := bornClient(t, enabledCommands())
 	ref2, _ := c2.LookupMetric(wireNodeT, "Setpoint")
-	_, err = c2.PublishMetric(context.Background(), ref2, 5, func(CommandWire) error { return nil })
+	_, err = publishMetric(c2, context.Background(), ref2, 5, func(CommandWire) error { return nil })
 	require.NoError(t, err)
 	assert.Len(t, fc2.sentTo(wireNodeT.Topic()), 1)
 }
@@ -377,15 +377,15 @@ func TestAHalfOpenBreakerPutsExactlyOneCommandOnTheWire(t *testing.T) {
 	require.Equal(t, BreakerHalfOpen, c.BreakerState())
 
 	ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
-	_, err := c.PublishMetric(context.Background(), ref, 1, nil)
+	_, err := publishMetric(c, context.Background(), ref, 1, nil)
 	require.NoError(t, err, "the half-open probe was refused")
-	_, err = c.PublishMetric(context.Background(), ref, 2, nil)
+	_, err = publishMetric(c, context.Background(), ref, 2, nil)
 	require.ErrorIs(t, err, ErrBreakerOpen, "a second command went out before the probe settled")
 	assert.Len(t, fc.sentTo(wireNodeT.Topic()), 1)
 
 	// The probe stays on the wire a full watch with no disconnect: the breaker closes.
 	clk.advance(breakerWatch)
-	_, err = c.PublishMetric(context.Background(), ref, 3, nil)
+	_, err = publishMetric(c, context.Background(), ref, 3, nil)
 	require.NoError(t, err)
 	assert.Equal(t, BreakerClosed, c.BreakerState())
 }
@@ -409,12 +409,12 @@ func TestStoppingAClientEndsItsHostSessionLikeALostOne(t *testing.T) {
 
 	// The next term connects: before ONLINE is announced a command is not taken.
 	before := len(fc.sentTo(wireNodeT.Topic()))
-	_, err = c.PublishMetric(context.Background(), stale, 5, nil)
+	_, err = publishMetric(c, context.Background(), stale, 5, nil)
 	assert.ErrorIs(t, err, ErrSessionDown)
 
 	// And even if the session were up before the node births again, the old alias is not used.
 	c.hostOnline.Store(true)
-	_, err = c.PublishMetric(context.Background(), stale, 5, nil)
+	_, err = publishMetric(c, context.Background(), stale, 5, nil)
 	assert.ErrorIs(t, err, ErrNotBorn, "the last term's alias was published on the next term's session")
 	assert.Equal(t, before, len(fc.sentTo(wireNodeT.Topic())), "a command went out from a stopped client")
 }
@@ -442,7 +442,7 @@ func TestARebirthWhileTheRecordIsWrittenStopsThePublish(t *testing.T) {
 	c, fc, _ := bornClient(t, enabledCommands())
 	ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
 
-	_, err := c.PublishMetric(context.Background(), ref, 5, func(CommandWire) error {
+	_, err := publishMetric(c, context.Background(), ref, 5, func(CommandWire) error {
 		// A new session of the node, remapping Setpoint, lands while the record is being written.
 		c.onMessage(nil, fakeMessage{topic: wireNBirth, payload: encodeT(t, &sppb.Payload{Seq: proto.Uint64(0), Metrics: []*sppb.Payload_Metric{
 			bdSeqM(9),
@@ -456,7 +456,7 @@ func TestARebirthWhileTheRecordIsWrittenStopsThePublish(t *testing.T) {
 	// Asked again against the new table, it goes out under the new alias.
 	fresh, err := c.LookupMetric(wireNodeT, "Setpoint")
 	require.NoError(t, err)
-	w, err := c.PublishMetric(context.Background(), fresh, 5, nil)
+	w, err := publishMetric(c, context.Background(), fresh, 5, nil)
 	require.NoError(t, err)
 	require.NotNil(t, w.Alias)
 	assert.Equal(t, uint64(77), *w.Alias)
@@ -469,7 +469,7 @@ func TestAPublishThatFailsOnTheWireIsIndeterminateAndCountsForTheBreaker(t *test
 	fc.pubErr = errors.New("PUBACK not received in time")
 	ref, _ := c.LookupMetric(wireNodeT, "Setpoint")
 
-	_, err := c.PublishMetric(context.Background(), ref, 5, nil)
+	_, err := publishMetric(c, context.Background(), ref, 5, nil)
 	var ind *PublishIndeterminateError
 	require.ErrorAs(t, err, &ind, "a publish that may have reached the broker was reported as not sent")
 	assert.NotErrorIs(t, err, ErrSessionDown)
@@ -507,7 +507,7 @@ func TestASessionLostBeforeTheCommandWriteReturnsTripsTheBreaker(t *testing.T) {
 				}
 				ref, err := c.LookupMetric(wireNodeT, "Setpoint")
 				require.NoError(t, err)
-				_, err = c.PublishMetric(context.Background(), ref, 5, nil)
+				_, err = publishMetric(c, context.Background(), ref, 5, nil)
 				if writeErr == nil {
 					require.NoError(t, err)
 				} else {
@@ -567,7 +567,7 @@ func TestANotConnectedCommandLeavesTheBreakerUntouchedAndReleasesItsProbe(t *tes
 				}
 				ref, err := c.LookupMetric(wireNodeT, "Setpoint")
 				require.NoError(t, err)
-				_, err = c.PublishMetric(context.Background(), ref, 5, nil)
+				_, err = publishMetric(c, context.Background(), ref, 5, nil)
 				require.ErrorIs(t, err, ErrSessionDown)
 				assert.Empty(t, fc.sentTo(wireNodeT.Topic()))
 				// Compare the stored fields directly, without State settling anything.
@@ -601,12 +601,12 @@ func TestANotConnectedCommandDoesNotEraseAnotherCommandsPublish(t *testing.T) {
 		// publishes on a live connection before A is told it has no connection.
 		c.mc = fc
 		clk.advance(time.Second)
-		_, err := c.PublishMetric(context.Background(), ref, 6, nil)
+		_, err := publishMetric(c, context.Background(), ref, 6, nil)
 		require.NoError(t, err)
 		require.Equal(t, clk.now(), c.breaker.lastPublish)
 		return false
 	}}
-	_, err = c.PublishMetric(context.Background(), ref, 5, nil)
+	_, err = publishMetric(c, context.Background(), ref, 5, nil)
 	require.ErrorIs(t, err, ErrSessionDown)
 	assert.Equal(t, 1, checks)
 	assert.Len(t, fc.sentTo(wireNodeT.Topic()), 1, "only B reached the wire")

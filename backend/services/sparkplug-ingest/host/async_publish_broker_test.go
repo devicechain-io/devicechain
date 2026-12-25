@@ -218,6 +218,7 @@ func (r *spRig) clientWithCredit(pub Publisher, m *spMetrics, spend func(string,
 	src := config.SparkplugSource{Tenant: "acme", HostId: "h1", Groups: []string{"plant-a"}, AutoRegister: true, DeviceTypeToken: "sp-node"}
 	c := NewClient(src, Broker{URL: r.mqttURL, ClientID: "sp-async-host"}, ing, admitAllSamples{}, time.Now, m.host())
 	c.SetPublisher(pub)
+	grantRepairs(c)
 	return c
 }
 

@@ -54,6 +54,7 @@ func replacementTestApi(t *testing.T) (*Api, context.Context) {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err, "open sqlite")
+	controlTables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db), "register tenant scoping")
 	require.NoError(t, rdb.RegisterTokenGrammar(db), "register token grammar")
 	// Everything DeleteDevice's cascade touches, not only what a replacement writes.

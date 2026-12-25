@@ -32,6 +32,7 @@ func newDispositionRig(t *testing.T) *dispositionRig {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	controlTables(t, db)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&Alarm{}, &AlarmDisposition{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}))
 	return &dispositionRig{api: NewApi(&rdb.RdbManager{Database: db}), db: db}

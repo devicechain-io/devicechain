@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/mqtt5frontend"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
@@ -301,4 +302,12 @@ func TestPreviewKickFencesInFlightAuthorization(t *testing.T) {
 	_, err = packets.ReadPacket(device)
 	require.ErrorIs(t, err, io.EOF)
 	require.Zero(t, srv.Stats.Connects.Load())
+}
+
+func (deadlineAuthorizer) DownlinkMode(context.Context, string) (control.Mode, error) {
+	return control.ModeShadow, nil
+}
+
+func (parkedPreviewAuthorization) DownlinkMode(context.Context, string) (control.Mode, error) {
+	return control.ModeShadow, nil
 }

@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"testing"
 	"time"
 
@@ -54,6 +55,7 @@ func TestAClientSetAccessTokenIsEchoedOnceAndRotatesAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	controltest.Tables(t, db)
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatal(err)
 	}

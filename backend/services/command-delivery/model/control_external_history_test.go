@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -19,7 +20,7 @@ func historyFixture(t *testing.T, fence bool) (*Api, context.Context, *gorm.DB, 
 	api := newTestApi(t)
 	ctx := as(tenantCtx(), personClaims())
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&CommandRouteExclusion{}, &httpPullExclusion{}, &externalRouteHistory{}, &rdb.PurgedTenant{}, &dispatchReservation{}))
 	if fence {
 		require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	}
@@ -270,7 +271,7 @@ BEGIN SELECT RAISE(ABORT, 'planted claim failure'); END`).Error)
 func TestSparkplugTenantClaims(t *testing.T) {
 	api, ctx := commandActivationFixture(t)
 	enableRouteExclusion(t, true)
-	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&externalRouteHistory{}))
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&externalRouteHistory{}))
 	require.NoError(t, rdb.RegisterTenantFence(api.RDB.Database))
 	for _, tenant := range []string{"acme", "shadow"} {
 		ctx := gateCtx(tenant)
@@ -313,6 +314,24 @@ func TestSparkplugTenantClaims(t *testing.T) {
 			_, won, err = api.ConfirmDispatch(ctx, token, prior)
 			require.NoError(t, err)
 			require.False(t, won)
+		}
+	}
+}
+
+// An enforcing build proves the adapters of a tenant that is CLEAN from birth with its own
+// capability, and this build reports none.
+func TestAnEnforcingBuildNeedsNoAdapterTransport(t *testing.T) {
+	require.Empty(t, buildCapability.Transports)
+	require.False(t, buildCapability.CanEnforce)
+	_, _, db, key := historyFixture(t, true)
+	require.NoError(t, initializeCleanHistory(db, key))
+	closeForHistory(t, db, RouteMarkCommandSent, RouteConfirmCommandDispatch)
+	for _, enforced := range []bool{false, true} {
+		out := adapterEvidence(key, enforced)
+		out.Transports = capabilityOf(enforced).Transports
+		require.NoError(t, commandRouteEvidence(db, &out, key))
+		for _, route := range []string{"LORAWAN", "LWM2M", "SPARKPLUG"} {
+			require.Contains(t, out.Routes, controljournal.RouteEvidence{Route: route, Excluded: enforced})
 		}
 	}
 }
