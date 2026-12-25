@@ -228,7 +228,6 @@ backend/services/event-processing/processor/rule_health_test.go:TestTheFinalFlus
 backend/services/event-processing/processor/tenant_purge_test.go:TestAStandbyRefusesBeforeTheRequestReachesTheLoop # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-processing/processor/tenant_purge_test.go:TestEvictTenantValidatesTheTenantBeforeItReachesTheLoop # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-processing/react_term_gate_test.go:TestReactStopReturnsWhileParked # grandfathered: bounded-wait/deadline behaviour
-backend/services/event-sources/coverage/coverage_test.go:TestRunReachesAHealthyTenantBehindSlowOnes # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-sources/credcheck/credcheck_test.go:TestVerify_TimeoutBoundsTheCall # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-sources/integration/undecoded_close_test.go:TestUndecodedCloseCancelsInflight # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-sources/presence/connz_deadline_test.go:TestAWedgedPageIsAnErrorRatherThanAWedge # grandfathered: bounded-wait/deadline behaviour
