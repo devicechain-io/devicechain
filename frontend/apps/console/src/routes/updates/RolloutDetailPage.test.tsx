@@ -164,6 +164,7 @@ describe('RolloutDetailPage', () => {
 
     world.rollout = rollout({ ...schedule, waitingUntil: null, state: 'DRAFT' });
     renderPage();
+    expect(await screen.findByText(/they are told to update only when its schedule allows/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
     expect(await screen.findByText(/only when its schedule allows, up to 5 at once/)).toBeTruthy();
   });

@@ -175,7 +175,7 @@ describe('NewRolloutForm', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('r1'));
     const sent = gqlMock.mock.calls.find((c) => opName(c) === 'CreateUpdateRollout')![2] as { request: Record<string, unknown> };
     expect(sent.request.cohorts).toEqual([
-      { name: 'Cohort 2', manualPromotion: true, deviceTokens: ['d2'] },
+      { name: 'Canary group 1', manualPromotion: true, deviceTokens: ['d2'] },
       { name: 'Cohort 1', manualPromotion: true, percentage: 10 },
       { name: 'All remaining devices', percentage: 100 },
     ]);

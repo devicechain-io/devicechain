@@ -8,11 +8,17 @@ const percent = (id: number, percentage: number, name = `c${id}`): CohortDraft =
 const canary = (id: number, groupToken: string, name = `c${id}`): CohortDraft => ({ id, kind: 'group', name, groupToken, percentage: 0, approval: true });
 
 describe('cohort plan', () => {
+  it('gives an added cohort a name nothing in the plan has', () => {
+    const name = (n: number) => `Canary ${n}`;
+    const two = addCohort(addCohort([], 'group', name), 'group', name);
+    expect(addCohort(two.slice(1), 'group', name).map((c) => c.name)).toEqual(['Canary 2', 'Canary 3']);
+  });
+
   it('keeps canary groups before percentages, whatever order they are added in', () => {
-    let plan = addCohort([], 'percentage', 'a');
-    plan = addCohort(plan, 'group', 'b');
-    plan = addCohort(plan, 'group', 'c');
-    plan = addCohort(plan, 'percentage', 'd');
+    let plan = addCohort([], 'percentage', () => 'a');
+    plan = addCohort(plan, 'group', () => 'b');
+    plan = addCohort(plan, 'group', () => 'c');
+    plan = addCohort(plan, 'percentage', () => 'd');
     expect(plan.map((c) => c.name)).toEqual(['b', 'c', 'a', 'd']);
     expect(plan.map((c) => c.percentage)).toEqual([0, 0, 10, 20]);
     expect(new Set(plan.map((c) => c.id)).size).toBe(4);

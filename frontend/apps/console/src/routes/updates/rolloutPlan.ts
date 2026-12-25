@@ -67,8 +67,11 @@ export interface CohortDraft {
 export type CohortProblem = 'cohortNameNeeded' | 'cohortNameTaken' | 'cohortGroupNeeded' | 'cohortGroupTaken' | 'cohortPercentInvalid';
 
 /** Named canaries come before percentages, so a canary is inserted after the last one. */
-export function addCohort(cohorts: CohortDraft[], kind: CohortDraft['kind'], name: string): CohortDraft[] {
+export function addCohort(cohorts: CohortDraft[], kind: CohortDraft['kind'], nameOf: (position: number) => string): CohortDraft[] {
   const id = Math.max(0, ...cohorts.map((c) => c.id)) + 1;
+  let position = cohorts.filter((c) => c.kind === kind).length + 1;
+  while (cohorts.some((c) => c.name.trim() === nameOf(position))) position++;
+  const name = nameOf(position);
   const percentage = kind === 'percentage' ? Math.min(99, (cohorts[cohorts.length - 1]?.percentage || 5) * 2) : 0;
   const added: CohortDraft = { id, kind, name, groupToken: '', percentage, approval: true };
   const at = kind === 'group' ? cohorts.filter((c) => c.kind === 'group').length : cohorts.length;

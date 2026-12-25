@@ -105,7 +105,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
 
   const toggleStaged = (on: boolean) => {
     setStaged(on);
-    if (on && cohorts.length === 0) setCohorts(addCohort([], 'percentage', t('cohortDefaultName', { position: 1 })));
+    if (on && cohorts.length === 0) setCohorts(addCohort([], 'percentage', (position) => t('cohortDefaultName', { position })));
   };
 
   const submit = async () => {
@@ -181,7 +181,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
           {t('rolloutRateToggle')}
         </label>
         {rateOn && (
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid items-end gap-3 sm:grid-cols-3">
             <FormField label={t('rolloutRatePercentage')} htmlFor="rollout-rate-percentage">
               <IntegerInput id="rollout-rate-percentage" value={rate.percentage} onChange={(percentage) => setRate({ ...rate, percentage })} />
             </FormField>
@@ -202,7 +202,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
           <Checkbox checked={staged} onCheckedChange={(on) => toggleStaged(on === true)} />
           {t('rolloutStagedToggle')}
         </label>
-        <HintText>{t('rolloutStagedHelp')}</HintText>
+        <HintText size="md">{t('rolloutStagedHelp')}</HintText>
         {staged && <CohortEditor cohorts={cohorts} groupOptions={groupOptions} onChange={setCohorts} />}
       </div>
       <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />

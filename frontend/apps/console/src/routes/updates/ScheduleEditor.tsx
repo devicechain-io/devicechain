@@ -29,6 +29,7 @@ export function ScheduleEditor({
   onStartInvalid: (invalid: boolean) => void;
 }) {
   const { t, i18n } = useTranslation('updates');
+  const { t: te } = useTranslation('entities');
   const [holiday, setHoliday] = useState('');
   const patch = (change: Partial<ScheduleDraft>) => onChange({ ...schedule, ...change });
   const addHoliday = () => {
@@ -50,7 +51,7 @@ export function ScheduleEditor({
         <Checkbox checked={schedule.windowed} onCheckedChange={(on) => patch({ windowed: on === true })} />
         {t('scheduleWindowToggle')}
       </label>
-      <HintText>{t('scheduleWindowHelp')}</HintText>
+      <HintText size="md">{t('scheduleWindowHelp')}</HintText>
       {schedule.windowed && (
         <div className="space-y-3 rounded-md border border-border p-3">
           <FormField label={t('scheduleTimezone')} htmlFor="rollout-timezone">
@@ -70,10 +71,12 @@ export function ScheduleEditor({
             />
             {t('scheduleDeviceTimezone')}
           </label>
-          {schedule.useDeviceTimezone && <HintText>{t('scheduleDeviceTimezoneHelp')}</HintText>}
-          <SlotEditor slots={schedule.slots} onChange={(slots) => patch({ slots })} help={t('scheduleSlotsHelp')} />
+          {schedule.useDeviceTimezone && <HintText size="md">{t('scheduleDeviceTimezoneHelp')}</HintText>}
+          <FormField label={te('maintenanceWindowSlots')}>
+            <SlotEditor slots={schedule.slots} onChange={(slots) => patch({ slots })} help={t('scheduleSlotsHelp')} />
+          </FormField>
           <FormField label={t('scheduleHolidays')} htmlFor="rollout-holiday" description={t('scheduleHolidaysHelp')}>
-            <div className="flex items-start gap-2">
+            <div className="flex flex-wrap items-start gap-2">
               <DatePicker id="rollout-holiday" value={holiday} onChange={setHoliday} />
               <Button
                 variant="outline"

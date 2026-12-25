@@ -71,7 +71,7 @@ export function SlotEditor({
                 ariaLabel={t('maintenanceWindowSlotDay')}
               />
             </div>
-            <div className="w-40">
+            <div className="w-44">
               <TimeField
                 value={slot.start}
                 onChange={(start) => patch(i, { start })}

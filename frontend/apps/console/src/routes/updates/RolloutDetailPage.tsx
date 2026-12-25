@@ -326,7 +326,7 @@ function SummaryPanel({ rollout }: { rollout: UpdateRollout }) {
         </Fact>
       </dl>
       {rollout.state === 'DRAFT' ? (
-        <HintText size="md" className="mt-4">{t('rolloutDraftHint')}</HintText>
+        <HintText size="md" className="mt-4">{t(rollout.startAt || rollout.window ? 'scheduleDraftHint' : 'rolloutDraftHint')}</HintText>
       ) : (
         <>
           <RolloutProgressBar progress={p} className="mt-4" />

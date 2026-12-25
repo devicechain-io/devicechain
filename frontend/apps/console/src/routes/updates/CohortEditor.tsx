@@ -31,7 +31,7 @@ export function CohortEditor({
   const edit = (id: number, change: Partial<CohortDraft>) =>
     onChange(cohorts.map((c) => (c.id === id ? { ...c, ...change } : c)));
   const add = (kind: CohortDraft['kind']) => () =>
-    onChange(addCohort(cohorts, kind, t('cohortDefaultName', { position: Math.max(0, ...cohorts.map((c) => c.id)) + 1 })));
+    onChange(addCohort(cohorts, kind, (position) => t(kind === 'group' ? 'cohortDefaultCanary' : 'cohortDefaultName', { position })));
   const addGroup = add('group');
   const addPercentage = add('percentage');
   const full = cohorts.length >= MAX_COHORTS - 1;
@@ -79,7 +79,7 @@ export function CohortEditor({
         })}
         <li className="rounded-md border border-dashed p-3 text-sm">
           <span className="font-medium">{t('cohortClosingName')}</span>
-          <HintText>{t('cohortClosingHelp')}</HintText>
+          <HintText size="md">{t('cohortClosingHelp')}</HintText>
         </li>
       </ol>
       <div className="flex flex-wrap gap-2">
